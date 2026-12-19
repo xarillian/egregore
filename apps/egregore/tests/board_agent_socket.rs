@@ -15,8 +15,8 @@ use egregore_divining_store::DiviningStore;
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
-fn scratch_home() -> io::Result<PathBuf> {
-    let home = std::env::temp_dir().join(format!("egregore-board-agent-socket-{}", std::process::id()));
+fn scratch_home(label: &str) -> io::Result<PathBuf> {
+    let home = std::env::temp_dir().join(format!("egregore-board-{label}-{}", std::process::id()));
     drop(fs::remove_dir_all(&home));
     fs::create_dir_all(&home)?;
     Ok(home)
@@ -51,7 +51,7 @@ fn serve_agent(db: &Path, socket: &Path, agent_id: &str) -> io::Result<(oneshot:
 #[test]
 fn an_agent_posts_under_its_own_name_and_reads_the_board_through_its_socket() -> io::Result<()> {
     // Setup
-    let home = scratch_home()?;
+    let home = scratch_home("agent-socket")?;
     let db = home.join("egregore.db");
     let socket = home.join("agents/ldthmrgp.sock");
     let (stop, join) = serve_agent(&db, &socket, "ldthmrgp")?;
@@ -93,6 +93,36 @@ fn an_agent_posts_under_its_own_name_and_reads_the_board_through_its_socket() ->
     let authors: Vec<(&str, AuthorRole)> =
         threads.iter().map(|thread| (thread.author_id.as_str(), thread.author_role)).collect();
     assert_eq!(authors, [("ldthmrgp", AuthorRole::Servitor)]);
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn an_agent_tags_its_thread_retags_it_and_lists_by_tag() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("tags")?;
+    let db = home.join("egregore.db");
+    let socket = home.join("agents/ldthmrgp.sock");
+    let (stop, join) = serve_agent(&db, &socket, "ldthmrgp")?;
+    let board = |args: &[&str]| {
+        isolated::egregore(&home).arg("board").args(args).env("EGREGORE_BOARD_SOCKET", &socket).output()
+    };
+    let posted = board(&["post", "--title", "CI flakes on main", "--tag", "ci"])?;
+    let posted_id = String::from_utf8_lossy(&posted.stdout).trim().to_owned();
+    let untagged = board(&["post", "--title", "Rename the store"])?;
+
+    // Execute
+    let retagged = board(&["tag", &posted_id, "ci", "flaky"])?;
+    let by_tag = board(&["list", "--tag", "flaky"])?;
+    stop.send(()).map_err(|()| io::Error::other("the agent socket stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the agent socket panicked"))?;
+
+    // Assert
+    assert!(posted.status.success() && untagged.status.success(), "{}", String::from_utf8_lossy(&posted.stderr));
+    assert!(retagged.status.success(), "{}", String::from_utf8_lossy(&retagged.stderr));
+    assert!(String::from_utf8_lossy(&retagged.stdout).contains("#ci #flaky"));
+    let listed = String::from_utf8_lossy(&by_tag.stdout);
+    assert!(listed.contains("CI flakes on main") && !listed.contains("Rename the store"), "{listed}");
     drop(fs::remove_dir_all(&home));
     Ok(())
 }

@@ -78,6 +78,7 @@ async fn dreaming_reads_divining_attention_indexes_memory_db_and_proposes_weight
             let hot_thread = rpc_post_thread(
                 &service,
                 &NewThread {
+                    tags: Vec::new(),
                     id: None,
                     board_id: BoardId::parse("hot-board").expect("board"),
                     author_id: "alice".to_owned(),
@@ -95,6 +96,7 @@ async fn dreaming_reads_divining_attention_indexes_memory_db_and_proposes_weight
             let cold_thread = rpc_post_thread(
                 &service,
                 &NewThread {
+                    tags: Vec::new(),
                     id: None,
                     board_id: BoardId::parse("cold-board").expect("board"),
                     author_id: "bob".to_owned(),

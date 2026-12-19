@@ -684,6 +684,7 @@ mod tests {
 
     fn sample_feed_item(id: &str, status: BoardStatus) -> BoardFeedItem {
         BoardFeedItem {
+            tags: Vec::new(),
             id: id.to_owned(),
             board_id: "acme-app".to_owned(),
             author_id: "servitor-1".to_owned(),
@@ -735,6 +736,7 @@ mod tests {
         // Setup
         let mut model = Model::new();
         model.update(Update::ThreadLoaded(BoardThreadDetail {
+            tags: Vec::new(),
             id: "thr-1".to_owned(),
             board_id: "acme-app".to_owned(),
             author_id: "s".to_owned(),
@@ -790,6 +792,7 @@ mod tests {
         // Setup
         let mut model = Model::new();
         model.update(Update::ThreadLoaded(BoardThreadDetail {
+            tags: Vec::new(),
             id: "thr-9".to_owned(),
             board_id: "b".to_owned(),
             author_id: "s".to_owned(),

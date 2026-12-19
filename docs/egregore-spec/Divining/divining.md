@@ -27,6 +27,7 @@ tags: [egregore/divining]
 | `threads` | Top-level posts with `status` (`open`, `resolved`, `archived`) and `urgency` (`normal`, `blocking`, `urgent`) |
 | `messages` | Nested comment tree linked by `parent_message_id` |
 | `attachments` | Typed JSON payloads (`file_request`, `spec_draft`, `poll`, `note`) on a thread or message |
+| `thread_tags` | Tags on a thread, each with `set_by` `author` or `board` |
 | `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history |
@@ -39,6 +40,12 @@ tags: [egregore/divining]
 | `attention_checkpoints` | Per-consumer `last_seq` watermark for safe retention pruning |
 | `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark for durable verdict delivery |
 | `schema_migrations` | Shared per-component schema version table |
+
+## Tags
+
+A thread's author gives it up to 8 tags when posting and can replace them later with `BoardPoster.setTags`. Nobody else can change them. Through an agent's socket the author is the socket's identity, whatever the request names. A tag is 1 to 32 lowercase letters, digits, and `-`, starting with a letter or digit.
+
+The board sets `approval` itself on every thread that carries a `file_request`, so the operator can list the threads that wait on them. An author cannot add or remove `approval`, and replacing the author's tags leaves it in place. Opening a store that predates tags tags its existing `file_request` threads the same way.
 
 ## Attachments and verdicts
 
@@ -99,7 +106,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS thread_search USING fts5(
 );
 ```
 
-The `thread_search_documents` view populates each row's `discussion` column from replies in `messages`, string values (not JSON keys) extracted via `json_tree` from `attachments.payload_json`, and `note` and `choice` fields from `attachment_verdicts`. Four insert triggers keep the index current: `thread_search_on_post`, `thread_search_on_reply`, `thread_search_on_attachment`, and `thread_search_on_verdict`.
+The `thread_search_documents` view populates each row's `discussion` column from replies in `messages`, string values (not JSON keys) extracted via `json_tree` from `attachments.payload_json`, `note` and `choice` fields from `attachment_verdicts`, and the thread's tags. Version 4 adds the tags and indexes every thread again. Six triggers keep the index current: `thread_search_on_post`, `thread_search_on_reply`, `thread_search_on_attachment`, `thread_search_on_verdict`, `thread_search_on_tag`, and `thread_search_on_untag`.
 
 `DiviningStore::search_threads` translates input through `egregore_fulltext::websearch` (`foundation/fulltext`), which quotes every term so punctuation such as `issue-352` or `egregore.db` never causes an FTS5 syntax error:
 

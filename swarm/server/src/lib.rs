@@ -16,7 +16,7 @@ pub use client::{
     rpc_is_model_in_cooldown, rpc_polling_state, rpc_recent_logs, rpc_request_shutdown, rpc_set_polling_state,
     rpc_subscribe_logs, rpc_swarm_snapshot,
 };
-pub use handle::{Clock, KillHook, PollingHook, RestartHook, SendHook, SwarmHandle, TerminalLister};
+pub use handle::{Clock, KillHook, PollingHook, SendHook, SwarmHandle, TerminalLister};
 
 #[cfg(test)]
 mod tests {
@@ -105,7 +105,6 @@ mod tests {
             on_polling_change: None,
             send_terminal: None,
             kill_terminal: None,
-            restart_agent: None,
             now_epoch_secs: Arc::new(|| 150),
         };
         let received = StdRc::new(RefCell::new(Vec::new()));

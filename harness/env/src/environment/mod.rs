@@ -69,12 +69,6 @@ impl Machine {
         }
     }
 
-    /// Returns the directory agy keeps its configuration and conversations in.
-    #[must_use]
-    pub fn gemini_dir(&self) -> &Path {
-        &self.gemini_dir
-    }
-
     /// Reads the machine's directories from `HOME` and the variables each harness honours.
     ///
     /// # Errors

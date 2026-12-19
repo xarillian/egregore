@@ -42,7 +42,7 @@ How Egregore is built and where its boundaries sit.
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
 - [[Workspace and distribution]]: The eight-pillar, 28-crate workspace, DAG enforcement, and reusable workflows.
 - [[Capabilities and IPC]]: Cap'n Proto schemas, attenuated object capabilities, Unix domain sockets, and the same-UID boundary.
-- [[Servitor sandbox]]: The bubblewrap sandbox each servitor runs in, the files it may write, and how an approval restarts it with a file writable.
+- [[Servitor sandbox]]: The bubblewrap sandbox each servitor runs in, the files it may write, and how an approved change reaches a guardrailed file.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
 - [[Secrets]]: Where Egregore reads secrets, which identity agents act as on each machine, and how the daemon gives agents credentials over `broker.sock`.
 - [[Secret guard]]: The pre-tool-use hook every launched agent runs, which refuses tool calls that would send a secret to a forge or tracker or print a credential.
@@ -99,7 +99,7 @@ One note per `egregore` command.
 
 - [[triage issue]]: Scores an issue against fixed rules and classifiers when the daemon picks it up, then claims it or sends it back to the maintainer.
 - [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
-- [[run]]: Starts or pauses the dispatch and cleanup daemon (`egregore daemon run`, `egregore daemon pause`), and decides which projects it polls.
+- [[run]]: Starts, pauses, and stops the dispatch and cleanup daemon and prints its log (`egregore daemon run`, `pause`, `stop`, and `log`), and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
 - [[graph]]: Writes each project's dependency graph JSON for `Panel::Graph` in the daemon interface.
 - [[config]]: Rewrites machine configs and manifests (`egregore config migrate`), prints effective keys (`show`), schemas (`schema`), and docs (`explain`).

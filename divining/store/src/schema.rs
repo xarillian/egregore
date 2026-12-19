@@ -173,6 +173,17 @@ CREATE TABLE IF NOT EXISTS subscription_checkpoints (
     last_verdict_seq INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS thread_tags (
+    thread_id TEXT NOT NULL REFERENCES threads(id),
+    tag TEXT NOT NULL,
+    set_by TEXT NOT NULL CHECK(set_by IN ('author', 'board')),
+    PRIMARY KEY (thread_id, tag)
+);
+
+-- File requests posted before tags existed wait on the operator too.
+INSERT OR IGNORE INTO thread_tags (thread_id, tag, set_by)
+SELECT DISTINCT thread_id, 'approval', 'board' FROM attachments WHERE kind = 'file_request';
 ";
 
 /// Renames the role the person running egregore held, `maintainer`, to `operator` in rows written before the rename.

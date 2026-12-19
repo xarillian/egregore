@@ -153,6 +153,7 @@ fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut M
         let author_role = if terminal == "aeon" { AuthorRole::Aeon } else { AuthorRole::Servitor };
         target.ensure_board(board_id.as_str(), &repo, &format!("Migrated board for {repo}"), created_at)?;
         target.post_thread(&NewThread {
+            tags: Vec::new(),
             id: Some(thread_id.clone()),
             board_id,
             author_id: if terminal.trim().is_empty() { "legacy".to_owned() } else { terminal },
@@ -293,6 +294,7 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
         let att_id = AttachmentId::parse(&format!("{slug}-att"))?;
         target.ensure_board(board_id.as_str(), &repo, &format!("Migrated board for {repo}"), ts)?;
         target.post_thread(&NewThread {
+            tags: Vec::new(),
             id: Some(thread_id),
             board_id,
             author_id: "factory".to_owned(),

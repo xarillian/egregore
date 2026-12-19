@@ -9,8 +9,8 @@ use crate::threads::{THREAD_SUMMARY_SELECT, decode_summary_row, read_summary_row
 use crate::{DiviningStore, db_err};
 
 /// `thread_search` holds one row per thread, so the words of one query can match across the title, the
-/// body, and the discussion of a thread. The discussion is the replies, the attachment text, and the
-/// verdict notes and choices.
+/// body, and the discussion of a thread. The discussion is the replies, the attachment text, the
+/// verdict notes and choices, and the tags.
 const SEARCH_INDEX_SQL: &str = r"
 CREATE VIRTUAL TABLE IF NOT EXISTS thread_search USING fts5(
     thread_id UNINDEXED,
@@ -33,13 +33,14 @@ SELECT
          WHERE a.thread_id = t.id AND field.type = 'text'),
         (SELECT group_concat(concat_ws(' ', v.note, v.choice), ' ')
          FROM attachment_verdicts v JOIN attachments a ON a.id = v.attachment_id
-         WHERE a.thread_id = t.id)
+         WHERE a.thread_id = t.id),
+        (SELECT group_concat(g.tag, ' ') FROM thread_tags g WHERE g.thread_id = t.id)
     ) AS discussion
 FROM threads t;
 ";
 
 /// Each write that changes what a thread says, with the SQL expression for the id of that thread.
-const REINDEXING_WRITES: [(&str, &str, &str); 4] = [
+const REINDEXING_WRITES: [(&str, &str, &str); 6] = [
     ("thread_search_on_post", "INSERT ON threads", "new.id"),
     ("thread_search_on_reply", "INSERT ON messages", "new.thread_id"),
     ("thread_search_on_attachment", "INSERT ON attachments", "new.thread_id"),
@@ -48,6 +49,8 @@ const REINDEXING_WRITES: [(&str, &str, &str); 4] = [
         "INSERT ON attachment_verdicts",
         "(SELECT thread_id FROM attachments WHERE id = new.attachment_id)",
     ),
+    ("thread_search_on_tag", "INSERT ON thread_tags", "new.thread_id"),
+    ("thread_search_on_untag", "DELETE ON thread_tags", "old.thread_id"),
 ];
 
 const INDEX_DOCUMENTS_SQL: &str = "INSERT INTO thread_search (thread_id, title, body, discussion)
@@ -55,6 +58,8 @@ SELECT thread_id, title, body, discussion FROM thread_search_documents";
 
 /// The `divining` schema version that added `thread_search`.
 const SEARCH_INDEX_VERSION: i64 = 2;
+/// The `divining` schema version that added tags to `thread_search_documents`.
+const TAGS_INDEXED_VERSION: i64 = 4;
 
 /// Ranks a title match over a body match over a discussion match. The `bm25` weights follow the
 /// column order of `thread_search`, so `thread_id` weighs nothing.
@@ -90,11 +95,25 @@ impl DiviningStore {
 /// Creates `thread_search` and the triggers that keep it current, and indexes the threads of a
 /// database that predates it.
 pub(crate) fn init_search_index(conn: &Connection) -> Result<()> {
+    let tags_unindexed = !recorded(conn, TAGS_INDEXED_VERSION)?;
+    if tags_unindexed {
+        conn.execute_batch("DROP VIEW IF EXISTS thread_search_documents").map_err(|e| db_err(&e))?;
+    }
     conn.execute_batch(SEARCH_INDEX_SQL).map_err(|e| db_err(&e))?;
     for write in REINDEXING_WRITES {
         conn.execute_batch(&reindex_trigger(write)).map_err(|e| db_err(&e))?;
     }
-    index_existing_threads(conn)
+    index_existing_threads(conn, SEARCH_INDEX_VERSION)?;
+    index_existing_threads(conn, TAGS_INDEXED_VERSION)
+}
+
+fn recorded(conn: &Connection, version: i64) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE component = 'divining' AND version = ?1)",
+        params![version],
+        |r| r.get(0),
+    )
+    .map_err(|e| db_err(&e))
 }
 
 /// Returns a trigger that rebuilds the `thread_search` row of the thread that a write touched.
@@ -108,16 +127,18 @@ fn reindex_trigger((name, write, thread_id): (&str, &str, &str)) -> String {
     )
 }
 
-fn index_existing_threads(conn: &Connection) -> Result<()> {
+/// Indexes every thread afresh the first time `version` is recorded.
+fn index_existing_threads(conn: &Connection, version: i64) -> Result<()> {
     let tx = conn.unchecked_transaction().map_err(|e| db_err(&e))?;
     let recorded = tx
         .execute(
             "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
              VALUES ('divining', ?1, unixepoch())",
-            params![SEARCH_INDEX_VERSION],
+            params![version],
         )
         .map_err(|e| db_err(&e))?;
     if recorded == 1 {
+        tx.execute_batch("DELETE FROM thread_search").map_err(|e| db_err(&e))?;
         tx.execute_batch(INDEX_DOCUMENTS_SQL).map_err(|e| db_err(&e))?;
     }
     tx.commit().map_err(|e| db_err(&e))
@@ -142,6 +163,7 @@ mod tests {
     fn post(store: &DiviningStore, title: &str, attachments: Vec<NewAttachment>, created_at: u64) -> ThreadDetail {
         store
             .post_thread(&NewThread {
+                tags: Vec::new(),
                 id: None,
                 board_id: BoardId::parse("acme").expect("board"),
                 author_id: "servitor-1".to_owned(),
@@ -226,7 +248,11 @@ mod tests {
         let request = NewAttachment {
             id: None,
             payload: AttachmentPayload::FileRequest {
-                files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add capnp".to_owned() }],
+                files: vec![RequestedFile {
+                    path: "Cargo.toml".to_owned(),
+                    reason: "add capnp".to_owned(),
+                    change: None,
+                }],
             },
         };
         let thread = post(&store, "Dependency request", vec![request], 1_000);
@@ -273,6 +299,31 @@ mod tests {
         let found = store.search_threads("legacy", 10).expect("search");
 
         // Assert
+        assert_eq!(titles(&found), vec!["Legacy thread"]);
+    }
+
+    #[test]
+    fn an_index_built_before_tags_learns_them_on_the_next_open() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, "Legacy thread", Vec::new(), 1_000);
+        store
+            .conn
+            .execute_batch(&format!(
+                "DROP TRIGGER thread_search_on_tag;
+                 INSERT INTO thread_tags (thread_id, tag, set_by) VALUES ('{}', 'flaky', 'author');
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 4;",
+                thread.summary.id
+            ))
+            .expect("tag the thread behind the index");
+        let unindexed = store.search_threads("flaky", 10).expect("before");
+
+        // Execute
+        init_search_index(&store.conn).expect("open");
+        let found = store.search_threads("flaky", 10).expect("after");
+
+        // Assert
+        assert!(unindexed.is_empty());
         assert_eq!(titles(&found), vec!["Legacy thread"]);
     }
 

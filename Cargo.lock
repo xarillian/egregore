@@ -685,7 +685,6 @@ dependencies = [
  "egregore-harness-core",
  "egregore-harness-env",
  "egregore-test-support",
- "rusqlite",
  "serde_json",
 ]
 
@@ -800,6 +799,7 @@ dependencies = [
  "egregore-contracts",
  "egregore-test-support",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

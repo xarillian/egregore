@@ -2,7 +2,7 @@
 
 use egregore_contracts::{AeonLaunchSpec, AgentLaunchSpec, EnvironmentBundle, Error, Result};
 use egregore_harness_core::environment::{CodeIntelligence, EnvironmentSpec, Subagents, ToolRestrictions};
-use egregore_harness_core::launch::{LaunchSpec, PromptDelivery, Resume};
+use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
 use egregore_harness_core::{HarnessKind, HookEvent};
 
 /// Converts an [`EnvironmentBundle`] into a `harness/core` [`EnvironmentSpec`].
@@ -49,7 +49,6 @@ pub fn agent_to_launch_spec(spec: &AgentLaunchSpec) -> Result<LaunchSpec> {
         cwd: spec.worktree.clone(),
         prompt: PromptDelivery::InitialMessage(spec.prompt.clone()),
         environment: to_environment_spec(&spec.environment),
-        resume: Resume::New,
     })
 }
 
@@ -70,6 +69,5 @@ pub fn aeon_to_launch_spec(spec: &AeonLaunchSpec) -> Result<LaunchSpec> {
         cwd: spec.cwd.clone(),
         prompt: PromptDelivery::SystemContext(spec.prompt.clone()),
         environment: to_environment_spec(&spec.environment),
-        resume: Resume::New,
     })
 }

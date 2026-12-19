@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use egregore_contracts::Slept;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
@@ -959,7 +960,10 @@ fn wait_for_next_pass_wakes_on_slot_freed_and_releases_inhibitor() {
             interval: Duration::from_secs(300),
             poll_step: Duration::from_secs(30),
             now_epoch_secs: || 1_000,
-            sleep_fn: |d| sleeps.push(d),
+            sleep_fn: |d| {
+                sleeps.push(d);
+                Slept::Through
+            },
             on_step_failure: |call, _err: &Error| failures.push(call),
         },
     );
@@ -998,6 +1002,7 @@ fn wait_for_next_pass_wakes_on_cooldown_expiry() {
             sleep_fn: |d: Duration| {
                 sleeps.push(d);
                 now_secs.fetch_add(d.as_secs(), Ordering::Relaxed);
+                Slept::Through
             },
             on_step_failure: |call, _err: &Error| failures.push(call),
         },
@@ -1030,7 +1035,10 @@ fn wait_for_next_pass_sleeps_full_interval_when_idle() {
             interval: Duration::from_secs(300),
             poll_step: Duration::from_secs(30),
             now_epoch_secs: || 2_000,
-            sleep_fn: |d| sleeps.push(d),
+            sleep_fn: |d| {
+                sleeps.push(d);
+                Slept::Through
+            },
             on_step_failure: |call, _err: &Error| failures.push(call),
         },
     );
@@ -1038,6 +1046,41 @@ fn wait_for_next_pass_sleeps_full_interval_when_idle() {
     // Assert
     assert_eq!(wake, WakeReason::IntervalElapsed);
     assert_eq!(sleeps, vec![Duration::from_secs(300)]);
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn a_pause_during_the_wait_ends_it_before_another_poll() {
+    // Setup
+    let daemon_cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 2\n").expect("cfg");
+    let swarm = egregore_swarm_core::InMemorySwarmState::new();
+    let launcher = MockWaitLauncher::new(vec![Vec::new()]);
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
+    let mut sleeps = Vec::new();
+    let mut failures: Vec<&str> = Vec::new();
+
+    // Execute
+    let wake = wait_for_next_pass(
+        &daemon_cfg,
+        &launcher,
+        &swarm,
+        &mut inhibitor,
+        WaitOptions {
+            initial_active_runs: 1,
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || 2_000,
+            sleep_fn: |d| {
+                sleeps.push(d);
+                Slept::Interrupted
+            },
+            on_step_failure: |call, _err: &Error| failures.push(call),
+        },
+    );
+
+    // Assert
+    assert_eq!(wake, WakeReason::PollingChanged);
+    assert_eq!(sleeps, vec![Duration::from_secs(30)], "the wait slept one step and stopped");
     assert!(failures.is_empty(), "{failures:?}");
 }
 
@@ -1063,7 +1106,10 @@ fn wait_for_next_pass_goes_on_after_a_failed_step_and_wakes_on_slot_freed() {
             interval: Duration::from_secs(300),
             poll_step: Duration::from_secs(30),
             now_epoch_secs: || 1_000,
-            sleep_fn: |d| sleeps.push(d),
+            sleep_fn: |d| {
+                sleeps.push(d);
+                Slept::Through
+            },
             on_step_failure: |call, err: &Error| failures.push((call, err.to_string())),
         },
     );

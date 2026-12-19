@@ -45,9 +45,10 @@ pub fn run_guard(repo_path: &Path, target_path: &Path, guard_cmd: Option<&[Strin
         let raw = fs::read_to_string(&guardrails_file)?;
         for pattern in listed_patterns(&raw) {
             if covers(pattern, relative) && !maintainer_allows_guardrail_edit(relative) {
+                let path = relative.display();
                 return Ok(HookVerdict::Refuse(format!(
-                    "Refused: {} is a guardrail file. Changes to guardrail files need the maintainer.",
-                    relative.display()
+                    "Refused: {path} is a guardrail file. Write the whole new file outside the worktree and ask the \
+                     operator with `egregore board post --file {path} <new file> <reason>`."
                 )));
             }
         }

@@ -7,7 +7,7 @@ tags: [egregore/commands]
 | Command | Note |
 |---|---|
 | `egregore` | [[Aeon]], [[Daemon interface]] |
-| `egregore daemon run`, `egregore daemon pause` | [[run]] |
+| `egregore daemon run`, `pause`, `stop`, `log` | [[run]] |
 | `egregore status` | [[status]] |
 | `egregore graph` | [[graph]] |
 | `egregore config migrate`, `show`, `schema`, `explain` | [[config]] |

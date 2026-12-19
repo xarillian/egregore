@@ -8,6 +8,7 @@ license.workspace = true
 egregore-config = { workspace = true }
 egregore-contracts = { workspace = true }
 jiff = { workspace = true }
+rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

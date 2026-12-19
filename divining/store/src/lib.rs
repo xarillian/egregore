@@ -5,13 +5,13 @@
 //! events, and legacy migration.
 
 mod attention;
-mod grants;
 mod links;
 mod migrate;
 mod reads;
 mod schema;
 mod search;
 mod specs;
+mod tags;
 mod threads;
 mod weights;
 
@@ -105,6 +105,7 @@ mod tests {
     fn sample_thread(store: &DiviningStore, board: &str, title: &str) -> egregore_divining_domain::ThreadDetail {
         store
             .post_thread(&NewThread {
+                tags: Vec::new(),
                 id: None,
                 board_id: BoardId::parse(board).expect("board"),
                 author_id: "servitor-1".to_owned(),
@@ -116,7 +117,11 @@ mod tests {
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::FileRequest {
-                        files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add dep".to_owned() }],
+                        files: vec![RequestedFile {
+                            path: "Cargo.toml".to_owned(),
+                            reason: "add dep".to_owned(),
+                            change: None,
+                        }],
                     },
                 }],
                 created_at: 1_000,
@@ -244,6 +249,31 @@ mod tests {
         assert!(valid_message.is_ok());
         assert!(both_set.is_err());
         assert!(missing_fk.is_err());
+    }
+
+    #[test]
+    fn the_aeon_cannot_approve_a_file_request_and_the_operator_can() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "acme", "Approve Cargo.toml");
+        let approval = |actor_role| NewVerdict {
+            attachment_id: thread.attachments[0].id.clone(),
+            actor_id: "someone".to_owned(),
+            actor_role,
+            verdict: VerdictKind::Approve,
+            choice: None,
+            note: String::new(),
+            message_id: None,
+            resolved_at: 1_010,
+        };
+
+        // Execute
+        let by_aeon = store.submit_verdict(&approval(AuthorRole::Aeon));
+        let by_operator = store.submit_verdict(&approval(AuthorRole::Operator));
+
+        // Assert
+        assert!(by_aeon.is_err_and(|err| err.to_string().contains("only the operator")));
+        assert!(by_operator.is_ok());
     }
 
     #[test]
@@ -515,6 +545,7 @@ mod tests {
             .expect("save v2");
         let thread = store
             .post_thread(&NewThread {
+                tags: Vec::new(),
                 id: None,
                 board_id: BoardId::parse("acme-app").expect("board"),
                 author_id: "spec-42".to_owned(),
@@ -580,6 +611,7 @@ mod tests {
                 title: "Plain title".to_owned(),
                 body: "Plain body".to_owned(),
                 urgency: Urgency::Normal,
+                tags: Vec::new(),
                 parent_ref: None,
                 attachments: vec![],
                 created_at: 100,
@@ -594,6 +626,7 @@ mod tests {
                 title: "Body ping".to_owned(),
                 body: "Need @operator review".to_owned(),
                 urgency: Urgency::Normal,
+                tags: Vec::new(),
                 parent_ref: None,
                 attachments: vec![],
                 created_at: 110,
@@ -608,6 +641,7 @@ mod tests {
                 title: "Heads up @operator".to_owned(),
                 body: "No ping in body".to_owned(),
                 urgency: Urgency::Normal,
+                tags: Vec::new(),
                 parent_ref: None,
                 attachments: vec![],
                 created_at: 120,
@@ -622,6 +656,7 @@ mod tests {
                 title: "Attachment".to_owned(),
                 body: "Plain".to_owned(),
                 urgency: Urgency::Normal,
+                tags: Vec::new(),
                 parent_ref: None,
                 attachments: vec![NewAttachment {
                     id: None,

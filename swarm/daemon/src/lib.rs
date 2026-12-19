@@ -5,13 +5,14 @@
 use std::time::Duration;
 
 use egregore_contracts::error::Result;
-use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor};
+use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor, Slept};
 use egregore_swarm_core::InMemorySwarmState;
 
 /// Runs `controller` until `keep_running` returns `false`: a pass, then a rest, for as long as the swarm polls.
 ///
-/// The polling state lives in `state`, which `DaemonControl` updates, so a pause or resume takes effect at the next
-/// pass. While paused, the loop checks the state every `standby_step`.
+/// The polling state lives in `state`, which `DaemonControl` updates. While paused, the loop checks it every
+/// `standby_step`. A rest that ends with the state changed reports [`Slept::Interrupted`], so a `sleep_fn` that wakes
+/// on a pause or resume, as the daemon's does, brings the change to the controller at once.
 ///
 /// # Errors
 ///
@@ -44,7 +45,10 @@ where
         if !keep_running() {
             break;
         }
-        controller.rest(inhibitor, &mut sleep_fn);
+        controller.rest(inhibitor, &mut |duration| {
+            sleep_fn(duration);
+            if state.polling_state().is_ok_and(|now| now == polling) { Slept::Through } else { Slept::Interrupted }
+        });
     }
     Ok(())
 }
@@ -55,7 +59,7 @@ mod tests {
     use std::time::Duration;
 
     use egregore_contracts::error::Result;
-    use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor};
+    use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor, Slept};
     use egregore_swarm_core::InMemorySwarmState;
 
     use super::run_supervision_loop;
@@ -72,9 +76,9 @@ mod tests {
             drop(inhibitor.acquire("fake work"));
         }
 
-        fn rest(&mut self, _inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration)) {
-            self.calls.push("rest".to_owned());
-            sleep(Duration::from_secs(300));
+        fn rest(&mut self, _inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration) -> Slept) {
+            let slept = sleep(Duration::from_secs(300));
+            self.calls.push(format!("rest {slept:?}"));
         }
 
         fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
@@ -122,7 +126,7 @@ mod tests {
         .expect("run");
 
         // Assert
-        assert_eq!(controller.calls, ["tick", "rest", "tick"]);
+        assert_eq!(controller.calls, ["tick", "rest Through", "tick"]);
         assert!(inhibitor.is_active(), "the controller holds the inhibitor while its work runs");
     }
 
@@ -181,5 +185,36 @@ mod tests {
 
         // Assert
         assert_eq!(controller.calls, ["Paused", "Polling", "tick"]);
+    }
+
+    #[test]
+    fn a_pause_during_a_rest_ends_the_rest_and_reaches_the_controller_at_once() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let mut controller = FakeController::default();
+        let mut inhibitor = FakeInhibitor(false);
+        let mut naps = Vec::new();
+        let checks = Cell::new(0);
+
+        // Execute
+        run_supervision_loop(
+            &mut controller,
+            &state,
+            &mut inhibitor,
+            Duration::from_secs(2),
+            |nap| {
+                naps.push(nap);
+                state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+            },
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() <= 3
+            },
+        )
+        .expect("run");
+
+        // Assert
+        assert_eq!(controller.calls, ["tick", "rest Interrupted", "Paused"]);
+        assert_eq!(naps.first(), Some(&Duration::from_secs(300)), "the rest is one sleep");
     }
 }

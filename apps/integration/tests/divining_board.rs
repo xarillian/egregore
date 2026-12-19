@@ -131,6 +131,7 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
             let posted = rpc_post_thread(
                 &service,
                 &NewThread {
+                    tags: Vec::new(),
                     id: None,
                     board_id: BoardId::parse("acme-widgets").expect("board"),
                     author_id: "servitor-7".to_owned(),
@@ -145,6 +146,7 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
                             files: vec![RequestedFile {
                                 path: "Cargo.toml".to_owned(),
                                 reason: "add workspace crate".to_owned(),
+                                change: None,
                             }],
                         },
                     }],

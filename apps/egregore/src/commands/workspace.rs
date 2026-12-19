@@ -118,12 +118,20 @@ pub(crate) fn summon_aeon(
         &mut PassOverlay::default(),
         ReadPolicy::Strict,
     )?;
-    let terminals = herdr.list_terminals()?;
-    if !terminals.iter().any(is_aeon_terminal) {
+    if !herdr.list_terminals()?.iter().any(is_aeon_terminal) {
         return Err(Error::Config("no aeon could start; see the log".to_owned()));
     }
+    Ok(())
+}
+
+/// Focuses the daemon's interface or the aeon, whichever `[aeon] show` names.
+///
+/// # Errors
+///
+/// Returns an error when Herdr cannot list or focus its terminals.
+pub(crate) fn focus_shown_pane(daemon_cfg: &DaemonConfig, herdr: &HerdrAdapter) -> Result<()> {
     let shown = daemon_cfg.aeon.as_ref().map(|aeon| aeon.show).unwrap_or_default();
-    show_pane(herdr, &terminals, shown)
+    show_pane(herdr, &herdr.list_terminals()?, shown)
 }
 
 /// Focuses the daemon's interface or the aeon, whichever `shown` names.

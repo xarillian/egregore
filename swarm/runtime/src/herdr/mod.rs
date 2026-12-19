@@ -5,7 +5,7 @@ use std::env;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,7 +16,7 @@ use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL, HarnessCommandBuilder,
     HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming, TerminalActivity, TerminalInfo, UsageLimit,
-    is_aeon_terminal, is_busy_status,
+    WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -46,24 +46,6 @@ pub struct HerdrAdapter {
     aeon_place: AeonPlace,
     board_sockets: Option<BoardSockets>,
     sandbox: Option<Sandbox>,
-    launches: Launches,
-}
-
-/// The specs servitors were launched with, by name, so one can be restarted in its latest session. They live only as
-/// long as the daemon, so an agent launched by an earlier daemon cannot be restarted.
-#[derive(Debug, Clone, Default)]
-struct Launches(Arc<Mutex<BTreeMap<String, AgentLaunchSpec>>>);
-
-impl Launches {
-    fn remember(&self, spec: &AgentLaunchSpec) -> Result<()> {
-        self.0.lock().map_err(|err| Error::Config(err.to_string()))?.insert(spec.name.clone(), spec.clone());
-        Ok(())
-    }
-
-    fn find(&self, name: &str) -> Result<AgentLaunchSpec> {
-        let launches = self.0.lock().map_err(|err| Error::Config(err.to_string()))?;
-        launches.get(name).cloned().ok_or_else(|| Error::Config(format!("{name} was not launched by this daemon")))
-    }
 }
 
 /// Binds the socket for an agent name and returns where it listens.
@@ -116,7 +98,6 @@ impl HerdrAdapter {
             aeon_place: AeonPlace::OwnTab,
             board_sockets: None,
             sandbox: None,
-            launches: Launches::default(),
         }
     }
 
@@ -148,19 +129,6 @@ impl HerdrAdapter {
         self
     }
 
-    /// Restarts servitor `name` in its latest session, opening with `message`. The new sandbox reads the grants again,
-    /// so a file the operator approved since the last launch is writable.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if this daemon did not launch `name`, or building, stopping, or starting its terminal fails.
-    pub fn restart(&self, name: &str, message: &str) -> Result<LaunchOutcome> {
-        let spec = self.launches.find(name)?;
-        let agent_cmd = self.command_builder()?.build_resumed_agent_command(&spec, message)?;
-        self.kill_and_remove(name)?;
-        self.start_agent(&spec, &agent_cmd)
-    }
-
     /// Starts the terminal for `spec` running `agent_cmd` and waits for it to start working.
     fn start_agent(&self, spec: &AgentLaunchSpec, agent_cmd: &[String]) -> Result<LaunchOutcome> {
         let builder = self.command_builder()?;
@@ -180,6 +148,8 @@ impl HerdrAdapter {
             &format!("egregore.harness={}", spec.harness),
             "--label",
             &format!("egregore.title={}", spec.title),
+            "--label",
+            &format!("{WORKTREE_LABEL}={}", spec.worktree.display()),
         ]);
         for (key, value) in spec.work_labels() {
             cmd.args(["--label", &format!("{key}={value}")]);
@@ -247,7 +217,7 @@ impl HerdrAdapter {
         cmd.arg("--");
         let socket = self.board_sockets.as_ref().map(|BoardSockets(mint)| mint(name)).transpose()?;
         if let (Some(sandbox), Some(room)) = (&self.sandbox, room) {
-            cmd.args(sandbox.wrap(name, &AgentRoom { board_socket: socket.as_deref(), ..room })?);
+            cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
         }
         if let Some(socket) = &socket {
             cmd.arg("env").arg(format!("{BOARD_SOCKET_ENV}={}", socket.display()));
@@ -417,11 +387,7 @@ impl HarnessLauncher for HerdrAdapter {
         let builder = self.command_builder()?;
         builder.preflight()?;
         let agent_cmd = builder.build_agent_command(spec)?;
-        let outcome = self.start_agent(spec, &agent_cmd)?;
-        if matches!(outcome, LaunchOutcome::Launched { .. }) {
-            self.launches.remember(spec)?;
-        }
-        Ok(outcome)
+        self.start_agent(spec, &agent_cmd)
     }
 
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {

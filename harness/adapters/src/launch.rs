@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use egregore_contracts::error::Result;
-use egregore_harness_core::launch::{LaunchSpec, PromptDelivery, Resume};
+use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
 use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind, shell_quote};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
 use egregore_harness_env::identity::{AgentIdentityConfig, wrap_with_identity};
@@ -60,7 +60,6 @@ fn claude_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<String> 
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
     cmd.extend(["--name".to_owned(), spec.heading.clone()]);
-    cmd.extend(resume_args(HarnessKind::Claude, &spec.resume));
     match &spec.prompt {
         PromptDelivery::InitialMessage(prompt) => cmd.push(prompt.clone()),
         PromptDelivery::SystemContext(prompt) => {
@@ -87,7 +86,6 @@ fn antigravity_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<Str
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
     cmd.extend(["--settings".to_owned(), settings]);
-    cmd.extend(resume_args(HarnessKind::Antigravity, &spec.resume));
     if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
         cmd.extend(["--prompt-interactive".to_owned(), prompt.clone()]);
     }
@@ -111,36 +109,22 @@ fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (Strin
     }
 }
 
-/// Returns the flags that open the session `resume` names. Each harness spells them differently: pi's `--resume` only
-/// opens a picker, and agy's `--continue` takes the latest conversation from any directory.
-fn resume_args(harness: HarnessKind, resume: &Resume) -> Vec<String> {
-    let flag = |flag: &str| vec![flag.to_owned()];
-    let with_id = |flag: &str, id: &str| vec![flag.to_owned(), id.to_owned()];
-    match (harness, resume) {
-        (_, Resume::New) => Vec::new(),
-        (HarnessKind::Claude | HarnessKind::Pi | HarnessKind::Antigravity, Resume::Latest) => flag("--continue"),
-        (HarnessKind::Claude, Resume::Conversation(id)) => with_id("--resume", id),
-        (HarnessKind::Pi, Resume::Conversation(id)) => with_id("--session", id),
-        (HarnessKind::Antigravity, Resume::Conversation(id)) => with_id("--conversation", id),
-    }
-}
-
 fn pi_command(spec: &LaunchSpec, heading_extension: &Path, launch: &LaunchEnvironment) -> Vec<String> {
-    let mut tail = resume_args(HarnessKind::Pi, &spec.resume);
-    if let PromptDelivery::InitialMessage(text) = &spec.prompt {
-        tail.push(text.clone());
-    }
-    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), tail)
+    let prompt = match &spec.prompt {
+        PromptDelivery::InitialMessage(text) => Some(text.as_str()),
+        PromptDelivery::SystemContext(_) => None,
+    };
+    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), prompt)
 }
 
 /// Returns the pi argv, passing `--model` and `--thinking` only when `model` and `effort` are set, so a blank one
-/// leaves pi on its own default. Ends with `tail`, the resume flags and the prompt.
+/// leaves pi on its own default. Appends `prompt` as a positional argument only when `Some`.
 fn pi_argv(
     launch: &LaunchEnvironment,
     heading_extension: &Path,
     heading: &str,
     (model, effort): (&str, &str),
-    tail: Vec<String>,
+    prompt: Option<&str>,
 ) -> Vec<String> {
     let mut cmd = start(launch, "pi");
     cmd.extend([
@@ -155,7 +139,9 @@ fn pi_argv(
     if !effort.trim().is_empty() {
         cmd.extend(["--thinking".to_owned(), effort.to_owned()]);
     }
-    cmd.extend(tail);
+    if let Some(prompt) = prompt {
+        cmd.push(prompt.to_owned());
+    }
     cmd
 }
 
@@ -186,7 +172,7 @@ mod tests {
     use egregore_harness_core::environment::{
         CodeIntelligence, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
-    use egregore_harness_core::launch::{LaunchSpec, PromptDelivery, Resume};
+    use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
     use egregore_harness_core::{HarnessKind, HookEvent, shell_quote};
     use egregore_harness_env::environment::{LaunchEnvironment, Machine};
     use egregore_harness_env::identity::{AgentIdentityConfig, ServitorLaunch};
@@ -223,7 +209,6 @@ mod tests {
             cwd: PathBuf::from("/wt/issue-86"),
             prompt: PromptDelivery::InitialMessage("Implement #86".to_owned()),
             environment: env_spec("implementation"),
-            resume: Resume::New,
         }
     }
 
@@ -237,29 +222,7 @@ mod tests {
             cwd: PathBuf::from("/workspace"),
             prompt: PromptDelivery::SystemContext("Run the factory".to_owned()),
             environment: env_spec("aeon"),
-            resume: Resume::New,
         }
-    }
-
-    #[test]
-    fn a_resumed_launch_opens_the_earlier_session_before_the_prompt() {
-        // Setup
-        let resumed = |harness, resume| LaunchSpec { resume, ..agent_spec(harness, "") };
-        let launch = bare();
-
-        // Execute
-        let claude = claude_command(&resumed(HarnessKind::Claude, Resume::Latest), &launch);
-        let agy =
-            antigravity_command(&resumed(HarnessKind::Antigravity, Resume::Conversation("c1".to_owned())), &launch);
-        let pi = pi_command(&resumed(HarnessKind::Pi, Resume::Latest), Path::new("/ext.ts"), &launch);
-
-        // Assert
-        assert_eq!(claude[claude.len() - 2..], ["--continue".to_owned(), "Implement #86".to_owned()]);
-        assert_eq!(
-            agy[agy.len() - 4..],
-            ["--conversation", "c1", "--prompt-interactive", "Implement #86"].map(str::to_owned)
-        );
-        assert_eq!(pi[pi.len() - 2..], ["--continue".to_owned(), "Implement #86".to_owned()]);
     }
 
     #[test]

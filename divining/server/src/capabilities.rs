@@ -17,8 +17,8 @@ use egregore_ipc::uds::PrivateUnixListener;
 
 use crate::wire::{
     capnp_err, from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_new_engagement, read_new_spec,
-    read_new_thread_request, read_weights, text_str, write_board, write_detail, write_engagement, write_event,
-    write_message, write_proposal, write_ranked, write_spec, write_summary, write_verdict, write_weights,
+    read_new_thread_request, read_tags, read_weights, text_str, write_board, write_detail, write_engagement,
+    write_event, write_message, write_proposal, write_ranked, write_spec, write_summary, write_verdict, write_weights,
 };
 use crate::worker::StoreHandle;
 
@@ -374,6 +374,21 @@ impl dc::board_poster::Server for BoardPosterServer {
         Ok(())
     }
 
+    async fn set_tags(
+        self: Rc<Self>,
+        params: dc::board_poster::SetTagsParams,
+        mut results: dc::board_poster::SetTagsResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let thread_id = read_thread_id(p.get_thread_id()?).map_err(|e| capnp_err(&e))?;
+        let actor_raw = text_str(p.get_actor_id()?).map_err(|e| capnp_err(&e))?;
+        let actor_id = self.pinned_agent_id.clone().unwrap_or_else(|| actor_raw.to_owned());
+        let tags = read_tags(p.get_tags()?).map_err(|e| capnp_err(&e))?;
+        let summary = self.handle.set_tags(thread_id, actor_id, tags).await.map_err(|e| capnp_err(&e))?;
+        write_summary(results.get().init_thread(), &summary);
+        Ok(())
+    }
+
     async fn submit_verdict(
         self: Rc<Self>,
         params: dc::board_poster::SubmitVerdictParams,
@@ -406,7 +421,7 @@ impl dc::board_poster::Server for BoardPosterServer {
             .submit_verdict(NewVerdict {
                 attachment_id,
                 actor_id: self.pinned_agent_id.clone().unwrap_or_else(|| actor_raw.to_owned()),
-                actor_role: from_capnp_role(p.get_actor_role()?),
+                actor_role: self.pinned_role.unwrap_or(from_capnp_role(p.get_actor_role()?)),
                 verdict: from_capnp_verdict_kind(p.get_verdict()?),
                 choice: (!choice_raw.is_empty()).then(|| choice_raw.to_owned()),
                 note: text_str(p.get_note()?).map_err(|e| capnp_err(&e))?.to_owned(),

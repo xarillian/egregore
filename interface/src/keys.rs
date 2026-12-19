@@ -299,6 +299,7 @@ mod tests {
             author_id: "s".to_owned(),
             status: BoardStatus::Open,
             urgency: BoardUrgency::Normal,
+            tags: Vec::new(),
             messages: vec![],
             attachments: payload
                 .into_iter()

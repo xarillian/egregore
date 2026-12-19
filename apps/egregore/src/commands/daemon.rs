@@ -1,11 +1,13 @@
 //! `egregore daemon run` and `egregore daemon pause`: control and run the dispatch and cleanup daemon.
 
+mod live;
+
 use std::env;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -33,7 +35,7 @@ use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
 use egregore_swarm_runtime::herdr::{AeonPlace, HerdrAdapter};
-use egregore_swarm_runtime::sandbox::SandboxHost;
+use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
 use egregore_swarm_runtime::secrets::broker::Startup;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
@@ -41,9 +43,8 @@ use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, Str
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{SwarmHandle, rpc_polling_state, rpc_set_polling_state};
 
-use crate::approvals::{restart_hook, servitor_sandbox};
-use crate::commands::workspace::summon_aeon;
-use crate::credentials::{missing_secret, secret, serve_credentials};
+use crate::commands::workspace::{focus_shown_pane, summon_aeon};
+use crate::credentials::{missing_secret, secret, secrets_file, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
@@ -62,6 +63,10 @@ pub(crate) enum DaemonAction {
     Run(DaemonRunArgs),
     /// Pause a running daemon. The pass in progress stops before its next step.
     Pause(DaemonPauseArgs),
+    /// Stop a running daemon, as `q` in its interface does.
+    Stop,
+    /// Print the running daemon's latest log records.
+    Log(live::DaemonLogArgs),
 }
 
 #[derive(Args)]
@@ -111,6 +116,8 @@ pub(crate) fn handle_daemon(action: DaemonAction) -> Result<ExitCode> {
     match action {
         DaemonAction::Run(args) => handle_run(args),
         DaemonAction::Pause(args) => handle_pause(args.ledger.as_deref()),
+        DaemonAction::Stop => live::handle_stop(),
+        DaemonAction::Log(args) => live::handle_log(&args),
     }
 }
 
@@ -253,7 +260,11 @@ fn run_foreground(
     startup.finish("config", &plural(daemon_cfg.projects.len(), "project configured", "projects configured"))?;
     startup.begin("secrets", "reading secrets")?;
     let mut warnings = startup.read_secrets()?;
-    startup.finish("secrets", "read from secrets.env")?;
+    let source = match secrets_file()? {
+        Some(_) => "read from secrets.env",
+        None => "no secrets.env, so only the environment and keyring",
+    };
+    startup.finish("secrets", source)?;
     startup.begin("projects", "connecting projects")?;
     let loaded = load_runnable_projects(&daemon_cfg, scope)?;
     warnings.extend(unset_optional_secrets(&daemon_cfg, &loaded, secret));
@@ -293,18 +304,20 @@ fn run_foreground(
     };
     let bridge = OperatorBridge::from_config(daemon_cfg.notify.as_ref(), bot_token);
     let db_for_polling = db_path.clone();
-    let restarter = Arc::new(OnceLock::<HerdrAdapter>::new());
+    let resting = shutdown.clone();
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
-        log_hub,
+        log_hub: Arc::clone(&log_hub),
         shutdown: shutdown.clone(),
         list_terminals: Arc::new(|| HerdrAdapter::default().list_terminals()),
         on_polling_change: Some(Arc::new(move |state, updated_at| {
-            open_ledger(Some(&db_for_polling))?.set_daemon_polling_state(state, updated_at)
+            open_ledger(Some(&db_for_polling))?.set_daemon_polling_state(state, updated_at)?;
+            // End the rest between passes, so the loop reports the change now instead of at the next pass.
+            resting.wake();
+            Ok(())
         })),
         send_terminal: Some(Arc::new(|terminal, text| HerdrAdapter::default().send(terminal, text))),
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
-        restart_agent: Some(restart_hook(Arc::clone(&restarter))),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
     let memory_db = oneironautics::log::default_db_path().ok();
@@ -337,8 +350,7 @@ fn run_foreground(
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?
         .with_aeon_place(aeon_place)
         .with_board_sockets(rpc_host.board_sockets())
-        .with_sandbox(servitor_sandbox(sandbox_host, &db_path)?);
-    restarter.get_or_init(|| herdr.clone());
+        .with_sandbox(Sandbox::new(sandbox_host));
     let strata = StrataServer::for_machine()?;
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
     let reconnect =
@@ -371,10 +383,15 @@ fn run_foreground(
         decision_model: &judge,
     };
     startup.begin("aeon", "summoning aeon")?;
-    if face == Face::Interface
-        && let Err(err) = summon_aeon(&daemon_cfg, &deps, &herdr, &start_dir, &cli_help)
-    {
-        startup.warn(&format!("the aeon did not start: {err}"))?;
+    if face == Face::Interface {
+        match summon_aeon(&daemon_cfg, &deps, &herdr, &start_dir, &cli_help) {
+            Err(err) => startup.warn(&format!("the aeon did not start: {err}"))?,
+            Ok(()) => {
+                if let Err(err) = focus_shown_pane(&daemon_cfg, &herdr) {
+                    startup.warn(&format!("the shown pane could not be focused: {err}"))?;
+                }
+            }
+        }
     }
     name_aeon(&mut startup, &herdr)?;
     let mut inhibitor = SystemSleepInhibitor::default();
@@ -387,6 +404,8 @@ fn run_foreground(
     startup.finish("daemon", started)?;
     let paths = Paths { config: config_path.map(Path::to_path_buf), sockets: rpc_host.sockets().clone() };
     let started = log.local_time(now_epoch_secs());
+    // The interface drew every startup record itself, so its log follows only what comes after them.
+    let drawn = log_hub.last_seq();
     let ran = match mode {
         RunMode::Once => run_once_with_context(
             &daemon_cfg,
@@ -410,8 +429,9 @@ fn run_foreground(
                 })
             });
             let fed = watched.is_some().then(|| scope.spawn(|| feed(&paths, &sender, &shutdown)));
-            let log_sub =
-                watched.is_some().then(|| scope.spawn(|| subscribe_logs(&paths.sockets.swarm, &sender, &shutdown)));
+            let log_sub = watched
+                .is_some()
+                .then(|| scope.spawn(|| subscribe_logs(&paths.sockets.swarm, drawn, &sender, &shutdown)));
             let stderr = if watched.is_some() {
                 LoopErrors::Interface(Box::new(InterfaceErrors::new(sender.clone())))
             } else {

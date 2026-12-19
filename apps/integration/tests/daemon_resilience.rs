@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egregore_contracts::SwarmRuntimeState;
+use egregore_contracts::{Slept, SwarmRuntimeState};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
@@ -867,7 +867,10 @@ fn wait_for_next_pass_reports_failed_inhibitor_and_still_wakes_on_slot_freed() {
             interval: Duration::from_secs(300),
             poll_step: Duration::from_secs(30),
             now_epoch_secs: || 1_000,
-            sleep_fn: |d| sleeps.push(d),
+            sleep_fn: |d| {
+                sleeps.push(d);
+                Slept::Through
+            },
             on_step_failure: |call, _err: &Error| failures.push(call),
         },
     );
@@ -905,6 +908,7 @@ fn wait_for_next_pass_counts_unreadable_cooldown_as_cooling_and_wakes_when_it_en
             sleep_fn: |d: Duration| {
                 sleeps.push(d);
                 now_secs.fetch_add(d.as_secs(), Ordering::Relaxed);
+                Slept::Through
             },
             on_step_failure: |call, _err: &Error| failures.push(call),
         },

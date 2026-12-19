@@ -78,12 +78,13 @@ impl OperatorBridge {
         if let Some(discord) = &self.discord {
             send_to_discord(store, discord, &waiting).await?;
         }
-        if let Some(herdr) = &self.herdr
-            && !waiting.is_empty()
-        {
-            herdr.notify_operator()?;
-        }
-        store.set_bridge_cursor(bridge.to_owned(), channel.to_owned(), now.to_string()).await
+        let nudged = match &self.herdr {
+            Some(herdr) if !waiting.is_empty() => herdr.notify_operator(),
+            _ => Ok(()),
+        };
+        store.set_bridge_cursor(bridge.to_owned(), channel.to_owned(), now.to_string()).await?;
+        // Report a failed focus once. Holding the cursor for it would focus the pane for the same threads every pass.
+        nudged
     }
 }
 
@@ -295,6 +296,7 @@ mod tests {
 
     fn thread(id: &str, created_at: u64, unresolved_attachments: u32) -> ThreadSummary {
         ThreadSummary {
+            tags: Vec::new(),
             id: ThreadId::parse(id).expect("thread id"),
             board_id: BoardId::parse("general").expect("board id"),
             author_id: "421-ldthmrgp".to_owned(),
@@ -314,6 +316,7 @@ mod tests {
 
     fn file_request(created_at: u64) -> NewThread {
         NewThread {
+            tags: Vec::new(),
             id: None,
             board_id: BoardId::parse("general").expect("board id"),
             author_id: "421-ldthmrgp".to_owned(),
@@ -325,7 +328,11 @@ mod tests {
             attachments: vec![NewAttachment {
                 id: None,
                 payload: AttachmentPayload::FileRequest {
-                    files: vec![RequestedFile { path: "Cargo.lock".to_owned(), reason: "bump ureq".to_owned() }],
+                    files: vec![RequestedFile {
+                        path: "Cargo.lock".to_owned(),
+                        reason: "bump ureq".to_owned(),
+                        change: None,
+                    }],
                 },
             }],
             created_at,
@@ -431,6 +438,38 @@ mod tests {
         // Assert
         assert!(!focused_on_first_pass);
         assert_eq!(fs::read_to_string(&calls).expect("calls"), "do agent.focus --terminal t9\n");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_failed_focus_is_reported_once_and_not_retried_for_the_same_threads() {
+        // Setup
+        let dir = scratch_dir("focus-fails");
+        let hc = dir.join("hc");
+        let app = dir.join("herdr-app");
+        let calls = dir.join("calls.log");
+        write_executable(&hc, "#!/bin/sh\necho '{\"address\":\"t9\"}'\n").expect("fake hc");
+        write_executable(&app, &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", calls.display())).expect("fake app");
+        let herdr = HerdrBridge::with_bins(
+            HerdrFocusAction::Focus,
+            hc.display().to_string(),
+            app.display().to_string(),
+            "aeon",
+        );
+        let bridge = OperatorBridge { discord: None, herdr: Some(herdr) };
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        bridge.pass(&store, 100, &no_failures).await;
+        store.post_thread(file_request(120)).await.expect("post");
+        let failures = std::cell::RefCell::new(Vec::new());
+        let report = |call: &'static str, _error: &Error| failures.borrow_mut().push(call);
+
+        // Execute
+        bridge.pass(&store, 160, &report).await;
+        bridge.pass(&store, 220, &report).await;
+
+        // Assert
+        assert_eq!(failures.into_inner(), ["announce new board threads"]);
+        assert_eq!(fs::read_to_string(&calls).expect("calls").lines().count(), 1, "the focus ran once");
         drop(fs::remove_dir_all(&dir));
     }
 }

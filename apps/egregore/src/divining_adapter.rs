@@ -73,6 +73,7 @@ impl SpecStore for DiviningSpecStore {
             let thread_title = format!("Spec draft: {} {} — {}", spec.repo, spec.issue, title.trim());
             store
                 .post_thread(&NewThread {
+                    tags: Vec::new(),
                     id: None,
                     board_id,
                     author_id: spec.author_id.clone(),
@@ -160,6 +161,7 @@ impl SpecStore for DiviningSpecStore {
             let board_id = BoardId::parse(&board_slug).map_err(|err| Error::Validation(err.to_string()))?;
             let posted = store
                 .post_thread(&NewThread {
+                    tags: Vec::new(),
                     id: None,
                     board_id,
                     author_id: "factory".to_owned(),

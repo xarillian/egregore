@@ -22,6 +22,9 @@ pub const STAGE_LABEL: &str = "egregore.stage";
 pub const MODEL_LABEL: &str = "egregore.model";
 /// Terminal label carrying the fingerprint of an agent's work.
 pub const FINGERPRINT_LABEL: &str = "egregore.fingerprint";
+/// Terminal label naming the worktree a servitor works in. Only the daemon sets it, since a sandboxed servitor has no
+/// Herdr, so the daemon trusts it to say where an approved change goes.
+pub const WORKTREE_LABEL: &str = "egregore.worktree";
 
 /// Fixed terminal name for the long-lived aeon agent.
 pub const AEON_TERMINAL_NAME: &str = "aeon";
@@ -260,14 +263,6 @@ pub trait HarnessCommandBuilder: fmt::Debug + Send + Sync {
     /// Returns an error if preparing the environment or wrapping the identity fails.
     fn build_agent_command(&self, spec: &AgentLaunchSpec) -> Result<Vec<String>>;
 
-    /// Builds the argv that restarts the agent of `spec` in its latest session, opening with `message` instead of
-    /// the original prompt.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if finding the session, preparing the environment, or wrapping the identity fails.
-    fn build_resumed_agent_command(&self, spec: &AgentLaunchSpec, message: &str) -> Result<Vec<String>>;
-
     /// Builds the argv that starts an aeon terminal for `spec`.
     ///
     /// # Errors
@@ -474,14 +469,24 @@ pub trait SleepInhibitor {
     fn is_active(&self) -> bool;
 }
 
+/// How a sleep handed to [`Controller::rest`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slept {
+    /// The whole duration passed.
+    Through,
+    /// The operator paused or resumed polling first, so the rest should end now.
+    Interrupted,
+}
+
 /// Work the swarm supervision loop hosts, such as the factory. The loop decides when the controller may work. The
 /// controller decides what one pass does and how long to rest after it.
 pub trait Controller {
     /// Runs one pass, holding `inhibitor` while the work it started is still running.
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor);
 
-    /// Waits until the next pass is due through `sleep`, returning early when new work can start sooner.
-    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(std::time::Duration));
+    /// Waits until the next pass is due through `sleep`, returning early when new work can start sooner or when
+    /// `sleep` reports [`Slept::Interrupted`].
+    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(std::time::Duration) -> Slept);
 
     /// Reacts to the maintainer pausing or resuming polling. A paused controller should let the machine sleep.
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor);

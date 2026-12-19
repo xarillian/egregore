@@ -226,6 +226,7 @@ mod tests {
     fn snapshot(id: &str, board: &str, author: &str, urgency: Urgency, last_activity_at: u64) -> ThreadSnapshot {
         ThreadSnapshot {
             summary: ThreadSummary {
+                tags: Vec::new(),
                 id: ThreadId::parse(id).expect("thread id"),
                 board_id: BoardId::parse(board).expect("board id"),
                 author_id: author.to_owned(),

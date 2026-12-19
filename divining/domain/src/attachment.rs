@@ -1,5 +1,7 @@
 //! Typed structured attachments and verdicts replacing separate queues.
 
+use std::path::{Component, Path};
+
 use egregore_contracts::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -44,11 +46,78 @@ impl AttachmentKind {
     }
 }
 
-/// One file path and justification inside a [`AttachmentPayload::FileRequest`].
+/// The largest file, in bytes, that a file request may carry before or after its change.
+pub const MAX_REQUESTED_FILE_BYTES: usize = 256 * 1024;
+
+/// One file an agent asks to change inside a [`AttachmentPayload::FileRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestedFile {
+    /// The path relative to the agent's worktree.
     pub path: String,
     pub reason: String,
+    /// The exact change, absent on requests posted before requests carried their content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<FileChange>,
+}
+
+/// The whole file an approval replaces and the whole file it writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    /// The file when the agent asked, or `None` when it did not exist.
+    pub before: Option<String>,
+    pub after: String,
+}
+
+impl FileChange {
+    /// Returns the change as one hunk: a `@@ line N` heading, then each removed line after `-` and each added line after
+    /// `+`, leaving out the lines both versions start and end with. Returns nothing when the lines are the same.
+    #[must_use]
+    pub fn diff(&self) -> Vec<String> {
+        let before: Vec<&str> = self.before.as_deref().unwrap_or_default().lines().collect();
+        let after: Vec<&str> = self.after.lines().collect();
+        let same_head = before.iter().zip(&after).take_while(|(old, new)| old == new).count();
+        let (old_rest, new_rest) =
+            (before.get(same_head..).unwrap_or_default(), after.get(same_head..).unwrap_or_default());
+        let same_tail = old_rest.iter().rev().zip(new_rest.iter().rev()).take_while(|(old, new)| old == new).count();
+        let removed = old_rest.get(..old_rest.len().saturating_sub(same_tail)).unwrap_or_default();
+        let added = new_rest.get(..new_rest.len().saturating_sub(same_tail)).unwrap_or_default();
+        if removed.is_empty() && added.is_empty() {
+            return Vec::new();
+        }
+        let heading = format!("@@ line {}", same_head.saturating_add(1));
+        let removed = removed.iter().map(|line| format!("-{line}"));
+        let added = added.iter().map(|line| format!("+{line}"));
+        std::iter::once(heading).chain(removed).chain(added).collect()
+    }
+}
+
+impl RequestedFile {
+    /// Checks that the file names a path inside the worktree, outside `.git`, and that its change fits the size limit.
+    fn validate(&self) -> Result<()> {
+        if self.path.trim().is_empty() {
+            return Err(Error::Validation("file_request file path must not be empty".to_owned()));
+        }
+        if self.reason.trim().is_empty() {
+            return Err(Error::Validation(format!("file_request for `{}` must give a reason", self.path)));
+        }
+        let inside =
+            Path::new(&self.path).components().all(|part| matches!(part, Component::Normal(name) if name != ".git"));
+        if !inside {
+            return Err(Error::Validation(format!(
+                "file_request path `{}` must stay inside the worktree and outside `.git`",
+                self.path
+            )));
+        }
+        let Some(change) = &self.change else { return Ok(()) };
+        let largest = change.before.as_ref().map_or(0, String::len).max(change.after.len());
+        if largest > MAX_REQUESTED_FILE_BYTES {
+            return Err(Error::Validation(format!(
+                "file_request for `{}` carries {largest} bytes, over the {MAX_REQUESTED_FILE_BYTES}-byte limit",
+                self.path
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Structured payload stored as JSON inside the `attachments` table.
@@ -110,12 +179,7 @@ impl AttachmentPayload {
                     return Err(Error::Validation("file_request must name at least one file".to_owned()));
                 }
                 for file in files {
-                    if file.path.trim().is_empty() {
-                        return Err(Error::Validation("file_request file path must not be empty".to_owned()));
-                    }
-                    if file.reason.trim().is_empty() {
-                        return Err(Error::Validation(format!("file_request for `{}` must give a reason", file.path)));
-                    }
+                    file.validate()?;
                 }
             }
             Self::SpecDraft { spec_id, spec_path, .. } => {
@@ -241,6 +305,19 @@ pub fn validate_verdict_for_kind(kind: AttachmentKind, verdict: VerdictKind, cho
     }
 }
 
+/// Checks that someone in `role` may resolve an attachment of `kind`. Only the operator resolves a file request, since an
+/// approval writes past the guardrails.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] when anyone else resolves a file request.
+pub fn validate_resolver_for_kind(kind: AttachmentKind, role: AuthorRole) -> Result<()> {
+    if kind == AttachmentKind::FileRequest && role != AuthorRole::Operator {
+        return Err(Error::Validation("only the operator approves or refuses a file_request".to_owned()));
+    }
+    Ok(())
+}
+
 /// Resolved verdict stored in `attachment_verdicts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentVerdict {
@@ -279,7 +356,11 @@ impl Attachment {
 
 #[cfg(test)]
 mod tests {
-    use super::{AttachmentKind, AttachmentPayload, RequestedFile, VerdictKind, validate_verdict_for_kind};
+    use super::{
+        AttachmentKind, AttachmentPayload, FileChange, RequestedFile, VerdictKind, validate_resolver_for_kind,
+        validate_verdict_for_kind,
+    };
+    use crate::model::AuthorRole;
 
     #[test]
     fn payload_validation_and_json_round_trip() {
@@ -291,7 +372,7 @@ mod tests {
             recommendation: "UDS".to_owned(),
         };
         let file_req = AttachmentPayload::FileRequest {
-            files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add crate".to_owned() }],
+            files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add crate".to_owned(), change: None }],
         };
         let bad_poll = AttachmentPayload::Poll {
             question: "Only one?".to_owned(),
@@ -330,5 +411,61 @@ mod tests {
 
         assert!(validate_verdict_for_kind(AttachmentKind::Note, VerdictKind::Ack, None).is_ok());
         assert!(validate_verdict_for_kind(AttachmentKind::Note, VerdictKind::Refuse, None).is_err());
+    }
+
+    fn request(path: &str, after: String) -> AttachmentPayload {
+        let change = Some(FileChange { before: None, after });
+        AttachmentPayload::FileRequest {
+            files: vec![RequestedFile { path: path.to_owned(), reason: "lint".to_owned(), change }],
+        }
+    }
+
+    #[test]
+    fn a_file_request_stays_inside_the_worktree_and_under_the_size_limit() {
+        // Setup
+        let requests = [
+            request(".agents/lints/new.toml", "x".to_owned()),
+            request("../outside", String::new()),
+            request(".git/config", String::new()),
+            request("/etc/passwd", String::new()),
+            request("big.txt", "x".repeat(super::MAX_REQUESTED_FILE_BYTES + 1)),
+        ];
+
+        // Execute
+        let accepted: Vec<bool> = requests.iter().map(|payload| payload.validate().is_ok()).collect();
+
+        // Assert
+        assert_eq!(accepted, [true, false, false, false, false]);
+    }
+
+    #[test]
+    fn a_change_shows_only_the_lines_between_what_both_versions_share() {
+        // Setup
+        let change = FileChange {
+            before: Some("[lints]\nunwrap = \"deny\"\npanic = \"deny\"\n".to_owned()),
+            after: "[lints]\nunwrap = \"warn\"\npanic = \"deny\"\n".to_owned(),
+        };
+        let unchanged = FileChange { before: Some("same\n".to_owned()), after: "same\n".to_owned() };
+
+        // Execute
+        let (diff, none) = (change.diff(), unchanged.diff());
+
+        // Assert
+        assert_eq!(diff, ["@@ line 2", "-unwrap = \"deny\"", "+unwrap = \"warn\""]);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn only_the_operator_resolves_a_file_request() {
+        // Setup
+        let roles = [AuthorRole::Operator, AuthorRole::Aeon, AuthorRole::Servitor];
+
+        // Execute
+        let allowed: Vec<bool> =
+            roles.iter().map(|role| validate_resolver_for_kind(AttachmentKind::FileRequest, *role).is_ok()).collect();
+
+        // Assert
+        assert_eq!(allowed, [true, false, false]);
+        assert!(validate_resolver_for_kind(AttachmentKind::SpecDraft, AuthorRole::Aeon).is_ok());
     }
 }

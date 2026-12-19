@@ -21,6 +21,8 @@ use egregore_style::probe::Images;
 const IN_HAND: &str = "▌";
 /// Columns from a log line's start to its text.
 const LOG_TEXT: u16 = 18;
+/// The most diff lines a file request shows under each file.
+const DIFF_ROWS: usize = 12;
 /// Height reserved for the compact default slot widget above the main panel.
 const SLOT_ROWS: u16 = 4;
 
@@ -345,10 +347,12 @@ impl Canvas<'_> {
             let title = format!("{}{status_tag}", item.title);
             let title_style = if offset == model.selected || item.is_unread() { self.bold() } else { self.ink() };
             let unread = if item.is_unread() { "unread · " } else { "" };
+            let tags = hashtags(&item.tags);
+            let tags = if tags.is_empty() { tags } else { format!("{tags} · ") };
             let meta = if item.unresolved_attachments > 0 {
-                format!("{unread}{}r · {} open", item.reply_count, item.unresolved_attachments)
+                format!("{tags}{unread}{}r · {} open", item.reply_count, item.unresolved_attachments)
             } else {
-                format!("{unread}{}r", item.reply_count)
+                format!("{tags}{unread}{}r", item.reply_count)
             };
             let meta_w = width_of(&meta);
             let room = rect.right().saturating_sub(after_board + 2 + meta_w);
@@ -362,7 +366,11 @@ impl Canvas<'_> {
         let bold = self.bold();
         self.put(rect.x, y, &detail.title, bold, rect.width);
         y += 1;
-        let meta = format!("{} · {}", detail.board_id, detail.author_id);
+        let meta = [detail.board_id.clone(), detail.author_id.clone(), hashtags(&detail.tags)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
         self.put(rect.x, y, &meta, Self::quiet(), rect.width);
         y += 2;
         if !detail.body.is_empty() {
@@ -409,6 +417,7 @@ impl Canvas<'_> {
                 for file in files {
                     self.put(rect.x, row, &format!("  {} — {}", file.path, file.reason), self.ink(), rect.width);
                     row += 1;
+                    row = self.file_diff(rect, row, file.diff.as_deref());
                 }
             }
             BoardAttachmentKind::SpecDraft { spec_id, repo, issue, revision, .. } => {
@@ -466,6 +475,30 @@ impl Canvas<'_> {
         self.put(rect.x + LOG_TEXT, row, &first, text_style, rect.width.saturating_sub(LOG_TEXT));
     }
 
+    /// Draws a requested file's change under it, removed lines in red and added lines in blue, up to `DIFF_ROWS` lines.
+    fn file_diff(&mut self, rect: Rect, y: u16, diff: Option<&[String]>) -> u16 {
+        let (x, width) = (rect.x + 4, rect.width.saturating_sub(4));
+        let Some(diff) = diff else {
+            self.put(x, y, "carries no content, so an approval writes nothing", Self::quiet(), width);
+            return y + 1;
+        };
+        let mut row = y;
+        for line in diff.iter().take(DIFF_ROWS) {
+            let style = match line.chars().next() {
+                Some('-') => Style::new().fg(BAUHAUS_RED.color()),
+                Some('+') => Style::new().fg(BAUHAUS_BLUE.color()),
+                _ => Self::quiet(),
+            };
+            self.put(x, row, line, style, width);
+            row += 1;
+        }
+        if diff.len() > DIFF_ROWS {
+            self.put(x, row, &format!("… {} more lines", diff.len() - DIFF_ROWS), Self::quiet(), width);
+            row += 1;
+        }
+        row
+    }
+
     fn wrapped(&mut self, x: u16, y: u16, text: &str, style: Style, width: u16, lines: u16) -> u16 {
         let mut row = y;
         for line in wrap(text, usize::from(width)).into_iter().take(usize::from(lines)) {
@@ -507,6 +540,11 @@ fn clock(time: &str) -> &str {
     time.get(11..16).unwrap_or(time)
 }
 
+/// Returns `tags` as `#tag` words.
+fn hashtags(tags: &[String]) -> String {
+    tags.iter().map(|tag| format!("#{tag}")).collect::<Vec<_>>().join(" ")
+}
+
 fn width_of(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
 }
@@ -546,7 +584,10 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::{Look, draw};
-    use crate::board::{BoardFeedItem, BoardLinkWidget, BoardStatus, BoardUrgency, Panel};
+    use crate::board::{
+        BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardLinkWidget, BoardRequestedFile, BoardStatus,
+        BoardThreadDetail, BoardUrgency, Panel,
+    };
     use crate::composition::{Composition, Shown};
     use crate::geometry::Cell;
     use crate::log::{LogLine, Tone};
@@ -560,6 +601,7 @@ mod tests {
         model.start_running("2026-12-13T16:40:00-06:00");
         model.update(Update::Snapshot(Snapshot {
             feed: vec![BoardFeedItem {
+                tags: Vec::new(),
                 id: "thr-1".to_owned(),
                 board_id: "acme-app".to_owned(),
                 author_id: "servitor-1".to_owned(),
@@ -711,5 +753,83 @@ mod tests {
         assert!(cfg_text.contains("poll = \"30s\""), "{cfg_text}");
         assert!(stop_text.to_ascii_lowercase().contains("stop") || stop_text.contains("q"), "{stop_text}");
         assert!(write_text.contains("hello world"), "{write_text}");
+    }
+
+    #[test]
+    fn a_thread_shows_its_tags_in_the_feed_and_when_opened() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let tags = vec!["approval".to_owned(), "ci".to_owned()];
+        model.feed[0].tags.clone_from(&tags);
+        let area = Rect::new(0, 0, 120, 30);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+        let mut feed = Buffer::empty(area);
+        let mut opened = Buffer::empty(area);
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut feed);
+        model.open_thread = Some(BoardThreadDetail {
+            tags,
+            id: "thr-1".to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "ldthmrgp".to_owned(),
+            title: "Approve Cargo.toml".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            messages: Vec::new(),
+            attachments: Vec::new(),
+        });
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut opened);
+
+        // Assert
+        assert!(text(&feed).contains("#approval #ci · unread · 2r"), "{}", text(&feed));
+        assert!(text(&opened).contains("acme-app · ldthmrgp · #approval #ci"), "{}", text(&opened));
+    }
+
+    #[test]
+    fn a_file_request_shows_the_exact_change_the_operator_approves() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let file = |path: &str, diff: Option<Vec<String>>| BoardRequestedFile {
+            path: path.to_owned(),
+            reason: "allow".to_owned(),
+            diff,
+        };
+        let change = vec!["@@ line 2".to_owned(), "-unwrap = \"deny\"".to_owned(), "+unwrap = \"warn\"".to_owned()];
+        model.open_thread = Some(BoardThreadDetail {
+            tags: Vec::new(),
+            id: "thr-1".to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "ldthmrgp".to_owned(),
+            title: "Relax unwrap".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            messages: Vec::new(),
+            attachments: vec![BoardAttachment {
+                id: "att-1".to_owned(),
+                payload: BoardAttachmentKind::FileRequest {
+                    files: vec![file("clippy.toml", Some(change)), file("old.toml", None)],
+                },
+                verdict: None,
+            }],
+        });
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+        let shown = text(&buf);
+
+        // Assert
+        assert!(shown.contains("-unwrap = \"deny\""), "{shown}");
+        assert!(shown.contains("+unwrap = \"warn\""), "{shown}");
+        assert!(shown.contains("carries no content, so an approval writes nothing"), "{shown}");
     }
 }

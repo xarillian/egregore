@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use clap::{Args, Subcommand, ValueEnum};
 use egregore_contracts::divining_capnp as dc;
@@ -13,13 +14,14 @@ use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::xdg::{BOARD_SOCKET_ENV, runtime_socket_path};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ProposalDecision,
-    ProposalStatus, RequestedFile, ThreadDetail, ThreadFilter, ThreadSummary, Urgency, VerdictKind, WeightProposal,
+    AttachmentId, AttachmentPayload, AuthorRole, FileChange, NewAttachment, NewReply, NewThread, NewVerdict,
+    ProposalDecision, ProposalStatus, RequestedFile, ThreadDetail, ThreadFilter, ThreadSummary, Urgency, VerdictKind,
+    WeightProposal,
 };
 use egregore_divining_rank::{AttentionSignals, RankedThread, rank};
 use egregore_divining_server::{
     rpc_get_thread, rpc_list_proposals, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply,
-    rpc_resolve_proposal, rpc_search_threads, rpc_submit_verdict,
+    rpc_resolve_proposal, rpc_search_threads, rpc_set_tags, rpc_submit_verdict,
 };
 use egregore_divining_store::{DiviningStore, migrate_from_legacy_ledger};
 use egregore_factory_ledger::SqliteLedger;
@@ -37,6 +39,8 @@ pub(crate) enum BoardAction {
     Post(Box<PostArgs>),
     /// List open or all threads, optionally ranked by the heuristic feed ranker.
     List(ListArgs),
+    /// Replace the tags you gave a thread you started. The board's own tags, such as `approval`, stay.
+    Tag(TagArgs),
     /// Show a thread, its structured attachments/verdicts, and its replies.
     Show(ShowArgs),
     /// Reply to a thread or nested message.
@@ -193,8 +197,8 @@ pub(crate) struct PostArgs {
     /// Recommended poll option.
     #[arg(long, default_value = "")]
     recommendation: String,
-    /// Request approval for one file (PATH REASON; repeatable).
-    #[arg(long = "file", num_args = 2, value_names = ["PATH", "REASON"])]
+    /// Request approval to replace the file at PATH in this worktree with the whole content of NEW_FILE (repeatable).
+    #[arg(long = "file", num_args = 3, value_names = ["PATH", "NEW_FILE", "REASON"])]
     files: Vec<String>,
     /// Spec draft path for review.
     #[arg(long)]
@@ -211,8 +215,24 @@ pub(crate) struct PostArgs {
     /// Additional context for a note or thread.
     #[arg(long, default_value = "")]
     context: String,
+    /// Tag the thread (repeatable): up to 32 lowercase letters, digits, and `-`.
+    #[arg(long = "tag")]
+    tags: Vec<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
+    #[command(flatten)]
+    target: CommonTarget,
+}
+
+#[derive(Args)]
+pub(crate) struct TagArgs {
+    /// Thread identifier.
+    thread_id: String,
+    /// The thread's new tags. Giving none clears the tags you gave it.
+    tags: Vec<String>,
+    /// Who is retagging. An agent's own socket ignores this and acts as the agent.
+    #[arg(long, default_value_t = operator_name())]
+    author: String,
     #[command(flatten)]
     target: CommonTarget,
 }
@@ -228,6 +248,9 @@ pub(crate) struct ListArgs {
     /// Sort threads using the heuristic feed ranker.
     #[arg(long, action = clap::ArgAction::Count)]
     ranked: u8,
+    /// Show only threads with this tag, such as `approval` for the ones waiting on the operator.
+    #[arg(long)]
+    tag: Option<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
     #[command(flatten)]
@@ -361,6 +384,7 @@ pub(crate) fn handle_board(action: BoardAction) -> Result<ExitCode> {
     match action {
         BoardAction::Post(args) => handle_post(&args),
         BoardAction::List(args) => handle_list(&args),
+        BoardAction::Tag(args) => handle_tag(&args),
         BoardAction::Show(args) => handle_show(&args),
         BoardAction::Reply(args) => handle_reply(&args),
         BoardAction::Verdict(args) => handle_verdict(&args),
@@ -465,19 +489,13 @@ fn run_with_rpc<T>(sock: &Path, op: impl AsyncFnOnce(dc::divining_service::Clien
     }))
 }
 
-fn build_post_request(args: &PostArgs, now: u64) -> Result<NewThread> {
+fn build_post_request(args: &PostArgs, now: u64, worktree: &Path) -> Result<NewThread> {
     let board_id = BoardId::parse(&args.board)?;
     let mut attachments = Vec::new();
     let default_title;
 
     if !args.files.is_empty() {
-        let mut files = Vec::new();
-        for pair in args.files.chunks(2) {
-            let [path, reason] = pair else {
-                return Err(Error::Validation("--file takes a path and a reason".to_owned()));
-            };
-            files.push(RequestedFile { path: path.trim().to_owned(), reason: reason.trim().to_owned() });
-        }
+        let files = requested_files(&args.files, worktree)?;
         let count = files.len();
         default_title = format!("Approve changes to {count} {}", if count == 1 { "file" } else { "files" });
         attachments.push(NewAttachment { id: None, payload: AttachmentPayload::FileRequest { files } });
@@ -520,6 +538,7 @@ fn build_post_request(args: &PostArgs, now: u64) -> Result<NewThread> {
     let title = args.title.as_deref().unwrap_or(&default_title).trim().to_owned();
     let body = if args.body.trim().is_empty() { args.context.clone() } else { args.body.clone() };
     Ok(NewThread {
+        tags: args.tags.clone(),
         id: None,
         board_id,
         author_id: args.author.clone(),
@@ -533,8 +552,42 @@ fn build_post_request(args: &PostArgs, now: u64) -> Result<NewThread> {
     })
 }
 
+/// Returns the file changes `--file` names: each worktree file as it is now, and the whole content proposed for it.
+fn requested_files(triples: &[String], worktree: &Path) -> Result<Vec<RequestedFile>> {
+    triples
+        .chunks(3)
+        .map(|triple| {
+            let [path, new_file, reason] = triple else {
+                return Err(Error::Validation(
+                    "--file takes a path, a file with its new content, and a reason".to_owned(),
+                ));
+            };
+            let path = path.trim();
+            let before = match fs::read_to_string(worktree.join(path)) {
+                Ok(text) => Some(text),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                Err(err) => return Err(Error::Validation(format!("cannot read `{path}` in this worktree: {err}"))),
+            };
+            let after = fs::read_to_string(new_file)
+                .map_err(|err| Error::Validation(format!("cannot read the new content in `{new_file}`: {err}")))?;
+            let change = Some(FileChange { before, after });
+            Ok(RequestedFile { path: path.to_owned(), reason: reason.trim().to_owned(), change })
+        })
+        .collect()
+}
+
+/// Returns the top of the git worktree the command runs in, which a file request's paths are relative to.
+fn worktree_root() -> Result<PathBuf> {
+    let output = Command::new("git").args(["rev-parse", "--show-toplevel"]).output()?;
+    if !output.status.success() {
+        return Err(Error::Validation("--file needs to run inside the git worktree that holds the files".to_owned()));
+    }
+    Ok(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
+}
+
 fn handle_post(args: &PostArgs) -> Result<ExitCode> {
-    let req = build_post_request(args, now_epoch_secs())?;
+    let worktree = if args.files.is_empty() { PathBuf::new() } else { worktree_root()? };
+    let req = build_post_request(args, now_epoch_secs(), &worktree)?;
     let detail = match select_transport(&args.target)? {
         Transport::Rpc(sock) => run_with_rpc(&sock, |svc| async move { rpc_post_thread(&svc, &req).await })?,
         Transport::Direct(db) => DiviningStore::open(&db)?.post_thread(&req)?,
@@ -571,6 +624,8 @@ fn handle_list(args: &ListArgs) -> Result<ExitCode> {
                 rank(&snaps, &signals, &weights.weights, now)
             }
         };
+        let ranked: Vec<RankedThread> =
+            ranked.into_iter().filter(|r| tagged(&r.summary, args.tag.as_deref())).collect();
         return print_ranked(&ranked, args.format);
     }
 
@@ -580,7 +635,30 @@ fn handle_list(args: &ListArgs) -> Result<ExitCode> {
         }
         Transport::Direct(db) => DiviningStore::open(&db)?.list_threads(board_id.as_ref(), filter)?,
     };
+    let threads: Vec<ThreadSummary> = threads.into_iter().filter(|t| tagged(t, args.tag.as_deref())).collect();
     print_summaries(&threads, args.format)
+}
+
+/// Returns whether `thread` carries `tag`, or `true` when no tag is asked for.
+fn tagged(thread: &ThreadSummary, tag: Option<&str>) -> bool {
+    tag.is_none_or(|tag| thread.tags.iter().any(|has| has == tag))
+}
+
+fn handle_tag(args: &TagArgs) -> Result<ExitCode> {
+    let tid = ThreadId::parse(&args.thread_id)?;
+    let summary = match select_transport(&args.target)? {
+        Transport::Rpc(sock) => {
+            run_with_rpc(&sock, |svc| async move { rpc_set_tags(&svc, &tid, &args.author, &args.tags).await })?
+        }
+        Transport::Direct(db) => DiviningStore::open(&db)?.set_tags(&tid, &args.author, &args.tags)?,
+    };
+    writeln!(io::stdout().lock(), "{} {}", summary.id, hashtags(&summary.tags))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Returns `tags` as `#tag` words.
+fn hashtags(tags: &[String]) -> String {
+    tags.iter().map(|tag| format!("#{tag}")).collect::<Vec<_>>().join(" ")
 }
 
 fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
@@ -598,6 +676,9 @@ fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
             let s = &detail.summary;
             writeln!(out, "{} [{}|{}] ({}) {}", s.id, s.board_id, s.status.as_str(), s.urgency.as_str(), s.title)?;
             writeln!(out, "Author: {} ({})", s.author_id, s.author_role.as_str())?;
+            if !s.tags.is_empty() {
+                writeln!(out, "Tags: {}", hashtags(&s.tags))?;
+            }
             if let Some(parent) = &s.parent_ref {
                 writeln!(out, "Ref: {parent}")?;
             }
@@ -605,7 +686,21 @@ fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
                 writeln!(out, "Body: {}", s.body.trim())?;
             }
             for att in &detail.attachments {
-                writeln!(out, "Attachment {} ({}): {}", att.id, att.kind.as_str(), att.payload_json)?;
+                if let Ok(AttachmentPayload::FileRequest { files }) = att.decode_payload() {
+                    writeln!(out, "Attachment {} ({}):", att.id, att.kind.as_str())?;
+                    for file in files {
+                        writeln!(out, "  {}: {}", file.path, file.reason)?;
+                        let diff = file.change.as_ref().map_or_else(
+                            || vec!["carries no content, so an approval writes nothing".to_owned()],
+                            FileChange::diff,
+                        );
+                        for line in diff {
+                            writeln!(out, "    {line}")?;
+                        }
+                    }
+                } else {
+                    writeln!(out, "Attachment {} ({}): {}", att.id, att.kind.as_str(), att.payload_json)?;
+                }
                 if let Some(v) = &att.verdict {
                     let choice = v.choice.as_deref().unwrap_or("");
                     writeln!(out, "  Verdict: {} {choice} by {} ({})", v.verdict.as_str(), v.actor_id, v.note)?;
@@ -665,6 +760,7 @@ fn handle_verdict(args: &VerdictArgs) -> Result<ExitCode> {
 fn handle_record(args: &RecordArgs) -> Result<ExitCode> {
     let now = now_epoch_secs();
     let req = NewThread {
+        tags: Vec::new(),
         id: None,
         board_id: BoardId::parse(&args.board)?,
         author_id: "aeon".to_owned(),
@@ -772,14 +868,15 @@ fn print_summaries(threads: &[ThreadSummary], format: OutputFormat) -> Result<Ex
             for t in threads {
                 writeln!(
                     out,
-                    "{} [{}|{}] ({}) {} (replies={}, open_att={})",
+                    "{} [{}|{}] ({}) {} (replies={}, open_att={}) {}",
                     t.id,
                     t.board_id,
                     t.status.as_str(),
                     t.urgency.as_str(),
                     t.title,
                     t.reply_count,
-                    t.unresolved_attachments
+                    t.unresolved_attachments,
+                    hashtags(&t.tags)
                 )?;
             }
         }
@@ -840,6 +937,7 @@ struct SummaryView {
     parent_ref: Option<String>,
     reply_count: u32,
     unresolved_attachments: u32,
+    tags: Vec<String>,
 }
 
 impl SummaryView {
@@ -856,6 +954,7 @@ impl SummaryView {
             parent_ref: s.parent_ref.clone(),
             reply_count: s.reply_count,
             unresolved_attachments: s.unresolved_attachments,
+            tags: s.tags.clone(),
         }
     }
 }
@@ -920,4 +1019,49 @@ struct AttachmentView {
     verdict: Option<String>,
     choice: Option<String>,
     note: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use egregore_divining_domain::FileChange;
+
+    use super::requested_files;
+
+    #[test]
+    fn a_file_request_carries_the_worktree_file_and_the_whole_proposed_file() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-board-file-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(dir.join("wt/.github")).expect("worktree");
+        fs::write(dir.join("wt/.github/ci.yml"), "on: push\n").expect("current");
+        fs::write(dir.join("ci.yml"), "on: [push, pull_request]\n").expect("proposed");
+        fs::write(dir.join("lint.toml"), "deny = true\n").expect("proposed new");
+        let proposed = |name: &str| dir.join(name).display().to_string();
+        let triples =
+            [".github/ci.yml", &proposed("ci.yml"), "run on PRs", "lint.toml", &proposed("lint.toml"), "new lint"]
+                .map(str::to_owned);
+
+        // Execute
+        let files = requested_files(&triples, &dir.join("wt")).expect("files");
+
+        // Assert
+        let changes: Vec<(&str, Option<FileChange>)> =
+            files.iter().map(|f| (f.path.as_str(), f.change.clone())).collect();
+        assert_eq!(
+            changes,
+            [
+                (
+                    ".github/ci.yml",
+                    Some(FileChange {
+                        before: Some("on: push\n".to_owned()),
+                        after: "on: [push, pull_request]\n".to_owned()
+                    })
+                ),
+                ("lint.toml", Some(FileChange { before: None, after: "deny = true\n".to_owned() })),
+            ]
+        );
+        drop(fs::remove_dir_all(&dir));
+    }
 }

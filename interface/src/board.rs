@@ -49,6 +49,7 @@ pub struct BoardFeedItem {
     pub urgency: BoardUrgency,
     pub reply_count: u32,
     pub unresolved_attachments: u32,
+    pub tags: Vec<String>,
     pub last_activity_at: u64,
     pub score: f64,
     /// When the operator last read the thread, or 0 if they never have.
@@ -83,6 +84,8 @@ pub struct BoardMessage {
 pub struct BoardRequestedFile {
     pub path: String,
     pub reason: String,
+    /// The change as diff lines, or `None` for a request that carries no content, which an approval cannot apply.
+    pub diff: Option<Vec<String>>,
 }
 
 /// Typed structured attachment attached to a thread.
@@ -150,6 +153,7 @@ pub struct BoardThreadDetail {
     pub body: String,
     pub status: BoardStatus,
     pub urgency: BoardUrgency,
+    pub tags: Vec<String>,
     pub messages: Vec<BoardMessage>,
     pub attachments: Vec<BoardAttachment>,
 }

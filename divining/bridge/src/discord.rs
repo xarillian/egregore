@@ -4,7 +4,7 @@ use std::fmt;
 use std::time::Duration;
 
 use egregore_contracts::error::{Error, Result};
-use egregore_divining_domain::{Attachment, AttachmentPayload, ThreadSummary};
+use egregore_divining_domain::{Attachment, AttachmentPayload, FileChange, ThreadSummary};
 use serde::Deserialize;
 
 const DEFAULT_DISCORD_API_BASE: &str = "https://discord.com/api/v10";
@@ -195,6 +195,7 @@ pub fn format_thread_notification(summary: &ThreadSummary, attachments: &[Attach
                 AttachmentPayload::FileRequest { files } => {
                     for file in files {
                         lines.push(format!("File: {} ({})", file.path, file.reason));
+                        lines.extend(change_lines(file.change.as_ref()));
                     }
                     lines.push(format!("Reply `approve|refuse [note]` or `#{}`.", summary.id));
                 }
@@ -263,6 +264,24 @@ struct DiscordMessageReference {
     message_id: Option<String>,
 }
 
+/// The most diff lines a Discord notice shows for one requested file.
+const DIFF_LINES: usize = 12;
+
+/// Returns a requested file's change as a fenced diff block, cut to `DIFF_LINES` lines.
+fn change_lines(change: Option<&FileChange>) -> Vec<String> {
+    let Some(change) = change else {
+        return vec!["(no content, so an approval writes nothing)".to_owned()];
+    };
+    let diff = change.diff();
+    let mut lines = vec!["```diff".to_owned()];
+    lines.extend(diff.iter().take(DIFF_LINES).cloned());
+    if diff.len() > DIFF_LINES {
+        lines.push(format!("… {} more lines", diff.len() - DIFF_LINES));
+    }
+    lines.push("```".to_owned());
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use egregore_contracts::ids::{BoardId, ThreadId};
@@ -270,12 +289,15 @@ mod tests {
         Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AuthorRole, ThreadStatus, ThreadSummary, Urgency,
     };
 
-    use super::{DISCORD_CONTENT_LIMIT, format_thread_notification, truncate_chars};
+    use egregore_divining_domain::FileChange;
+
+    use super::{DIFF_LINES, DISCORD_CONTENT_LIMIT, change_lines, format_thread_notification, truncate_chars};
 
     #[test]
     fn formats_thread_notification_and_truncates_utf8_safely() {
         // Setup
         let summary = ThreadSummary {
+            tags: Vec::new(),
             id: ThreadId::parse("thr-4").expect("tid"),
             board_id: BoardId::parse("acme").expect("bid"),
             author_id: "servitor".to_owned(),
@@ -338,6 +360,7 @@ mod tests {
             body: "Need guardrail access".to_owned(),
             status: ThreadStatus::Open,
             urgency: Urgency::Blocking,
+            tags: Vec::new(),
             parent_ref: None,
             created_at: 100,
             updated_at: 100,
@@ -354,6 +377,7 @@ mod tests {
                 files: vec![egregore_divining_domain::RequestedFile {
                     path: ".github/workflows/mutants.yml".to_owned(),
                     reason: "add pr diff".to_owned(),
+                    change: None,
                 }],
             }
             .to_json()
@@ -409,6 +433,7 @@ mod tests {
             body: String::new(),
             status: ThreadStatus::Open,
             urgency: Urgency::Normal,
+            tags: Vec::new(),
             parent_ref: None,
             created_at: 1,
             updated_at: 1,
@@ -436,5 +461,24 @@ mod tests {
         assert!(json_err.expect_err("json").to_string().contains("invalid Discord"));
         assert!(dm_err.expect_err("500").to_string().contains("500"));
         assert!(post_err.expect_err("502").to_string().contains("502"));
+    }
+
+    #[test]
+    fn a_long_change_shows_its_first_lines_and_how_many_more_there_are() {
+        // Setup
+        let after: String = (0..20).map(|n| format!("rule {n}\n")).collect();
+        let change = FileChange { before: None, after };
+
+        // Execute
+        let (lines, legacy) = (change_lines(Some(&change)), change_lines(None));
+
+        // Assert
+        assert_eq!(lines.first().map(String::as_str), Some("```diff"));
+        assert_eq!(
+            lines.get(DIFF_LINES + 1).map(String::as_str),
+            Some("… 9 more lines"),
+            "a heading and 20 added lines"
+        );
+        assert_eq!(legacy, ["(no content, so an approval writes nothing)"]);
     }
 }

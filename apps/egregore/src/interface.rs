@@ -19,7 +19,7 @@ use egregore_contracts::operator_name;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_contracts::{LogBlock, StructuredLog, swarm_capnp as sc};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, NewEngagementEvent, NewReply, NewVerdict,
+    AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, FileChange, NewEngagementEvent, NewReply, NewVerdict,
     ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
@@ -51,6 +51,7 @@ use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
 use crate::agent_sockets::{self, serve_agent_sockets};
+use crate::approvals::ApprovalWriter;
 use crate::board_relay::BoardRelay;
 use crate::credentials::{hold_secrets, unlock_prompts};
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
@@ -113,7 +114,10 @@ impl DaemonRpcHost {
         let sockets_log = Arc::clone(log);
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let list_terminals = Arc::clone(&swarm_handle.list_terminals);
-        let restart_agent = swarm_handle.restart_agent.clone();
+        let approval_parts = {
+            let log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
+            (Arc::clone(&swarm_handle.list_terminals), log)
+        };
         let relay_parts = swarm_handle.send_terminal.clone().map(|send| {
             let log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
             (Arc::clone(&swarm_handle.list_terminals), send, log)
@@ -139,12 +143,12 @@ impl DaemonRpcHost {
                     let (relay_stop, relay_stopped) = oneshot::channel::<()>();
                     let relay_task = relay_parts.map(|(list, send, log)| {
                         let relay = BoardRelay::new(divining_handle.clone(), list, send, log);
-                        let relay = match restart_agent {
-                            Some(restart) => relay.with_restart(restart),
-                            None => relay,
-                        };
                         tokio::task::spawn_local(relay.run(relay_stopped))
                     });
+                    let (approvals_stop, approvals_stopped) = oneshot::channel::<()>();
+                    let (approval_terminals, approval_log) = approval_parts;
+                    let writer = ApprovalWriter::new(divining_handle.clone(), approval_terminals, approval_log);
+                    let approvals_task = tokio::task::spawn_local(writer.run(approvals_stopped));
                     let (sockets_stop, sockets_stopped) = oneshot::channel::<()>();
                     let sockets_task = tokio::task::spawn_local(serve_agent_sockets(
                         divining_handle.clone(),
@@ -229,6 +233,10 @@ impl DaemonRpcHost {
                     if let Some(relay_task) = relay_task {
                         drop(relay_task.await);
                     }
+                    if approvals_stop.send(()).is_err() {
+                        // The writer ended on its own and logged why.
+                    }
+                    drop(approvals_task.await);
                     if let Some(task) = dream_task {
                         task.abort();
                         drop(task.await);
@@ -559,7 +567,7 @@ pub(crate) struct Paths {
 }
 
 /// Subscribes to `swarm.sock` `LogStream` and forwards live [`egregore_contracts::LogRecord`]s into the TUI update channel.
-pub(crate) fn subscribe_logs(swarm_socket: &Path, updates: &Sender<Update>, shutdown: &ShutdownSignal) {
+pub(crate) fn subscribe_logs(swarm_socket: &Path, after_seq: u64, updates: &Sender<Update>, shutdown: &ShutdownSignal) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return;
     };
@@ -570,8 +578,8 @@ pub(crate) fn subscribe_logs(swarm_socket: &Path, updates: &Sender<Update>, shut
         let Ok((service, task)) = connect_uds::<sc::swarm_service::Client>(&sock).await else {
             return;
         };
-        let sink: sc::log_sink::Client = capnp_rpc::new_client(UiLogSink { tx, seen: RefCell::new(0) });
-        if rpc_subscribe_logs(&service, 0, sink).await.is_ok() {
+        let sink: sc::log_sink::Client = capnp_rpc::new_client(UiLogSink { tx, seen: RefCell::new(after_seq) });
+        if rpc_subscribe_logs(&service, after_seq, sink).await.is_ok() {
             while !shutdown.requested() {
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
@@ -817,6 +825,7 @@ fn to_board_feed_item(r: &RankedThread) -> BoardFeedItem {
         urgency: to_board_urgency(r.summary.urgency),
         reply_count: r.summary.reply_count,
         unresolved_attachments: r.summary.unresolved_attachments,
+        tags: r.summary.tags.clone(),
         last_activity_at: r.summary.last_activity_at,
         score: r.score,
         read_at: r.read_at.unwrap_or(0),
@@ -832,6 +841,7 @@ fn to_board_thread_detail(d: &ThreadDetail) -> BoardThreadDetail {
         body: d.summary.body.clone(),
         status: to_board_status(d.summary.status),
         urgency: to_board_urgency(d.summary.urgency),
+        tags: d.summary.tags.clone(),
         messages: d
             .messages
             .iter()
@@ -851,7 +861,11 @@ fn to_board_thread_detail(d: &ThreadDetail) -> BoardThreadDetail {
                     AttachmentPayload::FileRequest { files } => BoardAttachmentKind::FileRequest {
                         files: files
                             .into_iter()
-                            .map(|f| BoardRequestedFile { path: f.path, reason: f.reason })
+                            .map(|f| BoardRequestedFile {
+                                diff: f.change.as_ref().map(FileChange::diff),
+                                path: f.path,
+                                reason: f.reason,
+                            })
                             .collect(),
                     },
                     AttachmentPayload::SpecDraft { repo, issue, episode, spec_id, revision, commit_sha, .. } => {

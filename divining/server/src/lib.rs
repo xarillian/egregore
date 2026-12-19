@@ -15,7 +15,7 @@ pub use capabilities::{
 pub use client::{
     rpc_ack_events, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals, rpc_list_threads,
     rpc_post_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_resolve_proposal, rpc_revise_spec,
-    rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_submit_verdict, rpc_subscribe_since,
+    rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since,
 };
 pub use worker::StoreHandle;
 
@@ -43,7 +43,7 @@ mod tests {
     use super::{
         BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
         feed_viewer_client, rank_weight_proposer_client, rpc_get_thread, rpc_list_threads, rpc_post_thread,
-        rpc_ranked_feed, rpc_submit_verdict, spawn_agent_uds_server, spawn_divining_uds_server,
+        rpc_ranked_feed, rpc_set_tags, rpc_submit_verdict, spawn_agent_uds_server, spawn_divining_uds_server,
         thread_subscription_client,
     };
     use crate::wire::{
@@ -77,6 +77,7 @@ mod tests {
 
     fn sample_new_thread(board: &str, title: &str) -> NewThread {
         NewThread {
+            tags: Vec::new(),
             id: None,
             board_id: BoardId::parse(board).expect("board"),
             author_id: "servitor-1".to_owned(),
@@ -88,7 +89,11 @@ mod tests {
             attachments: vec![NewAttachment {
                 id: None,
                 payload: AttachmentPayload::FileRequest {
-                    files: vec![RequestedFile { path: "src/lib.rs".to_owned(), reason: "refactor".to_owned() }],
+                    files: vec![RequestedFile {
+                        path: "src/lib.rs".to_owned(),
+                        reason: "refactor".to_owned(),
+                        change: None,
+                    }],
                 },
             }],
             created_at: 10_000,
@@ -228,6 +233,80 @@ mod tests {
         assert!(verdict_refused, "a servitor cannot approve its own request");
         let (mine, theirs) = (posted.summary.id.to_string(), other.summary.id.to_string());
         assert_eq!(heard, [theirs.clone(), mine.clone(), mine, theirs], "both posts, then both replies");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn the_aeon_cannot_approve_a_file_request_by_claiming_the_operator_role() {
+        // Setup
+        let dir = temp_socket_dir("aeon-verdict");
+        let sock = dir.join("aeon.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let asked = handle.post_thread(sample_new_thread("acme", "May I edit CI?")).await.expect("request");
+        let local = LocalSet::new();
+
+        // Execute
+        let refused = local
+            .run_until(async {
+                let server = spawn_agent_uds_server(&sock, handle.clone(), BoardIdentity::aeon("aeon".to_owned()))
+                    .expect("serve");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
+                let verdict = NewVerdict {
+                    attachment_id: asked.attachments[0].id.clone(),
+                    actor_id: "xarillian".to_owned(),
+                    actor_role: AuthorRole::Operator,
+                    verdict: VerdictKind::Approve,
+                    choice: None,
+                    note: String::new(),
+                    message_id: None,
+                    resolved_at: 10_050,
+                };
+                let refused = rpc_submit_verdict(&service, &verdict).await;
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                refused
+            })
+            .await;
+
+        // Assert
+        assert!(refused.is_err_and(|err| err.to_string().contains("only the operator")));
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn an_agent_retags_only_its_own_threads_whoever_it_claims_to_be() {
+        // Setup
+        let dir = temp_socket_dir("tags");
+        let sock = dir.join("421-ldthmrgp.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let mut mine = sample_new_thread("acme", "Mine");
+        mine.author_id = "421-ldthmrgp".to_owned();
+        let mine = handle.post_thread(mine).await.expect("mine");
+        let theirs = handle.post_thread(sample_new_thread("acme", "Theirs")).await.expect("theirs");
+        let local = LocalSet::new();
+
+        // Execute
+        let (retagged, refused) = local
+            .run_until(async {
+                let identity = BoardIdentity::servitor("421-ldthmrgp".to_owned());
+                let server = spawn_agent_uds_server(&sock, handle.clone(), identity).expect("serve");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
+                let tags = ["ci".to_owned()];
+                let retagged = rpc_set_tags(&service, &mine.summary.id, "anyone", &tags).await;
+                let refused = rpc_set_tags(&service, &theirs.summary.id, "servitor-1", &tags).await;
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (retagged, refused)
+            })
+            .await;
+
+        // Assert
+        assert_eq!(retagged.expect("own thread").tags, ["approval", "ci"]);
+        assert!(refused.is_err(), "the socket acts as its agent, not as the name it sends");
         drop(fs::remove_dir_all(&dir));
     }
 
@@ -579,6 +658,7 @@ mod tests {
                         title: "Spec review".to_owned(),
                         body: "Review v1".to_owned(),
                         urgency: Urgency::Normal,
+                        tags: Vec::new(),
                         parent_ref: Some("acme/app#7".to_owned()),
                         attachments: vec![NewAttachment {
                             id: None,

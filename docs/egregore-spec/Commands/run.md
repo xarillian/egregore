@@ -1,14 +1,22 @@
 ---
-summary: Starts or pauses the dispatch and cleanup daemon, and decides which projects it polls.
+summary: Starts, pauses, and stops the dispatch and cleanup daemon, prints its log, and decides which projects it polls.
 tags: [egregore/commands]
 ---
-# daemon run and daemon pause
+# daemon run, pause, stop, and log
 
 Usage:
 - `egregore daemon run [--once] [--paused] [--foreground] [--all] [--interval-secs <N>] [--config <path>] [--ledger <path>]`
 - `egregore daemon pause [--ledger <path>]`
+- `egregore daemon stop`
+- `egregore daemon log [--limit <N>] [--follow]`
 
 Local dispatch and cleanup daemon. The machine config (`~/.config/egregore/config.toml`, or `--config`) supplies harnesses, role pools, schedule, and decision models wherever the daemon starts.
+
+## Stopping and reading the log
+
+`egregore daemon stop` asks the daemon serving `swarm.sock` to stop, as `q` in the [[Daemon interface]] does. The daemon finishes the step in progress first. Without a running daemon, the command says so and exits 0. Agents the daemon launched, the aeon included, keep running.
+
+`egregore daemon log` prints the running daemon's latest log records, 50 by default, one per line as `<timestamp> <verb> <sentences>`. `--follow` keeps printing new records until the daemon stops. Without a running daemon, the command exits 1.
 
 ## Standby and polling lifecycle
 
