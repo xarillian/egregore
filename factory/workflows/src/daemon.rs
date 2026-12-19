@@ -20,8 +20,8 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, PassTally};
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    ClassifierBackend, CodeForge, DaemonPollingState, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
-    MirrorStore, NamedTab, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WorktreeManager,
+    ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore, MirrorStore,
+    NamedTab, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use crate::aeon::{AeonSite, ensure_aeon_running, prompt_aeon_watch};
@@ -30,6 +30,7 @@ use crate::digest::{DigestDelivery, send_due_digest};
 use crate::prompts::{AeonPresence, KickoffContext, assemble_kickoff_prompt, assemble_spec_prompt};
 use crate::status::ProjectOutlook;
 
+mod controller;
 mod executor;
 mod failed_runs;
 pub mod mirror;
@@ -37,6 +38,7 @@ mod observations;
 mod roster;
 mod verdict_handover;
 
+pub use controller::{ControllerOptions, FactoryController};
 pub use mirror::{InMemoryMirrorStore, ReadPolicy, observe_world};
 pub use roster::{ConnectProject, ManifestRoster, OwnedProject, ProjectRoster};
 
@@ -445,28 +447,6 @@ pub fn log_failure<T>(log: &dyn DaemonLog, repo: Option<&RepoId>, call: &str, re
 
 pub use crate::time::regina_hour;
 
-/// Clock, sleep, digest, stop-condition, and stderr hooks for [`run_loop`].
-pub struct LoopOptions<N, S, D, C, W> {
-    pub interval: Duration,
-    pub poll_step: Duration,
-    pub standby_step: Duration,
-    pub now_epoch_secs: N,
-    pub sleep_fn: S,
-    pub connect_digest: D,
-    pub keep_running: C,
-    pub stderr: W,
-}
-
-impl<N, S, D, C, W> fmt::Debug for LoopOptions<N, S, D, C, W> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoopOptions")
-            .field("interval", &self.interval)
-            .field("poll_step", &self.poll_step)
-            .field("standby_step", &self.standby_step)
-            .finish_non_exhaustive()
-    }
-}
-
 /// Executes a single strict daemon pass, updates the sleep inhibitor, and sends a due digest.
 ///
 /// # Errors
@@ -527,152 +507,6 @@ where
             drop(record_pass_failure(deps.log, took_secs, None));
             Err(err)
         }
-    }
-}
-
-/// Runs continuous best-effort daemon passes until `options.keep_running` returns `false`.
-///
-/// Survives pass, sleep inhibitor, digest, and daemon log errors by logging each failure (falling back to
-/// `options.stderr` when the log fails) and sleeping until the next interval. A failed step of the inter-pass wait is
-/// logged the same way, and the wait goes on with its next step.
-pub fn run_loop<N, S, D, C, W>(
-    config: &DaemonConfig,
-    projects: &[ProjectHandle<'_>],
-    deps: &DaemonDeps<'_>,
-    inhibitor: &mut dyn SleepInhibitor,
-    options: LoopOptions<N, S, D, C, W>,
-) where
-    N: FnMut() -> u64,
-    S: FnMut(Duration),
-    D: FnMut() -> Option<DigestDelivery>,
-    C: FnMut() -> bool,
-    W: Write,
-{
-    run_loop_with_context(config, &mut { projects }, deps, inhibitor, options, &PassContext::default());
-}
-
-/// Runs continuous best-effort daemon passes with explicit aeon/reply context until `options.keep_running` returns
-/// `false`, bringing `projects` up to date before each pass.
-pub fn run_loop_with_context<N, S, D, C, W>(
-    config: &DaemonConfig,
-    projects: &mut dyn ProjectRoster,
-    deps: &DaemonDeps<'_>,
-    inhibitor: &mut dyn SleepInhibitor,
-    mut options: LoopOptions<N, S, D, C, W>,
-    context: &PassContext<'_>,
-) where
-    N: FnMut() -> u64,
-    S: FnMut(Duration),
-    D: FnMut() -> Option<DigestDelivery>,
-    C: FnMut() -> bool,
-    W: Write,
-{
-    let mut paused_logged = false;
-    loop {
-        match deps.ledger.daemon_polling_state() {
-            Ok(DaemonPollingState::Paused) => {
-                if let Err(err) = update_sleep_inhibitor(inhibitor, 0) {
-                    log_loop_failure(deps.log, &mut options.stderr, "release sleep inhibitor", &err);
-                }
-                if !paused_logged {
-                    record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonPaused);
-                    paused_logged = true;
-                }
-                if !(options.keep_running)() {
-                    break;
-                }
-                (options.sleep_fn)(options.standby_step);
-                continue;
-            }
-            Ok(DaemonPollingState::Polling) => {
-                if paused_logged {
-                    record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonResumed);
-                    paused_logged = false;
-                }
-            }
-            Err(err) => {
-                log_loop_failure(deps.log, &mut options.stderr, "read daemon polling state", &err);
-                if !(options.keep_running)() {
-                    break;
-                }
-                (options.sleep_fn)(options.standby_step);
-                continue;
-            }
-        }
-        projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
-        let handles = projects.handles();
-        let started_at = (options.now_epoch_secs)();
-        let hour = regina_hour(started_at);
-        let pass_log = PassLog::new(deps.log);
-        let pass_deps = DaemonDeps { log: &pass_log, ..*deps };
-        let loop_context = PassContext { policy: ReadPolicy::BestEffort, ..*context };
-        let pass_result = run_pass_with_context(config, &handles, &pass_deps, hour, started_at, &loop_context);
-        let initial_active_runs = match pass_result {
-            Ok(summary) => {
-                if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {
-                    log_loop_failure(deps.log, &mut options.stderr, "hold sleep inhibitor", &err);
-                }
-                if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
-                    log_loop_failure(deps.log, &mut options.stderr, "send digest", &err);
-                }
-                let finished_at = (options.now_epoch_secs)();
-                let next_pass_at = finished_at.saturating_add(options.interval.as_secs());
-                record_or_stderr(
-                    deps.log,
-                    &mut options.stderr,
-                    &DaemonEvent::PassFinished {
-                        tally: summary.tally(),
-                        took_secs: finished_at.saturating_sub(started_at),
-                        next_pass_at: Some(next_pass_at),
-                        outlook: &summary.outlook,
-                    },
-                );
-                summary.active_runs
-            }
-            Err(pass_err) => {
-                if pass_log.write_failed.load(Ordering::Relaxed) {
-                    // The daemon log itself failed, so stderr is the only remaining channel.
-                    drop(writeln!(options.stderr, "Daemon log write failed: {pass_err}"));
-                } else if !pass_log.call_failed_logged.load(Ordering::Relaxed) {
-                    log_loop_failure(deps.log, &mut options.stderr, "run pass", &pass_err);
-                }
-                let active_runs = if pass_log.list_terminals_failed.load(Ordering::Relaxed) {
-                    0
-                } else {
-                    reconcile_inhibitor_after_failure(deps, inhibitor, &mut options.stderr)
-                };
-                let finished_at = (options.now_epoch_secs)();
-                let next_pass_at = finished_at.saturating_add(options.interval.as_secs());
-                record_or_stderr(
-                    deps.log,
-                    &mut options.stderr,
-                    &DaemonEvent::PassFailed {
-                        took_secs: finished_at.saturating_sub(started_at),
-                        next_pass_at: Some(next_pass_at),
-                    },
-                );
-                active_runs
-            }
-        };
-
-        if !(options.keep_running)() {
-            break;
-        }
-
-        wait_for_next_pass(
-            config,
-            deps.launcher,
-            deps.runtime_state,
-            inhibitor,
-            WaitOptions {
-                initial_active_runs,
-                interval: options.interval,
-                poll_step: options.poll_step,
-                now_epoch_secs: &mut options.now_epoch_secs,
-                sleep_fn: &mut options.sleep_fn,
-                on_step_failure: |call, err: &Error| log_loop_failure(deps.log, &mut options.stderr, call, err),
-            },
-        );
     }
 }
 
@@ -1229,14 +1063,15 @@ mod tests {
     }
 
     #[test]
-    fn paused_daemon_loop_skips_passes_until_polling_resumes() {
+    fn a_paused_then_resumed_factory_logs_both_and_runs_one_pass() {
         use std::cell::{Cell, RefCell};
-        use std::collections::BTreeMap;
         use std::path::{Path, PathBuf};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
 
-        use super::{DaemonDeps, LoopOptions, run_loop};
+        use egregore_contracts::Controller;
+
+        use super::{ControllerOptions, DaemonDeps, FactoryController, PassContext};
         use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
         use egregore_factory_rules::daemon::DaemonConfig;
         use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
@@ -1251,6 +1086,7 @@ mod tests {
             StatusVerdict, SwarmRuntimeState, TerminalInfo, TriageVerdictRecord, WorktreeManager,
         };
 
+        // Setup
         #[derive(Default)]
         struct LoopLedger {
             state: Cell<Option<DaemonPollingState>>,
@@ -1573,33 +1409,24 @@ mod tests {
         };
         let mut inhibitor = NoopInhibitor;
 
-        // Sleep 1 (while paused) -> wake to Polling -> run 1 pass -> pause again -> stop.
-        let sleeps = Cell::new(0usize);
         let mut stderr = Vec::new();
-        let _unused = BTreeMap::<String, String>::new();
-        run_loop(
-            &cfg,
-            &[],
-            &deps,
-            &mut inhibitor,
-            LoopOptions {
-                interval: Duration::from_secs(60),
-                poll_step: Duration::from_secs(5),
-                standby_step: Duration::from_secs(1),
-                now_epoch_secs: || 1_700_000_000,
-                sleep_fn: |_| {
-                    let n = sleeps.get() + 1;
-                    sleeps.set(n);
-                    if n == 2 {
-                        ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_700_000_001).expect("unpause");
-                    }
-                },
-                connect_digest: || None,
-                keep_running: || launcher.list_calls.load(Ordering::Relaxed) == 0,
-                stderr: &mut stderr,
-            },
-        );
+        let mut projects: &[super::ProjectHandle<'_>] = &[];
+        let context = PassContext::default();
+        let options = ControllerOptions {
+            interval: Duration::from_secs(60),
+            poll_step: Duration::from_secs(5),
+            now_epoch_secs: || 1_700_000_000,
+            connect_digest: || None,
+            stderr: &mut stderr,
+        };
+        let mut controller = FactoryController::new(&cfg, &mut projects, &deps, &context, options);
 
+        // Execute
+        controller.polling_changed(DaemonPollingState::Paused, &mut inhibitor);
+        controller.polling_changed(DaemonPollingState::Polling, &mut inhibitor);
+        controller.tick(&mut inhibitor);
+
+        // Assert
         let lines = log.lines.borrow();
         let passes_started = lines.iter().filter(|l| l.starts_with("Pass started")).count();
         assert_eq!(passes_started, 1, "exactly one pass ran after unpausing: {lines:?}");

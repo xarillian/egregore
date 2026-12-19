@@ -466,6 +466,19 @@ pub trait SleepInhibitor {
     fn is_active(&self) -> bool;
 }
 
+/// Work the swarm supervision loop hosts, such as the factory. The loop decides when the controller may work. The
+/// controller decides what one pass does and how long to rest after it.
+pub trait Controller {
+    /// Runs one pass, holding `inhibitor` while the work it started is still running.
+    fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor);
+
+    /// Waits until the next pass is due through `sleep`, returning early when new work can start sooner.
+    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(std::time::Duration));
+
+    /// Reacts to the maintainer pausing or resuming polling. A paused controller should let the machine sleep.
+    fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor);
+}
+
 /// Pure-RAM swarm runtime state served by the daemon over Cap'n Proto RPC (never stored in SQLite).
 pub trait SwarmRuntimeState: Sync {
     /// Returns the activity mark of each agent terminal the daemon last saw.

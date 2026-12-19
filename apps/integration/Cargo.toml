@@ -25,6 +25,7 @@ egregore-harness-core = { workspace = true }
 egregore-harness-env = { workspace = true }
 egregore-ipc = { workspace = true }
 egregore-swarm-core = { workspace = true }
+egregore-swarm-daemon = { workspace = true }
 egregore-swarm-runtime = { workspace = true }
 egregore-swarm-server = { workspace = true }
 egregore-test-support = { workspace = true }

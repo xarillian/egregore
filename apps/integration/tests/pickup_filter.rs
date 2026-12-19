@@ -17,9 +17,11 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, SleepInhibitor};
 use egregore_factory_workflows::daemon::{
-    DaemonDeps, LoopOptions, ManifestRoster, OwnedProject, PassContext, PassSummary, ReadPolicy, run_loop_with_context,
-    run_pass_with,
+    ControllerOptions, DaemonDeps, FactoryController, ManifestRoster, OwnedProject, PassContext, PassSummary,
+    ReadPolicy, run_pass_with,
 };
+use egregore_swarm_core::InMemorySwarmState;
+use egregore_swarm_daemon::run_supervision_loop;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::pickup_fakes::{self, FakeIssue, LINEAR_VIEWER};
@@ -440,29 +442,29 @@ esac
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        let mut remaining = passes.saturating_sub(1);
         let mut stderr = Vec::new();
-        run_loop_with_context(
-            &config,
-            &mut projects,
-            &deps,
+        let context = PassContext::default();
+        let options = ControllerOptions {
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || 1_796_602_200,
+            connect_digest: || None,
+            stderr: &mut stderr,
+        };
+        let mut factory = FactoryController::new(&config, &mut projects, &deps, &context, options);
+        // The loop asks before each pass and after it, so the last pass is the one whose second answer is no.
+        let mut asked = 0;
+        run_supervision_loop(
+            &mut factory,
+            &InMemorySwarmState::new(),
             &mut NoInhibitor,
-            LoopOptions {
-                interval: Duration::from_secs(300),
-                poll_step: Duration::from_secs(30),
-                standby_step: Duration::from_millis(50),
-                now_epoch_secs: || 1_796_602_200,
-                sleep_fn: |_| between(&self.work),
-                connect_digest: || None,
-                keep_running: || {
-                    let keep = remaining > 0;
-                    remaining = remaining.saturating_sub(1);
-                    keep
-                },
-                stderr: &mut stderr,
+            Duration::from_millis(50),
+            |_| between(&self.work),
+            || {
+                asked += 1;
+                asked < 2 * passes
             },
-            &PassContext::default(),
-        );
+        )?;
         assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
         Ok(())
     }

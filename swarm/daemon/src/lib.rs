@@ -1,100 +1,50 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Generic supervision loop hosting pluggable [`Controller`] implementations (such as `factory`).
+//! Generic supervision loop hosting a [`Controller`] such as the factory.
 
 use std::time::Duration;
 
 use egregore_contracts::error::Result;
-use egregore_contracts::{DaemonPollingState, SleepInhibitor};
+use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor};
 use egregore_swarm_core::InMemorySwarmState;
 
-/// Outcome returned by a single [`Controller::tick`] pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TickOutcome {
-    /// Work is still active, so the sleep inhibitor should stay engaged.
-    Active,
-    /// Nothing is active right now, so the sleep inhibitor may be released.
-    Idle,
-}
-
-/// Pluggable controller hosted by [`run_supervision_loop`].
-pub trait Controller {
-    /// Returns the human-readable controller name.
-    fn name(&self) -> &str;
-
-    /// Runs one controller pass at `now_epoch_secs`.
-    ///
-    /// # Errors
-    ///
-    /// Returns any fatal error that stops the pass.
-    fn tick(&mut self, now_epoch_secs: u64) -> Result<TickOutcome>;
-}
-
-/// Timing settings for [`run_supervision_loop`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SupervisionConfig {
-    pub interval: Duration,
-    pub poll_step: Duration,
-    pub standby_step: Duration,
-}
-
-impl Default for SupervisionConfig {
-    fn default() -> Self {
-        Self {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            standby_step: Duration::from_secs(2),
-        }
-    }
-}
-
-/// Runs a [`Controller`] repeatedly according to `state.polling_state()`, holding `inhibitor` while active.
+/// Runs `controller` until `keep_running` returns `false`: a pass, then a rest, for as long as the swarm polls.
+///
+/// The polling state lives in `state`, which `DaemonControl` updates, so a pause or resume takes effect at the next
+/// pass. While paused, the loop checks the state every `standby_step`.
 ///
 /// # Errors
 ///
-/// Returns an error if reading the polling state fails.
-pub fn run_supervision_loop<C, I, N, S, K>(
+/// Returns an error if the polling state cannot be read.
+pub fn run_supervision_loop<C, S, K>(
     controller: &mut C,
     state: &InMemorySwarmState,
-    inhibitor: &mut I,
-    config: SupervisionConfig,
-    now_epoch_secs: N,
-    sleep_fn: S,
-    keep_running: K,
+    inhibitor: &mut dyn SleepInhibitor,
+    standby_step: Duration,
+    mut sleep_fn: S,
+    mut keep_running: K,
 ) -> Result<()>
 where
-    C: Controller,
-    I: SleepInhibitor,
-    N: Fn() -> u64,
-    S: Fn(Duration),
-    K: Fn() -> bool,
+    C: Controller + ?Sized,
+    S: FnMut(Duration),
+    K: FnMut() -> bool,
 {
-    let mut waited = config.interval;
+    let mut seen = DaemonPollingState::Polling;
     while keep_running() {
         let polling = state.polling_state()?;
+        if polling != seen {
+            controller.polling_changed(polling, inhibitor);
+            seen = polling;
+        }
         if polling == DaemonPollingState::Paused {
-            if inhibitor.is_active() {
-                drop(inhibitor.release());
-            }
-            sleep_fn(config.standby_step);
+            sleep_fn(standby_step);
             continue;
         }
-        if waited >= config.interval {
-            waited = Duration::ZERO;
-            if let Ok(outcome) = controller.tick(now_epoch_secs()) {
-                match outcome {
-                    TickOutcome::Active => drop(inhibitor.acquire(controller.name())),
-                    TickOutcome::Idle if inhibitor.is_active() => drop(inhibitor.release()),
-                    TickOutcome::Idle => {}
-                }
-            }
+        controller.tick(inhibitor);
+        if !keep_running() {
+            break;
         }
-        let step = config.poll_step.min(config.interval.saturating_sub(waited));
-        sleep_fn(step);
-        waited = waited.saturating_add(step);
-    }
-    if inhibitor.is_active() {
-        drop(inhibitor.release());
+        controller.rest(inhibitor, &mut sleep_fn);
     }
     Ok(())
 }
@@ -105,24 +55,31 @@ mod tests {
     use std::time::Duration;
 
     use egregore_contracts::error::Result;
-    use egregore_contracts::{DaemonPollingState, SleepInhibitor};
+    use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor};
     use egregore_swarm_core::InMemorySwarmState;
 
-    use super::{Controller, SupervisionConfig, TickOutcome, run_supervision_loop};
+    use super::run_supervision_loop;
 
+    /// Records what the loop asked of it, in order.
+    #[derive(Default)]
     struct FakeController {
-        ticks: usize,
-        outcome: TickOutcome,
+        calls: Vec<String>,
     }
 
     impl Controller for FakeController {
-        fn name(&self) -> &'static str {
-            "fake"
+        fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
+            self.calls.push("tick".to_owned());
+            drop(inhibitor.acquire("fake work"));
         }
 
-        fn tick(&mut self, _now: u64) -> Result<TickOutcome> {
-            self.ticks += 1;
-            Ok(self.outcome)
+        fn rest(&mut self, _inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration)) {
+            self.calls.push("rest".to_owned());
+            sleep(Duration::from_secs(300));
+        }
+
+        fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
+            self.calls.push(format!("{state:?}"));
+            drop(inhibitor.release());
         }
     }
 
@@ -143,66 +100,86 @@ mod tests {
     }
 
     #[test]
-    fn paused_state_skips_ticks_and_releases_inhibitor() {
+    fn a_polling_swarm_alternates_passes_and_rests_until_shutdown() {
         // Setup
         let state = InMemorySwarmState::new();
-        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
-        let mut controller = FakeController { ticks: 0, outcome: TickOutcome::Active };
-        let mut inhibitor = FakeInhibitor(true);
-        let loops = Cell::new(0);
+        let mut controller = FakeController::default();
+        let mut inhibitor = FakeInhibitor(false);
+        let checks = Cell::new(0);
 
         // Execute
         run_supervision_loop(
             &mut controller,
             &state,
             &mut inhibitor,
-            SupervisionConfig::default(),
-            || 100,
+            Duration::from_secs(2),
             |_| {},
             || {
-                let n = loops.get();
-                loops.set(n + 1);
-                n < 2
+                checks.set(checks.get() + 1);
+                checks.get() <= 3
             },
         )
         .expect("run");
 
         // Assert
-        assert_eq!(controller.ticks, 0);
+        assert_eq!(controller.calls, ["tick", "rest", "tick"]);
+        assert!(inhibitor.is_active(), "the controller holds the inhibitor while its work runs");
+    }
+
+    #[test]
+    fn a_paused_swarm_tells_the_controller_once_and_waits_without_passes() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        let mut controller = FakeController::default();
+        let mut inhibitor = FakeInhibitor(true);
+        let mut sleeps = Vec::new();
+        let checks = Cell::new(0);
+
+        // Execute
+        run_supervision_loop(
+            &mut controller,
+            &state,
+            &mut inhibitor,
+            Duration::from_secs(2),
+            |d| sleeps.push(d),
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() <= 3
+            },
+        )
+        .expect("run");
+
+        // Assert
+        assert_eq!(controller.calls, ["Paused"]);
+        assert_eq!(sleeps, [Duration::from_secs(2); 3]);
         assert!(!inhibitor.is_active());
     }
 
     #[test]
-    fn polling_state_ticks_controller_and_engages_inhibitor_until_shutdown() {
+    fn resuming_tells_the_controller_and_runs_a_pass_at_once() {
         // Setup
         let state = InMemorySwarmState::new();
-        let mut controller = FakeController { ticks: 0, outcome: TickOutcome::Active };
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        let mut controller = FakeController::default();
         let mut inhibitor = FakeInhibitor(false);
-        let loops = Cell::new(0);
-        let config = SupervisionConfig {
-            interval: Duration::from_secs(10),
-            poll_step: Duration::from_secs(5),
-            standby_step: Duration::from_secs(1),
-        };
+        let checks = Cell::new(0);
 
         // Execute
         run_supervision_loop(
             &mut controller,
             &state,
             &mut inhibitor,
-            config,
-            || 100,
-            |_| {},
+            Duration::from_secs(2),
+            |_| drop(state.set_polling_state(DaemonPollingState::Polling)),
             || {
-                let n = loops.get();
-                loops.set(n + 1);
-                n < 3
+                checks.set(checks.get() + 1);
+                checks.get() <= 2
             },
         )
         .expect("run");
 
         // Assert
-        assert_eq!(controller.ticks, 2);
-        assert!(!inhibitor.is_active(), "inhibitor releases when loop exits");
+        assert_eq!(controller.calls, ["Paused", "Polling", "tick"]);
     }
 }

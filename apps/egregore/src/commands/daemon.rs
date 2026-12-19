@@ -23,11 +23,12 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::daemon::{
-    DaemonDeps, InMemoryMirrorStore, LoopOptions, ManifestRoster, PassContext, ProjectRoster as _,
-    run_loop_with_context, run_once_with_context,
+    ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, ManifestRoster, PassContext,
+    ProjectRoster as _, run_once_with_context,
 };
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
+use egregore_swarm_daemon::run_supervision_loop;
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -211,6 +212,8 @@ fn name_aeon(startup: &mut Steps<'_>, herdr: &HerdrAdapter) -> Result<()> {
 
 /// How often the running daemon looks for Strata servers that have gone unused.
 const STRATA_TENDING_INTERVAL: Duration = Duration::from_secs(60);
+/// How often a paused daemon checks whether polling has resumed.
+const STANDBY_STEP: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy)]
 enum RunMode {
@@ -395,22 +398,21 @@ fn run_foreground(
                 LoopErrors::Console(io::stderr())
             };
             let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
-            run_loop_with_context(
-                &daemon_cfg,
-                &mut projects,
-                &deps,
+            let options = ControllerOptions {
+                interval,
+                poll_step: Duration::from_secs(30),
+                now_epoch_secs,
+                connect_digest: || digest_delivery(&daemon_cfg),
+                stderr,
+            };
+            let mut factory = FactoryController::new(&daemon_cfg, &mut projects, &deps, &context, options);
+            let supervised = run_supervision_loop(
+                &mut factory,
+                &runtime_state,
                 &mut inhibitor,
-                LoopOptions {
-                    interval,
-                    poll_step: Duration::from_secs(30),
-                    standby_step: Duration::from_secs(2),
-                    now_epoch_secs,
-                    sleep_fn: |duration| shutdown.sleep(duration),
-                    connect_digest: || digest_delivery(&daemon_cfg),
-                    keep_running: || !shutdown.requested(),
-                    stderr,
-                },
-                &context,
+                STANDBY_STEP,
+                |duration| shutdown.sleep(duration),
+                || !shutdown.requested(),
             );
             shutdown.request();
             let joined = |what: &str| Error::Config(format!("the thread that {what} panicked"));
@@ -423,7 +425,8 @@ fn run_foreground(
             if let Some(watched) = watched {
                 watched.join().map_err(|_panic| joined("runs the interface"))??;
             }
-            kept.join().map_err(|_panic| joined("stops idle Strata servers"))
+            kept.join().map_err(|_panic| joined("stops idle Strata servers"))?;
+            supervised
         }),
     };
     // Tend the servers even when the pass failed, then report the failure.

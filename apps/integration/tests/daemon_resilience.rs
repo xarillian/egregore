@@ -22,10 +22,12 @@ use egregore_factory_rules::ports::{
     MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_workflows::daemon::{
-    DaemonDeps, LoopOptions, ProjectHandle, WaitOptions, WakeReason, regina_hour, run_loop, run_once,
-    wait_for_next_pass,
+    ControllerOptions, DaemonDeps, FactoryController, PassContext, ProjectHandle, WaitOptions, WakeReason, regina_hour,
+    run_once, wait_for_next_pass,
 };
 use egregore_factory_workflows::digest::{DigestDelivery, send_due_digest};
+use egregore_swarm_core::InMemorySwarmState;
+use egregore_swarm_daemon::run_supervision_loop;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
@@ -94,29 +96,36 @@ fn run_passes(
     sleep_fn: impl FnMut(Duration),
     connect_digest: impl FnMut() -> Option<DigestDelivery>,
 ) -> Vec<u8> {
-    let mut remaining = passes.saturating_sub(1);
     let mut stderr = Vec::new();
-    run_loop(
-        config,
-        projects,
-        deps,
-        inhibitor,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            standby_step: Duration::from_millis(50),
-            // 1_796_652_000 is 2026-12-07T14:00:00Z (08:00 America/Regina).
-            now_epoch_secs: || 1_796_652_000,
+    let mut roster = projects;
+    let context = PassContext::default();
+    let options = ControllerOptions {
+        interval: Duration::from_secs(300),
+        poll_step: Duration::from_secs(30),
+        // 1_796_652_000 is 2026-12-07T14:00:00Z (08:00 America/Regina).
+        now_epoch_secs: || 1_796_652_000,
+        connect_digest,
+        stderr: &mut stderr,
+    };
+    // The loop asks before each pass and after it, so the last pass is the one whose second answer is no.
+    let mut asked = 0;
+    let supervised = {
+        let mut factory = FactoryController::new(config, &mut roster, deps, &context, options);
+        run_supervision_loop(
+            &mut factory,
+            &InMemorySwarmState::new(),
+            inhibitor,
+            Duration::from_millis(50),
             sleep_fn,
-            connect_digest,
-            keep_running: || {
-                let keep = remaining > 0;
-                remaining = remaining.saturating_sub(1);
-                keep
+            || {
+                asked += 1;
+                asked < 2 * passes
             },
-            stderr: &mut stderr,
-        },
-    );
+        )
+    };
+    if let Err(err) = supervised {
+        stderr.extend(format!("supervision loop failed: {err}\n").into_bytes());
+    }
     stderr
 }
 
