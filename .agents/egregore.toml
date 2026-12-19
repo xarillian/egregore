@@ -28,7 +28,6 @@ shared_target_dir = true
 
 [pickup]
 assignee = ["@daemon", "@maintainer", "@none"]
-labels = []
 
 [agents.spec]
 skills = ["skills/truesight"]
