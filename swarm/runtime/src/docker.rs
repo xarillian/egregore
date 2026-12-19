@@ -49,7 +49,11 @@ fn empty_project(name: &str) -> ComposeProject {
 
 /// Runs `docker` with `args` and returns its stdout, or `None` when `docker` is not installed.
 fn docker(args: &[&str]) -> Result<Option<String>> {
-    let output = match Command::new("docker").args(args).output() {
+    docker_program("docker", args)
+}
+
+fn docker_program(program: &str, args: &[&str]) -> Result<Option<String>> {
+    let output = match Command::new(program).args(args).output() {
         Ok(output) => output,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(Error::Config(format!("cannot run docker: {err}"))),
@@ -72,7 +76,7 @@ mod tests {
 
     use egregore_config::compose::ComposeProject;
 
-    use super::group_by_project;
+    use super::{docker_program, group_by_project};
 
     #[test]
     fn containers_and_networks_group_under_their_project() {
@@ -101,5 +105,27 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn docker_program_handles_success_missing_binary_and_non_zero_exit() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("eg-docker-{}", std::process::id()));
+        let ok_bin = dir.join("ok-docker");
+        let fail_bin = dir.join("fail-docker");
+        egregore_test_support::write_executable(&ok_bin, "#!/bin/sh\nprintf 'app\\t/wt\\n'\n").expect("ok");
+        egregore_test_support::write_executable(&fail_bin, "#!/bin/sh\necho daemon down >&2\nexit 1\n").expect("fail");
+
+        // Execute
+        let ok = docker_program(&ok_bin.to_string_lossy(), &["ps"]).expect("ok");
+        let missing = docker_program("definitely-missing-docker-bin-999", &["ps"]).expect("missing");
+        let err = docker_program(&fail_bin.to_string_lossy(), &["ps"]).expect_err("err");
+
+        // Assert
+        assert_eq!(ok.as_deref(), Some("app\t/wt\n"));
+        assert_eq!(missing, None);
+        assert!(err.to_string().contains("daemon down"), "{err}");
+        assert!(err.to_string().contains("docker ps"), "{err}");
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

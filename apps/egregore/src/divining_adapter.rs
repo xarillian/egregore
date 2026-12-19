@@ -252,3 +252,78 @@ fn to_stored(rec: &SpecRecord, repo: &RepoId, issue: &IssueId) -> StoredSpec {
         created_at: rec.created_at,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use egregore_factory_rules::ports::{IssueId, NewStoredSpec, RepoId, SpecReviewOutcome, SpecStore as _};
+
+    use super::DiviningSpecStore;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_db(label: &str) -> std::path::PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("eg-spec-adapter-{label}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir.join("egregore.db")
+    }
+
+    #[test]
+    fn saves_posts_draft_and_records_verdict_on_matching_episode() {
+        // Setup
+        let db = temp_db("draft");
+        let store = DiviningSpecStore::open(&db).expect("open");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let issue = IssueId::GitHub(42);
+
+        // Execute
+        let before_submit = store.spec_submitted(&repo, &issue, 1).expect("before");
+        let saved = store
+            .save_spec(&NewStoredSpec {
+                repo: repo.clone(),
+                issue: issue.clone(),
+                episode: 1,
+                commit_sha: "abc123".to_owned(),
+                author_id: "servitor-1".to_owned(),
+                body: "# Spec body".to_owned(),
+                created_at: 1_000,
+            })
+            .expect("save");
+        let after_submit = store.spec_submitted(&repo, &issue, 1).expect("after");
+        store.post_spec_draft(&saved, "Add feature").expect("post draft");
+        let reviewed_before = store.spec_reviewed(&repo, &issue, 1).expect("rev before");
+        store.record_spec_verdict(&repo, &issue, 1, SpecReviewOutcome::Approved, 1_050).expect("record verdict");
+        let reviewed_after = store.spec_reviewed(&repo, &issue, 1).expect("rev after");
+        let other_ep_reviewed = store.spec_reviewed(&repo, &issue, 2).expect("other ep");
+        let latest = store.latest_spec(&repo, &issue, None).expect("latest").expect("some");
+
+        // Assert
+        assert!(!before_submit);
+        assert!(after_submit);
+        assert!(!reviewed_before);
+        assert!(reviewed_after);
+        assert!(!other_ep_reviewed);
+        assert_eq!(latest.id, saved.id);
+        assert_eq!(latest.body, "# Spec body");
+        drop(std::fs::remove_dir_all(db.parent().expect("parent")));
+    }
+
+    #[test]
+    fn record_spec_verdict_creates_fallback_thread_when_no_open_draft_exists() {
+        // Setup
+        let db = temp_db("fallback");
+        let store = DiviningSpecStore::open(&db).expect("open");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let issue = IssueId::GitHub(99);
+
+        // Execute
+        store.record_spec_verdict(&repo, &issue, 2, SpecReviewOutcome::Revised, 2_000).expect("fallback verdict");
+        let reviewed = store.spec_reviewed(&repo, &issue, 2).expect("reviewed");
+
+        // Assert
+        assert!(reviewed);
+        drop(std::fs::remove_dir_all(db.parent().expect("parent")));
+    }
+}

@@ -130,5 +130,53 @@ mod tests {
 
         // Assert
         assert_eq!(sides, [Side::Right, Side::Below, Side::Right]);
+        assert_eq!(Side::Right.place(), "right");
+        assert_eq!(Side::Below.place(), "down");
+    }
+
+    #[test]
+    fn child_operations_pass_expected_hc_arguments_and_report_failures() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("eg-herdr-child-{}", std::process::id()));
+        let log = dir.join("hc.log");
+        let ok_hc = dir.join("ok-hc");
+        let fail_hc = dir.join("fail-hc");
+        egregore_test_support::write_executable(
+            &ok_hc,
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n", log.display()),
+        )
+        .expect("ok hc");
+        egregore_test_support::write_executable(&fail_hc, "#!/bin/sh\necho nope >&2\nexit 1\n").expect("fail hc");
+        let ok = super::HerdrAdapter::with_bin(
+            ok_hc.to_string_lossy().into_owned(),
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(5),
+        );
+        let fail = super::HerdrAdapter::with_bin(
+            fail_hc.to_string_lossy().into_owned(),
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(5),
+        );
+        let argv = vec!["egregore".to_owned(), "daemon".to_owned()];
+        let spec = super::ChildSpec { name: "egregore-daemon", cwd: &dir, argv: &argv };
+
+        // Execute
+        ok.start_detached(&spec).expect("start ok");
+        ok.label_daemon("t1", super::DaemonLabel::Set).expect("label set");
+        ok.label_daemon("t1", super::DaemonLabel::Clear).expect("label clear");
+        let status = ok.attach("egregore-daemon").expect("attach");
+        let start_err = fail.start_detached(&spec).expect_err("start fail");
+        let label_err = fail.label_daemon("t1", super::DaemonLabel::Set).expect_err("label fail");
+        let recorded = std::fs::read_to_string(&log).expect("log");
+
+        // Assert
+        assert!(status.success());
+        assert!(recorded.contains("run --bg --no-parent --name egregore-daemon"));
+        assert!(recorded.contains("label t1 egregore.role=daemon"));
+        assert!(recorded.contains("label t1 egregore.role="));
+        assert!(recorded.contains("attach egregore-daemon"));
+        assert!(start_err.to_string().contains("nope"), "{start_err}");
+        assert!(label_err.to_string().contains("nope"), "{label_err}");
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

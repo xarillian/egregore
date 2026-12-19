@@ -128,3 +128,113 @@ struct PlacedFinding<'a> {
     last_line: usize,
     verbatim: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use egregore_test_support::write_executable;
+
+    use super::{BetterleaksMasker, Finding, Masker as _, apply_findings, mask_lines, masked_match};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_bin(label: &str) -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("eg-mask-{label}-{}-{n}", std::process::id()))
+    }
+
+    #[test]
+    fn apply_findings_redacts_verbatim_secret_inline_while_keeping_surrounding_text() {
+        // Setup
+        let texts = vec![
+            "first line\nsecond line".to_owned(),
+            "token = ghp_secret123456 end".to_owned(),
+            "untouched third entry".to_owned(),
+        ];
+        let findings = vec![Finding {
+            start_line: 3,
+            end_line: 3,
+            match_text: "token = ghp_secret123456".to_owned(),
+            secret: "ghp_secret123456".to_owned(),
+            rule_id: "github-pat".to_owned(),
+        }];
+
+        // Execute
+        let masked = apply_findings(&texts, &findings);
+
+        // Assert
+        assert_eq!(masked[0], "first line\nsecond line");
+        assert_eq!(masked[1], "token = [masked: github-pat] end");
+        assert_eq!(masked[2], "untouched third entry");
+    }
+
+    #[test]
+    fn apply_findings_replaces_entire_line_range_for_non_verbatim_findings() {
+        // Setup
+        let texts = vec!["keep\nencoded line 1\nencoded line 2\nafter".to_owned()];
+        let findings = vec![Finding {
+            start_line: 2,
+            end_line: 3,
+            match_text: "decoded-secret".to_owned(),
+            secret: "decoded-secret".to_owned(),
+            rule_id: "generic-api-key".to_owned(),
+        }];
+
+        // Execute
+        let masked = apply_findings(&texts, &findings);
+
+        // Assert
+        assert_eq!(masked[0], "keep\n[masked: generic-api-key]\n[masked: generic-api-key]\nafter");
+    }
+
+    #[test]
+    fn helper_functions_handle_missing_secret_and_single_line_ranges() {
+        // Setup / Execute
+        let fallback = masked_match("outer", "absent", "rule-x");
+        let inline = masked_match("pre secret suf", "secret", "rule-x");
+        let lines = mask_lines("a\nb\nc", 1, 1, "rule-y");
+
+        // Assert
+        assert_eq!(fallback, "[masked: rule-x]");
+        assert_eq!(inline, "pre [masked: rule-x] suf");
+        assert_eq!(lines, "a\n[masked: rule-y]\nc");
+    }
+
+    #[test]
+    fn betterleaks_masker_handles_empty_clean_finding_and_errors() {
+        // Setup
+        let clean_bin = temp_bin("clean");
+        let dirty_bin = temp_bin("dirty");
+        let fail_bin = temp_bin("fail");
+        write_executable(&clean_bin, "#!/bin/sh\nprintf '[]'\n").expect("clean bin");
+        write_executable(
+            &dirty_bin,
+            "#!/bin/sh\nprintf '[{\"StartLine\":1,\"EndLine\":1,\"Match\":\"k=sec\",\"Secret\":\"sec\",\"RuleID\":\"r1\"}]'\n",
+        )
+        .expect("dirty bin");
+        write_executable(&fail_bin, "#!/bin/sh\nexit 2\n").expect("fail bin");
+
+        // Execute
+        let empty = BetterleaksMasker::with_binary(clean_bin.to_string_lossy()).mask_secrets(&[]).expect("empty");
+        let clean = BetterleaksMasker::with_binary(clean_bin.to_string_lossy())
+            .mask_secrets(&["hello".to_owned()])
+            .expect("clean");
+        let dirty = BetterleaksMasker::with_binary(dirty_bin.to_string_lossy())
+            .mask_secrets(&["k=sec".to_owned()])
+            .expect("dirty");
+        let failed = BetterleaksMasker::with_binary(fail_bin.to_string_lossy()).mask_secrets(&["hello".to_owned()]);
+        let missing = BetterleaksMasker::with_binary("nonexistent-betterleaks-999").mask_secrets(&["hello".to_owned()]);
+
+        // Assert
+        assert!(empty.is_empty());
+        assert_eq!(clean, vec!["hello".to_owned()]);
+        assert_eq!(dirty, vec!["k=[masked: r1]".to_owned()]);
+        assert!(failed.is_err());
+        assert!(missing.expect_err("missing").to_string().contains("not installed"));
+        drop(std::fs::remove_file(&clean_bin));
+        drop(std::fs::remove_file(&dirty_bin));
+        drop(std::fs::remove_file(&fail_bin));
+    }
+}
