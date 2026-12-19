@@ -23,31 +23,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  plan:
-    name: Plan
+  diff:
+    name: Diff
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      run: ${{ steps.plan.outputs.run }}
-      shards: ${{ steps.plan.outputs.shards }}
-      total_shards: ${{ steps.plan.outputs.total_shards }}
-      mutant_count: ${{ steps.plan.outputs.mutant_count }}
-      capped_warning: ${{ steps.plan.outputs.capped_warning }}
+    timeout-minutes: 180
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Install cargo-mutants
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install mutation tools
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
 
       - name: Install Cap'n Proto
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
 
-      - name: Plan diff shards
+      - name: Plan diff mutations
         id: plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -64,109 +61,42 @@ jobs:
             --mutant-count "$count" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Upload diff
-        if: steps.plan.outputs.run == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pr-diff
-          path: pr.diff
-
-  mutate:
-    name: Mutate (shard ${{ matrix.shard }})
-    if: needs.plan.outputs.run == 'true'
-    needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        shard: ${{ fromJson(needs.plan.outputs.shards) }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Download diff
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: pr-diff
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Install mutation tools
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
-        with:
-          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
-
-      - name: Install Cap'n Proto
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+      - name: Record empty diff
+        if: steps.plan.outputs.run != 'true'
+        run: |
+          echo "## Pull request mutation score: no mutable Rust changes" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run diff mutants
+        if: steps.plan.outputs.run == 'true'
         env:
-          TOTAL_SHARDS: ${{ needs.plan.outputs.total_shards }}
+          SHARD_ARG: ${{ steps.plan.outputs.shard_arg }}
         run: |
+          args=(--in-diff pr.diff --jobs 2)
+          if [ -n "$SHARD_ARG" ]; then
+            args+=(--sharding round-robin --shard "$SHARD_ARG")
+          fi
           status=0
-          cargo mutants \
-            --in-diff pr.diff \
-            --test-workspace=false \
-            --jobs 2 \
-            --sharding round-robin \
-            --shard "${{ matrix.shard }}/${TOTAL_SHARDS}" || status=$?
+          cargo mutants "${args[@]}" || status=$?
           case "$status" in
             0 | 2 | 3) ;;
             *) exit "$status" ;;
           esac
 
-      - name: Upload shard results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pr-mutants-shard-${{ matrix.shard }}
-          path: mutants.out
-
-  score:
-    name: Score
-    if: always()
-    needs: [plan, mutate]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Fail if planning failed
-        if: needs.plan.result != 'success'
-        run: |
-          echo "Pull request mutation planning failed." >&2
-          exit 1
-
-      - name: Record empty diff
-        if: needs.plan.outputs.run != 'true'
-        run: |
-          echo "## Pull request mutation score: no mutable Rust changes" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Checkout repository
-        if: needs.plan.outputs.run == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Download shard results
-        if: needs.plan.outputs.run == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: pr-mutants-shard-*
-          path: shards
-
       - name: Score diff against policy
-        if: needs.plan.outputs.run == 'true'
+        if: steps.plan.outputs.run == 'true'
         env:
-          TOTAL_SHARDS: ${{ needs.plan.outputs.total_shards }}
-          CAPPED_WARNING: ${{ needs.plan.outputs.capped_warning }}
+          CAPPED_WARNING: ${{ steps.plan.outputs.capped_warning }}
         run: |
-          if [ -n "$CAPPED_WARNING" ]; then
-            echo "> Warning: $CAPPED_WARNING" >> "$GITHUB_STEP_SUMMARY"
-            echo >> "$GITHUB_STEP_SUMMARY"
-          fi
           python3 .github/scripts/score_mutants.py score \
             --mode pr \
             --policy .cargo/mutants-policy.toml \
-            --shards-dir shards \
-            --expected-shards "$TOTAL_SHARDS" \
+            --results-dir mutants.out \
+            --warning "$CAPPED_WARNING" \
             --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload mutation results
+        if: always() && steps.plan.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-mutants
+          path: mutants.out

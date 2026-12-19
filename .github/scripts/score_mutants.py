@@ -8,22 +8,19 @@ import dataclasses
 import json
 import math
 import pathlib
-import re
+import subprocess
 import sys
 import tomllib
 
 MAX_SUMMARY_MISSED_LINES = 500
-SHARD_DIR_RE = re.compile(r"shard-(\d+)$")
 
 
 @dataclasses.dataclass(frozen=True)
 class Policy:
     baseline_floor: float
     pr_min_viable: int
-    pr_single_runner_cap: int
-    pr_max_shards: int
-    weekly_min_shards: int
-    weekly_total_shards: int
+    pr_max_mutants: int
+    pillars: tuple[str, ...]
     excluded_packages: frozenset[str]
     packages: dict[str, float]
 
@@ -71,60 +68,76 @@ def load_policy(path: pathlib.Path) -> Policy:
     return Policy(
         baseline_floor=float(defaults["baseline_floor"]),
         pr_min_viable=int(defaults["pr_min_viable"]),
-        pr_single_runner_cap=int(defaults["pr_single_runner_cap"]),
-        pr_max_shards=int(defaults["pr_max_shards"]),
-        weekly_min_shards=int(defaults["weekly_min_shards"]),
-        weekly_total_shards=int(defaults["weekly_total_shards"]),
+        pr_max_mutants=int(defaults["pr_max_mutants"]),
+        pillars=tuple(defaults.get("pillars", [])),
         excluded_packages=frozenset(defaults.get("excluded_packages", [])),
         packages=packages,
     )
+
+
+def packages_for_pillar(policy: Policy, pillar: str, metadata: dict[str, object]) -> list[str]:
+    workspace_root = pathlib.Path(str(metadata["workspace_root"]))
+    target = pillar.lower()
+    matched: list[str] = []
+    for pkg in metadata.get("packages", []):
+        if not isinstance(pkg, dict):
+            continue
+        name = str(pkg["name"])
+        if name in policy.excluded_packages:
+            continue
+        manifest = pathlib.Path(str(pkg["manifest_path"]))
+        try:
+            rel = manifest.relative_to(workspace_root)
+        except ValueError:
+            continue
+        if rel.parts and rel.parts[0].lower() == target:
+            matched.append(name)
+    return sorted(matched)
 
 
 def plan_pr_run(policy: Policy, mutant_count: int) -> dict[str, object]:
     if mutant_count <= 0:
         return {
             "run": False,
-            "shards": [],
-            "total_shards": 0,
             "mutant_count": 0,
+            "shard_arg": "",
             "capped_warning": "",
         }
-    if mutant_count <= policy.pr_single_runner_cap:
-        shard_count = 1
-    else:
-        needed = math.ceil(mutant_count / policy.pr_single_runner_cap)
-        shard_count = min(policy.pr_max_shards, needed)
-    max_budget = policy.pr_single_runner_cap * policy.pr_max_shards
-    capped_warning = ""
-    if mutant_count > max_budget:
-        capped_warning = (
-            f"Diff matched {mutant_count} mutants, exceeding the "
-            f"{policy.pr_max_shards}-shard target budget ({max_budget})."
-        )
+    if mutant_count <= policy.pr_max_mutants:
+        return {
+            "run": True,
+            "mutant_count": mutant_count,
+            "shard_arg": "",
+            "capped_warning": "",
+        }
+    divisor = math.ceil(mutant_count / policy.pr_max_mutants)
+    capped_warning = (
+        f"Diff matched {mutant_count} mutants, exceeding the single-runner budget "
+        f"({policy.pr_max_mutants}); sampling shard 0/{divisor}."
+    )
     return {
         "run": True,
-        "shards": list(range(shard_count)),
-        "total_shards": shard_count,
         "mutant_count": mutant_count,
+        "shard_arg": f"0/{divisor}",
         "capped_warning": capped_warning,
     }
 
 
-def collect_shards(shards_dir: pathlib.Path) -> tuple[list[pathlib.Path], list[int], list[str]]:
-    outcome_files = sorted(shards_dir.glob("**/outcomes.json"))
-    shard_indices: list[int] = []
+def collect_outcomes(results_dir: pathlib.Path) -> tuple[list[pathlib.Path], list[str], list[str]]:
+    outcome_files = sorted(results_dir.glob("**/outcomes.json"))
+    pillars_found: list[str] = []
     for path in outcome_files:
-        match = SHARD_DIR_RE.search(path.parent.name)
-        if match:
-            shard_indices.append(int(match.group(1)))
+        name = path.parent.name.lower()
+        if name.startswith("mutants-pillar-"):
+            pillars_found.append(name.removeprefix("mutants-pillar-"))
     missed_lines: list[str] = []
-    for missed_file in sorted(shards_dir.glob("**/missed.txt")):
+    for missed_file in sorted(results_dir.glob("**/missed.txt")):
         for line in missed_file.read_text(encoding="utf-8").splitlines():
             stripped = line.strip()
             if stripped:
                 missed_lines.append(stripped)
     missed_lines.sort()
-    return outcome_files, sorted(set(shard_indices)), missed_lines
+    return outcome_files, sorted(set(pillars_found)), missed_lines
 
 
 def aggregate_by_package(outcome_files: list[pathlib.Path]) -> dict[str, Counts]:
@@ -179,29 +192,25 @@ def render_missed(missed_lines: list[str]) -> list[str]:
     lines.extend(shown)
     if len(missed_lines) > MAX_SUMMARY_MISSED_LINES:
         remaining = len(missed_lines) - MAX_SUMMARY_MISSED_LINES
-        lines.append(f"... {remaining} more missed mutants in shard artifacts ...")
+        lines.append(f"... {remaining} more missed mutants in workflow artifacts ...")
     lines.append("```")
     return lines
 
 
-def score_weekly(policy: Policy, shards_dir: pathlib.Path) -> ScoreResult:
-    outcome_files, shard_indices, missed_lines = collect_shards(shards_dir)
+def score_weekly(policy: Policy, results_dir: pathlib.Path) -> ScoreResult:
+    outcome_files, pillars_found, missed_lines = collect_outcomes(results_dir)
     per_package = aggregate_by_package(outcome_files)
     failures: list[str] = []
     warnings: list[str] = []
 
-    shard_count = len(outcome_files)
-    if shard_count < policy.weekly_min_shards:
-        failures.append(
-            f"Only {shard_count} of {policy.weekly_total_shards} shards uploaded outcomes.json "
-            f"(minimum quorum is {policy.weekly_min_shards})."
-        )
-    elif shard_count < policy.weekly_total_shards:
-        missing = [idx for idx in range(policy.weekly_total_shards) if idx not in shard_indices]
-        warnings.append(
-            f"Completed {shard_count} of {policy.weekly_total_shards} shards "
-            f"(missing shards: {', '.join(str(m) for m in missing)})."
-        )
+    expected_pillars = [p.lower() for p in policy.pillars]
+    if expected_pillars:
+        missing = [p for p in expected_pillars if p not in pillars_found]
+        if missing:
+            failures.append(
+                f"Missing outcomes from pillar jobs: {', '.join(missing)} "
+                f"({len(pillars_found)} of {len(expected_pillars)} completed)."
+            )
 
     rows: list[tuple[str, float, Counts, str]] = []
     total = Counts()
@@ -225,8 +234,10 @@ def score_weekly(policy: Policy, shards_dir: pathlib.Path) -> ScoreResult:
             failures.append(f"`{pkg}` scored {counts.score:.2f}% (floor {floor:.0f}%).")
         rows.append((pkg, floor, counts, status))
 
+    reported = len(pillars_found) if expected_pillars else len(outcome_files)
+    total_groups = len(expected_pillars) if expected_pillars else len(outcome_files)
     md: list[str] = [
-        f"## Weekly mutation score: {total.score:.2f}% ({shard_count}/{policy.weekly_total_shards} shards)",
+        f"## Weekly mutation score: {total.score:.2f}% ({reported}/{total_groups} pillars)",
         "",
     ]
     if warnings:
@@ -242,16 +253,13 @@ def score_weekly(policy: Policy, shards_dir: pathlib.Path) -> ScoreResult:
     return ScoreResult(passed=not failures, summary_markdown="\n".join(md) + "\n", failures=failures, warnings=warnings)
 
 
-def score_pr(policy: Policy, shards_dir: pathlib.Path, expected_shards: int) -> ScoreResult:
-    outcome_files, _, missed_lines = collect_shards(shards_dir)
+def score_pr(policy: Policy, results_dir: pathlib.Path, warning_banner: str = "") -> ScoreResult:
+    outcome_files, _, missed_lines = collect_outcomes(results_dir)
     per_package = aggregate_by_package(outcome_files)
     failures: list[str] = []
     warnings: list[str] = []
-
-    if expected_shards > 0 and len(outcome_files) < expected_shards:
-        failures.append(
-            f"Only {len(outcome_files)} of {expected_shards} PR shards uploaded outcomes.json."
-        )
+    if warning_banner:
+        warnings.append(warning_banner)
 
     rows: list[tuple[str, float, Counts, str]] = []
     total = Counts()
@@ -275,11 +283,10 @@ def score_pr(policy: Policy, shards_dir: pathlib.Path, expected_shards: int) -> 
 
     if total.viable == 0:
         md = ["## Pull request mutation score: no viable mutants in diff", ""]
-        if failures:
-            for failure in failures:
-                md.append(f"> Failure: {failure}")
+        for warning in warnings:
+            md.append(f"> Warning: {warning}")
         return ScoreResult(
-            passed=not failures,
+            passed=True,
             summary_markdown="\n".join(md) + "\n",
             failures=failures,
             warnings=warnings,
@@ -343,16 +350,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Plan and score cargo-mutants runs.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    plan_cmd = subparsers.add_parser("plan-pr", help="Plan shard matrix for a PR diff run.")
+    plan_cmd = subparsers.add_parser("plan-pr", help="Plan a single-runner PR diff run.")
     plan_cmd.add_argument("--policy", type=pathlib.Path, required=True)
     plan_cmd.add_argument("--mutant-count", type=int, required=True)
     plan_cmd.add_argument("--github-output", type=pathlib.Path)
 
-    score_cmd = subparsers.add_parser("score", help="Score uploaded cargo-mutants shard artifacts.")
+    pillar_cmd = subparsers.add_parser("pillar-packages", help="List tracked Cargo packages in one pillar.")
+    pillar_cmd.add_argument("--policy", type=pathlib.Path, required=True)
+    pillar_cmd.add_argument("--pillar", required=True)
+    pillar_cmd.add_argument("--manifest-path", type=pathlib.Path, default=pathlib.Path("Cargo.toml"))
+
+    score_cmd = subparsers.add_parser("score", help="Score uploaded cargo-mutants results.")
     score_cmd.add_argument("--mode", choices=("weekly", "pr"), required=True)
     score_cmd.add_argument("--policy", type=pathlib.Path, required=True)
-    score_cmd.add_argument("--shards-dir", type=pathlib.Path, required=True)
-    score_cmd.add_argument("--expected-shards", type=int, default=0)
+    score_cmd.add_argument("--results-dir", type=pathlib.Path, required=True)
+    score_cmd.add_argument("--warning", default="")
     score_cmd.add_argument("--summary-file", type=pathlib.Path)
 
     args = parser.parse_args(argv)
@@ -365,10 +377,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(plan))
         return 0
 
+    if args.command == "pillar-packages":
+        raw = subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", str(args.manifest_path)],
+            text=True,
+        )
+        pkgs = packages_for_pillar(policy, args.pillar, json.loads(raw))
+        print(" ".join(f"-p {pkg}" for pkg in pkgs))
+        return 0
+
     if args.mode == "weekly":
-        result = score_weekly(policy, args.shards_dir)
+        result = score_weekly(policy, args.results_dir)
     else:
-        result = score_pr(policy, args.shards_dir, args.expected_shards)
+        result = score_pr(policy, args.results_dir, warning_banner=args.warning)
 
     if args.summary_file:
         with args.summary_file.open("a", encoding="utf-8") as handle:

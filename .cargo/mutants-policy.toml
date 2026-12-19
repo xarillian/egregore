@@ -1,13 +1,21 @@
-# Per-package mutation testing policy enforced by .github/scripts/score_mutants.py
-# and .github/workflows/mutants.yml.
+# Per-package mutation testing policy enforced by .github/scripts/score_mutants.py,
+# .github/workflows/mutants-pr.yml, and .github/workflows/mutants.yml.
 
 [defaults]
 baseline_floor = 80
 pr_min_viable = 10
-pr_single_runner_cap = 250
-pr_max_shards = 8
-weekly_min_shards = 44
-weekly_total_shards = 48
+pr_max_mutants = 500
+
+pillars = [
+    "foundation",
+    "harness",
+    "divining",
+    "oneironautics",
+    "swarm",
+    "factory",
+    "interface",
+    "apps",
+]
 
 excluded_packages = [
     "egregore-contracts-gen",

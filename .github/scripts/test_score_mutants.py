@@ -13,55 +13,74 @@ import score_mutants as sm
 REPO_POLICY = pathlib.Path(__file__).resolve().parents[2] / ".cargo" / "mutants-policy.toml"
 
 
-def write_shard(root: pathlib.Path, name: str, outcomes: list[tuple[str, str]], missed: list[str] | None = None) -> None:
-    shard_dir = root / name
-    shard_dir.mkdir(parents=True, exist_ok=True)
+def write_results(root: pathlib.Path, name: str, outcomes: list[tuple[str, str]], missed: list[str] | None = None) -> None:
+    out_dir = root / name
+    out_dir.mkdir(parents=True, exist_ok=True)
     payload = {
         "outcomes": [
             {"scenario": {"Mutant": {"package": pkg}}, "summary": summary}
             for pkg, summary in outcomes
         ]
     }
-    (shard_dir / "outcomes.json").write_text(json.dumps(payload), encoding="utf-8")
+    (out_dir / "outcomes.json").write_text(json.dumps(payload), encoding="utf-8")
     if missed:
-        (shard_dir / "missed.txt").write_text("\n".join(missed) + "\n", encoding="utf-8")
+        (out_dir / "missed.txt").write_text("\n".join(missed) + "\n", encoding="utf-8")
 
 
 class ScoreMutantsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.policy = sm.load_policy(REPO_POLICY)
 
-    def test_plan_pr_skips_zero_mutants_and_caps_shards(self) -> None:
+    def test_plan_pr_skips_zero_runs_normal_uncapped_and_samples_huge_diffs(self) -> None:
         # Setup / Execute
         zero = sm.plan_pr_run(self.policy, 0)
-        small = sm.plan_pr_run(self.policy, 40)
-        medium = sm.plan_pr_run(self.policy, 600)
-        huge = sm.plan_pr_run(self.policy, 5000)
+        normal = sm.plan_pr_run(self.policy, 120)
+        huge = sm.plan_pr_run(self.policy, 1200)
 
         # Assert
         self.assertFalse(zero["run"])
-        self.assertEqual(zero["shards"], [])
-        self.assertTrue(small["run"])
-        self.assertEqual(small["shards"], [0])
-        self.assertEqual(small["total_shards"], 1)
-        self.assertEqual(medium["shards"], [0, 1, 2])
-        self.assertEqual(medium["total_shards"], 3)
-        self.assertEqual(huge["total_shards"], self.policy.pr_max_shards)
-        self.assertTrue(huge["capped_warning"])
+        self.assertEqual(zero["shard_arg"], "")
+        self.assertTrue(normal["run"])
+        self.assertEqual(normal["shard_arg"], "")
+        self.assertEqual(normal["capped_warning"], "")
+        self.assertTrue(huge["run"])
+        self.assertEqual(huge["shard_arg"], "0/3")
+        self.assertIn("sampling shard 0/3", str(huge["capped_warning"]))
+
+    def test_packages_for_pillar_excludes_non_production_crates(self) -> None:
+        # Setup
+        metadata = {
+            "workspace_root": "/repo",
+            "packages": [
+                {"name": "egregore-contracts", "manifest_path": "/repo/foundation/contracts/Cargo.toml"},
+                {"name": "egregore-contracts-gen", "manifest_path": "/repo/foundation/contracts-gen/Cargo.toml"},
+                {"name": "egregore-test-support", "manifest_path": "/repo/foundation/test-support/Cargo.toml"},
+                {"name": "egregore", "manifest_path": "/repo/apps/egregore/Cargo.toml"},
+                {"name": "egregore-integration", "manifest_path": "/repo/apps/integration/Cargo.toml"},
+            ],
+        }
+
+        # Execute
+        foundation = sm.packages_for_pillar(self.policy, "Foundation", metadata)
+        apps = sm.packages_for_pillar(self.policy, "Apps", metadata)
+
+        # Assert
+        self.assertEqual(foundation, ["egregore-contracts"])
+        self.assertEqual(apps, ["egregore"])
 
     def test_pr_small_diff_is_advisory_even_below_floor(self) -> None:
         # Setup
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            write_shard(
+            write_results(
                 root,
-                "pr-mutants-shard-0",
+                "mutants.out",
                 [("egregore-contracts", "CaughtMutant"), ("egregore-contracts", "MissedMutant")],
                 missed=["foundation/contracts/src/lib.rs:10: missed"],
             )
 
             # Execute
-            result = sm.score_pr(self.policy, root, expected_shards=1)
+            result = sm.score_pr(self.policy, root)
 
             # Assert
             self.assertTrue(result.passed)
@@ -75,10 +94,10 @@ class ScoreMutantsTests(unittest.TestCase):
             outcomes = [("egregore-divining-rank", "CaughtMutant")] * 9 + [
                 ("egregore-divining-rank", "MissedMutant")
             ]
-            write_shard(root, "pr-mutants-shard-0", outcomes)
+            write_results(root, "mutants.out", outcomes)
 
             # Execute
-            result = sm.score_pr(self.policy, root, expected_shards=1)
+            result = sm.score_pr(self.policy, root)
 
             # Assert
             self.assertFalse(result.passed)
@@ -93,47 +112,40 @@ class ScoreMutantsTests(unittest.TestCase):
                 + [("egregore-factory-rules", "CaughtMutant")] * 8
                 + [("egregore-factory-rules", "MissedMutant")] * 2
             )
-            write_shard(root, "pr-mutants-shard-0", outcomes)
+            write_results(root, "mutants.out", outcomes)
 
             # Execute
-            result = sm.score_pr(self.policy, root, expected_shards=1)
+            result = sm.score_pr(self.policy, root)
 
             # Assert
             self.assertFalse(result.passed)
             self.assertEqual(len(result.failures), 1)
             self.assertIn("egregore-factory-rules", result.failures[0])
 
-    def test_weekly_fails_below_shard_quorum_and_warns_above_quorum(self) -> None:
+    def test_weekly_fails_when_any_pillar_is_missing(self) -> None:
         # Setup
         with tempfile.TemporaryDirectory() as tmp:
-            low_root = pathlib.Path(tmp) / "low"
-            for i in range(43):
-                write_shard(low_root, f"mutants-shard-{i}", [("egregore-contracts", "CaughtMutant")])
-            ok_root = pathlib.Path(tmp) / "ok"
-            for i in range(45):
-                write_shard(ok_root, f"mutants-shard-{i}", [("egregore-contracts", "CaughtMutant")])
+            root = pathlib.Path(tmp)
+            for pillar in self.policy.pillars[:-1]:
+                write_results(root, f"mutants-pillar-{pillar}", [("egregore-contracts", "CaughtMutant")])
 
             # Execute
-            low_result = sm.score_weekly(self.policy, low_root)
-            ok_result = sm.score_weekly(self.policy, ok_root)
+            result = sm.score_weekly(self.policy, root)
 
             # Assert
-            self.assertFalse(low_result.passed)
-            self.assertIn("minimum quorum", low_result.failures[0])
-            self.assertTrue(ok_result.passed)
-            self.assertIn("missing shards: 45, 46, 47", ok_result.warnings[0])
+            self.assertFalse(result.passed)
+            self.assertIn("Missing outcomes from pillar jobs: apps", result.failures[0])
 
     def test_weekly_fails_when_any_package_is_under_floor(self) -> None:
         # Setup
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            for i in range(48):
+            for pillar in self.policy.pillars:
                 outcomes = [("egregore-contracts", "CaughtMutant")]
-                if i < 38:
-                    outcomes.append(("egregore-factory-forge", "CaughtMutant"))
-                else:
-                    outcomes.append(("egregore-factory-forge", "MissedMutant"))
-                write_shard(root, f"mutants-shard-{i}", outcomes)
+                if pillar == "factory":
+                    outcomes.extend([("egregore-factory-forge", "CaughtMutant")] * 7)
+                    outcomes.extend([("egregore-factory-forge", "MissedMutant")] * 3)
+                write_results(root, f"mutants-pillar-{pillar}", outcomes)
 
             # Execute
             result = sm.score_weekly(self.policy, root)
