@@ -6,8 +6,8 @@ use std::thread;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, AuthorRole, Board, EngagementEvent, Message, NewEngagementEvent, NewReply,
-    NewSpec, NewThread, NewVerdict, ProposalDecision, RankWeights, ReactionKind, ReactionTarget, SpecRecord,
+    AttachmentId, AttachmentVerdict, AuthorRole, Board, EngagementEvent, ExternalLink, Message, NewEngagementEvent,
+    NewReply, NewSpec, NewThread, NewVerdict, ProposalDecision, RankWeights, ReactionKind, ReactionTarget, SpecRecord,
     ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
 };
 use egregore_divining_rank::{AttentionSignals, RankedThread, rank};
@@ -80,6 +80,33 @@ enum StoreCommand {
         seq: Seq,
         updated_at: u64,
         reply: oneshot::Sender<Result<()>>,
+    },
+    SubscriptionCheckpoint {
+        consumer: String,
+        reply: oneshot::Sender<Result<Cursor>>,
+    },
+    ListExternalLinks {
+        bridge: String,
+        reply: oneshot::Sender<Result<Vec<ExternalLink>>>,
+    },
+    RecordExternalLink {
+        link: ExternalLink,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    BridgeCursor {
+        bridge: String,
+        channel: String,
+        reply: oneshot::Sender<Result<Option<String>>>,
+    },
+    SetBridgeCursor {
+        bridge: String,
+        channel: String,
+        cursor: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    PruneAttention {
+        older_than_epoch_secs: u64,
+        reply: oneshot::Sender<Result<usize>>,
     },
     RankedFeed {
         board_id: Option<BoardId>,
@@ -297,6 +324,61 @@ impl StoreHandle {
         self.call(|reply| StoreCommand::AckVerdicts { consumer, seq, updated_at, reply }).await
     }
 
+    /// Returns the last verdict cursor `consumer` acknowledged, or the start when it never acknowledged one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn subscription_checkpoint(&self, consumer: String) -> Result<Cursor> {
+        self.call(|reply| StoreCommand::SubscriptionCheckpoint { consumer, reply }).await
+    }
+
+    /// Lists the external messages `bridge` has linked to threads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn list_external_links(&self, bridge: String) -> Result<Vec<ExternalLink>> {
+        self.call(|reply| StoreCommand::ListExternalLinks { bridge, reply }).await
+    }
+
+    /// Links a thread to the external message a bridge sent for it, so replies to that message route back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn record_external_link(&self, link: ExternalLink) -> Result<()> {
+        self.call(|reply| StoreCommand::RecordExternalLink { link, reply }).await
+    }
+
+    /// Returns the polling cursor `bridge` stored for `channel`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn bridge_cursor(&self, bridge: String, channel: String) -> Result<Option<String>> {
+        self.call(|reply| StoreCommand::BridgeCursor { bridge, channel, reply }).await
+    }
+
+    /// Stores the polling cursor `bridge` has read up to in `channel`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn set_bridge_cursor(&self, bridge: String, channel: String, cursor: String) -> Result<()> {
+        self.call(|reply| StoreCommand::SetBridgeCursor { bridge, channel, cursor, reply }).await
+    }
+
+    /// Deletes high-frequency attention rows older than `older_than_epoch_secs` that every consumer has read, and
+    /// returns how many it deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn prune_high_frequency_attention(&self, older_than_epoch_secs: u64) -> Result<usize> {
+        self.call(|reply| StoreCommand::PruneAttention { older_than_epoch_secs, reply }).await
+    }
+
     /// Returns the ranked feed for `board_id` and `filter`.
     ///
     /// # Errors
@@ -507,6 +589,20 @@ fn dispatch_command(store: &DiviningStore, events_tx: &broadcast::Sender<ThreadE
         StoreCommand::VerdictsSince { cursor, limit, reply } => drop(reply.send(store.verdicts_since(cursor, limit))),
         StoreCommand::AckVerdicts { consumer, seq, updated_at, reply } => {
             drop(reply.send(store.ack_subscription(&consumer, seq, updated_at)));
+        }
+        StoreCommand::SubscriptionCheckpoint { consumer, reply } => {
+            drop(reply.send(store.subscription_checkpoint(&consumer)));
+        }
+        StoreCommand::ListExternalLinks { bridge, reply } => drop(reply.send(store.list_external_links(&bridge))),
+        StoreCommand::RecordExternalLink { link, reply } => drop(reply.send(store.record_external_link(&link))),
+        StoreCommand::BridgeCursor { bridge, channel, reply } => {
+            drop(reply.send(store.bridge_cursor(&bridge, &channel)));
+        }
+        StoreCommand::SetBridgeCursor { bridge, channel, cursor, reply } => {
+            drop(reply.send(store.set_bridge_cursor(&bridge, &channel, &cursor)));
+        }
+        StoreCommand::PruneAttention { older_than_epoch_secs, reply } => {
+            drop(reply.send(store.prune_high_frequency_attention(older_than_epoch_secs)));
         }
         StoreCommand::RankedFeed { board_id, filter, now_epoch_secs, reply } => {
             let outcome = compute_ranked_feed(store, board_id.as_ref(), filter, now_epoch_secs);
