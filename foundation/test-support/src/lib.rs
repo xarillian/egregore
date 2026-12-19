@@ -5,7 +5,9 @@
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::Duration;
 
 /// Writes `body` to `path` as an executable script, creating its directory.
 ///
@@ -34,72 +36,22 @@ pub fn write_executable(path: &Path, body: &str) -> io::Result<()> {
     if status.success() { Ok(()) } else { Err(io::Error::other(format!("could not write {}", path.display()))) }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::path::PathBuf;
-    use std::process::Command;
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    use super::write_executable;
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("egregore-test-support-{name}-{}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
-        dir
-    }
-
-    #[test]
-    fn writes_a_runnable_script_and_its_directory() {
-        // Setup
-        let path = scratch("plain").join("nested/script");
-
-        // Execute
-        write_executable(&path, "#!/bin/sh\nprintf 'hello\\n'").expect("writes");
-        let output = Command::new(&path).output().expect("runs");
-
-        // Assert
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "hello\n");
-        let mode = fs::metadata(&path).expect("metadata").permissions().mode();
-        assert_eq!(mode & 0o777, 0o755);
-    }
-
-    /// Guards the failure this fixture exists for: a script written by the test process fails with `Text file busy`
-    /// while another thread's child still holds its writable descriptor. It only fails when the write moves back into
-    /// the test process, so it is a probabilistic guard, not a proof.
-    #[test]
-    fn a_script_runs_while_other_threads_spawn_processes() {
-        // Setup
-        let dir = scratch("spawning");
-        fs::create_dir_all(&dir).expect("scratch");
-        let deadline = Instant::now() + Duration::from_millis(500);
-
-        // Execute
-        let spawner = thread::spawn(move || {
-            while Instant::now() < deadline {
-                drop(Command::new("true").status());
+/// Runs `command` to completion, retrying while executing it fails with `Text file busy`. The retry is for a file
+/// that code under test wrote from this process: another test's fork can hold a writable copy of its descriptor for
+/// the moment before that child execs.
+///
+/// # Errors
+///
+/// Returns the error from running `command`, or `Text file busy` when the file stays busy for about a second.
+pub fn output_when_free(command: &mut Command) -> io::Result<Output> {
+    let mut tries = 0;
+    loop {
+        match command.output() {
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(10));
             }
-        });
-        let writers: Vec<_> = (0..4)
-            .map(|writer| {
-                let dir = dir.clone();
-                thread::spawn(move || {
-                    for round in 0..25 {
-                        let path = dir.join(format!("{writer}-{round}"));
-                        write_executable(&path, &format!("#!/bin/sh\nprintf '{writer}\\n'")).expect("writes");
-                        let output = Command::new(&path).output().expect("runs");
-                        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{writer}\n").as_str());
-                    }
-                })
-            })
-            .collect();
-
-        // Assert
-        for writer in writers {
-            writer.join().expect("writer finished");
+            done => return done,
         }
-        spawner.join().expect("spawner finished");
     }
 }

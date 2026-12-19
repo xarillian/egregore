@@ -129,7 +129,7 @@ fn remove_if_present(path: &Path) -> Result<()> {
 mod tests {
     use std::process::Command;
 
-    use egregore_test_support::write_executable;
+    use egregore_test_support::{output_when_free, write_executable};
 
     use super::*;
 
@@ -172,8 +172,8 @@ mod tests {
         install(&servitor, Some(real_bin.as_os_str())).expect("installs");
 
         // Execute
-        let first = Command::new(servitor.tool_dir.join("gh")).args(["pr", "view"]).output().expect("runs");
-        let second = Command::new(servitor.tool_dir.join("gh")).arg("api").output().expect("runs");
+        let first = output_when_free(Command::new(servitor.tool_dir.join("gh")).args(["pr", "view"])).expect("runs");
+        let second = output_when_free(Command::new(servitor.tool_dir.join("gh")).arg("api")).expect("runs");
 
         // Assert
         assert_eq!(String::from_utf8_lossy(&first.stdout), "ghs_token_github_1 pr view");
@@ -191,7 +191,7 @@ mod tests {
         install(&servitor, Some(real_bin.as_os_str())).expect("installs");
 
         // Execute
-        let output = Command::new(servitor.tool_dir.join("glab")).arg("mr").output().expect("runs");
+        let output = output_when_free(Command::new(servitor.tool_dir.join("glab")).arg("mr")).expect("runs");
 
         // Assert
         assert!(!output.status.success());
@@ -313,7 +313,8 @@ mod tests {
 
         // Execute
         let output =
-            Command::new(servitor.tool_dir.join("gh")).args(["pr", "view"]).env("PATH", path).output().expect("runs");
+            output_when_free(Command::new(servitor.tool_dir.join("gh")).args(["pr", "view"]).env("PATH", path))
+                .expect("runs");
 
         // Assert
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -343,7 +344,7 @@ mod tests {
         install(&servitor, Some(real_bin.as_os_str())).expect("installs");
 
         // Execute
-        let output = Command::new(servitor.tool_dir.join("gh")).arg("status").output().expect("runs");
+        let output = output_when_free(Command::new(servitor.tool_dir.join("gh")).arg("status")).expect("runs");
 
         // Assert
         assert!(!output.status.success());
