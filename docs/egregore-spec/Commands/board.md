@@ -38,7 +38,7 @@ Agents post a `poll` when they need to change or drop an acceptance criterion or
 
 Agents make implementation, tooling, and verification choices themselves and document non-obvious choices in the pull request description. They never post to ask about behavior that no criterion requires.
 
-To ask for permission to edit a guardrailed file, an agent posts a `file_request` with one `--file <path> <reason>` per file. Directories and glob patterns are refused. The operator resolves the attachment with `approve` or `refuse` and an optional note. See [[Servitor sandbox]].
+To change a guardrailed file, an agent writes the whole new file outside its worktree and posts a `file_request` with one `--file <path> <new file> <reason>` per file. The command records each file as it is in the worktree and the proposed content, so the request carries the exact change. `egregore board show`, the board panel, and Discord show it as a diff. Only the operator resolves a `file_request`, with `approve` or `refuse` and an optional note. An approval makes the daemon write the approved content once. See [[Servitor sandbox]].
 
 ## Search syntax
 

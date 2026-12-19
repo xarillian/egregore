@@ -32,7 +32,18 @@ The sandbox unsets `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE`, and m
 
 ## Approvals
 
-A servitor that needs a guardrailed file posts a `file_request` with `egregore board post --file <path> <reason>`. Only the operator or the aeon can resolve it. Review triage still holds every pull request that changes a guardrail path.
+A servitor cannot write a guardrailed file, even after an approval. To change one, it writes the whole new file outside its worktree and posts a `file_request` with `egregore board post --file <path> <new file> <reason>`. The request records the file as the servitor saw it and the proposed content, so the operator approves an exact change, which the [[board]] shows as a diff.
+
+Only the operator resolves a `file_request`. When the operator approves one, the daemon's approval writer takes these steps:
+
+1. It finds the servitor's worktree in the `egregore.worktree` label that the daemon set on the servitor's terminal. A servitor has no Herdr, so it cannot change the label.
+2. It checks that every file still holds what the request recorded, or already holds the approved content. If any file changed in the meantime, it writes none of them.
+3. It writes each file in place, so the read-only mount in the running sandbox shows the new content. It opens each path with `openat2` beneath the worktree and refuses any symlink and any path in `.git`, so a servitor cannot redirect the write to the operator's files.
+4. It replies on the thread with what it wrote, or why it wrote nothing. The reply wakes the servitor.
+
+An approval writes its content once. A later change, even to the same file, needs a new request. The servitor keeps running throughout.
+
+Review triage still holds every pull request that changes a guardrail path.
 
 ## Without bubblewrap
 

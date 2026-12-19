@@ -19,7 +19,7 @@ use egregore_contracts::operator_name;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_contracts::{LogBlock, StructuredLog, swarm_capnp as sc};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, NewEngagementEvent, NewReply, NewVerdict,
+    AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, FileChange, NewEngagementEvent, NewReply, NewVerdict,
     ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
@@ -51,6 +51,7 @@ use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
 use crate::agent_sockets::{self, serve_agent_sockets};
+use crate::approvals::ApprovalWriter;
 use crate::board_relay::BoardRelay;
 use crate::credentials::{hold_secrets, unlock_prompts};
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
@@ -113,6 +114,10 @@ impl DaemonRpcHost {
         let sockets_log = Arc::clone(log);
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let list_terminals = Arc::clone(&swarm_handle.list_terminals);
+        let approval_parts = {
+            let log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
+            (Arc::clone(&swarm_handle.list_terminals), log)
+        };
         let relay_parts = swarm_handle.send_terminal.clone().map(|send| {
             let log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
             (Arc::clone(&swarm_handle.list_terminals), send, log)
@@ -140,6 +145,10 @@ impl DaemonRpcHost {
                         let relay = BoardRelay::new(divining_handle.clone(), list, send, log);
                         tokio::task::spawn_local(relay.run(relay_stopped))
                     });
+                    let (approvals_stop, approvals_stopped) = oneshot::channel::<()>();
+                    let (approval_terminals, approval_log) = approval_parts;
+                    let writer = ApprovalWriter::new(divining_handle.clone(), approval_terminals, approval_log);
+                    let approvals_task = tokio::task::spawn_local(writer.run(approvals_stopped));
                     let (sockets_stop, sockets_stopped) = oneshot::channel::<()>();
                     let sockets_task = tokio::task::spawn_local(serve_agent_sockets(
                         divining_handle.clone(),
@@ -224,6 +233,10 @@ impl DaemonRpcHost {
                     if let Some(relay_task) = relay_task {
                         drop(relay_task.await);
                     }
+                    if approvals_stop.send(()).is_err() {
+                        // The writer ended on its own and logged why.
+                    }
+                    drop(approvals_task.await);
                     if let Some(task) = dream_task {
                         task.abort();
                         drop(task.await);
@@ -846,7 +859,11 @@ fn to_board_thread_detail(d: &ThreadDetail) -> BoardThreadDetail {
                     AttachmentPayload::FileRequest { files } => BoardAttachmentKind::FileRequest {
                         files: files
                             .into_iter()
-                            .map(|f| BoardRequestedFile { path: f.path, reason: f.reason })
+                            .map(|f| BoardRequestedFile {
+                                diff: f.change.as_ref().map(FileChange::diff),
+                                path: f.path,
+                                reason: f.reason,
+                            })
                             .collect(),
                     },
                     AttachmentPayload::SpecDraft { repo, issue, episode, spec_id, revision, commit_sha, .. } => {

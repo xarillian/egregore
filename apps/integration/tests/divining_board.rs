@@ -145,6 +145,7 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
                             files: vec![RequestedFile {
                                 path: "Cargo.toml".to_owned(),
                                 reason: "add workspace crate".to_owned(),
+                                change: None,
                             }],
                         },
                     }],

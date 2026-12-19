@@ -115,7 +115,11 @@ mod tests {
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::FileRequest {
-                        files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add dep".to_owned() }],
+                        files: vec![RequestedFile {
+                            path: "Cargo.toml".to_owned(),
+                            reason: "add dep".to_owned(),
+                            change: None,
+                        }],
                     },
                 }],
                 created_at: 1_000,
@@ -243,6 +247,31 @@ mod tests {
         assert!(valid_message.is_ok());
         assert!(both_set.is_err());
         assert!(missing_fk.is_err());
+    }
+
+    #[test]
+    fn the_aeon_cannot_approve_a_file_request_and_the_operator_can() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "acme", "Approve Cargo.toml");
+        let approval = |actor_role| NewVerdict {
+            attachment_id: thread.attachments[0].id.clone(),
+            actor_id: "someone".to_owned(),
+            actor_role,
+            verdict: VerdictKind::Approve,
+            choice: None,
+            note: String::new(),
+            message_id: None,
+            resolved_at: 1_010,
+        };
+
+        // Execute
+        let by_aeon = store.submit_verdict(&approval(AuthorRole::Aeon));
+        let by_operator = store.submit_verdict(&approval(AuthorRole::Operator));
+
+        // Assert
+        assert!(by_aeon.is_err_and(|err| err.to_string().contains("only the operator")));
+        assert!(by_operator.is_ok());
     }
 
     #[test]

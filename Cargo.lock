@@ -796,6 +796,7 @@ dependencies = [
  "egregore-contracts",
  "egregore-test-support",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

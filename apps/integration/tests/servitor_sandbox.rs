@@ -136,6 +136,7 @@ fn a_servitor_runs_in_bubblewrap_with_its_guardrails_read_only() -> TestResult {
     let calls = lab.calls()?;
     let run = calls.iter().find(|call| call.starts_with("run ")).ok_or("no hc run")?;
     assert!(run.contains(" -- /usr/bin/bwrap --die-with-parent "), "{run}");
+    assert!(run.contains(&format!("--label egregore.worktree={} ", lab.dir.path.display())), "{run}");
     assert!(mounts(run, "--ro-bind", &lab.dir.path.join(".github/workflows")), "{run}");
     assert!(mounts(run, "--ro-bind-try", Path::new("/run/egregore/agents/ldthmrgp.sock")), "{run}");
     assert!(run.ends_with(" -- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock claude --task"), "{run}");

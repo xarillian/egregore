@@ -226,7 +226,11 @@ mod tests {
         let request = NewAttachment {
             id: None,
             payload: AttachmentPayload::FileRequest {
-                files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add capnp".to_owned() }],
+                files: vec![RequestedFile {
+                    path: "Cargo.toml".to_owned(),
+                    reason: "add capnp".to_owned(),
+                    change: None,
+                }],
             },
         };
         let thread = post(&store, "Dependency request", vec![request], 1_000);

@@ -118,7 +118,7 @@ mod tests {
     fn parses_verdicts_for_file_requests_spec_drafts_polls_and_notes() {
         // Setup
         let file_req = AttachmentPayload::FileRequest {
-            files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "dep".to_owned() }],
+            files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "dep".to_owned(), change: None }],
         };
         let spec_draft = AttachmentPayload::SpecDraft {
             repo: "acme/app".to_owned(),

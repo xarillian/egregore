@@ -7,7 +7,8 @@ use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 use egregore_divining_domain::{
     Attachment, AttachmentId, AttachmentKind, AttachmentVerdict, AuthorRole, Board, Message, NewAttachment, NewReply,
     NewThread, NewVerdict, Reaction, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent, ThreadEventBody,
-    ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, validate_verdict_for_kind,
+    ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, validate_resolver_for_kind,
+    validate_verdict_for_kind,
 };
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
 use rusqlite::{OptionalExtension as _, Row, params};
@@ -346,6 +347,7 @@ impl DiviningStore {
         let kind = AttachmentKind::parse(&raw_kind)?;
         let choice = request.choice.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         validate_verdict_for_kind(kind, request.verdict, choice.as_deref())?;
+        validate_resolver_for_kind(kind, request.actor_role)?;
 
         let existing: Option<i64> = tx
             .query_row(

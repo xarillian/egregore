@@ -325,7 +325,11 @@ mod tests {
             attachments: vec![NewAttachment {
                 id: None,
                 payload: AttachmentPayload::FileRequest {
-                    files: vec![RequestedFile { path: "Cargo.lock".to_owned(), reason: "bump ureq".to_owned() }],
+                    files: vec![RequestedFile {
+                        path: "Cargo.lock".to_owned(),
+                        reason: "bump ureq".to_owned(),
+                        change: None,
+                    }],
                 },
             }],
             created_at,

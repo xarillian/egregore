@@ -21,6 +21,8 @@ use egregore_style::probe::Images;
 const IN_HAND: &str = "▌";
 /// Columns from a log line's start to its text.
 const LOG_TEXT: u16 = 18;
+/// The most diff lines a file request shows under each file.
+const DIFF_ROWS: usize = 12;
 /// Height reserved for the compact default slot widget above the main panel.
 const SLOT_ROWS: u16 = 4;
 
@@ -409,6 +411,7 @@ impl Canvas<'_> {
                 for file in files {
                     self.put(rect.x, row, &format!("  {} — {}", file.path, file.reason), self.ink(), rect.width);
                     row += 1;
+                    row = self.file_diff(rect, row, file.diff.as_deref());
                 }
             }
             BoardAttachmentKind::SpecDraft { spec_id, repo, issue, revision, .. } => {
@@ -464,6 +467,30 @@ impl Canvas<'_> {
         };
         self.put(rect.x + 6, row, &line.verb, verb_style, 9);
         self.put(rect.x + LOG_TEXT, row, &first, text_style, rect.width.saturating_sub(LOG_TEXT));
+    }
+
+    /// Draws a requested file's change under it, removed lines in red and added lines in blue, up to `DIFF_ROWS` lines.
+    fn file_diff(&mut self, rect: Rect, y: u16, diff: Option<&[String]>) -> u16 {
+        let (x, width) = (rect.x + 4, rect.width.saturating_sub(4));
+        let Some(diff) = diff else {
+            self.put(x, y, "carries no content, so an approval writes nothing", Self::quiet(), width);
+            return y + 1;
+        };
+        let mut row = y;
+        for line in diff.iter().take(DIFF_ROWS) {
+            let style = match line.chars().next() {
+                Some('-') => Style::new().fg(BAUHAUS_RED.color()),
+                Some('+') => Style::new().fg(BAUHAUS_BLUE.color()),
+                _ => Self::quiet(),
+            };
+            self.put(x, row, line, style, width);
+            row += 1;
+        }
+        if diff.len() > DIFF_ROWS {
+            self.put(x, row, &format!("… {} more lines", diff.len() - DIFF_ROWS), Self::quiet(), width);
+            row += 1;
+        }
+        row
     }
 
     fn wrapped(&mut self, x: u16, y: u16, text: &str, style: Style, width: u16, lines: u16) -> u16 {
@@ -546,7 +573,10 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::{Look, draw};
-    use crate::board::{BoardFeedItem, BoardLinkWidget, BoardStatus, BoardUrgency, Panel};
+    use crate::board::{
+        BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardLinkWidget, BoardRequestedFile, BoardStatus,
+        BoardThreadDetail, BoardUrgency, Panel,
+    };
     use crate::composition::{Composition, Shown};
     use crate::geometry::Cell;
     use crate::log::{LogLine, Tone};
@@ -655,5 +685,48 @@ mod tests {
             .collect();
         assert_eq!(marked, [true, false], "{shown}");
         assert!(shown.contains("m board · 1 unread"), "{shown}");
+    }
+
+    #[test]
+    fn a_file_request_shows_the_exact_change_the_operator_approves() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let file = |path: &str, diff: Option<Vec<String>>| BoardRequestedFile {
+            path: path.to_owned(),
+            reason: "allow".to_owned(),
+            diff,
+        };
+        let change = vec!["@@ line 2".to_owned(), "-unwrap = \"deny\"".to_owned(), "+unwrap = \"warn\"".to_owned()];
+        model.open_thread = Some(BoardThreadDetail {
+            id: "thr-1".to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "ldthmrgp".to_owned(),
+            title: "Relax unwrap".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            messages: Vec::new(),
+            attachments: vec![BoardAttachment {
+                id: "att-1".to_owned(),
+                payload: BoardAttachmentKind::FileRequest {
+                    files: vec![file("clippy.toml", Some(change)), file("old.toml", None)],
+                },
+                verdict: None,
+            }],
+        });
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+        let shown = text(&buf);
+
+        // Assert
+        assert!(shown.contains("-unwrap = \"deny\""), "{shown}");
+        assert!(shown.contains("+unwrap = \"warn\""), "{shown}");
+        assert!(shown.contains("carries no content, so an approval writes nothing"), "{shown}");
     }
 }

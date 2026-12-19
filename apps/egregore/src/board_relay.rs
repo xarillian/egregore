@@ -205,7 +205,11 @@ mod tests {
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::FileRequest {
-                        files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "bump".to_owned() }],
+                        files: vec![RequestedFile {
+                            path: "Cargo.toml".to_owned(),
+                            reason: "bump".to_owned(),
+                            change: None,
+                        }],
                     },
                 }],
                 created_at: 100,

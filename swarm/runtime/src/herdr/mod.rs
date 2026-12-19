@@ -16,7 +16,7 @@ use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL, HarnessCommandBuilder,
     HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming, TerminalActivity, TerminalInfo, UsageLimit,
-    is_aeon_terminal, is_busy_status,
+    WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -148,6 +148,8 @@ impl HerdrAdapter {
             &format!("egregore.harness={}", spec.harness),
             "--label",
             &format!("egregore.title={}", spec.title),
+            "--label",
+            &format!("{WORKTREE_LABEL}={}", spec.worktree.display()),
         ]);
         for (key, value) in spec.work_labels() {
             cmd.args(["--label", &format!("{key}={value}")]);

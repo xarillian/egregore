@@ -83,6 +83,8 @@ pub struct BoardMessage {
 pub struct BoardRequestedFile {
     pub path: String,
     pub reason: String,
+    /// The change as diff lines, or `None` for a request that carries no content, which an approval cannot apply.
+    pub diff: Option<Vec<String>>,
 }
 
 /// Typed structured attachment attached to a thread.

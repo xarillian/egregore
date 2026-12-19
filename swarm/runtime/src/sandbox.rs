@@ -1,7 +1,8 @@
 //! Runs a servitor inside bubblewrap, so the approval process is enforced by the kernel rather than asked of the agent.
 //!
 //! Inside the sandbox an agent can write its worktree, the shared cargo target, its harness's own state, and the cargo
-//! caches. The paths `.agents/guardrails` lists stay read-only unless the operator approved a request for them. Of the
+//! caches. The paths `.agents/guardrails` lists stay read-only. A change the operator
+//! approves reaches them through [`apply_approved`], which the daemon runs outside the sandbox. Of the
 //! daemon's sockets only the credential broker and the agent's own board socket are mounted, so the agent cannot reach
 //! `divining.sock`, `egregore.db`, or Herdr, whose `hc exec` would run commands outside the sandbox.
 
@@ -13,6 +14,10 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
 
 use crate::xdg_path;
+
+mod approved;
+
+pub use approved::{Applied, ApprovedChange, apply_approved};
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];

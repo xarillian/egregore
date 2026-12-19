@@ -22,6 +22,9 @@ pub const STAGE_LABEL: &str = "egregore.stage";
 pub const MODEL_LABEL: &str = "egregore.model";
 /// Terminal label carrying the fingerprint of an agent's work.
 pub const FINGERPRINT_LABEL: &str = "egregore.fingerprint";
+/// Terminal label naming the worktree a servitor works in. Only the daemon sets it, since a sandboxed servitor has no
+/// Herdr, so the daemon trusts it to say where an approved change goes.
+pub const WORKTREE_LABEL: &str = "egregore.worktree";
 
 /// Fixed terminal name for the long-lived aeon agent.
 pub const AEON_TERMINAL_NAME: &str = "aeon";
