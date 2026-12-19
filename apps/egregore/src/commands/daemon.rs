@@ -300,13 +300,17 @@ fn run_foreground(
     };
     let bridge = OperatorBridge::from_config(daemon_cfg.notify.as_ref(), bot_token);
     let db_for_polling = db_path.clone();
+    let resting = shutdown.clone();
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub,
         shutdown: shutdown.clone(),
         list_terminals: Arc::new(|| HerdrAdapter::default().list_terminals()),
         on_polling_change: Some(Arc::new(move |state, updated_at| {
-            open_ledger(Some(&db_for_polling))?.set_daemon_polling_state(state, updated_at)
+            open_ledger(Some(&db_for_polling))?.set_daemon_polling_state(state, updated_at)?;
+            // End the rest between passes, so the loop reports the change now instead of at the next pass.
+            resting.wake();
+            Ok(())
         })),
         send_terminal: Some(Arc::new(|terminal, text| HerdrAdapter::default().send(terminal, text))),
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),

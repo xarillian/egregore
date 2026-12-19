@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use egregore_contracts::Slept;
+
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_factory_rules::daemon::slots::Slots;
@@ -594,6 +596,8 @@ pub enum WakeReason {
     IntervalElapsed,
     SlotFreed,
     CooldownExpired,
+    /// The operator paused or resumed polling during the wait.
+    PollingChanged,
 }
 
 /// Timing, clock, sleep, and failure hooks for [`wait_for_next_pass`].
@@ -639,7 +643,7 @@ pub fn wait_for_next_pass<N, S, F>(
 ) -> WakeReason
 where
     N: FnMut() -> u64,
-    S: FnMut(Duration),
+    S: FnMut(Duration) -> Slept,
     F: FnMut(&'static str, &Error),
 {
     let initial_now = (options.now_epoch_secs)();
@@ -649,12 +653,16 @@ where
     let mut remaining = options.interval;
     while !remaining.is_zero() {
         if tracked_active == 0 && active_cooldowns.is_empty() {
-            (options.sleep_fn)(remaining);
-            return WakeReason::IntervalElapsed;
+            return match (options.sleep_fn)(remaining) {
+                Slept::Through => WakeReason::IntervalElapsed,
+                Slept::Interrupted => WakeReason::PollingChanged,
+            };
         }
 
         let step = if options.poll_step.is_zero() { remaining } else { remaining.min(options.poll_step) };
-        (options.sleep_fn)(step);
+        if (options.sleep_fn)(step) == Slept::Interrupted {
+            return WakeReason::PollingChanged;
+        }
         remaining = remaining.saturating_sub(step);
 
         match poll_active_runs(launcher, inhibitor, &mut options.on_step_failure) {

@@ -469,14 +469,24 @@ pub trait SleepInhibitor {
     fn is_active(&self) -> bool;
 }
 
+/// How a sleep handed to [`Controller::rest`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slept {
+    /// The whole duration passed.
+    Through,
+    /// The operator paused or resumed polling first, so the rest should end now.
+    Interrupted,
+}
+
 /// Work the swarm supervision loop hosts, such as the factory. The loop decides when the controller may work. The
 /// controller decides what one pass does and how long to rest after it.
 pub trait Controller {
     /// Runs one pass, holding `inhibitor` while the work it started is still running.
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor);
 
-    /// Waits until the next pass is due through `sleep`, returning early when new work can start sooner.
-    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(std::time::Duration));
+    /// Waits until the next pass is due through `sleep`, returning early when new work can start sooner or when
+    /// `sleep` reports [`Slept::Interrupted`].
+    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(std::time::Duration) -> Slept);
 
     /// Reacts to the maintainer pausing or resuming polling. A paused controller should let the machine sleep.
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor);

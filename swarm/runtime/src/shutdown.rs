@@ -2,7 +2,7 @@
 
 use std::io;
 use std::process::{self, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +14,8 @@ use tokio::signal::unix::{SignalKind, signal};
 struct Inner {
     requested: AtomicBool,
     interrupted: AtomicBool,
+    /// Counts calls to [`ShutdownSignal::wake`], so a sleeper can tell it was woken.
+    wakes: AtomicU64,
     wait_lock: Mutex<()>,
     wake: Condvar,
 }
@@ -109,19 +111,26 @@ impl ShutdownSignal {
         self.inner.request();
     }
 
+    /// Wakes any thread sleeping in [`ShutdownSignal::sleep`] without asking for a stop, as a pause or resume does.
+    pub fn wake(&self) {
+        self.inner.wakes.fetch_add(1, Ordering::SeqCst);
+        self.inner.wake.notify_all();
+    }
+
     /// Returns whether a stop was requested.
     #[must_use]
     pub fn requested(&self) -> bool {
         self.inner.requested.load(Ordering::SeqCst)
     }
 
-    /// Sleeps for `duration`, or until a stop is requested.
+    /// Sleeps for `duration`, or until a stop is requested or [`ShutdownSignal::wake`] is called.
     pub fn sleep(&self, duration: Duration) {
         let deadline = Instant::now() + duration;
         let Ok(mut guard) = self.inner.wait_lock.lock() else {
             return;
         };
-        while !self.requested() {
+        let wakes = self.inner.wakes.load(Ordering::SeqCst);
+        while !self.requested() && self.inner.wakes.load(Ordering::SeqCst) == wakes {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return;
@@ -137,6 +146,7 @@ impl ShutdownSignal {
 #[cfg(test)]
 mod tests {
     use std::process::{self, Command};
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use super::ShutdownSignal;
@@ -157,5 +167,23 @@ mod tests {
         assert!(!before);
         assert!(shutdown.requested());
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_wake_ends_a_sleep_early_without_asking_for_a_stop() {
+        // Setup
+        let signal = ShutdownSignal::detached();
+        let sleeper = signal.clone();
+        let started = Instant::now();
+        let slept = thread::spawn(move || sleeper.sleep(Duration::from_secs(30)));
+        thread::sleep(Duration::from_millis(50));
+
+        // Execute
+        signal.wake();
+        slept.join().expect("sleeper");
+
+        // Assert
+        assert!(started.elapsed() < Duration::from_secs(10), "the sleep ended at the wake");
+        assert!(!signal.requested(), "a wake is not a stop");
     }
 }

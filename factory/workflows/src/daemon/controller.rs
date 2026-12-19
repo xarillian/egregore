@@ -6,7 +6,7 @@ use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use egregore_contracts::Controller;
+use egregore_contracts::{Controller, Slept};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::Error;
@@ -136,7 +136,7 @@ where
         self.active_runs = active_runs;
     }
 
-    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration)) {
+    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration) -> Slept) {
         let Self { config, deps, options, active_runs, .. } = self;
         let ControllerOptions { interval, poll_step, now_epoch_secs, stderr, .. } = options;
         wait_for_next_pass(
