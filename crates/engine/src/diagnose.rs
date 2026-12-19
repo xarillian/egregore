@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_domain::BETTERLEAKS_MISSING;
 use egregore_domain::compose::ComposeProject;
 use egregore_domain::config::{
     ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
@@ -20,7 +21,6 @@ use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::pickup::MISSING_PICKUP;
 use egregore_domain::ports::{CodeForge, ScanFailure};
-use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
 use egregore_domain::secrets::SecretsFile;
 use egregore_domain::strata::{Readiness, ServerAnswer, StrataModel};
 use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
@@ -798,8 +798,8 @@ mod tests {
     use egregore_domain::daemon::DaemonConfig;
     use egregore_domain::strata::{ServerAnswer, StrataModel};
 
+    use egregore_domain::BETTERLEAKS_MISSING;
     use egregore_domain::ports::ScanFailure;
-    use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
 
     use super::{
         CheckStatus, CredentialStatus, check_aeon_config, check_compose_networks, check_issue_statuses,

@@ -10,8 +10,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use egregore_harnesses::identity::{AgentIdentityConfig, ServitorLaunch, wrap_with_identity};
-use egregore_harnesses::tool_wrappers::WRAPPER_GUARD_ENV;
+use egregore_harness_env::identity::{AgentIdentityConfig, ServitorLaunch, wrap_with_identity};
+use egregore_harness_env::tool_wrappers::WRAPPER_GUARD_ENV;
 
 const STUB_TOKEN: &str = "gho_stubbed";
 const PRINTS_TOKEN: &str = "printf '%s\\n' gho_stubbed";
@@ -198,6 +198,7 @@ fn token_github_exits_non_zero_without_starting_the_gh_wrapper() {
         config_path: None,
         tool_dir: tool_dir.clone(),
         gh_config_dir: scratch.path.join(".config/egregore/gh"),
+        unset_env_vars: Vec::new(),
         preflight: None,
     };
     wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch)).expect("install wrapper");
@@ -258,6 +259,7 @@ fn token_github_in_a_servitor_terminal_exits_non_zero_without_running_gh() {
         config_path: None,
         tool_dir: scratch.path.join(".local/state/egregore/bin"),
         gh_config_dir: scratch.path.join(".config/egregore/gh"),
+        unset_env_vars: Vec::new(),
         preflight: None,
     };
     let wrapped = wrap_with_identity(
@@ -289,6 +291,7 @@ fn gh_wrapper_in_servitor_terminal_exits_non_zero_without_looping() {
         config_path: None,
         tool_dir: scratch.path.join(".local/state/egregore/bin"),
         gh_config_dir: scratch.path.join(".config/egregore/gh"),
+        unset_env_vars: Vec::new(),
         preflight: None,
     };
     let wrapped = wrap_with_identity(

@@ -137,7 +137,8 @@ impl Factory {
             self.repo.path.join("fake_hc.sh").display().to_string(),
             Duration::from_secs(2),
             Duration::from_millis(20),
-        );
+        )
+        .with_command_builder(support::default_harness_builder());
         let log = daemon_log_in(&self.repo.path)?;
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,

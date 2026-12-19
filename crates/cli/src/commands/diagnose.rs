@@ -19,7 +19,7 @@ use egregore_engine::diagnose::{
     check_secret_scanner, check_secrets, check_strata, check_worktree_stacks, run_doctor,
 };
 use egregore_forge::github::GitHubAppTokenProvider;
-use egregore_runtime::betterleaks::BetterleaksScanner;
+use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_runtime::docker::compose_projects;
 use egregore_runtime::strata::{mem_available_gib, probe_models};
 use egregore_runtime::worktree::managed_worktrees_dir;

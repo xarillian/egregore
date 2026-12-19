@@ -1,7 +1,13 @@
 //! Agent terminal launcher, Herdr pane manager, and launch specification types.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
+
+use egregore_harness_core::HarnessKind;
+use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
+
+pub use egregore_harness_core::UsageLimit;
 
 use crate::daemon::world::{FINGERPRINT_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
 use crate::environment::AgentEnvironment;
@@ -29,15 +35,6 @@ pub struct TerminalActivity {
     pub foreground: Option<String>,
     /// The usage-limit notice on the screen. Only resting agent terminals carry one.
     pub usage_limit: Option<UsageLimit>,
-}
-
-/// A harness usage-limit notice on a resting agent's screen, and when the harness resumes, if the screen says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UsageLimit {
-    /// The notice line as the screen shows it, trimmed.
-    pub notice: String,
-    /// When the limit resets (Unix epoch seconds), or `None` when the screen shows no reset time.
-    pub resets_at: Option<u64>,
 }
 
 /// What an agent terminal showed when the daemon last saw it change, and since when (Unix epoch seconds).
@@ -148,6 +145,26 @@ impl AgentLaunchSpec {
         let [stage, subject] = self.work.labels();
         [stage, subject, (FINGERPRINT_LABEL, self.fingerprint.to_string())]
     }
+
+    /// Converts this agent launch request into the domain-free harness [`LaunchSpec`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `self.harness` is not a supported harness name.
+    pub fn to_launch_spec(&self) -> Result<LaunchSpec> {
+        let harness = HarnessKind::named(&self.harness)
+            .ok_or_else(|| Error::Validation(format!("unsupported harness `{}`", self.harness)))?;
+        Ok(LaunchSpec {
+            harness,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            mode: None,
+            heading: self.heading.clone(),
+            cwd: self.worktree.clone(),
+            prompt: PromptDelivery::InitialMessage(self.prompt.clone()),
+            environment: self.environment.to_environment_spec(),
+        })
+    }
 }
 
 /// Parameters required to spawn the long-lived aeon terminal without a worktree or branch.
@@ -163,6 +180,59 @@ pub struct AeonLaunchSpec {
     pub prompt: String,
     /// What the aeon receives on top of the baseline.
     pub environment: AgentEnvironment,
+}
+
+impl AeonLaunchSpec {
+    /// Converts this aeon launch request into the domain-free harness [`LaunchSpec`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `self.harness` is not a supported harness name.
+    pub fn to_launch_spec(&self) -> Result<LaunchSpec> {
+        let harness = HarnessKind::named(&self.harness)
+            .ok_or_else(|| Error::Validation(format!("unsupported harness `{}`", self.harness)))?;
+        Ok(LaunchSpec {
+            harness,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            mode: self.mode.clone(),
+            heading: self.heading.clone(),
+            cwd: self.cwd.clone(),
+            prompt: PromptDelivery::SystemContext(self.prompt.clone()),
+            environment: self.environment.to_environment_spec(),
+        })
+    }
+}
+
+/// Builds harness command lines and reads harness rate/usage limits without coupling runtime adapters directly to
+/// `harness/*` implementation crates.
+pub trait HarnessCommandBuilder: fmt::Debug + Send + Sync {
+    /// Runs any identity preflight check before launching a terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the preflight fails.
+    fn preflight(&self) -> Result<()>;
+
+    /// Builds the argv that starts an agent terminal for `spec`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if preparing the environment or wrapping the identity fails.
+    fn build_agent_command(&self, spec: &AgentLaunchSpec) -> Result<Vec<String>>;
+
+    /// Builds the argv that starts an aeon terminal for `spec`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if preparing the environment or wrapping the identity fails.
+    fn build_aeon_command(&self, spec: &AeonLaunchSpec) -> Result<Vec<String>>;
+
+    /// Returns whether launch output or a launch error names a rate or usage limit.
+    fn looks_rate_limited(&self, text: &str) -> bool;
+
+    /// Returns any usage-limit notice shown at the bottom of a resting agent's `screen`.
+    fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit>;
 }
 
 /// Outcome recorded when the aeon reviews a submitted spec.

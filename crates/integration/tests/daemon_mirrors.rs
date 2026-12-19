@@ -150,7 +150,8 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
+    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
+        .with_command_builder(support::default_harness_builder());
     let ledger_path = work.path.join("ledger.db");
     let log = daemon_log_in(&work.path).expect("log");
 
@@ -257,7 +258,8 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     ];
 
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
+    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
+        .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_good.path).expect("log");
     let deps = DaemonDeps {
@@ -356,7 +358,8 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
+    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
+        .with_command_builder(support::default_harness_builder());
     let log = daemon_log_in(&work.path).expect("log");
 
     let ledger1 = SqliteLedger::open_in_memory().expect("ledger1");
@@ -449,7 +452,8 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         },
     ];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
+    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
+        .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_good.path).expect("log");
     let deps = DaemonDeps {
@@ -579,7 +583,8 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
+    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
+        .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {
@@ -766,7 +771,8 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
+    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
+        .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {
@@ -852,7 +858,8 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
+    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
+        .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {

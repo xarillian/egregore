@@ -9,15 +9,14 @@ use clap::{Args, ValueEnum};
 
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
-use egregore_domain::secret_guard::{ToolCall, ToolInput, unchecked_refusal};
-use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
+use egregore_engine::hooks::{run_commit_msg, run_preflight};
 use egregore_engine::lint::LintDeps;
-use egregore_engine::secret_guard::run_secrets;
-use egregore_harnesses::hooks::{
+use egregore_harness_adapters::hooks::{
     extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply, format_hook_reply,
 };
-use egregore_runtime::betterleaks::BetterleaksScanner;
+use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
+use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
+use egregore_harness_env::secret_guard::{BetterleaksScanner, ToolCall, ToolInput, run_secrets, unchecked_refusal};
 use egregore_runtime::git::LocalGit;
 
 use crate::wiring::{decision_model, lint_fallback};
@@ -157,7 +156,12 @@ fn hook_verdict(
         HookEvent::Guard => {
             let target = file_arg.map(Path::to_path_buf).or_else(|| extract_hook_target(harness, &payload));
             match target {
-                Some(path) => run_guard(project, &directory.join(path))?,
+                Some(path) => {
+                    let config_path = project.join(".agents").join("egregore.toml");
+                    let guard_cmd =
+                        if config_path.is_file() { ProjectConfig::load_from_repo(project)?.guard_cmd } else { None };
+                    run_guard(project, &directory.join(path), guard_cmd.as_deref())?
+                }
                 None => HookVerdict::Allow,
             }
         }
@@ -180,10 +184,11 @@ fn hook_verdict(
             run_preflight(&directory, &body, branch, None, &lints)?
         }
         HookEvent::Stop => {
-            if already_sent_back {
+            if already_sent_back || !project.join(".agents").join("egregore.toml").is_file() {
                 HookVerdict::Allow
             } else {
-                run_stop(project)?
+                let config = ProjectConfig::load_from_repo(project)?;
+                run_stop(project, &config.verify_cmd, &config.default_branch)?
             }
         }
         HookEvent::Secrets => secrets_verdict(harness, &payload),
@@ -206,7 +211,7 @@ fn secrets_verdict(harness: HarnessKind, payload: &serde_json::Value) -> HookVer
         },
         ToolInput::Text(_) => None,
     };
-    run_secrets(&call, project.as_ref(), &BetterleaksScanner, read_lossily)
+    run_secrets(&call, project.as_ref().and_then(|p| p.forge.host.as_deref()), &BetterleaksScanner, read_lossily)
 }
 
 fn enclosing_project(dir: &Path) -> std::result::Result<Option<ProjectConfig>, String> {
@@ -232,7 +237,7 @@ mod tests {
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
+    use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 
     use super::{filter_reply, hook_verdict};
 

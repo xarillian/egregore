@@ -10,7 +10,7 @@ use std::io;
 use std::path::PathBuf;
 use std::process::Output;
 
-use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
+use egregore_contracts::BETTERLEAKS_MISSING;
 
 const MARKER: &str = "ghs_FAKEFAKEFAKEFAKE";
 

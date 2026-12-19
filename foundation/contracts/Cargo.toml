@@ -8,5 +8,8 @@ license.workspace = true
 capnp = { workspace = true }
 egregore-contracts-gen = { workspace = true }
 
+[dev-dependencies]
+proptest = { workspace = true }
+
 [lints]
 workspace = true

@@ -9,8 +9,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
-use egregore_harnesses::identity::default_tool_dir;
-use egregore_harnesses::tool_wrappers::{WRAPPER_GUARD_ENV, strip_wrapper_dirs};
+use egregore_harness_env::identity::default_tool_dir;
+use egregore_harness_env::tool_wrappers::{WRAPPER_GUARD_ENV, strip_wrapper_dirs};
 
 /// Returns a command for the egregore binary under test whose home is `home`.
 pub(crate) fn egregore(home: &Path) -> Command {

@@ -1,51 +1,10 @@
-//! Agent hook types, Conventional Commits validation, and `humanize` PR body checks.
+//! Conventional Commits validation and `humanize` PR body checks.
 
 use crate::attribution::attribution_lines;
 use crate::config::TrackerConfig;
 use crate::triage::review_rules::extract_issue_id;
 
-/// Coding-agent harness supported by `egregore hook`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HarnessKind {
-    Claude,
-    Antigravity,
-    Pi,
-}
-
-impl HarnessKind {
-    /// Returns the name of the harness's tool that runs a shell command.
-    #[must_use]
-    pub const fn shell_tool(self) -> &'static str {
-        match self {
-            Self::Claude => "Bash",
-            Self::Antigravity => "run_command",
-            Self::Pi => "bash",
-        }
-    }
-}
-
-/// Lifecycle hook event triggered by a harness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookEvent {
-    Start,
-    Guard,
-    Preflight,
-    CommitMsg,
-    Stop,
-    /// Checks a tool call for secrets before it runs.
-    Secrets,
-    /// Replaces a shell command's output with a filtered copy after it runs.
-    Filter,
-}
-
-/// Result of evaluating a hook rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HookVerdict {
-    Allow,
-    /// Allows the action and shows the agent a message it should read, such as advisory lint results.
-    AllowWithNotice(String),
-    Refuse(String),
-}
+pub use egregore_contracts::HookVerdict;
 
 const COMMIT_TYPES: [&str; 11] =
     ["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "style", "revert", "chore"];

@@ -8,6 +8,8 @@ license.workspace = true
 clap = { workspace = true }
 egregore-betterleaks = { workspace = true }
 egregore-fulltext = { workspace = true }
+egregore-harness-adapters = { workspace = true }
+egregore-harness-core = { workspace = true }
 rusqlite = { workspace = true, features = ["functions"] }
 serde_json = { workspace = true }
 

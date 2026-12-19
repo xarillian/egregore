@@ -378,6 +378,7 @@ fn fake_herdr(work: &TempRepo) -> HerdrAdapter {
         Duration::from_secs(2),
         Duration::from_millis(20),
     )
+    .with_command_builder(support::default_harness_builder())
 }
 
 /// GitHub mock for `acme/app` with no open issues, where only branch `egregore/issue-32` has a pull request, merged.

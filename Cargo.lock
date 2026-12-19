@@ -480,12 +480,15 @@ dependencies = [
  "egregore-domain",
  "egregore-engine",
  "egregore-forge",
- "egregore-harnesses",
+ "egregore-harness-adapters",
+ "egregore-harness-core",
+ "egregore-harness-env",
  "egregore-interface",
  "egregore-ipc",
  "egregore-ledger",
  "egregore-runtime",
  "egregore-test-support",
+ "jiff",
  "serde",
  "serde_json",
  "tokio",
@@ -516,6 +519,7 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "egregore-contracts-gen",
+ "proptest",
 ]
 
 [[package]]
@@ -586,6 +590,7 @@ name = "egregore-domain"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
+ "egregore-harness-core",
  "proptest",
  "schemars",
  "serde",
@@ -626,11 +631,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "egregore-harnesses"
+name = "egregore-harness-adapters"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
- "egregore-domain",
+ "egregore-harness-core",
+ "egregore-harness-env",
+ "egregore-test-support",
+ "serde_json",
+]
+
+[[package]]
+name = "egregore-harness-core"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "egregore-harness-env"
+version = "0.1.0"
+dependencies = [
+ "egregore-betterleaks",
+ "egregore-contracts",
+ "egregore-harness-core",
  "egregore-test-support",
  "jiff",
  "ring",
@@ -650,7 +677,9 @@ dependencies = [
  "egregore-domain",
  "egregore-engine",
  "egregore-forge",
- "egregore-harnesses",
+ "egregore-harness-adapters",
+ "egregore-harness-core",
+ "egregore-harness-env",
  "egregore-ipc",
  "egregore-ledger",
  "egregore-runtime",
@@ -697,10 +726,8 @@ dependencies = [
 name = "egregore-runtime"
 version = "0.1.0"
 dependencies = [
- "egregore-betterleaks",
  "egregore-contracts",
  "egregore-domain",
- "egregore-harnesses",
  "egregore-test-support",
  "jiff",
  "serde",
@@ -1305,6 +1332,8 @@ dependencies = [
  "clap",
  "egregore-betterleaks",
  "egregore-fulltext",
+ "egregore-harness-adapters",
+ "egregore-harness-core",
  "egregore-test-support",
  "rusqlite",
  "serde_json",

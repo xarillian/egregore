@@ -5,7 +5,6 @@
 pub mod cli;
 pub mod context;
 pub mod error;
-pub mod harnesses;
 pub mod ingest;
 pub mod log;
 pub mod mask;

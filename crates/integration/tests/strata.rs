@@ -411,7 +411,8 @@ fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResul
         machine.path("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let launcher = StrataLauncher::new(&herdr, config.strata.clone(), machine.server(plenty_of_ram));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&machine.dir.path)?;

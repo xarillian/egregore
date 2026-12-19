@@ -217,7 +217,8 @@ esac
         forge: &adapter,
     }];
     let launcher =
-        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
+        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
+            .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = DaemonLogWriter::console_only(Vec::new());
     let deps = DaemonDeps {
@@ -335,7 +336,8 @@ esac
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = DaemonLogWriter::console_only(Vec::new());
     let deps = DaemonDeps {
@@ -495,7 +497,8 @@ esac
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let held = HeldMessage {
         terminal: "t6".to_owned(),
@@ -574,7 +577,8 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory()?;
     let log = DaemonLogWriter::console_only(Vec::new());
     let deps = DaemonDeps {

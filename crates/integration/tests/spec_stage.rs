@@ -385,7 +385,8 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let ledger_path = work.path.join("egregore.db");
     let specs = MemorySpecStore::new();
     let log = daemon_log_in(&work.path)?;

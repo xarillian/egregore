@@ -492,6 +492,7 @@ esac
             Duration::from_secs(2),
             Duration::from_millis(20),
         )
+        .with_command_builder(support::default_harness_builder())
     }
 
     /// Returns the search string of each issue search the daemon sent, in order.

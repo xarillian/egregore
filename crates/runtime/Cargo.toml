@@ -5,10 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-egregore-betterleaks = { workspace = true }
 egregore-contracts = { workspace = true }
 egregore-domain = { workspace = true }
-egregore-harnesses = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

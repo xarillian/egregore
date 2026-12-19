@@ -78,7 +78,8 @@ impl Factory {
             self.work.path.join("fake_hc.sh").display().to_string(),
             Duration::from_secs(2),
             Duration::from_millis(20),
-        );
+        )
+        .with_command_builder(support::default_harness_builder());
         let ledger = SqliteLedger::open(&self.work.path.join("egregore.db"))?;
         let log = daemon_log_in(&self.work.path)?;
         let deps = DaemonDeps {

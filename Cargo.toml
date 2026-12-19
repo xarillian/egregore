@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "divining/*", "foundation/*", "oneironautics"]
+members = ["crates/*", "divining/*", "foundation/*", "harness/*", "oneironautics"]
 
 [workspace.package]
 # Egregore is not versioned: this stays at 0.1.0 and nobody bumps it. The commit tells builds apart.
@@ -9,7 +9,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-egregore-betterleaks = { path = "crates/betterleaks" }
+egregore-betterleaks = { path = "foundation/betterleaks" }
 egregore-classify = { path = "crates/classify" }
 egregore-contracts = { path = "foundation/contracts" }
 egregore-contracts-gen = { path = "foundation/contracts-gen" }
@@ -22,13 +22,15 @@ egregore-domain = { path = "crates/domain" }
 egregore-engine = { path = "crates/engine" }
 egregore-forge = { path = "crates/forge" }
 egregore-fulltext = { path = "foundation/fulltext" }
-egregore-harnesses = { path = "crates/harnesses" }
+egregore-harness-adapters = { path = "harness/adapters" }
+egregore-harness-core = { path = "harness/core" }
+egregore-harness-env = { path = "harness/env" }
 egregore-interface = { path = "crates/interface" }
 egregore-ipc = { path = "foundation/ipc" }
 egregore-ledger = { path = "crates/ledger" }
 egregore-runtime = { path = "crates/runtime" }
 egregore-style = { path = "foundation/style" }
-egregore-test-support = { path = "crates/test-support" }
+egregore-test-support = { path = "foundation/test-support" }
 
 base64 = "0.23"
 capnp = "0.28"

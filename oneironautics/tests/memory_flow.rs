@@ -4,10 +4,10 @@ use std::sync::Barrier;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, iter};
 
+use egregore_harness_core::HarnessKind;
 use egregore_test_support::write_executable;
 use oneironautics::context::session_context;
 use oneironautics::error::Result;
-use oneironautics::harnesses::HarnessKind;
 use oneironautics::ingest::ingest;
 use oneironautics::log::{
     WriteNoteInput, forget_note, note_of, open_log, pin_note, pinned_in, prune_expired_pins, write_note,

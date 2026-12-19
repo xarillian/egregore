@@ -8,9 +8,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use schemars::JsonSchema;
-use serde::Deserialize;
-use serde_json::{Map, Value};
+use egregore_harness_core::HookEvent;
+use egregore_harness_core::environment::{CodeIntelligence, EnvironmentSpec, ToolRestrictions};
+
+pub use egregore_harness_core::environment::{
+    ANTIGRAVITY_HOOKS, AntigravityEnvironment, COMMANDS, CONTEXT_FILES, ClaudeEnvironment,
+    DeclaredEnvironment as RoleEnvironment, DeclaredPath, EXCLUDE_SKILLS, EmbeddedSkill, EmbeddedSkillFile, McpServer,
+    PI_EXTENSIONS, PathKind, PiEnvironment, SKILLS, is_machine_path, resolve_manifest_path,
+};
 
 use crate::daemon::roles::Role;
 use crate::error::{Error, Result};
@@ -18,118 +23,6 @@ use crate::ports::RepoId;
 
 /// The `[agents.<role>]` tables of a machine config or a project manifest, keyed by role.
 pub type AgentsConfig = BTreeMap<Role, RoleEnvironment>;
-
-/// What one role receives on top of the baseline.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RoleEnvironment {
-    /// Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.
-    #[serde(default)]
-    pub skills: Vec<String>,
-    /// Skills, or directories of them, taken back out of what `skills` gives.
-    #[serde(default)]
-    pub exclude_skills: Vec<String>,
-    /// Slash command or prompt template files.
-    #[serde(default)]
-    pub commands: Vec<String>,
-    /// Instruction files added to the agent's context.
-    #[serde(default)]
-    pub context_files: Vec<String>,
-    /// Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.
-    #[serde(default)]
-    pub user_mcp_servers: Vec<String>,
-    /// MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.
-    #[serde(default)]
-    pub mcp_servers: BTreeMap<String, McpServer>,
-    /// Silences the warning the daemon logs when a role gets the baseline alone.
-    #[serde(default)]
-    pub no_context: bool,
-    /// Settings only Claude Code reads.
-    pub claude: Option<ClaudeEnvironment>,
-    /// Settings and hooks only Antigravity reads.
-    pub antigravity: Option<AntigravityEnvironment>,
-    /// Extensions only pi loads.
-    pub pi: Option<PiEnvironment>,
-}
-
-impl RoleEnvironment {
-    /// Returns the role's environment with the machine config's `machine` table under the manifest's `manifest`
-    /// table. Path lists concatenate, machine entries first and each entry once. MCP servers merge by name and
-    /// harness settings by key, and the manifest wins both. A skill exclusion in either table removes from both.
-    #[must_use]
-    pub fn layered(machine: &Self, manifest: &Self) -> Self {
-        Self {
-            skills: joined(&machine.skills, &manifest.skills),
-            exclude_skills: joined(&machine.exclude_skills, &manifest.exclude_skills),
-            commands: joined(&machine.commands, &manifest.commands),
-            context_files: joined(&machine.context_files, &manifest.context_files),
-            user_mcp_servers: joined(&machine.user_mcp_servers, &manifest.user_mcp_servers),
-            mcp_servers: machine.mcp_servers.clone().into_iter().chain(manifest.mcp_servers.clone()).collect(),
-            no_context: machine.no_context || manifest.no_context,
-            claude: layered_option(machine.claude.as_ref(), manifest.claude.as_ref(), |machine, manifest| {
-                ClaudeEnvironment { settings: overlaid(&machine.settings, &manifest.settings) }
-            }),
-            antigravity: layered_option(
-                machine.antigravity.as_ref(),
-                manifest.antigravity.as_ref(),
-                |machine, manifest| AntigravityEnvironment {
-                    settings: overlaid(&machine.settings, &manifest.settings),
-                    hooks: manifest.hooks.clone().or_else(|| machine.hooks.clone()),
-                },
-            ),
-            pi: layered_option(machine.pi.as_ref(), manifest.pi.as_ref(), |machine, manifest| PiEnvironment {
-                extensions: joined(&machine.extensions, &manifest.extensions),
-            }),
-        }
-    }
-
-    /// Returns whether the role names nothing beyond the baseline and has not said that is intended.
-    #[must_use]
-    pub fn is_unconfigured(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Returns each path the table names, with its key and what the path must be.
-    pub fn declared_paths(&self) -> impl Iterator<Item = DeclaredPath<'_>> {
-        fn listed<'a>(key: &'static str, raws: &'a [String], kind: PathKind) -> impl Iterator<Item = DeclaredPath<'a>> {
-            raws.iter().map(move |raw| DeclaredPath { key, raw: raw.as_str(), kind })
-        }
-        let hooks = self.antigravity.iter().filter_map(|agy| agy.hooks.as_deref());
-        let extensions = self.pi.iter().flat_map(|pi| listed(PI_EXTENSIONS, &pi.extensions, PathKind::Any));
-        listed(SKILLS, &self.skills, PathKind::Skills)
-            .chain(listed(EXCLUDE_SKILLS, &self.exclude_skills, PathKind::Skills))
-            .chain(listed(COMMANDS, &self.commands, PathKind::File))
-            .chain(listed(CONTEXT_FILES, &self.context_files, PathKind::File))
-            .chain(hooks.map(|raw| DeclaredPath { key: ANTIGRAVITY_HOOKS, raw, kind: PathKind::File }))
-            .chain(extensions)
-    }
-}
-
-/// Returns `first` followed by each entry of `second` that `first` lacks.
-fn joined(first: &[String], second: &[String]) -> Vec<String> {
-    let mut all = first.to_vec();
-    all.extend(second.iter().filter(|entry| !first.contains(entry)).cloned());
-    all
-}
-
-/// Returns `base` with each key of `over` set over it.
-fn overlaid(base: &Map<String, Value>, over: &Map<String, Value>) -> Map<String, Value> {
-    base.clone().into_iter().chain(over.clone()).collect()
-}
-
-fn layered_option<T: Clone>(machine: Option<&T>, manifest: Option<&T>, both: impl Fn(&T, &T) -> T) -> Option<T> {
-    match (machine, manifest) {
-        (Some(machine), Some(manifest)) => Some(both(machine, manifest)),
-        (one, other) => one.or(other).cloned(),
-    }
-}
-
-/// Returns whether `raw` names a path on the machine, under the home directory or from the root, rather than a path
-/// in the repository.
-#[must_use]
-pub(crate) fn is_machine_path(raw: &str) -> bool {
-    raw.starts_with("~/") || raw.starts_with('/')
-}
 
 /// Refuses a machine config `[agents.<role>]` path that is relative, since the machine config serves every
 /// repository and has none to resolve it against.
@@ -150,85 +43,19 @@ pub(crate) fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
     Ok(())
 }
 
-/// Manifest keys of the paths a role table names.
-pub const SKILLS: &str = "skills";
-pub const EXCLUDE_SKILLS: &str = "exclude_skills";
-pub const COMMANDS: &str = "commands";
-pub const CONTEXT_FILES: &str = "context_files";
-pub const ANTIGRAVITY_HOOKS: &str = "antigravity.hooks";
-pub const PI_EXTENSIONS: &str = "pi.extensions";
-
-/// A path a role table names, under its manifest key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeclaredPath<'a> {
-    pub key: &'static str,
-    pub raw: &'a str,
-    pub kind: PathKind,
-}
-
-/// What a manifest path must be on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PathKind {
-    /// A directory holding `SKILL.md`, or a directory with at least one such subdirectory.
-    Skills,
-    File,
-    /// A file or a directory.
-    Any,
-}
-
-impl PathKind {
-    /// Returns what is wrong with `path` for this kind, or `None` when it is fine.
-    fn problem(self, path: &Path) -> Option<&'static str> {
-        match self {
-            Self::Skills => skills_in(path).is_empty().then_some("holds no SKILL.md and no skill directories"),
-            Self::File => (!path.is_file()).then_some("is not a file"),
-            Self::Any => (!path.exists()).then_some("does not exist"),
-        }
-    }
-}
-
-/// Returns `path` when it is a skill, or else the subdirectories of `path` that are skills, sorted by name.
-fn skills_in(path: &Path) -> Vec<PathBuf> {
-    let is_skill = |dir: &Path| dir.join("SKILL.md").is_file();
-    if is_skill(path) {
-        return vec![path.to_path_buf()];
-    }
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return Vec::new();
-    };
-    let mut skills: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|dir| is_skill(dir)).collect();
-    skills.sort();
-    skills
-}
-
 /// Returns the skill directories a role receives: every skill its `skills` entries give, minus every skill its
-/// `exclude_skills` entries give. Paths are compared once links are resolved, so an exclusion written through a
-/// link still matches. An exclusion may name a skill that no `skills` entry gives, so a machine config exclusion
-/// aimed at one project's skill leaves the role's launches in other projects alone.
+/// `exclude_skills` entries give.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when an entry is missing or names no skill directory. For an exclusion, that is most
-/// likely a typo that would otherwise let the skill through.
+/// Returns [`Error::Config`] when an entry is missing or names no skill directory.
 pub fn role_skills(
     declared: &RoleEnvironment,
     role: Role,
     repo_root: Option<&Path>,
     home: &Path,
 ) -> Result<Vec<PathBuf>> {
-    let expand = |key: &'static str, raws: &[String]| -> Result<Vec<PathBuf>> {
-        let mut skills = Vec::new();
-        for raw in raws {
-            let declared = DeclaredPath { key, raw, kind: PathKind::Skills };
-            skills.extend(skills_in(&existing_manifest_path(declared, role, repo_root, home)?));
-        }
-        Ok(skills)
-    };
-    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let included = expand(SKILLS, &declared.skills)?;
-    let excluded: Vec<PathBuf> =
-        expand(EXCLUDE_SKILLS, &declared.exclude_skills)?.iter().map(|skill| resolved(skill)).collect();
-    Ok(included.into_iter().filter(|skill| !excluded.contains(&resolved(skill))).collect())
+    egregore_harness_core::environment::profile_skills(declared, role.as_str(), repo_root, home)
 }
 
 /// Returns the sentence telling the maintainer a role has no table and how to silence the warning.
@@ -251,98 +78,65 @@ pub fn existing_manifest_path(
     repo_root: Option<&Path>,
     home: &Path,
 ) -> Result<PathBuf> {
-    let DeclaredPath { key, raw, kind } = declared;
-    let qualified = format!("[agents.{role}] {key}");
-    let path = resolve_manifest_path(raw, &qualified, repo_root, home)?;
-    match kind.problem(&path) {
-        None => Ok(path),
-        Some(problem) => Err(Error::Config(format!("{qualified} lists {raw}, but {} {problem}", path.display()))),
-    }
+    egregore_harness_core::environment::existing_manifest_path(declared, role.as_str(), repo_root, home)
 }
 
-/// A harness-neutral MCP server: a command to run, or a URL to reach.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawMcpServer")]
-pub enum McpServer {
-    Stdio { command: Vec<String>, env: BTreeMap<String, String> },
-    Http { url: String, headers: BTreeMap<String, String> },
+/// A baseline skill compiled into Egregore, and the roles that receive it.
+struct RoleBaselineSkill {
+    name: &'static str,
+    files: &'static [EmbeddedSkillFile],
+    roles: &'static [Role],
 }
 
-/// Describes an MCP server in the schema, since [`McpServer`] reads it through `RawMcpServer`.
-impl JsonSchema for McpServer {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        RawMcpServer::schema_name()
-    }
+const EVERY_ROLE: &[Role] = &Role::ALL;
+const IMPLEMENTATION: &[Role] = &[Role::Implementation];
 
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        RawMcpServer::json_schema(generator)
-    }
-}
-
-/// An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct RawMcpServer {
-    /// Command that starts a stdio server.
-    command: Option<Vec<String>>,
-    /// Environment variables for the `command`.
-    env: Option<BTreeMap<String, String>>,
-    /// URL of an HTTP server.
-    url: Option<String>,
-    /// HTTP headers sent to the `url`.
-    headers: Option<BTreeMap<String, String>>,
-}
-
-impl TryFrom<RawMcpServer> for McpServer {
-    type Error = String;
-
-    fn try_from(raw: RawMcpServer) -> std::result::Result<Self, Self::Error> {
-        match (raw.command, raw.url) {
-            (Some(command), None) if command.first().is_some_and(|program| !program.trim().is_empty()) => {
-                if raw.headers.is_some() {
-                    return Err("an MCP server with a command takes env, not headers".to_owned());
-                }
-                Ok(Self::Stdio { command, env: raw.env.unwrap_or_default() })
-            }
-            (None, Some(url)) if !url.trim().is_empty() => {
-                if raw.env.is_some() {
-                    return Err("an MCP server with a url takes headers, not env".to_owned());
-                }
-                Ok(Self::Http { url, headers: raw.headers.unwrap_or_default() })
-            }
-            (Some(_), Some(_)) => Err("an MCP server takes a command or a url, not both".to_owned()),
-            _ => Err("an MCP server needs a non-empty command or url".to_owned()),
+macro_rules! skill_md {
+    ($name:literal) => {
+        EmbeddedSkillFile {
+            path: "SKILL.md",
+            content: include_str!(concat!("../../../skills/", $name, "/SKILL.md")),
+            executable: false,
         }
-    }
+    };
 }
 
-/// Settings only Claude Code understands, such as `enabledPlugins`, merged over the baseline settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ClaudeEnvironment {
-    /// Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.
-    #[serde(default)]
-    pub settings: Map<String, Value>,
-}
+/// `mending`, plus every skill Egregore's prompts tell an agent to follow and every skill those name in turn, each
+/// given only to the roles whose prompts reach it.
+const BASELINE_SKILLS: &[RoleBaselineSkill] = &[
+    RoleBaselineSkill {
+        name: "mending",
+        files: &[
+            skill_md!("mending"),
+            EmbeddedSkillFile {
+                path: "scripts/mending.sh",
+                content: include_str!("../../../skills/mending/scripts/mending.sh"),
+                executable: true,
+            },
+        ],
+        roles: EVERY_ROLE,
+    },
+    RoleBaselineSkill {
+        name: "implementation-flow",
+        files: &[skill_md!("implementation-flow")],
+        roles: IMPLEMENTATION,
+    },
+    RoleBaselineSkill { name: "commit-standards", files: &[skill_md!("commit-standards")], roles: IMPLEMENTATION },
+    RoleBaselineSkill { name: "pr-authoring", files: &[skill_md!("pr-authoring")], roles: IMPLEMENTATION },
+    RoleBaselineSkill { name: "issue-authoring", files: &[skill_md!("issue-authoring")], roles: EVERY_ROLE },
+    RoleBaselineSkill { name: "branch-standards", files: &[skill_md!("branch-standards")], roles: IMPLEMENTATION },
+    RoleBaselineSkill { name: "humanize", files: &[skill_md!("humanize")], roles: IMPLEMENTATION },
+    RoleBaselineSkill { name: "humanize-technical", files: &[skill_md!("humanize-technical")], roles: IMPLEMENTATION },
+];
 
-/// Antigravity's plugins (through `config.json` settings) and an extra hooks file.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AntigravityEnvironment {
-    /// Antigravity `config.json` settings, such as `plugins`, merged over the user's.
-    #[serde(default)]
-    pub settings: Map<String, Value>,
-    /// Hooks file merged into the user's Antigravity hooks.
-    pub hooks: Option<String>,
-}
-
-/// pi extensions loaded on top of the user's own packages.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PiEnvironment {
-    /// pi extensions loaded on top of the user's own packages.
-    #[serde(default)]
-    pub extensions: Vec<String>,
+/// Returns the embedded baseline skills `role` receives.
+#[must_use]
+pub fn baseline_skills(role: Role) -> Vec<EmbeddedSkill> {
+    BASELINE_SKILLS
+        .iter()
+        .filter(|skill| skill.roles.contains(&role))
+        .map(|skill| EmbeddedSkill { name: skill.name, files: skill.files })
+        .collect()
 }
 
 /// The environment one launch asks for: its role, the repository it serves, and the role's declared set.
@@ -399,38 +193,55 @@ impl AgentEnvironment {
     pub fn aeon_outside_projects(machine: &AgentsConfig) -> Self {
         Self { role: Role::Aeon, repo: None, repo_root: None, declared: table(machine, Role::Aeon) }
     }
+
+    /// Converts this role-aware environment request into the domain-free harness [`EnvironmentSpec`].
+    #[must_use]
+    pub fn to_environment_spec(&self) -> EnvironmentSpec {
+        let scope_label =
+            self.repo.as_ref().map_or_else(|| "no-project".to_owned(), |repo| repo.to_string().replace('/', "__"));
+        let hook_events = match self.role {
+            Role::Aeon => vec![HookEvent::Secrets, HookEvent::Filter],
+            Role::Spec | Role::Implementation => {
+                vec![HookEvent::Start, HookEvent::Guard, HookEvent::Secrets, HookEvent::Filter, HookEvent::Stop]
+            }
+        };
+        let removed_tools = match self.role {
+            Role::Spec => ToolRestrictions {
+                claude: vec!["Edit".to_owned(), "NotebookEdit".to_owned()],
+                pi: vec!["edit".to_owned()],
+            },
+            Role::Implementation | Role::Aeon => ToolRestrictions::default(),
+        };
+        let code_intelligence =
+            if self.role == Role::Aeon { CodeIntelligence::Disabled } else { CodeIntelligence::Enabled };
+        EnvironmentSpec {
+            scope_label,
+            profile_label: self.role.as_str().to_owned(),
+            repo_root: self.repo_root.clone(),
+            declared: self.declared.clone(),
+            baseline_skills: baseline_skills(self.role),
+            hook_events,
+            removed_tools,
+            code_intelligence,
+        }
+    }
 }
 
 fn table(agents: &AgentsConfig, role: Role) -> RoleEnvironment {
     agents.get(&role).cloned().unwrap_or_default()
 }
 
-/// Resolves a manifest path: `~/` against `home`, an absolute path as written, anything else against `repo_root`.
-///
-/// # Errors
-///
-/// Returns [`Error::Config`] naming `key` when a relative path has no repository to resolve against.
-pub fn resolve_manifest_path(raw: &str, key: &str, repo_root: Option<&Path>, home: &Path) -> Result<PathBuf> {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        return Ok(home.join(rest));
-    }
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
-    }
-    repo_root
-        .map(|root| root.join(path))
-        .ok_or_else(|| Error::Config(format!("{key} path {raw} is relative, but the agent serves no repository")))
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, resolve_manifest_path, role_skills};
+    use super::{
+        AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, baseline_skills, resolve_manifest_path, role_skills,
+    };
     use crate::daemon::roles::Role;
 
     #[derive(serde::Deserialize)]
@@ -830,5 +641,162 @@ mod tests {
             Path::new("/wt/issue-1/skills/a")
         );
         assert!(resolve_manifest_path("skills/a", "skills", None, home).is_err());
+    }
+
+    /// The texts each role's agent reads, relative to the repository root. A text sent to more than one role is listed
+    /// under each.
+    const ROLE_PROMPTS: &[(Role, &[&str])] = &[
+        (
+            Role::Spec,
+            &[
+                "crates/engine/src/prompts/daemon_spec_prompt.md",
+                "crates/engine/src/prompts/spec_landing.md",
+                "crates/engine/src/prompts/reporting_section.md",
+                "crates/engine/src/prompts/aeon_report_instruction.md",
+                "crates/engine/src/prompts/decision_answer_message.md",
+                "crates/domain/src/daemon/stall/prompts/nudge.md",
+                "crates/domain/src/daemon/stall/prompts/nudge_no_spec.md",
+                "crates/domain/src/daemon/stall/prompts/nudge_same_status.md",
+                "harness/env/src/environment/prompts/herdr_instructions.md",
+            ],
+        ),
+        (
+            Role::Implementation,
+            &[
+                "crates/engine/src/prompts/daemon_kickoff_prompt.md",
+                "crates/engine/src/prompts/kickoff_spec_section.md",
+                "crates/engine/src/prompts/kickoff_review_passes_section.md",
+                "crates/engine/src/prompts/decisions_prompt.md",
+                "crates/engine/src/prompts/reporting_section.md",
+                "crates/engine/src/prompts/aeon_report_instruction.md",
+                "crates/engine/src/prompts/ci_repair_prompt.md",
+                "crates/engine/src/prompts/comment_handover_prompt.md",
+                "crates/engine/src/prompts/conflict_repair_prompt.md",
+                "crates/engine/src/prompts/decision_answer_message.md",
+                "crates/engine/src/daemon/prompts/verdict_message.md",
+                "crates/engine/src/daemon/prompts/verdict_triage_run.md",
+                "crates/domain/src/daemon/prompts/branch_update_message.md",
+                "crates/domain/src/daemon/prompts/ci_repair_failed_run.md",
+                "crates/domain/src/daemon/prompts/ci_repair_message.md",
+                "crates/domain/src/daemon/prompts/comment_message.md",
+                "crates/domain/src/daemon/prompts/conflict_message.md",
+                "crates/domain/src/daemon/prompts/stack_closed_message.md",
+                "crates/domain/src/daemon/prompts/stack_merged_message.md",
+                "crates/domain/src/daemon/stall/prompts/nudge.md",
+                "crates/domain/src/daemon/stall/prompts/nudge_no_pull_request.md",
+                "crates/domain/src/daemon/stall/prompts/nudge_red_ci.md",
+                "crates/domain/src/daemon/stall/prompts/nudge_same_status.md",
+                "harness/env/src/environment/prompts/herdr_instructions.md",
+            ],
+        ),
+        (
+            Role::Aeon,
+            &[
+                "crates/engine/src/prompts/aeon_prompt.md",
+                "crates/engine/src/prompts/aeon_watch_prompt.md",
+                "crates/engine/src/prompts/decision_channel_answer_note.md",
+                "crates/engine/src/prompts/decision_raised_note.md",
+                "crates/domain/src/daemon/prompts/spec_review_request_message.md",
+                "harness/env/src/environment/prompts/herdr_instructions.md",
+            ],
+        ),
+    ];
+
+    /// Markdown under `crates/` and `harness/` that no launched agent reads: the classifier's prompt and the snag
+    /// issue body.
+    const NOT_AGENT_PROMPTS: &[&str] =
+        &["crates/classify/src/prompts/classify_prompt.md", "crates/engine/src/snag_issue_template.md"];
+
+    fn repo_root() -> &'static Path {
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+    }
+
+    fn backticked_words(text: &str) -> impl Iterator<Item = &str> {
+        text.split('`').skip(1).step_by(2)
+    }
+
+    fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                collect_markdown_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn read(relative: &str) -> String {
+        fs::read_to_string(repo_root().join(relative)).expect("prompt")
+    }
+
+    fn repo_skills() -> BTreeSet<String> {
+        fs::read_dir(repo_root().join("skills"))
+            .expect("skills dir")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn skills_reached(texts: &[String], repo_skills: &BTreeSet<String>) -> BTreeSet<String> {
+        let named = |text: &str| -> Vec<String> {
+            backticked_words(text).filter(|word| repo_skills.contains(*word)).map(str::to_owned).collect()
+        };
+        let mut reached = BTreeSet::new();
+        let mut pending: Vec<String> =
+            texts.iter().flat_map(|text| named(text)).chain(["mending".to_owned()]).collect();
+        while let Some(skill) = pending.pop() {
+            if reached.insert(skill.clone()) {
+                pending.extend(named(&read(&format!("skills/{skill}/SKILL.md"))));
+            }
+        }
+        reached
+    }
+
+    #[test]
+    fn each_role_gets_exactly_the_skills_its_prompts_name_in_turn_and_mending() {
+        // Setup
+        let repo_skills = repo_skills();
+
+        for (role, prompts) in ROLE_PROMPTS {
+            let texts: Vec<String> = prompts.iter().map(|prompt| read(prompt)).collect();
+
+            // Execute
+            let expected = skills_reached(&texts, &repo_skills);
+            let given: BTreeSet<String> =
+                baseline_skills(*role).into_iter().map(|skill| skill.name.to_owned()).collect();
+
+            // Assert
+            assert_eq!(given, expected, "the {} role", role.as_str());
+        }
+    }
+
+    #[test]
+    fn every_prompt_file_belongs_to_a_role() {
+        // Setup
+        let mut files = Vec::new();
+        for tier in ["crates", "harness"] {
+            for crate_dir in fs::read_dir(repo_root().join(tier)).expect("tier dir") {
+                let src = crate_dir.expect("entry").path().join("src");
+                if src.is_dir() {
+                    collect_markdown_files(&src, &mut files);
+                }
+            }
+        }
+        let listed: BTreeSet<&str> = ROLE_PROMPTS
+            .iter()
+            .flat_map(|(_, prompts)| prompts.iter().copied())
+            .chain(NOT_AGENT_PROMPTS.iter().copied())
+            .collect();
+
+        // Execute
+        let unlisted: Vec<String> = files
+            .iter()
+            .map(|path| path.strip_prefix(repo_root()).expect("under the repository").display().to_string())
+            .filter(|relative| !listed.contains(relative.as_str()))
+            .collect();
+
+        // Assert
+        assert!(unlisted.is_empty(), "prompts no role lists: {unlisted:?}");
+        assert!(files.len() > NOT_AGENT_PROMPTS.len(), "the walk found the prompts");
     }
 }

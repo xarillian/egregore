@@ -18,7 +18,9 @@ use egregore_domain::config::{
 use egregore_domain::daemon::{DaemonConfig, Identity, ProjectEntry};
 use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueTracker, RepoId, StageStore};
+use egregore_domain::ports::{
+    ClassifierBackend, CodeForge, HarnessCommandBuilder, IssueTracker, RepoId, StageStore, UsageLimit,
+};
 use egregore_domain::secrets::Secret;
 use egregore_engine::daemon::OwnedProject;
 use egregore_engine::digest::DigestDelivery;
@@ -26,11 +28,18 @@ use egregore_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
 use egregore_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_forge::gitlab::GitLabAdapter;
 use egregore_forge::linear::LinearAdapter;
-use egregore_harnesses::identity::{IdentityPreflight, ServitorLaunch, default_tool_dir};
+use egregore_harness_adapters::launch::build_command;
+use egregore_harness_env::environment::Machine;
+use egregore_harness_env::identity::{
+    AgentIdentityConfig, IdentityPreflight, ServitorLaunch, default_gh_config_dir, default_tool_dir,
+    egregore_credential_helper,
+};
+use egregore_harness_env::usage_limit::{looks_rate_limited, usage_limit_on_screen};
 use egregore_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_runtime::email::ResendEmailAdapter;
-use egregore_runtime::git::{LocalGit, egregore_credential_helper};
-use egregore_runtime::herdr::{AgentIdentityConfig, HerdrAdapter, default_gh_config_dir};
+use egregore_runtime::git::LocalGit;
+use egregore_runtime::herdr::HerdrAdapter;
+use jiff::tz::TimeZone;
 
 use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret, secret};
 use crate::projects::{ProjectScope, chosen_projects};
@@ -192,13 +201,53 @@ fn require_linear_maintainers(loaded: &[LoadedProject]) -> Result<()> {
     Ok(())
 }
 
+/// Wires `harness/*` launch command construction and usage-limit parsing into [`HerdrAdapter`].
+#[derive(Debug, Clone)]
+pub(crate) struct StandardHarnessBuilder {
+    identity: AgentIdentityConfig,
+    zone: TimeZone,
+}
+
+impl StandardHarnessBuilder {
+    pub(crate) fn new(identity: AgentIdentityConfig) -> Self {
+        Self { identity, zone: TimeZone::system() }
+    }
+}
+
+impl HarnessCommandBuilder for StandardHarnessBuilder {
+    fn preflight(&self) -> Result<()> {
+        self.identity.preflight()
+    }
+
+    fn build_agent_command(&self, spec: &egregore_domain::ports::AgentLaunchSpec) -> Result<Vec<String>> {
+        build_command(&spec.to_launch_spec()?, &self.identity, &Machine::from_env()?)
+    }
+
+    fn build_aeon_command(&self, spec: &egregore_domain::ports::AeonLaunchSpec) -> Result<Vec<String>> {
+        build_command(&spec.to_launch_spec()?, &self.identity, &Machine::from_env()?)
+    }
+
+    fn looks_rate_limited(&self, text: &str) -> bool {
+        looks_rate_limited(text)
+    }
+
+    fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit> {
+        usage_limit_on_screen(screen, rested_at, &self.zone)
+    }
+}
+
+/// Returns a Herdr launcher for read-only status checks (supports usage-limit screen parsing without launching).
+pub(crate) fn build_readonly_herdr_launcher() -> HerdrAdapter {
+    HerdrAdapter::default().with_command_builder(Arc::new(StandardHarnessBuilder::new(AgentIdentityConfig::Untouched)))
+}
+
 /// Returns the Herdr launcher, whose agent and aeon terminals act as this machine's identity.
 pub(crate) fn build_herdr_launcher(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<HerdrAdapter> {
     let identity = match daemon_cfg.identity() {
-        Identity::Operator => AgentIdentityConfig::Operator,
+        Identity::Operator => AgentIdentityConfig::operator(Secret::variable_names()),
         Identity::Servitor => AgentIdentityConfig::Servitor(servitor_launch(daemon_cfg, config_path)?),
     };
-    Ok(HerdrAdapter::default().with_agent_identity(identity))
+    Ok(HerdrAdapter::default().with_command_builder(Arc::new(StandardHarnessBuilder::new(identity))))
 }
 
 fn servitor_launch(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<ServitorLaunch> {
@@ -214,6 +263,7 @@ fn servitor_launch(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Res
         config_path: config_path.map(Path::to_path_buf),
         tool_dir: default_tool_dir()?,
         gh_config_dir: default_gh_config_dir()?,
+        unset_env_vars: Secret::variable_names().map(str::to_owned).collect(),
         preflight,
     })
 }

@@ -15,7 +15,9 @@ egregore-divining-store = { workspace = true }
 egregore-domain = { workspace = true }
 egregore-engine = { workspace = true }
 egregore-forge = { workspace = true }
-egregore-harnesses = { workspace = true }
+egregore-harness-adapters = { workspace = true }
+egregore-harness-core = { workspace = true }
+egregore-harness-env = { workspace = true }
 egregore-ipc = { workspace = true }
 egregore-ledger = { workspace = true }
 egregore-runtime = { workspace = true }

@@ -6,8 +6,9 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::Result;
 use egregore_domain::hooks::HookVerdict;
 use egregore_domain::ports::ClassifierBackend;
-use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_stop};
+use egregore_engine::hooks::{run_commit_msg, run_preflight};
 use egregore_engine::lint::LintDeps;
+use egregore_harness_env::guardrails::{run_guard, run_stop};
 use egregore_runtime::git::LocalGit;
 use support::{
     ClassifierSet, FixedModel, TempRepo, create_executable_script, lint_deps_without_model, linted_repo_with_change,
@@ -20,10 +21,10 @@ fn guard_refuses_guardrail_paths_and_allows_regular_source_files() {
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
     repo.write("src/lib.rs", "pub fn ok() {}\n").expect("write src");
 
-    let refused = run_guard(&repo.path, Path::new(".agents/classifiers/issues/scope.yml")).expect("run guard");
+    let refused = run_guard(&repo.path, Path::new(".agents/classifiers/issues/scope.yml"), None).expect("run guard");
     assert!(matches!(refused, HookVerdict::Refuse(msg) if msg.contains("guardrail file")));
 
-    let allowed = run_guard(&repo.path, Path::new("src/lib.rs")).expect("run guard");
+    let allowed = run_guard(&repo.path, Path::new("src/lib.rs"), None).expect("run guard");
     assert_eq!(allowed, HookVerdict::Allow);
 }
 
@@ -161,17 +162,19 @@ exit 0\n",
         .expect("write config");
     repo.init_git_with_base("main").expect("init git");
 
+    let verify = ["./verify.sh".to_owned()];
+
     // First dirty edit triggers verify.sh once.
     repo.write("src/lib.rs", "pub fn x() -> u8 { 1 }\n").expect("dirty change");
-    assert_eq!(run_stop(&repo.path).expect("first stop"), HookVerdict::Allow);
+    assert_eq!(run_stop(&repo.path, &verify, "main").expect("first stop"), HookVerdict::Allow);
     assert_eq!(std::fs::read_to_string(&count_file).expect("count").trim(), "1");
 
     // Second stop with identical files skips verify.sh.
-    assert_eq!(run_stop(&repo.path).expect("second stop"), HookVerdict::Allow);
+    assert_eq!(run_stop(&repo.path, &verify, "main").expect("second stop"), HookVerdict::Allow);
     assert_eq!(std::fs::read_to_string(&count_file).expect("count").trim(), "1");
 
     // Modifying a file invalidates the cached tree hash and runs verify.sh again.
     repo.write("src/lib.rs", "pub fn x() -> u8 { 2 }\n").expect("second change");
-    assert_eq!(run_stop(&repo.path).expect("third stop"), HookVerdict::Allow);
+    assert_eq!(run_stop(&repo.path, &verify, "main").expect("third stop"), HookVerdict::Allow);
     assert_eq!(std::fs::read_to_string(&count_file).expect("count").trim(), "2");
 }

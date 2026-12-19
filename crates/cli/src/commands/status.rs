@@ -11,14 +11,14 @@ use egregore_engine::daemon::{DaemonDeps, OwnedProject, ProjectHandle};
 use egregore_engine::status::collect_status;
 use egregore_engine::time::regina_hour;
 use egregore_runtime::daemon_log::DaemonLogWriter;
-use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::worktree::LocalWorktreeManager;
 
 use crate::credentials::daemon_build;
 use crate::divining_adapter::DiviningSpecStore;
 use crate::projects::{ProjectScopeArgs, chosen_projects};
 use crate::wiring::{
-    decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects, resolve_ledger_path,
+    build_readonly_herdr_launcher, decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects,
+    resolve_ledger_path,
 };
 
 #[derive(Args)]
@@ -42,7 +42,7 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
     let specs = DiviningSpecStore::open(&ledger_path)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let worktrees = LocalWorktreeManager;
-    let launcher = HerdrAdapter::default();
+    let launcher = build_readonly_herdr_launcher();
     let log = DaemonLogWriter::console_only(io::stderr());
     let judge = decision_model(None, args.config.as_deref());
     let deps = DaemonDeps {

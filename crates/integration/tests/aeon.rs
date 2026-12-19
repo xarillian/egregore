@@ -17,7 +17,7 @@ use egregore_engine::daemon::{
 };
 use egregore_engine::spec::SpecDesk;
 use egregore_forge::github::GitHubAdapter;
-use egregore_harnesses::environment::Machine;
+use egregore_harness_env::environment::Machine;
 use egregore_ledger::SqliteLedger;
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::sleep::SystemSleepInhibitor;
@@ -104,7 +104,10 @@ fn launch_aeon_with_config(
         Duration::from_secs(2),
         Duration::from_millis(10),
     )
-    .with_machine(Machine::new(&work.path.join("home"), &work.path.join("xdg-state")));
+    .with_command_builder(Arc::new(
+        support::TestHarnessBuilder::default()
+            .with_machine(Machine::new(&work.path.join("home"), &work.path.join("xdg-state"))),
+    ));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
     let deps = DaemonDeps {
@@ -249,7 +252,8 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {
@@ -332,7 +336,10 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         Duration::from_secs(2),
         Duration::from_millis(10),
     )
-    .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state")));
+    .with_command_builder(Arc::new(
+        support::TestHarnessBuilder::default()
+            .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state"))),
+    ));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -379,7 +386,8 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         pre_cooled_dir.join("pre_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let pre_ledger = SqliteLedger::open_in_memory().expect("pre ledger");
     pre_ledger.set_model_cooldown("antigravity", "gemini-pro-orchestrator-neon", 50_000, "quota").expect("pre cool");
     let pre_deps = DaemonDeps {
@@ -408,7 +416,8 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         slow_dir.join("slow_hc.sh").display().to_string(),
         Duration::from_millis(60),
         Duration::from_millis(15),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let slow_ledger = SqliteLedger::open_in_memory().expect("slow ledger");
     let slow_deps = DaemonDeps {
         worktrees: &LocalWorktreeManager,
@@ -450,7 +459,10 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
         Duration::from_secs(2),
         Duration::from_millis(10),
     )
-    .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state")));
+    .with_command_builder(Arc::new(
+        support::TestHarnessBuilder::default()
+            .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state"))),
+    ));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -579,7 +591,8 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let specs = MemorySpecStore::new();
     let log = daemon_log_in(&work.path).expect("log");
@@ -691,7 +704,8 @@ fn watch_hc(temp: &TempRepo, at_start: &AeonAtStart) -> std::io::Result<HerdrAda
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    ))
+    )
+    .with_command_builder(support::default_harness_builder()))
 }
 
 fn watch_prompts_sent(temp: &TempRepo) -> usize {
@@ -820,7 +834,10 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         Duration::from_secs(2),
         Duration::from_millis(10),
     )
-    .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state")));
+    .with_command_builder(Arc::new(
+        support::TestHarnessBuilder::default()
+            .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state"))),
+    ));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {

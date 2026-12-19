@@ -8,7 +8,6 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::context::{HOT_DAYS, PINNED_PER_SCOPE, hot_line, pinned_line, session_context, shown_by_scope};
 use crate::error::Result;
-use crate::harnesses::{ActiveEnvSession, HarnessKind, antigravity, current_session_from_env};
 use crate::ingest::{ingest, start_session};
 use crate::log::{
     EVERYWHERE, WriteNoteInput, default_db_path, forget_note, note_of, open_log, pin_note, prune_expired_pins,
@@ -22,6 +21,9 @@ use crate::recall::{
     record_event_read, supersedes,
 };
 use crate::time::{format_date, iso_days_ago, iso_offset_days, now_epoch_secs, now_iso};
+use egregore_harness_adapters::transcript::{self, antigravity};
+use egregore_harness_core::HarnessKind;
+use egregore_harness_core::transcript::ActiveEnvSession;
 
 const FOCUS_CHARS: usize = 20_000;
 const NEIGHBOUR_CHARS: usize = 400;
@@ -152,7 +154,7 @@ fn current_project() -> Result<String> {
 }
 
 fn active_session() -> Option<ActiveEnvSession> {
-    current_session_from_env()
+    transcript::current_session_from_env()
 }
 
 fn dispatch(cli: Cli) -> Result<ExitCode> {
@@ -421,7 +423,7 @@ fn handle_hook(harness: HarnessKind, db_path: &Path, action: HookAction, out: &m
     let payload: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
 
     let result: Result<String> = (|| {
-        let session = harness.from_hook(&payload);
+        let session = transcript::from_hook(harness, &payload);
         let mut conn = open_log(db_path)?;
         if action == HookAction::Context {
             start_session(&conn, harness, &session.session_id, &session.cwd, None)?;
@@ -430,11 +432,11 @@ fn handle_hook(harness: HarnessKind, db_path: &Path, action: HookAction, out: &m
             let iso = crate::time::format_epoch_secs(epoch)?;
             prune_expired_pins(&conn, &iso)?;
             let ctx = session_context(&conn, proj.to_string_lossy().as_ref(), epoch, &iso)?;
-            Ok(harness.session_start_reply(&ctx))
+            Ok(transcript::session_start_reply(harness, &ctx))
         } else {
             let masker = BetterleaksMasker::new();
             ingest(&mut conn, &masker, harness, &session.transcript, &session.session_id, &session.cwd)?;
-            Ok(harness.quiet_reply(&payload))
+            Ok(transcript::quiet_reply(harness, &payload))
         }
     })();
 
@@ -443,7 +445,7 @@ fn handle_hook(harness: HarnessKind, db_path: &Path, action: HookAction, out: &m
         Err(err) => {
             let cmd = if action == HookAction::Context { "context" } else { "ingest" };
             let _res = writeln!(io::stderr().lock(), "memory {cmd}: {err}");
-            harness.quiet_reply(&payload)
+            transcript::quiet_reply(harness, &payload)
         }
     };
     if !reply.is_empty() {

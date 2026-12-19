@@ -90,6 +90,7 @@ impl Factory {
         }];
         let launcher =
             HerdrAdapter::with_bin(self.script("fake_hc.sh"), Duration::from_secs(2), Duration::from_millis(20))
+                .with_command_builder(support::default_harness_builder())
                 .with_app_bin(self.script("fake_herdr_app.sh"))
                 .inside_terminal("t1");
         let log = daemon_log_in(&self.work.path)?;

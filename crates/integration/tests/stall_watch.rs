@@ -94,7 +94,9 @@ impl Factory {
             Duration::from_secs(2),
             Duration::from_millis(20),
         )
-        .in_time_zone(TimeZone::fixed(tz::offset(-6)))
+        .with_command_builder(std::sync::Arc::new(
+            support::TestHarnessBuilder::default().in_time_zone(TimeZone::fixed(tz::offset(-6))),
+        ))
     }
 
     /// Shows `text` on the screen of terminal `address`.

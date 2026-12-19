@@ -21,12 +21,13 @@ use egregore_engine::daemon::{
 use egregore_engine::lint::LintDeps;
 use egregore_forge::github::GitHubAdapter;
 use egregore_forge::linear::{LinearAdapter, LinearAuth};
-use egregore_harnesses::environment::Machine;
+use egregore_harness_env::environment::Machine;
 use egregore_ledger::SqliteLedger;
 use egregore_runtime::git::LocalGit;
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::sleep::SystemSleepInhibitor;
 use egregore_runtime::worktree::LocalWorktreeManager;
+use std::sync::Arc;
 use support::{
     ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time,
     lint_deps_without_model, linted_repo_with_change, logged_messages, no_fallback, stamped_lines,
@@ -320,7 +321,10 @@ default_effort = "high"
 
     let launcher =
         HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
-            .with_machine(Machine::new(&work_green.path.join("home"), &work_green.path.join("xdg-state")));
+            .with_command_builder(Arc::new(
+                support::TestHarnessBuilder::default()
+                    .with_machine(Machine::new(&work_green.path.join("home"), &work_green.path.join("xdg-state"))),
+            ));
     let ledger = SqliteLedger::open(&work_green.path.join("ledger.db")).expect("ledger");
     let log = daemon_log_in(&work_green.path).expect("daemon log");
     let deps = DaemonDeps {
@@ -644,7 +648,8 @@ fn linear_pass(
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
     let deps = DaemonDeps {
@@ -802,7 +807,8 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
-    );
+    )
+    .with_command_builder(support::default_harness_builder());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("daemon log");
     let deps = DaemonDeps {

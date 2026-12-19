@@ -4,31 +4,27 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jiff::tz::TimeZone;
 use serde::Deserialize;
 
 use egregore_domain::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
 use egregore_domain::daemon::world::{HARNESS_LABEL, is_busy_status};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, RepoId, TabNaming,
-    TerminalActivity, TerminalInfo, UsageLimit,
+    AeonLaunchSpec, AgentLaunchSpec, HarnessCommandBuilder, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager,
+    RepoId, TabNaming, TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 use app::{AppTab, HerdrApp};
-use egregore_harnesses::environment::Machine;
-use egregore_harnesses::launch::{build_aeon_command, build_agent_command};
-use egregore_harnesses::usage_limit::{looks_rate_limited, usage_limit_on_screen};
 
 mod app;
 mod child;
 mod mods;
 
 pub use child::{ChildSpec, DaemonLabel};
-pub use egregore_harnesses::identity::{AgentIdentityConfig, ServitorLaunch, default_gh_config_dir};
 pub use mods::{FontInstall, GRAPH_MOD_NAME, app_home, font_dir, install_fonts, install_mods};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -44,11 +40,7 @@ pub struct HerdrAdapter {
     own_terminal: Option<String>,
     start_timeout: Duration,
     poll_interval: Duration,
-    identity: AgentIdentityConfig,
-    /// Where agent environments are built from and written to, or `None` to read it from the process environment.
-    machine: Option<Machine>,
-    /// Zone that reads a usage-limit notice's clock time, unless the notice names its own.
-    zone: TimeZone,
+    command_builder: Option<Arc<dyn HarnessCommandBuilder>>,
     aeon_place: AeonPlace,
 }
 
@@ -78,17 +70,15 @@ impl HerdrAdapter {
             own_terminal: env::var("HC_TERMINAL_ID").ok().filter(|id| !id.is_empty()),
             start_timeout,
             poll_interval,
-            identity: AgentIdentityConfig::default(),
-            machine: None,
-            zone: TimeZone::system(),
+            command_builder: None,
             aeon_place: AeonPlace::OwnTab,
         }
     }
 
-    /// Builds agent environments from `machine` instead of the process's `HOME` and `XDG_STATE_HOME`.
+    /// Attaches the harness command builder used when launching terminals and checking usage limits.
     #[must_use]
-    pub fn with_machine(mut self, machine: Machine) -> Self {
-        self.machine = Some(machine);
+    pub fn with_command_builder(mut self, builder: Arc<dyn HarnessCommandBuilder>) -> Self {
+        self.command_builder = Some(builder);
         self
     }
 
@@ -99,19 +89,10 @@ impl HerdrAdapter {
         self
     }
 
-    /// Configures agent identity isolation applied to spawned agent and aeon terminals.
-    #[must_use]
-    pub fn with_agent_identity(mut self, identity: AgentIdentityConfig) -> Self {
-        self.identity = identity;
-        self
-    }
-
-    fn machine(&self) -> Result<Machine> {
-        self.machine.clone().map_or_else(Machine::from_env, Ok)
-    }
-
-    fn preflight_identity(&self) -> Result<()> {
-        self.identity.preflight()
+    fn command_builder(&self) -> Result<&dyn HarnessCommandBuilder> {
+        self.command_builder
+            .as_deref()
+            .ok_or_else(|| Error::Config("HerdrAdapter has no harness command builder configured".to_owned()))
     }
 
     /// Replaces the `herdr-app` executable that names tabs (for integration tests).
@@ -129,23 +110,17 @@ impl HerdrAdapter {
         self
     }
 
-    /// Reads usage-limit clock times in `zone` in place of the system's (for tests).
-    #[must_use]
-    pub fn in_time_zone(mut self, zone: TimeZone) -> Self {
-        self.zone = zone;
-        self
-    }
-
     /// Returns the usage-limit notice on a resting agent's screen. Working agents and the aeon are not read,
     /// which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
     /// either: its reset time cannot be resolved, and the current time would move a passed reset to the next day.
     fn usage_limit_shown(&self, terminal: &TerminalInfo) -> Option<UsageLimit> {
+        let builder = self.command_builder.as_deref()?;
         if !terminal.labels.contains_key(HARNESS_LABEL) || is_busy_status(&terminal.status_state) {
             return None;
         }
         let rested_at = terminal.activity.status_since_epoch_secs?;
         let screen = self.read_screen(&terminal.address)?;
-        usage_limit_on_screen(&screen, rested_at, &self.zone)
+        builder.usage_limit_on_screen(&screen, rested_at)
     }
 
     /// Opens a tab in the Herdr window that draws `repo`'s dependency graph from the JSON drawing at `drawing`.
@@ -282,8 +257,9 @@ impl HarnessLauncher for HerdrAdapter {
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
-        self.preflight_identity()?;
-        let agent_cmd = build_agent_command(spec, &self.identity, &self.machine()?)?;
+        let builder = self.command_builder()?;
+        builder.preflight()?;
+        let agent_cmd = builder.build_agent_command(spec)?;
         let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([
@@ -320,7 +296,7 @@ impl HarnessLauncher for HerdrAdapter {
         if !output.status.success() {
             let combined =
                 format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            if looks_rate_limited(&combined) {
+            if builder.looks_rate_limited(&combined) {
                 return Ok(LaunchOutcome::RateLimited { reason: combined.trim().to_owned() });
             }
             return Err(Error::Config(format!("`hc run` failed for {}: {}", spec.name, combined.trim())));
@@ -335,7 +311,7 @@ impl HarnessLauncher for HerdrAdapter {
                     let tab = self.name_tab(place.as_ref(), &spec.name);
                     return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
                 }
-                if state == "error" && looks_rate_limited(msg) {
+                if state == "error" && builder.looks_rate_limited(msg) {
                     return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
                 }
             }
@@ -348,8 +324,9 @@ impl HarnessLauncher for HerdrAdapter {
     }
 
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
-        self.preflight_identity()?;
-        let agent_cmd = build_aeon_command(spec, &self.identity, &self.machine()?)?;
+        let builder = self.command_builder()?;
+        builder.preflight()?;
+        let agent_cmd = builder.build_aeon_command(spec)?;
         let beside = self.own_terminal.clone().filter(|_| self.aeon_place == AeonPlace::BesideDaemon);
         let place = match beside {
             Some(_) => None,
@@ -382,7 +359,7 @@ impl HarnessLauncher for HerdrAdapter {
         if !output.status.success() {
             let combined =
                 format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            if looks_rate_limited(&combined) {
+            if builder.looks_rate_limited(&combined) {
                 return Ok(LaunchOutcome::RateLimited { reason: combined.trim().to_owned() });
             }
             return Err(Error::Config(format!("`hc run` failed for {}: {}", spec.name, combined.trim())));
@@ -409,7 +386,7 @@ impl HarnessLauncher for HerdrAdapter {
                 }
                 if state == "error" {
                     drop(self.kill_and_remove(&detail.address));
-                    if looks_rate_limited(msg) {
+                    if builder.looks_rate_limited(msg) {
                         return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
                     }
                     return Err(Error::Config(format!("aeon terminal {} failed to start: {msg}", spec.name)));

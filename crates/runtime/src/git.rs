@@ -31,8 +31,6 @@ impl LocalGit {
     }
 }
 
-pub use egregore_harnesses::identity::egregore_credential_helper;
-
 impl GitInspector for LocalGit {
     fn fetch_pr_refs(&self, repo_path: &Path, base_ref: &str, pr_number: u64) -> Result<()> {
         let base_refspec = format!("+refs/heads/{base_ref}:refs/triage/base");

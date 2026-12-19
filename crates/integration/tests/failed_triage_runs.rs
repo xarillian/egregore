@@ -156,6 +156,7 @@ fn fake_launcher(dir: &Path) -> HerdrAdapter {
         Duration::from_secs(2),
         Duration::from_millis(20),
     )
+    .with_command_builder(support::default_harness_builder())
 }
 
 fn write_fake_hc(dir: &Path) -> std::io::Result<()> {

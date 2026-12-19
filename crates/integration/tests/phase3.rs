@@ -203,7 +203,8 @@ default_effort = "high"
 
     let wt_mgr = LocalWorktreeManager;
     let launcher =
-        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
+        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
+            .with_command_builder(support::default_harness_builder());
     let log = daemon_log_in(&work_repo.path).expect("daemon log");
     let deps = DaemonDeps {
         worktrees: &wt_mgr,

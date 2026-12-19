@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 
 use egregore_domain::error::{Error, Result};
 use egregore_domain::secrets::Secret;
-use egregore_harnesses::identity::{default_gh_config_dir, default_tool_dir};
-use egregore_harnesses::tool_wrappers::{WRAPPER_GUARD_ENV, find_program, is_wrapper};
+use egregore_harness_env::identity::{default_gh_config_dir, default_tool_dir};
+use egregore_harness_env::tool_wrappers::{WRAPPER_GUARD_ENV, find_program, is_wrapper};
 
 /// Names every place egregore looks for a GitHub token, since the fix is the same whichever one came up empty.
 pub(crate) const NO_GITHUB_TOKEN: &str = "no GitHub token: set GH_TOKEN or GITHUB_TOKEN in the environment or \
@@ -269,7 +269,7 @@ mod tests {
         egregore_test_support::write_executable(&tool_dir.join("gh"), "#!/bin/sh\necho tool-dir\n").expect("write");
         egregore_test_support::write_executable(
             &other_dir.join("gh"),
-            &format!("{}\necho foreign\n", egregore_harnesses::tool_wrappers::WRAPPER_HEADER),
+            &format!("{}\necho foreign\n", egregore_harness_env::tool_wrappers::WRAPPER_HEADER),
         )
         .expect("write");
         egregore_test_support::write_executable(&real_gh, "#!/bin/sh\necho real\n").expect("write");
@@ -294,7 +294,7 @@ mod tests {
             &wrapper,
             &format!(
                 "{} runs gh\ntouch '{}'\necho ghp_should_not_run\n",
-                egregore_harnesses::tool_wrappers::WRAPPER_HEADER,
+                egregore_harness_env::tool_wrappers::WRAPPER_HEADER,
                 marker.display()
             ),
         )

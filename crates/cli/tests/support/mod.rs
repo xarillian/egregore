@@ -5,8 +5,8 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use egregore_harnesses::identity::default_tool_dir;
-use egregore_harnesses::tool_wrappers::strip_wrapper_dirs;
+use egregore_harness_env::identity::default_tool_dir;
+use egregore_harness_env::tool_wrappers::strip_wrapper_dirs;
 
 /// Writes `script` as an executable `gh` in `dir` and returns a `PATH` that finds it before any other `gh`.
 pub(crate) fn gh_on_path(dir: &Path, script: &str) -> io::Result<OsString> {

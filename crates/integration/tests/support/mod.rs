@@ -466,3 +466,61 @@ pub(crate) fn linted_repo_with_change(prefix: &str) -> io::Result<TempRepo> {
     repo.write("src/lib.rs", "pub fn base() {}\n// uncommitted edit\n")?;
     Ok(repo)
 }
+
+/// Test implementation of [`egregore_domain::ports::HarnessCommandBuilder`] backed by `harness/*`.
+#[derive(Debug, Clone)]
+pub(crate) struct TestHarnessBuilder {
+    machine: Option<egregore_harness_env::environment::Machine>,
+    zone: jiff::tz::TimeZone,
+}
+
+impl Default for TestHarnessBuilder {
+    fn default() -> Self {
+        Self { machine: None, zone: jiff::tz::TimeZone::system() }
+    }
+}
+
+impl TestHarnessBuilder {
+    pub(crate) fn with_machine(mut self, machine: egregore_harness_env::environment::Machine) -> Self {
+        self.machine = Some(machine);
+        self
+    }
+
+    pub(crate) fn in_time_zone(mut self, zone: jiff::tz::TimeZone) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    fn machine(&self) -> Result<egregore_harness_env::environment::Machine> {
+        self.machine.clone().map_or_else(egregore_harness_env::environment::Machine::from_env, Ok)
+    }
+}
+
+impl egregore_domain::ports::HarnessCommandBuilder for TestHarnessBuilder {
+    fn preflight(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn build_agent_command(&self, spec: &egregore_domain::ports::AgentLaunchSpec) -> Result<Vec<String>> {
+        let identity = egregore_harness_env::identity::AgentIdentityConfig::Untouched;
+        egregore_harness_adapters::launch::build_command(&spec.to_launch_spec()?, &identity, &self.machine()?)
+    }
+
+    fn build_aeon_command(&self, spec: &egregore_domain::ports::AeonLaunchSpec) -> Result<Vec<String>> {
+        let identity = egregore_harness_env::identity::AgentIdentityConfig::Untouched;
+        egregore_harness_adapters::launch::build_command(&spec.to_launch_spec()?, &identity, &self.machine()?)
+    }
+
+    fn looks_rate_limited(&self, text: &str) -> bool {
+        egregore_harness_env::usage_limit::looks_rate_limited(text)
+    }
+
+    fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<egregore_domain::ports::UsageLimit> {
+        egregore_harness_env::usage_limit::usage_limit_on_screen(screen, rested_at, &self.zone)
+    }
+}
+
+/// Returns a [`TestHarnessBuilder`] wrapped in [`Arc`] using process environment defaults.
+pub(crate) fn default_harness_builder() -> Arc<dyn egregore_domain::ports::HarnessCommandBuilder> {
+    Arc::new(TestHarnessBuilder::default())
+}
