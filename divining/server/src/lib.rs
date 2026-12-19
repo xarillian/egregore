@@ -8,9 +8,9 @@ mod wire;
 mod worker;
 
 pub use capabilities::{
-    ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client, board_reader_client,
-    feed_viewer_client, rank_weight_proposer_client, service_client, spawn_agent_uds_server, spawn_divining_uds_server,
-    thread_subscription_client,
+    BoardIdentity, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
+    board_reader_client, feed_viewer_client, rank_weight_proposer_client, service_client, spawn_agent_uds_server,
+    spawn_divining_uds_server, thread_subscription_client,
 };
 pub use client::{
     rpc_ack_events, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals, rpc_list_threads,
@@ -33,17 +33,18 @@ mod tests {
     use egregore_contracts::ids::{BoardId, Cursor, Seq};
     use egregore_contracts::wire::{read_cursor, read_seq, write_cursor, write_seq};
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, RankWeights, RequestedFile, ThreadEvent,
-        ThreadFilter, Urgency,
+        AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RankWeights, RequestedFile,
+        ThreadEvent, ThreadFilter, Urgency, VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
     use egregore_ipc::rpc::{connect_duplex, connect_uds};
     use tokio::task::LocalSet;
 
     use super::{
-        StoreHandle, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
+        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
         feed_viewer_client, rank_weight_proposer_client, rpc_get_thread, rpc_list_threads, rpc_post_thread,
-        rpc_ranked_feed, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
+        rpc_ranked_feed, rpc_submit_verdict, spawn_agent_uds_server, spawn_divining_uds_server,
+        thread_subscription_client,
     };
     use crate::wire::{
         read_engagement, read_event, read_proposal, read_weights, write_new_thread_request, write_weights,
@@ -135,7 +136,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_agent_socket_posts_as_its_agent_and_hears_only_its_own_threads() {
+    async fn an_agent_socket_posts_as_its_agent_and_reads_the_whole_board() {
         // Setup
         let dir = temp_socket_dir("agent");
         let sock = dir.join("421-ldthmrgp.sock");
@@ -146,15 +147,37 @@ mod tests {
         let local = LocalSet::new();
 
         // Execute
-        let (posted, reader_refused, heard) = local
+        let (posted, listed, verdict_refused, heard) = local
             .run_until(async {
-                let server = spawn_agent_uds_server(&sock, handle.clone(), "421-ldthmrgp".to_owned()).expect("serve");
+                let server =
+                    spawn_agent_uds_server(&sock, handle.clone(), BoardIdentity::servitor("421-ldthmrgp".to_owned()))
+                        .expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let mut spoofed = sample_new_thread("acme", "May I edit the lockfile?");
                 spoofed.author_id = "operator".to_owned();
                 spoofed.author_role = AuthorRole::Operator;
                 let posted = rpc_post_thread(&service, &spoofed).await.expect("post");
-                let reader_refused = rpc_list_threads(&service, None, ThreadFilter::OpenOnly).await.is_err();
+                let listed: Vec<String> = rpc_list_threads(&service, None, ThreadFilter::OpenOnly)
+                    .await
+                    .expect("list")
+                    .iter()
+                    .map(|thread| thread.title.clone())
+                    .collect();
+                let verdict_refused = rpc_submit_verdict(
+                    &service,
+                    &NewVerdict {
+                        attachment_id: posted.attachments[0].id.clone(),
+                        actor_id: "421-ldthmrgp".to_owned(),
+                        actor_role: AuthorRole::Operator,
+                        verdict: VerdictKind::Approve,
+                        choice: None,
+                        note: String::new(),
+                        message_id: None,
+                        resolved_at: 10_050,
+                    },
+                )
+                .await
+                .is_err();
                 for thread_id in [&posted.summary.id, &other.summary.id] {
                     let reply = NewReply {
                         id: None,
@@ -192,7 +215,7 @@ mod tests {
                 task.abort();
                 drop(task.await);
                 server.shutdown().await;
-                (posted, reader_refused, heard)
+                (posted, listed, verdict_refused, heard)
             })
             .await;
 
@@ -201,8 +224,9 @@ mod tests {
             (posted.summary.author_id.as_str(), posted.summary.author_role),
             ("421-ldthmrgp", AuthorRole::Servitor)
         );
-        assert!(reader_refused, "an agent socket grants no BoardReader");
-        assert_eq!(heard, [posted.summary.id.to_string()]);
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(verdict_refused, "a servitor cannot approve its own request");
+        assert_eq!(heard, [posted.summary.id.to_string(), other.summary.id.to_string()]);
         drop(fs::remove_dir_all(&dir));
     }
 

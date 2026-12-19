@@ -63,6 +63,54 @@ fn agent() -> TestResult<AgentLaunchSpec> {
     })
 }
 
+/// A fake `hc` that appends each `hc run` command line to `runs`, reports a working terminal, and lists none.
+fn fake_hc(dir: &TempRepo, runs: &std::path::Path) -> TestResult {
+    create_executable_script(
+        &dir.path,
+        "hc",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n  run) echo \"$@\" >> '{}' ;;\n  get) echo '{{\"address\":\"t9\",\"status\":{{\"state\":\"working\"}}}}' ;;\n  *) echo '{{\"terminals\":[]}}' ;;\nesac\n",
+            runs.display()
+        ),
+    )?;
+    Ok(())
+}
+
+fn launcher(dir: &TempRepo) -> HerdrAdapter {
+    HerdrAdapter::with_bin(dir.path.join("hc").display().to_string(), Duration::from_secs(5), Duration::from_millis(10))
+        .with_command_builder(Arc::new(PlainBuilder))
+        .with_board_sockets(BoardSockets::new(|agent_id| {
+            Ok(PathBuf::from(format!("/run/egregore/agents/{agent_id}.sock")))
+        }))
+}
+
+#[test]
+fn the_aeon_starts_with_its_own_socket_too() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("aeon-socket-launch")?;
+    let runs = dir.path.join("runs.log");
+    fake_hc(&dir, &runs)?;
+    let aeon = AeonLaunchSpec {
+        name: "aeon".to_owned(),
+        heading: "Aeon".to_owned(),
+        harness: "claude".to_owned(),
+        model: String::new(),
+        mode: None,
+        effort: String::new(),
+        cwd: dir.path.clone(),
+        prompt: "Watch".to_owned(),
+        environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
+    };
+
+    // Execute
+    launcher(&dir).launch_aeon(&aeon)?;
+
+    // Assert
+    let run = fs::read_to_string(&runs)?;
+    assert!(run.trim_end().ends_with("-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/aeon.sock claude"), "{run}");
+    Ok(())
+}
+
 #[test]
 fn an_agent_starts_with_the_socket_minted_for_its_name() -> TestResult {
     // Setup

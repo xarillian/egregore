@@ -2,9 +2,10 @@
 //! and verdicts and delivers each one to the asking terminal with `hc send`, so `divining` never touches Herdr. An
 //! agent's own socket grants no `BoardReader`, so the message carries the whole reply or verdict.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use egregore_divining_domain::{AttachmentVerdict, Message, ThreadEvent, ThreadEventBody, ThreadSummary};
+use egregore_divining_domain::{AttachmentVerdict, Message, ThreadEvent, ThreadEventBody, ThreadSummary, mentions};
 use egregore_divining_server::{
     StoreHandle, ThreadScope, rpc_ack_events, rpc_subscribe_since, thread_subscription_client,
 };
@@ -28,9 +29,25 @@ pub(crate) struct BoardRelay {
 
 /// One message bound for an agent's terminal.
 struct WakeUp {
+    /// The agent's board name.
     agent: String,
+    /// The terminal `hc send` addresses.
+    terminal: String,
     about: String,
     text: String,
+}
+
+/// Why an agent hears about an event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    OwnThread,
+    Mentioned,
+}
+
+/// What an event says, and who said it.
+enum Said<'a> {
+    Reply(&'a Message),
+    Verdict(&'a AttachmentVerdict),
 }
 
 impl BoardRelay {
@@ -67,56 +84,63 @@ impl BoardRelay {
         }
     }
 
-    /// Sends `event` to the agent that started its thread and logs the outcome. A failed send is logged, not
-    /// retried, so a gone terminal does not stall every later event.
+    /// Sends `event` to every agent it concerns and logs each outcome. A failed send is logged, not retried, so a gone
+    /// terminal does not stall every later event.
     async fn deliver(&self, event: &ThreadEvent) {
-        let wake_up = match self.wake_up(event).await {
-            Ok(Some(wake_up)) => wake_up,
-            Ok(None) => return,
-            Err(err) => return self.report("read a board event for agents", &err),
-        };
+        match self.wake_ups(event).await {
+            Ok(wake_ups) => {
+                for wake_up in wake_ups {
+                    self.send(&event.thread_id.to_string(), wake_up).await;
+                }
+            }
+            Err(err) => self.report("read a board event for agents", &err),
+        }
+    }
+
+    async fn send(&self, thread: &str, wake_up: WakeUp) {
         let send = Arc::clone(&self.send);
-        let (agent, text) = (wake_up.agent.clone(), wake_up.text);
-        let sent = tokio::task::spawn_blocking(move || send(&agent, &text))
+        let (terminal, text) = (wake_up.terminal, wake_up.text);
+        let sent = tokio::task::spawn_blocking(move || send(&terminal, &text))
             .await
             .unwrap_or_else(|err| Err(Error::Config(err.to_string())));
-        let thread = event.thread_id.to_string();
         let (agent, about) = (wake_up.agent.as_str(), wake_up.about.as_str());
         let recorded = match &sent {
-            Ok(()) => self.log.record(&DaemonEvent::BoardEventRelayed { agent, thread: &thread, about }),
-            Err(error) => self.log.record(&DaemonEvent::BoardEventUndelivered { agent, thread: &thread, about, error }),
+            Ok(()) => self.log.record(&DaemonEvent::BoardEventRelayed { agent, thread, about }),
+            Err(error) => self.log.record(&DaemonEvent::BoardEventUndelivered { agent, thread, about, error }),
         };
         // A log that cannot record has nowhere left to report to.
         drop(recorded);
     }
 
-    /// Returns the message for `event`, or `None` when no live agent started its thread, or the agent wrote the
-    /// event itself.
-    async fn wake_up(&self, event: &ThreadEvent) -> Result<Option<WakeUp>> {
+    /// Returns a message for each live agent `event` concerns: the agent that started the thread and every agent the
+    /// event mentions as `@name`, except the one who wrote it.
+    async fn wake_ups(&self, event: &ThreadEvent) -> Result<Vec<WakeUp>> {
         let Some(thread) = self.store.get_thread_summary(event.thread_id.clone()).await? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let (actor, about, text) = match &event.body {
-            ThreadEventBody::ReplyPosted(reply) => {
-                (&reply.author_id, format!("a reply from {}", reply.author_id), reply_text(&thread, reply))
-            }
-            ThreadEventBody::AttachmentResolved(verdict) => (
-                &verdict.actor_id,
-                format!("a {} verdict from {}", verdict.verdict.as_str(), verdict.actor_id),
-                verdict_text(&thread, verdict),
-            ),
-        };
-        if *actor == thread.author_id || !self.is_live_agent(&thread.author_id).await? {
-            return Ok(None);
+        let said = Said::of(&event.body);
+        let mut concerned = mentions(said.words());
+        concerned.insert(thread.author_id.clone());
+        concerned.remove(said.actor());
+        if concerned.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(Some(WakeUp { agent: thread.author_id, about, text }))
+        let live = self.live_agents().await?;
+        Ok(concerned
+            .into_iter()
+            .filter_map(|agent| {
+                let terminal = live.get(&agent)?.clone();
+                let reason = if agent == thread.author_id { Reason::OwnThread } else { Reason::Mentioned };
+                Some(WakeUp { about: said.about(), text: said.text(&thread, reason), agent, terminal })
+            })
+            .collect())
     }
 
-    async fn is_live_agent(&self, name: &str) -> Result<bool> {
+    async fn live_agents(&self) -> Result<BTreeMap<String, String>> {
         let list = Arc::clone(&self.list_terminals);
         let terminals =
             tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))??;
-        Ok(live_agents(&terminals).contains(name))
+        Ok(live_agents(&terminals))
     }
 
     fn report(&self, call: &str, error: &Error) {
@@ -125,20 +149,55 @@ impl BoardRelay {
     }
 }
 
-fn reply_text(thread: &ThreadSummary, reply: &Message) -> String {
-    format!("{} replied on your board thread {} \"{}\":\n\n{}", reply.author_id, thread.id, thread.title, reply.body)
-}
+impl<'a> Said<'a> {
+    const fn of(body: &'a ThreadEventBody) -> Self {
+        match body {
+            ThreadEventBody::ReplyPosted(reply) => Self::Reply(reply),
+            ThreadEventBody::AttachmentResolved(verdict) => Self::Verdict(verdict),
+        }
+    }
 
-fn verdict_text(thread: &ThreadSummary, verdict: &AttachmentVerdict) -> String {
-    let choice = verdict.choice.as_ref().map_or_else(String::new, |choice| format!(", choosing \"{choice}\""));
-    let note = if verdict.note.is_empty() { String::new() } else { format!("\n\n{}", verdict.note) };
-    format!(
-        "{} answered your board thread {} \"{}\" with {}{choice}.{note}",
-        verdict.actor_id,
-        thread.id,
-        thread.title,
-        verdict.verdict.as_str()
-    )
+    fn actor(&self) -> &str {
+        match self {
+            Self::Reply(reply) => &reply.author_id,
+            Self::Verdict(verdict) => &verdict.actor_id,
+        }
+    }
+
+    fn words(&self) -> &str {
+        match self {
+            Self::Reply(reply) => &reply.body,
+            Self::Verdict(verdict) => &verdict.note,
+        }
+    }
+
+    fn about(&self) -> String {
+        match self {
+            Self::Reply(reply) => format!("a reply from {}", reply.author_id),
+            Self::Verdict(verdict) => format!("a {} verdict from {}", verdict.verdict.as_str(), verdict.actor_id),
+        }
+    }
+
+    fn text(&self, thread: &ThreadSummary, reason: Reason) -> String {
+        let place = match reason {
+            Reason::OwnThread => format!("your board thread {} \"{}\"", thread.id, thread.title),
+            Reason::Mentioned => format!("board thread {} \"{}\"", thread.id, thread.title),
+        };
+        let mentioned = if reason == Reason::Mentioned { " and mentioned you" } else { "" };
+        match self {
+            Self::Reply(reply) => format!("{} replied on {place}{mentioned}:\n\n{}", reply.author_id, reply.body),
+            Self::Verdict(verdict) => {
+                let choice =
+                    verdict.choice.as_ref().map_or_else(String::new, |choice| format!(", choosing \"{choice}\""));
+                let note = if verdict.note.is_empty() { String::new() } else { format!("\n\n{}", verdict.note) };
+                format!(
+                    "{} answered {place} with {}{choice}{mentioned}.{note}",
+                    verdict.actor_id,
+                    verdict.verdict.as_str()
+                )
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -148,7 +207,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use egregore_contracts::{HARNESS_LABEL, TerminalActivity, TerminalInfo};
+    use egregore_contracts::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, HARNESS_LABEL, TerminalActivity, TerminalInfo};
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, BoardId, Cursor, NewAttachment, NewReply, NewThread, NewVerdict, RequestedFile,
         Seq, ThreadDetail, Urgency, VerdictKind,
@@ -240,9 +299,20 @@ mod tests {
         sent: &Sent,
         last: Seq,
     ) -> (Vec<(String, String)>, Vec<String>) {
+        relay_with(store, vec![live_agent("ldthmrgp")], send, sent, last).await
+    }
+
+    /// Runs a relay as `relay_until` does, with `terminals` live.
+    async fn relay_with(
+        store: &StoreHandle,
+        terminals: Vec<TerminalInfo>,
+        send: SendHook,
+        sent: &Sent,
+        last: Seq,
+    ) -> (Vec<(String, String)>, Vec<String>) {
         let log = Arc::new(RecordingLog::default());
         let shared_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<RecordingLog>::clone(&log);
-        let relay = BoardRelay::new(store.clone(), Arc::new(|| Ok(vec![live_agent("ldthmrgp")])), send, shared_log);
+        let relay = BoardRelay::new(store.clone(), Arc::new(move || Ok(terminals.clone())), send, shared_log);
         let (stop, stopped) = oneshot::channel();
         let task = tokio::task::spawn_local(relay.run(stopped));
         for _ in 0..200 {
@@ -312,6 +382,32 @@ mod tests {
         );
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines.iter().all(|line| line.starts_with("Told agent ldthmrgp")), "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn a_mention_wakes_the_agents_it_names_and_the_author_hears_once() {
+        // Setup
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let sent: Sent = Arc::default();
+        let mut aeon = live_agent("aeon");
+        aeon.labels = BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]);
+        let terminals = vec![live_agent("ldthmrgp"), live_agent("qrstvwxz"), aeon];
+        let local = LocalSet::new();
+
+        // Execute
+        let sent = local
+            .run_until(async {
+                let asked = post(&store, "ldthmrgp", "Bump ureq?").await;
+                reply(&store, &asked, "xarillian", "@aeon and @qrstvwxz, take a look").await;
+                let last = reply(&store, &asked, "qrstvwxz", "@ldthmrgp done, and @nobody").await;
+                relay_with(&store, terminals, recording_send(&sent), &sent, last).await.0
+            })
+            .await;
+
+        // Assert
+        let heard: Vec<(&str, bool)> =
+            sent.iter().map(|(terminal, text)| (terminal.as_str(), text.contains("mentioned you"))).collect();
+        assert_eq!(heard, [("aeon", true), ("ldthmrgp", false), ("qrstvwxz", true), ("ldthmrgp", false)]);
     }
 
     #[tokio::test]

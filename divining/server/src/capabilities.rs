@@ -11,6 +11,7 @@ use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq}
 use egregore_divining_domain::{
     AttachmentId, AuthorRole, NewReply, NewVerdict, ProposalDecision, ReactionTarget, ThreadEvent, ThreadFilter,
 };
+use egregore_divining_rank::RankedThread;
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 
@@ -33,20 +34,14 @@ pub enum VerdictPermission {
 pub enum ThreadScope {
     All,
     Threads(BTreeSet<ThreadId>),
-    /// The threads one agent started, including ones it starts after the capability was minted.
-    AuthoredBy(String),
 }
 
 impl ThreadScope {
-    /// Checks whether the scope covers `thread_id`. A thread whose author cannot be read counts as outside it.
-    async fn permits(&self, handle: &StoreHandle, thread_id: &ThreadId) -> bool {
+    /// Checks whether the scope covers `thread_id`.
+    fn permits(&self, thread_id: &ThreadId) -> bool {
         match self {
             Self::All => true,
             Self::Threads(allowed) => allowed.contains(thread_id),
-            Self::AuthoredBy(agent_id) => handle
-                .get_thread_summary(thread_id.clone())
-                .await
-                .is_ok_and(|summary| summary.is_some_and(|summary| &summary.author_id == agent_id)),
         }
     }
 }
@@ -70,13 +65,13 @@ pub fn board_poster_client(
 
 /// Builds the `BoardPoster` a servitor holds: every post, reply, and spec carries `agent_id` as a servitor, and it
 /// cannot submit verdicts.
-fn agent_poster_client(handle: StoreHandle, agent_id: String) -> dc::board_poster::Client {
+fn identity_poster_client(handle: StoreHandle, identity: &BoardIdentity) -> dc::board_poster::Client {
     capnp_rpc::new_client(BoardPosterServer {
         handle,
-        pinned_agent_id: Some(agent_id),
-        pinned_role: Some(AuthorRole::Servitor),
+        pinned_agent_id: Some(identity.name.clone()),
+        pinned_role: Some(identity.role),
         board_scope: None,
-        verdicts: VerdictPermission::Denied,
+        verdicts: identity.verdicts,
     })
 }
 
@@ -127,25 +122,52 @@ pub fn spawn_divining_uds_server(socket_path: &Path, handle: StoreHandle) -> Res
 /// # Errors
 ///
 /// Returns [`Error::Config`] or [`Error::Io`] if binding the private listener fails.
-pub fn spawn_agent_uds_server(socket_path: &Path, handle: StoreHandle, agent_id: String) -> Result<UdsServerHandle> {
+pub fn spawn_agent_uds_server(
+    socket_path: &Path,
+    handle: StoreHandle,
+    identity: BoardIdentity,
+) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
     Ok(spawn_uds_server(listener, move |_peer| {
         let service: dc::divining_service::Client =
-            capnp_rpc::new_client(AgentServiceServer { handle: handle.clone(), agent_id: agent_id.clone() });
+            capnp_rpc::new_client(AgentServiceServer { handle: handle.clone(), identity: identity.clone() });
         service.client
     }))
 }
 
-/// The `DiviningService` behind an agent's own socket.
+/// Who an agent socket speaks for: every post and reply through it carries this name and role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardIdentity {
+    name: String,
+    role: AuthorRole,
+    verdicts: VerdictPermission,
+}
+
+impl BoardIdentity {
+    /// Returns a servitor's identity, which can post and reply but not resolve attachments.
+    #[must_use]
+    pub const fn servitor(name: String) -> Self {
+        Self { name, role: AuthorRole::Servitor, verdicts: VerdictPermission::Denied }
+    }
+
+    /// Returns the aeon's identity, which can also record verdicts the operator gives it in chat.
+    #[must_use]
+    pub const fn aeon(name: String) -> Self {
+        Self { name, role: AuthorRole::Aeon, verdicts: VerdictPermission::Allowed }
+    }
+}
+
+/// The `DiviningService` behind an agent's own socket. It reads the whole board and posts only as its identity. It
+/// grants none of the operator's capabilities, so an agent cannot record engagement, read attention, or propose weights.
 struct AgentServiceServer {
     handle: StoreHandle,
-    agent_id: String,
+    identity: BoardIdentity,
 }
 
 impl AgentServiceServer {
     fn refuse(capability: &str) -> capnp::Error {
         capnp::Error::failed(format!(
-            "an agent socket grants only BoardPoster and ThreadSubscription, not {capability}"
+            "an agent socket grants BoardReader, BoardPoster, and ThreadSubscription, not {capability}"
         ))
     }
 }
@@ -154,9 +176,10 @@ impl dc::divining_service::Server for AgentServiceServer {
     async fn board_reader(
         self: Rc<Self>,
         _params: dc::divining_service::BoardReaderParams,
-        _results: dc::divining_service::BoardReaderResults,
+        mut results: dc::divining_service::BoardReaderResults,
     ) -> capnp::Result<()> {
-        Err(Self::refuse("BoardReader"))
+        results.get().set_reader(board_reader_client(self.handle.clone()));
+        Ok(())
     }
 
     async fn board_poster(
@@ -164,7 +187,7 @@ impl dc::divining_service::Server for AgentServiceServer {
         _params: dc::divining_service::BoardPosterParams,
         mut results: dc::divining_service::BoardPosterResults,
     ) -> capnp::Result<()> {
-        results.get().set_poster(agent_poster_client(self.handle.clone(), self.agent_id.clone()));
+        results.get().set_poster(identity_poster_client(self.handle.clone(), &self.identity));
         Ok(())
     }
 
@@ -173,8 +196,7 @@ impl dc::divining_service::Server for AgentServiceServer {
         _params: dc::divining_service::ThreadSubscriptionParams,
         mut results: dc::divining_service::ThreadSubscriptionResults,
     ) -> capnp::Result<()> {
-        let scope = ThreadScope::AuthoredBy(self.agent_id.clone());
-        results.get().set_subscription(thread_subscription_client(self.handle.clone(), scope));
+        results.get().set_subscription(thread_subscription_client(self.handle.clone(), ThreadScope::All));
         Ok(())
     }
 
@@ -417,6 +439,18 @@ struct BoardReaderServer {
 }
 
 impl dc::board_reader::Server for BoardReaderServer {
+    async fn ranked_feed(
+        self: Rc<Self>,
+        params: dc::board_reader::RankedFeedParams,
+        mut results: dc::board_reader::RankedFeedResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
+        let ranked = ranked_feed(&self.handle, p.get_board_id()?, filter, p.get_now_epoch_secs()).await?;
+        write_ranked_list(results.get().init_threads(list_len(&ranked)), &ranked);
+        Ok(())
+    }
+
     async fn list_boards(
         self: Rc<Self>,
         _params: dc::board_reader::ListBoardsParams,
@@ -541,7 +575,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         let cursor = read_cursor(p.get_cursor()?);
         let mut events: Vec<ThreadEvent> = Vec::new();
         for ev in self.handle.events_since(cursor, p.get_limit()).await.map_err(|e| capnp_err(&e))? {
-            if self.scope.permits(&self.handle, &ev.thread_id).await {
+            if self.scope.permits(&ev.thread_id) {
                 events.push(ev);
             }
         }
@@ -569,7 +603,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         let replayed = self.handle.events_since(cursor, 0).await.map_err(|e| capnp_err(&e))?;
         let mut last_seq = cursor.after_seq();
         for ev in replayed {
-            if !self.scope.permits(&self.handle, &ev.thread_id).await {
+            if !self.scope.permits(&ev.thread_id) {
                 continue;
             }
             let mut req = sink.on_event_request();
@@ -579,10 +613,9 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         }
 
         let scope = self.scope.clone();
-        let handle = self.handle.clone();
         drop(tokio::task::spawn_local(async move {
             while let Ok(ev) = live_rx.recv().await {
-                if ev.seq.value() <= last_seq || !scope.permits(&handle, &ev.thread_id).await {
+                if ev.seq.value() <= last_seq || !scope.permits(&ev.thread_id) {
                     continue;
                 }
                 let mut req = sink.on_event_request();
@@ -608,7 +641,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         for v in all {
             if let Some(tid) =
                 self.handle.attachment_thread_id(v.attachment_id.clone()).await.map_err(|e| capnp_err(&e))?
-                && self.scope.permits(&self.handle, &tid).await
+                && self.scope.permits(&tid)
             {
                 filtered.push(v);
             }
@@ -647,19 +680,9 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         mut results: dc::feed_viewer::RankedFeedResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let board_raw = text_str(p.get_board_id()?).map_err(|e| capnp_err(&e))?;
-        let board_id =
-            (!board_raw.trim().is_empty()).then(|| BoardId::parse(board_raw)).transpose().map_err(|e| capnp_err(&e))?;
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
-        let ranked =
-            self.handle.ranked_feed(board_id, filter, p.get_now_epoch_secs()).await.map_err(|e| capnp_err(&e))?;
-        let len = u32::try_from(ranked.len()).unwrap_or(u32::MAX);
-        let mut out = results.get().init_threads(len);
-        for (idx, item) in ranked.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_ranked(out.reborrow().get(i), item);
-            }
-        }
+        let ranked = ranked_feed(&self.handle, p.get_board_id()?, filter, p.get_now_epoch_secs()).await?;
+        write_ranked_list(results.get().init_threads(list_len(&ranked)), &ranked);
         Ok(())
     }
 
@@ -940,4 +963,29 @@ impl dc::rank_weight_proposer::Server for RankWeightProposerServer {
         write_proposal(results.get().init_proposal(), &proposal);
         Ok(())
     }
+}
+
+/// Ranks the threads of `board_raw` (every board when blank) for `FeedViewer` and `BoardReader` alike.
+async fn ranked_feed(
+    handle: &StoreHandle,
+    board_raw: capnp::text::Reader<'_>,
+    filter: ThreadFilter,
+    now_epoch_secs: u64,
+) -> capnp::Result<Vec<RankedThread>> {
+    let board_raw = text_str(board_raw).map_err(|e| capnp_err(&e))?;
+    let board_id =
+        (!board_raw.trim().is_empty()).then(|| BoardId::parse(board_raw)).transpose().map_err(|e| capnp_err(&e))?;
+    handle.ranked_feed(board_id, filter, now_epoch_secs).await.map_err(|e| capnp_err(&e))
+}
+
+fn write_ranked_list(mut out: capnp::struct_list::Builder<'_, dc::ranked_thread::Owned>, ranked: &[RankedThread]) {
+    for (idx, item) in ranked.iter().enumerate() {
+        if let Ok(i) = u32::try_from(idx) {
+            write_ranked(out.reborrow().get(i), item);
+        }
+    }
+}
+
+fn list_len<T>(items: &[T]) -> u32 {
+    u32::try_from(items.len()).unwrap_or(u32::MAX)
 }

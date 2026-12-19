@@ -1,4 +1,4 @@
-//! `egregore board` run by an agent posts through the socket in `EGREGORE_BOARD_SOCKET`, and nowhere else.
+//! `egregore board` run by an agent posts and reads through the socket in `EGREGORE_BOARD_SOCKET`, and nowhere else.
 
 mod isolated;
 
@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use egregore_divining_domain::{AuthorRole, ThreadFilter};
-use egregore_divining_server::{StoreHandle, spawn_agent_uds_server};
+use egregore_divining_server::{BoardIdentity, StoreHandle, spawn_agent_uds_server};
 use egregore_divining_store::DiviningStore;
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;
@@ -34,10 +34,11 @@ fn serve_agent(db: &Path, socket: &Path, agent_id: &str) -> io::Result<(oneshot:
             Err(err) => return drop(ready.send(Err(err.to_string()))),
         };
         LocalSet::new().block_on(&runtime, async move {
-            let server = match spawn_agent_uds_server(&socket, StoreHandle::spawn(store), agent_id) {
-                Ok(server) => server,
-                Err(err) => return drop(ready.send(Err(err.to_string()))),
-            };
+            let server =
+                match spawn_agent_uds_server(&socket, StoreHandle::spawn(store), BoardIdentity::servitor(agent_id)) {
+                    Ok(server) => server,
+                    Err(err) => return drop(ready.send(Err(err.to_string()))),
+                };
             drop(ready.send(Ok(())));
             drop(stopped.await);
             server.shutdown().await;
@@ -48,7 +49,7 @@ fn serve_agent(db: &Path, socket: &Path, agent_id: &str) -> io::Result<(oneshot:
 }
 
 #[test]
-fn an_agent_posts_under_its_own_name_and_cannot_read_the_board() -> io::Result<()> {
+fn an_agent_posts_under_its_own_name_and_reads_the_board_through_its_socket() -> io::Result<()> {
     // Setup
     let home = scratch_home()?;
     let db = home.join("egregore.db");
@@ -75,15 +76,16 @@ fn an_agent_posts_under_its_own_name_and_cannot_read_the_board() -> io::Result<(
         "xarillian",
     ])?;
     let listed = board(&["list"])?;
+    let ranked = board(&["list", "--ranked"])?;
     stop.send(()).map_err(|()| io::Error::other("the agent socket stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the agent socket panicked"))?;
 
     // Assert
     assert!(posted.status.success(), "{}", String::from_utf8_lossy(&posted.stderr));
-    assert!(
-        !listed.status.success(),
-        "an agent socket grants no BoardReader, and the CLI does not fall back to the db"
-    );
+    assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("Bump ureq?"));
+    assert!(ranked.status.success(), "{}", String::from_utf8_lossy(&ranked.stderr));
+    assert!(String::from_utf8_lossy(&ranked.stdout).contains("Bump ureq?"));
     let threads = DiviningStore::open(&db)
         .map_err(io::Error::other)?
         .list_threads(None, ThreadFilter::All)

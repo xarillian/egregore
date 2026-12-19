@@ -69,8 +69,8 @@ pub async fn rpc_ranked_feed(
     filter: ThreadFilter,
     now_epoch_secs: u64,
 ) -> Result<Vec<RankedThread>> {
-    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
-    let mut req = viewer.ranked_feed_request();
+    let reader = service.board_reader_request().send().promise.await?.get()?.get_reader()?;
+    let mut req = reader.ranked_feed_request();
     req.get().set_board_id(board_id.map_or("", BoardId::as_str));
     req.get().set_include_resolved(filter == ThreadFilter::All);
     req.get().set_now_epoch_secs(now_epoch_secs);

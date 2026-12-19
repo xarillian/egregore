@@ -117,6 +117,17 @@ impl HerdrAdapter {
         self
     }
 
+    /// Appends the agent's command after `--`. When the adapter mints board sockets, the command runs through `env` with
+    /// `EGREGORE_BOARD_SOCKET` set, because `hc run` has no environment flag.
+    fn push_agent_command(&self, cmd: &mut Command, name: &str, agent_cmd: &[String]) -> Result<()> {
+        cmd.arg("--");
+        if let Some(BoardSockets(mint)) = &self.board_sockets {
+            cmd.arg("env").arg(format!("{BOARD_SOCKET_ENV}={}", mint(name)?.display()));
+        }
+        cmd.args(agent_cmd);
+        Ok(())
+    }
+
     fn command_builder(&self) -> Result<&dyn HarnessCommandBuilder> {
         self.command_builder
             .as_deref()
@@ -308,12 +319,7 @@ impl HarnessLauncher for HerdrAdapter {
         if let Some(target_dir) = &spec.cargo_target_dir {
             cmd.env("CARGO_TARGET_DIR", target_dir);
         }
-        cmd.arg("--");
-        if let Some(BoardSockets(mint)) = &self.board_sockets {
-            // `hc run` has no environment flag, so `env` hands the agent its socket.
-            cmd.arg("env").arg(format!("{BOARD_SOCKET_ENV}={}", mint(&spec.name)?.display()));
-        }
-        cmd.args(&agent_cmd);
+        self.push_agent_command(&mut cmd, &spec.name, &agent_cmd)?;
 
         let output = cmd.output()?;
         if !output.status.success() {
@@ -376,7 +382,7 @@ impl HarnessLauncher for HerdrAdapter {
             cmd.args(["--label", &format!("{SPACE_LABEL}={}", place.space)]);
             cmd.args(["--label", &format!("{TAB_LABEL}={}", place.tab)]);
         }
-        cmd.arg("--").args(&agent_cmd);
+        self.push_agent_command(&mut cmd, &spec.name, &agent_cmd)?;
 
         let output = cmd.output()?;
         if !output.status.success() {

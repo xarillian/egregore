@@ -9,8 +9,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use egregore_contracts::xdg::agent_socket_path;
-use egregore_contracts::{HARNESS_LABEL, TerminalInfo};
-use egregore_divining_server::{StoreHandle, spawn_agent_uds_server};
+use egregore_contracts::{
+    AEON_TERMINAL_NAME, HARNESS_LABEL, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_TERMINAL_NAME, TerminalInfo,
+    is_aeon_terminal,
+};
+use egregore_divining_server::{BoardIdentity, StoreHandle, spawn_agent_uds_server};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_ipc::rpc::UdsServerHandle;
@@ -108,7 +111,7 @@ fn mint(
 ) -> Result<PathBuf> {
     let path = socket_path(agent_id)?;
     if !served.contains_key(agent_id) {
-        let server = spawn_agent_uds_server(&path, store.clone(), agent_id.to_owned())?;
+        let server = spawn_agent_uds_server(&path, store.clone(), board_identity(agent_id))?;
         served.insert(agent_id.to_owned(), Served { server, minted_at: Instant::now() });
     }
     Ok(path)
@@ -123,7 +126,7 @@ async fn tidy_sockets(
     socket_path: &SocketPath<'_>,
     report: &dyn Fn(&'static str, &Error),
 ) {
-    let live = live_agents(terminals);
+    let live: BTreeSet<String> = live_agents(terminals).into_values().collect();
     let gone: Vec<String> = served
         .iter()
         .filter(|(agent_id, socket)| !live.contains(*agent_id) && socket.minted_at.elapsed() >= START_GRACE)
@@ -141,13 +144,29 @@ async fn tidy_sockets(
     }
 }
 
-/// Returns the names of live agent terminals. The aeon carries no harness label, so it gets no agent socket.
-pub(crate) fn live_agents(terminals: &[TerminalInfo]) -> BTreeSet<String> {
+/// Returns the live agents by board name, each with the terminal name `hc send` addresses. A servitor's board name is
+/// its terminal name, and the aeon goes by `aeon` whatever its terminal is called.
+pub(crate) fn live_agents(terminals: &[TerminalInfo]) -> BTreeMap<String, String> {
     terminals
         .iter()
-        .filter(|terminal| terminal.labels.contains_key(HARNESS_LABEL))
-        .filter_map(|terminal| terminal.name.clone())
+        .filter_map(|terminal| {
+            let name = terminal.name.clone()?;
+            if is_aeon_terminal(terminal) {
+                Some((AEON_TERMINAL_NAME.to_owned(), name))
+            } else {
+                terminal.labels.contains_key(HARNESS_LABEL).then(|| (name.clone(), name))
+            }
+        })
         .collect()
+}
+
+/// Returns who the socket for terminal `name` speaks for.
+fn board_identity(name: &str) -> BoardIdentity {
+    if [AEON_TERMINAL_NAME, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_TERMINAL_NAME].contains(&name) {
+        BoardIdentity::aeon(AEON_TERMINAL_NAME.to_owned())
+    } else {
+        BoardIdentity::servitor(name.to_owned())
+    }
 }
 
 #[cfg(test)]
@@ -164,7 +183,9 @@ mod tests {
     use tokio::task::LocalSet;
     use tokio::time::Instant;
 
-    use super::{mint, tidy_sockets};
+    use egregore_divining_server::BoardIdentity;
+
+    use super::{board_identity, live_agents, mint, tidy_sockets};
 
     fn agent_terminal(name: &str) -> TerminalInfo {
         TerminalInfo {
@@ -185,6 +206,29 @@ mod tests {
 
     fn no_failures(call: &'static str, error: &Error) {
         panic!("{call} failed: {error}");
+    }
+
+    #[test]
+    fn agents_go_by_their_terminal_name_and_the_aeon_by_aeon() {
+        // Setup
+        let mut legacy_aeon = agent_terminal("egregore-aeon");
+        legacy_aeon.labels = BTreeMap::new();
+        let mut shell = agent_terminal("scratch");
+        shell.labels = BTreeMap::new();
+        let terminals = [agent_terminal("ldthmrgp"), legacy_aeon, shell];
+
+        // Execute
+        let live = live_agents(&terminals);
+        let identities = [board_identity("egregore-aeon"), board_identity("ldthmrgp")];
+
+        // Assert
+        let by_board: Vec<(&str, &str)> =
+            live.iter().map(|(board, terminal)| (board.as_str(), terminal.as_str())).collect();
+        assert_eq!(by_board, [("aeon", "egregore-aeon"), ("ldthmrgp", "ldthmrgp")]);
+        assert_eq!(
+            identities,
+            [BoardIdentity::aeon("aeon".to_owned()), BoardIdentity::servitor("ldthmrgp".to_owned())]
+        );
     }
 
     #[tokio::test]

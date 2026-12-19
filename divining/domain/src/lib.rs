@@ -7,6 +7,7 @@ pub mod attachment;
 pub mod attention;
 pub mod events;
 pub mod ids;
+pub mod mentions;
 pub mod model;
 pub mod reaction;
 pub mod spec;
@@ -20,6 +21,7 @@ pub use attention::{EngagementEvent, EngagementKind, NewEngagementEvent};
 pub use egregore_contracts::error::{Error, Result};
 pub use events::{ExternalLink, ThreadEvent, ThreadEventBody};
 pub use ids::{AgentId, AttachmentId, BoardId, Cursor, MessageId, Seq, ThreadId};
+pub use mentions::mentions;
 pub use model::{
     AuthorRole, Board, Message, NewAttachment, NewReply, NewThread, NewVerdict, Thread, ThreadDetail, ThreadFilter,
     ThreadStatus, ThreadSummary, Urgency,

@@ -253,6 +253,7 @@ interface BoardReader {
   searchThreads @3 (query :Text, limit :UInt32) -> (threads :List(ThreadSummary));
   getSpec @4 (specId :Text) -> (spec :SpecRecord, found :Bool);
   latestSpec @5 (repo :Text, issue :Text, hasEpisode :Bool, episode :UInt64) -> (spec :SpecRecord, found :Bool);
+  rankedFeed @6 (boardId :Text, includeResolved :Bool, nowEpochSecs :UInt64) -> (threads :List(RankedThread));
 }
 
 interface ThreadSubscription {
