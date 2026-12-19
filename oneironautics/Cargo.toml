@@ -11,5 +11,8 @@ egregore-fulltext = { workspace = true }
 rusqlite = { workspace = true, features = ["functions"] }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+egregore-test-support = { workspace = true }
+
 [lints]
 workspace = true

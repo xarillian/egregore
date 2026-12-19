@@ -1305,6 +1305,7 @@ dependencies = [
  "clap",
  "egregore-betterleaks",
  "egregore-fulltext",
+ "egregore-test-support",
  "rusqlite",
  "serde_json",
 ]

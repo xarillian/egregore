@@ -1,9 +1,10 @@
-use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Barrier;
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fs, iter};
 
+use egregore_test_support::write_executable;
 use oneironautics::context::session_context;
 use oneironautics::error::Result;
 use oneironautics::harnesses::HarnessKind;
@@ -247,6 +248,12 @@ fn cli_rejects_search_and_everywhere_lookups_and_accepts_space_or_comma_from_ids
         )
         .expect("events");
     }
+    // Put a scanner that finds nothing first on PATH, since `note` refuses to store text unscanned and CI installs
+    // no betterleaks. This test is about argument parsing, not masking.
+    let scanner = tmp.path.join("bin");
+    write_executable(&scanner.join("betterleaks"), "#!/bin/sh\ncat > /dev/null\necho '[]'\n").expect("stub scanner");
+    let path = env::join_paths(iter::once(scanner).chain(env::split_paths(&env::var_os("PATH").expect("PATH"))))
+        .expect("PATH with scanner");
 
     // Execute
     let search = Command::new(bin).args(["--db"]).arg(&db).args(["search", "a"]).output().expect("run search");
@@ -257,12 +264,14 @@ fn cli_rejects_search_and_everywhere_lookups_and_accepts_space_or_comma_from_ids
         .args(["--db"])
         .arg(&db)
         .args(["note", "spaced ids", "--from", "1", "2"])
+        .env("PATH", &path)
         .output()
         .expect("run note space");
     let note_comma = Command::new(bin)
         .args(["--db"])
         .arg(&db)
         .args(["note", "comma ids", "--from", "1,2", "--everywhere"])
+        .env("PATH", &path)
         .output()
         .expect("run note comma");
 
