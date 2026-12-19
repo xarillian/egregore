@@ -162,7 +162,6 @@ pub(crate) fn to_capnp_proposal_status(status: ProposalStatus) -> dc::ProposalSt
     }
 }
 
-#[cfg(test)]
 pub(crate) fn from_capnp_proposal_status(status: dc::ProposalStatus) -> ProposalStatus {
     match status {
         dc::ProposalStatus::Pending => ProposalStatus::Pending,
@@ -420,7 +419,6 @@ pub(crate) fn write_proposal(mut b: dc::weight_proposal::Builder<'_>, p: &Weight
     b.set_resolved_at(p.resolved_at.unwrap_or(0));
 }
 
-#[cfg(test)]
 pub(crate) fn read_proposal(r: dc::weight_proposal::Reader<'_>) -> Result<WeightProposal> {
     Ok(WeightProposal {
         id: text_str(r.get_id()?)?.to_owned(),

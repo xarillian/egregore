@@ -9,6 +9,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         schema_dir.join("divining.capnp"),
         schema_dir.join("factory.capnp"),
         schema_dir.join("ipc.capnp"),
+        schema_dir.join("oneironautics.capnp"),
         schema_dir.join("swarm.capnp"),
     ];
 

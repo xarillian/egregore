@@ -29,6 +29,7 @@ egregore-swarm-runtime = { workspace = true }
 egregore-swarm-server = { workspace = true }
 egregore-test-support = { workspace = true }
 jiff = { workspace = true }
+oneironautics = { workspace = true }
 rusqlite = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }

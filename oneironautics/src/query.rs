@@ -14,7 +14,7 @@ use crate::log::table_columns;
 use crate::mask::Masker;
 
 const READABLE_PRAGMAS: [&str; 5] = ["data_version", "table_info", "table_xinfo", "foreign_key_list", "index_list"];
-const CORE_TABLES: [&str; 10] = [
+const CORE_TABLES: [&str; 14] = [
     "sessions",
     "events",
     "events_fts",
@@ -25,6 +25,10 @@ const CORE_TABLES: [&str; 10] = [
     "pins",
     "accesses",
     "event_reads",
+    "attention_events",
+    "attention_threads",
+    "salience_signals",
+    "dream_runs",
 ];
 
 /// Result returned by [`run_query`].

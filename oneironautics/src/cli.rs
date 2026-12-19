@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::context::{HOT_DAYS, PINNED_PER_SCOPE, hot_line, pinned_line, session_context, shown_by_scope};
+use crate::dream::{DreamMode, DreamOptions, run_dream_over_uds};
 use crate::error::Result;
 use crate::ingest::{ingest, start_session};
 use crate::log::{
@@ -95,6 +96,21 @@ enum Commands {
     },
     /// Show SQLite schema and summary statistics.
     Describe,
+    /// Pull board attention events over Cap'n Proto RPC, refresh salience signals, and propose rank weights.
+    Dream {
+        /// Path to a live `divining` Unix socket (defaults to `$XDG_RUNTIME_DIR/egregore/divining.sock`).
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Minimum actionable events required before proposing rank weight changes.
+        #[arg(long, default_value_t = 5)]
+        min_events: usize,
+        /// Compute salience and preview any proposal without writing `memory.db` or calling RPC mutations.
+        #[arg(long)]
+        dry_run: bool,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
     /// Pin an existing note in SQLite so it is shown at session start.
     Pin {
         id: i64,
@@ -116,6 +132,12 @@ enum Commands {
         #[arg(value_enum)]
         harness: CliHarness,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -361,6 +383,47 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             writeln!(out, "\nNotes")?;
             for n in &stats.notes {
                 writeln!(out, "  {}: {} ({} superseded)", scope_title(&n.project), n.notes, n.superseded)?;
+            }
+            writeln!(out, "\nAttention & Dreaming")?;
+            writeln!(out, "  attention_events: {}", stats.attention_events)?;
+            writeln!(out, "  dream_runs: {}", stats.dream_runs)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Dream { socket, min_events, dry_run, format } => {
+            let sock = match socket {
+                Some(path) => path,
+                None => egregore_contracts::xdg::runtime_socket_path("divining")?,
+            };
+            let epoch = u64::try_from(now_epoch_secs()?).unwrap_or(0);
+            let mut options = DreamOptions::for_epoch(epoch);
+            options.salience.min_actionable_events = min_events;
+            options.mode = if dry_run { DreamMode::DryRun } else { DreamMode::Apply };
+
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            let local = tokio::task::LocalSet::new();
+            let report = rt.block_on(local.run_until(run_dream_over_uds(&db_path, &sock, &options)))?;
+            match format {
+                OutputFormat::Json => {
+                    writeln!(out, "{}", serde_json::to_string(&report)?)?;
+                }
+                OutputFormat::Text => {
+                    let prefix = if report.dry_run { "Dream preview" } else { "Dreamed" };
+                    writeln!(
+                        out,
+                        "{prefix} seq {}..{} ({} events, {} threads, {} salience signals).",
+                        report.from_seq,
+                        report.to_seq,
+                        report.events_ingested,
+                        report.threads_updated,
+                        report.signals_updated,
+                    )?;
+                    if let Some(pid) = &report.proposal_id {
+                        let rat = report.rationale.as_deref().unwrap_or("");
+                        writeln!(out, "Proposed weights {pid}: {rat}")?;
+                    } else if let Some(rat) = &report.rationale {
+                        writeln!(out, "Proposed weights (not submitted): {rat}")?;
+                    }
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

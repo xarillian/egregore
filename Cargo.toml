@@ -45,6 +45,7 @@ egregore-swarm-daemon = { path = "swarm/daemon" }
 egregore-swarm-runtime = { path = "swarm/runtime" }
 egregore-swarm-server = { path = "swarm/server" }
 egregore-test-support = { path = "foundation/test-support" }
+oneironautics = { path = "oneironautics" }
 
 base64 = "0.23"
 capnp = "0.28"

@@ -91,6 +91,34 @@ pub struct DescribeStats {
     pub kinds: Vec<KindCount>,
     pub projects: Vec<ProjectSessionStat>,
     pub notes: Vec<ProjectNoteStat>,
+    pub attention_events: i64,
+    pub dream_runs: i64,
+}
+
+/// Aggregated token usage row queried from the `usage_by_role` view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleUsage {
+    pub project: String,
+    pub role: String,
+    pub harness: String,
+    pub model: String,
+    pub requests: i64,
+    pub input_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub output_tokens: i64,
+}
+
+/// Per-session context size summary queried from the `session_context` view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionContext {
+    pub session_id: String,
+    pub project: String,
+    pub role: String,
+    pub harness: String,
+    pub requests: i64,
+    pub first_context: Option<i64>,
+    pub max_context: i64,
 }
 
 /// Loads `event_id` together with `around` neighboring events in the same session.
@@ -218,7 +246,10 @@ pub fn describe(conn: &Connection) -> Result<DescribeStats> {
     {
         let mut stmt = conn.prepare(
             "SELECT sql FROM sqlite_master
-             WHERE (type = 'table' AND name IN ('sessions', 'events', 'requests', 'event_reads', 'notes', 'note_sources', 'accesses', 'pins'))
+             WHERE (type = 'table' AND name IN (
+                 'sessions', 'events', 'requests', 'event_reads', 'notes', 'note_sources',
+                 'accesses', 'pins', 'attention_events', 'attention_threads', 'salience_signals', 'dream_runs'
+             ))
                 OR type = 'view'
              ORDER BY type, name",
         )?;
@@ -270,7 +301,74 @@ pub fn describe(conn: &Connection) -> Result<DescribeStats> {
         }
     }
 
-    Ok(DescribeStats { tables, kinds, projects, notes })
+    let attention_events: i64 = conn.query_row("SELECT COUNT(*) FROM attention_events", [], |r| r.get(0))?;
+    let dream_runs: i64 = conn.query_row("SELECT COUNT(*) FROM dream_runs", [], |r| r.get(0))?;
+
+    Ok(DescribeStats { tables, kinds, projects, notes, attention_events, dream_runs })
+}
+
+/// Queries aggregated token usage by role, harness, and model, optionally filtered by `project`.
+///
+/// # Errors
+///
+/// Returns [`crate::error::Error::Sqlite`] if querying fails.
+pub fn usage_by_role(conn: &Connection, project: Option<&str>) -> Result<Vec<RoleUsage>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, role, harness, model, requests, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens
+         FROM usage_by_role
+         WHERE (?1 IS NULL OR project = ?1)
+         ORDER BY project, role, harness, model",
+    )?;
+    let rows = stmt.query_map([project], |r| {
+        Ok(RoleUsage {
+            project: r.get(0)?,
+            role: r.get(1)?,
+            harness: r.get(2)?,
+            model: r.get(3)?,
+            requests: r.get(4)?,
+            input_tokens: r.get(5)?,
+            cache_read_tokens: r.get(6)?,
+            cache_write_tokens: r.get(7)?,
+            output_tokens: r.get(8)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// Queries per-session context summaries, optionally filtered by `project`.
+///
+/// # Errors
+///
+/// Returns [`crate::error::Error::Sqlite`] if querying fails.
+pub fn session_contexts(conn: &Connection, project: Option<&str>, limit: usize) -> Result<Vec<SessionContext>> {
+    let limit_i = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(
+        "SELECT session_id, project, role, harness, requests, first_context, max_context
+         FROM session_context
+         WHERE (?1 IS NULL OR project = ?1)
+         ORDER BY max_context DESC, session_id ASC
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![project, limit_i], |r| {
+        Ok(SessionContext {
+            session_id: r.get(0)?,
+            project: r.get(1)?,
+            role: r.get(2)?,
+            harness: r.get(3)?,
+            requests: r.get(4)?,
+            first_context: r.get(5)?,
+            max_context: r.get(6)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 /// Records at most one access per `(note_id, session_id)`.

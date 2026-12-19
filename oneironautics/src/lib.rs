@@ -4,6 +4,7 @@
 
 pub mod cli;
 pub mod context;
+pub mod dream;
 pub mod error;
 pub mod ingest;
 pub mod log;
@@ -12,4 +13,6 @@ pub mod project;
 pub mod query;
 pub mod recall;
 pub mod role;
+pub mod salience;
+pub mod server;
 pub mod time;

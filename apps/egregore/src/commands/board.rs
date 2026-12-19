@@ -11,13 +11,13 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RequestedFile,
-    ThreadDetail, ThreadFilter, ThreadSummary, Urgency, VerdictKind,
+    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ProposalDecision,
+    ProposalStatus, RequestedFile, ThreadDetail, ThreadFilter, ThreadSummary, Urgency, VerdictKind, WeightProposal,
 };
 use egregore_divining_rank::{AttentionSignals, RankedThread, rank};
 use egregore_divining_server::{
-    rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply, rpc_search_threads,
-    rpc_submit_verdict,
+    rpc_get_thread, rpc_list_proposals, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply,
+    rpc_resolve_proposal, rpc_search_threads, rpc_submit_verdict,
 };
 use egregore_divining_store::{DiviningStore, migrate_from_legacy_ledger};
 use egregore_factory_ledger::SqliteLedger;
@@ -47,6 +47,40 @@ pub(crate) enum BoardAction {
     Search(SearchArgs),
     /// Migrate legacy `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews`.
     Migrate(MigrateArgs),
+    /// List, approve, or reject pending rank weight proposals submitted by `oneironautics`.
+    Proposals {
+        #[command(subcommand)]
+        action: ProposalAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ProposalAction {
+    /// List weight proposals (newest first).
+    List(ProposalListArgs),
+    /// Approve a pending weight proposal and activate its weights atomically.
+    Approve(ProposalResolveArgs),
+    /// Reject a pending weight proposal.
+    Reject(ProposalResolveArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct ProposalListArgs {
+    /// Show only pending proposals.
+    #[arg(long)]
+    pending: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+    #[command(flatten)]
+    target: CommonTarget,
+}
+
+#[derive(Args)]
+pub(crate) struct ProposalResolveArgs {
+    /// Weight proposal identifier (e.g., `wp-1`).
+    id: String,
+    #[command(flatten)]
+    target: CommonTarget,
 }
 
 #[derive(Args)]
@@ -327,6 +361,89 @@ pub(crate) fn handle_board(action: BoardAction) -> Result<ExitCode> {
         BoardAction::Record(args) => handle_record(&args),
         BoardAction::Search(args) => handle_search(&args),
         BoardAction::Migrate(args) => handle_migrate(&args),
+        BoardAction::Proposals { action } => handle_proposals(action),
+    }
+}
+
+fn handle_proposals(action: ProposalAction) -> Result<ExitCode> {
+    match action {
+        ProposalAction::List(args) => {
+            let mut proposals = match select_transport(&args.target)? {
+                Transport::Rpc(sock) => run_with_rpc(&sock, |svc| async move { rpc_list_proposals(&svc).await })?,
+                Transport::Direct(db) => DiviningStore::open(&db)?.list_weight_proposals()?,
+            };
+            if args.pending {
+                proposals.retain(|p| p.status == ProposalStatus::Pending);
+            }
+            print_proposals(&proposals, args.format)
+        }
+        ProposalAction::Approve(args) => resolve_proposal(&args, ProposalDecision::Approve),
+        ProposalAction::Reject(args) => resolve_proposal(&args, ProposalDecision::Reject),
+    }
+}
+
+fn resolve_proposal(args: &ProposalResolveArgs, decision: ProposalDecision) -> Result<ExitCode> {
+    let now = now_epoch_secs();
+    let id = args.id.clone();
+    let resolved = match select_transport(&args.target)? {
+        Transport::Rpc(sock) => {
+            run_with_rpc(&sock, |svc| async move { rpc_resolve_proposal(&svc, &id, decision, now).await })?
+        }
+        Transport::Direct(db) => DiviningStore::open(&db)?.resolve_weight_proposal(&id, decision, now)?,
+    };
+    writeln!(io::stdout().lock(), "Proposal {} {}.", resolved.id, resolved.status.as_str())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_proposals(proposals: &[WeightProposal], format: OutputFormat) -> Result<ExitCode> {
+    match format {
+        OutputFormat::Json => {
+            let views: Vec<ProposalView> = proposals.iter().map(ProposalView::from_proposal).collect();
+            print_json(&views)?;
+        }
+        OutputFormat::Text => {
+            let mut out = io::stdout().lock();
+            if proposals.is_empty() {
+                writeln!(out, "No proposals.")?;
+            }
+            for p in proposals {
+                writeln!(
+                    out,
+                    "{} [{}] by {} (seq {}) {}",
+                    p.id,
+                    p.status.as_str(),
+                    p.proposer_id,
+                    p.based_on_seq,
+                    p.rationale
+                )?;
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Serialize)]
+struct ProposalView {
+    id: String,
+    proposer_id: String,
+    status: &'static str,
+    rationale: String,
+    based_on_seq: u64,
+    created_at: u64,
+    resolved_at: Option<u64>,
+}
+
+impl ProposalView {
+    fn from_proposal(p: &WeightProposal) -> Self {
+        Self {
+            id: p.id.clone(),
+            proposer_id: p.proposer_id.clone(),
+            status: p.status.as_str(),
+            rationale: p.rationale.clone(),
+            based_on_seq: p.based_on_seq.value(),
+            created_at: p.created_at,
+            resolved_at: p.resolved_at,
+        }
     }
 }
 

@@ -6,13 +6,15 @@ use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::wire::write_thread_id;
 use egregore_divining_domain::{
     AttachmentId, AttachmentVerdict, AuthorRole, Message, NewEngagementEvent, NewReply, NewSpec, NewThread, NewVerdict,
-    ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail, ThreadFilter, ThreadSummary,
+    ProposalDecision, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail, ThreadFilter, ThreadSummary,
+    WeightProposal,
 };
 use egregore_divining_rank::RankedThread;
 
 use crate::wire::{
-    read_detail, read_message, read_ranked, read_spec, read_summary, read_verdict, to_capnp_reaction_kind,
-    to_capnp_role, to_capnp_verdict_kind, write_new_engagement, write_new_spec, write_new_thread_request,
+    read_detail, read_message, read_proposal, read_ranked, read_spec, read_summary, read_verdict,
+    to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_new_engagement, write_new_spec,
+    write_new_thread_request,
 };
 
 /// Requests a `BoardPoster` capability and posts a new thread.
@@ -288,4 +290,39 @@ pub async fn rpc_record_engagement(
     }
     let resp = req.send().promise.await?;
     Ok(egregore_contracts::wire::read_seq(resp.get()?.get_last_seq()?))
+}
+
+/// Requests a `FeedViewer` capability and lists all rank weight proposals.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] or [`egregore_contracts::Error::Validation`] if the RPC fails.
+pub async fn rpc_list_proposals(service: &dc::divining_service::Client) -> Result<Vec<WeightProposal>> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.list_proposals_request().send().promise.await?;
+    let mut out = Vec::new();
+    for item in resp.get()?.get_proposals()? {
+        out.push(read_proposal(item)?);
+    }
+    Ok(out)
+}
+
+/// Requests a `FeedViewer` capability and approves or rejects a pending weight proposal.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] or [`egregore_contracts::Error::Validation`] if the RPC fails.
+pub async fn rpc_resolve_proposal(
+    service: &dc::divining_service::Client,
+    proposal_id: &str,
+    decision: ProposalDecision,
+    resolved_at: u64,
+) -> Result<WeightProposal> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.resolve_proposal_request();
+    req.get().set_proposal_id(proposal_id);
+    req.get().set_approve(decision == ProposalDecision::Approve);
+    req.get().set_resolved_at(resolved_at);
+    let resp = req.send().promise.await?;
+    read_proposal(resp.get()?.get_proposal()?)
 }

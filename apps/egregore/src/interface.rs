@@ -26,8 +26,9 @@ use egregore_divining_domain::{
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_server::{
-    StoreHandle, rpc_get_spec, rpc_get_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_revise_spec,
-    rpc_set_reaction, rpc_submit_verdict, spawn_divining_uds_server,
+    StoreHandle, attention_log_reader_client, rank_weight_proposer_client, rpc_get_spec, rpc_get_thread,
+    rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_revise_spec, rpc_set_reaction, rpc_submit_verdict,
+    spawn_divining_uds_server,
 };
 use egregore_divining_store::DiviningStore;
 use egregore_factory_graph::{GraphRegistry, rpc_all_graph_snapshots, spawn_factory_uds_server};
@@ -55,6 +56,8 @@ use crate::wiring::now_epoch_secs;
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
 const FEED_EVERY: Duration = Duration::from_secs(2);
+/// How often the daemon runs `oneironautics` dreaming against the in-process `divining` handle.
+const DREAM_EVERY: Duration = Duration::from_secs(300);
 
 /// Socket paths hosted by [`DaemonRpcHost`].
 #[derive(Debug, Clone)]
@@ -64,7 +67,8 @@ pub(crate) struct RpcSockets {
     pub(crate) factory: PathBuf,
 }
 
-/// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, and `factory.sock`.
+/// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, `factory.sock`,
+/// and optionally `oneironautics.sock` plus the periodic dreaming loop.
 pub(crate) struct DaemonRpcHost {
     sockets: RpcSockets,
     stop: Option<oneshot::Sender<()>>,
@@ -72,17 +76,22 @@ pub(crate) struct DaemonRpcHost {
 }
 
 impl DaemonRpcHost {
-    /// Starts all three pillar RPC servers on one shared `LocalSet` thread.
+    /// Starts the pillar RPC servers on one shared `LocalSet` thread.
     ///
     /// # Errors
     ///
     /// Returns database, config, or I/O errors if any store or socket cannot be started.
     pub(crate) fn start(
         db_path: &Path,
+        memory_db: Option<&Path>,
         discord: Option<DiscordBridge>,
         swarm_handle: SwarmHandle,
         graph_registry: GraphRegistry,
     ) -> Result<Self> {
+        let oneironautics_sock = match memory_db {
+            Some(_) => Some(runtime_socket_path("oneironautics").map_err(|err| Error::Config(err.to_string()))?),
+            None => None,
+        };
         let sockets = RpcSockets {
             divining: runtime_socket_path("divining").map_err(|err| Error::Config(err.to_string()))?,
             swarm: runtime_socket_path("swarm").map_err(|err| Error::Config(err.to_string()))?,
@@ -90,6 +99,7 @@ impl DaemonRpcHost {
         };
         let store = DiviningStore::open(db_path).map_err(|err| Error::Database(err.to_string()))?;
         let divining_handle = StoreHandle::spawn(store);
+        let memory_db_owned = memory_db.map(Path::to_path_buf);
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
         let socks = sockets.clone();
@@ -106,6 +116,7 @@ impl DaemonRpcHost {
                 };
                 let local = LocalSet::new();
                 local.block_on(&rt, async move {
+                    let dream_handle = divining_handle.clone();
                     let divining_srv = match spawn_divining_uds_server(&socks.divining, divining_handle) {
                         Ok(srv) => srv,
                         Err(err) => {
@@ -130,6 +141,44 @@ impl DaemonRpcHost {
                             return;
                         }
                     };
+                    let mut oneironautics_srv = None;
+                    let mut dream_task = None;
+                    if let (Some(mem_path), Some(mem_sock)) = (memory_db_owned, oneironautics_sock) {
+                        match oneironautics::server::MemoryHandle::spawn(
+                            &mem_path,
+                            Box::new(oneironautics::mask::BetterleaksMasker::new()),
+                        )
+                        .and_then(|handle| oneironautics::server::spawn_oneironautics_uds_server(&mem_sock, handle))
+                        {
+                            Ok(srv) => {
+                                oneironautics_srv = Some(srv);
+                                let reader = attention_log_reader_client(dream_handle.clone());
+                                let proposer = rank_weight_proposer_client(dream_handle);
+                                dream_task = Some(tokio::task::spawn_local(async move {
+                                    let start = tokio::time::Instant::now() + DREAM_EVERY;
+                                    let mut tick = tokio::time::interval_at(start, DREAM_EVERY);
+                                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                                    loop {
+                                        tick.tick().await;
+                                        let opts = oneironautics::dream::DreamOptions::for_epoch(now_epoch_secs());
+                                        drop(
+                                            oneironautics::dream::run_dream_cycle(&mem_path, &reader, &proposer, &opts)
+                                                .await,
+                                        );
+                                    }
+                                }));
+                            }
+                            Err(err) => {
+                                drop(
+                                    ready_tx.send(Err(Error::Config(format!("failed to start oneironautics: {err}")))),
+                                );
+                                factory_srv.shutdown().await;
+                                swarm_srv.shutdown().await;
+                                divining_srv.shutdown().await;
+                                return;
+                            }
+                        }
+                    }
                     drop(ready_tx.send(Ok(())));
                     if let Some(bridge) = discord {
                         let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -144,6 +193,13 @@ impl DaemonRpcHost {
                         }
                     } else {
                         drop(stop_rx.await);
+                    }
+                    if let Some(task) = dream_task {
+                        task.abort();
+                        drop(task.await);
+                    }
+                    if let Some(srv) = oneironautics_srv {
+                        srv.shutdown().await;
                     }
                     factory_srv.shutdown().await;
                     swarm_srv.shutdown().await;

@@ -226,6 +226,9 @@ mod tests {
             &["egregore", "board", "record", "--question", "Which?", "--answer", "A"],
             &["egregore", "board", "search", "ship"],
             &["egregore", "board", "migrate", "--from", "/tmp/old.db", "--db", "/tmp/new.db"],
+            &["egregore", "board", "proposals", "list", "--pending", "--format", "json"],
+            &["egregore", "board", "proposals", "approve", "wp-1"],
+            &["egregore", "board", "proposals", "reject", "wp-1"],
         ];
 
         // Execute / Assert

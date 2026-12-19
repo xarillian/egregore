@@ -12,6 +12,7 @@ pub enum Error {
     Mask(String),
     Validation(String),
     Usage(String),
+    Ipc(String),
 }
 
 /// Convenience result alias using [`Error`].
@@ -23,7 +24,7 @@ impl fmt::Display for Error {
             Self::Io(err) => write!(f, "{err}"),
             Self::Sqlite(err) => write!(f, "{err}"),
             Self::Json(err) => write!(f, "{err}"),
-            Self::Mask(msg) | Self::Validation(msg) | Self::Usage(msg) => f.write_str(msg),
+            Self::Mask(msg) | Self::Validation(msg) | Self::Usage(msg) | Self::Ipc(msg) => f.write_str(msg),
         }
     }
 }
@@ -45,5 +46,17 @@ impl From<rusqlite::Error> for Error {
 impl From<serde_json::Error> for Error {
     fn from(value: serde_json::Error) -> Self {
         Self::Json(value)
+    }
+}
+
+impl From<capnp::Error> for Error {
+    fn from(value: capnp::Error) -> Self {
+        Self::Ipc(value.to_string())
+    }
+}
+
+impl From<egregore_contracts::Error> for Error {
+    fn from(value: egregore_contracts::Error) -> Self {
+        Self::Ipc(value.to_string())
     }
 }

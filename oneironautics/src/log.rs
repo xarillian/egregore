@@ -106,6 +106,54 @@ CREATE TABLE IF NOT EXISTS pins (
   pinned_at TEXT NOT NULL,
   expires_at TEXT
 );
+CREATE TABLE IF NOT EXISTS attention_events (
+  seq INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,
+  thread_id TEXT,
+  board_id TEXT,
+  dwell_ms INTEGER NOT NULL DEFAULT 0,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attention_threads (
+  thread_id TEXT PRIMARY KEY,
+  board_id TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_role TEXT NOT NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  urgency TEXT NOT NULL,
+  parent_ref TEXT,
+  reply_count INTEGER NOT NULL DEFAULT 0,
+  unresolved_attachments INTEGER NOT NULL DEFAULT 0,
+  last_activity_at INTEGER NOT NULL,
+  fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS salience_signals (
+  dimension TEXT NOT NULL,
+  target TEXT NOT NULL,
+  opens INTEGER NOT NULL DEFAULT 0,
+  replies INTEGER NOT NULL DEFAULT 0,
+  reactions INTEGER NOT NULL DEFAULT 0,
+  skips INTEGER NOT NULL DEFAULT 0,
+  dismissals INTEGER NOT NULL DEFAULT 0,
+  snoozes INTEGER NOT NULL DEFAULT 0,
+  dwell_ms INTEGER NOT NULL DEFAULT 0,
+  impressions INTEGER NOT NULL DEFAULT 0,
+  score REAL NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (dimension, target)
+);
+CREATE TABLE IF NOT EXISTS dream_runs (
+  id INTEGER PRIMARY KEY,
+  ran_at TEXT NOT NULL,
+  from_seq INTEGER NOT NULL,
+  to_seq INTEGER NOT NULL,
+  events_ingested INTEGER NOT NULL,
+  proposal_id TEXT,
+  rationale TEXT
+);
 ";
 
 const INDEXES: &str = r"
@@ -116,6 +164,13 @@ CREATE INDEX IF NOT EXISTS idx_notes_project_active ON notes (project, supersede
 CREATE INDEX IF NOT EXISTS idx_notes_superseded ON notes (superseded_by);
 CREATE INDEX IF NOT EXISTS idx_accesses_at ON accesses (at);
 CREATE INDEX IF NOT EXISTS idx_event_reads_at ON event_reads (at);
+CREATE INDEX IF NOT EXISTS idx_attention_events_thread ON attention_events (thread_id);
+CREATE INDEX IF NOT EXISTS idx_attention_events_board ON attention_events (board_id);
+CREATE INDEX IF NOT EXISTS idx_attention_events_kind ON attention_events (kind);
+CREATE INDEX IF NOT EXISTS idx_attention_events_created ON attention_events (created_at);
+CREATE INDEX IF NOT EXISTS idx_attention_threads_board ON attention_threads (board_id);
+CREATE INDEX IF NOT EXISTS idx_attention_threads_author ON attention_threads (author_id);
+CREATE INDEX IF NOT EXISTS idx_salience_signals_score ON salience_signals (dimension, score DESC);
 ";
 
 /// Usage report views, created after column migrations because they read `sessions.role`.
@@ -247,6 +302,7 @@ fn upgrade_schema(conn: &mut Connection) -> Result<()> {
     tx.execute_batch(INDEXES)?;
     tx.execute_batch(VIEWS)?;
     tx.execute("INSERT OR IGNORE INTO schema_migrations (component, version) VALUES ('oneironautics', 2)", [])?;
+    tx.execute("INSERT OR IGNORE INTO schema_migrations (component, version) VALUES ('oneironautics', 3)", [])?;
     tx.commit()?;
     Ok(())
 }

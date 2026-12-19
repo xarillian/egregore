@@ -278,7 +278,9 @@ fn run_foreground(
         kill_terminal: None,
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
-    let rpc_host = DaemonRpcHost::start(&db_path, discord_bridge, swarm_handle, graph_registry.clone())?;
+    let memory_db = oneironautics::log::default_db_path().ok();
+    let rpc_host =
+        DaemonRpcHost::start(&db_path, memory_db.as_deref(), discord_bridge, swarm_handle, graph_registry.clone())?;
     startup.finish("ledger", &db_path.display().to_string())?;
     let worktrees = LocalWorktreeManager;
     let aeon_place = match face {
