@@ -1,0 +1,20 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! Factory domain rules, port traits, reconcilers, stall predicates, and structured factory events.
+
+pub mod aeon_keys;
+pub mod attribution;
+pub mod daemon;
+pub mod daemon_log;
+pub mod hooks;
+pub mod issue_status;
+pub mod ports;
+pub mod spec;
+pub mod template;
+pub mod triage;
+
+pub use egregore_config::{
+    aeon, compose, config, decision, environment, labels, migration, notify, pickup, roles, schema, secrets, stage,
+    strata,
+};
+pub use egregore_contracts::{BETTERLEAKS_MISSING, error, fingerprint, git as diff, guardrails};

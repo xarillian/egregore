@@ -1,0 +1,19 @@
+[package]
+name = "egregore-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egregore-contracts = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

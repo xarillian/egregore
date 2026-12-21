@@ -1,0 +1,178 @@
+use egregore_factory_rules::ports::{HeadCi, LabelActor, LabelChangeKind};
+
+use super::{GraphQlLabelEvent, GraphQlPrHeadCommit, latest_label_actors, parse_graphql_head_ci};
+
+/// Builds a head commit from `(workflow, status, conclusion, updated_at)` suites.
+fn head(suites: &[(&str, &str, Option<&str>, &str)]) -> GraphQlPrHeadCommit {
+    let nodes: Vec<serde_json::Value> = suites
+        .iter()
+        .map(|(workflow, status, conclusion, at)| {
+            serde_json::json!({
+                "status": status,
+                "conclusion": conclusion,
+                "createdAt": "2026-12-08T10:00:00Z",
+                "updatedAt": at,
+                "workflowRun": { "url": format!("https://ci.example/{workflow}"), "workflow": { "name": workflow } },
+            })
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({ "checkSuites": { "nodes": nodes } })).expect("head commit")
+}
+
+fn ci(suites: &[(&str, &str, Option<&str>, &str)]) -> HeadCi {
+    parse_graphql_head_ci(Some(&head(suites))).expect("head CI")
+}
+
+#[test]
+fn a_head_passes_only_when_every_workflow_passed_and_none_still_runs() {
+    // Setup
+    let all_passed = [
+        ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:00:00Z"),
+        ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+    ];
+    let one_running = [
+        ("CI", "IN_PROGRESS", None, "2026-12-08T11:00:00Z"),
+        ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+    ];
+
+    // Execute
+    let passed = ci(&all_passed);
+    let running = ci(&one_running);
+
+    // Assert
+    assert_eq!(passed, HeadCi::Passed);
+    assert_eq!(running, HeadCi::Unfinished);
+}
+
+#[test]
+fn a_failed_workflow_is_not_hidden_by_another_that_passed_later() {
+    // Setup
+    let suites = [
+        ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
+        ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+    ];
+
+    // Execute
+    let head_ci = ci(&suites);
+
+    // Assert
+    let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
+    assert_eq!((failure.workflow_name.as_str(), failure.has_newer_run), ("CI", false));
+}
+
+#[test]
+fn a_workflow_that_passed_on_a_later_run_no_longer_fails_the_head() {
+    // Setup
+    let suites = [
+        ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
+        ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:10:00Z"),
+    ];
+
+    // Execute
+    let head_ci = ci(&suites);
+
+    // Assert
+    assert_eq!(head_ci, HeadCi::Passed);
+}
+
+#[test]
+fn a_failure_with_a_run_still_going_reports_the_newer_run() {
+    // Setup
+    let suites =
+        [("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"), ("CI", "QUEUED", None, "2026-12-08T11:10:00Z")];
+
+    // Execute
+    let head_ci = ci(&suites);
+
+    // Assert
+    let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
+    assert!(failure.has_newer_run);
+}
+
+#[test]
+fn parse_graphql_head_ci_carries_database_id_when_present_and_none_when_omitted() {
+    // Setup
+    let with_id: GraphQlPrHeadCommit = serde_json::from_value(serde_json::json!({
+        "checkSuites": {
+            "nodes": [{
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "createdAt": "2026-12-08T10:00:00Z",
+                "updatedAt": "2026-12-08T11:00:00Z",
+                "workflowRun": { "databaseId": 47, "url": "https://ci.example/CI", "workflow": { "name": "CI" } }
+            }]
+        }
+    }))
+    .expect("commit with id");
+    let without_id = head(&[("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z")]);
+
+    // Execute
+    let ci_with_id = parse_graphql_head_ci(Some(&with_id)).expect("head CI with id");
+    let ci_without_id = parse_graphql_head_ci(Some(&without_id)).expect("head CI without id");
+
+    // Assert
+    let HeadCi::Failed(with_failure) = ci_with_id else { panic!("expected failure, got {ci_with_id:?}") };
+    assert_eq!(with_failure.run_id, Some(47));
+
+    let HeadCi::Failed(without_failure) = ci_without_id else { panic!("expected failure, got {ci_without_id:?}") };
+    assert_eq!(without_failure.run_id, None);
+}
+
+/// 2026-12-05T16:00:00Z, when the first event in each `events` list happened.
+const FIRST_EVENT_AT: u64 = 1_796_486_400;
+
+/// Returns timeline events a minute apart, starting at `FIRST_EVENT_AT`.
+fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
+    let nodes = changes
+        .iter()
+        .enumerate()
+        .map(|(minute, (label, actor_type, login))| {
+            serde_json::json!({
+                "createdAt": format!("2026-12-05T16:{minute:02}:00Z"),
+                "label": { "name": label },
+                "actor": { "__typename": actor_type, "login": login },
+            })
+        })
+        .collect();
+    serde_json::from_value(serde_json::Value::Array(nodes)).expect("timeline events")
+}
+
+fn actor(label: &str, change: LabelChangeKind, actor: &str, minute: u64) -> LabelActor {
+    LabelActor { label: label.to_owned(), change, actor: actor.to_owned(), at_epoch_secs: FIRST_EVENT_AT + minute * 60 }
+}
+
+#[test]
+fn the_latest_application_and_removal_of_each_label_names_its_actor_and_time() {
+    // Setup
+    let labeled =
+        events(&[("egregore:triage", "User", "xarillian"), ("egregore:implementation", "Bot", "github-actions")]);
+    let unlabeled = events(&[("egregore:triage", "User", "mallory"), ("egregore:triage", "Bot", "github-actions")]);
+
+    // Execute
+    let actors = latest_label_actors(labeled, unlabeled).expect("readable times");
+
+    // Assert
+    assert_eq!(
+        actors,
+        [
+            actor("egregore:implementation", LabelChangeKind::Added, "github-actions[bot]", 1),
+            actor("egregore:triage", LabelChangeKind::Added, "xarillian", 0),
+            actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]", 1),
+        ]
+    );
+}
+
+#[test]
+fn a_label_event_with_an_unreadable_time_fails_the_read() {
+    // Setup
+    let labeled = serde_json::from_value(serde_json::json!([
+        { "createdAt": "yesterday", "label": { "name": "egregore:triage" }, "actor": null }
+    ]))
+    .expect("timeline events");
+
+    // Execute
+    let actors = latest_label_actors(labeled, Vec::new());
+
+    // Assert
+    assert!(actors.is_err(), "{actors:?}");
+}

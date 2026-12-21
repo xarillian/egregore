@@ -1,0 +1,208 @@
+use rusqlite::Connection;
+
+use egregore_factory_rules::error::Result;
+
+use super::DbResult as _;
+
+/// Pure-RAM tables retired from SQLite in ledger schema v2.
+pub(crate) const RETIRED_RAM_TABLES: &[&str] = &[
+    "agent_activity",
+    "observed_prs",
+    "observed_watch",
+    "mirror_cursors",
+    "held_messages",
+    "harness_state",
+    "model_cooldowns",
+];
+
+const SCHEMA_SQL: &str = r"
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    component TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    applied_at INTEGER NOT NULL,
+    PRIMARY KEY (component, version)
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    issue_number INTEGER NOT NULL,
+    harness TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT NOT NULL,
+    worktree TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    outcome TEXT
+);
+
+CREATE TABLE IF NOT EXISTS triage_verdicts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    target_number INTEGER NOT NULL,
+    head_sha TEXT,
+    verdict TEXT NOT NULL,
+    reasons_json TEXT NOT NULL,
+    classifiers_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS overrides (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    method TEXT NOT NULL,
+    classifiers_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE(repo, pr_number, head_sha, method)
+);
+
+CREATE TABLE IF NOT EXISTS ci_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    workflow_name TEXT NOT NULL,
+    failed_at TEXT NOT NULL,
+    repair_attempts INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(repo, pr_number, head_sha)
+);
+
+CREATE TABLE IF NOT EXISTS verdict_handovers (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    state TEXT NOT NULL,
+    description TEXT NOT NULL,
+    creator TEXT,
+    handed_over_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, pr_number, head_sha)
+);
+
+CREATE TABLE IF NOT EXISTS snags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    model TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    hypothesis TEXT,
+    occurrences INTEGER NOT NULL DEFAULT 1,
+    github_issue_number INTEGER,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS digests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sent_at TEXT NOT NULL,
+    cursor_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daemon_actions (
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    event TEXT NOT NULL,
+    applied_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, subject, event)
+);
+
+CREATE TABLE IF NOT EXISTS fingerprints (
+    repo TEXT NOT NULL,
+    tracker_kind TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    minted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, tracker_kind, issue)
+);
+
+CREATE TABLE IF NOT EXISTS resolutions (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    episode INTEGER NOT NULL,
+    branch TEXT NOT NULL,
+    resolved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, issue, episode)
+);
+
+CREATE TABLE IF NOT EXISTS branch_updates (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    old_head_sha TEXT NOT NULL,
+    default_tip_sha TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    was_approved INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (repo, pr_number, old_head_sha)
+);
+
+CREATE TABLE IF NOT EXISTS stacked_pull_requests (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    base_ref TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (repo, pr_number, base_ref)
+);
+
+CREATE TABLE IF NOT EXISTS issue_stages (
+    repo TEXT NOT NULL,
+    tracker_kind TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, tracker_kind, issue)
+);
+
+CREATE TABLE IF NOT EXISTS daemon_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    polling INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL
+);
+";
+
+/// Runs the durable factory schema, adds columns introduced in earlier releases, and applies v2 cleanup dropping
+/// pure-RAM tables moved into daemon memory.
+pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_SQL).db()?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 1, 0)",
+        [],
+    )
+    .db()?;
+    ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
+    ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
+    drop_retired_ram_tables(conn)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 2, 0)",
+        [],
+    )
+    .db()?;
+    Ok(())
+}
+
+fn drop_retired_ram_tables(conn: &Connection) -> Result<()> {
+    for table in RETIRED_RAM_TABLES {
+        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), []).db()?;
+    }
+    Ok(())
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).db()?;
+    let mut rows = stmt.query([]).db()?;
+    while let Some(row) = rows.next().db()? {
+        let name: String = row.get(1).db()?;
+        if name == column {
+            return Ok(());
+        }
+    }
+    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), []).db()?;
+    Ok(())
+}

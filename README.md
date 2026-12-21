@@ -10,11 +10,11 @@ A single Rust binary (`egregore`) that turns tracker issues into merged pull req
 
 Each repository owns its definition of correctness (tests, lints, guardrails, and classifiers). Egregore runs the delivery loop around them. Repositories stay buildable and testable without Egregore installed, and Egregore manages itself through the same pipeline.
 
-See [the specification vault](docs/egregore-spec/egregore.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
+See [the specification vault](docs/wiki/egregore.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
 
 ## Pipeline
 
-1. **Workspace launch.** Running bare `egregore` in a Herdr terminal turns that terminal into the paused daemon's interface, with no polling or agent launches. One of its startup steps starts `egregore-demiurge` in a pane beside it, in the same tab: to its right in a wide pane, below it in a tall one. The maintainer answers decisions, approvals, and spec reviews in the interface.
+1. **Workspace launch.** Running bare `egregore` in a Herdr terminal turns that terminal into the paused daemon's interface, with no polling or agent launches. One of its startup steps starts `egregore-aeon` in a pane beside it, in the same tab: to its right in a wide pane, below it in a tall one. The operator answers decisions, approvals, and spec reviews in the interface.
 2. **Daemon polling.** `egregore daemon run` switches a standby daemon in Herdr to polling (or starts a foreground polling loop when no daemon terminal is live). `egregore daemon pause` returns the daemon to standby at once. The pass in progress applies nothing more, and an issue triage verdict not yet posted is dropped. Running agents keep working.
 3. **Issue triage.** On GitHub, an issue's status is its stage. While polling, the daemon triages open issues in `Todo` (`egregore triage issue`) when a slot is free, and claims each passing issue by moving it to `In progress`. Failing issues receive `egregore:under-specified`, a comment listing what is missing, and move to `Backlog`. GitLab uses stage labels, and Linear uses workflow states.
 4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `duplicate` and a comment showing where each criterion is met.
@@ -34,7 +34,7 @@ cargo install --path crates/cli --root ~/.local
 
 Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
-Egregore gives Claude Code agents the code intelligence plugin of each language a repository uses (see `docs/egregore-spec/Configuration/Agent environments.md`). This repository is Rust, so a machine that runs its agents needs two things:
+Egregore gives Claude Code agents the code intelligence plugin of each language a repository uses (see `docs/wiki/Configuration/Agent environments.md`). This repository is Rust, so a machine that runs its agents needs two things:
 
 - The `rust-analyzer-lsp@claude-plugins-official` plugin, installed in Claude Code. `claude plugin list` lists it.
 - The `rust-analyzer` binary for the toolchain in `rust-toolchain.toml`. That toolchain installs only `rustfmt` and `clippy`, so with rustup, run `rustup component add rust-analyzer` in the checkout, and again after the `channel` changes. Without the component, `rust-analyzer` exits with `Unknown binary 'rust-analyzer'`.
@@ -49,7 +49,7 @@ To onboard a repository:
 4. Verify with `egregore diagnose --repo <owner>/<repo>`.
 5. Add the repository as a `[projects."<owner>/<repo>"]` table with its `path` in `~/.config/egregore/config.toml`.
 
-**Tokens:** Put each secret in `~/.config/egregore/secrets.env` (mode 600) as a value, an `op://` reference, or a `bw://` item, or export it, or store it in the keyring. Set only the ones the machine uses: `GH_TOKEN` for GitHub (else `gh auth token`), `GITLAB_TOKEN` for GitLab, and `LINEAR_API_KEY` for Linear. `identity = "servitor"` in `~/.config/egregore/config.toml` makes agents act as their own GitHub App and Linear app instead. See `docs/egregore-spec/Architecture/Secrets.md`.
+**Tokens:** Put each secret in `~/.config/egregore/secrets.env` (mode 600) as a value, an `op://` reference, or a `bw://` item, or export it, or store it in the keyring. Set only the ones the machine uses: `GH_TOKEN` for GitHub (else `gh auth token`), `GITLAB_TOKEN` for GitLab, and `LINEAR_API_KEY` for Linear. `identity = "servitor"` in `~/.config/egregore/config.toml` makes agents act as their own GitHub App and Linear app instead. See `docs/wiki/Architecture/Secrets.md`.
 
 ## Commands
 
@@ -57,12 +57,12 @@ Run `egregore <command> --help` for flags.
 
 | Command | Purpose |
 |---|---|
-| `egregore` | Run the paused daemon's interface in this terminal, and start the demiurge beside it. |
+| `egregore` | Run the paused daemon's interface in this terminal, and start the aeon beside it. |
 | `egregore daemon run` | Start polling and dispatching work, or resume a standby daemon in Herdr (`--once` for a single pass). |
 | `egregore daemon pause` | Pause a running daemon. The pass in progress stops before its next step. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
 | `egregore graph` | Draw each project's dependency graph for Herdr, and open it in a Herdr tab with `--herdr`. |
-| `egregore decision ask`, `list`, `show`, `answer`, `record`, `history` | Manage maintainer decisions in the ledger. |
+| `egregore board post`, `list`, `show`, `reply`, `verdict`, `record`, `search` | Raise questions, file requests, and spec drafts on the operator's board, and answer or search them. |
 | `egregore issue create`, `resolve` | File a tracked issue, or close an already-solved issue as a duplicate. |
 | `egregore pr open` | Validate body and lints, then open a pull request or merge request. |
 | `egregore spec submit`, `review`, `pending` | Submit, review, or list design specifications. |

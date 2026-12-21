@@ -1,0 +1,222 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! SQLite operational ledger implementing durable factory tables of [`LedgerStore`].
+
+mod daemon_state;
+mod runs;
+mod schema;
+mod snags;
+mod stage_store;
+mod triage;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use egregore_contracts::xdg_path;
+use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
+use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::fingerprint::Fingerprint;
+use egregore_factory_rules::ports::{
+    BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
+    RepoId, Resolution, RunRecord, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdictRecord,
+};
+
+pub use stage_store::SqliteStageStore;
+
+/// Persistent SQLite ledger backing durable factory telemetry and tuning.
+pub struct SqliteLedger {
+    pub(crate) conn: Connection,
+}
+
+impl fmt::Debug for SqliteLedger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteLedger").finish_non_exhaustive()
+    }
+}
+
+impl SqliteLedger {
+    /// Opens or initializes the SQLite ledger at `path` in WAL mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if the parent directory cannot be created or [`Error::Database`] on SQLite failure.
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path).db()?;
+        schema::init_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Opens an in-memory SQLite ledger for unit and integration tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory().db()?;
+        schema::init_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Returns the default XDG-aligned ledger path (`~/.local/share/egregore/egregore.db`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if `XDG_DATA_HOME` and `HOME` are both unset.
+    pub fn default_path() -> Result<PathBuf> {
+        xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "the ledger")
+    }
+}
+
+/// Converts a SQLite failure into [`Error::Database`].
+pub(crate) trait DbResult<T> {
+    fn db(self) -> Result<T>;
+}
+
+impl<T> DbResult<T> for rusqlite::Result<T> {
+    fn db(self) -> Result<T> {
+        self.map_err(|err| Error::Database(err.to_string()))
+    }
+}
+
+pub(crate) fn pr_number_param(pr_number: u64) -> Result<i64> {
+    i64::try_from(pr_number).map_err(|err| Error::Database(format!("PR number out of range: {err}")))
+}
+
+pub(crate) fn pr_number_from_sql(pr_number: i64) -> Result<u64> {
+    u64::try_from(pr_number).map_err(|err| Error::Database(format!("PR number out of range: {err}")))
+}
+
+pub(crate) fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {
+    i64::try_from(epoch_secs).map_err(|err| Error::Database(format!("timestamp out of range: {err}")))
+}
+
+pub(crate) fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
+    match issue {
+        IssueId::GitHub(_) => TrackerKind::GitHub,
+        IssueId::GitLab(_) => TrackerKind::GitLab,
+        IssueId::Forgejo(_) => TrackerKind::Forgejo,
+        IssueId::Linear(_) => TrackerKind::Linear,
+    }
+}
+
+pub(crate) fn sql_to_epoch(at: i64) -> Result<u64> {
+    u64::try_from(at).map_err(|err| Error::Database(format!("timestamp out of range: {err}")))
+}
+
+impl LedgerStore for SqliteLedger {
+    fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()> {
+        self.do_record_triage_verdict(record)
+    }
+    fn record_override(&self, record: &OverrideRecord) -> Result<()> {
+        self.do_record_override(record)
+    }
+    fn held_classifiers_for_sha(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<Option<Vec<String>>> {
+        self.do_held_classifiers_for_sha(repo, pr_number, head_sha)
+    }
+    fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>> {
+        self.do_classifier_override_stats()
+    }
+    fn record_run_start(&self, record: &RunRecord) -> Result<()> {
+        self.do_record_run_start(record)
+    }
+    fn record_fingerprint(&self, repo: &RepoId, issue: &IssueId, fingerprint: &Fingerprint) -> Result<Fingerprint> {
+        self.do_record_fingerprint(repo, issue, fingerprint)
+    }
+    fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
+        self.do_fingerprints(repo, tracker)
+    }
+    fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
+        self.do_ci_repair_attempts(repo, pr_number, head_sha)
+    }
+    fn record_ci_repair_attempt(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        head_sha: &str,
+        workflow_name: &str,
+        failed_at: u64,
+    ) -> Result<u32> {
+        self.do_record_ci_repair_attempt(repo, pr_number, head_sha, workflow_name, failed_at)
+    }
+    fn handed_over_verdict(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>> {
+        self.do_handed_over_verdict(repo, pr_number, head_sha)
+    }
+    fn record_handed_over_verdict(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        head_sha: &str,
+        verdict: &StatusVerdict,
+    ) -> Result<()> {
+        self.do_record_handed_over_verdict(repo, pr_number, head_sha, verdict)
+    }
+    fn record_resolution(&self, resolution: &Resolution) -> Result<()> {
+        self.do_record_resolution(resolution)
+    }
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str, tracker: TrackerKind) -> Result<Option<Resolution>> {
+        self.do_resolution_on_branch(repo, branch, tracker)
+    }
+    fn is_effect_applied(&self, key: &EffectKey) -> Result<bool> {
+        self.do_is_effect_applied(key)
+    }
+    fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
+        self.do_record_effect(key, applied_at)
+    }
+    fn applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>> {
+        self.do_applied_effects(kind, subject)
+    }
+    fn count_effects(&self, kind: EffectKind, subject: &str) -> Result<u64> {
+        self.do_count_effects(kind, subject)
+    }
+    fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()> {
+        self.do_record_branch_update(repo, update)
+    }
+    fn latest_branch_updates(&self, repo: &RepoId) -> Result<Vec<BranchUpdate>> {
+        self.do_latest_branch_updates(repo)
+    }
+    fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()> {
+        self.do_record_stacked_base(repo, pr_number, base_ref, recorded_at)
+    }
+    fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
+        self.do_stacked_bases(repo)
+    }
+    fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
+        self.do_upsert_snag(fingerprint, input)
+    }
+    fn link_snag_issue(&self, fingerprint: &str, issue_number: u64) -> Result<()> {
+        self.do_link_snag_issue(fingerprint, issue_number)
+    }
+    fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>> {
+        self.do_list_recent_snags(limit)
+    }
+    fn last_digest_cursor(&self) -> Result<Option<String>> {
+        self.do_last_digest_cursor()
+    }
+    fn record_digest_sent(&self, sent_at: &str, cursor_at: &str) -> Result<()> {
+        self.do_record_digest_sent(sent_at, cursor_at)
+    }
+    fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
+        self.do_digest_snapshot(since_iso)
+    }
+    fn effects_of_kind(&self, kind: EffectKind) -> Result<Vec<RecordedEffect>> {
+        self.do_effects_of_kind(kind)
+    }
+    fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
+        self.load_daemon_polling_state()
+    }
+    fn set_daemon_polling_state(&self, state: DaemonPollingState, updated_at: u64) -> Result<()> {
+        self.store_daemon_polling_state(state, updated_at)
+    }
+}

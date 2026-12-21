@@ -1,0 +1,365 @@
+use std::collections::BTreeSet;
+
+use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
+use egregore_factory_rules::fingerprint::Fingerprint;
+use egregore_factory_rules::ports::{
+    Approval, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, IssueReadiness, LedgerStore,
+    OverrideRecord, RepoId, Resolution, RunRecord, StackedBase, StatusVerdict, TriageVerdict, TriageVerdictRecord,
+};
+use egregore_factory_rules::triage::review_rules::CheckConclusion;
+use rusqlite::Connection;
+
+use super::SqliteLedger;
+use super::schema::{RETIRED_RAM_TABLES, init_schema};
+
+fn table_names(conn: &Connection) -> BTreeSet<String> {
+    let mut stmt =
+        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").expect("stmt");
+    stmt.query_map([], |row| row.get::<_, String>(0)).expect("rows").map(|r| r.expect("name")).collect()
+}
+
+#[test]
+fn fresh_schema_contains_only_durable_tables_and_drops_retired_ram_tables_on_upgrade() {
+    // Setup
+    let fresh = SqliteLedger::open_in_memory().expect("fresh ledger");
+    let legacy_conn = Connection::open_in_memory().expect("legacy conn");
+    for table in RETIRED_RAM_TABLES {
+        legacy_conn.execute_batch(&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY);")).expect("create legacy");
+    }
+
+    // Execute
+    init_schema(&legacy_conn).expect("upgrade legacy");
+    let fresh_tables = table_names(&fresh.conn);
+    let upgraded_tables = table_names(&legacy_conn);
+    let v2_migrations: i64 = legacy_conn
+        .query_row("SELECT COUNT(*) FROM schema_migrations WHERE component = 'ledger' AND version = 2", [], |r| {
+            r.get(0)
+        })
+        .expect("migration row");
+
+    // Assert
+    for table in RETIRED_RAM_TABLES {
+        assert!(!fresh_tables.contains(*table), "fresh db must not contain {table}");
+        assert!(!upgraded_tables.contains(*table), "upgraded db must drop {table}");
+    }
+    assert!(fresh_tables.contains("runs"));
+    assert!(fresh_tables.contains("daemon_state"));
+    assert!(fresh_tables.contains("schema_migrations"));
+    assert_eq!(v2_migrations, 1);
+}
+
+#[test]
+fn the_first_fingerprint_recorded_for_an_issue_wins_and_lists_by_repository() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+    let (repo, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
+    let first = Fingerprint::parse("gdpn-1a2b3c").expect("fingerprint");
+    let renamed = Fingerprint::parse("rnmd-1a2b3c").expect("fingerprint");
+
+    // Execute
+    let stored = ledger.record_fingerprint(&repo, &IssueId::GitHub(7), &first).expect("record");
+    let kept = ledger.record_fingerprint(&repo, &IssueId::GitHub(7), &renamed).expect("record again");
+    ledger.record_fingerprint(&other, &IssueId::GitHub(7), &renamed).expect("record other");
+
+    // Assert
+    assert_eq!((stored, kept), (first.clone(), first.clone()));
+    assert_eq!(ledger.fingerprints(&repo, TrackerKind::GitHub).expect("list"), [(IssueId::GitHub(7), first)]);
+}
+
+#[test]
+fn fingerprints_recorded_under_another_tracker_stay_out_of_the_list() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let github = Fingerprint::parse("gdpn-1a2b3c").expect("fingerprint");
+    let linear = Fingerprint::parse("lnr-4d5e6f").expect("fingerprint");
+    ledger.record_fingerprint(&repo, &IssueId::GitHub(12), &github).expect("record github");
+    ledger.record_fingerprint(&repo, &IssueId::Linear("OPS-3".to_owned()), &linear).expect("record linear");
+
+    // Execute
+    let listed = ledger.fingerprints(&repo, TrackerKind::Linear).expect("list after a tracker change");
+
+    // Assert
+    assert_eq!(listed, [(IssueId::Linear("OPS-3".to_owned()), linear)]);
+}
+
+#[test]
+fn effects_of_one_kind_list_every_subject_oldest_first() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+    let key = |kind, subject: &str| EffectKey { kind, subject: subject.to_owned(), event: "episode 0".to_owned() };
+    ledger.record_effect(&key(EffectKind::SpecReviewRequest, "acme/app 8"), 300).expect("later");
+    ledger.record_effect(&key(EffectKind::SpecReviewRequest, "acme/app 7"), 100).expect("earlier");
+    ledger.record_effect(&key(EffectKind::Claim, "acme/app 7"), 50).expect("other kind");
+
+    // Execute
+    let effects = ledger.effects_of_kind(EffectKind::SpecReviewRequest).expect("query");
+
+    // Assert
+    assert_eq!(
+        effects,
+        [
+            RecordedEffect { subject: "acme/app 7".to_owned(), event: "episode 0".to_owned(), applied_at: 100 },
+            RecordedEffect { subject: "acme/app 8".to_owned(), event: "episode 0".to_owned(), applied_at: 300 },
+        ]
+    );
+}
+
+#[test]
+fn applied_effects_and_counts_round_trip() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let k1 = EffectKey { kind: EffectKind::Nudge, subject: "acme/app 1".to_owned(), event: "e1".to_owned() };
+
+    // Execute
+    ledger.record_effect(&k1, 100).expect("record");
+    ledger.record_effect(&k1, 200).expect("ignore duplicate");
+
+    // Assert
+    assert!(ledger.is_effect_applied(&k1).expect("applied"));
+    assert_eq!(ledger.count_effects(EffectKind::Nudge, "acme/app 1").expect("count"), 1);
+    assert_eq!(ledger.count_effects(EffectKind::Stop, "acme/app 1").expect("other kind"), 0);
+    assert_eq!(
+        ledger.applied_effects(EffectKind::Nudge, "acme/app 1").expect("list"),
+        [AppliedEffect { event: "e1".to_owned(), applied_at: 100 }]
+    );
+}
+
+#[test]
+fn handed_over_verdict_replaces_the_last_one_for_its_head() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let held = StatusVerdict {
+        state: "failure".to_owned(),
+        description: "Classifier held diff".to_owned(),
+        creator: Some("github-actions[bot]".to_owned()),
+    };
+
+    // Execute
+    ledger.record_handed_over_verdict(&repo, 1, "sha1", &held).expect("record");
+
+    // Assert
+    assert_eq!(ledger.handed_over_verdict(&repo, 1, "sha1").expect("get"), Some(held));
+    assert_eq!(ledger.handed_over_verdict(&repo, 1, "sha2").expect("other sha"), None);
+}
+
+#[test]
+fn resolutions_branch_updates_and_stacked_bases_persist() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let res = Resolution { repo: repo.clone(), issue: IssueId::GitHub(5), episode: 1, branch: "feat/x".to_owned() };
+    let update = BranchUpdate {
+        pr_number: 10,
+        old_head_sha: "old".to_owned(),
+        default_tip_sha: "tip".to_owned(),
+        updated_at: 500,
+        prior_approval: Approval::Maintainer,
+    };
+    let unapproved = BranchUpdate { pr_number: 11, prior_approval: Approval::None, ..update.clone() };
+
+    // Execute
+    ledger.record_resolution(&res).expect("res");
+    ledger.record_branch_update(&repo, &update).expect("update");
+    ledger.record_branch_update(&repo, &unapproved).expect("unapproved update");
+    ledger.record_stacked_base(&repo, 10, "feat/base", 500).expect("stack");
+
+    // Assert
+    assert_eq!(ledger.resolution_on_branch(&repo, "feat/x", TrackerKind::GitHub).expect("get res"), Some(res));
+    assert_eq!(ledger.latest_branch_updates(&repo).expect("updates"), [update, unapproved]);
+    assert_eq!(
+        ledger.stacked_bases(&repo).expect("bases"),
+        [StackedBase { pr_number: 10, base_ref: "feat/base".to_owned() }]
+    );
+}
+
+#[test]
+fn classifier_override_stats_aggregate_holds_and_overrides() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    ledger.record_triage_verdict(&held_review(&repo, "abc", &["panics"])).expect("verdict");
+    ledger
+        .record_override(&OverrideRecord {
+            repo,
+            pr_number: 9,
+            head_sha: "abc".into(),
+            method: "maintainer".into(),
+            classifiers: vec!["panics".into()],
+        })
+        .expect("override");
+
+    // Execute
+    let stats = ledger.classifier_override_stats().expect("stats");
+
+    // Assert
+    assert_eq!(
+        stats,
+        vec![ClassifierOverrideStat { repo: "acme/app".into(), classifier: "panics".into(), holds: 1, overrides: 1 }]
+    );
+}
+
+#[test]
+fn daemon_polling_state_defaults_to_polling_and_persists_pauses() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let default = ledger.daemon_polling_state().expect("default");
+
+    // Execute
+    ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_700_000_000).expect("pause");
+    let paused = ledger.daemon_polling_state().expect("paused");
+    ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_700_000_010).expect("resume");
+    let resumed = ledger.daemon_polling_state().expect("resumed");
+
+    // Assert
+    assert_eq!(
+        (default, paused, resumed),
+        (DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Polling)
+    );
+}
+
+/// Returns review triage's hold of pull request #9 at `head_sha` in `repo` by `classifiers`.
+fn held_review(repo: &RepoId, head_sha: &str, classifiers: &[&str]) -> TriageVerdictRecord {
+    TriageVerdictRecord {
+        repo: repo.clone(),
+        verdict: TriageVerdict::Review {
+            number: 9,
+            head_sha: head_sha.to_owned(),
+            conclusion: CheckConclusion::ActionRequired,
+        },
+        reasons: vec!["Classifier held panics".to_owned()],
+        classifiers: classifiers.iter().map(|&name| name.to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_held_review_gives_back_its_classifiers_for_its_head_only() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let passed = TriageVerdictRecord {
+        verdict: TriageVerdict::Review { number: 9, head_sha: "def".to_owned(), conclusion: CheckConclusion::Success },
+        reasons: Vec::new(),
+        classifiers: Vec::new(),
+        ..held_review(&repo, "def", &[])
+    };
+
+    // Execute
+    ledger.record_triage_verdict(&held_review(&repo, "abc", &["panics", "diff"])).expect("hold");
+    ledger.record_triage_verdict(&passed).expect("pass");
+
+    // Assert
+    let held = |sha| ledger.held_classifiers_for_sha(&repo, 9, sha).expect("held classifiers");
+    assert_eq!(held("abc"), Some(vec!["panics".to_owned(), "diff".to_owned()]));
+    assert_eq!(held("def"), None, "a passing verdict holds nothing");
+}
+
+#[test]
+fn the_digest_counts_issue_and_review_triages_apart() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let judged = |readiness| TriageVerdictRecord {
+        repo: repo.clone(),
+        verdict: TriageVerdict::Issue { number: 4, readiness },
+        reasons: Vec::new(),
+        classifiers: Vec::new(),
+    };
+
+    // Execute
+    ledger.record_triage_verdict(&judged(IssueReadiness::Ready)).expect("ready");
+    ledger.record_triage_verdict(&judged(IssueReadiness::NotReady)).expect("not ready");
+    ledger.record_triage_verdict(&held_review(&repo, "abc", &["panics"])).expect("hold");
+    let digest = ledger.digest_snapshot(None).expect("digest");
+
+    // Assert
+    assert_eq!((digest.issue_triages, digest.review_triages), (2, 1));
+}
+
+#[test]
+fn the_digest_counts_runs_started_since_its_cursor() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let run = RunRecord {
+        repo: RepoId::parse("acme/app").expect("repo"),
+        issue_number: 5,
+        harness: "claude".to_owned(),
+        model: "claude-sonnet".to_owned(),
+        effort: "high".to_owned(),
+        worktree: "/tmp/wt".to_owned(),
+        branch: "egregore/issue-5".to_owned(),
+        // 2026-12-04T09:00:00Z
+        started_at: 1_796_374_800,
+    };
+
+    // Execute
+    ledger.record_run_start(&run).expect("run");
+    let count_since = |since| ledger.digest_snapshot(Some(since)).expect("digest").runs_started;
+
+    // Assert
+    assert_eq!(count_since("2026-12-04T08:59:59Z"), 1);
+    assert_eq!(count_since("2026-12-04T09:00:01Z"), 0);
+}
+
+#[test]
+fn ci_repair_attempts_count_per_head() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+
+    // Execute
+    let first = ledger.record_ci_repair_attempt(&repo, 22, "sha1", "CI", 1_796_374_800).expect("first");
+    let second = ledger.record_ci_repair_attempt(&repo, 22, "sha1", "CI", 1_796_374_900).expect("second");
+
+    // Assert
+    assert_eq!((first, second), (1, 2));
+    assert_eq!(ledger.ci_repair_attempts(&repo, 22, "sha1").expect("attempts"), 2);
+    assert_eq!(ledger.ci_repair_attempts(&repo, 22, "sha2").expect("other head"), 0);
+}
+
+#[test]
+fn effect_kinds_keep_the_labels_earlier_releases_stored() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let labels = [
+        (EffectKind::AeonLaunch, "aeon-launch"),
+        (EffectKind::AeonWatch, "aeon-watch"),
+        (EffectKind::BranchUpdateNotice, "branch-update-notice"),
+        (EffectKind::Claim, "claim"),
+        (EffectKind::Comment, "comment"),
+        (EffectKind::Conflict, "conflict"),
+        (EffectKind::Handover, "handover"),
+        (EffectKind::Launch, "launch"),
+        (EffectKind::Merge, "merge"),
+        (EffectKind::Nudge, "nudge"),
+        (EffectKind::Pause, "pause"),
+        (EffectKind::ReapprovalNotice, "reapproval-notice"),
+        (EffectKind::Release, "release"),
+        (EffectKind::RemoveWorktree, "remove-worktree"),
+        (EffectKind::Reopen, "reopen"),
+        (EffectKind::Repair, "repair"),
+        (EffectKind::Return, "return"),
+        (EffectKind::SpecReviewRequest, "spec-review-request"),
+        (EffectKind::Stack, "stack"),
+        (EffectKind::Stop, "stop"),
+        (EffectKind::TriageDispatch, "triage-dispatch"),
+        (EffectKind::TriageRun, "triage-run"),
+        (EffectKind::UpdateBranch, "update-branch"),
+        (EffectKind::UsageLimit, "usage-limit"),
+    ];
+
+    // Execute
+    for (kind, label) in labels {
+        let key = EffectKey { kind, subject: label.to_owned(), event: "e".to_owned() };
+        ledger.record_effect(&key, 1).expect("record");
+    }
+
+    // Assert
+    let mut stmt = ledger.conn.prepare("SELECT kind, subject FROM daemon_actions").expect("stmt");
+    let stored: Vec<(String, String)> =
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).expect("rows").map(|r| r.expect("row")).collect();
+    assert_eq!(stored.len(), labels.len());
+    assert!(stored.iter().all(|(kind, subject)| kind == subject), "{stored:?}");
+}

@@ -1,0 +1,530 @@
+//! Adapter construction and configuration loading shared across CLI commands.
+
+use std::env;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::slice;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use egregore_factory_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
+use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
+use egregore_factory_classify::jev::JevAdapter;
+use egregore_factory_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
+use egregore_factory_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
+use egregore_factory_forge::gitlab::GitLabAdapter;
+use egregore_factory_forge::linear::LinearAdapter;
+use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
+use egregore_factory_rules::config::{
+    ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, TrackerConfig,
+    TrackerKind,
+};
+use egregore_factory_rules::daemon::{DaemonConfig, Identity, ProjectEntry};
+use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
+use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::ports::{
+    ClassifierBackend, CodeForge, HarnessCommandBuilder, IssueTracker, RepoId, StageStore, UsageLimit,
+};
+use egregore_factory_rules::secrets::Secret;
+use egregore_factory_workflows::daemon::OwnedProject;
+use egregore_factory_workflows::digest::DigestDelivery;
+use egregore_harness_adapters::launch::build_command;
+use egregore_harness_env::environment::Machine;
+use egregore_harness_env::identity::{
+    AgentIdentityConfig, IdentityPreflight, ServitorLaunch, default_gh_config_dir, default_tool_dir,
+    egregore_credential_helper,
+};
+use egregore_harness_env::usage_limit::{looks_rate_limited, usage_limit_on_screen};
+use egregore_swarm_runtime::email::ResendEmailAdapter;
+use egregore_swarm_runtime::git::LocalGit;
+use egregore_swarm_runtime::herdr::HerdrAdapter;
+use jiff::tz::TimeZone;
+
+use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret, secret};
+use crate::projects::{ProjectScope, chosen_projects};
+
+/// Exit code for a lint or dry run that could not run, so CI can tell a broken setup from a change that failed.
+pub(crate) const COULD_NOT_RUN: u8 = 2;
+
+/// Reports why a command could not run and returns [`COULD_NOT_RUN`].
+pub(crate) fn could_not_run(err: &Error) -> ExitCode {
+    report_could_not_run(&format!("Error: {err}"))
+}
+
+/// Writes `report` to stderr and returns [`COULD_NOT_RUN`].
+pub(crate) fn report_could_not_run(report: &str) -> ExitCode {
+    // The exit code already says the command could not run, so a closed stderr loses only the detail.
+    drop(writeln!(io::stderr().lock(), "{report}"));
+    ExitCode::from(COULD_NOT_RUN)
+}
+
+pub(crate) fn now_epoch_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub(crate) fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonConfig> {
+    DaemonConfig::load(&daemon_config_path(config_path)?)
+}
+
+/// Returns `path`, or else where the machine config lives by default.
+pub(crate) fn daemon_config_path(path: Option<&Path>) -> Result<PathBuf> {
+    path.map_or_else(DaemonConfig::default_path, |path| Ok(path.to_path_buf()))
+}
+
+/// Returns the machine config at the default path when it loads, for commands that run without one.
+pub(crate) fn readable_machine_config() -> Option<DaemonConfig> {
+    load_optional_daemon_config(None).ok().flatten()
+}
+
+pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
+    if let Some(p) = path {
+        return Ok(Some(DaemonConfig::load(p)?));
+    }
+    let default_path = DaemonConfig::default_path()?;
+    if default_path.is_file() {
+        return Ok(Some(DaemonConfig::load(&default_path)?));
+    }
+    Ok(None)
+}
+
+pub(crate) fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {
+    match path {
+        Some(path) => Ok(path.to_path_buf()),
+        None => SqliteLedger::default_path(),
+    }
+}
+
+pub(crate) fn open_ledger(path: Option<&Path>) -> Result<SqliteLedger> {
+    SqliteLedger::open(&resolve_ledger_path(path)?)
+}
+
+pub(crate) fn open_optional_ledger(path: Option<&Path>) -> Result<Option<SqliteLedger>> {
+    path.map(|p| open_ledger(Some(p))).transpose()
+}
+
+/// A project's manifest, read before any adapter is built.
+pub(crate) struct LoadedProject {
+    pub(crate) repo: RepoId,
+    pub(crate) path: PathBuf,
+    pub(crate) config: ProjectConfig,
+}
+
+pub(crate) fn open_projects(
+    entries: &[ProjectEntry],
+    daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
+) -> Result<Vec<OwnedProject>> {
+    connect_projects(load_projects(entries)?, daemon_cfg, ledger_path)
+}
+
+fn load_projects(entries: &[ProjectEntry]) -> Result<Vec<LoadedProject>> {
+    entries
+        .iter()
+        .map(|entry| {
+            Ok(LoadedProject {
+                repo: RepoId::parse(&entry.repo)?,
+                path: entry.path.clone(),
+                config: ProjectConfig::load_from_repo(&entry.path)?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn connect_projects(
+    loaded: Vec<LoadedProject>,
+    daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
+) -> Result<Vec<OwnedProject>> {
+    let needs_github = loaded.iter().any(|project| {
+        project.config.forge.kind == ForgeKind::GitHub || project.config.tracker.kind == TrackerKind::GitHub
+    });
+    let github_auth = if needs_github { Some(github_auth(Some(daemon_cfg))?) } else { None };
+    loaded.into_iter().map(|project| connect_project(project, github_auth.as_ref(), daemon_cfg, ledger_path)).collect()
+}
+
+fn connect_project(
+    LoadedProject { repo, path, config }: LoadedProject,
+    github: Option<&GitHubAuth>,
+    daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
+) -> Result<OwnedProject> {
+    let forge = build_forge_with_auth(&repo, &config, github, Some(daemon_cfg))?;
+    let tracker = build_tracker_with_auth(&repo, &config, github, Some(daemon_cfg), ledger_path)?;
+    Ok(OwnedProject { repo, path, config, tracker, forge })
+}
+
+/// Rebuilds the project at `path` from a manifest that changed while the daemon runs, refusing one it cannot run.
+pub(crate) fn reconnect_project(
+    daemon_cfg: &DaemonConfig,
+    repo: &RepoId,
+    path: &Path,
+    config: ProjectConfig,
+    ledger_path: Option<&Path>,
+) -> Result<OwnedProject> {
+    let project = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config };
+    require_runnable(slice::from_ref(&project))?;
+    connect_project(project, None, daemon_cfg, ledger_path)
+}
+
+/// Loads the projects `egregore daemon run` would poll in `scope`, refusing them all when any manifest is not fit to
+/// run.
+pub(crate) fn load_runnable_projects(daemon_cfg: &DaemonConfig, scope: &ProjectScope) -> Result<Vec<LoadedProject>> {
+    let loaded = load_projects(&chosen_projects(daemon_cfg, scope)?)?;
+    require_runnable(&loaded)?;
+    Ok(loaded)
+}
+
+fn require_runnable(loaded: &[LoadedProject]) -> Result<()> {
+    require_pickup_sections(loaded)?;
+    require_linear_maintainers(loaded)
+}
+
+fn require_pickup_sections(loaded: &[LoadedProject]) -> Result<()> {
+    let missing: Vec<String> = loaded
+        .iter()
+        .filter(|project| project.config.pickup.is_none())
+        .map(|project| format!("\n  {}: {}", project.repo, ProjectConfig::manifest_path(&project.path).display()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Config(format!(
+        "egregore daemon run starts no project while any manifest lacks [pickup]. Missing from:{}\nAdd [pickup] to \
+         each with the filters it should pick up by, or unfiltered = true to take every issue the tracker lists.",
+        missing.concat()
+    )))
+}
+
+fn require_linear_maintainers(loaded: &[LoadedProject]) -> Result<()> {
+    for project in loaded {
+        if project.config.tracker.missing_required_maintainer() {
+            return Err(Error::Config(format!("{}: {MISSING_LINEAR_MAINTAINER}", project.repo)));
+        }
+    }
+    Ok(())
+}
+
+/// Wires `harness/*` launch command construction and usage-limit parsing into [`HerdrAdapter`].
+#[derive(Debug, Clone)]
+pub(crate) struct StandardHarnessBuilder {
+    identity: AgentIdentityConfig,
+    zone: TimeZone,
+}
+
+impl StandardHarnessBuilder {
+    pub(crate) fn new(identity: AgentIdentityConfig) -> Self {
+        Self { identity, zone: TimeZone::system() }
+    }
+}
+
+impl HarnessCommandBuilder for StandardHarnessBuilder {
+    fn preflight(&self) -> Result<()> {
+        self.identity.preflight()
+    }
+
+    fn build_agent_command(&self, spec: &egregore_factory_rules::ports::AgentLaunchSpec) -> Result<Vec<String>> {
+        // Point git at the repository's hooks from here, since the agent's sandbox sees `.git/config` read-only.
+        egregore_harness_env::guardrails::run_start(&spec.worktree)?;
+        build_command(&egregore_swarm_core::launch::agent_to_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
+    }
+
+    fn build_aeon_command(&self, spec: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<Vec<String>> {
+        build_command(&egregore_swarm_core::launch::aeon_to_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
+    }
+
+    fn looks_rate_limited(&self, text: &str) -> bool {
+        looks_rate_limited(text)
+    }
+
+    fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit> {
+        usage_limit_on_screen(screen, rested_at, &self.zone)
+    }
+}
+
+/// Returns a Herdr launcher for read-only status checks (supports usage-limit screen parsing without launching).
+pub(crate) fn build_readonly_herdr_launcher() -> HerdrAdapter {
+    HerdrAdapter::default().with_command_builder(Arc::new(StandardHarnessBuilder::new(AgentIdentityConfig::Untouched)))
+}
+
+/// Returns the Herdr launcher, whose agent and aeon terminals act as this machine's identity.
+pub(crate) fn build_herdr_launcher(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<HerdrAdapter> {
+    let identity = match daemon_cfg.identity() {
+        Identity::Operator => AgentIdentityConfig::operator(Secret::variable_names()),
+        Identity::Servitor => AgentIdentityConfig::Servitor(servitor_launch(daemon_cfg, config_path)?),
+    };
+    Ok(HerdrAdapter::default().with_command_builder(Arc::new(StandardHarnessBuilder::new(identity))))
+}
+
+fn servitor_launch(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<ServitorLaunch> {
+    let preflight: Option<IdentityPreflight> = match &daemon_cfg.github_app {
+        Some(app_cfg) => {
+            let provider = Arc::new(GitHubAppTokenProvider::from_config(app_cfg)?);
+            Some(Arc::new(move || provider.token().map(drop)))
+        }
+        None => None,
+    };
+    Ok(ServitorLaunch {
+        egregore_bin: env::current_exe()?,
+        config_path: config_path.map(Path::to_path_buf),
+        tool_dir: default_tool_dir()?,
+        gh_config_dir: default_gh_config_dir()?,
+        unset_env_vars: Secret::variable_names().map(str::to_owned).collect(),
+        preflight,
+    })
+}
+
+/// Returns local git for a project, answering GitHub's credential prompts as the servitor's App when agents act as it.
+pub(crate) fn build_local_git(forge_kind: ForgeKind, config_path: Option<&Path>) -> LocalGit {
+    let git = LocalGit::for_forge(forge_kind);
+    if forge_kind != ForgeKind::GitHub {
+        return git;
+    }
+    let servitor = load_optional_daemon_config(config_path)
+        .ok()
+        .flatten()
+        .is_some_and(|cfg| cfg.identity() == Identity::Servitor && cfg.github_app.is_some());
+    if servitor && let Ok(bin) = env::current_exe() {
+        return git.with_credential_helper(egregore_credential_helper(&bin, config_path));
+    }
+    git
+}
+
+pub(crate) fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeForge>> {
+    build_forge_with_machine(repo_id, config, readable_machine_config().as_ref())
+}
+
+pub(crate) fn build_forge_with_machine(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    machine: Option<&DaemonConfig>,
+) -> Result<Box<dyn CodeForge>> {
+    build_forge_with_auth(repo_id, config, None, machine)
+}
+
+fn build_forge_with_auth(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    github: Option<&GitHubAuth>,
+    machine: Option<&DaemonConfig>,
+) -> Result<Box<dyn CodeForge>> {
+    match config.forge.kind {
+        ForgeKind::GitHub => {
+            let auth = shared_or_own_github_auth(github, machine)?;
+            Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth).with_labels(config.labels.clone())))
+        }
+        ForgeKind::GitLab => Ok(Box::new(
+            GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)
+                .with_labels(config.labels.clone()),
+        )),
+        ForgeKind::Forgejo => Ok(Box::new(
+            ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
+                .with_labels(config.labels.clone())
+                .with_maintainer(config.tracker.effective_maintainer(repo_id)),
+        )),
+    }
+}
+
+pub(crate) fn build_tracker(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    ledger_path: Option<&Path>,
+) -> Result<Box<dyn IssueTracker>> {
+    build_tracker_with_auth(repo_id, config, None, readable_machine_config().as_ref(), ledger_path)
+}
+
+/// Opens the ledger's stage store, which a Forgejo tracker keeps its issue stages in.
+fn stage_store(ledger_path: Option<&Path>) -> Result<Arc<dyn StageStore>> {
+    Ok(Arc::new(SqliteStageStore::open(&resolve_ledger_path(ledger_path)?)?))
+}
+
+/// Returns the Forgejo API base URL a project names, requiring `host` in `[forge]` or `[tracker]`.
+fn forgejo_api_base(config: &ProjectConfig) -> Result<String> {
+    config
+        .forge
+        .host
+        .as_deref()
+        .or(config.tracker.host.as_deref())
+        .map(egregore_factory_rules::config::ForgeConfig::forgejo_api_base)
+        .ok_or_else(|| Error::Config("Forgejo requires host in [forge] or [tracker]".to_owned()))
+}
+
+fn build_tracker_with_auth(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    github: Option<&GitHubAuth>,
+    machine: Option<&DaemonConfig>,
+    ledger_path: Option<&Path>,
+) -> Result<Box<dyn IssueTracker>> {
+    match config.tracker.kind {
+        TrackerKind::GitHub => {
+            let auth = shared_or_own_github_auth(github, machine)?;
+            Ok(Box::new(github_tracker(GitHubAdapter::with_auth(repo_id.clone(), auth), repo_id, config)))
+        }
+        TrackerKind::GitLab => {
+            let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)
+                .with_labels(config.labels.clone());
+            Ok(Box::new(gitlab.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))))
+        }
+        TrackerKind::Linear => Ok(Box::new(linear_tracker(config, machine)?)),
+        TrackerKind::Forgejo => {
+            let adapter = ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
+                .with_labels(config.labels.clone())
+                .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id));
+            Ok(Box::new(StagedForgejoTracker::new(adapter, stage_store(ledger_path)?)))
+        }
+    }
+}
+
+fn github_tracker(github: GitHubAdapter, repo_id: &RepoId, config: &ProjectConfig) -> GitHubAdapter {
+    github
+        .with_labels(config.labels.clone())
+        .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))
+}
+
+/// Returns the GitHub auth the caller already resolved, or else resolves `machine`'s.
+fn shared_or_own_github_auth(github: Option<&GitHubAuth>, machine: Option<&DaemonConfig>) -> Result<GitHubAuth> {
+    github.map_or_else(|| github_auth(machine), |auth| Ok(auth.clone()))
+}
+
+/// Builds the Linear tracker of `config`, acting as this machine's identity.
+pub(crate) fn build_linear_tracker(config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
+    Ok(Box::new(linear_tracker(config, readable_machine_config().as_ref())?))
+}
+
+fn linear_tracker(config: &ProjectConfig, machine: Option<&DaemonConfig>) -> Result<LinearAdapter> {
+    Ok(linear_adapter(&config.tracker, machine)?.with_labels(config.labels.clone()).with_pickup(config.pickup_filter()))
+}
+
+/// Builds the Linear adapter for `tracker`, acting as `machine`'s identity.
+pub(crate) fn linear_adapter(tracker: &TrackerConfig, machine: Option<&DaemonConfig>) -> Result<LinearAdapter> {
+    Ok(LinearAdapter::new(linear_auth(machine)?, tracker.states.clone()).with_tracker(tracker))
+}
+
+/// Builds the GitHub adapter, acting as `machine`'s identity.
+pub(crate) fn github_adapter(repo_id: &RepoId, machine: Option<&DaemonConfig>) -> Result<GitHubAdapter> {
+    Ok(GitHubAdapter::with_auth(repo_id.clone(), github_auth(machine)?))
+}
+
+/// Chooses the classifier for a triage run from the flag, the manifest, and the machine config's `[decision]` table.
+pub(crate) fn triage_decision(
+    flag: Option<&str>,
+    machine_config: Option<&Path>,
+    project: &ProjectConfig,
+) -> Result<DecisionChoice> {
+    let machine = load_optional_daemon_config(machine_config)?;
+    choose_decision_model(flag, &project.classifier, machine.as_ref().and_then(|m| m.decision.as_ref()))
+}
+
+pub(crate) fn build_classifier(choice: &DecisionChoice) -> Result<Option<Box<dyn ClassifierBackend>>> {
+    match choice {
+        DecisionChoice::Classifier(classifier) => build_manifest_classifier(classifier),
+        DecisionChoice::Local { name, model } => {
+            Ok(Some(Box::new(ChorusDecideAdapter::new(name.clone(), model, DecisionQueue::for_machine()?)?)))
+        }
+    }
+}
+
+fn build_manifest_classifier(classifier: &ClassifierConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
+    match classifier.backend {
+        ClassifierBackendKind::Jev => {
+            let key = require_secret(Secret::TypesafeApiKey)?;
+            Ok(Some(Box::new(JevAdapter::new(key).with_model(classifier.model.clone()))))
+        }
+        ClassifierBackendKind::Harness => {
+            let adapter = HarnessClassifierAdapter::new(
+                classifier.effective_harness_command(),
+                classifier.samples,
+                classifier.model.clone(),
+            )?;
+            Ok(Some(Box::new(adapter)))
+        }
+        ClassifierBackendKind::Local => {
+            Err(Error::Config("[classifier].backend = \"local\" runs only a machine decision model".to_owned()))
+        }
+        ClassifierBackendKind::None => Ok(None),
+    }
+}
+
+/// Returns a connector to the decision model that judges a project's triage and lints.
+pub(crate) fn decision_model<'a>(
+    flag: Option<&'a str>,
+    machine_config: Option<&'a Path>,
+) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
+    move |config| build_classifier(&triage_decision(flag, machine_config, config)?)
+}
+
+/// Returns a connector to the local model that judges a project's lints when its own model cannot run, as its
+/// `[lint].fallback` allows.
+pub(crate) fn lint_fallback<'a>(
+    flag: Option<&'a str>,
+    machine_config: Option<&'a Path>,
+) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
+    move |config| {
+        let machine = load_optional_daemon_config(machine_config)?;
+        let decision = machine.as_ref().and_then(|m| m.decision.as_ref());
+        match choose_lint_fallback(config.lint.fallback, flag, &config.classifier, decision) {
+            Some(choice) => build_classifier(&choice),
+            None => Ok(None),
+        }
+    }
+}
+
+pub(crate) fn digest_addresses(
+    daemon_cfg: Option<&DaemonConfig>,
+    to: Option<String>,
+    from: Option<String>,
+) -> (Option<String>, String) {
+    let recipient = to
+        .or_else(|| daemon_cfg.and_then(|c| c.digest.to.clone()))
+        .or_else(|| env::var("EGREGORE_DIGEST_TO").ok())
+        .filter(|s| !s.trim().is_empty());
+    let sender = from
+        .or_else(|| daemon_cfg.and_then(|c| c.digest.from.clone()))
+        .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "egregore@resend.dev".to_owned());
+    (recipient, sender)
+}
+
+/// Returns how the digest is sent, or `None` when no Resend key or recipient is set.
+pub(crate) fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDelivery> {
+    let api_key = match secret(Secret::ResendApiKey) {
+        Ok(key) => key?,
+        Err(err) => {
+            drop(writeln!(io::stderr().lock(), "warning: the digest cannot be sent: {err}"));
+            return None;
+        }
+    };
+    let (Some(to), from) = digest_addresses(Some(daemon_cfg), None, None) else {
+        return None;
+    };
+    Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use egregore_factory_rules::config::ProjectConfig;
+    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::ports::RepoId;
+
+    use super::reconnect_project;
+
+    #[test]
+    fn a_manifest_that_drops_pickup_while_the_daemon_runs_is_refused() {
+        // Setup
+        let machine = DaemonConfig::parse("").expect("machine config");
+        let repo = RepoId::parse("acme/widgets").expect("repo");
+        let without_pickup = ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest");
+
+        // Execute
+        let refused = reconnect_project(&machine, &repo, Path::new("/src/widgets"), without_pickup, None);
+
+        // Assert
+        let message = refused.expect_err("no [pickup]").to_string();
+        assert!(message.contains("lacks [pickup]"), "{message}");
+        assert!(message.contains("acme/widgets: /src/widgets/.agents/egregore.toml"), "{message}");
+    }
+}

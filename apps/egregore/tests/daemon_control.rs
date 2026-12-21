@@ -1,0 +1,188 @@
+//! `egregore daemon pause`, `stop`, and `log` against a daemon that serves `swarm.sock`.
+
+mod isolated;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use egregore_contracts::{DaemonPollingState, LogBlock, LogRecord, LogTone};
+use egregore_swarm_core::InMemorySwarmState;
+use egregore_swarm_runtime::daemon_log::LogHub;
+use egregore_swarm_runtime::shutdown::ShutdownSignal;
+use egregore_swarm_server::{SwarmHandle, spawn_swarm_uds_server};
+use tokio::sync::oneshot;
+use tokio::task::LocalSet;
+
+fn scratch_home(label: &str) -> io::Result<PathBuf> {
+    let home = std::env::temp_dir().join(format!("egregore-daemon-control-{label}-{}", std::process::id()));
+    drop(fs::remove_dir_all(&home));
+    fs::create_dir_all(home.join(".run/egregore"))?;
+    Ok(home)
+}
+
+/// What the served daemon holds: its polling state, its log, and its shutdown signal.
+#[derive(Clone)]
+struct Daemon {
+    state: InMemorySwarmState,
+    log_hub: Arc<LogHub>,
+    shutdown: ShutdownSignal,
+}
+
+impl Daemon {
+    fn new() -> Self {
+        Self {
+            state: InMemorySwarmState::new(),
+            log_hub: Arc::new(LogHub::default()),
+            shutdown: ShutdownSignal::detached(),
+        }
+    }
+}
+
+/// Serves `swarm.sock` under `home` for `daemon` until the returned sender is dropped or fired.
+fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, thread::JoinHandle<()>)> {
+    let socket = home.join(".run/egregore/swarm.sock");
+    let (stop, stopped) = oneshot::channel::<()>();
+    let (ready, is_ready) = mpsc::channel();
+    let join = thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime,
+            Err(err) => return drop(ready.send(Err(err.to_string()))),
+        };
+        LocalSet::new().block_on(&runtime, async move {
+            let handle = SwarmHandle {
+                state: daemon.state,
+                log_hub: daemon.log_hub,
+                shutdown: daemon.shutdown,
+                list_terminals: Arc::new(|| Ok(Vec::new())),
+                on_polling_change: None,
+                send_terminal: None,
+                kill_terminal: None,
+                now_epoch_secs: Arc::new(|| 100),
+            };
+            let server = match spawn_swarm_uds_server(&socket, handle) {
+                Ok(server) => server,
+                Err(err) => return drop(ready.send(Err(err.to_string()))),
+            };
+            drop(ready.send(Ok(())));
+            drop(stopped.await);
+            server.shutdown().await;
+        });
+    });
+    is_ready.recv_timeout(Duration::from_secs(10)).map_err(io::Error::other)?.map_err(io::Error::other)?;
+    Ok((stop, join))
+}
+
+fn wait_for(state: &InMemorySwarmState, wanted: DaemonPollingState) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if state.polling_state().is_ok_and(|now| now == wanted) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[test]
+fn daemon_pause_reaches_the_live_daemon_at_once() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("live")?;
+    let daemon = Daemon::new();
+    let state = daemon.state.clone();
+    state.set_polling_state(DaemonPollingState::Polling).map_err(io::Error::other)?;
+    let (stop, join) = serve_swarm(&home, daemon)?;
+    let ledger = home.join("egregore.db").display().to_string();
+
+    // Execute
+    let paused = isolated::egregore(&home).args(["daemon", "pause", "--ledger", &ledger]).output()?;
+    let daemon_paused = wait_for(&state, DaemonPollingState::Paused);
+
+    // Assert
+    assert!(paused.status.success(), "{}", String::from_utf8_lossy(&paused.stderr));
+    assert!(daemon_paused, "the daemon's own state is paused");
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+fn record(text: &str) -> LogRecord {
+    LogRecord {
+        seq: 0,
+        timestamp: "2026-12-19T13:16:00-06:00".to_owned(),
+        verb: "pass".to_owned(),
+        text: text.to_owned(),
+        sentences: vec![text.to_owned()],
+        tone: LogTone::Quiet,
+        block: LogBlock::None,
+        next_pass: None,
+    }
+}
+
+#[test]
+fn daemon_stop_asks_the_live_daemon_to_shut_down() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("stop")?;
+    let daemon = Daemon::new();
+    let shutdown = daemon.shutdown.clone();
+    let (stop, join) = serve_swarm(&home, daemon)?;
+
+    // Execute
+    let stopped = isolated::egregore(&home).args(["daemon", "stop"]).output()?;
+
+    // Assert
+    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+    assert!(shutdown.requested(), "the daemon was asked to stop");
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn daemon_log_prints_the_latest_records_the_daemon_holds() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("log")?;
+    let daemon = Daemon::new();
+    for text in ["Pass one.", "Pass two.", "Pass three."] {
+        daemon.log_hub.publish(record(text));
+    }
+    let (stop, join) = serve_swarm(&home, daemon)?;
+
+    // Execute
+    let logged = isolated::egregore(&home).args(["daemon", "log", "--limit", "2"]).output()?;
+
+    // Assert
+    assert!(logged.status.success(), "{}", String::from_utf8_lossy(&logged.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&logged.stdout),
+        "2026-12-19T13:16:00-06:00 pass Pass two.\n2026-12-19T13:16:00-06:00 pass Pass three.\n"
+    );
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn without_a_daemon_stop_succeeds_and_log_fails() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("none")?;
+
+    // Execute
+    let stopped = isolated::egregore(&home).args(["daemon", "stop"]).output()?;
+    let logged = isolated::egregore(&home).args(["daemon", "log"]).output()?;
+
+    // Assert
+    assert!(stopped.status.success());
+    assert_eq!(String::from_utf8_lossy(&stopped.stdout), "No daemon is running.\n");
+    assert!(!logged.status.success());
+    assert_eq!(String::from_utf8_lossy(&logged.stderr), "No daemon is running.\n");
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}

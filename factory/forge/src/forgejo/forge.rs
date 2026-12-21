@@ -1,0 +1,598 @@
+//! Forgejo implementation of [`egregore_factory_rules::ports::CodeForge`].
+
+use std::collections::BTreeMap;
+
+use super::types::*;
+use super::{ForgejoAdapter, PAGE_SIZE};
+use egregore_factory_rules::config::MergeMethod;
+use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::labels::LabelSpec;
+use egregore_factory_rules::ports::{
+    Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
+    ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
+    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
+    PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, StatusVerdict,
+    WatchedTargets,
+};
+
+use crate::http::TransportResult as _;
+
+/// A branch protection cannot pin a status to a CI app on Forgejo, so the check is reported as CI-only, which the daemon
+/// enforces by trusting only the maintainer's status at merge time.
+const CI_ONLY: bool = true;
+const CI_WORKFLOW: &str = "CI";
+const AUTO_MERGE_UNSUPPORTED: &str = "Forgejo exposes no auto-merge field, so it cannot be disabled";
+
+impl CodeForge for ForgejoAdapter {
+    fn repo_id(&self) -> &RepoId {
+        &self.repo
+    }
+
+    fn authenticated_actor(&self) -> Result<AuthenticatedActor> {
+        let user: ForgejoUser = self.rest_get("/user")?;
+        Ok(AuthenticatedActor { login: user.login, is_bot: false })
+    }
+
+    fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()> {
+        self.post_comment(number, body)
+    }
+
+    fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
+        let raw: ForgejoPullRequest = self.rest_get(&format!("{}/pulls/{number}", self.encoded_repo()))?;
+        let labels = raw.label_names();
+        let head_repo = raw.head.repo_id;
+        let base_repo = raw.base.repo_id;
+        Ok(PullRequest {
+            node_id: raw.number.to_string(),
+            number: raw.number,
+            title: raw.title,
+            body: raw.body.unwrap_or_default(),
+            head_sha: raw.head.sha,
+            head_ref: raw.head.branch,
+            base_ref: raw.base.branch,
+            base_sha: raw.base.sha,
+            author: raw.user.map(|user| user.login).unwrap_or_default(),
+            origin: match (head_repo, base_repo) {
+                (Some(head), Some(base)) if head == base => PullRequestOrigin::SameRepository,
+                _ => PullRequestOrigin::Fork,
+            },
+            labels,
+            auto_merge_enabled: false,
+        })
+    }
+
+    fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
+        Ok(self.open_pull_requests()?.into_iter().find(|pull| pull.head.sha == sha).map(|pull| pull.number))
+    }
+
+    fn dispatch_review_triage(&self, number: u64, head_sha: &str, default_branch: &str) -> Result<()> {
+        let path = format!("{}/actions/workflows/{}/dispatches", self.encoded_repo(), super::TRIAGE_WORKFLOW);
+        let payload = serde_json::json!({
+            "ref": default_branch,
+            "inputs": {
+                "pr_number": number.to_string(),
+                "head_sha": head_sha,
+                "event_name": "workflow_dispatch",
+                "run_url": self.web_page("pulls", number),
+            },
+        });
+        crate::http::require_success("POST", &path, self.post(&path, &payload)?).map(drop)
+    }
+
+    fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
+        let path = format!("{}/pulls/{number}/reviews", self.encoded_repo());
+        let reviews: Vec<ForgejoReview> = self.rest_pages(&path)?;
+        Ok(reviews.into_iter().map(ForgejoReview::into_pr_review).collect())
+    }
+
+    fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
+        let path = format!("{}/issues/{number}/timeline", self.encoded_repo());
+        let timeline: Vec<ForgejoTimeline> = self.rest_pages(&path)?;
+        Ok(timeline
+            .into_iter()
+            .filter(|event| event.kind.as_deref() == Some("label"))
+            .filter_map(|event| {
+                Some(IssueEvent {
+                    event: "labeled".to_owned(),
+                    label: event.label.map(|label| label.name),
+                    actor: event.user.map(|user| user.login),
+                    created_at: event.created_at?,
+                })
+            })
+            .collect())
+    }
+
+    fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>> {
+        Ok(self.head_ci_run(sha)?.map(|run| CiRun {
+            conclusion: run.conclusion().map(str::to_owned),
+            created_at: run.created.unwrap_or_default(),
+        }))
+    }
+
+    fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
+        let encoded = crate::http::encode_path_segment(branch);
+        let path = format!("{}/actions/runs?ref={encoded}&limit={PAGE_SIZE}", self.encoded_repo());
+        let Some(runs) = self.rest_get_optional::<ForgejoActionRuns>(&path)? else {
+            return Ok(None);
+        };
+        let latest = runs
+            .workflow_runs
+            .into_iter()
+            .filter(|run| run.conclusion().is_some())
+            .max_by_key(ForgejoActionRun::created_epoch_secs);
+        Ok(latest.filter(|run| run.conclusion() != Some("success")).and_then(|run| run.html_url))
+    }
+
+    fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
+        let path = format!("{}/actions/runs?status=failure&limit={PAGE_SIZE}", self.encoded_repo());
+        let Some(runs) = self.rest_get_optional::<ForgejoActionRuns>(&path)? else {
+            return Ok(Vec::new());
+        };
+        Ok(runs
+            .workflow_runs
+            .into_iter()
+            .filter(ForgejoActionRun::is_triage_run)
+            .map(|run| {
+                let pull_requests = run.pull_request_number().into_iter().collect();
+                let created_at_epoch_secs = run.created_epoch_secs();
+                FailedTriageRun {
+                    id: run.id,
+                    url: run.html_url.unwrap_or_default(),
+                    head_sha: run.commit_sha.unwrap_or_default(),
+                    event: run.event.unwrap_or_default(),
+                    display_title: run.title.unwrap_or_default(),
+                    pull_requests,
+                    created_at_epoch_secs,
+                }
+            })
+            .collect())
+    }
+
+    /// Returns `None`: Forgejo serves a run's logs as an archive, which the adapter does not read.
+    fn first_error_line(&self, _run_id: u64) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// Returns no logs: Forgejo serves a run's logs as an archive, which the adapter does not read.
+    fn failed_job_logs(&self, _run_id: u64) -> Result<Vec<JobLog>> {
+        Ok(Vec::new())
+    }
+
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
+        let pulls = self.pull_requests_for_branch(branch)?;
+        let Some(pull) = crate::http::open_or_newest(pulls, |pull| pull.state == "open") else {
+            return Ok(None);
+        };
+        let state = if pull.is_merged() {
+            let merge_commit_sha = pull.merge_commit_sha.unwrap_or(pull.head.sha);
+            BranchPullRequestState::Merged { merge_commit_sha }
+        } else if pull.state == "closed" {
+            BranchPullRequestState::Closed
+        } else {
+            BranchPullRequestState::Open
+        };
+        Ok(Some(BranchPullRequest { number: pull.number, base_ref: pull.base.branch, state }))
+    }
+
+    fn branch_head_sha(&self, branch: &str) -> Result<String> {
+        let path = format!("{}/branches/{}", self.encoded_repo(), crate::http::encode_path_segment(branch));
+        let branch: ForgejoBranch = self.rest_get(&path)?;
+        Ok(branch.commit.id)
+    }
+
+    fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool> {
+        // A comparison from `descendant` to `ancestor` has no commits only when `ancestor` is reachable from
+        // `descendant`.
+        let path = format!("{}/compare/{descendant}...{ancestor}", self.encoded_repo());
+        let comparison: ForgejoCompare = self.rest_get(&path)?;
+        Ok(comparison.total_commits == 0)
+    }
+
+    fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
+        let path = format!("{}/pulls/{number}/merge", self.encoded_repo());
+        let payload = serde_json::json!({
+            "Do": merge_method(method),
+            "head_commit_id": head_sha,
+        });
+        // Forgejo refuses a merge whose named head is no longer the pull request's head.
+        crate::http::read_head_guarded("POST", &path, self.post(&path, &payload)?, Some(409))
+    }
+
+    fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("{}/pulls/{number}/update", self.encoded_repo());
+        crate::http::read_head_guarded("POST", &path, self.post(&path, &serde_json::json!({}))?, Some(409))
+    }
+
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
+        let path = format!("{}/pulls/{number}", self.encoded_repo());
+        let _: ForgejoPullRequest = self.rest_patch(&path, &serde_json::json!({ "base": base }))?;
+        Ok(())
+    }
+
+    fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
+        let mut open = Vec::new();
+        for pull in self.open_pull_requests()? {
+            let review_triage = self.latest_status_verdict(&pull.head.sha)?;
+            let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
+            let head_sha = pull.head.sha.clone();
+            let head_sha_for_ci = pull.head.sha.clone();
+            let head_ref = pull.head.branch.clone();
+            let labels = pull.label_names();
+            open.push(OpenPullRequest {
+                number: pull.number,
+                approval: if self.maintainer_approved(pull.number, &head_sha_for_ci)? {
+                    Approval::Maintainer
+                } else {
+                    Approval::None
+                },
+                title: pull.title,
+                head_sha,
+                head_ref,
+                base_ref: pull.base.branch,
+                labels,
+                ci: self.head_ci(&head_sha_for_ci)?,
+                review_triage,
+                body: pull.body.unwrap_or_default(),
+                label_actors: Vec::new(),
+                mergeable: mergeability(pull.mergeable),
+                unresolved_threads: passed && self.has_unresolved_threads(pull.number)?,
+            });
+        }
+        Ok(open)
+    }
+
+    fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
+        let mut comments = Vec::new();
+        for &number in &watched.pull_requests {
+            comments.extend(self.pull_request_comments(since, number)?);
+        }
+        for &number in &watched.issues {
+            comments.extend(self.issue_thread_comments(since, CommentTarget::Issue(number))?);
+        }
+        let mut writes = BTreeMap::new();
+        let mut out = Vec::with_capacity(comments.len());
+        for (author, row) in comments {
+            let author_can_write = crate::http::cached(&mut writes, &author, |login| self.can_write(login))?;
+            out.push(ForgeComment {
+                id: row.id,
+                kind: row.kind,
+                target: row.target,
+                author,
+                author_can_write,
+                body: row.body,
+                url: row.url,
+                created_at_epoch_secs: row.created_at_epoch_secs,
+                location: row.location,
+            });
+        }
+        Ok(out)
+    }
+
+    fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
+        let path = format!("{}/pulls?state=closed", self.encoded_repo());
+        let pulls: Vec<ForgejoPullRequest> = self.rest_pages(&path)?;
+        Ok(pulls
+            .into_iter()
+            .filter_map(|pull| {
+                let ended = if pull.is_merged() { &pull.merged_at } else { &pull.closed_at };
+                let closed_at_epoch_secs =
+                    ended.as_deref().and_then(crate::http::parse_rfc3339_epoch_secs).filter(|at| *at >= since)?;
+                let labels = pull.label_names();
+                let merged = pull.is_merged();
+                Some(ClosedPullRequest {
+                    number: pull.number,
+                    head_ref: pull.head.branch,
+                    base_ref: pull.base.branch,
+                    labels,
+                    merged,
+                    closed_at_epoch_secs,
+                    body: pull.body.unwrap_or_default(),
+                })
+            })
+            .collect())
+    }
+
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
+        self.latest_status(sha, context)?.map(ForgejoCommitStatus::into_commit_status).transpose()
+    }
+
+    fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
+        let path = format!("{}/pulls", self.encoded_repo());
+        let payload = serde_json::json!({
+            "title": draft.title,
+            "body": draft.body,
+            "head": draft.head_branch,
+            "base": draft.base_branch,
+        });
+        let created: ForgejoCreatedPullRequest = self.rest_post(&path, &payload)?;
+        if !self.current_user()?.eq_ignore_ascii_case(&self.maintainer) {
+            let reviewers = format!("{}/pulls/{}/requested_reviewers", self.encoded_repo(), created.number);
+            let _: serde_json::Value =
+                self.rest_post(&reviewers, &serde_json::json!({ "reviewers": [self.maintainer] }))?;
+        }
+        Ok(CreatedPullRequest { number: created.number, url: created.html_url })
+    }
+
+    fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
+        let path = format!("{}/statuses/{}", self.encoded_repo(), request.sha);
+        let payload = serde_json::json!({
+            "context": request.context,
+            "description": request.description,
+            "state": crate::forgejo::types::status_state(request.conclusion),
+            "target_url": request.target_url,
+        });
+        let _: ForgejoCommitStatus = self.rest_post(&path, &payload)?;
+        Ok(())
+    }
+
+    fn branch_rulesets(&self, branch: &str) -> Result<Vec<BranchRuleset>> {
+        let protections: Vec<ForgejoBranchProtection> =
+            self.rest_pages(&format!("{}/branch_protections", self.encoded_repo()))?;
+        Ok(protections
+            .into_iter()
+            .filter(|protection| protection.matches_branch(branch))
+            .map(|protection| BranchRuleset {
+                id: protection.rule().map_or(0, rule_id),
+                name: protection.rule().unwrap_or(branch).to_owned(),
+                required_checks: required_checks(&protection),
+                bypassers: bypassers(&protection),
+            })
+            .collect())
+    }
+
+    fn add_merge_rule(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()> {
+        let protections: Vec<ForgejoBranchProtection> =
+            self.rest_pages(&format!("{}/branch_protections", self.encoded_repo()))?;
+        let protection = protections
+            .iter()
+            .find(|protection| protection.rule().is_some_and(|rule| rule_id(rule) == ruleset_id))
+            .ok_or_else(|| Error::Forge(format!("Forgejo branch protection {ruleset_id} was not found")))?;
+        let Some(rule) = protection.rule() else {
+            return Err(Error::Forge("Forgejo branch protection carries no rule name".to_owned()));
+        };
+        let mut contexts = protection.status_check_contexts.clone();
+        if !contexts.contains(&check.context) {
+            contexts.push(check.context.clone());
+        }
+        let path = format!("{}/branch_protections/{}", self.encoded_repo(), crate::http::encode_path_segment(rule));
+        let payload = serde_json::json!({
+            "enable_status_check": true,
+            "status_check_contexts": contexts,
+            "apply_to_admins": false,
+        });
+        let _: ForgejoBranchProtection = self.rest_patch(&path, &payload)?;
+        Ok(())
+    }
+
+    fn create_merge_rule(&self, _name: &str, branch: &str, check: &RequiredCheck) -> Result<String> {
+        let path = format!("{}/branch_protections", self.encoded_repo());
+        // Forgejo names a protection by the branch pattern it applies to; it has no separate display name.
+        let payload = serde_json::json!({
+            "branch_name": branch,
+            "rule_name": branch,
+            "enable_status_check": true,
+            "status_check_contexts": [check.context],
+            "enable_push": false,
+            "apply_to_admins": false,
+        });
+        let _: ForgejoBranchProtection = self.rest_post(&path, &payload)?;
+        Ok(branch.to_owned())
+    }
+
+    fn environment_secret_names(&self, _environment: &str) -> Result<Option<Vec<String>>> {
+        let secrets: Vec<ForgejoSecret> = self.rest_pages(&format!("{}/actions/secrets", self.encoded_repo()))?;
+        Ok(Some(secrets.into_iter().map(|secret| secret.name).collect()))
+    }
+
+    fn disable_auto_merge(&self, _pr_node_id: &str) -> Result<()> {
+        Err(Error::Forge(AUTO_MERGE_UNSUPPORTED.to_owned()))
+    }
+
+    fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
+        let labels: Vec<ForgejoLabel> = self.rest_pages(&format!("{}/labels", self.encoded_repo()))?;
+        Ok(labels
+            .into_iter()
+            .map(|label| RemoteLabel {
+                name: label.name,
+                color: label.color.unwrap_or_default().trim_start_matches('#').to_owned(),
+                description: label.description,
+            })
+            .collect())
+    }
+
+    fn create_label(&self, spec: LabelSpec) -> Result<()> {
+        let path = format!("{}/labels", self.encoded_repo());
+        let payload = serde_json::json!({
+            "name": spec.name,
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+        });
+        let _: ForgejoLabel = self.rest_post(&path, &payload)?;
+        Ok(())
+    }
+
+    fn update_label(&self, spec: LabelSpec) -> Result<()> {
+        let id =
+            self.label_ids(&[spec.name.as_str()])?.into_iter().next().ok_or_else(|| {
+                Error::Tracker(format!("Forgejo repository {} has no label `{}`", self.repo, spec.name))
+            })?;
+        let path = format!("{}/labels/{id}", self.encoded_repo());
+        let payload = serde_json::json!({
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+        });
+        let _: ForgejoLabel = self.rest_patch(&path, &payload)?;
+        Ok(())
+    }
+}
+
+impl ForgejoAdapter {
+    fn post(&self, path: &str, payload: &serde_json::Value) -> Result<crate::http::Response> {
+        let url = format!("{}{path}", self.api_base_url);
+        self.apply_headers(self.agent.post(&url)).send_json(payload).transport()
+    }
+
+    fn open_pull_requests(&self) -> Result<Vec<ForgejoPullRequest>> {
+        self.rest_pages(&format!("{}/pulls?state=open", self.encoded_repo()))
+    }
+
+    fn pull_requests_for_branch(&self, branch: &str) -> Result<Vec<ForgejoPullRequest>> {
+        let pulls: Vec<ForgejoPullRequest> = self.rest_pages(&format!("{}/pulls?state=all", self.encoded_repo()))?;
+        Ok(pulls.into_iter().filter(|pull| pull.head.branch == branch).collect())
+    }
+
+    fn head_ci(&self, sha: &str) -> Result<HeadCi> {
+        // Forgejo's `head_sha` filter does not match a pull request run's commit, so filter here.
+        let runs = self
+            .rest_get_optional::<ForgejoActionRuns>(&format!(
+                "{}/actions/runs?event=pull_request&limit={PAGE_SIZE}",
+                self.encoded_repo()
+            ))?
+            .unwrap_or_default();
+        let mine: Vec<&ForgejoActionRun> =
+            runs.workflow_runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
+        let completed =
+            mine.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs()).copied();
+        let unfinished =
+            mine.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs()).copied();
+        match completed.and_then(ForgejoActionRun::conclusion) {
+            Some("success") => Ok(HeadCi::Passed),
+            Some("failure" | "cancelled") => {
+                let run = completed.ok_or_else(|| Error::Forge("completed CI run vanished".to_owned()))?;
+                let has_newer_run =
+                    unfinished.is_some_and(|later| later.created_epoch_secs() > run.created_epoch_secs());
+                Ok(HeadCi::Failed(CiFailure {
+                    workflow_name: CI_WORKFLOW.to_owned(),
+                    run_url: run.html_url.clone().unwrap_or_default(),
+                    run_id: None,
+                    failed_at_epoch_secs: run.created_epoch_secs(),
+                    has_newer_run,
+                }))
+            }
+            Some(other) => Ok(HeadCi::Other(other.to_owned())),
+            None if unfinished.is_some() => Ok(HeadCi::Unfinished),
+            None if self.has_ci_workflow()? => Ok(HeadCi::Unfinished),
+            None => Ok(HeadCi::Passed),
+        }
+    }
+
+    /// Returns whether the maintainer approved `head_sha` on pull request `number`, with the review still standing.
+    fn maintainer_approved(&self, number: u64, head_sha: &str) -> Result<bool> {
+        let reviews: Vec<ForgejoReview> =
+            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
+        Ok(reviews.into_iter().any(|review| {
+            review.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(&self.maintainer))
+                && review.state.eq_ignore_ascii_case("APPROVED")
+                && review.dismissed != Some(true)
+                && review.stale != Some(true)
+                && review.commit_id.as_deref() == Some(head_sha)
+        }))
+    }
+
+    fn has_unresolved_threads(&self, number: u64) -> Result<bool> {
+        let path = format!("{}/pulls/{number}/comments", self.encoded_repo());
+        let comments: Vec<ForgejoReviewComment> = self.rest_pages(&path)?;
+        Ok(comments.iter().any(|comment| comment.resolver.is_none()))
+    }
+
+    fn pull_request_comments(&self, since: u64, number: u64) -> Result<Vec<(String, ForgejoCommentRow)>> {
+        let mut comments = self.issue_thread_comments(since, CommentTarget::PullRequest(number))?;
+        let web_page = self.web_page("pulls", number);
+        let inline: Vec<ForgejoReviewComment> =
+            self.rest_pages(&format!("{}/pulls/{number}/comments", self.encoded_repo()))?;
+        for comment in inline {
+            if comment_epoch(&comment.created_at) < since {
+                continue;
+            }
+            let view = comment.into_comment(CommentTarget::PullRequest(number), &web_page)?;
+            comments.push((view.author, view.comment));
+        }
+        let reviews: Vec<ForgejoReview> =
+            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
+        for review in reviews {
+            let Some(body) = review.body.as_deref().map(str::trim).filter(|body| !body.is_empty()) else {
+                continue;
+            };
+            let created_at_epoch_secs = review.submitted_at.as_deref().map(comment_epoch).unwrap_or(0);
+            if created_at_epoch_secs < since {
+                continue;
+            }
+            let row = ForgejoCommentRow {
+                kind: CommentKind::Review,
+                target: CommentTarget::PullRequest(number),
+                id: review.id,
+                body: body.to_owned(),
+                url: web_page.clone(),
+                created_at_epoch_secs,
+                location: None,
+            };
+            comments.push((review.user.map(|user| user.login).unwrap_or_default(), row));
+        }
+        Ok(comments)
+    }
+
+    fn issue_thread_comments(&self, since: u64, target: CommentTarget) -> Result<Vec<(String, ForgejoCommentRow)>> {
+        let (number, web_page) = match target {
+            CommentTarget::PullRequest(number) => (number, self.web_page("pulls", number)),
+            CommentTarget::Issue(number) => (number, self.web_page("issues", number)),
+        };
+        let comments = self.raw_issue_comments(number)?;
+        Ok(comments
+            .into_iter()
+            .filter(|comment| comment_epoch(&comment.created_at) >= since)
+            .map(|comment| {
+                let row = ForgejoCommentRow {
+                    kind: CommentKind::Comment,
+                    target,
+                    id: comment.id,
+                    body: comment.body.unwrap_or_default(),
+                    url: comment.html_url.unwrap_or_else(|| web_page.clone()),
+                    created_at_epoch_secs: comment_epoch(&comment.created_at),
+                    location: None,
+                };
+                (comment.user.map(|user| user.login).unwrap_or_default(), row)
+            })
+            .collect())
+    }
+}
+
+/// Returns a stable identifier for a branch protection, since Forgejo's protection carries no numeric ID.
+pub(super) fn rule_id(rule: &str) -> u64 {
+    rule.bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+fn merge_method(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "merge",
+        MergeMethod::Squash => "squash",
+        MergeMethod::Rebase => "rebase",
+    }
+}
+
+pub(super) fn mergeability(mergeable: Option<bool>) -> Mergeability {
+    match mergeable {
+        Some(true) => Mergeability::Clean,
+        Some(false) => Mergeability::Conflicting,
+        None => Mergeability::Unknown,
+    }
+}
+
+fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
+    if !protection.enable_status_check {
+        return Vec::new();
+    }
+    protection
+        .status_check_contexts
+        .iter()
+        .map(|context| RequiredCheck { context: context.clone(), ci_only: CI_ONLY })
+        .collect()
+}
+
+fn bypassers(protection: &ForgejoBranchProtection) -> Vec<Bypasser> {
+    if protection.apply_to_admins == Some(true) { Vec::new() } else { vec![Bypasser::RepositoryAdmin] }
+}
+
+fn comment_epoch(created_at: &str) -> u64 {
+    crate::http::parse_rfc3339_epoch_secs(created_at).unwrap_or(0)
+}

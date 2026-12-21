@@ -1,0 +1,21 @@
+//! CLI subcommand handlers organized by noun/workflow.
+
+pub(crate) mod board;
+pub(crate) mod brief;
+pub(crate) mod config;
+pub(crate) mod daemon;
+pub(crate) mod diagnose;
+pub(crate) mod graph;
+pub(crate) mod hook;
+pub(crate) mod issue;
+pub(crate) mod lint;
+pub(crate) mod pr;
+pub(crate) mod snag;
+pub(crate) mod spec;
+pub(crate) mod status;
+pub(crate) mod sync;
+pub(crate) mod tally;
+pub(crate) mod token;
+pub(crate) mod triage;
+pub(crate) mod update;
+pub(crate) mod workspace;

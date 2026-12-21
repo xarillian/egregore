@@ -7,7 +7,7 @@
       "additionalProperties": false,
       "description": "What each agent role receives on top of the baseline. Paths are relative to the repository root.",
       "properties": {
-        "demiurge": {
+        "aeon": {
           "additionalProperties": false,
           "description": "What one role receives on top of the baseline.",
           "properties": {
@@ -864,7 +864,7 @@
             "/simplify",
             "/code-review medium"
           ],
-          "description": "Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs a demiurge.",
+          "description": "Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon.",
           "items": {
             "type": "string"
           },
@@ -987,7 +987,7 @@
         },
         "review_minutes": {
           "default": 15,
-          "description": "Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.",
+          "description": "Minutes the spec hand-over waits for the aeon's review before it proceeds without one.",
           "format": "uint64",
           "minimum": 0,
           "type": [

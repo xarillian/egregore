@@ -1,0 +1,810 @@
+//! Draws the model into the terminal's cells: the head, the swappable slot widget, the active panel (log or board),
+//! and the key hints.
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Line;
+
+use crate::board::{
+    BoardAttachment, BoardAttachmentKind, BoardStatus, BoardThreadDetail, BoardUrgency, Panel, SlotContext, SlotWidget,
+};
+use crate::composition::{Composition, Shown};
+use crate::geometry::{Areas, Cell, Geometry, MILLI};
+use crate::graph::{GraphViewState, render_graph};
+use crate::keys::{HINTS_WIDTH, hints};
+use crate::log::{LogLine, Tone, clock};
+use crate::model::{Model, Phase, Prompt, Screen, StepState};
+use egregore_contracts::DaemonPollingState;
+use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, Rgb, WORKSHOP_GOLD};
+use egregore_style::probe::Images;
+use egregore_style::text::TextStyles;
+
+/// Marks the active selection or running startup step.
+const IN_HAND: &str = "▌";
+/// Columns from a log line's start to its text.
+const LOG_TEXT: u16 = 18;
+/// The most diff lines a file request shows under each file.
+const DIFF_ROWS: usize = 12;
+/// Height reserved for the compact default slot widget above the main panel.
+const SLOT_ROWS: u16 = 4;
+
+/// How the interface draws: its mode, whether the composition is an image behind the text, and the cell size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Look {
+    pub(crate) mode: Mode,
+    pub(crate) images: Images,
+    pub(crate) cell: Cell,
+}
+
+/// Whether the text areas sit around the composition, or the pane is too small and the text covers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    Composition,
+    Compact,
+}
+
+/// The rectangles the screen is laid out in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    main: Rect,
+    keys: Rect,
+    slot: Rect,
+    fit: Fit,
+}
+
+impl Layout {
+    fn of(look: &Look, cols: u16, rows: u16) -> Self {
+        let geometry = Geometry::new(u32::from(cols) * look.cell.width, u32::from(rows) * look.cell.height);
+        let wide = u32::from(cols) > 3 * u32::from(rows);
+        let areas = Areas::new(&geometry, look.cell, cols, rows, if wide { 0 } else { 72 });
+        let main_rows = rows.saturating_sub(2).saturating_sub(areas.log_row);
+        let keys = Rect::new(areas.log_col, rows.saturating_sub(1), areas.log_width, 1);
+        if wide {
+            let main_width = areas.log_width.saturating_sub(48).min(96);
+            let slot_col = areas.log_col + main_width + 6;
+            let slot = Rect::new(slot_col, 1, cols.saturating_sub(slot_col + 3), rows.saturating_sub(3));
+            let layout = Self {
+                main: Rect::new(areas.log_col, areas.log_row, main_width, main_rows),
+                keys,
+                slot,
+                fit: Fit::Composition,
+            };
+            return if main_width >= 40 && slot.width >= 30 && main_rows >= 6 {
+                layout
+            } else {
+                Self::compact(cols, rows)
+            };
+        }
+        let slot_rows = areas.log_row.saturating_sub(6).min(SLOT_ROWS + 2);
+        let slot_width = areas.before_bar(4 + slot_rows.min(22), 3).min(96);
+        let layout = Self {
+            main: Rect::new(areas.log_col, areas.log_row, areas.log_width, main_rows),
+            keys,
+            slot: Rect::new(3, 4, slot_width, slot_rows),
+            fit: Fit::Composition,
+        };
+        if areas.log_width >= 40 && slot_width >= 30 && main_rows >= 6 {
+            return layout;
+        }
+        Self::stacked(&areas, cols, rows).unwrap_or_else(|| Self::compact(cols, rows))
+    }
+
+    fn stacked(areas: &Areas, cols: u16, rows: u16) -> Option<Self> {
+        const LEFT: u16 = 3;
+        const TOP: u16 = 4;
+        let width_at = |row: u16| areas.before_bar(row, LEFT).min(cols.saturating_sub(LEFT * 2)).min(96);
+        let last = (TOP..rows.saturating_sub(1)).take_while(|row| width_at(*row) >= HINTS_WIDTH).last()?;
+        let room = last.checked_sub(TOP)?;
+        if room < 12 {
+            return None;
+        }
+        let slot_rows = SLOT_ROWS.min(room / 3);
+        let main_top = TOP + slot_rows + 1;
+        let main_rows = last.saturating_sub(main_top + 1);
+        Some(Self {
+            slot: Rect::new(LEFT, TOP, width_at(TOP + slot_rows), slot_rows),
+            main: Rect::new(LEFT, main_top, width_at(main_top + main_rows), main_rows),
+            keys: Rect::new(LEFT, last, width_at(last), 1),
+            fit: Fit::Composition,
+        })
+    }
+
+    fn compact(cols: u16, rows: u16) -> Self {
+        let width = cols.saturating_sub(4);
+        let slot_rows = SLOT_ROWS.min(rows.saturating_sub(8));
+        let main_top = 4 + slot_rows + 1;
+        Self {
+            slot: Rect::new(2, 4, width, slot_rows),
+            main: Rect::new(2, main_top, width, rows.saturating_sub(main_top + 2)),
+            keys: Rect::new(2, rows.saturating_sub(1), width, 1),
+            fit: Fit::Compact,
+        }
+    }
+}
+
+/// Draws `model` over the whole of `area`, returning whether the composition shows and the clickable board link rect.
+pub(crate) fn draw(
+    model: &Model,
+    look: &Look,
+    composition: &Composition,
+    slot_widget: &dyn SlotWidget,
+    area: Rect,
+    buf: &mut Buffer,
+) -> (Shown, Option<Rect>) {
+    let mut canvas = Canvas { buf, area, look: *look, styles: TextStyles::of(look.mode) };
+    canvas.fill(area, look.mode.ground());
+    if model.screen == Screen::Config {
+        let config = Rect::new(3, 1, area.width.saturating_sub(6), area.height.saturating_sub(3));
+        canvas.config(config, model);
+        canvas.keys(Rect::new(3, area.height.saturating_sub(1), config.width, 1), model);
+        return (Shown::No, None);
+    }
+    let layout = Layout::of(look, area.width, area.height);
+    if layout.fit == Fit::Composition && look.images == Images::TextOnly {
+        canvas.composition_in_cells(composition);
+    }
+    canvas.head(model);
+    let link_rect = if model.phase == Phase::Running {
+        let ctx = SlotContext {
+            unread_posts: model.unread(),
+            working_agents: model.agents.working,
+            waiting_agents: model.agents.waiting,
+            aeon: &model.aeon,
+            mode: look.mode,
+        };
+        let rect = slot_widget.render(layout.slot, &ctx, canvas.buf);
+        match model.panel {
+            Panel::Log => canvas.log(layout.main, model),
+            Panel::Board => canvas.board(layout.main, model),
+            Panel::Graph => render_graph(
+                layout.main,
+                GraphViewState {
+                    graphs: &model.graphs,
+                    project_idx: model.graph_project,
+                    selected: model.graph_selected,
+                    scroll_x: model.graph_scroll_x,
+                    scroll_y: model.graph_scroll_y,
+                    mode: look.mode,
+                },
+                canvas.buf,
+            ),
+        }
+        rect
+    } else {
+        canvas.steps(layout.main, model);
+        None
+    };
+    canvas.keys(layout.keys, model);
+    (if layout.fit == Fit::Composition { Shown::Yes } else { Shown::No }, link_rect)
+}
+
+/// One screen row of the log: a line's first wrapped row with its time and verb, a continuation row, or a blank.
+enum LogRow<'a> {
+    First(&'a LogLine, String),
+    Rest(&'a LogLine, String),
+    Gap,
+}
+
+const PASS_OPENS: &str = "pass";
+
+/// Returns the last `height` rows of the log shown above `model.log_back`, wrapping only the lines that reach them.
+///
+/// A gap opens above a line that wraps, follows a line that wraps, or opens a pass, but never above the oldest line.
+fn log_rows(model: &Model, text_width: usize, height: usize) -> Vec<LogRow<'_>> {
+    let shown = model.log.len().saturating_sub(model.log_back);
+    let mut newest_first =
+        model.log.iter().take(shown).rev().map(|line| (line, wrap(&line.text, text_width))).peekable();
+    let mut rows = Vec::new();
+    while rows.len() < height
+        && let Some((line, wrapped)) = newest_first.next()
+    {
+        let wraps = wrapped.len() > 1;
+        let mut wrapped = wrapped.into_iter();
+        let first = wrapped.next().unwrap_or_default();
+        rows.extend(wrapped.rev().map(|rest| LogRow::Rest(line, rest)));
+        rows.push(LogRow::First(line, first));
+        let gap = newest_first.peek().is_some_and(|(_, before)| wraps || before.len() > 1 || line.verb == PASS_OPENS);
+        if gap {
+            rows.push(LogRow::Gap);
+        }
+    }
+    rows.truncate(height);
+    rows.reverse();
+    rows
+}
+
+struct Canvas<'a> {
+    buf: &'a mut Buffer,
+    area: Rect,
+    look: Look,
+    styles: TextStyles,
+}
+
+impl Canvas<'_> {
+    fn put(&mut self, x: u16, y: u16, text: &str, style: Style, width: u16) -> u16 {
+        if y >= self.area.bottom() || x >= self.area.right() || width == 0 {
+            return x;
+        }
+        let room = usize::from(width.min(self.area.right() - x));
+        if Line::from(text).width() <= room {
+            return self.buf.set_stringn(x, y, text, room, style).0;
+        }
+        let end = self.buf.set_stringn(x, y, text, room.saturating_sub(1), style).0;
+        self.buf.set_stringn(end, y, "…", 1, style).0
+    }
+
+    fn fill(&mut self, rect: Rect, colour: Rgb) {
+        let rect = rect.intersection(self.area);
+        self.buf.set_style(rect, Style::new().bg(colour.color()));
+    }
+
+    fn composition_in_cells(&mut self, composition: &Composition) {
+        self.fill(self.area, self.look.mode.ground());
+        let cell = self.look.cell;
+        let geometry =
+            Geometry::new(u32::from(self.area.width) * cell.width, u32::from(self.area.height) * cell.height);
+        for y in 0..self.area.height {
+            for x in 0..self.area.width {
+                let centre = |at: u16, size: u32| (i64::from(at) * i64::from(size) + i64::from(size) / 2) * MILLI;
+                if let Some(colour) = composition.band_at(&geometry, centre(x, cell.width), centre(y, cell.height)) {
+                    self.fill(Rect::new(x, y, 1, 1), colour);
+                }
+            }
+        }
+    }
+
+    fn head(&mut self, model: &Model) {
+        let status = match (model.phase, model.polling) {
+            (Phase::Initializing, _) => "[egregore: initializing]".to_owned(),
+            (Phase::Starting, _) => "starting".to_owned(),
+            (Phase::Running, DaemonPollingState::Paused) => "paused".to_owned(),
+            (Phase::Running, DaemonPollingState::Polling) => model
+                .next_pass
+                .as_deref()
+                .map_or_else(|| "polling".to_owned(), |at| format!("polling · next pass {}", clock(at))),
+        };
+        self.put(3, 1, "egregore", self.styles.bold, 40);
+        self.put(3, 2, &status, self.styles.quiet, 60);
+    }
+
+    fn steps(&mut self, rect: Rect, model: &Model) {
+        let first = model.steps.len().saturating_sub(usize::from(rect.height));
+        for (row, step) in (rect.y..).zip(model.steps.iter().skip(first)) {
+            self.put(rect.x, row, &step.label, self.styles.quiet, 9);
+            let (text, style) = match step.state {
+                StepState::Running => {
+                    self.put(rect.x.saturating_sub(1), row, IN_HAND, Style::new().fg(WORKSHOP_GOLD.color()), 1);
+                    (format!("{} …", step.text), self.styles.ink)
+                }
+                StepState::Done => (step.text.clone(), self.styles.ink),
+                StepState::Warning => {
+                    self.put(rect.x.saturating_sub(1), row, "!", self.styles.red, 1);
+                    (step.text.clone(), self.styles.red)
+                }
+            };
+            self.put(rect.x + 10, row, &text, style, rect.width.saturating_sub(10));
+        }
+    }
+
+    fn log(&mut self, rect: Rect, model: &Model) {
+        let mut rect = rect;
+        if model.log_back > 0 && rect.height > 0 {
+            rect.height -= 1;
+            let newer = format!("↓ {} newer", model.log_back);
+            self.put(
+                rect.x + LOG_TEXT + 2,
+                rect.bottom(),
+                &newer,
+                self.styles.quiet,
+                rect.width.saturating_sub(LOG_TEXT + 2),
+            );
+        }
+        let rows =
+            log_rows(model, usize::from(rect.width.saturating_sub(LOG_TEXT + 2)).max(8), usize::from(rect.height));
+        for (row, entry) in (rect.y..).zip(rows) {
+            match entry {
+                LogRow::Gap => {}
+                LogRow::First(line, first) => self.log_line(rect, row, line, &first),
+                LogRow::Rest(line, rest) => {
+                    let style = self.text_style(line.tone);
+                    self.put(rect.x + LOG_TEXT + 2, row, &rest, style, rect.width.saturating_sub(LOG_TEXT + 2));
+                }
+            }
+        }
+    }
+
+    fn board(&mut self, rect: Rect, model: &Model) {
+        if rect.height == 0 || rect.width == 0 {
+            return;
+        }
+        if let Some(detail) = &model.open_thread {
+            self.board_thread(rect, detail);
+            return;
+        }
+        self.put(rect.x, rect.y, "board", self.styles.bold, rect.width);
+        let list_top = rect.y + 2;
+        if model.feed.is_empty() {
+            self.put(rect.x, list_top, "no posts", self.styles.quiet, rect.width);
+            return;
+        }
+        let visible = usize::from(rect.bottom().saturating_sub(list_top)).max(1);
+        let start = model.selected.saturating_sub(visible.saturating_sub(1));
+        for (offset, item) in model.feed.iter().enumerate().skip(start).take(visible) {
+            let row = list_top + u16::try_from(offset - start).unwrap_or(0);
+            if offset == model.selected {
+                self.put(rect.x.saturating_sub(1), row, IN_HAND, Style::new().fg(WORKSHOP_GOLD.color()), 1);
+            }
+            let (badge, badge_color) = match item.urgency {
+                BoardUrgency::Urgent => ("!", BAUHAUS_RED),
+                BoardUrgency::Blocking => ("●", BAUHAUS_YELLOW),
+                BoardUrgency::Normal => ("·", CONCRETE),
+            };
+            let after_badge = self.put(rect.x, row, badge, Style::new().fg(badge_color.color()), 2);
+            let board_style = Style::new().fg(BAUHAUS_BLUE.color());
+            let after_board = self.put(after_badge + 1, row, &item.board_id, board_style, 16);
+            let status_tag = if item.status == BoardStatus::Resolved { " [resolved]" } else { "" };
+            let title = format!("{}{status_tag}", item.title);
+            let title_style =
+                if offset == model.selected || item.is_unread() { self.styles.bold } else { self.styles.ink };
+            let unread = if item.is_unread() { "unread · " } else { "" };
+            let tags = hashtags(&item.tags);
+            let tags = if tags.is_empty() { tags } else { format!("{tags} · ") };
+            let meta = if item.unresolved_attachments > 0 {
+                format!("{tags}{unread}{}r · {} open", item.reply_count, item.unresolved_attachments)
+            } else {
+                format!("{tags}{unread}{}r", item.reply_count)
+            };
+            let meta_w = width_of(&meta);
+            let room = rect.right().saturating_sub(after_board + 2 + meta_w);
+            self.put(after_board + 1, row, &title, title_style, room);
+            self.put(rect.right().saturating_sub(meta_w), row, &meta, self.styles.quiet, meta_w);
+        }
+    }
+
+    fn board_thread(&mut self, rect: Rect, detail: &BoardThreadDetail) {
+        let mut y = rect.y;
+        self.put(rect.x, y, &detail.title, self.styles.bold, rect.width);
+        y += 1;
+        let meta = [detail.board_id.clone(), detail.author_id.clone(), hashtags(&detail.tags)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        self.put(rect.x, y, &meta, self.styles.quiet, rect.width);
+        y += 2;
+        if !detail.body.is_empty() {
+            y = self.wrapped(rect.x, y, &detail.body, self.styles.ink, rect.width, 4) + 1;
+        }
+        for att in &detail.attachments {
+            if y >= rect.bottom() {
+                break;
+            }
+            y = self.board_attachment(rect, y, att) + 1;
+        }
+        if !detail.messages.is_empty() && y < rect.bottom() {
+            self.put(rect.x, y, "replies", self.styles.bold, rect.width);
+            y += 1;
+            for msg in &detail.messages {
+                if y >= rect.bottom() {
+                    break;
+                }
+                let indent = if msg.parent_message_id.is_some() { 2 } else { 0 };
+                let line = format!("{}: {}", msg.author_id, msg.body);
+                y = self.wrapped(rect.x + indent, y, &line, self.styles.ink, rect.width.saturating_sub(indent), 2);
+            }
+        }
+    }
+
+    fn board_attachment(&mut self, rect: Rect, y: u16, att: &BoardAttachment) -> u16 {
+        let mut row = y;
+        let label_style = Style::new().fg(BAUHAUS_YELLOW.color()).add_modifier(Modifier::BOLD);
+        match &att.payload {
+            BoardAttachmentKind::Poll { question, options, recommendation, .. } => {
+                self.put(rect.x, row, &format!("poll: {question}"), label_style, rect.width);
+                row += 1;
+                for (idx, opt) in options.iter().enumerate() {
+                    let mark = if opt == recommendation { " (rec)" } else { "" };
+                    let text = format!("  {} {opt}{mark}", idx + 1);
+                    self.put(rect.x, row, &text, self.styles.ink, rect.width);
+                    row += 1;
+                }
+            }
+            BoardAttachmentKind::FileRequest { files } => {
+                self.put(rect.x, row, "file_request:", label_style, rect.width);
+                row += 1;
+                for file in files {
+                    self.put(rect.x, row, &format!("  {}: {}", file.path, file.reason), self.styles.ink, rect.width);
+                    row += 1;
+                    row = self.file_diff(rect, row, file.diff.as_deref());
+                }
+            }
+            BoardAttachmentKind::SpecDraft { spec_id, repo, issue, revision, .. } => {
+                let heading = format!("spec_draft: {repo} {issue} ({spec_id} rev {revision})");
+                self.put(rect.x, row, &heading, label_style, rect.width);
+                row += 1;
+            }
+            BoardAttachmentKind::Note { text, .. } => {
+                row = self.wrapped(rect.x, row, &format!("note: {text}"), self.styles.ink, rect.width, 3);
+            }
+        }
+        if let Some(verdict) = &att.verdict {
+            let text = match &verdict.choice {
+                Some(choice) => format!("  resolved: {:?} ({choice})", verdict.verdict),
+                None => format!("  resolved: {:?}", verdict.verdict),
+            };
+            self.put(rect.x, row, &text, self.styles.quiet, rect.width);
+            row += 1;
+        }
+        row
+    }
+
+    fn config(&mut self, rect: Rect, model: &Model) {
+        for (row, line) in (rect.y..rect.bottom()).zip(model.config.iter().skip(model.config_top)) {
+            let style = match line.trim_start().chars().next() {
+                Some('[') => self.styles.bold,
+                Some('#') => self.styles.quiet,
+                _ => self.styles.ink,
+            };
+            self.put(rect.x, row, line, style, rect.width);
+        }
+    }
+
+    fn text_style(&self, tone: Tone) -> Style {
+        match tone {
+            Tone::Plain => self.styles.ink,
+            Tone::Quiet => self.styles.quiet,
+            Tone::Warning => self.styles.red,
+        }
+    }
+
+    /// Draws a log line's time, verb, and `first` wrapped row of its text.
+    fn log_line(&mut self, rect: Rect, row: u16, line: &LogLine, first: &str) {
+        self.put(rect.x, row, &line.time, self.styles.quiet, 5);
+        let text_style = self.text_style(line.tone);
+        let verb_style = if line.tone == Tone::Quiet { text_style } else { text_style.add_modifier(Modifier::BOLD) };
+        self.put(rect.x + 6, row, &line.verb, verb_style, 9);
+        self.put(rect.x + LOG_TEXT, row, first, text_style, rect.width.saturating_sub(LOG_TEXT));
+    }
+
+    /// Draws a requested file's change under it, removed lines in red and added lines in blue, up to `DIFF_ROWS` lines.
+    fn file_diff(&mut self, rect: Rect, y: u16, diff: Option<&[String]>) -> u16 {
+        let (x, width) = (rect.x + 4, rect.width.saturating_sub(4));
+        let Some(diff) = diff else {
+            self.put(x, y, "carries no content, so an approval writes nothing", self.styles.quiet, width);
+            return y + 1;
+        };
+        let mut row = y;
+        for line in diff.iter().take(DIFF_ROWS) {
+            let style = match line.chars().next() {
+                Some('-') => self.styles.red,
+                Some('+') => Style::new().fg(BAUHAUS_BLUE.color()),
+                _ => self.styles.quiet,
+            };
+            self.put(x, row, line, style, width);
+            row += 1;
+        }
+        if diff.len() > DIFF_ROWS {
+            self.put(x, row, &format!("… {} more lines", diff.len() - DIFF_ROWS), self.styles.quiet, width);
+            row += 1;
+        }
+        row
+    }
+
+    fn wrapped(&mut self, x: u16, y: u16, text: &str, style: Style, width: u16, lines: u16) -> u16 {
+        let mut row = y;
+        for line in wrap(text, usize::from(width)).into_iter().take(usize::from(lines)) {
+            self.put(x, row, &line, style, width);
+            row += 1;
+        }
+        row
+    }
+
+    fn keys(&mut self, rect: Rect, model: &Model) {
+        match &model.prompt {
+            Prompt::Writing(text) => {
+                let end = self.put(rect.x, rect.y, "reply ›", self.styles.quiet, rect.width);
+                self.put(end + 1, rect.y, &format!("{text}▏"), self.styles.bold, rect.width.saturating_sub(9));
+                return;
+            }
+            Prompt::ConfirmStop => {
+                self.put(rect.x, rect.y, "quit egregore? press q to quit", self.styles.red, rect.width);
+                return;
+            }
+            Prompt::None => {}
+        }
+        if let Some(notice) = &model.notice {
+            self.put(rect.x, rect.y, notice, self.styles.red, rect.width);
+            return;
+        }
+        let mut x = rect.x;
+        for (key, what) in hints(model) {
+            x = self.put(x, rect.y, key, self.styles.bold, rect.right().saturating_sub(x));
+            x = self.put(x + 1, rect.y, what, self.styles.quiet, rect.right().saturating_sub(x + 1)) + 2;
+        }
+    }
+}
+
+/// Returns `tags` as `#tag` words.
+fn hashtags(tags: &[String]) -> String {
+    tags.iter().map(|tag| format!("#{tag}")).collect::<Vec<_>>().join(" ")
+}
+
+fn width_of(text: &str) -> u16 {
+    u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
+}
+
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        while word.len() > width {
+            if !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+            }
+            let rest = word.split_off(width);
+            rows.push(word.into_iter().collect());
+            word = rest;
+        }
+        let used = row.chars().count();
+        if used > 0 && used + 1 + word.len() > width {
+            rows.push(std::mem::take(&mut row));
+        }
+        if !row.is_empty() {
+            row.push(' ');
+        }
+        row.extend(word);
+    }
+    if !row.is_empty() || rows.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use super::{LogRow, Look, draw, log_rows};
+    use crate::board::{
+        BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardLinkWidget, BoardRequestedFile, BoardStatus,
+        BoardThreadDetail, BoardUrgency, Panel,
+    };
+    use crate::composition::{Composition, Shown};
+    use crate::geometry::Cell;
+    use crate::log::{LogLine, Tone};
+    use crate::model::{Agents, Model, Snapshot, Update};
+    use egregore_contracts::DaemonPollingState;
+    use egregore_style::palette::{BAUHAUS_YELLOW, Mode};
+    use egregore_style::probe::Images;
+
+    fn running_model(agents: usize) -> Model {
+        let mut model = Model::new();
+        model.start_running("2026-12-13T16:40:00-06:00");
+        model.update(Update::Snapshot(Snapshot {
+            feed: vec![BoardFeedItem {
+                tags: Vec::new(),
+                id: "thr-1".to_owned(),
+                board_id: "acme-app".to_owned(),
+                author_id: "servitor-1".to_owned(),
+                title: "Approve Cargo.toml".to_owned(),
+                status: BoardStatus::Open,
+                urgency: BoardUrgency::Blocking,
+                reply_count: 2,
+                unresolved_attachments: 1,
+                last_activity_at: 100,
+                score: 50.0,
+                read_at: 0,
+            }],
+            agents: Agents { working: agents, waiting: 0 },
+            polling: DaemonPollingState::Polling,
+            now: 3_000,
+            time: "2026-12-13T16:42:00-06:00".to_owned(),
+        }));
+        model.update(Update::Log(LogLine::step("merged", "egregore #1", "16:43", Tone::Plain)));
+        model
+    }
+
+    fn text(buf: &Buffer) -> String {
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Returns each log row as its text, a continuation row with a leading `+`, and a gap as `gap`.
+    fn row_texts(rows: &[LogRow<'_>]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                LogRow::First(_, text) => text.clone(),
+                LogRow::Rest(_, text) => format!("+{text}"),
+                LogRow::Gap => "gap".to_owned(),
+            })
+            .collect()
+    }
+
+    fn logged(lines: &[(&str, &str)]) -> Model {
+        let mut model = Model::new();
+        for (verb, text) in lines {
+            model.update(Update::Log(LogLine::step(verb, text, "16:43", Tone::Plain)));
+        }
+        model
+    }
+
+    #[test]
+    fn a_gap_left_by_a_wrapped_line_above_the_window_stays_at_its_top() {
+        // Setup
+        let model = logged(&[("merged", "aaaa bbbb cccc"), ("merged", "b"), ("merged", "c")]);
+
+        // Execute
+        let by_height: Vec<Vec<String>> = [2, 3, 4, 10].map(|height| row_texts(&log_rows(&model, 8, height))).into();
+
+        // Assert
+        assert_eq!(by_height[0], ["b", "c"]);
+        assert_eq!(by_height[1], ["gap", "b", "c"], "the line above wrapped, so a gap still opens over b");
+        assert_eq!(by_height[2], ["+cccc", "gap", "b", "c"]);
+        assert_eq!(by_height[3], ["aaaa", "+bbbb", "+cccc", "gap", "b", "c"], "no gap opens above the oldest line");
+    }
+
+    #[test]
+    fn a_pass_opens_with_a_gap_unless_it_is_the_oldest_line() {
+        // Setup
+        let model = logged(&[("pass", "one"), ("merged", "two"), ("pass", "three")]);
+
+        // Execute
+        let rows = row_texts(&log_rows(&model, 8, 10));
+
+        // Assert
+        assert_eq!(rows, ["one", "two", "gap", "three"]);
+    }
+
+    #[test]
+    fn default_slot_widget_shows_clickable_board_link_and_counts() {
+        // Setup
+        let model = running_model(12);
+        let widget = BoardLinkWidget;
+        let area = Rect::new(0, 0, 143, 76);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::Kitty, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::Yes, band: Shown::Yes };
+
+        // Execute
+        let (_shown, link_rect) = draw(&model, &look, &composition, &widget, area, &mut buf);
+        let shown = text(&buf);
+
+        // Assert
+        assert!(link_rect.is_some());
+        assert!(shown.contains("m board · 1 unread"), "{shown}");
+        assert!(shown.contains("12 working"), "{shown}");
+    }
+
+    #[test]
+    fn board_panel_renders_ranked_feed_items() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let widget = BoardLinkWidget;
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &widget, area, &mut buf);
+        let shown = text(&buf);
+
+        // Assert
+        assert!(shown.contains("Approve Cargo.toml"), "{shown}");
+        assert!(shown.contains("acme-app"), "{shown}");
+        assert!(buf.content().iter().any(|c| c.bg == BAUHAUS_YELLOW.color() || c.fg == BAUHAUS_YELLOW.color()));
+    }
+
+    #[test]
+    fn the_board_marks_threads_with_activity_since_the_operator_read_them() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let mut read = model.feed[0].clone();
+        read.id = "thr-2".to_owned();
+        read.title = "Already read".to_owned();
+        read.read_at = read.last_activity_at;
+        model.feed.push(read);
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+        let shown = text(&buf);
+
+        // Assert
+        let marked: Vec<bool> = ["Approve Cargo.toml", "Already read"]
+            .iter()
+            .map(|title| shown.lines().find(|line| line.contains(title)).is_some_and(|line| line.contains("unread ·")))
+            .collect();
+        assert_eq!(marked, [true, false], "{shown}");
+        assert!(shown.contains("m board · 1 unread"), "{shown}");
+    }
+
+    #[test]
+    fn a_thread_shows_its_tags_in_the_feed_and_when_opened() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let tags = vec!["approval".to_owned(), "ci".to_owned()];
+        model.feed[0].tags.clone_from(&tags);
+        let area = Rect::new(0, 0, 120, 30);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+        let mut feed = Buffer::empty(area);
+        let mut opened = Buffer::empty(area);
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut feed);
+        model.open_thread = Some(BoardThreadDetail {
+            tags,
+            id: "thr-1".to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "ldthmrgp".to_owned(),
+            title: "Approve Cargo.toml".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            messages: Vec::new(),
+            attachments: Vec::new(),
+        });
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut opened);
+
+        // Assert
+        assert!(text(&feed).contains("#approval #ci · unread · 2r"), "{}", text(&feed));
+        assert!(text(&opened).contains("acme-app · ldthmrgp · #approval #ci"), "{}", text(&opened));
+    }
+
+    #[test]
+    fn a_file_request_shows_the_exact_change_the_operator_approves() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let file = |path: &str, diff: Option<Vec<String>>| BoardRequestedFile {
+            path: path.to_owned(),
+            reason: "allow".to_owned(),
+            diff,
+        };
+        let change = vec!["@@ line 2".to_owned(), "-unwrap = \"deny\"".to_owned(), "+unwrap = \"warn\"".to_owned()];
+        model.open_thread = Some(BoardThreadDetail {
+            tags: Vec::new(),
+            id: "thr-1".to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "ldthmrgp".to_owned(),
+            title: "Relax unwrap".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            messages: Vec::new(),
+            attachments: vec![BoardAttachment {
+                id: "att-1".to_owned(),
+                payload: BoardAttachmentKind::FileRequest {
+                    files: vec![file("clippy.toml", Some(change)), file("old.toml", None)],
+                },
+                verdict: None,
+            }],
+        });
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+        let shown = text(&buf);
+
+        // Assert
+        assert!(shown.contains("-unwrap = \"deny\""), "{shown}");
+        assert!(shown.contains("+unwrap = \"warn\""), "{shown}");
+        assert!(shown.contains("carries no content, so an approval writes nothing"), "{shown}");
+    }
+}

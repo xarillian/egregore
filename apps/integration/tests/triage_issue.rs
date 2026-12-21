@@ -1,0 +1,655 @@
+mod support;
+
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
+
+use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
+use egregore_factory_classify::jev::JevAdapter;
+use egregore_factory_forge::github::GitHubAdapter;
+use egregore_factory_forge::gitlab::GitLabAdapter;
+use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::config::LinearStates;
+use egregore_factory_rules::error::Error;
+use egregore_factory_rules::ports::{IssueId, RepoId};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use support::{
+    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, github_status_moves,
+    github_status_reply, write_standard_classifiers,
+};
+
+fn github_issue_graphql(
+    number: u64,
+    title: &str,
+    body: &str,
+    labels: &[&str],
+    issue_type: &str,
+    comments: &serde_json::Value,
+) -> String {
+    let label_nodes: Vec<serde_json::Value> = labels.iter().map(|name| serde_json::json!({ "name": name })).collect();
+    serde_json::json!({
+        "data": {
+            "repository": {
+                "issue": {
+                    "number": number,
+                    "title": title,
+                    "body": body,
+                    "issueType": { "name": issue_type },
+                    "status": { "name": "Todo" },
+                    "labels": { "nodes": label_nodes },
+                    "blockedBy": { "nodes": [] },
+                    "comments": { "nodes": comments }
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
+fn linear_issue_graphql(identifier: &str, title: &str, description: &str, state: &str) -> String {
+    serde_json::json!({
+        "data": {
+            "issue": {
+                "id": "uuid-chr-197",
+                "identifier": identifier,
+                "title": title,
+                "description": description,
+                "state": { "name": state },
+                "labels": { "nodes": [{ "name": "Feature" }] },
+                "comments": { "nodes": [] },
+                "inverseRelations": { "nodes": [] },
+                "team": {
+                    "id": "team-ops",
+                    "key": "OPS",
+                    "states": {
+                        "nodes": [
+                            { "id": "st-todo", "name": "Todo", "type": "unstarted" },
+                            { "id": "st-queued", "name": "Queued", "type": "unstarted" },
+                            { "id": "st-agent-queue", "name": "Agent Queue", "type": "unstarted" },
+                            { "id": "st-in-progress", "name": "In Progress", "type": "started" }
+                        ]
+                    }
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn ready_github_issue_passes_jev_and_stays_in_todo_without_under_specified() {
+    let repo = TempRepo::new("gh-issue-ready").expect("temp repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    12,
+                    "Add sync command",
+                    "# Description\n\nSync labels.\n\n# Acceptance Criteria\n\nAC1. Creates missing labels.",
+                    &["egregore:under-specified"],
+                    "Feature",
+                    &serde_json::json!([]),
+                ),
+            ),
+            ("DELETE", "/repos/xarillian/egregore/issues/12/labels/egregore%3Aunder-specified") => (204, String::new()),
+            _ => (404, "{}".to_owned()),
+        }
+    })
+    .expect("github mock");
+
+    let jev_server = MockServer::start(|_req| {
+        (
+            200,
+            serde_json::json!({
+                "model": "jev-1.14.0",
+                "usage": { "input_tokens": 100 },
+                "answers": {
+                    "scope": {
+                        "choice": "bounded",
+                        "probabilities": { "bounded": 0.95, "unbounded": 0.05 }
+                    }
+                }
+            })
+            .to_string(),
+        )
+    })
+    .expect("jev mock");
+
+    let tracker = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/egregore").expect("repo"),
+        &IssueId::GitHub(12),
+        &repo.path,
+        Some(&ledger),
+    )
+    .expect("triage succeeds");
+
+    assert_eq!(outcome, IssueTriageOutcome::Ready);
+    assert_eq!(jev_server.requests().len(), 1);
+    let requests = github_server.requests();
+    assert!(requests.iter().any(|r| r.method == "DELETE" && r.path.ends_with("/labels/egregore%3Aunder-specified")));
+    assert!(!requests.iter().any(adds_labels), "a ready issue gains no label: {requests:?}");
+    assert!(github_status_moves(&requests).is_empty(), "the daemon claims a ready issue, so triage leaves it in Todo");
+}
+
+fn adds_labels(request: &RecordedRequest) -> bool {
+    request.method == "POST" && request.path.ends_with("/labels")
+}
+
+#[test]
+fn linear_issue_triage_moves_ready_to_in_progress_and_open_back_to_todo() {
+    let repo = TempRepo::new("linear-issue").expect("temp repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+    repo.write(
+        ".agents/egregore.toml",
+        "default_branch = \"master\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"CHR\"\n",
+    )
+    .expect("write config");
+
+    let linear_server = MockServer::start(|req| {
+        if req.body.contains("issueUpdate") {
+            return (200, serde_json::json!({ "data": { "issueUpdate": { "success": true } } }).to_string());
+        }
+        if req.body.contains("commentCreate") {
+            return (200, serde_json::json!({ "data": { "commentCreate": { "success": true } } }).to_string());
+        }
+        if req.body.contains("CHR-197") {
+            return (
+                200,
+                linear_issue_graphql("CHR-197", "Ready Linear task", "## Description\n\nBounded work.", "Queued"),
+            );
+        }
+        (
+            200,
+            linear_issue_graphql(
+                "CHR-198",
+                "Open Linear task",
+                "## Description\n\nStuff.\n\n## Open\n\n- Unsettled choice.",
+                "Queued",
+            ),
+        )
+    })
+    .expect("linear mock");
+
+    let jev_server = MockServer::start(|_req| {
+        (
+            200,
+            serde_json::json!({
+                "model": "jev-1.14.0",
+                "usage": { "input_tokens": 50 },
+                "answers": {
+                    "scope": {
+                        "choice": "bounded",
+                        "probabilities": { "bounded": 0.92, "unbounded": 0.08 }
+                    }
+                }
+            })
+            .to_string(),
+        )
+    })
+    .expect("jev mock");
+
+    let tracker = LinearAdapter::with_graphql_url(
+        LinearAuth::ApiKey("lin_api_key".to_owned()),
+        &linear_server.base_url,
+        LinearStates::default(),
+    );
+    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
+
+    let ready = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/chorus-rust").expect("repo"),
+        &IssueId::Linear("CHR-197".to_owned()),
+        &repo.path,
+        None,
+    )
+    .expect("ready linear");
+    assert_eq!(ready, IssueTriageOutcome::Ready);
+
+    let not_ready = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/chorus-rust").expect("repo"),
+        &IssueId::Linear("CHR-198".to_owned()),
+        &repo.path,
+        None,
+    )
+    .expect("not ready linear");
+    assert_eq!(not_ready, IssueTriageOutcome::NotReady(vec!["has 1 entry under Open".to_owned()]));
+
+    let reqs = linear_server.requests();
+    assert!(reqs.iter().any(|r| r.body.contains("st-agent-queue")));
+    assert!(reqs.iter().any(|r| r.body.contains("st-todo")));
+    assert!(reqs.iter().any(|r| r.body.contains("commentCreate") && r.body.contains("has 1 entry under Open")));
+}
+
+#[test]
+fn harness_classifier_votes_across_samples_and_rejects_split_verdict_below_floor() {
+    let repo = TempRepo::new("harness-classifier").expect("temp repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+    let count_file = repo.path.join("sample_count.txt");
+    let script_body = format!(
+        "#!/usr/bin/env sh\n\
+cat >/dev/null\n\
+c=$(cat \"{0}\" 2>/dev/null || echo 0)\n\
+c=$((c + 1))\n\
+echo \"$c\" > \"{0}\"\n\
+if [ \"$c\" -eq 3 ]; then\n\
+  echo '{{\"answers\":{{\"scope\":\"unbounded\"}}}}'\n\
+else\n\
+  echo '{{\"answers\":{{\"scope\":\"bounded\"}}}}'\n\
+fi\n",
+        count_file.display()
+    );
+    create_executable_script(&repo.path, "mock_harness.sh", &script_body).expect("write script");
+
+    let script_path = repo.path.join("mock_harness.sh").display().to_string();
+    repo.write(
+        ".agents/egregore.toml",
+        &format!(
+            "default_branch = \"main\"\n\n[classifier]\nbackend = \"harness\"\nmodel = \"claude\"\ncommand = [\"{script_path}\"]\nsamples = 3\n\n[review]\nmin_probability = 0.8\n"
+        ),
+    )
+    .expect("write config");
+
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    20,
+                    "Split vote issue",
+                    "# Description\n\nBorderline scope.",
+                    &[],
+                    "Feature",
+                    &serde_json::json!([]),
+                ),
+            ),
+            ("POST", "/repos/xarillian/work/issues/20/labels") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/work/issues/20/comments?per_page=100") => (200, "[]".to_owned()),
+            ("POST", "/repos/xarillian/work/issues/20/comments") => (201, "{}".to_owned()),
+            _ => (404, "{}".to_owned()),
+        }
+    })
+    .expect("github mock");
+
+    let tracker = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/work").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let samples = NonZeroUsize::new(3).expect("3");
+    let harness = HarnessClassifierAdapter::new(vec![script_path], samples, "claude").expect("harness");
+
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&harness),
+        &RepoId::parse("xarillian/work").expect("repo"),
+        &IssueId::GitHub(20),
+        &repo.path,
+        None,
+    )
+    .expect("harness triage runs");
+
+    match outcome {
+        IssueTriageOutcome::NotReady(reasons) => {
+            assert_eq!(reasons.len(), 1);
+            assert!(reasons[0].contains("Harness put 0.67"));
+            assert!(reasons[0].contains("unbounded"));
+        }
+        IssueTriageOutcome::Ready => panic!("expected 2/3 votes (0.67) to fall below 0.80 floor"),
+    }
+}
+
+#[test]
+fn fixed_rules_only_backend_passes_clean_issue_without_model_call() {
+    let repo = TempRepo::new("backend-none").expect("temp repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[classifier]\nbackend = \"none\"\n")
+        .expect("write config");
+
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    21,
+                    "Simple task",
+                    "# Description\n\nNo open section.",
+                    &[],
+                    "Feature",
+                    &serde_json::json!([]),
+                ),
+            ),
+            ("DELETE", "/repos/xarillian/work/issues/21/labels/egregore%3Aunder-specified") => (204, String::new()),
+            _ => (404, "{}".to_owned()),
+        }
+    })
+    .expect("github mock");
+
+    let tracker = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/work").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+
+    let outcome = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("xarillian/work").expect("repo"),
+        &IssueId::GitHub(21),
+        &repo.path,
+        None,
+    )
+    .expect("fixed rules pass");
+
+    assert_eq!(outcome, IssueTriageOutcome::Ready);
+}
+
+#[test]
+fn jev_hold_updates_existing_feedback_comment_and_excludes_bot_comments() {
+    let repo = TempRepo::new("issue-jev-hold").expect("temp repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+
+    let patched = Arc::new(Mutex::new(false));
+    let patched_ref = Arc::clone(&patched);
+
+    let github_server = MockServer::start(move |req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    14,
+                    "Vague task",
+                    "# Description\n\nImprove things.",
+                    &[],
+                    "Enhancement",
+                    &serde_json::json!([
+                        {
+                            "body": "prior bot verdict",
+                            "createdAt": "2026-12-04T00:00:00Z",
+                            "author": { "__typename": "Bot", "login": "github-actions" }
+                        },
+                        {
+                            "body": "human clarification",
+                            "createdAt": "2026-12-04T01:00:00Z",
+                            "author": { "__typename": "User", "login": "xarillian" }
+                        }
+                    ]),
+                ),
+            ),
+            ("POST", "/repos/xarillian/egregore/issues/14/labels") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/egregore/issues/14/comments?per_page=100") => (
+                200,
+                serde_json::json!([{ "id": 777, "body": "<!-- egregore:triage-feedback -->\nOld feedback" }])
+                    .to_string(),
+            ),
+            ("PATCH", "/repos/xarillian/egregore/issues/comments/777") => {
+                if let Ok(mut guard) = patched_ref.lock() {
+                    *guard = true;
+                }
+                (200, "{}".to_owned())
+            }
+            _ => (404, "{}".to_owned()),
+        }
+    })
+    .expect("github mock");
+
+    let jev_server = MockServer::start(|_req| {
+        (
+            200,
+            serde_json::json!({
+                "model": "jev-1.14.0",
+                "usage": { "input_tokens": 90 },
+                "answers": {
+                    "scope": {
+                        "choice": "unbounded",
+                        "probabilities": { "bounded": 0.25, "unbounded": 0.75 }
+                    }
+                }
+            })
+            .to_string(),
+        )
+    })
+    .expect("jev mock");
+
+    let tracker = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
+
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/egregore").expect("repo"),
+        &IssueId::GitHub(14),
+        &repo.path,
+        None,
+    )
+    .expect("triage runs");
+
+    assert!(matches!(outcome, IssueTriageOutcome::NotReady(reasons) if reasons.len() == 1));
+    assert!(*patched.lock().expect("lock"));
+
+    let jev_req = &jev_server.requests()[0];
+    assert!(jev_req.body.contains("human clarification"));
+    assert!(!jev_req.body.contains("prior bot verdict"));
+}
+
+#[test]
+fn jev_server_error_leaves_issue_labels_and_comments_untouched() {
+    let repo = TempRepo::new("issue-jev-error").expect("temp repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+
+    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/graphql") => (
+            200,
+            github_issue_graphql(
+                15,
+                "Good title",
+                "# Description\n\nClear scope.",
+                &[],
+                "Feature",
+                &serde_json::json!([]),
+            ),
+        ),
+        _ => (500, "unexpected write".to_owned()),
+    })
+    .expect("github mock");
+
+    let jev_server = MockServer::start(|_req| (502, "bad gateway".to_owned())).expect("jev mock");
+    let tracker = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
+
+    let result = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/egregore").expect("repo"),
+        &IssueId::GitHub(15),
+        &repo.path,
+        None,
+    );
+    assert!(result.is_err());
+    assert_eq!(github_server.requests().len(), 1);
+}
+
+#[test]
+fn classifier_handed_to_triage_runs_with_its_own_model_even_when_the_manifest_says_none() {
+    let repo = TempRepo::new("issue-chosen-jev").expect("temp repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[classifier]\nbackend = \"none\"\n")
+        .expect("write config");
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    22,
+                    "Wide issue",
+                    "# Description\n\nEverything.",
+                    &[],
+                    "Feature",
+                    &serde_json::json!([]),
+                ),
+            ),
+            ("POST", "/repos/xarillian/work/issues/22/labels") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/work/issues/22/comments?per_page=100") => (200, "[]".to_owned()),
+            ("POST", "/repos/xarillian/work/issues/22/comments") => (201, "{}".to_owned()),
+            _ => (404, "{}".to_owned()),
+        }
+    })
+    .expect("github mock");
+    let jev_server = MockServer::start(|_req| {
+        (
+            200,
+            serde_json::json!({
+                "model": "jev-2.0.0",
+                "answers": {
+                    "scope": { "choice": "unbounded", "probabilities": { "bounded": 0.3, "unbounded": 0.7 } }
+                }
+            })
+            .to_string(),
+        )
+    })
+    .expect("jev mock");
+    let tracker = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/work").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key").with_model("jev-2.0.0");
+
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/work").expect("repo"),
+        &IssueId::GitHub(22),
+        &repo.path,
+        None,
+    )
+    .expect("triage runs");
+
+    let IssueTriageOutcome::NotReady(reasons) = outcome else { panic!("expected Jev to hold the issue") };
+    assert!(reasons[0].contains("Jev put 0.30"), "{reasons:?}");
+    let sent: serde_json::Value = serde_json::from_str(&jev_server.requests()[0].body).expect("request JSON");
+    assert_eq!(sent["model"], "jev-2.0.0");
+}
+
+#[test]
+fn linear_issue_outside_the_triage_stage_is_refused_with_a_comment_and_no_state_move() {
+    let repo = TempRepo::new("linear-outside-triage").expect("temp repo");
+    repo.write(
+        ".agents/egregore.toml",
+        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"CHR\"\n",
+    )
+    .expect("config");
+    let server = MockServer::start(|req| {
+        if req.body.contains("commentCreate") {
+            return (200, serde_json::json!({ "data": { "commentCreate": { "success": true } } }).to_string());
+        }
+        (200, linear_issue_graphql("CHR-197", "Ready Linear task", "## Description\n\nBounded work.", "Todo"))
+    })
+    .expect("linear mock");
+    let tracker = LinearAdapter::with_graphql_url(
+        LinearAuth::ApiKey("lin_api_key".to_owned()),
+        &server.base_url,
+        LinearStates::default(),
+    );
+
+    let refused = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("acme/app").expect("repo"),
+        &IssueId::Linear("CHR-197".to_owned()),
+        &repo.path,
+        None,
+    );
+
+    let Err(Error::Validation(message)) = refused else { panic!("expected a refusal, got {refused:?}") };
+    assert!(message.contains("is in Todo, not Queued"), "{message}");
+    let requests = server.requests();
+    let comments: Vec<_> = requests.iter().filter(|r| r.body.contains("commentCreate")).collect();
+    assert_eq!(comments.len(), 1, "{requests:?}");
+    assert!(comments[0].body.contains("is in Todo, not Queued"), "{:?}", comments[0]);
+    assert!(requests.iter().all(|r| !r.body.contains("issueUpdate")), "{requests:?}");
+}
+
+#[test]
+fn gitlab_issue_without_the_triage_label_is_refused_with_a_note_and_no_label_change() {
+    let repo = TempRepo::new("gitlab-outside-triage").expect("temp repo");
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[tracker]\nkind = \"gitlab\"\n").expect("config");
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/projects/acme%2Fapp/issues/5") => (
+            200,
+            serde_json::json!({
+                "iid": 5,
+                "title": "Add GitLab sync",
+                "description": "# Description\n\nSync labels.",
+                "labels": ["Enhancement"],
+                "issue_type": "issue",
+                "created_at": "2026-12-04T00:00:00Z"
+            })
+            .to_string(),
+        ),
+        ("GET", _) => (200, "[]".to_owned()),
+        ("POST", "/projects/acme%2Fapp/issues/5/notes") => (201, "{}".to_owned()),
+        _ => (500, "{}".to_owned()),
+    })
+    .expect("gitlab mock");
+    let tracker = GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), &server.base_url, "gl-tok");
+
+    let refused = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("acme/app").expect("repo"),
+        &IssueId::GitLab(5),
+        &repo.path,
+        None,
+    );
+
+    assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+    let requests = server.requests();
+    let writes: Vec<_> = requests.iter().filter(|r| r.method != "GET").collect();
+    assert_eq!(writes.len(), 1, "{requests:?}");
+    assert!(writes[0].path.ends_with("/notes") && writes[0].body.contains("does not carry"), "{writes:?}");
+}

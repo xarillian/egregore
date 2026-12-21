@@ -34,3 +34,6 @@ skills = ["skills/truesight"]
 
 [agents.implementation]
 skills = ["skills/truesight"]
+
+[ci]
+repair_delay_minutes = 20
