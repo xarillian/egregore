@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 
-use egregore_style::palette::Mode;
+use egregore_style::palette::{BAUHAUS_RED, Mode, STUDIO_WHITE};
 use egregore_style::text::TextStyles;
 
 /// Flush interval for batched high-frequency attention events.
@@ -253,7 +253,7 @@ pub trait SlotWidget: std::fmt::Debug + Send {
     fn render(&self, rect: Rect, ctx: &SlotContext<'_>, buf: &mut Buffer) -> Option<Rect>;
 }
 
-/// Default slot widget showing a clickable board link (`m board`), the unread thread count, and swarm status.
+/// Default slot widget showing a clickable board chip with the unread thread count, and swarm status.
 #[derive(Debug, Default)]
 pub struct BoardLinkWidget;
 
@@ -263,12 +263,13 @@ impl SlotWidget for BoardLinkWidget {
             return None;
         }
         let TextStyles { bold, quiet, red, .. } = TextStyles::of(ctx.mode);
-        let accent = red.add_modifier(Modifier::BOLD);
+        let chip = Style::new().fg(STUDIO_WHITE.color()).bg(BAUHAUS_RED.color()).add_modifier(Modifier::BOLD);
+        let count_style = if ctx.unread_posts > 0 { red.add_modifier(Modifier::BOLD) } else { bold };
 
-        let label = format!(" m board · {} unread ", ctx.unread_posts);
-        let room = usize::from(rect.width);
-        let link_style = if ctx.unread_posts > 0 { accent } else { bold };
-        let (end_x, _) = buf.set_stringn(rect.x, rect.y, &label, room, link_style);
+        let (chip_end, _) = buf.set_stringn(rect.x, rect.y, " board ", usize::from(rect.width), chip);
+        let count = format!(" {} unread", ctx.unread_posts);
+        let (end_x, _) =
+            buf.set_stringn(chip_end, rect.y, &count, usize::from(rect.right().saturating_sub(chip_end)), count_style);
         let link_rect = Rect::new(rect.x, rect.y, end_x.saturating_sub(rect.x).max(1), 1);
 
         let row_counts = rect.y + 2;
@@ -286,11 +287,8 @@ impl SlotWidget for BoardLinkWidget {
 
         let row_aeon = rect.y + 3;
         if row_aeon < rect.bottom() {
-            let watching = if ctx.aeon.is_empty() {
-                "no aeon found".to_owned()
-            } else {
-                format!("the aeon is watching · {}", ctx.aeon)
-            };
+            let watching =
+                if ctx.aeon.is_empty() { "no aeon found".to_owned() } else { "the aeon is watching".to_owned() };
             buf.set_stringn(rect.x, row_aeon, &watching, usize::from(rect.width), quiet);
         }
 

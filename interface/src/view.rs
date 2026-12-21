@@ -578,7 +578,7 @@ mod tests {
     use crate::log::{LogLine, Tone};
     use crate::model::{Agents, Model, Snapshot, Update};
     use egregore_contracts::DaemonPollingState;
-    use egregore_style::palette::{BAUHAUS_YELLOW, Mode};
+    use egregore_style::palette::{BAUHAUS_RED, BAUHAUS_YELLOW, Mode};
     use egregore_style::probe::Images;
 
     fn running_model(agents: usize) -> Model {
@@ -664,7 +664,8 @@ mod tests {
     #[test]
     fn default_slot_widget_shows_clickable_board_link_and_counts() {
         // Setup
-        let model = running_model(12);
+        let mut model = running_model(12);
+        model.aeon = "t17r".to_owned();
         let widget = BoardLinkWidget;
         let area = Rect::new(0, 0, 143, 76);
         let mut buf = Buffer::empty(area);
@@ -676,9 +677,12 @@ mod tests {
         let shown = text(&buf);
 
         // Assert
-        assert!(link_rect.is_some());
-        assert!(shown.contains("m board · 1 unread"), "{shown}");
+        let link = link_rect.expect("link");
+        let chip = &buf[(link.x + 1, link.y)];
+        assert!(shown.contains(" board  1 unread"), "{shown}");
+        assert_eq!((chip.symbol(), chip.bg), ("b", BAUHAUS_RED.color()));
         assert!(shown.contains("12 working"), "{shown}");
+        assert!(shown.contains("the aeon is watching") && !shown.contains("t17r"), "{shown}");
     }
 
     #[test]
@@ -727,7 +731,7 @@ mod tests {
             .map(|title| shown.lines().find(|line| line.contains(title)).is_some_and(|line| line.contains("unread ·")))
             .collect();
         assert_eq!(marked, [true, false], "{shown}");
-        assert!(shown.contains("m board · 1 unread"), "{shown}");
+        assert!(shown.contains(" board  1 unread"), "{shown}");
     }
 
     #[test]
