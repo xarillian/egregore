@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use egregore_contracts::WORKTREE_LABEL;
 use egregore_divining_domain::{
@@ -23,6 +24,8 @@ use crate::wiring::now_epoch_secs;
 const CONSUMER: &str = "approvals";
 /// Who the daemon's answers on the board come from.
 const DAEMON: &str = "egregore";
+/// How long the writer waits before it follows the board again after an approval it could not handle.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Writes approved file changes and answers on their threads.
 pub(crate) struct ApprovalWriter {
@@ -40,15 +43,19 @@ impl ApprovalWriter {
         Self { store, list_terminals, log }
     }
 
-    /// Applies approvals from the last checkpoint on, then live ones, until `stop` fires.
-    pub(crate) async fn run(self, stop: oneshot::Receiver<()>) {
-        let answer = async |event: &ThreadEvent| {
-            if let Err(err) = self.handle(event).await {
-                self.report("answer an approved file change", &err);
+    /// Applies approvals from the last checkpoint on, then live ones, until `stop` fires. An approval it cannot handle
+    /// keeps the checkpoint in place, and the writer follows the board again from it after [`RETRY_AFTER`]. A repeat
+    /// is safe, since a file that already holds the approved content is left as it is.
+    pub(crate) async fn run(self, mut stop: oneshot::Receiver<()>) {
+        loop {
+            match follow_thread_events(&self.store, CONSUMER, &mut stop, async |event| self.handle(event).await).await {
+                Ok(()) => return,
+                Err(err) => self.report("apply approved file changes", &err),
             }
-        };
-        if let Err(err) = follow_thread_events(&self.store, CONSUMER, stop, answer).await {
-            self.report("apply approved file changes", &err);
+            tokio::select! {
+                _ = &mut stop => return,
+                () = tokio::time::sleep(RETRY_AFTER) => {}
+            }
         }
     }
 

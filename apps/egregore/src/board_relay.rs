@@ -48,10 +48,12 @@ impl BoardRelay {
     }
 
     /// Relays events from the last checkpoint on, then live ones, until `stop` fires.
-    pub(crate) async fn run(self, stop: oneshot::Receiver<()>) {
-        if let Err(err) =
-            follow_thread_events(&self.store, CONSUMER, stop, async |event| self.deliver(event).await).await
-        {
+    pub(crate) async fn run(self, mut stop: oneshot::Receiver<()>) {
+        let deliver = async |event: &ThreadEvent| {
+            self.deliver(event).await;
+            Ok(())
+        };
+        if let Err(err) = follow_thread_events(&self.store, CONSUMER, &mut stop, deliver).await {
             self.report("relay board replies to agents", &err);
         }
     }
