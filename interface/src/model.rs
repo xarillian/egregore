@@ -1,7 +1,7 @@
 //! What the interface knows and shows, and how each action of the operator's changes it.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::{AgentCounts, DaemonPollingState, operator_name};
@@ -30,17 +30,25 @@ pub(crate) enum Phase {
 pub(crate) struct Notice {
     pub(crate) text: String,
     pub(crate) tone: Tone,
+    since: Instant,
 }
 
+/// How long a notice that confirms something stays before the key hints come back.
+const DONE_FOR: Duration = Duration::from_secs(3);
+
 impl Notice {
-    /// Returns a notice that something failed or needs a look.
+    /// Returns a notice that something failed or needs a look. It stays until the operator's next key.
     pub(crate) fn warning(text: impl Into<String>) -> Self {
-        Self { text: text.into(), tone: Tone::Warning }
+        Self { text: text.into(), tone: Tone::Warning, since: Instant::now() }
     }
 
-    /// Returns a notice that confirms what the operator just did.
+    /// Returns a notice that confirms what the operator just did. It goes after `DONE_FOR`.
     fn done(text: &str) -> Self {
-        Self { text: text.to_owned(), tone: Tone::Quiet }
+        Self { text: text.to_owned(), tone: Tone::Quiet, since: Instant::now() }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        self.tone == Tone::Quiet && now.saturating_duration_since(self.since) >= DONE_FOR
     }
 }
 
@@ -300,6 +308,15 @@ impl Model {
             self.push_log(LogLine::step(&step.label, &step.text, time, tone));
         }
         self.phase = Phase::Running;
+    }
+
+    /// Clears a notice that confirmed something once it has shown for long enough, and returns whether it did.
+    pub(crate) fn expire_notice(&mut self, now: Instant) -> bool {
+        let expired = self.notice.as_ref().is_some_and(|notice| notice.expired(now));
+        if expired {
+            self.notice = None;
+        }
+        expired
     }
 
     /// Applies `update` and returns what it asks for: the open thread again, when the feed shows newer activity on it.
@@ -713,7 +730,9 @@ impl Model {
 mod tests {
     use egregore_contracts::DaemonPollingState;
 
-    use super::{Action, Command, Model, Phase, Prompt, Screen, Scroll, Snapshot, Update};
+    use std::time::Instant;
+
+    use super::{Action, Command, DONE_FOR, Model, Notice, Phase, Prompt, Screen, Scroll, Snapshot, Update};
     use crate::board::{
         BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardReaction, BoardStatus, BoardThreadDetail,
         BoardUrgency, BoardVerdict, EngagementEventKind, Panel,
@@ -806,6 +825,23 @@ mod tests {
         assert_eq!(sent, Some(Command::ReplyThread { thread_id: "thr-1".to_owned(), body: "on it".to_owned() }));
         assert_eq!(model.thread_back, 0);
         assert_eq!(model.notice.map(|notice| notice.text).as_deref(), Some("reply sent"));
+    }
+
+    #[test]
+    fn a_sent_note_goes_after_a_few_seconds_and_a_warning_stays() {
+        // Setup
+        let mut model = Model::new();
+        model.notice = Some(Notice::done("reply sent"));
+        let later = Instant::now() + DONE_FOR;
+
+        // Execute
+        let cleared_done = model.expire_notice(later);
+        model.notice = Some(Notice::warning("no such file"));
+        let cleared_warning = model.expire_notice(later);
+
+        // Assert
+        assert_eq!((cleared_done, cleared_warning), (true, false));
+        assert_eq!(model.notice.map(|notice| notice.text).as_deref(), Some("no such file"));
     }
 
     fn snapshot(feed: Vec<BoardFeedItem>) -> Update {

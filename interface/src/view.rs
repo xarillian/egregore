@@ -27,6 +27,8 @@ const IN_HAND: &str = "▌";
 const LOG_TEXT: u16 = 18;
 /// The most diff lines a file request shows under each file.
 const DIFF_ROWS: usize = 12;
+/// Rows a reply being written may take; a longer one shows its end.
+const PROMPT_ROWS: usize = 6;
 /// Rows each thread takes in the board's feed.
 const FEED_ROWS: u16 = 2;
 /// Height reserved for the compact default slot widget above the main panel.
@@ -583,11 +585,27 @@ impl Canvas<'_> {
         row
     }
 
+    /// Draws the reply being written, wrapped upward from the bottom line, so its end and the cursor stay in sight.
+    fn reply_prompt(&mut self, rect: Rect, text: &str) {
+        const LABEL: &str = "reply › ";
+        let indent = width_of(LABEL);
+        let width = rect.width.saturating_sub(indent).max(1);
+        let chars: Vec<char> = format!("{text}▏").chars().collect();
+        let lines: Vec<String> = chars.chunks(usize::from(width)).map(|chunk| chunk.iter().collect()).collect();
+        let shown = lines.len().min(PROMPT_ROWS);
+        let top = rect.y.saturating_sub(u16::try_from(shown - 1).unwrap_or(0));
+        let ground = self.look.mode.ground();
+        self.fill(Rect::new(rect.x, top.saturating_sub(1), rect.width, rect.y + 1 - top.saturating_sub(1)), ground);
+        for (row, line) in (top..).zip(&lines[lines.len() - shown..]) {
+            self.put(rect.x + indent, row, line, self.styles.bold, width);
+        }
+        self.put(rect.x, top, LABEL, self.styles.quiet, indent);
+    }
+
     fn keys(&mut self, rect: Rect, model: &Model) {
         match &model.prompt {
             Prompt::Writing(text) => {
-                let end = self.put(rect.x, rect.y, "reply ›", self.styles.quiet, rect.width);
-                self.put(end + 1, rect.y, &format!("{text}▏"), self.styles.bold, rect.width.saturating_sub(9));
+                self.reply_prompt(rect, text);
                 return;
             }
             Prompt::ConfirmStop => {

@@ -165,6 +165,9 @@ impl Interface {
                 self.perform(&asked, operator)?;
             }
             self.flush_engagement(operator, FlushMode::Due);
+            if self.model.expire_notice(Instant::now()) {
+                self.frame = Frame::Stale;
+            }
             if self.frame == Frame::Stale {
                 self.draw()?;
             }
