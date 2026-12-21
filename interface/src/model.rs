@@ -346,7 +346,9 @@ impl Model {
                 self.agents = snapshot.agents;
                 self.polling = snapshot.polling;
                 self.now = snapshot.now;
-                return self.reload_stale_thread();
+                let reload = self.reload_stale_thread();
+                self.read_open_thread();
+                return reload;
             }
             Update::ThreadLoaded(detail) => {
                 self.mark_read(&detail.id);
@@ -354,6 +356,18 @@ impl Model {
             }
         }
         None
+    }
+
+    /// Counts the open thread as read up to the activity it has loaded, since the operator is looking at it. The feed
+    /// carries the store's read times, which can lag the read the interface just recorded.
+    fn read_open_thread(&mut self) {
+        let Some(thread) = &self.open_thread else {
+            return;
+        };
+        let loaded = thread.last_activity_at;
+        if let Some(item) = self.feed.iter_mut().find(|item| item.id == thread.id) {
+            item.read_at = item.read_at.max(loaded);
+        }
     }
 
     /// Returns a reload of the open thread when the feed shows activity on it newer than what is open. The open
@@ -365,7 +379,12 @@ impl Model {
             return None;
         }
         thread.last_activity_at = newest;
-        Some(Command::OpenThread { thread_id: thread.id.clone() })
+        let (thread_id, board_id) = (thread.id.clone(), thread.board_id.clone());
+        // The operator sees the new activity in the open thread, so it is read, here and in the store.
+        self.mark_read(&thread_id);
+        let seen = BoardEngagement::on_thread(EngagementEventKind::ThreadOpened, &thread_id, &board_id, self.now);
+        self.immediate_engagement.push(seen);
+        Some(Command::OpenThread { thread_id })
     }
 
     /// Returns any immediate engagement events queued by actions.
@@ -798,6 +817,9 @@ mod tests {
         // Assert
         assert_eq!(first, Some(Command::OpenThread { thread_id: "thr-1".to_owned() }));
         assert_eq!(again, None);
+        assert_eq!(model.unread(), 0);
+        let seen: Vec<EngagementEventKind> = model.take_immediate_engagement().into_iter().map(|e| e.kind).collect();
+        assert_eq!(seen, [EngagementEventKind::ThreadOpened]);
     }
 
     #[test]
