@@ -1125,13 +1125,13 @@ fn a_conflict_hand_over_names_the_pull_request_the_tip_and_the_attempt() {
 fn interface_lines_name_the_startup_step_and_the_warning() {
     // Setup
     let step = DaemonEvent::StartupStep { step: "ledger", outcome: "/l.db" };
-    let warning = DaemonEvent::StartupWarning { warning: "no Discord token" };
+    let warning = DaemonEvent::StartupWarning { warning: "no Resend key" };
 
     // Execute
     let lines = [describe(&step), describe(&warning)];
 
     // Assert
-    assert_eq!(lines, ["Startup ledger: /l.db.", "Startup warning: no Discord token"]);
+    assert_eq!(lines, ["Startup ledger: /l.db.", "Startup warning: no Resend key"]);
 }
 
 #[test]

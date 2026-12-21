@@ -93,7 +93,7 @@ fn every_1password_reference_is_read_in_one_op_run() {
 fn bitwarden_items_are_read_in_one_session_that_is_locked_afterwards() {
     // Setup
     let dir = scratch("bw");
-    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nDISCORD_BOT_TOKEN=bw://discord").expect("parses");
+    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
 
     // Execute
     let resolved = resolve_file(&file, &tools(&dir));
@@ -101,7 +101,7 @@ fn bitwarden_items_are_read_in_one_session_that_is_locked_afterwards() {
 
     // Assert
     assert_eq!(values.get(Secret::ResendApiKey), Some("pw-resend"));
-    assert_eq!(values.get(Secret::DiscordBotToken), Some("pw-discord"));
+    assert_eq!(values.get(Secret::TypesafeApiKey), Some("pw-typesafe"));
     assert!(dir.join("locked").exists(), "the session egregore opened is locked again");
 }
 
@@ -131,7 +131,7 @@ fn looking_one_secret_up_reads_only_that_secret() {
     // Setup
     let dir = scratch("one");
     let file =
-        SecretsFile::parse("RESEND_API_KEY=op://Private/Resend/key\nDISCORD_BOT_TOKEN=bw://discord").expect("parses");
+        SecretsFile::parse("RESEND_API_KEY=op://Private/Resend/key\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
 
     // Execute
     let found = look_up(Secret::ResendApiKey, Some(&file), &tools(&dir)).expect("looks up");
@@ -192,7 +192,7 @@ fn the_daemon_answers_each_credential_and_says_why_it_cannot() {
     let dir = scratch("broker");
     let path = dir.join("run/broker.sock");
     let build = BuildStamp::current().expect("stamp");
-    let warnings = ["DISCORD_BOT_TOKEN is not set".to_owned()];
+    let warnings = ["TYPESAFE_API_KEY is not set".to_owned()];
     let serving = serve(
         &path,
         Box::new(|credential| match credential {
@@ -216,7 +216,7 @@ fn the_daemon_answers_each_credential_and_says_why_it_cannot() {
         "{gitlab}"
     );
     assert!(is_serving(&path));
-    assert_eq!(startup_warnings(&path).expect("asks"), ["DISCORD_BOT_TOKEN is not set"]);
+    assert_eq!(startup_warnings(&path).expect("asks"), ["TYPESAFE_API_KEY is not set"]);
     let mode = fs::metadata(path.parent().expect("dir")).expect("dir").permissions().mode();
     assert_eq!(mode & 0o777, 0o700, "only the owner can reach the socket");
     drop(serving);

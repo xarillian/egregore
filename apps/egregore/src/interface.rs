@@ -120,7 +120,7 @@ impl DaemonRpcHost {
     pub(crate) fn start(
         db_path: &Path,
         memory_db: Option<&Path>,
-        bridge: OperatorBridge,
+        bridge: Option<OperatorBridge>,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
         log: &Arc<FaceLog>,
@@ -128,7 +128,7 @@ impl DaemonRpcHost {
         let memory = memory_db.map(MemoryService::at).transpose()?;
         let sockets = RpcSockets::in_runtime_dir()?;
         let divining = StoreHandle::spawn(DiviningStore::open(db_path)?);
-        let bridge = BridgeThread::start(bridge, divining.clone(), Arc::clone(log))?;
+        let bridge = bridge.map(|bridge| BridgeThread::start(bridge, divining.clone(), Arc::clone(log))).transpose()?;
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let host = RpcThread {
             sockets: sockets.clone(),

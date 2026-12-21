@@ -284,7 +284,7 @@ mod tests {
     }
 
     const FILE: &str = "TYPESAFE_API_KEY=op://Private/Typesafe/credential\nRESEND_API_KEY=bw://resend\n\
-                        DISCORD_BOT_TOKEN=bw://discord\nGITLAB_TOKEN=glpat-x";
+                        FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=glpat-x";
 
     #[test]
     fn each_password_manager_that_will_ask_gets_one_line_naming_its_secrets() {
@@ -297,10 +297,7 @@ mod tests {
         // Assert
         assert_eq!(
             prompts,
-            [
-                "Unlock 1Password to read TYPESAFE_API_KEY.",
-                "Unlock Bitwarden to read RESEND_API_KEY, DISCORD_BOT_TOKEN."
-            ]
+            ["Unlock 1Password to read TYPESAFE_API_KEY.", "Unlock Bitwarden to read RESEND_API_KEY, FORGEJO_TOKEN."]
         );
     }
 

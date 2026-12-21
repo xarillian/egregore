@@ -548,11 +548,9 @@ name = "egregore-divining-bridge"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
- "egregore-divining-domain",
  "egregore-test-support",
  "serde",
  "serde_json",
- "ureq",
 ]
 
 [[package]]

@@ -801,11 +801,9 @@ fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     let report = migrate_from_legacy_ledger(&from, &store)?;
     writeln!(
         io::stdout().lock(),
-        "Migrated {} decisions ({} skipped), {} notifications, {} cursors, {} spec reviews ({} skipped).",
+        "Migrated {} decisions ({} skipped), {} spec reviews ({} skipped).",
         report.decisions_migrated,
         report.decisions_skipped,
-        report.notifications_migrated,
-        report.cursors_migrated,
         report.spec_reviews_migrated,
         report.spec_reviews_skipped,
     )?;

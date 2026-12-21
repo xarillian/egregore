@@ -52,7 +52,7 @@ The same thread runs these tasks:
 - The agent sockets described below.
 - The board relay, which wakes agents with answers to their threads. See [[Divining bridges]].
 
-Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses. The operator bridge (Discord and Herdr notifications) runs every 60 seconds on its own `operator-bridge` thread.
+Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses. The operator bridge (Herdr notifications) runs every 60 seconds on its own `operator-bridge` thread.
 
 ## Agent sockets
 

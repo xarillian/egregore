@@ -139,6 +139,7 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "[[routing]]\nharness = \"claude\"\n",
         "digest_hour = 7\n",
         "worktree_base_dir = \"/w\"\n",
+        "[notify.discord]\nuser_id = \"1\"\n",
         "[demiurge]\nharness = \"claude\"\n",
         "[demiurge.models]\nclaude = [\"opus\"]\n",
         "ci_repair_delay_minutes = 20\n",
@@ -169,6 +170,7 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         "[[routing]]\nharness = \"claude\"\n".to_owned(),
         "digest_hour = 7\n".to_owned(),
         "worktree_base_dir = \"/w\"\n".to_owned(),
+        "[notify.discord]\nuser_id = \"1\"\n".to_owned(),
         format!("{harness}[demiurge]\nharness = \"claude\"\n"),
         format!("{harness}[demiurge.models]\nclaude = [\"opus\"]\n"),
         "max_ci_repair_attempts = 2\n".to_owned(),
@@ -183,6 +185,27 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
     for text in &migrated {
         assert!(DaemonConfig::parse(text).is_ok(), "{text}");
     }
+}
+
+#[test]
+fn migrate_deletes_notify_discord_and_keeps_notify_herdr() {
+    // Setup
+    let old = format!(
+        "{MACHINE_SCHEMA_LINE}poll_interval_secs = 30\n\n[notify.discord]\nuser_id = \"1\"\n\n[notify.herdr]\naction = \"peek\"\n"
+    );
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, &old).expect("migrates");
+
+    // Assert
+    assert_eq!(
+        migration.text,
+        format!("{MACHINE_SCHEMA_LINE}poll_interval_secs = 30\n\n[notify.herdr]\naction = \"peek\"\n")
+    );
+    assert_eq!(
+        migration.changes,
+        ["Deleted [notify.discord], because egregore no longer sends board threads to Discord."]
+    );
 }
 
 #[test]

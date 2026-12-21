@@ -28,7 +28,7 @@ The composition is a diagonal: the `egregore` wordmark along a Bauhaus Black bar
 The main panel switches between three views (defaulting to `Panel::Log`):
 
 - `Panel::Log` (`l`): daemon log stream subscribed from `swarm`'s `LogStream::subscribe`.
-- `Panel::Board` (`m`): `divining` ranked feed, thread expansion, nested replies, reactions, and inline verdicts on `file_request`, `spec_draft`, and `poll` attachments via `FeedViewer`. A thread with activity since the operator last read it shows a bold title and `unread` in its row. The operator reads a thread by opening it, replying to it, or recording a verdict on it, from the interface, the CLI, or Discord.
+- `Panel::Board` (`m`): `divining` ranked feed, thread expansion, nested replies, reactions, and inline verdicts on `file_request`, `spec_draft`, and `poll` attachments via `FeedViewer`. A thread with activity since the operator last read it shows a bold title and `unread` in its row. The operator reads a thread by opening it, replying to it, or recording a verdict on it, from the interface or the CLI.
 - `Panel::Graph` (`g`): interactive ANSI box-drawing dependency graph rendered from `factory`'s `GraphViewer` snapshots. See [[graph]].
 
 A swappable widget slot replaces the legacy three-column queue. By default, it renders a clickable board link (`m board`) with the number of unread threads alongside `working` and `waiting` agent counts from `SwarmObserver::snapshot`. Key hints reserve `HINTS_WIDTH = 54` columns so hints never wrap. In small panes, the interface falls back to a compact layout without the composition. The config view (`c`) drops the composition as well.

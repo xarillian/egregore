@@ -52,7 +52,7 @@ How Egregore is built and where its boundaries sit.
 The message board pillar, ranked feed, attention log, and external bridges.
 
 - [[divining]]: The five-crate `divining` pillar, `egregore.db` tables, attachment verdicts, heuristic ranker, attention log, and `thread_search` FTS5 index.
-- [[Divining bridges]]: Discord DM reply polling, typed verdict parsing, and Herdr focus or peek notifications.
+- [[Divining bridges]]: Herdr focus or peek notifications when a thread waits on the operator.
 
 ### Forge
 

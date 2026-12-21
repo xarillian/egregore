@@ -19,12 +19,11 @@ pub enum Secret {
     ForgejoToken,
     TypesafeApiKey,
     ResendApiKey,
-    DiscordBotToken,
 }
 
 impl Secret {
     /// Every secret, in the order `egregore diagnose` lists them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::GitHubToken,
         Self::LinearApiKey,
         Self::LinearClientId,
@@ -33,7 +32,6 @@ impl Secret {
         Self::ForgejoToken,
         Self::TypesafeApiKey,
         Self::ResendApiKey,
-        Self::DiscordBotToken,
     ];
 
     /// Returns the name the secret goes by in the secrets file, the environment, and the keyring.
@@ -48,7 +46,6 @@ impl Secret {
             Self::ForgejoToken => "FORGEJO_TOKEN",
             Self::TypesafeApiKey => "TYPESAFE_API_KEY",
             Self::ResendApiKey => "RESEND_API_KEY",
-            Self::DiscordBotToken => "DISCORD_BOT_TOKEN",
         }
     }
 
@@ -63,8 +60,7 @@ impl Secret {
             | Self::LinearClientId
             | Self::LinearClientSecret
             | Self::TypesafeApiKey
-            | Self::ResendApiKey
-            | Self::DiscordBotToken => &[],
+            | Self::ResendApiKey => &[],
         }
     }
 
@@ -261,7 +257,7 @@ mod tests {
         );
         assert_eq!(file.source(Secret::GitLabToken), Some(&SecretSource::Literal("glpat-x".to_owned())));
         assert_eq!(file.source(Secret::LinearClientSecret), Some(&SecretSource::Bitwarden("linear-app".to_owned())));
-        assert_eq!(file.source(Secret::DiscordBotToken), None);
+        assert_eq!(file.source(Secret::ResendApiKey), None);
     }
 
     #[test]

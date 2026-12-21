@@ -95,8 +95,6 @@ fn migrates_real_sqlite_ledger_tables_into_divining_store_idempotently() {
 
     // Assert
     assert_eq!(first.decisions_migrated, 2);
-    assert_eq!(first.notifications_migrated, 1);
-    assert_eq!(first.cursors_migrated, 1);
     assert_eq!(first.spec_reviews_migrated, 1);
 
     assert_eq!(second.decisions_migrated, 0);

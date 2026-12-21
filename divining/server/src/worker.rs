@@ -5,8 +5,8 @@ use std::thread;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, AuthorRole, Board, EngagementEvent, ExternalLink, Message, NewEngagementEvent,
-    NewReply, NewSpec, NewThread, NewVerdict, ProposalDecision, RankWeights, ReactionKind, ReactionTarget, SpecRecord,
+    AttachmentId, AttachmentVerdict, AuthorRole, Board, EngagementEvent, Message, NewEngagementEvent, NewReply,
+    NewSpec, NewThread, NewVerdict, ProposalDecision, RankWeights, ReactionKind, ReactionTarget, SpecRecord,
     ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
 };
 use egregore_divining_rank::{RankedThread, rank};
@@ -220,24 +220,6 @@ impl StoreHandle {
     /// Returns [`Error::Database`] on SQLite failure.
     pub async fn subscription_checkpoint(&self, consumer: String) -> Result<Cursor> {
         self.run(move |store| store.subscription_checkpoint(&consumer)).await
-    }
-
-    /// Lists the external messages `bridge` has linked to threads.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn list_external_links(&self, bridge: String) -> Result<Vec<ExternalLink>> {
-        self.run(move |store| store.list_external_links(&bridge)).await
-    }
-
-    /// Links a thread to the external message a bridge sent for it, so replies to that message route back.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn record_external_link(&self, link: ExternalLink) -> Result<()> {
-        self.run(move |store| store.record_external_link(&link)).await
     }
 
     /// Returns the polling cursor `bridge` stored for `channel`.

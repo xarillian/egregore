@@ -331,9 +331,6 @@ impl DaemonConfig {
         if let Some(aeon) = &config.aeon {
             aeon.validate_bounds()?;
         }
-        if let Some(notify) = &config.notify {
-            notify.validate()?;
-        }
         if let Some(github_app) = &config.github_app {
             github_app.validate()?;
         }

@@ -283,14 +283,7 @@ fn run_foreground(
     let mirrors = InMemoryMirrorStore::new();
     let graph_registry = GraphRegistry::new();
     let specs = DiviningSpecStore::open(&db_path)?;
-    let bot_token = match daemon_cfg.notify.as_ref().and_then(|notify| notify.discord.as_ref()) {
-        Some(_) => secret(Secret::DiscordBotToken).or_else(|err| {
-            startup.warn(&format!("Discord notifications are off, because the bot token cannot be read: {err}"))?;
-            Ok::<_, Error>(None)
-        })?,
-        None => None,
-    };
-    let bridge = OperatorBridge::from_config(daemon_cfg.notify.as_ref(), bot_token);
+    let bridge = OperatorBridge::from_config(daemon_cfg.notify.as_ref());
     let db_for_polling = db_path.clone();
     let resting = shutdown.clone();
     let swarm_handle = SwarmHandle {
@@ -492,9 +485,6 @@ fn unset_optional_secrets(
     look_up: impl Fn(Secret) -> Result<Option<String>>,
 ) -> Vec<String> {
     let mut wanted: Vec<(Secret, String)> = Vec::new();
-    if daemon_cfg.notify.as_ref().is_some_and(|notify| notify.discord.is_some()) {
-        wanted.push((Secret::DiscordBotToken, "[notify.discord] is set, but no decision reaches Discord".to_owned()));
-    }
     if daemon_cfg.digest.enabled && digest_addresses(Some(daemon_cfg), None, None).0.is_some() {
         wanted.push((Secret::ResendApiKey, "[digest] has a recipient, but no digest is emailed".to_owned()));
     }
@@ -561,17 +551,16 @@ mod tests {
     #[test]
     fn each_configured_feature_without_its_secret_is_named_in_one_warning() {
         // Setup
-        let cfg = machine("[notify.discord]\nuser_id = \"1\"\n\n[digest]\nto = \"me@example.com\"\n");
+        let cfg = machine("[digest]\nto = \"me@example.com\"\n");
         let projects = [project("")];
 
         // Execute
-        let warnings = unset_optional_secrets(&cfg, &projects, only(&[Secret::ResendApiKey]));
+        let warnings = unset_optional_secrets(&cfg, &projects, only(&[]));
 
         // Assert
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
-            warnings[0]
-                .starts_with("[notify.discord] is set, but no decision reaches Discord: DISCORD_BOT_TOKEN is not set"),
+            warnings[0].starts_with("[digest] has a recipient, but no digest is emailed: RESEND_API_KEY is not set"),
             "{warnings:?}"
         );
         assert!(
@@ -595,7 +584,7 @@ mod tests {
     #[test]
     fn a_secret_that_cannot_be_read_is_a_warning_too() {
         // Setup
-        let cfg = machine("[notify.discord]\nuser_id = \"1\"\n");
+        let cfg = machine("[digest]\nto = \"me@example.com\"\n");
 
         // Execute
         let warnings = unset_optional_secrets(&cfg, &[], |_| Err(Error::Config("the keyring is locked".to_owned())));
@@ -603,7 +592,7 @@ mod tests {
         // Assert
         assert_eq!(
             warnings,
-            ["[notify.discord] is set, but no decision reaches Discord: Configuration error: the keyring is locked"]
+            ["[digest] has a recipient, but no digest is emailed: Configuration error: the keyring is locked"]
         );
     }
 }

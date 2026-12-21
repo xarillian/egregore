@@ -5,7 +5,7 @@
 //! events, and legacy migration.
 
 mod attention;
-mod links;
+mod cursors;
 mod migrate;
 mod reads;
 mod schema;
@@ -162,6 +162,33 @@ mod tests {
         // Assert
         let thread = reopened.get_thread(&thread_id).expect("read").expect("thread");
         assert_eq!(thread.summary.author_role, AuthorRole::Operator);
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_database_from_the_discord_bridge_loses_its_external_links() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-external-links-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        {
+            drop(DiviningStore::open(&path).expect("open"));
+            let old = Connection::open(&path).expect("raw connection");
+            old.execute_batch(
+                "CREATE TABLE external_links (thread_id TEXT, bridge TEXT);
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 4;",
+            )
+            .expect("recreate the old table");
+        }
+
+        // Execute
+        drop(DiviningStore::open(&path).expect("reopen"));
+
+        // Assert
+        let conn = Connection::open(&path).expect("raw connection");
+        let tables: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'external_links'", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(tables, 0);
         drop(std::fs::remove_file(&path));
     }
 
@@ -593,15 +620,11 @@ mod tests {
         // Execute
         let first = migrate_from_connection(&legacy, &target).expect("first migrate");
         let second = migrate_from_connection(&legacy, &target).expect("second migrate");
-        let links = target.list_external_links("discord").expect("links");
-        let cursor = target.bridge_cursor("discord", "chan-1").expect("cursor");
         let threads = target.list_threads(None, ThreadFilter::All).expect("threads");
 
         // Assert
         assert_eq!(first.decisions_migrated, 2);
         assert_eq!(first.decisions_skipped, 0);
-        assert_eq!(first.notifications_migrated, 1);
-        assert_eq!(first.cursors_migrated, 1);
         assert_eq!(first.spec_reviews_migrated, 1);
 
         assert_eq!(second.decisions_migrated, 0);
@@ -609,8 +632,6 @@ mod tests {
         assert_eq!(second.spec_reviews_migrated, 0);
         assert_eq!(second.spec_reviews_skipped, 1);
 
-        assert_eq!(links.len(), 1);
-        assert_eq!(cursor.as_deref(), Some("msg-7"));
         assert_eq!(threads.len(), 3);
     }
 
