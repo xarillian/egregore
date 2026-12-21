@@ -223,4 +223,115 @@ mod tests {
         assert_eq!(next_proj, Some(Action::GraphNextProject));
         assert_eq!(reset, Some(Action::GraphResetView));
     }
+
+    #[test]
+    fn action_maps_every_prompt_phase_screen_board_and_graph_key() {
+        // Setup
+        use crate::board::{BoardAttachment, BoardAttachmentKind, BoardStatus, BoardThreadDetail, BoardUrgency};
+        use crate::graph::GraphDir;
+
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let mut model = Model::new();
+
+        // Execute & Assert: startup phase
+        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::AskStop));
+        assert_eq!(action(&model, key(KeyCode::Char('m'))), None);
+        assert_eq!(action(&model, ctrl_c), Some(Action::AskStop));
+
+        // ConfirmStop prompt
+        model.phase = Phase::Running;
+        model.prompt = Prompt::ConfirmStop;
+        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::Stop));
+        assert_eq!(action(&model, ctrl_c), Some(Action::Stop));
+        assert_eq!(action(&model, key(KeyCode::Char('x'))), Some(Action::Cancel));
+
+        // Writing prompt
+        model.prompt = Prompt::Writing(String::new());
+        assert_eq!(action(&model, key(KeyCode::Char('a'))), Some(Action::Type('a')));
+        assert_eq!(action(&model, key(KeyCode::Backspace)), Some(Action::Erase));
+        assert_eq!(action(&model, key(KeyCode::Enter)), Some(Action::Submit));
+        assert_eq!(action(&model, key(KeyCode::Esc)), Some(Action::Cancel));
+        assert_eq!(action(&model, key(KeyCode::Tab)), None);
+
+        // Config screen
+        model.prompt = Prompt::None;
+        model.screen = Screen::Config;
+        assert_eq!(action(&model, key(KeyCode::Up)), Some(Action::Scroll(Scroll::Up)));
+        assert_eq!(action(&model, key(KeyCode::Char('k'))), Some(Action::Scroll(Scroll::Up)));
+        assert_eq!(action(&model, key(KeyCode::Down)), Some(Action::Scroll(Scroll::Down)));
+        assert_eq!(action(&model, key(KeyCode::Char('c'))), Some(Action::HideConfig));
+        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::HideConfig));
+        assert_eq!(action(&model, key(KeyCode::Esc)), Some(Action::HideConfig));
+        assert_eq!(action(&model, key(KeyCode::Char('x'))), None);
+
+        // Main running screen (Log)
+        model.screen = Screen::Main;
+        assert_eq!(action(&model, key(KeyCode::Char('p'))), Some(Action::Pause));
+        assert_eq!(action(&model, key(KeyCode::Char('r'))), Some(Action::Resume));
+        assert_eq!(action(&model, key(KeyCode::Char('c'))), Some(Action::ShowConfig));
+        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::AskStop));
+
+        // Graph panel
+        model.panel = Panel::Graph;
+        assert_eq!(action(&model, key(KeyCode::Left)), Some(Action::GraphMove(GraphDir::Left)));
+        assert_eq!(action(&model, key(KeyCode::BackTab)), Some(Action::GraphPrevProject));
+        assert_eq!(action(&model, key(KeyCode::Home)), Some(Action::GraphResetView));
+
+        // Board list (closed thread)
+        model.panel = Panel::Board;
+        assert_eq!(action(&model, key(KeyCode::Enter)), Some(Action::OpenSelectedThread));
+        assert_eq!(action(&model, key(KeyCode::Char('u'))), Some(Action::UpvoteThread));
+        assert_eq!(action(&model, key(KeyCode::Char('s'))), Some(Action::SnoozeThread));
+        assert_eq!(action(&model, key(KeyCode::Char('y'))), None);
+
+        // Board detail (open thread) + hints for each attachment kind
+        let make_detail = |payload: Option<BoardAttachmentKind>| BoardThreadDetail {
+            id: "thr-1".to_owned(),
+            board_id: "acme".to_owned(),
+            title: "T".to_owned(),
+            body: String::new(),
+            author_id: "s".to_owned(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            tags: Vec::new(),
+            messages: vec![],
+            attachments: payload
+                .into_iter()
+                .map(|p| BoardAttachment { id: "a1".to_owned(), payload: p, verdict: None })
+                .collect(),
+        };
+        model.open_thread = Some(make_detail(Some(BoardAttachmentKind::Poll {
+            question: "Q".to_owned(),
+            why_now: String::new(),
+            options: vec!["A".to_owned()],
+            recommendation: String::new(),
+        })));
+        assert_eq!(action(&model, key(KeyCode::Esc)), Some(Action::CloseThread));
+        assert_eq!(action(&model, key(KeyCode::Char('t'))), Some(Action::WriteReply));
+        assert_eq!(action(&model, key(KeyCode::Char('d'))), Some(Action::DismissThread));
+        assert_eq!(action(&model, key(KeyCode::Char('u'))), Some(Action::UpvoteThread));
+        assert_eq!(action(&model, key(KeyCode::Char('s'))), Some(Action::SnoozeThread));
+        assert_eq!(action(&model, key(KeyCode::Char('y'))), Some(Action::Approve));
+        assert_eq!(action(&model, key(KeyCode::Char('n'))), Some(Action::Refuse));
+        assert_eq!(action(&model, key(KeyCode::Char('e'))), Some(Action::Revise));
+        assert_eq!(action(&model, key(KeyCode::Char('3'))), Some(Action::ChooseOption(3)));
+        assert!(hints(&model).iter().any(|(k, _)| *k == "1-9"));
+
+        model.open_thread = Some(make_detail(Some(BoardAttachmentKind::FileRequest { files: vec![] })));
+        assert!(hints(&model).iter().any(|(k, _)| *k == "n"));
+
+        model.open_thread = Some(make_detail(Some(BoardAttachmentKind::SpecDraft {
+            repo: "r".to_owned(),
+            issue: "1".to_owned(),
+            episode: 1,
+            revision: 1,
+            spec_id: "s1".to_owned(),
+            commit_sha: "abc".to_owned(),
+            body: String::new(),
+        })));
+        assert!(hints(&model).iter().any(|(k, _)| *k == "e"));
+
+        model.open_thread = Some(make_detail(None));
+        assert!(hints(&model).iter().any(|(k, _)| *k == "u"));
+    }
 }

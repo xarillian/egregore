@@ -334,6 +334,127 @@ mod tests {
     }
 
     #[test]
+    fn notify_thread_opens_dm_channel_and_posts_formatted_message() {
+        // Setup
+        let server = egregore_test_support::http::MockHttpServer::with_responses([
+            egregore_test_support::http::MockResponse::json(200, r#"{"id":"dm-42"}"#),
+            egregore_test_support::http::MockResponse::json(200, r#"{"id":"msg-99"}"#),
+        ])
+        .expect("server");
+        let bridge = super::DiscordBridge::with_api_base(server.base_url(), "secret-token", "user-7");
+        let summary = ThreadSummary {
+            id: ThreadId::parse("thr-10").expect("tid"),
+            board_id: BoardId::parse("acme").expect("bid"),
+            author_id: "servitor".to_owned(),
+            author_role: AuthorRole::Servitor,
+            title: "Approve file".to_owned(),
+            body: "Need guardrail access".to_owned(),
+            status: ThreadStatus::Open,
+            urgency: Urgency::Blocking,
+            tags: Vec::new(),
+            parent_ref: None,
+            created_at: 100,
+            updated_at: 100,
+            last_activity_at: 100,
+            reply_count: 0,
+            unresolved_attachments: 1,
+        };
+        let att = Attachment {
+            id: AttachmentId::parse("att-file").expect("aid"),
+            thread_id: summary.id.clone(),
+            message_id: None,
+            kind: AttachmentKind::FileRequest,
+            payload_json: AttachmentPayload::FileRequest {
+                files: vec![egregore_divining_domain::RequestedFile {
+                    path: ".github/workflows/mutants.yml".to_owned(),
+                    reason: "add pr diff".to_owned(),
+                    change: None,
+                }],
+            }
+            .to_json()
+            .expect("json"),
+            verdict: None,
+        };
+
+        // Execute
+        let receipt = bridge.notify_thread(&summary, &[att]).expect("receipt");
+        let reqs = server.requests();
+
+        // Assert
+        assert_eq!(bridge.expected_author_id(), "user-7");
+        assert!(!format!("{bridge:?}").contains("secret-token"));
+        assert_eq!(receipt.external_channel_id, "dm-42");
+        assert_eq!(receipt.external_message_id, "msg-99");
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].method, "POST");
+        assert_eq!(reqs[0].path, "/users/@me/channels");
+        assert_eq!(reqs[0].headers.get("authorization").map(String::as_str), Some("Bot secret-token"));
+        assert!(reqs[0].body.contains("user-7"));
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].path, "/channels/dm-42/messages");
+        assert!(reqs[1].body.contains("Approve file"));
+        assert!(reqs[1].body.contains(".github/workflows/mutants.yml"));
+    }
+
+    #[test]
+    fn read_replies_passes_after_cursor_sorts_snowflakes_and_surfaces_http_errors() {
+        // Setup
+        let server = egregore_test_support::http::MockHttpServer::with_responses([
+            egregore_test_support::http::MockResponse::json(
+                200,
+                r#"[
+                    {"id":"100","content":"later","author":{"id":"user-7"},"message_reference":{"message_id":"msg-99"}},
+                    {"id":"20","content":"earlier","author":{"id":"user-7"}}
+                ]"#,
+            ),
+            egregore_test_support::http::MockResponse::text(403, "forbidden"),
+            egregore_test_support::http::MockResponse::text(200, "not-json"),
+            egregore_test_support::http::MockResponse::text(500, "dm open failed"),
+            egregore_test_support::http::MockResponse::json(200, r#"{"id":"dm-1"}"#),
+            egregore_test_support::http::MockResponse::text(502, "post failed"),
+        ])
+        .expect("server");
+        let bridge = super::DiscordBridge::with_api_base(server.base_url(), "tok", "user-7");
+        let summary = ThreadSummary {
+            id: ThreadId::parse("thr-11").expect("tid"),
+            board_id: BoardId::parse("acme").expect("bid"),
+            author_id: "servitor".to_owned(),
+            author_role: AuthorRole::Servitor,
+            title: "Spec".to_owned(),
+            body: String::new(),
+            status: ThreadStatus::Open,
+            urgency: Urgency::Normal,
+            tags: Vec::new(),
+            parent_ref: None,
+            created_at: 1,
+            updated_at: 1,
+            last_activity_at: 1,
+            reply_count: 0,
+            unresolved_attachments: 0,
+        };
+
+        // Execute
+        let replies = bridge.read_replies("dm-42", Some(" 10 ")).expect("replies");
+        let http_err = bridge.read_replies("dm-42", Some("  "));
+        let json_err = bridge.read_replies("dm-42", None);
+        let dm_err = bridge.notify_thread(&summary, &[]);
+        let post_err = bridge.notify_thread(&summary, &[]);
+        let reqs = server.requests();
+
+        // Assert
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0].message_id, "20");
+        assert_eq!(replies[1].message_id, "100");
+        assert_eq!(replies[1].reply_to_message_id.as_deref(), Some("msg-99"));
+        assert_eq!(reqs[0].path, "/channels/dm-42/messages?limit=50&after=10");
+        assert_eq!(reqs[1].path, "/channels/dm-42/messages?limit=50");
+        assert!(http_err.expect_err("403").to_string().contains("403"));
+        assert!(json_err.expect_err("json").to_string().contains("invalid Discord"));
+        assert!(dm_err.expect_err("500").to_string().contains("500"));
+        assert!(post_err.expect_err("502").to_string().contains("502"));
+    }
+
+    #[test]
     fn a_long_change_shows_its_first_lines_and_how_many_more_there_are() {
         // Setup
         let after: String = (0..20).map(|n| format!("rule {n}\n")).collect();

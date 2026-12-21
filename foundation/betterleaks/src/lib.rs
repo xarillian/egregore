@@ -165,6 +165,56 @@ mod tests {
 
     #[test]
     fn blank_text_is_never_sent_to_the_scanner() {
-        assert!(scan(Some("definitely-missing-betterleaks-bin-12345"), " \n").expect("blank").is_empty());
+        // Setup
+        let missing = Some("definitely-missing-betterleaks-bin-12345");
+
+        // Execute
+        let findings = scan(missing, " \n").expect("blank");
+
+        // Assert
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn display_formats_not_installed_and_failed_variants() {
+        // Setup
+        let not_installed = ScanError::NotInstalled;
+        let failed = ScanError::Failed("exit code 2".to_owned());
+
+        // Execute
+        let rendered = [not_installed.to_string(), failed.to_string()];
+
+        // Assert
+        assert_eq!(rendered, ["betterleaks is not installed", "exit code 2"]);
+    }
+
+    #[test]
+    fn scan_and_probe_succeed_and_surface_non_zero_exits_from_stub_scanner() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("eg-betterleaks-{}", std::process::id()));
+        let ok_bin = dir.join("ok-scanner");
+        let fail_bin = dir.join("fail-scanner");
+        egregore_test_support::write_executable(
+            &ok_bin,
+            "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then exit 0; fi\ncat >/dev/null\nprintf '[{\"StartLine\":1,\"EndLine\":1,\"Match\":\"k=s\",\"Secret\":\"s\",\"RuleID\":\"r1\"}]'\n",
+        )
+        .expect("ok bin");
+        egregore_test_support::write_executable(&fail_bin, "#!/bin/sh\nexit 2\n").expect("fail bin");
+
+        // Execute
+        let ok_str = ok_bin.to_string_lossy().into_owned();
+        let fail_str = fail_bin.to_string_lossy().into_owned();
+        let probed_ok = probe(Some(&ok_str));
+        let probed_fail = probe(Some(&fail_str));
+        let scanned_ok = scan(Some(&ok_str), "k=s").expect("scan ok");
+        let scanned_fail = scan(Some(&fail_str), "k=s");
+
+        // Assert
+        assert!(probed_ok.is_ok());
+        assert!(matches!(probed_fail, Err(ScanError::Failed(_))));
+        assert_eq!(scanned_ok.len(), 1);
+        assert_eq!(scanned_ok[0].rule_id, "r1");
+        assert!(matches!(scanned_fail, Err(ScanError::Failed(_))));
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

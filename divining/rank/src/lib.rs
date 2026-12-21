@@ -390,4 +390,124 @@ mod tests {
         assert!(ranked[0].reasons.iter().any(|r| r.contains("unresolved_mention")));
         assert!(ranked[1].reasons.iter().any(|r| r.contains("snoozed")));
     }
+
+    #[test]
+    fn score_thread_computes_exact_numeric_contribution_for_every_signal() {
+        // Setup
+        let now = 100_000;
+        let weights = RankWeights {
+            urgency_blocking: 20.0,
+            urgency_urgent: 50.0,
+            unresolved_attachment: 7.0,
+            author_affinity: 3.0,
+            board_affinity: 4.0,
+            reply_velocity: 2.5,
+            unresolved_mention: 11.0,
+            recency_weight: 16.0,
+            recency_half_life_secs: 1_000.0,
+            open_boost: 1.5,
+            skip_penalty: 2.0,
+            pin_boost: 30.0,
+            dismiss_penalty: 40.0,
+            snooze_penalty: 12.0,
+        };
+        let mut snap = snapshot("t-1", "board-1", "alice", Urgency::Blocking, now - 1_000);
+        snap.summary.unresolved_attachments = 3;
+        snap.recent_reply_count = 4;
+        snap.unresolved_mention = FlagState::Present;
+        snap.pinned = FlagState::Present;
+        snap.dismissed = FlagState::Present;
+        snap.snoozed = FlagState::Present;
+
+        let mut attention = AttentionSignals::default();
+        attention.author_affinity.insert("alice".to_owned(), 2.0);
+        attention.board_affinity.insert(BoardId::parse("board-1").expect("bid"), -1.5);
+        attention.thread_opens.insert(ThreadId::parse("t-1").expect("tid"), 2);
+        attention.thread_skips.insert(ThreadId::parse("t-1").expect("tid"), 3);
+
+        // Execute
+        let ranked = rank(&[snap], &attention, &weights, now);
+        // 20 (blocking) + 21 (3*7 attachments) + 6 (2*3 author) - 6 (-1.5*4 board) + 10 (4*2.5 velocity)
+        // + 11 (mention) + 8 (16 * 0.5^(1000/1000) recency) + 3 (2*1.5 opens) - 6 (3*2 skips)
+        // + 30 (pinned) - 40 (dismissed) - 12 (snoozed) = 45.0
+        let expected = 45.0;
+
+        // Assert
+        assert!((ranked[0].score - expected).abs() < 1e-9, "got {}", ranked[0].score);
+        assert!(ranked[0].reasons.iter().any(|r| r == "recency (+8.0)"));
+        assert!(ranked[0].reasons.iter().any(|r| r == "author_affinity (+6.0)"));
+        assert!(ranked[0].reasons.iter().any(|r| r == "board_affinity (-6.0)"));
+        assert!(ranked[0].reasons.iter().any(|r| r == "opens=2 (+3.0)"));
+        assert!(ranked[0].reasons.iter().any(|r| r == "skips=3 (-6.0)"));
+    }
+
+    #[test]
+    fn score_thread_handles_zero_half_life_zero_affinity_and_urgent_weight() {
+        // Setup
+        let now = 50_000;
+        let weights = RankWeights {
+            urgency_urgent: 42.0,
+            recency_weight: 10.0,
+            recency_half_life_secs: 0.0,
+            ..RankWeights::default()
+        };
+        let snap = snapshot("t-u", "b-zero", "zero-author", Urgency::Urgent, now);
+        let mut attention = AttentionSignals::default();
+        attention.author_affinity.insert("zero-author".to_owned(), 0.0);
+        attention.board_affinity.insert(BoardId::parse("b-zero").expect("bid"), 0.0);
+
+        // Execute
+        let ranked = rank(&[snap], &attention, &weights, now);
+
+        // Assert
+        assert!((ranked[0].score - 42.0).abs() < 1e-9, "got {}", ranked[0].score);
+        assert!(!ranked[0].reasons.iter().any(|r| r.contains("author_affinity")));
+        assert!(!ranked[0].reasons.iter().any(|r| r.contains("board_affinity")));
+        assert!(!ranked[0].reasons.iter().any(|r| r.contains("unresolved_attachments")));
+        assert!(!ranked[0].reasons.iter().any(|r| r.contains("reply_velocity")));
+        assert!(ranked[0].reasons.iter().any(|r| r == "recency (+0.0)"));
+    }
+
+    #[test]
+    fn attention_signals_accumulate_exact_deltas_for_every_kind() {
+        // Setup
+        let tallies = [
+            tally(EngagementKind::ThreadOpened, "t-all", "b-all", "alice", 2), // +2.0, opens +2
+            tally(EngagementKind::ReplySent, "t-all", "b-all", "alice", 1),    // +1.5
+            tally(EngagementKind::ReactionSet, "t-all", "b-all", "alice", 1),  // +0.5
+            tally(EngagementKind::ScrollSkip, "t-all", "b-all", "alice", 1),   // -0.5, skips +1
+            tally(EngagementKind::ThreadDismissed, "t-all", "b-all", "alice", 1), // -1.5
+            tally(EngagementKind::ThreadSnoozed, "t-all", "b-all", "alice", 1), // -0.75
+            tally(EngagementKind::FeedImpression, "t-all", "b-all", "alice", 5), // 0.0
+            tally(EngagementKind::DwellSample, "t-all", "b-all", "alice", 5),  // 0.0
+        ];
+        let tid = ThreadId::parse("t-all").expect("tid");
+        let bid = BoardId::parse("b-all").expect("bid");
+
+        // Execute
+        let signals = AttentionSignals::from_tallies(&tallies);
+        // 2.0 + 1.5 + 0.5 - 0.5 - 1.5 - 0.75 = 1.25
+
+        // Assert
+        assert_eq!(signals.thread_opens.get(&tid), Some(&2));
+        assert_eq!(signals.thread_skips.get(&tid), Some(&1));
+        assert!((*signals.board_affinity.get(&bid).expect("board") - 1.25).abs() < 1e-9);
+        assert!((*signals.author_affinity.get("alice").expect("author") - 1.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tie_breaks_by_newer_last_activity_before_thread_id() {
+        // Setup
+        let now = 5_000;
+        let weights = RankWeights { recency_half_life_secs: 0.0, ..RankWeights::default() };
+        let older = snapshot("t-a", "b", "u", Urgency::Normal, now - 10);
+        let newer = snapshot("t-z", "b", "u", Urgency::Normal, now);
+
+        // Execute
+        let ranked = rank(&[older, newer], &AttentionSignals::default(), &weights, now);
+
+        // Assert
+        assert_eq!(ranked[0].summary.id.as_str(), "t-z");
+        assert_eq!(ranked[1].summary.id.as_str(), "t-a");
+    }
 }

@@ -1,6 +1,12 @@
-test_workspace = true
+test_workspace = false
 test_tool = "nextest"
 additional_cargo_test_args = ["--profile=mutants"]
 minimum_test_timeout = 60
 gitignore = true
-exclude_globs = ["foundation/contracts-gen/**"]
+exclude_globs = [
+    "apps/egregore/src/interface.rs",
+    "apps/integration/**",
+    "foundation/contracts-gen/**",
+    "foundation/test-support/**",
+    "interface/src/session.rs",
+]

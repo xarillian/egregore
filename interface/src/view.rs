@@ -731,6 +731,62 @@ mod tests {
     }
 
     #[test]
+    fn layout_switches_between_wide_normal_stacked_and_compact_by_terminal_size() {
+        // Setup
+        let look = Look { mode: Mode::Day, images: Images::Kitty, cell: Cell::ASSUMED };
+
+        // Execute
+        let wide = super::Layout::of(&look, 180, 40);
+        let normal = super::Layout::of(&look, 143, 56);
+        let compact = super::Layout::of(&look, 50, 14);
+        let explicit_compact = super::Layout::compact(60, 20);
+
+        // Assert
+        assert_eq!(wide.fit, super::Fit::Composition);
+        assert!(wide.slot.x > wide.main.x + wide.main.width);
+        assert!(wide.main.width >= 40 && wide.main.width <= 96);
+        assert_eq!(normal.fit, super::Fit::Composition);
+        assert_eq!(normal.slot.x, 3);
+        assert_eq!(normal.slot.y, 4);
+        assert_eq!(compact.fit, super::Fit::Compact);
+        assert_eq!(compact.main.x, 2);
+        assert_eq!(explicit_compact.keys.y, 19);
+        assert_eq!(explicit_compact.keys.width, 56);
+    }
+
+    #[test]
+    fn draw_renders_config_screen_confirm_stop_and_writing_prompts() {
+        // Setup
+        let mut model = running_model(2);
+        model.screen = super::Screen::Config;
+        model.config = vec!["poll = \"30s\"".to_owned()];
+        let area = Rect::new(0, 0, 100, 30);
+        let look = Look { mode: Mode::Night, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Night, rule: Shown::No, band: Shown::No };
+
+        // Execute
+        let mut buf_cfg = Buffer::empty(area);
+        let _drawn_cfg = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf_cfg);
+        let cfg_text = text(&buf_cfg);
+
+        model.screen = super::Screen::Main;
+        model.prompt = super::Prompt::ConfirmStop;
+        let mut buf_stop = Buffer::empty(area);
+        let _drawn_stop = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf_stop);
+        let stop_text = text(&buf_stop);
+
+        model.prompt = super::Prompt::Writing("hello world".to_owned());
+        let mut buf_write = Buffer::empty(area);
+        let _drawn_write = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf_write);
+        let write_text = text(&buf_write);
+
+        // Assert
+        assert!(cfg_text.contains("poll = \"30s\""), "{cfg_text}");
+        assert!(stop_text.contains("quit egregore? press q to quit"), "{stop_text}");
+        assert!(write_text.contains("hello world"), "{write_text}");
+    }
+
+    #[test]
     fn a_thread_shows_its_tags_in_the_feed_and_when_opened() {
         // Setup
         let mut model = running_model(1);

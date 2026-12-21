@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Unit tests for .github/scripts/score_mutants.py."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+import score_mutants as sm
+
+REPO_POLICY = pathlib.Path(__file__).resolve().parents[2] / ".cargo" / "mutants-policy.toml"
+
+
+def write_results(root: pathlib.Path, name: str, outcomes: list[tuple[str, str]], missed: list[str] | None = None) -> None:
+    out_dir = root / name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "outcomes": [
+            {"scenario": {"Mutant": {"package": pkg}}, "summary": summary}
+            for pkg, summary in outcomes
+        ]
+    }
+    (out_dir / "outcomes.json").write_text(json.dumps(payload), encoding="utf-8")
+    if missed:
+        (out_dir / "missed.txt").write_text("\n".join(missed) + "\n", encoding="utf-8")
+
+
+class ScoreMutantsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.policy = sm.load_policy(REPO_POLICY)
+
+    def test_plan_pr_skips_zero_runs_normal_uncapped_and_samples_huge_diffs(self) -> None:
+        # Setup / Execute
+        zero = sm.plan_pr_run(self.policy, 0)
+        normal = sm.plan_pr_run(self.policy, 120)
+        huge = sm.plan_pr_run(self.policy, 1200)
+
+        # Assert
+        self.assertFalse(zero["run"])
+        self.assertEqual(zero["shard_arg"], "")
+        self.assertTrue(normal["run"])
+        self.assertEqual(normal["shard_arg"], "")
+        self.assertEqual(normal["capped_warning"], "")
+        self.assertTrue(huge["run"])
+        self.assertEqual(huge["shard_arg"], "0/3")
+        self.assertIn("sampling shard 0/3", str(huge["capped_warning"]))
+
+    def test_packages_for_pillar_excludes_non_production_crates(self) -> None:
+        # Setup
+        metadata = {
+            "workspace_root": "/repo",
+            "packages": [
+                {"name": "egregore-contracts", "manifest_path": "/repo/foundation/contracts/Cargo.toml"},
+                {"name": "egregore-contracts-gen", "manifest_path": "/repo/foundation/contracts-gen/Cargo.toml"},
+                {"name": "egregore-test-support", "manifest_path": "/repo/foundation/test-support/Cargo.toml"},
+                {"name": "egregore", "manifest_path": "/repo/apps/egregore/Cargo.toml"},
+                {"name": "egregore-integration", "manifest_path": "/repo/apps/integration/Cargo.toml"},
+            ],
+        }
+
+        # Execute
+        foundation = sm.packages_for_pillar(self.policy, "Foundation", metadata)
+        apps = sm.packages_for_pillar(self.policy, "Apps", metadata)
+
+        # Assert
+        self.assertEqual(foundation, ["egregore-contracts"])
+        self.assertEqual(apps, ["egregore"])
+
+    def test_pillar_packages_rejects_pillars_without_tracked_packages(self) -> None:
+        # Setup
+        metadata = {
+            "workspace_root": "/repo",
+            "packages": [{"name": "egregore-contracts", "manifest_path": "/repo/foundation/contracts/Cargo.toml"}],
+        }
+        stderr = io.StringIO()
+
+        # Execute
+        with mock.patch.object(sm.subprocess, "check_output", return_value=json.dumps(metadata)):
+            with contextlib.redirect_stderr(stderr):
+                status = sm.main(["pillar-packages", "--policy", str(REPO_POLICY), "--pillar", "Unknown"])
+
+        # Assert
+        self.assertEqual(status, 1)
+        self.assertIn("no tracked packages found for pillar 'Unknown'", stderr.getvalue())
+
+    def test_pr_small_diff_is_advisory_even_below_floor(self) -> None:
+        # Setup
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            write_results(
+                root,
+                "mutants.out",
+                [("egregore-contracts", "CaughtMutant"), ("egregore-contracts", "MissedMutant")],
+                missed=["foundation/contracts/src/lib.rs:10: missed"],
+            )
+
+            # Execute
+            result = sm.score_pr(self.policy, root)
+
+            # Assert
+            self.assertTrue(result.passed)
+            self.assertIn("Advisory only", result.summary_markdown)
+            self.assertIn("foundation/contracts/src/lib.rs:10: missed", result.summary_markdown)
+
+    def test_pr_enforces_tier1_floor_when_ten_or_more_viable(self) -> None:
+        # Setup: 9/10 caught = 90% in a 95% crate
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            outcomes = [("egregore-divining-rank", "CaughtMutant")] * 9 + [
+                ("egregore-divining-rank", "MissedMutant")
+            ]
+            write_results(root, "mutants.out", outcomes)
+
+            # Execute
+            result = sm.score_pr(self.policy, root)
+
+            # Assert
+            self.assertFalse(result.passed)
+            self.assertTrue(any("egregore-divining-rank" in f for f in result.failures))
+
+    def test_pr_enforces_combined_and_per_package_floors_on_mixed_diff(self) -> None:
+        # Setup: 10/10 in 80% crate, 8/10 in 90% crate -> combined 90% passes 80%, per-package fails 90%
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            outcomes = (
+                [("egregore-factory-forge", "CaughtMutant")] * 10
+                + [("egregore-factory-rules", "CaughtMutant")] * 8
+                + [("egregore-factory-rules", "MissedMutant")] * 2
+            )
+            write_results(root, "mutants.out", outcomes)
+
+            # Execute
+            result = sm.score_pr(self.policy, root)
+
+            # Assert
+            self.assertFalse(result.passed)
+            self.assertEqual(len(result.failures), 1)
+            self.assertIn("egregore-factory-rules", result.failures[0])
+
+    def test_weekly_fails_when_any_pillar_is_missing(self) -> None:
+        # Setup
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for pillar in self.policy.pillars[:-1]:
+                write_results(root, f"mutants-pillar-{pillar}", [("egregore-contracts", "CaughtMutant")])
+
+            # Execute
+            result = sm.score_weekly(self.policy, root)
+
+            # Assert
+            self.assertFalse(result.passed)
+            self.assertIn("Missing outcomes from pillar jobs: apps", result.failures[0])
+
+    def test_weekly_fails_when_any_package_is_under_floor(self) -> None:
+        # Setup
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for pillar in self.policy.pillars:
+                outcomes = [("egregore-contracts", "CaughtMutant")]
+                if pillar == "factory":
+                    outcomes.extend([("egregore-factory-forge", "CaughtMutant")] * 7)
+                    outcomes.extend([("egregore-factory-forge", "MissedMutant")] * 3)
+                write_results(root, f"mutants-pillar-{pillar}", outcomes)
+
+            # Execute
+            result = sm.score_weekly(self.policy, root)
+
+            # Assert
+            self.assertFalse(result.passed)
+            self.assertEqual(len(result.failures), 1)
+            self.assertIn("egregore-factory-forge", result.failures[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,59 @@
+# Per-package mutation testing policy enforced by .github/scripts/score_mutants.py,
+# .github/workflows/mutants-pr.yml, and .github/workflows/mutants.yml.
+
+[defaults]
+baseline_floor = 80
+pr_min_viable = 10
+pr_max_mutants = 500
+
+pillars = [
+    "foundation",
+    "harness",
+    "divining",
+    "oneironautics",
+    "swarm",
+    "factory",
+    "interface",
+    "apps",
+]
+
+excluded_packages = [
+    "egregore-contracts-gen",
+    "egregore-integration",
+    "egregore-test-support",
+]
+
+# Tier 1 raw-logic crates sit at 90 or 95; Tier 2 baseline crates sit at 80.
+[packages]
+# Tier 1: raw logic (95%)
+egregore-contracts = 95
+egregore-divining-rank = 95
+egregore-fulltext = 95
+egregore-ipc = 95
+
+# Tier 1: raw logic (90%)
+egregore-betterleaks = 90
+egregore-config = 90
+egregore-divining-domain = 90
+egregore-factory-ledger = 90
+egregore-factory-rules = 90
+egregore-harness-core = 90
+egregore-harness-env = 90
+egregore-swarm-core = 90
+
+# Tier 2: baseline (80%)
+egregore = 80
+egregore-divining-bridge = 80
+egregore-divining-server = 80
+egregore-divining-store = 80
+egregore-factory-classify = 80
+egregore-factory-forge = 80
+egregore-factory-graph = 80
+egregore-factory-workflows = 80
+egregore-harness-adapters = 80
+egregore-interface = 80
+egregore-style = 80
+egregore-swarm-daemon = 80
+egregore-swarm-runtime = 80
+egregore-swarm-server = 80
+oneironautics = 80
