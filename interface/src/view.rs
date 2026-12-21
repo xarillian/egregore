@@ -176,7 +176,7 @@ pub(crate) fn draw(
             unread_posts: model.unread(),
             working_agents: model.agents.working,
             waiting_agents: model.agents.waiting,
-            aeon: &model.aeon,
+            aeon: &model.agents.aeon,
             mode: look.mode,
         };
         let rect = slot_widget.render(layout.slot, &ctx, canvas.buf);
@@ -721,7 +721,7 @@ mod tests {
     use crate::geometry::Cell;
     use crate::log::{LogLine, Tone};
     use crate::model::{Agents, Model, Snapshot, Update};
-    use egregore_contracts::DaemonPollingState;
+    use egregore_contracts::{AgentCounts, DaemonPollingState};
     use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, WORKSHOP_GOLD};
     use egregore_style::probe::Images;
     use ratatui::style::Modifier;
@@ -744,7 +744,7 @@ mod tests {
                 score: 50.0,
                 read_at: 0,
             }],
-            agents: Agents { working: agents, waiting: 0 },
+            agents: Agents::from_counts(&AgentCounts { working: agents, waiting: 0, aeon: "t17r".to_owned() }),
             polling: DaemonPollingState::Polling,
             now: 3_000,
             time: "2026-12-13T16:42:00-06:00".to_owned(),
@@ -809,8 +809,7 @@ mod tests {
     #[test]
     fn default_slot_widget_shows_clickable_board_link_and_counts() {
         // Setup
-        let mut model = running_model(12);
-        model.aeon = "t17r".to_owned();
+        let model = running_model(12);
         let widget = BoardLinkWidget;
         let area = Rect::new(0, 0, 143, 76);
         let mut buf = Buffer::empty(area);
@@ -829,6 +828,31 @@ mod tests {
         assert_eq!((chip.symbol(), chip.bg), ("b", BAUHAUS_RED.color()));
         assert!(shown.contains("12 working"), "{shown}");
         assert!(shown.contains("the aeon is watching") && !shown.contains("t17r"), "{shown}");
+    }
+
+    #[test]
+    fn the_slot_says_no_aeon_found_once_the_aeon_has_closed() {
+        // Setup
+        let mut model = running_model(0);
+        let area = Rect::new(0, 0, 143, 76);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::Kitty, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::Yes, band: Shown::Yes };
+
+        // Execute
+        model.update(Update::Snapshot(Snapshot {
+            feed: Vec::new(),
+            agents: Agents::from_counts(&AgentCounts::default()),
+            polling: DaemonPollingState::Polling,
+            now: 3_002,
+            time: "2026-12-13T16:42:02-06:00".to_owned(),
+        }));
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+        let shown = text(&buf);
+
+        // Assert
+        assert!(shown.contains("no aeon found"), "{shown}");
+        assert!(!shown.contains("the aeon is watching"), "{shown}");
     }
 
     #[test]

@@ -114,9 +114,9 @@ impl Interface {
         self.draw()
     }
 
-    /// Names the aeon's terminal on the status line.
+    /// Records the aeon's terminal for the status line until the first swarm snapshot replaces it.
     pub fn name_aeon(&mut self, terminal: &str) {
-        terminal.clone_into(&mut self.model.aeon);
+        terminal.clone_into(&mut self.model.agents.aeon);
     }
 
     /// Shows a startup warning on its own line.

@@ -68,18 +68,20 @@ pub(crate) enum StepState {
     Warning,
 }
 
-/// The factory's agents, counted.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The factory's agents, counted, and the aeon's terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Agents {
     pub working: usize,
     pub waiting: usize,
+    /// The aeon's terminal, or empty while no aeon runs.
+    pub aeon: String,
 }
 
 impl Agents {
     /// Converts summary counts returned by `SwarmObserver::snapshot`.
     #[must_use]
-    pub const fn from_counts(counts: &AgentCounts) -> Self {
-        Self { working: counts.working, waiting: counts.waiting }
+    pub fn from_counts(counts: &AgentCounts) -> Self {
+        Self { working: counts.working, waiting: counts.waiting, aeon: counts.aeon.clone() }
     }
 }
 
@@ -101,7 +103,6 @@ pub enum Update {
     Log(LogLine),
     Snapshot(Snapshot),
     Graphs(Vec<GraphSnapshot>),
-    Aeon(String),
     ThreadLoaded(BoardThreadDetail),
     /// When the next pass starts, as local RFC 3339, or `None` when none is planned.
     NextPass(Option<String>),
@@ -230,8 +231,6 @@ pub(crate) struct Model {
     pub(crate) config_top: usize,
     /// Log entries the operator has scrolled back past, newest first, or 0 to follow the log.
     pub(crate) log_back: usize,
-    /// The aeon's terminal, named on the status line.
-    pub(crate) aeon: String,
     pub(crate) now: u64,
     pub(crate) engagement: EngagementBuffer,
     immediate_engagement: Vec<BoardEngagement>,
@@ -266,7 +265,6 @@ impl Model {
             config: Vec::new(),
             config_top: 0,
             log_back: 0,
-            aeon: String::new(),
             now: 0,
             engagement: EngagementBuffer::new(),
             immediate_engagement: Vec::new(),
@@ -332,7 +330,6 @@ impl Model {
         match update {
             Update::Log(line) => self.push_log(line),
             Update::NextPass(at) => self.next_pass = at,
-            Update::Aeon(aeon) => self.aeon = aeon,
             Update::Graphs(graphs) => {
                 self.graphs = graphs;
                 self.graph_project = self.graph_project.min(self.graphs.len().saturating_sub(1));
