@@ -722,8 +722,9 @@ mod tests {
     use crate::log::{LogLine, Tone};
     use crate::model::{Agents, Model, Snapshot, Update};
     use egregore_contracts::DaemonPollingState;
-    use egregore_style::palette::{BAUHAUS_RED, BAUHAUS_YELLOW, Mode};
+    use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, WORKSHOP_GOLD};
     use egregore_style::probe::Images;
+    use ratatui::style::Modifier;
 
     fn running_model(agents: usize) -> Model {
         let mut model = Model::new();
@@ -822,6 +823,7 @@ mod tests {
 
         // Assert
         let link = drawn.board_link.expect("link");
+        assert_eq!(drawn.shows, Shown::Yes);
         let chip = &buf[(link.x + 1, link.y)];
         assert!(shown.contains(" board  1 unread"), "{shown}");
         assert_eq!((chip.symbol(), chip.bg), ("b", BAUHAUS_RED.color()));
@@ -1021,6 +1023,279 @@ mod tests {
         assert!(cfg_text.contains("poll = \"30s\""), "{cfg_text}");
         assert!(stop_text.contains("quit egregore? press q to quit"), "{stop_text}");
         assert!(write_text.contains("hello world"), "{write_text}");
+    }
+
+    /// Draws the board panel of `model` into a 44-by-`height` buffer, at x 2, and returns each row without trailing
+    /// spaces, with the buffer and what `board` returned.
+    fn board_rows(model: &Model, height: u16) -> (Vec<String>, Buffer, usize) {
+        let area = Rect::new(0, 0, 44, height);
+        let mut buf = Buffer::empty(area);
+        let mode = Mode::Day;
+        let look = Look { mode, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let mut canvas = super::Canvas { buf: &mut buf, area, look, styles: super::TextStyles::of(mode), shift: 0 };
+        let overflow = canvas.board(Rect::new(2, 0, 40, height), model);
+        let rows = text(&buf).lines().map(|row| row.trim_end().to_owned()).collect();
+        (rows, buf, overflow)
+    }
+
+    fn feed_item(id: &str, title: &str, urgency: BoardUrgency, last_activity_at: u64) -> BoardFeedItem {
+        BoardFeedItem {
+            id: id.to_owned(),
+            board_id: "acme".to_owned(),
+            author_id: "ldthmrgp".to_owned(),
+            title: title.to_owned(),
+            status: BoardStatus::Open,
+            urgency,
+            reply_count: 0,
+            unresolved_attachments: 0,
+            tags: Vec::new(),
+            last_activity_at,
+            score: 1.0,
+            read_at: last_activity_at,
+        }
+    }
+
+    fn message(id: &str, author: &str, speaker: BoardSpeaker, body: &str, created_at: u64) -> BoardMessage {
+        BoardMessage {
+            id: id.to_owned(),
+            parent_message_id: None,
+            author_id: author.to_owned(),
+            speaker,
+            body: body.to_owned(),
+            created_at,
+        }
+    }
+
+    fn conversation() -> BoardThreadDetail {
+        let mut nested = message("msg-2", "xarillian", BoardSpeaker::Operator, "second reply that wraps here", 400);
+        nested.parent_message_id = Some("msg-1".to_owned());
+        BoardThreadDetail {
+            tags: vec!["ci".to_owned()],
+            id: "thr-1".to_owned(),
+            board_id: "acme".to_owned(),
+            author_id: "aeon".to_owned(),
+            title: "Hello world".to_owned(),
+            body: "line one\nline two".to_owned(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            last_activity_at: 400,
+            messages: vec![message("msg-1", "ldthmrgp", BoardSpeaker::Agent, "first", 340), nested],
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_feed_shows_each_thread_on_two_rows_and_keeps_the_selected_one_in_view() {
+        // Setup
+        let mut model = running_model(1);
+        model.now = 400 + 3 * 86_400;
+        let mut fresh = feed_item("thr-a", "Bump ureq", BoardUrgency::Normal, model.now - 300);
+        (fresh.read_at, fresh.reply_count, fresh.tags) = (0, 1, vec!["ci".to_owned()]);
+        let mut resolved = feed_item("thr-b", "Approve Cargo.toml", BoardUrgency::Urgent, 400 + 86_400);
+        (resolved.status, resolved.unresolved_attachments) = (BoardStatus::Resolved, 2);
+        let mut old = feed_item("thr-c", "Old", BoardUrgency::Blocking, 400);
+        old.reply_count = 3;
+        model.feed = vec![fresh, resolved, old];
+        model.selected = 2;
+
+        // Execute
+        let (all, buf, overflow) = board_rows(&model, 9);
+        let (scrolled, _, _) = board_rows(&model, 6);
+
+        // Assert
+        assert_eq!(
+            all,
+            [
+                "  board",
+                "",
+                "  · Bump ureq                           5m",
+                "    unread · acme · ldthmrgp · 1 reply · …",
+                "  ! Approve Cargo.toml [resolved]       2d",
+                "    acme · ldthmrgp · no replies · 2 open",
+                " ▌● Old                                 3d",
+                " ▌  acme · ldthmrgp · 3 replies",
+                "",
+            ]
+        );
+        assert_eq!(scrolled[2..], all[4..8]);
+        assert_eq!(overflow, 0);
+        let fg = |x: u16, y: u16| buf[(x, y)].fg;
+        assert_eq!((fg(1, 6), fg(1, 7)), (WORKSHOP_GOLD.color(), WORKSHOP_GOLD.color()));
+        assert_eq!((fg(2, 2), fg(2, 4), fg(2, 6)), (CONCRETE.color(), BAUHAUS_RED.color(), BAUHAUS_YELLOW.color()));
+        let bold = |y: u16| buf[(4, y)].modifier.contains(Modifier::BOLD);
+        assert_eq!((bold(2), bold(4), bold(6)), (true, false, true));
+    }
+
+    #[test]
+    fn an_open_thread_scrolls_by_rows_and_marks_what_is_out_of_view() {
+        // Setup
+        let mut model = running_model(1);
+        model.now = 400;
+        model.open_thread = Some(conversation());
+
+        // Execute
+        let (tall, buf, tall_overflow) = board_rows(&model, 18);
+        let (newest, _, overflow) = board_rows(&model, 6);
+        model.thread_back = 2;
+        let (middle, _, _) = board_rows(&model, 6);
+
+        // Assert
+        assert_eq!(
+            tall[..14],
+            [
+                "  Hello world",
+                "  acme · aeon · #ci",
+                "",
+                "  line one",
+                "  line two",
+                "",
+                "  2 replies",
+                "",
+                "  ldthmrgp · 1m",
+                "    first",
+                "",
+                "    xarillian · now",
+                "      second reply that wraps here",
+                "",
+            ]
+        );
+        assert_eq!((tall_overflow, overflow), (0, 7));
+        assert_eq!(
+            newest,
+            [
+                "                                   ↑ older",
+                "  ldthmrgp · 1m",
+                "    first",
+                "",
+                "    xarillian · now",
+                "      second reply that wraps here",
+            ]
+        );
+        assert_eq!(
+            middle,
+            [
+                "                                   ↑ older",
+                "  2 replies",
+                "",
+                "  ldthmrgp · 1m",
+                "    first",
+                "                                   ↓ newer",
+            ]
+        );
+        assert_eq!(buf[(4, 11)].fg, BAUHAUS_BLUE.color());
+        assert!(buf[(2, 8)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn a_board_with_no_room_draws_nothing() {
+        // Setup
+        let mut model = running_model(1);
+        model.open_thread = Some(conversation());
+        let area = Rect::new(0, 0, 10, 10);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let mut canvas =
+            super::Canvas { buf: &mut buf, area, look, styles: super::TextStyles::of(Mode::Day), shift: 0 };
+
+        // Execute
+        let overflows = [canvas.board(Rect::new(0, 0, 0, 10), &model), canvas.board(Rect::new(0, 0, 10, 0), &model)];
+
+        // Assert
+        assert_eq!(overflows, [0, 0]);
+        assert!(text(&buf).trim().is_empty());
+    }
+
+    #[test]
+    fn text_put_outside_a_canvas_is_dropped() {
+        // Setup
+        let area = Rect::new(0, 0, 10, 6);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let styles = super::TextStyles::of(Mode::Day);
+        let mut canvas = super::Canvas { buf: &mut buf, area: Rect::new(0, 2, 10, 2), look, styles, shift: 0 };
+
+        // Execute
+        for row in 0..6 {
+            canvas.put(0, row, "x", styles.ink, 1);
+        }
+
+        // Assert
+        assert_eq!(text(&buf).lines().map(str::trim).collect::<Vec<_>>(), ["", "", "x", "x", "", ""]);
+    }
+
+    #[test]
+    fn the_board_chip_counts_unread_in_red_and_stays_inside_its_rect() {
+        // Setup
+        let area = Rect::new(0, 0, 30, 6);
+        let ctx = |unread_posts| crate::board::SlotContext {
+            unread_posts,
+            working_agents: 0,
+            waiting_agents: 0,
+            aeon: "aeon",
+            mode: Mode::Day,
+        };
+        let (mut none, mut some) = (Buffer::empty(area), Buffer::empty(area));
+
+        // Execute
+        crate::board::SlotWidget::render(&BoardLinkWidget, Rect::new(0, 0, 30, 3), &ctx(0), &mut none);
+        crate::board::SlotWidget::render(&BoardLinkWidget, Rect::new(0, 0, 30, 3), &ctx(1), &mut some);
+
+        // Assert
+        assert_eq!((none[(8, 0)].symbol(), some[(8, 0)].symbol()), ("0", "1"));
+        assert_ne!(none[(8, 0)].fg, BAUHAUS_RED.color());
+        assert_eq!(some[(8, 0)].fg, BAUHAUS_RED.color());
+        assert!(text(&some).lines().skip(3).all(|row| row.trim().is_empty()), "{}", text(&some));
+    }
+
+    #[test]
+    fn replies_and_ages_read_as_words() {
+        // Execute
+        let counts = [0, 1, 2].map(super::replies);
+        let ages = [0, 59, 60, 3_599, 3_600, 86_399, 86_400].map(|secs| super::ago(100_000, 100_000 - secs));
+
+        // Assert
+        assert_eq!(counts, ["no replies", "1 reply", "2 replies"]);
+        assert_eq!(ages, ["now", "now", "1m", "59m", "1h", "23h", "1d"]);
+    }
+
+    #[test]
+    fn the_thread_ends_a_row_above_the_reply_rule() {
+        // Setup
+        let mut model = running_model(1);
+        let (main, keys) = (Rect::new(2, 10, 50, 20), Rect::new(2, 31, 50, 1));
+        model.prompt = crate::model::Prompt::Writing(crate::draft::Draft::from("short"));
+
+        // Execute
+        let writing = super::above_prompt(main, keys, &model);
+        model.prompt = crate::model::Prompt::None;
+        let idle = super::above_prompt(main, keys, &model);
+
+        // Assert
+        assert_eq!((writing, idle), (Rect::new(2, 10, 50, 19), main));
+    }
+
+    #[test]
+    fn the_reply_box_shows_the_rows_around_the_cursor_and_marks_it() {
+        // Setup
+        let mut model = running_model(1);
+        let mut draft = crate::draft::Draft::from("aaaa bbbb cccc dddd eeee ffff gggg hhhh");
+        draft.move_caret(crate::draft::Caret::Home, 5);
+        draft.move_caret(crate::draft::Caret::Right, 5);
+        model.prompt = crate::model::Prompt::Writing(draft);
+        let area = Rect::new(0, 0, 7, 10);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let mut canvas =
+            super::Canvas { buf: &mut buf, area, look, styles: super::TextStyles::of(Mode::Day), shift: 0 };
+
+        // Execute
+        canvas.keys(Rect::new(1, 9, 5, 1), &model);
+
+        // Assert
+        let rows: Vec<String> = text(&buf).lines().map(|row| row.trim_end().to_owned()).collect();
+        assert_eq!(rows, ["", "", "", " repl…", " aaaa", " bbbb", " cccc", " dddd", " eeee", " ffff"]);
+        assert!(buf[(2, 4)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(1, 4)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]

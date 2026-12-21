@@ -177,6 +177,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_herdr_channel_exists_only_when_notify_herdr_is_set() {
+        // Setup
+        let herdr = egregore_factory_rules::notify::NotifyConfig {
+            herdr: Some(egregore_factory_rules::notify::HerdrNotifyConfig::default()),
+        };
+        let unset = egregore_factory_rules::notify::NotifyConfig { herdr: None };
+
+        // Execute
+        let built = [Some(&herdr), Some(&unset), None].map(|notify| OperatorBridge::from_config(notify).is_some());
+
+        // Assert
+        assert_eq!(built, [true, false, false]);
+    }
+
     fn scratch_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("egregore-bridge-{label}-{}", std::process::id()));
         drop(fs::remove_dir_all(&dir));

@@ -203,7 +203,7 @@ mod tests {
     use egregore_divining_store::DiviningStore;
     use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
     use egregore_factory_rules::error::{Error, Result};
-    use egregore_swarm_server::SendHook;
+    use egregore_swarm_server::{SendHook, TerminalLister};
     use tokio::sync::oneshot;
     use tokio::task::LocalSet;
 
@@ -445,6 +445,43 @@ mod tests {
         // Assert
         let order: Vec<&str> = sent.iter().map(|(terminal, _)| terminal.as_str()).collect();
         assert_eq!(order, ["qrstvwxz", "ldthmrgp"]);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_list_that_fails_is_logged() {
+        // Setup
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let sent: Sent = Arc::default();
+        let log = Arc::new(RecordingLog::default());
+        let shared_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<RecordingLog>::clone(&log);
+        let failing: TerminalLister = Arc::new(|| Err(Error::Config("hc is gone".to_owned())));
+        let local = LocalSet::new();
+
+        // Execute
+        local
+            .run_until(async {
+                let asked = post(&store, "ldthmrgp", "Bump ureq?").await;
+                let last = reply(&store, &asked, "operator", "Yes").await;
+                let relay = BoardRelay::new(store.clone(), failing, recording_send(&sent), shared_log);
+                let (stop, stopped) = oneshot::channel();
+                let task = tokio::task::spawn_local(relay.run(stopped));
+                for _ in 0..200 {
+                    if store.subscription_checkpoint(CONSUMER.to_owned()).await.expect("checkpoint")
+                        == Cursor::after(last)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                stop.send(()).expect("relay still running");
+                task.await.expect("relay task");
+            })
+            .await;
+
+        // Assert
+        let lines = log.lines.lock().expect("log lock").clone();
+        assert!(sent.lock().expect("sent lock").is_empty());
+        assert!(lines.iter().any(|line| line.contains("hc is gone")), "{lines:?}");
     }
 
     #[tokio::test]

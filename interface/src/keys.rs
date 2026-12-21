@@ -178,6 +178,22 @@ mod tests {
     }
 
     #[test]
+    fn the_log_offers_pause_while_polling_and_resume_while_paused() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+
+        // Execute
+        model.polling = DaemonPollingState::Polling;
+        let polling = hints(&model)[0];
+        model.polling = DaemonPollingState::Paused;
+        let paused = hints(&model)[0];
+
+        // Assert
+        assert_eq!((polling, paused), (("p", "pause"), ("r", "resume")));
+    }
+
+    #[test]
     fn hints_fit_within_hints_width_in_every_panel() {
         // Setup
         let mut states = Vec::new();

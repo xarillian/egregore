@@ -823,6 +823,49 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_the_log_leaves_a_thread_open_on_the_board_where_it_was() {
+        // Setup
+        let mut model = Model::new();
+        model.update(Update::ThreadLoaded(thread("thr-1", 50)));
+        model.thread_overflow = 5;
+
+        // Execute
+        model.apply(Action::Scroll(Scroll::Up));
+
+        // Assert
+        assert_eq!((model.panel, model.thread_back), (Panel::Log, 0));
+    }
+
+    #[test]
+    fn revising_a_spec_draft_asks_for_its_stored_revision() {
+        // Setup
+        let mut model = Model::new();
+        let mut detail = thread("thr-1", 50);
+        let payload = BoardAttachmentKind::SpecDraft {
+            spec_id: "spec-1".to_owned(),
+            repo: "acme".to_owned(),
+            issue: "42".to_owned(),
+            episode: 1,
+            revision: 1,
+            commit_sha: String::new(),
+            body: String::new(),
+        };
+        detail.attachments = vec![BoardAttachment { id: "att-1".to_owned(), payload, verdict: None }];
+        model.update(Update::ThreadLoaded(detail));
+
+        // Execute
+        let asked = model.apply(Action::Revise);
+
+        // Assert
+        let revise = Command::ReviseSpec {
+            attachment_id: "att-1".to_owned(),
+            spec_id: "spec-1".to_owned(),
+            issue: "42".to_owned(),
+        };
+        assert_eq!(asked, Some(revise));
+    }
+
+    #[test]
     fn a_thread_scrolls_back_no_further_than_its_oldest_row() {
         // Setup
         let mut model = Model::new();
@@ -871,7 +914,7 @@ mod tests {
         // Execute
         let cleared_done = model.expire_notice(later);
         model.notice = Some(Notice::warning("no such file"));
-        let cleared_warning = model.expire_notice(later);
+        let cleared_warning = model.expire_notice(later + DONE_FOR);
 
         // Assert
         assert_eq!((cleared_done, cleared_warning), (true, false));

@@ -684,6 +684,21 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_command_runs_through_env_with_incremental_builds_off() {
+        // Setup
+        let adapter = super::HerdrAdapter::with_bin("hc", std::time::Duration::ZERO, std::time::Duration::ZERO)
+            .with_board_sockets(super::BoardSockets::new(|name| Ok(PathBuf::from(format!("/run/{name}.sock")))));
+        let mut cmd = std::process::Command::new("hc");
+
+        // Execute
+        adapter.push_agent_command(&mut cmd, "fxbg", None, &["claude".to_owned()]).expect("command");
+
+        // Assert
+        let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["--", "env", "EGREGORE_BOARD_SOCKET=/run/fxbg.sock", "CARGO_INCREMENTAL=0", "claude"]);
+    }
+
+    #[test]
     fn only_an_agent_whose_listed_tab_has_a_positional_name_is_pending() {
         // Setup
         let tabs = [tab("tb-a", "3")];

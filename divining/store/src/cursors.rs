@@ -39,3 +39,24 @@ impl DiviningStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::DiviningStore;
+
+    #[test]
+    fn a_bridge_cursor_reads_back_the_latest_value_for_its_channel_only() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+
+        // Execute
+        let before = store.bridge_cursor("herdr", "announced").expect("read");
+        store.set_bridge_cursor("herdr", "announced", "100").expect("write");
+        store.set_bridge_cursor("herdr", "announced", "200").expect("overwrite");
+        store.set_bridge_cursor("herdr", "other", "7").expect("write other");
+        let after = store.bridge_cursor("herdr", "announced").expect("read again");
+
+        // Assert
+        assert_eq!((before, after), (None, Some("200".to_owned())));
+    }
+}

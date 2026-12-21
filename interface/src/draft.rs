@@ -67,14 +67,12 @@ impl Draft {
         let rows = self.rows(width);
         let (row, column) = place(&rows, self.cursor);
         let target = match way {
-            Caret::Up => row.checked_sub(1).ok_or(0),
-            Caret::Left | Caret::Right | Caret::Home | Caret::End | Caret::Down => {
-                Some(row + 1).filter(|next| *next < rows.len()).ok_or(self.chars.len())
-            }
-        };
-        let target = match target {
-            Ok(target) => target,
-            Err(edge) => return edge,
+            Caret::Up => match row.checked_sub(1) {
+                Some(above) => above,
+                None => return 0,
+            },
+            // Past the last row, the clamp below lands on the end of the draft.
+            Caret::Left | Caret::Right | Caret::Home | Caret::End | Caret::Down => row + 1,
         };
         let start: usize = rows.iter().take(target).map(|text| text.chars().count()).sum();
         let last = rows.get(target).map_or(0, |text| text.chars().count().saturating_sub(1));
@@ -175,5 +173,43 @@ mod tests {
         // Assert
         assert_eq!((one_up, two_up, past_top), ((1, 2), (0, 2), (0, 0)));
         assert_eq!(draft.text(), "abcdef Xghijkl mn");
+    }
+
+    #[test]
+    fn the_cursor_sits_at_the_start_of_the_row_it_wrapped_onto() {
+        // Setup
+        let mut draft = Draft::from("abcdef ghijkl mn");
+
+        // Execute
+        draft.move_caret(Caret::Home, 7);
+        let start = draft.rows_and_cursor(7).1;
+        draft.move_caret(Caret::Down, 7);
+        let row_two = draft.rows_and_cursor(7).1;
+        draft.move_caret(Caret::Down, 7);
+        draft.move_caret(Caret::Down, 7);
+        let past_bottom = draft.rows_and_cursor(7).1;
+
+        // Assert
+        assert_eq!((start, row_two, past_bottom), ((0, 0), (1, 0), (2, 2)));
+    }
+
+    #[test]
+    fn keys_at_the_edges_of_the_draft_change_nothing() {
+        // Setup
+        let mut draft = Draft::from("ab");
+
+        // Execute
+        draft.delete();
+        draft.move_caret(Caret::Right, 80);
+        let at_end = draft.rows_and_cursor(80).1;
+        draft.move_caret(Caret::Home, 80);
+        draft.erase();
+        draft.move_caret(Caret::Left, 80);
+        draft.move_caret(Caret::Right, 80);
+        let one_in = draft.rows_and_cursor(80).1;
+
+        // Assert
+        assert_eq!(draft.text(), "ab");
+        assert_eq!((at_end, one_in), ((0, 2), (0, 1)));
     }
 }
