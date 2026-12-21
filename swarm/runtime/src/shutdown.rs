@@ -24,6 +24,13 @@ struct Inner {
 impl Inner {
     fn request(&self) {
         self.requested.store(true, Ordering::SeqCst);
+        self.notify();
+    }
+
+    /// Wakes every thread in [`ShutdownSignal::sleep`]. Passing through the lock first means a sleeper is either still
+    /// before its check, where it sees the new state, or already waiting, where the notification reaches it.
+    fn notify(&self) {
+        drop(self.wait_lock.lock());
         self.wake.notify_all();
     }
 }
@@ -82,7 +89,7 @@ impl ShutdownSignal {
     /// Wakes any thread sleeping in [`ShutdownSignal::sleep`] without asking for a stop, as a pause or resume does.
     pub fn wake(&self) {
         self.inner.wakes.fetch_add(1, Ordering::SeqCst);
-        self.inner.wake.notify_all();
+        self.inner.notify();
     }
 
     /// Returns whether a stop was requested.
