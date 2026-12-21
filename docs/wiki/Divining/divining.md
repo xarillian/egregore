@@ -14,7 +14,7 @@ tags: [egregore/divining]
 | `egregore-divining-rank` | `divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights` |
 | `egregore-divining-store` | `divining/store` | SQLite WAL persistence in `egregore.db`, `thread_search` FTS5 index, checkpoints, and legacy migrator |
 | `egregore-divining-server` | `divining/server` | Cap'n Proto RPC server implementing `DiviningService` and attenuated capabilities |
-| `egregore-divining-bridge` | `divining/bridge` | Discord DM sync, reply parsing into typed verdicts, and Herdr focus or peek notifications. See [[Divining bridges]] |
+| `egregore-divining-bridge` | `divining/bridge` | Herdr focus or peek notifications. See [[Divining bridges]] |
 
 ## Database tables
 
@@ -33,8 +33,7 @@ tags: [egregore/divining]
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history |
 | `weight_proposals` | Pending, approved, and rejected `RankWeights` proposals submitted through `RankWeightProposer` |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, `dismiss`, and `snooze` on either a thread or a message, with foreign-key checks |
-| `external_links` | Bridge mapping between threads or messages and external channel and message IDs |
-| `bridge_cursors` | Latest processed external message ID per bridge and channel |
+| `bridge_cursors` | Where each bridge has read up to. The operator bridge keeps the creation time of the last thread it announced |
 | `attention_log` | Append-only engagement stream with monotonic `seq` and a `high_frequency` flag |
 | `operator_reads` | When the operator last opened, replied to, posted, or recorded a verdict on each thread. A thread is unread while its `last_activity_at` is later |
 | `attention_checkpoints` | Per-consumer `last_seq` watermark for safe retention pruning |

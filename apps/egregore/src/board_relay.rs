@@ -1,16 +1,21 @@
 //! Wakes an agent when someone answers a board thread it started. `swarm` subscribes to `divining` for replies
 //! and verdicts and delivers each one to the asking terminal with `hc send`, so `divining` never touches Herdr. An
 //! agent's own socket grants no `BoardReader`, so the message carries the whole reply or verdict.
+//!
+//! Each terminal has its own queue. Herdr holds a send while the terminal has an unsent draft, for up to a minute,
+//! so one shared queue let one person typing in one pane hold up every agent's wake-ups.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use egregore_divining_domain::ThreadEvent;
 use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_server::{SendHook, TerminalLister};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 use crate::agent_sockets::live_agents;
 use crate::board_events::{Said, concerned, reason};
@@ -19,12 +24,28 @@ use crate::board_follow::{follow_thread_events, list_terminals};
 /// The `subscription_checkpoints` consumer whose watermark records the last thread event handled.
 const CONSUMER: &str = "swarm";
 
+/// How long the relay waits, once stopped, for wake-ups already queued before it drops them.
+const DRAIN_FOR: Duration = Duration::from_secs(2);
+
 /// Delivers board replies and verdicts to the agents waiting on them.
 pub(crate) struct BoardRelay {
     store: StoreHandle,
     list_terminals: TerminalLister,
+    courier: Arc<Courier>,
+    /// One queue per terminal, each emptied in order by its own task.
+    queues: Mutex<BTreeMap<String, Queue>>,
+}
+
+/// Sends wake-ups and logs how each went.
+struct Courier {
     send: SendHook,
     log: Arc<dyn DaemonLog + Send + Sync>,
+}
+
+/// The wake-ups waiting for one terminal and the task delivering them.
+struct Queue {
+    waiting: mpsc::UnboundedSender<(String, WakeUp)>,
+    task: JoinHandle<()>,
 }
 
 /// One message bound for an agent's terminal.
@@ -44,7 +65,7 @@ impl BoardRelay {
         send: SendHook,
         log: Arc<dyn DaemonLog + Send + Sync>,
     ) -> Self {
-        Self { store, list_terminals, send, log }
+        Self { store, list_terminals, courier: Arc::new(Courier { send, log }), queues: Mutex::default() }
     }
 
     /// Relays events from the last checkpoint on, then live ones, until `stop` fires.
@@ -56,21 +77,71 @@ impl BoardRelay {
         if let Err(err) = follow_thread_events(&self.store, CONSUMER, &mut stop, deliver).await {
             self.report("relay board replies to agents", &err);
         }
+        self.drain().await;
     }
 
-    /// Sends `event` to every agent it concerns and logs each outcome. A failed send is logged, not retried, so a gone
-    /// terminal does not stall every later event.
+    /// Queues `event` for every agent it concerns. A failed send is logged, not retried, so a gone terminal does not
+    /// stall later events.
     async fn deliver(&self, event: &ThreadEvent) {
         match self.wake_ups(event).await {
             Ok(wake_ups) => {
                 for wake_up in wake_ups {
-                    self.send(&event.thread_id.to_string(), wake_up).await;
+                    self.queue(event.thread_id.to_string(), wake_up);
                 }
             }
             Err(err) => self.report("read a board event for agents", &err),
         }
     }
 
+    /// Hands `wake_up` to its terminal's queue, starting the queue's task for a terminal not seen before.
+    fn queue(&self, thread: String, wake_up: WakeUp) {
+        let Ok(mut queues) = self.queues.lock() else {
+            return self.report("queue a board wake-up", &Error::Config("the relay's queues are poisoned".to_owned()));
+        };
+        let terminal = wake_up.terminal.clone();
+        let queue = queues.entry(terminal).or_insert_with(|| self.start_queue());
+        if let Err(mpsc::error::SendError((_, wake_up))) = queue.waiting.send((thread, wake_up)) {
+            let error = Error::Config(format!("the queue for {} has stopped", wake_up.terminal));
+            self.report("queue a board wake-up", &error);
+        }
+    }
+
+    fn start_queue(&self) -> Queue {
+        let (waiting, mut received) = mpsc::unbounded_channel::<(String, WakeUp)>();
+        let courier = Arc::clone(&self.courier);
+        let task = tokio::spawn(async move {
+            while let Some((thread, wake_up)) = received.recv().await {
+                courier.send(&thread, wake_up).await;
+            }
+        });
+        Queue { waiting, task }
+    }
+
+    /// Closes every queue and waits up to `DRAIN_FOR` for what they hold, then drops the rest.
+    async fn drain(&self) {
+        let queues = match self.queues.lock() {
+            Ok(mut queues) => std::mem::take(&mut *queues),
+            Err(_) => return,
+        };
+        let deadline = tokio::time::Instant::now() + DRAIN_FOR;
+        for (_, Queue { waiting, mut task }) in queues {
+            drop(waiting);
+            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+                task.abort();
+            }
+        }
+    }
+
+    async fn live_agents(&self) -> Result<BTreeMap<String, String>> {
+        Ok(live_agents(&list_terminals(&self.list_terminals).await?))
+    }
+
+    fn report(&self, call: &str, error: &Error) {
+        self.courier.report(call, error);
+    }
+}
+
+impl Courier {
     async fn send(&self, thread: &str, wake_up: WakeUp) {
         let send = Arc::clone(&self.send);
         let (terminal, text) = (wake_up.terminal, wake_up.text);
@@ -86,6 +157,13 @@ impl BoardRelay {
         drop(recorded);
     }
 
+    fn report(&self, call: &str, error: &Error) {
+        // A log that cannot record has nowhere left to report to.
+        drop(self.log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
+    }
+}
+
+impl BoardRelay {
     /// Returns a message for each live agent `event` concerns: the agent that started the thread and every agent the
     /// event mentions as `@name`, except the one who wrote it.
     async fn wake_ups(&self, event: &ThreadEvent) -> Result<Vec<WakeUp>> {
@@ -107,15 +185,6 @@ impl BoardRelay {
             })
             .collect())
     }
-
-    async fn live_agents(&self) -> Result<BTreeMap<String, String>> {
-        Ok(live_agents(&list_terminals(&self.list_terminals).await?))
-    }
-
-    fn report(&self, call: &str, error: &Error) {
-        // A log that cannot record has nowhere left to report to.
-        drop(self.log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
-    }
 }
 
 #[cfg(test)]
@@ -134,7 +203,7 @@ mod tests {
     use egregore_divining_store::DiviningStore;
     use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
     use egregore_factory_rules::error::{Error, Result};
-    use egregore_swarm_server::SendHook;
+    use egregore_swarm_server::{SendHook, TerminalLister};
     use tokio::sync::oneshot;
     use tokio::task::LocalSet;
 
@@ -296,16 +365,16 @@ mod tests {
         let to_agent = |text: &str| {
             (
                 "ldthmrgp".to_owned(),
-                format!("{text}\n\nAnswer on the thread with `egregore board reply {thread} <text>`."),
+                format!(
+                    "{text}\n\nAnswer with `egregore board reply {thread} <text>`. New to the board? Run `egregore board --help`."
+                ),
             )
         };
         assert_eq!(
             sent,
             [
-                to_agent(&format!("operator replied on your board thread {thread} \"Bump ureq?\":\n\nYes, bump it")),
-                to_agent(&format!(
-                    "operator answered your board thread {thread} \"Bump ureq?\" with approve.\n\nGo ahead"
-                )),
+                to_agent(&format!("operator replied on thread {thread}:\n\nYes, bump it")),
+                to_agent(&format!("operator answered thread {thread} with approve.\n\nGo ahead")),
             ]
         );
         assert_eq!(lines.len(), 2, "{lines:?}");
@@ -334,13 +403,85 @@ mod tests {
             .await;
 
         // Assert
-        let heard: Vec<(&str, bool)> =
-            sent.iter().map(|(terminal, text)| (terminal.as_str(), text.contains("mentioned you"))).collect();
+        // Each agent hears its own wake-ups in order; agents no longer wait on each other.
+        let heard_by = |agent: &str| -> Vec<bool> {
+            sent.iter()
+                .filter(|(terminal, _)| terminal == agent)
+                .map(|(_, text)| text.contains("mentioned you"))
+                .collect()
+        };
         assert_eq!(
-            heard,
-            [("qrstvwxz", true), ("aeon", true), ("ldthmrgp", false), ("qrstvwxz", true), ("ldthmrgp", false)]
+            (heard_by("qrstvwxz"), heard_by("aeon"), heard_by("ldthmrgp")),
+            (vec![true, true], vec![true], vec![false, false])
         );
-        assert!(sent[0].1.starts_with("xarillian posted board thread"), "{}", sent[0].1);
+        let first = sent.iter().find(|(terminal, _)| terminal == "qrstvwxz").map(|(_, text)| text.as_str());
+        assert!(first.is_some_and(|text| text.starts_with("xarillian posted thread")), "{first:?}");
+    }
+
+    #[tokio::test]
+    async fn a_held_terminal_does_not_hold_up_another_agents_wake_up() {
+        // Setup
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let sent: Sent = Arc::default();
+        let record = recording_send(&sent);
+        // Stand in for Herdr holding a send while someone has a draft in ldthmrgp's pane.
+        let send: SendHook = Arc::new(move |terminal, text| {
+            if terminal == "ldthmrgp" {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            record(terminal, text)
+        });
+        let local = LocalSet::new();
+
+        // Execute
+        let sent = local
+            .run_until(async {
+                let asked = post(&store, "ldthmrgp", "Bump ureq?").await;
+                let last = reply(&store, &asked, "xarillian", "@qrstvwxz, take a look").await;
+                relay_with(&store, vec![live_agent("ldthmrgp"), live_agent("qrstvwxz")], send, &sent, last).await.0
+            })
+            .await;
+
+        // Assert
+        let order: Vec<&str> = sent.iter().map(|(terminal, _)| terminal.as_str()).collect();
+        assert_eq!(order, ["qrstvwxz", "ldthmrgp"]);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_list_that_fails_is_logged() {
+        // Setup
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let sent: Sent = Arc::default();
+        let log = Arc::new(RecordingLog::default());
+        let shared_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<RecordingLog>::clone(&log);
+        let failing: TerminalLister = Arc::new(|| Err(Error::Config("hc is gone".to_owned())));
+        let local = LocalSet::new();
+
+        // Execute
+        local
+            .run_until(async {
+                let asked = post(&store, "ldthmrgp", "Bump ureq?").await;
+                let last = reply(&store, &asked, "operator", "Yes").await;
+                let relay = BoardRelay::new(store.clone(), failing, recording_send(&sent), shared_log);
+                let (stop, stopped) = oneshot::channel();
+                let task = tokio::task::spawn_local(relay.run(stopped));
+                for _ in 0..200 {
+                    if store.subscription_checkpoint(CONSUMER.to_owned()).await.expect("checkpoint")
+                        == Cursor::after(last)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                stop.send(()).expect("relay still running");
+                task.await.expect("relay task");
+            })
+            .await;
+
+        // Assert
+        let lines = log.lines.lock().expect("log lock").clone();
+        assert!(sent.lock().expect("sent lock").is_empty());
+        assert!(lines.iter().any(|line| line.contains("hc is gone")), "{lines:?}");
     }
 
     #[tokio::test]

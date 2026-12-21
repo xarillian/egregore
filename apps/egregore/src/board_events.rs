@@ -69,20 +69,19 @@ impl<'a> Said<'a> {
     /// thread.
     pub(crate) fn text(&self, thread: &ThreadSummary, reason: Reason) -> String {
         format!(
-            "{}\n\nAnswer on the thread with `egregore board reply {} <text>`.",
+            "{}\n\nAnswer with `egregore board reply {} <text>`. New to the board? Run `egregore board --help`.",
             self.news(thread, reason),
             thread.id
         )
     }
 
     fn news(&self, thread: &ThreadSummary, reason: Reason) -> String {
-        let place = match reason {
-            Reason::OwnThread => format!("your board thread {} \"{}\"", thread.id, thread.title),
-            Reason::Mentioned => format!("board thread {} \"{}\"", thread.id, thread.title),
-        };
+        let place = format!("thread {}", thread.id);
         let mentioned = if reason == Reason::Mentioned { " and mentioned you" } else { "" };
         match self {
-            Self::Thread(thread) => format!("{} posted {place}{mentioned}:\n\n{}", thread.author_id, thread.body),
+            Self::Thread(posted) => {
+                format!("{} posted {place}{mentioned}: {}\n\n{}", posted.author_id, posted.title, posted.body)
+            }
             Self::Reply(reply) => format!("{} replied on {place}{mentioned}:\n\n{}", reply.author_id, reply.body),
             Self::Verdict(verdict) => {
                 let choice =

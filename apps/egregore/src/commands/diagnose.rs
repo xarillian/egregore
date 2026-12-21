@@ -15,9 +15,9 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::diagnose::{
-    AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
-    check_agent_identity, check_compose_networks, check_decision_models, check_github_token, check_issue_statuses,
-    check_secret_scanner, check_secrets, check_strata, check_worktree_stacks, run_doctor,
+    AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config, check_agent_identity,
+    check_compose_networks, check_decision_models, check_github_token, check_issue_statuses, check_secret_scanner,
+    check_secrets, check_strata, check_worktree_stacks, run_doctor,
 };
 use egregore_factory_workflows::pillar_dag::check_pillar_dag;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
@@ -146,15 +146,7 @@ fn diagnose_decision_models(
                 backend,
                 search_path.as_deref(),
             );
-            let discord_status =
-                if machine.as_ref().and_then(|m| m.notify.as_ref()).and_then(|n| n.discord.as_ref()).is_some()
-                    && secret(Secret::DiscordBotToken).is_ok_and(|token| token.is_some())
-                {
-                    CredentialStatus::Present
-                } else {
-                    CredentialStatus::Missing
-                };
-            findings.extend(check_aeon_config(Ok(machine.as_ref()), discord_status));
+            findings.extend(check_aeon_config(Ok(machine.as_ref())));
             findings.extend(diagnose_strata(machine.as_ref(), search_path.as_deref()));
             findings
         }

@@ -36,8 +36,8 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemo
 use egregore_factory_rules::error::{Error, Result};
 use egregore_interface::{
     Agents, BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardMessage, BoardReaction,
-    BoardRequestedFile, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command, EngagementEventKind,
-    Interface, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings, Snapshot, Update,
+    BoardRequestedFile, BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command,
+    EngagementEventKind, Interface, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings, Snapshot, Update,
 };
 use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
@@ -120,7 +120,7 @@ impl DaemonRpcHost {
     pub(crate) fn start(
         db_path: &Path,
         memory_db: Option<&Path>,
-        bridge: OperatorBridge,
+        bridge: Option<OperatorBridge>,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
         log: &Arc<FaceLog>,
@@ -128,7 +128,7 @@ impl DaemonRpcHost {
         let memory = memory_db.map(MemoryService::at).transpose()?;
         let sockets = RpcSockets::in_runtime_dir()?;
         let divining = StoreHandle::spawn(DiviningStore::open(db_path)?);
-        let bridge = BridgeThread::start(bridge, divining.clone(), Arc::clone(log))?;
+        let bridge = bridge.map(|bridge| BridgeThread::start(bridge, divining.clone(), Arc::clone(log))).transpose()?;
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let host = RpcThread {
             sockets: sockets.clone(),
@@ -791,6 +791,7 @@ fn to_board_thread_detail(d: &ThreadDetail) -> BoardThreadDetail {
         status: to_board_status(d.summary.status),
         urgency: to_board_urgency(d.summary.urgency),
         tags: d.summary.tags.clone(),
+        last_activity_at: d.summary.last_activity_at,
         messages: d
             .messages
             .iter()
@@ -798,6 +799,11 @@ fn to_board_thread_detail(d: &ThreadDetail) -> BoardThreadDetail {
                 id: m.id.to_string(),
                 parent_message_id: m.parent_message_id.as_ref().map(ToString::to_string),
                 author_id: m.author_id.clone(),
+                speaker: if m.author_role == AuthorRole::Operator {
+                    BoardSpeaker::Operator
+                } else {
+                    BoardSpeaker::Agent
+                },
                 body: m.body.clone(),
                 created_at: m.created_at,
             })

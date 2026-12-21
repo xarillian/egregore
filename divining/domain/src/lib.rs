@@ -21,7 +21,7 @@ pub use attachment::{
 };
 pub use attention::{EngagementEvent, EngagementKind, NewEngagementEvent};
 pub use egregore_contracts::error::{Error, Result};
-pub use events::{ExternalLink, ThreadEvent, ThreadEventBody};
+pub use events::{ThreadEvent, ThreadEventBody};
 pub use ids::{AttachmentId, BoardId, Cursor, MessageId, Seq, ThreadId};
 pub use mentions::mentions;
 pub use model::{

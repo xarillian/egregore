@@ -226,10 +226,9 @@ impl HerdrAdapter {
             cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
         }
         let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
-        let assignments: Vec<&OsString> = board.iter().chain(self.agent_path.iter()).collect();
-        if !assignments.is_empty() {
-            cmd.arg("env").args(assignments);
-        }
+        // Incremental caches grow without bound in each agent's target directory and filled the operator's disk.
+        let not_incremental = OsString::from("CARGO_INCREMENTAL=0");
+        cmd.arg("env").args(board.iter().chain(self.agent_path.iter()).chain([&not_incremental]));
         cmd.args(agent_cmd);
         Ok(())
     }
@@ -682,6 +681,21 @@ mod tests {
 
     fn tab(id: &str, name: &str) -> AppTab {
         serde_json::from_value(serde_json::json!({ "id": id, "name": name })).expect("tab")
+    }
+
+    #[test]
+    fn an_agent_command_runs_through_env_with_incremental_builds_off() {
+        // Setup
+        let adapter = super::HerdrAdapter::with_bin("hc", std::time::Duration::ZERO, std::time::Duration::ZERO)
+            .with_board_sockets(super::BoardSockets::new(|name| Ok(PathBuf::from(format!("/run/{name}.sock")))));
+        let mut cmd = std::process::Command::new("hc");
+
+        // Execute
+        adapter.push_agent_command(&mut cmd, "fxbg", None, &["claude".to_owned()]).expect("command");
+
+        // Assert
+        let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["--", "env", "EGREGORE_BOARD_SOCKET=/run/fxbg.sock", "CARGO_INCREMENTAL=0", "claude"]);
     }
 
     #[test]

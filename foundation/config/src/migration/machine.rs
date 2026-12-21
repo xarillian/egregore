@@ -49,6 +49,13 @@ pub(super) const WORKTREE_BASE_DIR: Removal = Removal {
     rewrite: Rewrite::InPlace(delete_worktree_base_dir),
 };
 
+pub(super) const NOTIFY_DISCORD: Removal = Removal {
+    file: ConfigFile::Machine,
+    found: |table| table.get("notify")?.get("discord").map(|_| "[notify.discord]".to_owned()),
+    replacement: "egregore no longer sends board threads to Discord, so delete it",
+    rewrite: Rewrite::InPlace(delete_notify_discord),
+};
+
 /// Turns each entry of `list`, written as `[[list]]` tables or as an inline array of inline tables, into a
 /// `[list.<key>]` table named by its `key_field`, keeping the entry's comments. A `[[list]]` entry keeps its place in
 /// the file. Inline entries go to the end of the file, since tables cannot sit among the top-level keys.
@@ -166,6 +173,20 @@ fn move_digest_hour(document: &mut DocumentMut) -> Result<Vec<String>> {
     }
     digest.insert("hour", hour);
     Ok(vec!["Moved digest_hour to [digest].hour.".to_owned()])
+}
+
+/// Deletes `[notify.discord]`, and `[notify]` with it when nothing else is left in it.
+fn delete_notify_discord(document: &mut DocumentMut) -> Result<Vec<String>> {
+    let Some(notify) = document.get_mut("notify").and_then(Item::as_table_like_mut) else {
+        return Ok(Vec::new());
+    };
+    if notify.remove("discord").is_none() {
+        return Ok(Vec::new());
+    }
+    if notify.is_empty() {
+        document.remove("notify");
+    }
+    Ok(vec!["Deleted [notify.discord], because egregore no longer sends board threads to Discord.".to_owned()])
 }
 
 fn delete_worktree_base_dir(document: &mut DocumentMut) -> Result<Vec<String>> {

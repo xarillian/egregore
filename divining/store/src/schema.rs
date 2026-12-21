@@ -132,15 +132,6 @@ CREATE TABLE IF NOT EXISTS reactions (
     )
 );
 
-CREATE TABLE IF NOT EXISTS external_links (
-    thread_id TEXT NOT NULL REFERENCES threads(id),
-    message_id TEXT REFERENCES messages(id),
-    bridge TEXT NOT NULL,
-    external_channel_id TEXT NOT NULL,
-    external_message_id TEXT NOT NULL,
-    PRIMARY KEY (thread_id, bridge, external_channel_id, external_message_id)
-);
-
 CREATE TABLE IF NOT EXISTS bridge_cursors (
     bridge TEXT NOT NULL,
     external_channel_id TEXT NOT NULL,
@@ -233,6 +224,17 @@ fn allow_thread_posted_events(conn: &Connection) -> Result<()> {
     tx.commit().db()
 }
 
+/// Drops `external_links`, which only the removed Discord bridge used. The `divining` version 4 row marks it done.
+fn drop_external_links(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         DROP TABLE IF EXISTS external_links;
+         INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 4, 0);
+         COMMIT;",
+    )
+    .db()
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
@@ -243,6 +245,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     .db()?;
     rename_maintainer_role(conn)?;
     allow_thread_posted_events(conn)?;
+    drop_external_links(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;

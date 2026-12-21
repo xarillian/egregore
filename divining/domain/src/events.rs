@@ -1,7 +1,7 @@
-//! Durable thread subscription events and external bridge link records.
+//! Durable thread subscription events.
 
 use crate::attachment::AttachmentVerdict;
-use crate::ids::{MessageId, Seq, ThreadId};
+use crate::ids::{Seq, ThreadId};
 use crate::model::{Message, ThreadSummary};
 
 /// Event body delivered over `ThreadSubscription`.
@@ -19,14 +19,4 @@ pub struct ThreadEvent {
     pub thread_id: ThreadId,
     pub created_at: u64,
     pub body: ThreadEventBody,
-}
-
-/// Mapping between a `divining` thread/message and an external bridge message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExternalLink {
-    pub thread_id: ThreadId,
-    pub message_id: Option<MessageId>,
-    pub bridge: String,
-    pub external_channel_id: String,
-    pub external_message_id: String,
 }

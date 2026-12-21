@@ -4,7 +4,7 @@ tags: [egregore/architecture]
 ---
 # Secrets
 
-Egregore uses these secrets: a GitHub token or a GitHub App key, Linear credentials, a GitLab token, and API keys for [[Jev]], Resend, and Discord. A machine sets only the secrets for the features it uses. A missing secret fails only the command or feature that needs it.
+Egregore uses these secrets: a GitHub token or a GitHub App key, Linear credentials, a GitLab token, and API keys for [[Jev]] and Resend. A machine sets only the secrets for the features it uses. A missing secret fails only the command or feature that needs it.
 
 ## The secrets file
 
@@ -31,7 +31,6 @@ The file accepts these names:
 | `GITLAB_TOKEN`, or its alias `GL_TOKEN` | GitLab |
 | `TYPESAFE_API_KEY` | [[Jev]] |
 | `RESEND_API_KEY` | The [[Morning digest]] email |
-| `DISCORD_BOT_TOKEN` | Thread notifications and reply polling via Discord. See [[Divining bridges]] |
 
 A line with an unknown name, a repeated name, or an empty value fails with its line number. No error message holds a secret's value.
 
@@ -61,7 +60,7 @@ Without `identity`, a machine with `[github_app]` uses `"servitor"`, and any oth
 
 After every project connects, the daemon listens on `$XDG_RUNTIME_DIR/egregore/broker.sock`. Without `XDG_RUNTIME_DIR`, the socket is `~/.cache/egregore/broker.sock`. The socket's directory has mode 700, and the socket has mode 600.
 
-A client sends one line and reads one line back. The request is `github`, `linear`, `gitlab`, `ready`, `warnings`, or `build`. The answer is `ok <value>` or `err <reason>`. For `build`, the value is the modification time in Unix seconds and the path of the executable the daemon started from, as they were at startup, such as `1796600000 /home/me/.cargo/bin/egregore`. For `github`, `linear`, and `gitlab`, the value is the credential for the machine's identity: an App installation token or the operator's token, a Linear `Authorization` header value, or the GitLab token. The daemon never sends `TYPESAFE_API_KEY`, `RESEND_API_KEY`, `DISCORD_BOT_TOKEN`, the Linear client secret, or the App's private key.
+A client sends one line and reads one line back. The request is `github`, `linear`, `gitlab`, `ready`, `warnings`, or `build`. The answer is `ok <value>` or `err <reason>`. For `build`, the value is the modification time in Unix seconds and the path of the executable the daemon started from, as they were at startup, such as `1796600000 /home/me/.cargo/bin/egregore`. For `github`, `linear`, and `gitlab`, the value is the credential for the machine's identity: an App installation token or the operator's token, a Linear `Authorization` header value, or the GitLab token. The daemon never sends `TYPESAFE_API_KEY`, `RESEND_API_KEY`, the Linear client secret, or the App's private key.
 
 `egregore token` and every other Egregore command ask the socket first. When no daemon answers, the command reads the secrets it needs itself. `broker.sock` stays separate from the Cap'n Proto RPC sockets (`divining.sock`, `swarm.sock`, `factory.sock`, and `oneironautics.sock`) so credential issuance has no Cap'n Proto parser in its code path. See [[Capabilities and IPC]].
 
@@ -74,7 +73,6 @@ A client sends one line and reads one line back. The request is `github`, `linea
 
 An optional secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the aeon, in these cases:
 - A password manager fails. The warning names the secrets it left unset, and the other secrets still load.
-- `[notify.discord]` is set, and `DISCORD_BOT_TOKEN` is not.
 - `[digest]` is enabled and names a recipient, and `RESEND_API_KEY` is not set.
 - A project triages with Jev, and `TYPESAFE_API_KEY` is not set.
 

@@ -109,6 +109,11 @@ fn a_servitor_runs_in_bubblewrap_with_its_guardrails_read_only() -> TestResult {
     assert!(run.contains(&format!("--label egregore.worktree={} ", lab.dir.path.display())), "{run}");
     assert!(mounts(run, "--ro-bind", &lab.dir.path.join(".github/workflows")), "{run}");
     assert!(mounts(run, "--ro-bind-try", Path::new("/run/egregore/agents/ldthmrgp.sock")), "{run}");
-    assert!(run.ends_with(" -- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock claude --task"), "{run}");
+    assert!(
+        run.ends_with(
+            " -- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock CARGO_INCREMENTAL=0 claude --task"
+        ),
+        "{run}"
+    );
     Ok(())
 }

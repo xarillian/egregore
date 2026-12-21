@@ -720,26 +720,9 @@
       "additionalProperties": false,
       "description": "Where the maintainer hears about pending decisions.",
       "properties": {
-        "discord": {
-          "additionalProperties": false,
-          "description": "Sends decisions to the maintainer as Discord direct messages.",
-          "properties": {
-            "user_id": {
-              "description": "Numeric Discord user ID of the maintainer.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "user_id"
-          ],
-          "type": [
-            "object",
-            "null"
-          ]
-        },
         "herdr": {
           "additionalProperties": false,
-          "description": "Points Herdr at the aeon terminal when a decision waits.",
+          "description": "Points Herdr at the aeon terminal when a thread waits on the operator.",
           "properties": {
             "action": {
               "description": "What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching.",

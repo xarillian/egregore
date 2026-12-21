@@ -1,7 +1,7 @@
 //! What the interface knows and shows, and how each action of the operator's changes it.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::{AgentCounts, DaemonPollingState, operator_name};
@@ -10,6 +10,7 @@ use crate::board::{
     BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardThreadDetail,
     BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, ResolvedVerdict,
 };
+use crate::draft::{Caret, Draft};
 use crate::graph::{GraphDir, move_focus, scroll_to};
 use crate::log::{LogLine, Tone};
 
@@ -23,6 +24,33 @@ pub(crate) enum Phase {
     Initializing,
     Starting,
     Running,
+}
+
+/// A line on the bottom row in place of the key hints, until the operator's next key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub(crate) text: String,
+    pub(crate) tone: Tone,
+    since: Instant,
+}
+
+/// How long a notice that confirms something stays before the key hints come back.
+const DONE_FOR: Duration = Duration::from_secs(3);
+
+impl Notice {
+    /// Returns a notice that something failed or needs a look. It stays until the operator's next key.
+    pub(crate) fn warning(text: impl Into<String>) -> Self {
+        Self { text: text.into(), tone: Tone::Warning, since: Instant::now() }
+    }
+
+    /// Returns a notice that confirms what the operator just did. It goes after `DONE_FOR`.
+    fn done(text: &str) -> Self {
+        Self { text: text.to_owned(), tone: Tone::Quiet, since: Instant::now() }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        self.tone == Tone::Quiet && now.saturating_duration_since(self.since) >= DONE_FOR
+    }
 }
 
 /// One startup step as the interface shows it.
@@ -144,6 +172,10 @@ pub(crate) enum Action {
     Stop,
     Type(char),
     Erase,
+    /// Removes the character under the cursor of the reply being written.
+    Delete,
+    /// Moves the cursor of the reply being written.
+    Caret(Caret),
     Submit,
     Cancel,
 }
@@ -153,7 +185,7 @@ pub(crate) enum Action {
 pub(crate) enum Prompt {
     None,
     /// The operator writes a reply to the open thread.
-    Writing(String),
+    Writing(Draft),
     ConfirmStop,
 }
 
@@ -179,12 +211,18 @@ pub(crate) struct Model {
     pub(crate) feed: Vec<BoardFeedItem>,
     pub(crate) selected: usize,
     pub(crate) open_thread: Option<BoardThreadDetail>,
+    /// Rows of the open thread the operator has scrolled up past, or 0 to show its newest replies.
+    pub(crate) thread_back: usize,
+    /// Rows of the open thread above the top of the pane when it shows the oldest, as last drawn.
+    pub(crate) thread_overflow: usize,
+    /// Columns the reply being written wraps to, as last drawn, so up and down keep the cursor's column.
+    pub(crate) prompt_width: usize,
     pub(crate) panel: Panel,
     pub(crate) agents: Agents,
     pub(crate) polling: DaemonPollingState,
     pub(crate) next_pass: Option<String>,
     pub(crate) prompt: Prompt,
-    pub(crate) notice: Option<String>,
+    pub(crate) notice: Option<Notice>,
     pub(crate) screen: Screen,
     /// The machine config's lines, read each time the config view opens.
     pub(crate) config: Vec<String>,
@@ -215,6 +253,9 @@ impl Model {
             feed: Vec::new(),
             selected: 0,
             open_thread: None,
+            thread_back: 0,
+            thread_overflow: 0,
+            prompt_width: 0,
             panel: Panel::Log,
             agents: Agents::default(),
             polling: DaemonPollingState::Paused,
@@ -277,7 +318,17 @@ impl Model {
         self.phase = Phase::Running;
     }
 
-    pub(crate) fn update(&mut self, update: Update) {
+    /// Clears a notice that confirmed something once it has shown for long enough, and returns whether it did.
+    pub(crate) fn expire_notice(&mut self, now: Instant) -> bool {
+        let expired = self.notice.as_ref().is_some_and(|notice| notice.expired(now));
+        if expired {
+            self.notice = None;
+        }
+        expired
+    }
+
+    /// Applies `update` and returns what it asks for: the open thread again, when the feed shows newer activity on it.
+    pub(crate) fn update(&mut self, update: Update) -> Option<Command> {
         match update {
             Update::Log(line) => self.push_log(line),
             Update::NextPass(at) => self.next_pass = at,
@@ -295,12 +346,45 @@ impl Model {
                 self.agents = snapshot.agents;
                 self.polling = snapshot.polling;
                 self.now = snapshot.now;
+                let reload = self.reload_stale_thread();
+                self.read_open_thread();
+                return reload;
             }
             Update::ThreadLoaded(detail) => {
                 self.mark_read(&detail.id);
                 self.open_thread = Some(detail);
             }
         }
+        None
+    }
+
+    /// Counts the open thread as read up to the activity it has loaded, since the operator is looking at it. The feed
+    /// carries the store's read times, which can lag the read the interface just recorded.
+    fn read_open_thread(&mut self) {
+        let Some(thread) = &self.open_thread else {
+            return;
+        };
+        let loaded = thread.last_activity_at;
+        if let Some(item) = self.feed.iter_mut().find(|item| item.id == thread.id) {
+            item.read_at = item.read_at.max(loaded);
+        }
+    }
+
+    /// Returns a reload of the open thread when the feed shows activity on it newer than what is open. The open
+    /// thread takes that time at once, so a reload that fails is not asked for again on every snapshot.
+    fn reload_stale_thread(&mut self) -> Option<Command> {
+        let thread = self.open_thread.as_mut()?;
+        let newest = self.feed.iter().find(|item| item.id == thread.id)?.last_activity_at;
+        if newest <= thread.last_activity_at {
+            return None;
+        }
+        thread.last_activity_at = newest;
+        let (thread_id, board_id) = (thread.id.clone(), thread.board_id.clone());
+        // The operator sees the new activity in the open thread, so it is read, here and in the store.
+        self.mark_read(&thread_id);
+        let seen = BoardEngagement::on_thread(EngagementEventKind::ThreadOpened, &thread_id, &board_id, self.now);
+        self.immediate_engagement.push(seen);
+        Some(Command::OpenThread { thread_id })
     }
 
     /// Returns any immediate engagement events queued by actions.
@@ -365,7 +449,9 @@ impl Model {
             Action::Scroll(way) => {
                 if self.screen == Screen::Config {
                     self.scroll_config(way);
-                } else if self.panel == Panel::Board && self.open_thread.is_none() {
+                } else if self.panel == Panel::Board && self.open_thread.is_some() {
+                    self.scroll_thread(way);
+                } else if self.panel == Panel::Board {
                     self.scroll_board(way);
                 } else if self.panel == Panel::Graph {
                     self.cycle_graph_node(way);
@@ -400,20 +486,15 @@ impl Model {
                 None
             }
             Action::WriteReply => {
-                self.prompt = Prompt::Writing(String::new());
+                self.prompt = Prompt::Writing(Draft::default());
                 None
             }
-            Action::Type(character) => {
-                if let Prompt::Writing(text) = &mut self.prompt {
-                    text.push(character);
-                }
-                None
-            }
-            Action::Erase => {
-                if let Prompt::Writing(text) = &mut self.prompt {
-                    text.pop();
-                }
-                None
+            Action::Type(character) => self.edit_draft(|draft| draft.insert(character)),
+            Action::Erase => self.edit_draft(Draft::erase),
+            Action::Delete => self.edit_draft(Draft::delete),
+            Action::Caret(way) => {
+                let width = self.prompt_width;
+                self.edit_draft(|draft| draft.move_caret(way, width))
             }
             Action::Submit => self.submit_reply(),
             Action::ChooseOption(number) => self.choose_poll_option(number),
@@ -434,7 +515,7 @@ impl Model {
             Ok(text) => self.config = text.lines().map(str::to_owned).collect(),
             Err(message) => {
                 self.screen = Screen::Main;
-                self.notice = Some(message);
+                self.notice = Some(Notice::warning(message));
             }
         }
     }
@@ -468,6 +549,7 @@ impl Model {
         let event = BoardEngagement::on_thread(EngagementEventKind::ThreadOpened, &item.id, &item.board_id, self.now);
         let thread_id = item.id.clone();
         self.mark_read(&thread_id);
+        self.thread_back = 0;
         self.immediate_engagement.push(event);
         Some(Command::OpenThread { thread_id })
     }
@@ -477,6 +559,13 @@ impl Model {
         self.log_back = match way {
             Scroll::Up => (self.log_back + 1).min(oldest),
             Scroll::Down => self.log_back.saturating_sub(1),
+        };
+    }
+
+    fn scroll_thread(&mut self, way: Scroll) {
+        self.thread_back = match way {
+            Scroll::Up => (self.thread_back + 1).min(self.thread_overflow),
+            Scroll::Down => self.thread_back.saturating_sub(1),
         };
     }
 
@@ -574,10 +663,18 @@ impl Model {
         })
     }
 
+    fn edit_draft(&mut self, edit: impl FnOnce(&mut Draft)) -> Option<Command> {
+        if let Prompt::Writing(draft) = &mut self.prompt {
+            edit(draft);
+        }
+        None
+    }
+
     fn submit_reply(&mut self) -> Option<Command> {
-        let Prompt::Writing(text) = std::mem::replace(&mut self.prompt, Prompt::None) else {
+        let Prompt::Writing(draft) = std::mem::replace(&mut self.prompt, Prompt::None) else {
             return None;
         };
+        let text = draft.text();
         let thread = self.open_thread.as_ref()?;
         if text.trim().is_empty() {
             return None;
@@ -588,7 +685,11 @@ impl Model {
             &thread.board_id,
             self.now,
         ));
-        Some(Command::ReplyThread { thread_id: thread.id.clone(), body: text })
+        let command = Command::ReplyThread { thread_id: thread.id.clone(), body: text };
+        // Show the newest replies, where this one lands. A failed send replaces the notice with its error.
+        self.thread_back = 0;
+        self.notice = Some(Notice::done("reply sent"));
+        Some(command)
     }
 
     fn judge_attachment(&mut self, verdict: BoardVerdict) -> Option<Command> {
@@ -613,7 +714,7 @@ impl Model {
             return None;
         };
         if spec_id.trim().is_empty() {
-            self.notice = Some("this spec_draft has no stored spec revision".to_owned());
+            self.notice = Some(Notice::warning("this spec_draft has no stored spec revision"));
             return None;
         }
         let (attachment_id, spec_id, issue) = (att.id.clone(), spec_id.clone(), issue.clone());
@@ -659,11 +760,14 @@ impl Model {
 mod tests {
     use egregore_contracts::DaemonPollingState;
 
-    use super::{Action, Command, Model, Phase, Prompt, Screen, Scroll, Snapshot, Update};
+    use std::time::Instant;
+
+    use super::{Action, Command, DONE_FOR, Model, Notice, Phase, Prompt, Screen, Scroll, Snapshot, Update};
     use crate::board::{
         BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardReaction, BoardStatus, BoardThreadDetail,
         BoardUrgency, BoardVerdict, EngagementEventKind, Panel,
     };
+    use crate::draft::Draft;
     use crate::log::LogLine;
 
     fn sample_feed_item(id: &str, status: BoardStatus) -> BoardFeedItem {
@@ -681,6 +785,140 @@ mod tests {
             score: 42.0,
             read_at: 0,
         }
+    }
+
+    fn thread(id: &str, last_activity_at: u64) -> BoardThreadDetail {
+        BoardThreadDetail {
+            tags: Vec::new(),
+            id: id.to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "servitor-1".to_owned(),
+            title: "Need review".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            last_activity_at,
+            messages: Vec::new(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn newer_activity_in_the_feed_reloads_the_open_thread_once() {
+        // Setup
+        let mut model = Model::new();
+        model.update(Update::ThreadLoaded(thread("thr-1", 50)));
+        let item = sample_feed_item("thr-1", BoardStatus::Open);
+
+        // Execute
+        let first = model.update(snapshot(vec![item.clone()]));
+        let again = model.update(snapshot(vec![item]));
+
+        // Assert
+        assert_eq!(first, Some(Command::OpenThread { thread_id: "thr-1".to_owned() }));
+        assert_eq!(again, None);
+        assert_eq!(model.unread(), 0);
+        let seen: Vec<EngagementEventKind> = model.take_immediate_engagement().into_iter().map(|e| e.kind).collect();
+        assert_eq!(seen, [EngagementEventKind::ThreadOpened]);
+    }
+
+    #[test]
+    fn scrolling_the_log_leaves_a_thread_open_on_the_board_where_it_was() {
+        // Setup
+        let mut model = Model::new();
+        model.update(Update::ThreadLoaded(thread("thr-1", 50)));
+        model.thread_overflow = 5;
+
+        // Execute
+        model.apply(Action::Scroll(Scroll::Up));
+
+        // Assert
+        assert_eq!((model.panel, model.thread_back), (Panel::Log, 0));
+    }
+
+    #[test]
+    fn revising_a_spec_draft_asks_for_its_stored_revision() {
+        // Setup
+        let mut model = Model::new();
+        let mut detail = thread("thr-1", 50);
+        let payload = BoardAttachmentKind::SpecDraft {
+            spec_id: "spec-1".to_owned(),
+            repo: "acme".to_owned(),
+            issue: "42".to_owned(),
+            episode: 1,
+            revision: 1,
+            commit_sha: String::new(),
+            body: String::new(),
+        };
+        detail.attachments = vec![BoardAttachment { id: "att-1".to_owned(), payload, verdict: None }];
+        model.update(Update::ThreadLoaded(detail));
+
+        // Execute
+        let asked = model.apply(Action::Revise);
+
+        // Assert
+        let revise = Command::ReviseSpec {
+            attachment_id: "att-1".to_owned(),
+            spec_id: "spec-1".to_owned(),
+            issue: "42".to_owned(),
+        };
+        assert_eq!(asked, Some(revise));
+    }
+
+    #[test]
+    fn a_thread_scrolls_back_no_further_than_its_oldest_row() {
+        // Setup
+        let mut model = Model::new();
+        model.panel = Panel::Board;
+        model.update(Update::ThreadLoaded(thread("thr-1", 50)));
+        model.thread_overflow = 2;
+
+        // Execute
+        let backs: Vec<usize> = [Scroll::Up, Scroll::Up, Scroll::Up, Scroll::Down]
+            .into_iter()
+            .map(|way| {
+                model.apply(Action::Scroll(way));
+                model.thread_back
+            })
+            .collect();
+
+        // Assert
+        assert_eq!(backs, [1, 2, 2, 1]);
+    }
+
+    #[test]
+    fn sending_a_reply_shows_the_newest_replies_and_says_it_was_sent() {
+        // Setup
+        let mut model = Model::new();
+        model.panel = Panel::Board;
+        model.update(Update::ThreadLoaded(thread("thr-1", 50)));
+        model.thread_back = 4;
+        model.prompt = Prompt::Writing(Draft::from("on it"));
+
+        // Execute
+        let sent = model.apply(Action::Submit);
+
+        // Assert
+        assert_eq!(sent, Some(Command::ReplyThread { thread_id: "thr-1".to_owned(), body: "on it".to_owned() }));
+        assert_eq!(model.thread_back, 0);
+        assert_eq!(model.notice.map(|notice| notice.text).as_deref(), Some("reply sent"));
+    }
+
+    #[test]
+    fn a_sent_note_goes_after_a_few_seconds_and_a_warning_stays() {
+        // Setup
+        let mut model = Model::new();
+        model.notice = Some(Notice::done("reply sent"));
+        let later = Instant::now() + DONE_FOR;
+
+        // Execute
+        let cleared_done = model.expire_notice(later);
+        model.notice = Some(Notice::warning("no such file"));
+        let cleared_warning = model.expire_notice(later + DONE_FOR);
+
+        // Assert
+        assert_eq!((cleared_done, cleared_warning), (true, false));
+        assert_eq!(model.notice.map(|notice| notice.text).as_deref(), Some("no such file"));
     }
 
     fn snapshot(feed: Vec<BoardFeedItem>) -> Update {
@@ -728,6 +966,7 @@ mod tests {
             body: "body".to_owned(),
             status: BoardStatus::Open,
             urgency: BoardUrgency::Urgent,
+            last_activity_at: 0,
             messages: Vec::new(),
             attachments: vec![BoardAttachment {
                 id: "att-1".to_owned(),
@@ -784,6 +1023,7 @@ mod tests {
             body: String::new(),
             status: BoardStatus::Open,
             urgency: BoardUrgency::Normal,
+            last_activity_at: 0,
             messages: Vec::new(),
             attachments: Vec::new(),
         }));
@@ -821,7 +1061,7 @@ mod tests {
         assert_eq!(asked, Some(Command::ReadConfig));
         assert_eq!(model.config_top, 1);
         assert_eq!(model.screen, Screen::Main);
-        assert_eq!(model.notice.as_deref(), Some("no such file"));
+        assert_eq!(model.notice.map(|notice| notice.text).as_deref(), Some("no such file"));
     }
 
     #[test]

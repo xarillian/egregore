@@ -572,13 +572,6 @@ pub fn check_secrets(
     }
 }
 
-/// Whether a required credential is available in env or system keyring.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CredentialStatus {
-    Present,
-    Missing,
-}
-
 /// How the local machine would authenticate to Linear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinearIdentityMode {
@@ -725,12 +718,9 @@ fn check_linear_identity(mode: LinearIdentityMode) -> (CheckStatus, String) {
     }
 }
 
-/// Checks `[aeon]` model resolution and `[notify]` credentials in the machine configuration.
+/// Checks `[aeon]` model resolution and `[notify]` in the machine configuration.
 #[must_use]
-pub fn check_aeon_config(
-    machine: std::result::Result<Option<&DaemonConfig>, &str>,
-    discord_token: CredentialStatus,
-) -> Vec<DoctorFinding> {
+pub fn check_aeon_config(machine: std::result::Result<Option<&DaemonConfig>, &str>) -> Vec<DoctorFinding> {
     let Ok(Some(cfg)) = machine else {
         return Vec::new();
     };
@@ -739,22 +729,8 @@ pub fn check_aeon_config(
         let names: Vec<String> = cfg.aeon_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
         findings.push(DoctorFinding::pass("aeon", format!("models: {}", names.join(", "))));
     }
-    if let Some(notify) = &cfg.notify {
-        if let Some(discord) = &notify.discord {
-            match discord_token {
-                CredentialStatus::Present => findings.push(DoctorFinding::pass(
-                    "notify:discord",
-                    format!("DISCORD_BOT_TOKEN available for user {}", discord.user_id),
-                )),
-                CredentialStatus::Missing => findings.push(DoctorFinding::fail(
-                    "notify:discord",
-                    "DISCORD_BOT_TOKEN is missing from env and system keyring",
-                )),
-            }
-        }
-        if let Some(herdr) = &notify.herdr {
-            findings.push(DoctorFinding::pass("notify:herdr", format!("action: {}", herdr.action.as_str())));
-        }
+    if let Some(herdr) = cfg.notify.as_ref().and_then(|notify| notify.herdr.as_ref()) {
+        findings.push(DoctorFinding::pass("notify:herdr", format!("action: {}", herdr.action.as_str())));
     }
     findings
 }
@@ -804,8 +780,8 @@ mod tests {
     use egregore_factory_rules::ports::ScanFailure;
 
     use super::{
-        CheckStatus, CredentialStatus, check_aeon_config, check_compose_networks, check_issue_statuses,
-        check_secret_scanner, check_strata, check_worktree_stacks,
+        CheckStatus, check_aeon_config, check_compose_networks, check_issue_statuses, check_secret_scanner,
+        check_strata, check_worktree_stacks,
     };
     use egregore_factory_rules::compose::ComposeProject;
 
@@ -970,26 +946,17 @@ mod tests {
     }
 
     #[test]
-    fn check_aeon_config_lists_the_chain_and_fails_without_the_discord_token() {
+    fn check_aeon_config_lists_the_chain_and_the_herdr_action() {
         // Setup
-        let cfg = DaemonConfig::parse("[aeon]\n[notify.discord]\nuser_id = \"149367034700890113\"\n[notify.herdr]\n")
-            .expect("cfg");
+        let cfg = DaemonConfig::parse("[aeon]\n[notify.herdr]\n").expect("cfg");
 
         // Execute
-        let missing_tok = check_aeon_config(Ok(Some(&cfg)), CredentialStatus::Missing);
-        let with_tok = check_aeon_config(Ok(Some(&cfg)), CredentialStatus::Present);
+        let findings = check_aeon_config(Ok(Some(&cfg)));
 
         // Assert
-        assert_eq!(missing_tok[0].status, CheckStatus::Pass);
-        assert!(
-            missing_tok[0].detail.contains("antigravity/gemini-pro-orchestrator-neon"),
-            "{}",
-            missing_tok[0].detail
-        );
-        assert_eq!(missing_tok[1].check, "notify:discord");
-        assert_eq!(missing_tok[1].status, CheckStatus::Fail);
-        assert_eq!(missing_tok[2].check, "notify:herdr");
-        assert_eq!(missing_tok[2].status, CheckStatus::Pass);
-        assert!(with_tok.iter().all(|f| f.status == CheckStatus::Pass), "{with_tok:?}");
+        let checks: Vec<(&str, CheckStatus)> = findings.iter().map(|f| (f.check.as_str(), f.status)).collect();
+        assert_eq!(checks, [("aeon", CheckStatus::Pass), ("notify:herdr", CheckStatus::Pass)]);
+        assert!(findings[0].detail.contains("antigravity/gemini-pro-orchestrator-neon"), "{}", findings[0].detail);
+        assert_eq!(findings[1].detail, "action: agent.focus");
     }
 }

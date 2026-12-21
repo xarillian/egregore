@@ -19,7 +19,7 @@ From its first frame, the interface shows the Bauhaus composition and `[egregore
 7. `aeon` launches `egregore-aeon` beside the interface (after `strata`, since a local-model aeon needs its server).
 8. `daemon` starts the loop, paused.
 
-Each startup warning prints on its own line. After startup, the steps move into the log and the status line names the live aeon terminal.
+Each startup warning prints on its own line. After startup, the steps move into the log and the slot widget says whether an aeon is watching. It never shows the aeon's Herdr terminal address.
 
 ## Layout
 
@@ -27,31 +27,31 @@ The composition is a diagonal: the `egregore` wordmark along a Bauhaus Black bar
 
 The main panel switches between three views (defaulting to `Panel::Log`):
 
-- `Panel::Log` (`l`): daemon log stream subscribed from `swarm`'s `LogStream::subscribe`.
-- `Panel::Board` (`m`): `divining` ranked feed, thread expansion, nested replies, reactions, and inline verdicts on `file_request`, `spec_draft`, and `poll` attachments via `FeedViewer`. A thread with activity since the operator last read it shows a bold title and `unread` in its row. The operator reads a thread by opening it, replying to it, or recording a verdict on it, from the interface, the CLI, or Discord.
+- `Panel::Log`: the home view, with the daemon log stream subscribed from `swarm`'s `LogStream::subscribe`.
+- `Panel::Board` (`m`): `divining` ranked feed, thread expansion, nested replies, reactions, and inline verdicts on `file_request`, `spec_draft`, and `poll` attachments via `FeedViewer`. Each thread takes two rows: its urgency, title, and age, then `unread` when it has activity since the operator last read it, its board, author, replies, open attachments, and tags. An open thread shows its replies with each author and age, the operator in Bauhaus Blue. It opens at its newest reply and scrolls back to its title. It reloads within the feed's two seconds when the feed shows newer activity on it, so a conversation stays live without reopening it. A reply being written sits under a "reply" rule, wraps upward between words, up to six rows, and pushes the thread up above it so the whole conversation stays in view. The arrow keys, Home, and End move its cursor, up and down by wrapped row, and Delete removes the character under it. After a reply, the thread shows its newest replies and the bottom line says `reply sent` for three seconds before the key hints return. An error stays until the next key. The operator reads a thread by opening it, replying to it, or recording a verdict on it, from the interface or the CLI.
 - `Panel::Graph` (`g`): interactive ANSI box-drawing dependency graph rendered from `factory`'s `GraphViewer` snapshots. See [[graph]].
 
-A swappable widget slot replaces the legacy three-column queue. By default, it renders a clickable board link (`m board`) with the number of unread threads alongside `working` and `waiting` agent counts from `SwarmObserver::snapshot`. Key hints reserve `HINTS_WIDTH = 54` columns so hints never wrap. In small panes, the interface falls back to a compact layout without the composition. The config view (`c`) drops the composition as well.
+A swappable widget slot replaces the legacy three-column queue. By default, it renders a clickable `board` chip in Bauhaus Red with the number of unread threads, the `working` and `waiting` agent counts from `SwarmObserver::snapshot`, and whether an aeon is watching. Key hints reserve `HINTS_WIDTH = 55` columns so hints never wrap. In small panes, the interface falls back to a compact layout without the composition. The config view (`c`) drops the composition as well.
 
 ## Keys
 
-Panel-switch keys apply outside text-input prompts.
+Panel-switch keys apply outside text-input prompts. Each page closes with the key that opened it, or `Esc`, and returns to the log. Only the log quits. Closing the daemon's terminal stops the daemon too. It does not wait for the interface once that terminal is gone, because crossterm keeps reading a closed terminal in a loop.
 
 | Key | Context | Action |
 |---|---|---|
-| `l`, `m`, `g` | Outside prompts | Switch main panel to Log, Board, or Graph |
+| `m`, `g`, `c` | Outside prompts | Open the board, the graph, or the read-only machine config view. On that page, the same key goes back |
 | `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState` |
-| `c` | Outside prompts | Toggle read-only machine config view |
-| `↑`, `↓`, `k`, `j` | Main, Board, Graph, Config | Scroll log, move board selection, cycle graph node, or scroll config |
+| `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Graph, Config | Scroll log, move board selection, scroll the open thread, cycle graph node, or scroll config |
 | `Enter` | Board feed | Open selected thread (`FeedViewer::get_thread`) |
-| `Esc` | Open thread, prompt, config | Close open thread, cancel prompt, or leave config view |
+| `Esc` | Open thread, prompt, board, graph, config | Close the open thread, cancel the prompt, or go back to the log |
 | `t` | Open thread | Write a reply, sent with Enter (`FeedViewer::reply`) |
 | `1` to `9` | Open thread with `poll` | Submit chosen option (`FeedViewer::submit_verdict`) |
 | `y`, `n` | Open thread with `file_request` or `spec_draft` | Approve (`y`) or refuse (`n`) the attachment |
 | `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save via `FeedViewer::reviseSpec` |
 | `d`, `u`, `s` | Board feed or open thread | Dismiss, upvote, or snooze the thread (`FeedViewer::set_reaction`) |
 | `←`, `→`, `↑`, `↓`, `Tab`, `Shift+Tab`, `0`, `Home` | Graph panel | Move focus or pan, switch projects, reset view |
-| `q`, `Ctrl+C` | Any | Ask to quit. A second `q` or `Ctrl+C` calls `DaemonControl::requestShutdown` |
+| `q` | Log | Ask to quit. A second `q` calls `DaemonControl::requestShutdown` |
+| `Ctrl+C` | Any | Ask to quit. A second `Ctrl+C` calls `DaemonControl::requestShutdown` |
 
 ## Engagement batching
 

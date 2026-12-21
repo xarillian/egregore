@@ -79,7 +79,11 @@ fn the_aeon_starts_with_its_own_socket_too() -> TestResult {
 
     // Assert
     let run = fs::read_to_string(&runs)?;
-    assert!(run.trim_end().ends_with("-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/aeon.sock claude"), "{run}");
+    assert!(
+        run.trim_end()
+            .ends_with("-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/aeon.sock CARGO_INCREMENTAL=0 claude"),
+        "{run}"
+    );
     Ok(())
 }
 
@@ -125,7 +129,9 @@ esac
     assert_eq!(*minted.lock().map_err(|err| err.to_string())?, ["ldthmrgp"]);
     let run = fs::read_to_string(&runs)?;
     assert!(
-        run.trim_end().ends_with("-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock claude --task"),
+        run.trim_end().ends_with(
+            "-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock CARGO_INCREMENTAL=0 claude --task"
+        ),
         "{run}"
     );
     Ok(())

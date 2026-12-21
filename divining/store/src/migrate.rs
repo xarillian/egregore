@@ -6,8 +6,8 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, ExternalLink, NewAttachment, NewReply, NewThread, NewVerdict,
-    RequestedFile, Urgency, VerdictKind,
+    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RequestedFile,
+    Urgency, VerdictKind,
 };
 use rusqlite::{Connection, OpenFlags, params};
 
@@ -18,14 +18,11 @@ use crate::{DbResult, DiviningStore, to_u64};
 pub struct MigrationReport {
     pub decisions_migrated: u64,
     pub decisions_skipped: u64,
-    pub notifications_migrated: u64,
-    pub cursors_migrated: u64,
     pub spec_reviews_migrated: u64,
     pub spec_reviews_skipped: u64,
 }
 
-/// Opens `legacy_db_path` read-only and migrates `decisions`, `decision_notifications`,
-/// `notification_cursors`, and `spec_reviews` into `target`.
+/// Opens `legacy_db_path` read-only and migrates `decisions` and `spec_reviews` into `target`.
 ///
 /// # Errors
 ///
@@ -45,12 +42,6 @@ pub fn migrate_from_connection(legacy: &Connection, target: &DiviningStore) -> R
     let mut report = MigrationReport::default();
     if table_exists(legacy, "decisions")? {
         migrate_decisions(legacy, target, &mut report)?;
-    }
-    if table_exists(legacy, "decision_notifications")? {
-        migrate_notifications(legacy, target, &mut report)?;
-    }
-    if table_exists(legacy, "notification_cursors")? {
-        migrate_cursors(legacy, target, &mut report)?;
     }
     if table_exists(legacy, "spec_reviews")? {
         migrate_spec_reviews(legacy, target, &mut report)?;
@@ -211,50 +202,6 @@ fn verdict_from_legacy_answer(payload: &AttachmentPayload, answer: &str) -> (Ver
         }
         AttachmentPayload::Note { .. } => (VerdictKind::Ack, None),
     }
-}
-
-fn migrate_notifications(legacy: &Connection, target: &DiviningStore, report: &mut MigrationReport) -> Result<()> {
-    let mut stmt = legacy
-        .prepare("SELECT decision_id, channel, external_channel_id, external_message_id FROM decision_notifications")
-        .db()?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-
-    for (decision_id, channel, external_channel_id, external_message_id) in rows {
-        let thread_id = ThreadId::parse(&format!("legacy-decision-{decision_id}"))?;
-        if !target.thread_exists(&thread_id)? {
-            continue;
-        }
-        target.record_external_link(&ExternalLink {
-            thread_id,
-            message_id: None,
-            bridge: channel,
-            external_channel_id,
-            external_message_id,
-        })?;
-        report.notifications_migrated = report.notifications_migrated.saturating_add(1);
-    }
-    Ok(())
-}
-
-fn migrate_cursors(legacy: &Connection, target: &DiviningStore, report: &mut MigrationReport) -> Result<()> {
-    let mut stmt = legacy.prepare("SELECT channel, external_channel_id, cursor FROM notification_cursors").db()?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-
-    for (channel, external_channel_id, cursor) in rows {
-        target.set_bridge_cursor(&channel, &external_channel_id, &cursor)?;
-        report.cursors_migrated = report.cursors_migrated.saturating_add(1);
-    }
-    Ok(())
 }
 
 fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mut MigrationReport) -> Result<()> {

@@ -108,9 +108,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `harnesses.<name>.stall_minutes` | integer | `30` | Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it. |
 | `identity` | string |  | Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as `servitor` and any other machine as `operator`. Allowed: `operator`, `servitor`. |
 | `notify` | table |  | Where the maintainer hears about pending decisions. |
-| `notify.discord` | table |  | Sends decisions to the maintainer as Discord direct messages. |
-| `notify.discord.user_id` | string |  | Numeric Discord user ID of the maintainer. |
-| `notify.herdr` | table |  | Points Herdr at the aeon terminal when a decision waits. |
+| `notify.herdr` | table |  | Points Herdr at the aeon terminal when a thread waits on the operator. |
 | `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
 | `poll_interval_secs` | integer | `300` | Seconds between daemon passes. |
 | `projects` | table of tables |  | Repositories that `egregore run` manages, one table per `owner/repo`. |
