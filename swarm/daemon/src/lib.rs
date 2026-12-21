@@ -45,9 +45,13 @@ where
         if !keep_running() {
             break;
         }
+        let unchanged = || state.polling_state().is_ok_and(|now| now == polling);
         controller.rest(inhibitor, &mut |duration| {
-            sleep_fn(duration);
-            if state.polling_state().is_ok_and(|now| now == polling) { Slept::Through } else { Slept::Interrupted }
+            // A pause or resume during the pass woke no sleep, so look before sleeping as well as after.
+            if unchanged() {
+                sleep_fn(duration);
+            }
+            if unchanged() { Slept::Through } else { Slept::Interrupted }
         });
     }
     Ok(())
@@ -216,5 +220,36 @@ mod tests {
         // Assert
         assert_eq!(controller.calls, ["tick", "rest Interrupted", "Paused"]);
         assert_eq!(naps.first(), Some(&Duration::from_secs(300)), "the rest is one sleep");
+    }
+
+    #[test]
+    fn a_pause_during_a_pass_ends_the_rest_before_it_sleeps() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let mut controller = FakeController::default();
+        let mut inhibitor = FakeInhibitor(false);
+        let mut naps = Vec::new();
+        let checks = Cell::new(0);
+
+        // Execute
+        run_supervision_loop(
+            &mut controller,
+            &state,
+            &mut inhibitor,
+            Duration::from_secs(2),
+            |nap| naps.push(nap),
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+                }
+                checks.get() <= 3
+            },
+        )
+        .expect("run");
+
+        // Assert
+        assert_eq!(controller.calls, ["tick", "rest Interrupted", "Paused"]);
+        assert_eq!(naps, [Duration::from_secs(2)], "only the paused loop's standby sleep ran");
     }
 }
