@@ -714,4 +714,195 @@ mod tests {
         assert_eq!(latest_any.body, "# Spec v3 revised");
         assert_eq!(all.len(), 3);
     }
+
+    #[test]
+    fn load_rank_snapshots_populates_flags_recent_replies_and_operator_mentions() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("open");
+        store.ensure_board("acme", "Acme", "Acme board", 10).expect("board");
+        let plain = store
+            .post_thread(&NewThread {
+                id: None,
+                board_id: BoardId::parse("acme").expect("bid"),
+                author_id: "servitor-1".to_owned(),
+                author_role: AuthorRole::Servitor,
+                title: "Plain title".to_owned(),
+                body: "Plain body".to_owned(),
+                urgency: Urgency::Normal,
+                tags: Vec::new(),
+                parent_ref: None,
+                attachments: vec![],
+                created_at: 100,
+            })
+            .expect("plain");
+        let body_mention = store
+            .post_thread(&NewThread {
+                id: None,
+                board_id: BoardId::parse("acme").expect("bid"),
+                author_id: "servitor-1".to_owned(),
+                author_role: AuthorRole::Servitor,
+                title: "Body ping".to_owned(),
+                body: "Need @operator review".to_owned(),
+                urgency: Urgency::Normal,
+                tags: Vec::new(),
+                parent_ref: None,
+                attachments: vec![],
+                created_at: 110,
+            })
+            .expect("body mention");
+        let title_mention = store
+            .post_thread(&NewThread {
+                id: None,
+                board_id: BoardId::parse("acme").expect("bid"),
+                author_id: "servitor-1".to_owned(),
+                author_role: AuthorRole::Servitor,
+                title: "Heads up @operator".to_owned(),
+                body: "No ping in body".to_owned(),
+                urgency: Urgency::Normal,
+                tags: Vec::new(),
+                parent_ref: None,
+                attachments: vec![],
+                created_at: 120,
+            })
+            .expect("title mention");
+        let with_att = store
+            .post_thread(&NewThread {
+                id: None,
+                board_id: BoardId::parse("acme").expect("bid"),
+                author_id: "servitor-1".to_owned(),
+                author_role: AuthorRole::Servitor,
+                title: "Attachment".to_owned(),
+                body: "Plain".to_owned(),
+                urgency: Urgency::Normal,
+                tags: Vec::new(),
+                parent_ref: None,
+                attachments: vec![NewAttachment {
+                    id: None,
+                    payload: AttachmentPayload::Note { text: "Check".to_owned(), context: String::new() },
+                }],
+                created_at: 130,
+            })
+            .expect("att");
+
+        store
+            .add_reply(&NewReply {
+                id: None,
+                thread_id: plain.summary.id.clone(),
+                parent_message_id: None,
+                author_id: "a".to_owned(),
+                author_role: AuthorRole::Servitor,
+                body: "old".to_owned(),
+                created_at: 150,
+            })
+            .expect("old reply");
+        store
+            .add_reply(&NewReply {
+                id: None,
+                thread_id: plain.summary.id.clone(),
+                parent_message_id: None,
+                author_id: "a".to_owned(),
+                author_role: AuthorRole::Servitor,
+                body: "recent".to_owned(),
+                created_at: 250,
+            })
+            .expect("recent reply");
+        store
+            .add_reaction(&ReactionTarget::Thread(plain.summary.id.clone()), "op", ReactionKind::Pin, 260)
+            .expect("pin");
+        store
+            .add_reaction(&ReactionTarget::Thread(body_mention.summary.id.clone()), "op", ReactionKind::Dismiss, 261)
+            .expect("dismiss");
+        store
+            .add_reaction(&ReactionTarget::Thread(title_mention.summary.id.clone()), "op", ReactionKind::Snooze, 262)
+            .expect("snooze");
+
+        // Execute
+        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 200).expect("snapshots");
+        let by_id =
+            |id: &egregore_contracts::ids::ThreadId| snapshots.iter().find(|s| &s.summary.id == id).expect("present");
+        let s_plain = by_id(&plain.summary.id);
+        let s_body = by_id(&body_mention.summary.id);
+        let s_title = by_id(&title_mention.summary.id);
+        let s_att = by_id(&with_att.summary.id);
+
+        // Assert
+        assert_eq!(s_plain.recent_reply_count, 1);
+        assert_eq!(s_plain.pinned, egregore_divining_rank::FlagState::Present);
+        assert_eq!(s_plain.dismissed, egregore_divining_rank::FlagState::Absent);
+        assert_eq!(s_plain.snoozed, egregore_divining_rank::FlagState::Absent);
+        assert_eq!(s_plain.unresolved_mention, egregore_divining_rank::FlagState::Absent);
+        assert_eq!(s_body.dismissed, egregore_divining_rank::FlagState::Present);
+        assert_eq!(s_body.unresolved_mention, egregore_divining_rank::FlagState::Present);
+        assert_eq!(s_title.snoozed, egregore_divining_rank::FlagState::Present);
+        assert_eq!(s_title.unresolved_mention, egregore_divining_rank::FlagState::Present);
+        assert_eq!(s_att.unresolved_mention, egregore_divining_rank::FlagState::Present);
+        assert!(format!("{store:?}").contains("DiviningStore"));
+    }
+
+    #[test]
+    fn migrate_from_connection_handles_missing_optional_columns_and_is_idempotent() {
+        // Setup
+        let legacy = rusqlite::Connection::open_in_memory().expect("legacy");
+        legacy
+            .execute_batch(
+                "CREATE TABLE decisions (
+                    id INTEGER PRIMARY KEY,
+                    repo TEXT NOT NULL,
+                    issue TEXT NOT NULL,
+                    terminal TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    options_json TEXT NOT NULL,
+                    recommendation TEXT NOT NULL,
+                    context TEXT NOT NULL,
+                    asked_at INTEGER NOT NULL,
+                    answer TEXT,
+                    answered_at INTEGER
+                );
+                INSERT INTO decisions (id, repo, issue, terminal, question, options_json, recommendation, context, asked_at, answer, answered_at)
+                VALUES
+                    (1, 'acme/app.v2', '#10', 'aeon', 'Pick one?', '[\"A\",\"B\"]', 'A', 'ctx', 1000, 'A', 1010),
+                    (2, 'acme/app.v2', '#11', '', 'Check note', '[]', '', 'note ctx', 1020, NULL, NULL);
+                CREATE TABLE spec_reviews (
+                    repo TEXT NOT NULL,
+                    issue TEXT NOT NULL,
+                    episode INTEGER NOT NULL,
+                    outcome TEXT NOT NULL,
+                    reviewed_at INTEGER NOT NULL
+                );
+                INSERT INTO spec_reviews VALUES ('acme/app.v2', '#12', 1, 'revised', 1030);",
+            )
+            .expect("seed legacy");
+        let target = DiviningStore::open_in_memory().expect("target");
+
+        // Execute
+        let first = crate::migrate::migrate_from_connection(&legacy, &target).expect("first");
+        let second = crate::migrate::migrate_from_connection(&legacy, &target).expect("second");
+        let d1 = target
+            .get_thread(&egregore_contracts::ids::ThreadId::parse("legacy-decision-1").expect("id"))
+            .expect("d1")
+            .expect("some");
+        let d2 = target
+            .get_thread(&egregore_contracts::ids::ThreadId::parse("legacy-decision-2").expect("id"))
+            .expect("d2")
+            .expect("some");
+        let s1 = target
+            .get_thread(&egregore_contracts::ids::ThreadId::parse("legacy-spec-acme-app-v2--12-1").expect("id"))
+            .expect("s1")
+            .expect("some");
+
+        // Assert
+        assert_eq!(first.decisions_migrated, 2);
+        assert_eq!(first.decisions_skipped, 0);
+        assert_eq!(first.spec_reviews_migrated, 1);
+        assert_eq!(first.spec_reviews_skipped, 0);
+        assert_eq!(second.decisions_migrated, 0);
+        assert_eq!(second.decisions_skipped, 2);
+        assert_eq!(second.spec_reviews_migrated, 0);
+        assert_eq!(second.spec_reviews_skipped, 1);
+        assert_eq!(d1.summary.board_id.as_str(), "acme-app-v2");
+        assert_eq!(d1.summary.author_role, AuthorRole::Aeon);
+        assert_eq!(d2.summary.title, "Check note");
+        assert_eq!(d2.summary.author_id, "legacy");
+        assert_eq!(s1.attachments[0].verdict.as_ref().map(|v| v.verdict), Some(VerdictKind::Revise));
+    }
 }

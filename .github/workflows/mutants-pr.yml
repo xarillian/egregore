@@ -1,0 +1,102 @@
+name: Mutation testing
+
+on:
+  pull_request:
+    paths:
+      - "**/*.rs"
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/mutants.toml
+      - .cargo/mutants-policy.toml
+      - .config/nextest.toml
+      - .github/workflows/mutants-pr.yml
+      - .github/scripts/score_mutants.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  diff:
+    name: Diff
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install mutation tools
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
+
+      - name: Install Cap'n Proto
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
+      - name: Plan diff mutations
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff "${BASE_SHA}...${HEAD_SHA}" > pr.diff
+          if [ ! -s pr.diff ]; then
+            count=0
+          else
+            count=$(cargo mutants --list --json --in-diff pr.diff | jq 'length')
+          fi
+          python3 .github/scripts/score_mutants.py plan-pr \
+            --policy .cargo/mutants-policy.toml \
+            --mutant-count "$count" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Record empty diff
+        if: steps.plan.outputs.run != 'true'
+        run: |
+          echo "## Pull request mutation score: no mutable Rust changes" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run diff mutants
+        if: steps.plan.outputs.run == 'true'
+        env:
+          SHARD_ARG: ${{ steps.plan.outputs.shard_arg }}
+        run: |
+          args=(--in-diff pr.diff --jobs 2)
+          if [ -n "$SHARD_ARG" ]; then
+            args+=(--sharding round-robin --shard "$SHARD_ARG")
+          fi
+          status=0
+          cargo mutants "${args[@]}" || status=$?
+          case "$status" in
+            0 | 2 | 3) ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Score diff against policy
+        if: steps.plan.outputs.run == 'true'
+        env:
+          CAPPED_WARNING: ${{ steps.plan.outputs.capped_warning }}
+        run: |
+          python3 .github/scripts/score_mutants.py score \
+            --mode pr \
+            --policy .cargo/mutants-policy.toml \
+            --results-dir mutants.out \
+            --warning "$CAPPED_WARNING" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload mutation results
+        if: always() && steps.plan.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-mutants
+          path: mutants.out

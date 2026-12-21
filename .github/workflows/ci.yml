@@ -68,6 +68,9 @@ jobs:
       - name: Run all tests
         run: cargo test --workspace --all-targets --locked
 
+      - name: Run mutation scorer tests
+        run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
+
   diagnose:
     name: Diagnose
     runs-on: ubuntu-latest

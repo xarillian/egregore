@@ -2,6 +2,8 @@
 
 //! Fixtures that more than one crate's tests write, kept in one place so they cannot drift apart.
 
+pub mod http;
+
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};

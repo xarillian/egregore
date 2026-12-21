@@ -48,7 +48,7 @@ cargo run --package egregore -- diagnose --pillar-dag
 - GitHub repositories carry `.github/workflows/egregore.yml`, written by `egregore sync` (pinned to `--egregore-ref`, `main` by default), calling `.github/workflows/review-triage.yml`.
 - Forgejo projects call `.forgejo/workflows/review-triage.yml`, kept identical to the GitHub workflow by a test.
 - On GitLab, `egregore sync` reconciles labels only.
-- Weekly mutation testing runs via `.github/workflows/mutants.yml`, split across 48 round-robin shards (at most 16 in parallel) with a `score` job applying the 95% gate.
+- Mutation testing enforces per-package floors declared in `.cargo/mutants-policy.toml` (90% or 95% for raw-logic crates, 80% for baseline crates) with crate-local tests (`test_workspace = false`). Pull requests run diff-scoped `cargo mutants --in-diff` in a single `Mutation testing / Diff` job through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants fall below their floor. Weekly runs group the workspace into eight pillar jobs (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, and `Apps`) through `.github/workflows/mutants.yml` and score every tracked package in the `Score` job.
 
 ## See also
 

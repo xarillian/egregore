@@ -505,6 +505,7 @@ dependencies = [
 name = "egregore-betterleaks"
 version = "0.1.0"
 dependencies = [
+ "egregore-test-support",
  "serde",
  "serde_json",
 ]
@@ -616,6 +617,7 @@ dependencies = [
  "base64",
  "egregore-contracts",
  "egregore-factory-rules",
+ "egregore-test-support",
  "jiff",
  "ring",
  "serde",
@@ -742,6 +744,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tokio",
+ "toml",
 ]
 
 [[package]]

@@ -28,7 +28,7 @@ mod tests {
 
     use capnp::capability::Rc;
     use egregore_contracts::divining_capnp as dc;
-    use egregore_contracts::ids::{BoardId, Cursor};
+    use egregore_contracts::ids::{BoardId, Cursor, Seq};
     use egregore_contracts::wire::{read_seq, write_cursor, write_seq};
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RankWeights, RequestedFile,
@@ -557,5 +557,204 @@ mod tests {
         assert_eq!(active_before, 75.0);
         assert_eq!(active_after, 88.0);
         assert_eq!(proposal_status, egregore_divining_domain::ProposalStatus::Approved);
+    }
+
+    #[tokio::test]
+    async fn client_helpers_cover_reactions_replies_search_proposals_and_specs() {
+        // Setup
+        let dir = temp_socket_dir("full-client");
+        let sock = dir.join("divining.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let local = LocalSet::new();
+
+        // Execute
+        let (
+            search_len,
+            reply_body,
+            saved_rev,
+            latest_body,
+            revised_rev,
+            proposals_before,
+            proposals_after,
+            verdict_ok,
+        ) = local
+            .run_until(async {
+                let server = spawn_divining_uds_server(&sock, handle).expect("spawn server");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
+
+                let posted =
+                    rpc_post_thread(&service, &sample_new_thread("acme", "Alpha search target")).await.expect("post");
+                let reply = super::rpc_reply(
+                    &service,
+                    &NewReply {
+                        id: None,
+                        thread_id: posted.summary.id.clone(),
+                        parent_message_id: None,
+                        author_id: "operator".to_owned(),
+                        author_role: AuthorRole::Operator,
+                        body: "Ack reply".to_owned(),
+                        created_at: 10_020,
+                    },
+                )
+                .await
+                .expect("reply");
+                super::rpc_set_reaction(
+                    &service,
+                    &egregore_divining_domain::ReactionTarget::Thread(posted.summary.id.clone()),
+                    "operator",
+                    egregore_divining_domain::ReactionKind::Pin,
+                    10_025,
+                )
+                .await
+                .expect("react");
+                super::rpc_record_engagement(
+                    &service,
+                    &[egregore_divining_domain::NewEngagementEvent {
+                        kind: egregore_divining_domain::EngagementKind::ThreadOpened,
+                        thread_id: Some(posted.summary.id.clone()),
+                        board_id: Some(BoardId::parse("acme").expect("board")),
+                        dwell_ms: 400,
+                        metadata_json: "{}".to_owned(),
+                        created_at: 10_030,
+                    }],
+                )
+                .await
+                .expect("engagement");
+                let hits = super::rpc_search_threads(&service, "Alpha", 10).await.expect("search");
+                let saved = super::rpc_save_spec(
+                    &service,
+                    &egregore_divining_domain::NewSpec {
+                        repo: "acme/app".to_owned(),
+                        issue: "#7".to_owned(),
+                        episode: 1,
+                        body: "# Spec v1".to_owned(),
+                        author_id: "servitor".to_owned(),
+                        commit_sha: "abc".to_owned(),
+                        created_at: 10_040,
+                    },
+                )
+                .await
+                .expect("save spec");
+                let fetched_spec = super::rpc_get_spec(&service, &saved.id).await.expect("get spec");
+                let latest =
+                    super::rpc_latest_spec(&service, "acme/app", "#7", Some(1)).await.expect("latest").expect("some");
+                let spec_thread = rpc_post_thread(
+                    &service,
+                    &NewThread {
+                        id: None,
+                        board_id: BoardId::parse("acme").expect("board"),
+                        author_id: "servitor".to_owned(),
+                        author_role: AuthorRole::Servitor,
+                        title: "Spec review".to_owned(),
+                        body: "Review v1".to_owned(),
+                        urgency: Urgency::Normal,
+                        tags: Vec::new(),
+                        parent_ref: Some("acme/app#7".to_owned()),
+                        attachments: vec![NewAttachment {
+                            id: None,
+                            payload: AttachmentPayload::SpecDraft {
+                                repo: "acme/app".to_owned(),
+                                issue: "#7".to_owned(),
+                                episode: 1,
+                                spec_id: saved.id.as_str().to_owned(),
+                                revision: 1,
+                                spec_path: "spec.md".to_owned(),
+                                commit_sha: "abc".to_owned(),
+                            },
+                        }],
+                        created_at: 10_050,
+                    },
+                )
+                .await
+                .expect("spec thread");
+                let (revised, _rev_verdict) = super::rpc_revise_spec(
+                    &service,
+                    &spec_thread.attachments[0].id,
+                    "operator",
+                    AuthorRole::Operator,
+                    "# Spec v2",
+                    "tighten",
+                    10_060,
+                )
+                .await
+                .expect("revise");
+
+                let proposer = service
+                    .rank_weight_proposer_request()
+                    .send()
+                    .promise
+                    .await
+                    .expect("p")
+                    .get()
+                    .expect("g")
+                    .get_proposer()
+                    .expect("pr");
+                let mut prop_req = proposer.propose_weights_request();
+                prop_req.get().set_proposer_id("oneironautics");
+                write_rank_weights(
+                    prop_req.get().init_weights(),
+                    &RankWeights { urgency_urgent: 91.0, ..RankWeights::default() },
+                );
+                prop_req.get().set_rationale("nudge");
+                write_seq(prop_req.get().init_based_on_seq(), Seq::new(1));
+                prop_req.get().set_created_at(10_070);
+                let prop = read_proposal(
+                    prop_req.send().promise.await.expect("prop").get().expect("r").get_proposal().expect("p"),
+                )
+                .expect("proposal");
+                let proposals_before = super::rpc_list_proposals(&service).await.expect("list prop");
+                let _resolved = super::rpc_resolve_proposal(
+                    &service,
+                    &prop.id,
+                    egregore_divining_domain::ProposalDecision::Reject,
+                    10_080,
+                )
+                .await
+                .expect("reject");
+                let proposals_after = super::rpc_list_proposals(&service).await.expect("list after");
+
+                let verdict = rpc_submit_verdict(
+                    &service,
+                    &NewVerdict {
+                        attachment_id: posted.attachments[0].id.clone(),
+                        actor_id: "operator".to_owned(),
+                        actor_role: AuthorRole::Operator,
+                        verdict: VerdictKind::Approve,
+                        choice: None,
+                        note: "ok".to_owned(),
+                        message_id: None,
+                        resolved_at: 10_090,
+                    },
+                )
+                .await
+                .expect("verdict");
+
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (
+                    hits.len(),
+                    reply.body,
+                    saved.revision,
+                    fetched_spec.map(|s| s.body).unwrap_or(latest.body),
+                    revised.revision,
+                    proposals_before.len(),
+                    proposals_after[0].status,
+                    verdict.verdict == VerdictKind::Approve,
+                )
+            })
+            .await;
+
+        // Assert
+        assert_eq!(search_len, 1);
+        assert_eq!(reply_body, "Ack reply");
+        assert_eq!(saved_rev, 1);
+        assert_eq!(latest_body, "# Spec v1");
+        assert_eq!(revised_rev, 2);
+        assert_eq!(proposals_before, 1);
+        assert_eq!(proposals_after, egregore_divining_domain::ProposalStatus::Rejected);
+        assert!(verdict_ok);
+        drop(fs::remove_dir_all(&dir));
     }
 }

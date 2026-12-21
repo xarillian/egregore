@@ -64,4 +64,4 @@ cargo run --package egregore -- diagnose
 cargo run --package egregore -- diagnose --pillar-dag
 ```
 
-Weekly mutation testing (`cargo mutants` with `cargo nextest`) runs via `.github/workflows/mutants.yml` targeting at least 95% caught mutants. Keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.
+Mutation testing runs against per-package floors in `.cargo/mutants-policy.toml` (90% or 95% for raw-logic crates, 80% for baseline crates) using crate-local tests (`test_workspace = false` in `.cargo/mutants.toml`). Pull requests run diff-scoped `cargo mutants --in-diff` in one job (`Mutation testing / Diff`) through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants score below their floor. Weekly scheduled runs test all eight pillars in parallel (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, and `Apps`) through `.github/workflows/mutants.yml`. Keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.

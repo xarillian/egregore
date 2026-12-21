@@ -297,4 +297,44 @@ mod tests {
         // Assert
         assert!(!reviewed);
     }
+
+    #[test]
+    fn a_saved_spec_is_submitted_and_latest_matches_the_save() {
+        // Setup
+        let specs = spec_store();
+        let repo = widgets();
+        let issue = IssueId::GitHub(12);
+        let before = specs.spec_submitted(&repo, &issue, 1).expect("submitted before");
+        let new = NewStoredSpec {
+            repo: repo.clone(),
+            issue: issue.clone(),
+            episode: 1,
+            commit_sha: "abc123".to_owned(),
+            author_id: "servitor-1".to_owned(),
+            body: "# Spec body".to_owned(),
+            created_at: 1_000,
+        };
+
+        // Execute
+        let saved = specs.save_spec(&new).expect("saved");
+        let after = specs.spec_submitted(&repo, &issue, 1).expect("submitted after");
+        let latest = specs.latest_spec(&repo, &issue, None).expect("latest").expect("some");
+        let episode = specs.latest_spec(&repo, &issue, Some(1)).expect("latest episode");
+        let other = specs.latest_spec(&repo, &issue, Some(2)).expect("other episode");
+
+        // Assert
+        assert!(!before);
+        assert!(after);
+        assert_eq!(latest.id, saved.id);
+        assert_eq!(latest.repo, repo);
+        assert_eq!(latest.issue, issue);
+        assert_eq!(latest.episode, 1);
+        assert_eq!(latest.revision, saved.revision);
+        assert_eq!(latest.commit_sha, "abc123");
+        assert_eq!(latest.author_id, "servitor-1");
+        assert_eq!(latest.body, "# Spec body");
+        assert_eq!(latest.created_at, 1_000);
+        assert_eq!(episode.as_ref(), Some(&latest));
+        assert_eq!(other, None);
+    }
 }

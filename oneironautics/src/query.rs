@@ -180,3 +180,56 @@ fn value_ref_to_json(val: ValueRef<'_>) -> serde_json::Value {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::log::open_log;
+    use crate::mask::Masker;
+
+    use super::run_query;
+
+    struct RedactSecretMasker;
+    impl Masker for RedactSecretMasker {
+        fn mask_secrets(&self, texts: &[String]) -> crate::error::Result<Vec<String>> {
+            Ok(texts.iter().map(|t| t.replace("TOPSECRET", "[masked: test]")).collect())
+        }
+    }
+
+    #[test]
+    fn run_query_allows_reads_websearch_masked_note_inserts_and_blocks_disallowed_writes() {
+        // Setup
+        let mut conn = open_log(Path::new(":memory:")).expect("open");
+
+        // Execute
+        let inserted = run_query(
+            &mut conn,
+            "INSERT INTO notes (project, note, written_at) VALUES ('everywhere', 'token TOPSECRET here', '2026-12-19T00:00:00Z')",
+            &RedactSecretMasker,
+        )
+        .expect("insert");
+        let selected = run_query(
+            &mut conn,
+            "SELECT project, note, websearch('hello world') AS q, 1.5 AS r, NULL AS n, X'0102' AS b FROM notes",
+            &RedactSecretMasker,
+        )
+        .expect("select");
+        let missing_col = run_query(&mut conn, "SELECT nonexistent_col FROM notes", &RedactSecretMasker);
+        let blocked_delete = run_query(&mut conn, "DELETE FROM notes", &RedactSecretMasker);
+
+        // Assert
+        assert!(inserted.wrote);
+        assert_eq!(inserted.changes, 1);
+        assert!(!selected.wrote);
+        let rows = selected.rows.expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("note").and_then(serde_json::Value::as_str), Some("token [masked: test] here"));
+        assert!(rows[0].get("q").and_then(serde_json::Value::as_str).is_some_and(|q| q.contains("hello")));
+        assert_eq!(rows[0].get("r").and_then(serde_json::Value::as_f64), Some(1.5));
+        assert_eq!(rows[0].get("n"), Some(&serde_json::Value::Null));
+        assert_eq!(rows[0].get("b"), Some(&serde_json::json!([1, 2])));
+        assert!(missing_col.expect_err("schema hint").to_string().contains("Available tables and columns:"));
+        assert!(blocked_delete.is_err());
+    }
+}
