@@ -293,6 +293,7 @@ impl Interface {
         let shows = drawn.shows;
         self.model.board_link_rect = drawn.board_link;
         self.model.thread_overflow = drawn.thread_overflow;
+        self.model.prompt_width = usize::from(drawn.prompt_width);
         self.model.thread_back = self.model.thread_back.min(drawn.thread_overflow);
         self.frame = Frame::Current;
         if self.look.images == Images::Kitty {

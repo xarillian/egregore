@@ -10,6 +10,7 @@ use crate::board::{
     BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardThreadDetail,
     BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, ResolvedVerdict,
 };
+use crate::draft::{Caret, Draft};
 use crate::graph::{GraphDir, move_focus, scroll_to};
 use crate::log::{LogLine, Tone};
 
@@ -171,6 +172,10 @@ pub(crate) enum Action {
     Stop,
     Type(char),
     Erase,
+    /// Removes the character under the cursor of the reply being written.
+    Delete,
+    /// Moves the cursor of the reply being written.
+    Caret(Caret),
     Submit,
     Cancel,
 }
@@ -180,7 +185,7 @@ pub(crate) enum Action {
 pub(crate) enum Prompt {
     None,
     /// The operator writes a reply to the open thread.
-    Writing(String),
+    Writing(Draft),
     ConfirmStop,
 }
 
@@ -210,6 +215,8 @@ pub(crate) struct Model {
     pub(crate) thread_back: usize,
     /// Rows of the open thread above the top of the pane when it shows the oldest, as last drawn.
     pub(crate) thread_overflow: usize,
+    /// Columns the reply being written wraps to, as last drawn, so up and down keep the cursor's column.
+    pub(crate) prompt_width: usize,
     pub(crate) panel: Panel,
     pub(crate) agents: Agents,
     pub(crate) polling: DaemonPollingState,
@@ -248,6 +255,7 @@ impl Model {
             open_thread: None,
             thread_back: 0,
             thread_overflow: 0,
+            prompt_width: 0,
             panel: Panel::Log,
             agents: Agents::default(),
             polling: DaemonPollingState::Paused,
@@ -459,20 +467,15 @@ impl Model {
                 None
             }
             Action::WriteReply => {
-                self.prompt = Prompt::Writing(String::new());
+                self.prompt = Prompt::Writing(Draft::default());
                 None
             }
-            Action::Type(character) => {
-                if let Prompt::Writing(text) = &mut self.prompt {
-                    text.push(character);
-                }
-                None
-            }
-            Action::Erase => {
-                if let Prompt::Writing(text) = &mut self.prompt {
-                    text.pop();
-                }
-                None
+            Action::Type(character) => self.edit_draft(|draft| draft.insert(character)),
+            Action::Erase => self.edit_draft(Draft::erase),
+            Action::Delete => self.edit_draft(Draft::delete),
+            Action::Caret(way) => {
+                let width = self.prompt_width;
+                self.edit_draft(|draft| draft.move_caret(way, width))
             }
             Action::Submit => self.submit_reply(),
             Action::ChooseOption(number) => self.choose_poll_option(number),
@@ -641,10 +644,18 @@ impl Model {
         })
     }
 
+    fn edit_draft(&mut self, edit: impl FnOnce(&mut Draft)) -> Option<Command> {
+        if let Prompt::Writing(draft) = &mut self.prompt {
+            edit(draft);
+        }
+        None
+    }
+
     fn submit_reply(&mut self) -> Option<Command> {
-        let Prompt::Writing(text) = std::mem::replace(&mut self.prompt, Prompt::None) else {
+        let Prompt::Writing(draft) = std::mem::replace(&mut self.prompt, Prompt::None) else {
             return None;
         };
+        let text = draft.text();
         let thread = self.open_thread.as_ref()?;
         if text.trim().is_empty() {
             return None;
@@ -737,6 +748,7 @@ mod tests {
         BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardReaction, BoardStatus, BoardThreadDetail,
         BoardUrgency, BoardVerdict, EngagementEventKind, Panel,
     };
+    use crate::draft::Draft;
     use crate::log::LogLine;
 
     fn sample_feed_item(id: &str, status: BoardStatus) -> BoardFeedItem {
@@ -816,7 +828,7 @@ mod tests {
         model.panel = Panel::Board;
         model.update(Update::ThreadLoaded(thread("thr-1", 50)));
         model.thread_back = 4;
-        model.prompt = Prompt::Writing("on it".to_owned());
+        model.prompt = Prompt::Writing(Draft::from("on it"));
 
         // Execute
         let sent = model.apply(Action::Submit);

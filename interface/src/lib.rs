@@ -7,6 +7,7 @@
 
 mod board;
 mod composition;
+mod draft;
 mod geometry;
 mod graph;
 mod keys;

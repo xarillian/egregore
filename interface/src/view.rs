@@ -11,6 +11,7 @@ use crate::board::{
     BoardUrgency, Panel, SlotContext, SlotWidget,
 };
 use crate::composition::{Composition, Shown};
+use crate::draft::Draft;
 use crate::geometry::{Areas, Cell, Geometry, MILLI};
 use crate::graph::{GraphViewState, render_graph};
 use crate::keys::{HINTS_WIDTH, hints};
@@ -43,11 +44,13 @@ pub(crate) struct Drawn {
     pub(crate) board_link: Option<Rect>,
     /// Rows of the open thread above the top of the pane when it shows the oldest.
     pub(crate) thread_overflow: usize,
+    /// Columns the reply being written wraps to.
+    pub(crate) prompt_width: u16,
 }
 
 impl Default for Drawn {
     fn default() -> Self {
-        Self { shows: Shown::No, board_link: None, thread_overflow: 0 }
+        Self { shows: Shown::No, board_link: None, thread_overflow: 0, prompt_width: 0 }
     }
 }
 
@@ -179,7 +182,7 @@ pub(crate) fn draw(
         let rect = slot_widget.render(layout.slot, &ctx, canvas.buf);
         match model.panel {
             Panel::Log => canvas.log(layout.main, model),
-            Panel::Board => thread_overflow = canvas.board(layout.main, model),
+            Panel::Board => thread_overflow = canvas.board(above_prompt(layout.main, layout.keys, model), model),
             Panel::Graph => render_graph(
                 layout.main,
                 GraphViewState {
@@ -200,7 +203,19 @@ pub(crate) fn draw(
     };
     canvas.keys(layout.keys, model);
     let shows = if layout.fit == Fit::Composition { Shown::Yes } else { Shown::No };
-    Drawn { shows, board_link, thread_overflow }
+    Drawn { shows, board_link, thread_overflow, prompt_width: layout.keys.width }
+}
+
+/// Returns `main` above the reply being written, so the thread moves up rather than hiding behind it.
+fn above_prompt(main: Rect, keys: Rect, model: &Model) -> Rect {
+    let Prompt::Writing(draft) = &model.prompt else {
+        return main;
+    };
+    let rows = draft.rows_and_cursor(usize::from(keys.width)).0.len().min(PROMPT_ROWS);
+    // The rule and every row above the bottom line, plus a blank row between the thread and the rule.
+    let rule = keys.y.saturating_sub(u16::try_from(rows).unwrap_or(0));
+    let bottom = rule.saturating_sub(1).min(main.bottom());
+    Rect { height: bottom.saturating_sub(main.y), ..main }
 }
 
 /// One screen row of the log: a line's first wrapped row with its time and verb, a continuation row, or a blank.
@@ -586,9 +601,13 @@ impl Canvas<'_> {
     }
 
     /// Draws the reply being written, wrapped upward from the bottom line, so its end and the cursor stay in sight.
-    fn reply_prompt(&mut self, rect: Rect, text: &str) {
-        let lines = prompt_lines(&format!("{text}▏"), usize::from(rect.width));
+    /// Draws the reply being written under a `reply` rule, wrapped upward from the bottom line, showing the rows
+    /// around the cursor.
+    fn reply_prompt(&mut self, rect: Rect, draft: &Draft) {
+        let (lines, (cursor_row, cursor_column)) = draft.rows_and_cursor(usize::from(rect.width));
         let shown = lines.len().min(PROMPT_ROWS);
+        // Show the last rows, or the rows from the cursor's when it is above them.
+        let first = lines.len().saturating_sub(shown).min(cursor_row);
         let top = rect.y.saturating_sub(u16::try_from(shown - 1).unwrap_or(0));
         let rule = top.saturating_sub(1);
         let blank = " ".repeat(usize::from(rect.width));
@@ -598,15 +617,19 @@ impl Canvas<'_> {
         let label_end = self.put(rect.x, rule, "reply ", self.styles.bold, rect.width);
         let rest = rect.right().saturating_sub(label_end);
         self.put(label_end, rule, &"─".repeat(usize::from(rest)), self.styles.quiet, rest);
-        for (row, line) in (top..).zip(lines.iter().skip(lines.len() - shown)) {
+        for (row, line) in (top..).zip(lines.iter().skip(first).take(shown)) {
             self.put(rect.x, row, line, self.styles.ink, rect.width);
         }
+        let row = top + u16::try_from(cursor_row - first).unwrap_or(0);
+        let column = rect.x + u16::try_from(cursor_column).unwrap_or(0);
+        let under = lines.get(cursor_row).and_then(|line| line.chars().nth(cursor_column)).unwrap_or(' ');
+        self.put(column, row, &under.to_string(), self.styles.ink.add_modifier(Modifier::REVERSED), 1);
     }
 
     fn keys(&mut self, rect: Rect, model: &Model) {
         match &model.prompt {
-            Prompt::Writing(text) => {
-                self.reply_prompt(rect, text);
+            Prompt::Writing(draft) => {
+                self.reply_prompt(rect, draft);
                 return;
             }
             Prompt::ConfirmStop => {
@@ -625,26 +648,6 @@ impl Canvas<'_> {
             x = self.put(x + 1, rect.y, what, self.styles.quiet, rect.right().saturating_sub(x + 1)) + 2;
         }
     }
-}
-
-/// Splits a reply being written into rows of at most `width` characters, breaking after the last space that fits and
-/// keeping every space the operator typed, so the cursor moves with each key.
-fn prompt_lines(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut lines = Vec::new();
-    let mut line: Vec<char> = Vec::new();
-    for character in text.chars() {
-        line.push(character);
-        if line.len() <= width {
-            continue;
-        }
-        let cut = line.iter().take(width).rposition(|c| *c == ' ').map_or(width, |space| space + 1);
-        let rest = line.split_off(cut);
-        lines.push(line.into_iter().collect());
-        line = rest;
-    }
-    lines.push(line.into_iter().collect());
-    lines
 }
 
 /// Returns how many replies `count` is, in words.
@@ -929,15 +932,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_being_written_breaks_between_words_and_keeps_its_spaces() {
-        // Execute
-        let lines = super::prompt_lines("hello world, again ", 7);
-
-        // Assert
-        assert_eq!(lines, ["hello ", "world, ", "again "]);
-    }
-
-    #[test]
     fn a_long_reply_clears_the_thread_under_it() {
         // Setup
         let mut model = running_model(1);
@@ -955,7 +949,7 @@ mod tests {
             messages: Vec::new(),
             attachments: Vec::new(),
         });
-        model.prompt = crate::model::Prompt::Writing("word ".repeat(40));
+        model.prompt = crate::model::Prompt::Writing(crate::draft::Draft::from("word ".repeat(40).as_str()));
         let area = Rect::new(0, 0, 60, 30);
         let mut buf = Buffer::empty(area);
         let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
@@ -969,6 +963,7 @@ mod tests {
         let rows: Vec<&str> = shown.lines().collect();
         let rule = rows.iter().position(|row| row.contains("reply ─")).expect("rule");
         assert!(rows[rule..].iter().all(|row| !row.contains('x')), "{shown}");
+        assert!(rows[rule - 3..rule].iter().any(|row| row.contains('x')), "the thread ends above the reply: {shown}");
         assert!(rows[rule + 1].trim_start().starts_with("word word"), "{shown}");
     }
 

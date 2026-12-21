@@ -4,6 +4,7 @@ use egregore_contracts::DaemonPollingState;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 
 use crate::board::{BoardAttachmentKind, Panel};
+use crate::draft::Caret;
 use crate::graph::GraphDir;
 use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
 
@@ -103,9 +104,20 @@ fn writing(code: KeyCode) -> Option<Action> {
     if let KeyCode::Char(character) = code {
         return Some(Action::Type(character));
     }
-    [(KeyCode::Backspace, Action::Erase), (KeyCode::Enter, Action::Submit), (KeyCode::Esc, Action::Cancel)]
-        .into_iter()
-        .find_map(|(key, action)| (key == code).then_some(action))
+    [
+        (KeyCode::Backspace, Action::Erase),
+        (KeyCode::Delete, Action::Delete),
+        (KeyCode::Enter, Action::Submit),
+        (KeyCode::Esc, Action::Cancel),
+        (KeyCode::Left, Action::Caret(Caret::Left)),
+        (KeyCode::Right, Action::Caret(Caret::Right)),
+        (KeyCode::Up, Action::Caret(Caret::Up)),
+        (KeyCode::Down, Action::Caret(Caret::Down)),
+        (KeyCode::Home, Action::Caret(Caret::Home)),
+        (KeyCode::End, Action::Caret(Caret::End)),
+    ]
+    .into_iter()
+    .find_map(|(key, action)| (key == code).then_some(action))
 }
 
 /// Columns the widest line of key hints takes. Layouts keep this much room on one row, since hints never wrap.
@@ -201,7 +213,7 @@ mod tests {
         let back_from_board = [action(&model, key(KeyCode::Char('m'))), action(&model, key(KeyCode::Esc))];
         model.panel = Panel::Graph;
         let back_from_graph = [action(&model, key(KeyCode::Char('g'))), action(&model, key(KeyCode::Esc))];
-        model.prompt = Prompt::Writing(String::new());
+        model.prompt = Prompt::Writing(crate::draft::Draft::default());
 
         // Execute
         let while_typing = action(&model, key(KeyCode::Char('g')));
@@ -221,7 +233,7 @@ mod tests {
         model.phase = Phase::Running;
         let up = wheel(&model, MouseEventKind::ScrollUp);
         let down = wheel(&model, MouseEventKind::ScrollDown);
-        model.prompt = Prompt::Writing(String::new());
+        model.prompt = Prompt::Writing(crate::draft::Draft::default());
 
         // Execute
         let while_typing = wheel(&model, MouseEventKind::ScrollUp);
