@@ -1,6 +1,6 @@
 # Architecture and specification
 
-Read [the specification](docs/egregore-spec/egregore.md), an Obsidian vault with one note per topic, before designing or implementing factory features.
+Read [the specification](docs/wiki/egregore.md), an Obsidian vault with one note per topic, before designing or implementing factory features.
 
 A design spec for one change lives in `.agents/specs/`, named `<YYYY-MM-DD>-<slug>.md`. Specs are working documents, and the vault remains the record of how the factory works.
 
