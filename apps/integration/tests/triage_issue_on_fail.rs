@@ -89,8 +89,14 @@ fn failed_linear(on_fail: &str) -> Result<Vec<Effect>, Box<dyn std::error::Error
         LinearStates::default(),
     );
 
-    let outcome =
-        run_issue_triage(&tracker, None, "acme/app", &IssueId::Linear("CHR-197".to_owned()), &repo.path, None)?;
+    let outcome = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("acme/app")?,
+        &IssueId::Linear("CHR-197".to_owned()),
+        &repo.path,
+        None,
+    )?;
 
     assert_eq!(outcome, IssueTriageOutcome::NotReady(vec!["has 1 entry under Open".to_owned()]));
     let requests = server.requests();
@@ -127,7 +133,8 @@ fn failed_github(on_fail: &str) -> Result<Vec<Effect>, Box<dyn std::error::Error
         "tok",
     );
 
-    let outcome = run_issue_triage(&tracker, None, "acme/app", &IssueId::GitHub(12), &repo.path, None)?;
+    let outcome =
+        run_issue_triage(&tracker, None, &RepoId::parse("acme/app")?, &IssueId::GitHub(12), &repo.path, None)?;
 
     assert_eq!(outcome, IssueTriageOutcome::NotReady(vec!["has 1 entry under Open".to_owned()]));
     let requests = server.requests();

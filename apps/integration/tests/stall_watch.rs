@@ -9,12 +9,12 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::effect::{CLAIM, EffectKey, issue_subject};
+use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, WorktreeManager};
-use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_once, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_factory_workflows::status::collect_status;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
@@ -290,8 +290,11 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
     let (config, launcher) = (factory.daemon_config().expect("daemon config"), factory.launcher());
     let log = daemon_log_in(&factory.work.path).expect("daemon log");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let claim =
-        EffectKey { kind: CLAIM, subject: issue_subject(&repo, &IssueId::GitHub(21)), event: "episode 0".to_owned() };
+    let claim = EffectKey {
+        kind: EffectKind::Claim,
+        subject: issue_subject(&repo, &IssueId::GitHub(21)),
+        event: "episode 0".to_owned(),
+    };
     ledger.record_effect(&claim, T0 - 3_600).expect("claim");
     ledger.record_fingerprint(&repo, &IssueId::GitHub(21), &factory.fingerprint).expect("fingerprint");
     let specs = support::spec_store::MemorySpecStore::new();
@@ -308,7 +311,7 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass(&config, &projects, &deps, 14, at).expect("pass")
+        run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass")
     };
     let spec_argv = ["claude", "--permission-mode", "auto", "# Spec #21 (acme/app)\n\nRead the issue."];
     factory.show_agent("t-spec", "spec", "idle", "Reading the issue", &spec_argv).expect("agent");
@@ -391,7 +394,8 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        let summary = run_once(&config, &projects, &deps, &mut inhibitor, || at, || None).expect("pass");
+        let summary =
+            run_once(&config, &projects, &deps, &mut inhibitor, || at, || None, &PassContext::default()).expect("pass");
         assert_eq!(inhibitor.is_active(), summary.active_runs > 0, "the sleep block follows the active agents");
         summary
     };
@@ -522,7 +526,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at).expect("pass");
+    let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass");
     let pause_lines = || -> usize {
         let paused = "Agent in terminal t-impl (implement, #21) is paused at claude's usage limit until ";
         factory.daemon_messages().expect("daemon log").iter().filter(|m| m.starts_with(paused)).count()

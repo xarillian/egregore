@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::Args;
 
 use egregore_contracts::xdg::runtime_socket_path;
-use egregore_contracts::{ActivityMark, HeldMessage, SwarmRuntimeState, swarm_capnp as sc};
+use egregore_contracts::{ActivityMark, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::Result;
 use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, OwnedProject, ProjectHandle};
@@ -69,12 +69,12 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
         self.fallback.save_agent_activity(marks)
     }
 
-    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
+    fn replace_held_messages(&self, repo: &RepoId, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
         self.fallback.replace_held_messages(repo, held, at_epoch_secs)
     }
 
-    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>> {
-        let key = repo.to_owned();
+    fn held_messages(&self, repo: &RepoId) -> Result<Vec<(HeldMessage, u64)>> {
+        let key = repo.to_string();
         if let Some(held) = self.query(move |svc| async move { rpc_held_messages(&svc, &key).await }) {
             return Ok(held);
         }

@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
-use egregore_factory_rules::aeon::{AEON_LAUNCH, AEON_TERMINAL_NAME, AeonConfig, due_watch, is_aeon_terminal};
+use egregore_factory_rules::aeon::{AEON_TERMINAL_NAME, AeonConfig, due_watch, is_aeon_terminal};
 use egregore_factory_rules::aeon_keys::{launch_key, watch_key};
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon::effect::EffectKind;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
@@ -226,7 +227,8 @@ fn render_watch_prompt(since: &str, daemon_log: Option<&Path>) -> String {
 
 /// Returns when the aeon at `address` last launched, or records first sight as its launch and returns `None`.
 fn aeon_launched_at(deps: &DaemonDeps<'_>, address: &str, now_epoch_secs: u64) -> Result<Option<u64>> {
-    let launches = deps.check(None, "read aeon launch", deps.ledger.applied_effects(AEON_LAUNCH, address))?;
+    let launches =
+        deps.check(None, "read aeon launch", deps.ledger.applied_effects(EffectKind::AeonLaunch, address))?;
     if let Some(launched_at) = launches.iter().map(|launch| launch.applied_at).max() {
         return Ok(Some(launched_at));
     }

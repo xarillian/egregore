@@ -9,7 +9,8 @@ use clap::{Args, ValueEnum};
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_workflows::hooks::{run_commit_msg, run_preflight};
+use egregore_factory_rules::hooks::validate_commit_message;
+use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_harness_adapters::hooks::{
     extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply, format_hook_reply,
@@ -132,7 +133,7 @@ fn hook_verdict(
 ) -> Result<HookVerdict> {
     let raw = match payload_arg {
         Some(path) if event == HookEvent::CommitMsg && Path::new(&path).is_file() => {
-            return Ok(run_commit_msg(&fs::read_to_string(path)?));
+            return Ok(validate_commit_message(&fs::read_to_string(path)?));
         }
         Some(arg) => arg,
         None => read_stdin()?,
@@ -162,7 +163,7 @@ fn hook_verdict(
                 None => HookVerdict::Allow,
             }
         }
-        HookEvent::CommitMsg => run_commit_msg(&file_or_field(file_arg, &payload, "message")?),
+        HookEvent::CommitMsg => validate_commit_message(&file_or_field(file_arg, &payload, "message")?),
         HookEvent::Preflight => {
             let body = file_or_field(file_arg, &payload, "body")?;
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);

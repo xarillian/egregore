@@ -4,7 +4,7 @@ use std::fmt;
 
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::comment_handover::AgentMarker;
-use egregore_factory_rules::daemon::effect::{SPEC_REVIEW_REQUEST, parse_episode_event};
+use egregore_factory_rules::daemon::effect::{EffectKind, parse_episode_event};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -47,7 +47,7 @@ pub fn pending_spec_reviews(
     now_epoch_secs: u64,
 ) -> Result<Vec<PendingSpecReview>> {
     let mut pending = Vec::new();
-    for request in ledger.effects_of_kind(SPEC_REVIEW_REQUEST)? {
+    for request in ledger.effects_of_kind(EffectKind::SpecReviewRequest)? {
         let Some((project, issue)) = projects.iter().find_map(|project| {
             let issue = request.subject.strip_prefix(&format!("{} ", project.repo))?;
             Some((project, IssueId::parse_for_tracker(issue, project.tracker).ok()?))

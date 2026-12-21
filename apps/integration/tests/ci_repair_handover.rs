@@ -15,7 +15,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
-use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
@@ -216,7 +216,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        Ok(run_pass(config, &projects, &deps, 14, NOW)?)
+        Ok(run_pass(config, &projects, &deps, 14, NOW, &PassContext::default())?)
     }
 
     fn ledger(&self) -> TestResult<SqliteLedger> {
@@ -413,7 +413,7 @@ fn red_pr_messages_the_done_agent_carrying_its_fingerprint_once_and_respects_att
     );
 
     let reopened = factory.ledger()?;
-    assert_eq!(reopened.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 1);
+    assert_eq!(reopened.ci_repair_attempts(&RepoId::parse("acme/app")?, 22, HEAD_SHA)?, 1);
 
     // Re-running with the reopened ledger hits the manifest's [ci] max_repair_attempts = 1 and sends no second
     // message.
@@ -439,7 +439,7 @@ fn a_red_pull_request_without_a_fingerprint_gets_no_message_no_agent_and_no_work
     assert_eq!(factory.sends()?, Vec::<String>::new());
     assert_eq!(factory.launches()?, Vec::<String>::new());
     assert!(!factory.main_checkout.join(".agents/worktrees/pr-25").exists());
-    assert_eq!(ledger.ci_repair_attempts("acme/app", 25, HEAD_SHA)?, 0);
+    assert_eq!(ledger.ci_repair_attempts(&RepoId::parse("acme/app")?, 25, HEAD_SHA)?, 0);
     Ok(())
 }
 
@@ -467,14 +467,14 @@ fn busy_agent_holds_repair_until_a_later_pass_when_it_becomes_idle() -> TestResu
     assert!(first.repaired_prs.is_empty());
     assert_eq!(factory.sends()?, Vec::<String>::new());
     assert_eq!(factory.launches()?, Vec::<String>::new());
-    assert_eq!(ledger.ci_repair_attempts("acme/app", 28, HEAD_SHA)?, 0);
+    assert_eq!(ledger.ci_repair_attempts(&RepoId::parse("acme/app")?, 28, HEAD_SHA)?, 0);
 
     factory.set_terminals(&[("t-busy", &wt, "idle", Some(&fingerprint))])?;
     let second = factory.pass(&ledger, 2)?;
     assert_eq!(second.repaired_prs, vec![28]);
     assert_eq!(factory.sends()?.len(), 1);
     assert_eq!(factory.launches()?, Vec::<String>::new());
-    assert_eq!(ledger.ci_repair_attempts("acme/app", 28, HEAD_SHA)?, 1);
+    assert_eq!(ledger.ci_repair_attempts(&RepoId::parse("acme/app")?, 28, HEAD_SHA)?, 1);
     Ok(())
 }
 

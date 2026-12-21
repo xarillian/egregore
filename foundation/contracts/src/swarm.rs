@@ -513,14 +513,14 @@ pub trait SwarmRuntimeState: Sync {
     /// # Errors
     ///
     /// Returns an error if the backing store or RPC fails.
-    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()>;
+    fn replace_held_messages(&self, repo: &RepoId, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()>;
 
     /// Returns the messages held for `repo`, each paired with the epoch second it was first held.
     ///
     /// # Errors
     ///
     /// Returns an error if the backing store or RPC fails.
-    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>>;
+    fn held_messages(&self, repo: &RepoId) -> Result<Vec<(HeldMessage, u64)>>;
 
     /// Returns whether `harness` is currently in rate-limit cooldown at `now_epoch_secs`.
     ///

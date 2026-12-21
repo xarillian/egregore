@@ -10,7 +10,7 @@ use std::fmt;
 
 use crate::config::TrackerKind;
 use crate::daemon::QueuedIssue;
-use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
+use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::{BranchHandover, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
@@ -18,15 +18,16 @@ use crate::fingerprint::Fingerprint;
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 use crate::template::fill;
 
-/// Effect kind recording a comment handed to its agent or skipped.
-pub const COMMENT: &str = "comment";
-
 /// Returns the ledger key recording that `comment` on `repo` was handed over or skipped.
 ///
 /// The key names the comment's kind because GitHub numbers each kind of comment in its own ID space.
 #[must_use]
 pub fn comment_key(repo: &RepoId, comment: &ForgeComment) -> EffectKey {
-    EffectKey { kind: COMMENT, subject: format!("{repo} {}", comment.kind.as_str()), event: comment.id.to_string() }
+    EffectKey {
+        kind: EffectKind::Comment,
+        subject: format!("{repo} {}", comment.kind.as_str()),
+        event: comment.id.to_string(),
+    }
 }
 
 /// Hidden HTML comment an agent ends each of its forge comments with.
@@ -364,7 +365,7 @@ mod tests {
         watched_targets,
     };
     use crate::config::{AutoMergeMode, TrackerKind};
-    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+    use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
     use crate::daemon::world::{
@@ -911,7 +912,10 @@ mod tests {
 
         let key = comment_key(&repo(), &review);
 
-        assert_eq!((key.kind, key.subject.as_str(), key.event.as_str()), ("comment", "acme/app review", "77"));
+        assert_eq!(
+            (key.kind, key.subject.as_str(), key.event.as_str()),
+            (EffectKind::Comment, "acme/app review", "77")
+        );
     }
 
     #[test]

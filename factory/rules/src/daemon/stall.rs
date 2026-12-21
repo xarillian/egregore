@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::daemon::Stage;
-use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
+use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose};
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
@@ -20,12 +20,7 @@ mod usage_limit;
 
 pub use egregore_contracts::advance_activity;
 pub use text::{format_duration, pull_request_state, shorten};
-pub use usage_limit::{USAGE_LIMIT, UsageLimitPause};
-
-/// Effect kind recording a nudge, keyed by stall subject and event.
-pub const NUDGE: &str = "nudge";
-/// Effect kind recording a stop, keyed by stall subject and event.
-pub const STOP: &str = "stop";
+pub use usage_limit::UsageLimitPause;
 
 /// Nudges each stalled agent once per stall and stops one still stalled a stall window after its nudge.
 #[derive(Debug, Clone, Copy, Default)]
@@ -260,9 +255,9 @@ pub fn nudged_at(world: &WorldView<'_>, observation: &Observation, stall: &Stall
     world.ledger.nudges.get(&(observation.agent.stall_subject(), stall.event(observation))).copied()
 }
 
-/// Returns the key recording `kind` (a nudge or a stop) for `stall` of the observed agent.
+/// Returns the key recording `kind` ([`EffectKind::Nudge`] or [`EffectKind::Stop`]) for `stall` of the observed agent.
 #[must_use]
-pub fn stall_key(kind: &'static str, observation: &Observation, stall: &Stall) -> EffectKey {
+pub fn stall_key(kind: EffectKind, observation: &Observation, stall: &Stall) -> EffectKey {
     EffectKey { kind, subject: observation.agent.stall_subject(), event: stall.event(observation) }
 }
 

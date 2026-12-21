@@ -10,9 +10,9 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
-    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, Mergeability, OpenPullRequest, PrReview,
-    PullRequest, PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck,
-    StatusVerdict, WatchedTargets,
+    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
+    PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, StatusVerdict,
+    WatchedTargets,
 };
 
 use crate::http::TransportResult as _;
@@ -153,18 +153,9 @@ impl CodeForge for ForgejoAdapter {
         Ok(None)
     }
 
-    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let pulls = self.pull_requests_for_branch(branch)?;
-        if pulls.iter().any(|pull| pull.state == "open") {
-            return Ok(PullRequestBranchState::Open);
-        }
-        if pulls.iter().any(|pull| pull.is_merged()) {
-            return Ok(PullRequestBranchState::Merged);
-        }
-        if pulls.iter().any(|pull| pull.state == "closed") {
-            return Ok(PullRequestBranchState::Closed);
-        }
-        Ok(PullRequestBranchState::None)
+    /// Returns no logs: Forgejo serves a run's logs as an archive, which the adapter does not read.
+    fn failed_job_logs(&self, _run_id: u64) -> Result<Vec<JobLog>> {
+        Ok(Vec::new())
     }
 
     fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {

@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::config::{AutoMergeMode, TrackerKind, TriageOnFail};
-use crate::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove};
+use crate::daemon::effect::{
+    Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
+};
 use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::roles::Role;
 use crate::daemon::world::{
@@ -265,7 +267,7 @@ fn issue_return_moves_an_in_progress_issue_back_to_ready_when_its_pull_request_c
     let key = intents[0].key.as_ref().expect("key");
     assert_eq!(
         (key.kind, key.subject.as_str(), key.event.as_str()),
-        ("return", "acme/app pull request 74", "closed at 900")
+        (EffectKind::Return, "acme/app pull request 74", "closed at 900")
     );
     assert_eq!(
         intents[0].effect,
@@ -406,7 +408,7 @@ fn issue_return_reclaims_a_ready_issue_when_its_returned_pull_request_reopens() 
     let key = intents[0].key.as_ref().expect("key");
     assert_eq!(
         (key.kind, key.subject.as_str(), key.event.as_str()),
-        ("reopen", "acme/app pull request 74", "after return 1")
+        (EffectKind::Reopen, "acme/app pull request 74", "after return 1")
     );
     assert_eq!(
         intents[0].effect,
@@ -875,7 +877,7 @@ fn a_submitted_spec_goes_to_an_implementing_agent_once_its_spec_agent_stops_work
 
     assert_eq!(intents.len(), 1);
     let key = intents[0].key.as_ref().expect("keyed");
-    assert_eq!((key.kind, key.event.as_str()), ("handover", "episode 3"));
+    assert_eq!((key.kind, key.event.as_str()), (EffectKind::Handover, "episode 3"));
     let [LaunchIntent::HandOver { plan, spec_agents, .. }] = launches(&intents)[..] else {
         panic!("expected a handover, got {intents:?}");
     };
@@ -1482,7 +1484,7 @@ fn settle_stacks(snapshot: &WorldSnapshot) -> Vec<Intent> {
 
 fn handover_key(ended: &str) -> Option<EffectKey> {
     Some(EffectKey {
-        kind: "stack",
+        kind: EffectKind::Stack,
         subject: "acme/green pull request 105".to_owned(),
         event: format!("base egregore/issue-87: pull request 87 {ended}"),
     })

@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
 use egregore_factory_rules::config::TrackerKind;
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, LedgerStore, OverrideRecord, RepoId, Resolution,
-    StackedBase, StatusVerdict, TriageVerdictRecord,
+    Approval, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, IssueReadiness, LedgerStore,
+    OverrideRecord, RepoId, Resolution, RunRecord, StackedBase, StatusVerdict, TriageVerdict, TriageVerdictRecord,
 };
+use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use rusqlite::Connection;
 
 use super::SqliteLedger;
@@ -88,12 +89,12 @@ fn effects_of_one_kind_list_every_subject_oldest_first() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
     let key = |kind, subject: &str| EffectKey { kind, subject: subject.to_owned(), event: "episode 0".to_owned() };
-    ledger.record_effect(&key("spec-review-request", "acme/app 8"), 300).expect("later");
-    ledger.record_effect(&key("spec-review-request", "acme/app 7"), 100).expect("earlier");
-    ledger.record_effect(&key("claim", "acme/app 7"), 50).expect("other kind");
+    ledger.record_effect(&key(EffectKind::SpecReviewRequest, "acme/app 8"), 300).expect("later");
+    ledger.record_effect(&key(EffectKind::SpecReviewRequest, "acme/app 7"), 100).expect("earlier");
+    ledger.record_effect(&key(EffectKind::Claim, "acme/app 7"), 50).expect("other kind");
 
     // Execute
-    let effects = ledger.effects_of_kind("spec-review-request").expect("query");
+    let effects = ledger.effects_of_kind(EffectKind::SpecReviewRequest).expect("query");
 
     // Assert
     assert_eq!(
@@ -109,7 +110,7 @@ fn effects_of_one_kind_list_every_subject_oldest_first() {
 fn applied_effects_and_counts_round_trip() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let k1 = EffectKey { kind: "nudge", subject: "acme/app 1".to_owned(), event: "e1".to_owned() };
+    let k1 = EffectKey { kind: EffectKind::Nudge, subject: "acme/app 1".to_owned(), event: "e1".to_owned() };
 
     // Execute
     ledger.record_effect(&k1, 100).expect("record");
@@ -117,9 +118,10 @@ fn applied_effects_and_counts_round_trip() {
 
     // Assert
     assert!(ledger.is_effect_applied(&k1).expect("applied"));
-    assert_eq!(ledger.count_effects("nudge", "acme/app 1").expect("count"), 1);
+    assert_eq!(ledger.count_effects(EffectKind::Nudge, "acme/app 1").expect("count"), 1);
+    assert_eq!(ledger.count_effects(EffectKind::Stop, "acme/app 1").expect("other kind"), 0);
     assert_eq!(
-        ledger.applied_effects("nudge", "acme/app 1").expect("list"),
+        ledger.applied_effects(EffectKind::Nudge, "acme/app 1").expect("list"),
         [AppliedEffect { event: "e1".to_owned(), applied_at: 100 }]
     );
 }
@@ -128,6 +130,7 @@ fn applied_effects_and_counts_round_trip() {
 fn handed_over_verdict_replaces_the_last_one_for_its_head() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
     let held = StatusVerdict {
         state: "failure".to_owned(),
         description: "Classifier held diff".to_owned(),
@@ -135,11 +138,11 @@ fn handed_over_verdict_replaces_the_last_one_for_its_head() {
     };
 
     // Execute
-    ledger.record_handed_over_verdict("acme/app", 1, "sha1", &held).expect("record");
+    ledger.record_handed_over_verdict(&repo, 1, "sha1", &held).expect("record");
 
     // Assert
-    assert_eq!(ledger.handed_over_verdict("acme/app", 1, "sha1").expect("get"), Some(held));
-    assert_eq!(ledger.handed_over_verdict("acme/app", 1, "sha2").expect("other sha"), None);
+    assert_eq!(ledger.handed_over_verdict(&repo, 1, "sha1").expect("get"), Some(held));
+    assert_eq!(ledger.handed_over_verdict(&repo, 1, "sha2").expect("other sha"), None);
 }
 
 #[test]
@@ -153,17 +156,19 @@ fn resolutions_branch_updates_and_stacked_bases_persist() {
         old_head_sha: "old".to_owned(),
         default_tip_sha: "tip".to_owned(),
         updated_at: 500,
-        was_approved: true,
+        prior_approval: Approval::Maintainer,
     };
+    let unapproved = BranchUpdate { pr_number: 11, prior_approval: Approval::None, ..update.clone() };
 
     // Execute
     ledger.record_resolution(&res).expect("res");
     ledger.record_branch_update(&repo, &update).expect("update");
+    ledger.record_branch_update(&repo, &unapproved).expect("unapproved update");
     ledger.record_stacked_base(&repo, 10, "feat/base", 500).expect("stack");
 
     // Assert
     assert_eq!(ledger.resolution_on_branch(&repo, "feat/x", TrackerKind::GitHub).expect("get res"), Some(res));
-    assert_eq!(ledger.latest_branch_updates(&repo).expect("updates"), [update]);
+    assert_eq!(ledger.latest_branch_updates(&repo).expect("updates"), [update, unapproved]);
     assert_eq!(
         ledger.stacked_bases(&repo).expect("bases"),
         [StackedBase { pr_number: 10, base_ref: "feat/base".to_owned() }]
@@ -174,24 +179,15 @@ fn resolutions_branch_updates_and_stacked_bases_persist() {
 fn classifier_override_stats_aggregate_holds_and_overrides() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    ledger
-        .record_triage_verdict(&TriageVerdictRecord {
-            kind: "review".into(),
-            repo: "acme/app".into(),
-            target_number: 9,
-            head_sha: Some("abc".into()),
-            verdict: "action_required".into(),
-            reasons_json: "[]".into(),
-            classifiers_json: r#"["panics"]"#.into(),
-        })
-        .expect("verdict");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    ledger.record_triage_verdict(&held_review(&repo, "abc", &["panics"])).expect("verdict");
     ledger
         .record_override(&OverrideRecord {
-            repo: "acme/app".into(),
+            repo,
             pr_number: 9,
             head_sha: "abc".into(),
             method: "maintainer".into(),
-            classifiers_json: r#"["panics"]"#.into(),
+            classifiers: vec!["panics".into()],
         })
         .expect("override");
 
@@ -222,4 +218,148 @@ fn daemon_polling_state_defaults_to_polling_and_persists_pauses() {
         (default, paused, resumed),
         (DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Polling)
     );
+}
+
+/// Returns review triage's hold of pull request #9 at `head_sha` in `repo` by `classifiers`.
+fn held_review(repo: &RepoId, head_sha: &str, classifiers: &[&str]) -> TriageVerdictRecord {
+    TriageVerdictRecord {
+        repo: repo.clone(),
+        verdict: TriageVerdict::Review {
+            number: 9,
+            head_sha: head_sha.to_owned(),
+            conclusion: CheckConclusion::ActionRequired,
+        },
+        reasons: vec!["Classifier held panics".to_owned()],
+        classifiers: classifiers.iter().map(|&name| name.to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_held_review_gives_back_its_classifiers_for_its_head_only() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let passed = TriageVerdictRecord {
+        verdict: TriageVerdict::Review { number: 9, head_sha: "def".to_owned(), conclusion: CheckConclusion::Success },
+        reasons: Vec::new(),
+        classifiers: Vec::new(),
+        ..held_review(&repo, "def", &[])
+    };
+
+    // Execute
+    ledger.record_triage_verdict(&held_review(&repo, "abc", &["panics", "diff"])).expect("hold");
+    ledger.record_triage_verdict(&passed).expect("pass");
+
+    // Assert
+    let held = |sha| ledger.held_classifiers_for_sha(&repo, 9, sha).expect("held classifiers");
+    assert_eq!(held("abc"), Some(vec!["panics".to_owned(), "diff".to_owned()]));
+    assert_eq!(held("def"), None, "a passing verdict holds nothing");
+}
+
+#[test]
+fn the_digest_counts_issue_and_review_triages_apart() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let judged = |readiness| TriageVerdictRecord {
+        repo: repo.clone(),
+        verdict: TriageVerdict::Issue { number: 4, readiness },
+        reasons: Vec::new(),
+        classifiers: Vec::new(),
+    };
+
+    // Execute
+    ledger.record_triage_verdict(&judged(IssueReadiness::Ready)).expect("ready");
+    ledger.record_triage_verdict(&judged(IssueReadiness::NotReady)).expect("not ready");
+    ledger.record_triage_verdict(&held_review(&repo, "abc", &["panics"])).expect("hold");
+    let digest = ledger.digest_snapshot(None).expect("digest");
+
+    // Assert
+    assert_eq!((digest.issue_triages, digest.review_triages), (2, 1));
+}
+
+#[test]
+fn the_digest_counts_runs_started_since_its_cursor() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let run = RunRecord {
+        repo: RepoId::parse("acme/app").expect("repo"),
+        issue_number: 5,
+        harness: "claude".to_owned(),
+        model: "claude-sonnet".to_owned(),
+        effort: "high".to_owned(),
+        worktree: "/tmp/wt".to_owned(),
+        branch: "egregore/issue-5".to_owned(),
+        // 2026-12-04T09:00:00Z
+        started_at: 1_796_374_800,
+    };
+
+    // Execute
+    ledger.record_run_start(&run).expect("run");
+    let count_since = |since| ledger.digest_snapshot(Some(since)).expect("digest").runs_started;
+
+    // Assert
+    assert_eq!(count_since("2026-12-04T08:59:59Z"), 1);
+    assert_eq!(count_since("2026-12-04T09:00:01Z"), 0);
+}
+
+#[test]
+fn ci_repair_attempts_count_per_head() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+
+    // Execute
+    let first = ledger.record_ci_repair_attempt(&repo, 22, "sha1", "CI", 1_796_374_800).expect("first");
+    let second = ledger.record_ci_repair_attempt(&repo, 22, "sha1", "CI", 1_796_374_900).expect("second");
+
+    // Assert
+    assert_eq!((first, second), (1, 2));
+    assert_eq!(ledger.ci_repair_attempts(&repo, 22, "sha1").expect("attempts"), 2);
+    assert_eq!(ledger.ci_repair_attempts(&repo, 22, "sha2").expect("other head"), 0);
+}
+
+#[test]
+fn effect_kinds_keep_the_labels_earlier_releases_stored() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let labels = [
+        (EffectKind::AeonLaunch, "aeon-launch"),
+        (EffectKind::AeonWatch, "aeon-watch"),
+        (EffectKind::BranchUpdateNotice, "branch-update-notice"),
+        (EffectKind::Claim, "claim"),
+        (EffectKind::Comment, "comment"),
+        (EffectKind::Conflict, "conflict"),
+        (EffectKind::Handover, "handover"),
+        (EffectKind::Launch, "launch"),
+        (EffectKind::Merge, "merge"),
+        (EffectKind::Nudge, "nudge"),
+        (EffectKind::Pause, "pause"),
+        (EffectKind::ReapprovalNotice, "reapproval-notice"),
+        (EffectKind::Release, "release"),
+        (EffectKind::RemoveWorktree, "remove-worktree"),
+        (EffectKind::Reopen, "reopen"),
+        (EffectKind::Repair, "repair"),
+        (EffectKind::Return, "return"),
+        (EffectKind::SpecReviewRequest, "spec-review-request"),
+        (EffectKind::Stack, "stack"),
+        (EffectKind::Stop, "stop"),
+        (EffectKind::TriageDispatch, "triage-dispatch"),
+        (EffectKind::TriageRun, "triage-run"),
+        (EffectKind::UpdateBranch, "update-branch"),
+        (EffectKind::UsageLimit, "usage-limit"),
+    ];
+
+    // Execute
+    for (kind, label) in labels {
+        let key = EffectKey { kind, subject: label.to_owned(), event: "e".to_owned() };
+        ledger.record_effect(&key, 1).expect("record");
+    }
+
+    // Assert
+    let mut stmt = ledger.conn.prepare("SELECT kind, subject FROM daemon_actions").expect("stmt");
+    let stored: Vec<(String, String)> =
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).expect("rows").map(|r| r.expect("row")).collect();
+    assert_eq!(stored.len(), labels.len());
+    assert!(stored.iter().all(|(kind, subject)| kind == subject), "{stored:?}");
 }

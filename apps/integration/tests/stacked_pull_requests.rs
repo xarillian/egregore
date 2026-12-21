@@ -13,13 +13,12 @@ use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     BranchPullRequest, BranchPullRequestState, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId,
 };
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass_with};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
@@ -143,7 +142,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, policy, 14, NOW)?;
+        run_pass(&config, &projects, &deps, 14, NOW, &PassContext { policy, ..PassContext::default() })?;
         Ok(())
     }
 

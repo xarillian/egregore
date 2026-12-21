@@ -13,7 +13,7 @@ use egregore_factory_rules::ports::{
     AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TabNaming, TerminalActivity,
     TerminalInfo, WorktreeManager,
 };
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{ClassifierSet, MockServer, TempRepo, daemon_log_in, logged_messages, write_standard_classifiers};
 
@@ -102,7 +102,7 @@ fn clean_up_merged_worktree(
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", p) if p.contains("/pulls") && p.contains("issue-131") => {
-            (200, serde_json::json!([{ "state": "closed", "merged_at": "2026-12-04T01:00:00Z" }]).to_string())
+            (200, serde_json::json!([{ "number": 131, "state": "closed", "merged_at": "2026-12-04T01:00:00Z", "merge_commit_sha": "merge-131", "base": { "ref": "main" } }]).to_string())
         }
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
         ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
@@ -145,7 +145,7 @@ fn clean_up_merged_worktree(
         decision_model: &|_| Ok(None),
     };
 
-    run_pass(&config, &projects, &deps, 14, 1_700_000_000)?;
+    run_pass(&config, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?;
 
     let messages = logged_messages(&work.path)?;
     Ok(CleanedPass { worktree, messages, _repos: (origin, work) })

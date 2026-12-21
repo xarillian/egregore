@@ -130,9 +130,15 @@ fn ready_github_issue_passes_jev_and_stays_in_todo_without_under_specified() {
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
-    let outcome =
-        run_issue_triage(&tracker, Some(&jev), "xarillian/egregore", &IssueId::GitHub(12), &repo.path, Some(&ledger))
-            .expect("triage succeeds");
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/egregore").expect("repo"),
+        &IssueId::GitHub(12),
+        &repo.path,
+        Some(&ledger),
+    )
+    .expect("triage succeeds");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     assert_eq!(jev_server.requests().len(), 1);
@@ -209,7 +215,7 @@ fn linear_issue_triage_moves_ready_to_in_progress_and_open_back_to_todo() {
     let ready = run_issue_triage(
         &tracker,
         Some(&jev),
-        "xarillian/chorus-rust",
+        &RepoId::parse("xarillian/chorus-rust").expect("repo"),
         &IssueId::Linear("CHR-197".to_owned()),
         &repo.path,
         None,
@@ -220,7 +226,7 @@ fn linear_issue_triage_moves_ready_to_in_progress_and_open_back_to_todo() {
     let not_ready = run_issue_triage(
         &tracker,
         Some(&jev),
-        "xarillian/chorus-rust",
+        &RepoId::parse("xarillian/chorus-rust").expect("repo"),
         &IssueId::Linear("CHR-198".to_owned()),
         &repo.path,
         None,
@@ -296,8 +302,15 @@ fi\n",
     let samples = NonZeroUsize::new(3).expect("3");
     let harness = HarnessClassifierAdapter::new(vec![script_path], samples, "claude").expect("harness");
 
-    let outcome = run_issue_triage(&tracker, Some(&harness), "xarillian/work", &IssueId::GitHub(20), &repo.path, None)
-        .expect("harness triage runs");
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&harness),
+        &RepoId::parse("xarillian/work").expect("repo"),
+        &IssueId::GitHub(20),
+        &repo.path,
+        None,
+    )
+    .expect("harness triage runs");
 
     match outcome {
         IssueTriageOutcome::NotReady(reasons) => {
@@ -345,8 +358,15 @@ fn fixed_rules_only_backend_passes_clean_issue_without_model_call() {
         "tok",
     );
 
-    let outcome = run_issue_triage(&tracker, None, "xarillian/work", &IssueId::GitHub(21), &repo.path, None)
-        .expect("fixed rules pass");
+    let outcome = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("xarillian/work").expect("repo"),
+        &IssueId::GitHub(21),
+        &repo.path,
+        None,
+    )
+    .expect("fixed rules pass");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
 }
@@ -429,8 +449,15 @@ fn jev_hold_updates_existing_feedback_comment_and_excludes_bot_comments() {
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
 
-    let outcome = run_issue_triage(&tracker, Some(&jev), "xarillian/egregore", &IssueId::GitHub(14), &repo.path, None)
-        .expect("triage runs");
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/egregore").expect("repo"),
+        &IssueId::GitHub(14),
+        &repo.path,
+        None,
+    )
+    .expect("triage runs");
 
     assert!(matches!(outcome, IssueTriageOutcome::NotReady(reasons) if reasons.len() == 1));
     assert!(*patched.lock().expect("lock"));
@@ -470,7 +497,14 @@ fn jev_server_error_leaves_issue_labels_and_comments_untouched() {
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
 
-    let result = run_issue_triage(&tracker, Some(&jev), "xarillian/egregore", &IssueId::GitHub(15), &repo.path, None);
+    let result = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/egregore").expect("repo"),
+        &IssueId::GitHub(15),
+        &repo.path,
+        None,
+    );
     assert!(result.is_err());
     assert_eq!(github_server.requests().len(), 1);
 }
@@ -525,8 +559,15 @@ fn classifier_handed_to_triage_runs_with_its_own_model_even_when_the_manifest_sa
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key").with_model("jev-2.0.0");
 
-    let outcome = run_issue_triage(&tracker, Some(&jev), "xarillian/work", &IssueId::GitHub(22), &repo.path, None)
-        .expect("triage runs");
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&jev),
+        &RepoId::parse("xarillian/work").expect("repo"),
+        &IssueId::GitHub(22),
+        &repo.path,
+        None,
+    )
+    .expect("triage runs");
 
     let IssueTriageOutcome::NotReady(reasons) = outcome else { panic!("expected Jev to hold the issue") };
     assert!(reasons[0].contains("Jev put 0.30"), "{reasons:?}");
@@ -555,8 +596,14 @@ fn linear_issue_outside_the_triage_stage_is_refused_with_a_comment_and_no_state_
         LinearStates::default(),
     );
 
-    let refused =
-        run_issue_triage(&tracker, None, "acme/app", &IssueId::Linear("CHR-197".to_owned()), &repo.path, None);
+    let refused = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("acme/app").expect("repo"),
+        &IssueId::Linear("CHR-197".to_owned()),
+        &repo.path,
+        None,
+    );
 
     let Err(Error::Validation(message)) = refused else { panic!("expected a refusal, got {refused:?}") };
     assert!(message.contains("is in Todo, not Queued"), "{message}");
@@ -591,7 +638,14 @@ fn gitlab_issue_without_the_triage_label_is_refused_with_a_note_and_no_label_cha
     .expect("gitlab mock");
     let tracker = GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), &server.base_url, "gl-tok");
 
-    let refused = run_issue_triage(&tracker, None, "acme/app", &IssueId::GitLab(5), &repo.path, None);
+    let refused = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("acme/app").expect("repo"),
+        &IssueId::GitLab(5),
+        &repo.path,
+        None,
+    );
 
     assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
     let requests = server.requests();

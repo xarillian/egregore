@@ -165,7 +165,8 @@ impl PassSummary {
     }
 }
 
-/// Optional runtime context passed into [`run_pass_with_context`].
+/// Optional runtime context passed into [`run_pass`] and [`run_once`]. Its default runs [`DEFAULT_RECONCILERS`] under
+/// [`ReadPolicy::Strict`].
 pub struct PassContext<'a> {
     pub reconcilers: &'a [&'a dyn Reconciler],
     pub policy: ReadPolicy,
@@ -196,54 +197,14 @@ impl fmt::Debug for PassContext<'_> {
     }
 }
 
-/// Executes one complete daemon scheduling and cleanup pass across `projects` using [`DEFAULT_RECONCILERS`].
+/// Executes one daemon scheduling and cleanup pass across `projects`, with the reconcilers, read policy, and aeon and
+/// graph context `context` names.
 ///
 /// # Errors
 ///
-/// Returns an error on fatal mirror refresh, ledger, or log failures, after logging which call failed.
+/// Returns an error when mirror observation fails under [`ReadPolicy::Strict`], ledger reads or writes fail, or writing
+/// the daemon log fails.
 pub fn run_pass(
-    config: &DaemonConfig,
-    projects: &[ProjectHandle<'_>],
-    deps: &DaemonDeps<'_>,
-    current_hour: u8,
-    now_epoch_secs: u64,
-) -> Result<PassSummary> {
-    run_pass_with(config, projects, deps, &DEFAULT_RECONCILERS, ReadPolicy::Strict, current_hour, now_epoch_secs)
-}
-
-/// Executes one daemon pass across `projects` using custom `reconcilers` and `policy`.
-///
-/// # Errors
-///
-/// Returns an error when mirror observation fails under [`ReadPolicy::Strict`], ledger reads or writes fail, or writing
-/// the daemon log fails.
-pub fn run_pass_with(
-    config: &DaemonConfig,
-    projects: &[ProjectHandle<'_>],
-    deps: &DaemonDeps<'_>,
-    reconcilers: &[&dyn Reconciler],
-    policy: ReadPolicy,
-    current_hour: u8,
-    now_epoch_secs: u64,
-) -> Result<PassSummary> {
-    run_pass_with_context(
-        config,
-        projects,
-        deps,
-        current_hour,
-        now_epoch_secs,
-        &PassContext { reconcilers, policy, ..PassContext::default() },
-    )
-}
-
-/// Executes one daemon pass across `projects` with explicit reconciler, aeon working directory, and reply reader
-/// context.
-///
-/// # Errors
-///
-/// Returns an error when mirror observation fails under [`ReadPolicy::Strict`], ledger reads or writes fail, or writing
-/// the daemon log fails.
-pub fn run_pass_with_context(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
@@ -362,7 +323,7 @@ fn keep_held_messages(
             .filter(|(repo, _)| *repo == project.repo)
             .map(|(_, message)| message.clone())
             .collect();
-        let replaced = deps.runtime_state.replace_held_messages(&project.repo.to_string(), &held, now_epoch_secs);
+        let replaced = deps.runtime_state.replace_held_messages(&project.repo, &held, now_epoch_secs);
         deps.check(Some(&project.repo), "record held messages", replaced)?;
     }
     Ok(())
@@ -412,25 +373,6 @@ fn name_pending_tabs(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Resul
     Ok(())
 }
 
-/// Writes the line that closes a pass, reporting its counts, duration, and the latest time the next pass starts.
-///
-/// # Errors
-///
-/// Returns an error if the log cannot be written.
-pub fn record_pass_end(
-    log: &dyn DaemonLog,
-    summary: &PassSummary,
-    took_secs: u64,
-    next_pass_at: Option<u64>,
-) -> Result<()> {
-    log.record(&DaemonEvent::PassFinished {
-        tally: summary.tally(),
-        took_secs,
-        next_pass_at,
-        outlook: &summary.outlook,
-    })
-}
-
 /// Returns the line that closes a pass with `outcome`, naming the next pass time in loop mode or `Stopping.` in
 /// `--once`.
 pub(crate) fn pass_closing(
@@ -448,33 +390,13 @@ pub(crate) fn pass_closing(
 
 pub use crate::time::regina_hour;
 
-/// Executes a single strict daemon pass, updates the sleep inhibitor, and sends a due digest.
+/// Executes a single daemon pass with `context`, updates the sleep inhibitor, sends a due digest, and writes the line
+/// that closes the pass.
 ///
 /// # Errors
 ///
 /// Returns an error on any pass, sleep inhibitor, digest, or daemon log failure after logging `PassFailed`.
 pub fn run_once<N, D>(
-    config: &DaemonConfig,
-    projects: &[ProjectHandle<'_>],
-    deps: &DaemonDeps<'_>,
-    inhibitor: &mut dyn SleepInhibitor,
-    now_epoch_secs: N,
-    connect_digest: D,
-) -> Result<PassSummary>
-where
-    N: FnMut() -> u64,
-    D: FnOnce() -> Option<DigestDelivery>,
-{
-    run_once_with_context(config, projects, deps, inhibitor, now_epoch_secs, connect_digest, &PassContext::default())
-}
-
-/// Executes a single strict daemon pass with explicit aeon/reply context, updates the sleep inhibitor, and sends
-/// a due digest.
-///
-/// # Errors
-///
-/// Returns an error on any pass, sleep inhibitor, digest, or daemon log failure after logging `PassFailed`.
-pub fn run_once_with_context<N, D>(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
@@ -490,7 +412,7 @@ where
     let started_at = now_epoch_secs();
     let hour = regina_hour(started_at);
     let outcome = (|| -> Result<PassSummary> {
-        let summary = run_pass_with_context(config, projects, deps, hour, started_at, context)?;
+        let summary = run_pass(config, projects, deps, hour, started_at, context)?;
         deps.check(None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
         deps.check(None, "send digest", send_due_digest(config, deps.ledger, hour, started_at, connect_digest))?;
         Ok(summary)
@@ -677,7 +599,7 @@ mod tests {
         use super::{ControllerOptions, DaemonDeps, FactoryController, PassContext};
         use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
         use egregore_factory_rules::daemon::DaemonConfig;
-        use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
+        use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
         use egregore_factory_rules::daemon_log::DaemonEvent;
         use egregore_factory_rules::daemon_log::DaemonLog;
         use egregore_factory_rules::error::Result;
@@ -715,7 +637,7 @@ mod tests {
             fn record_override(&self, _: &OverrideRecord) -> Result<()> {
                 Ok(())
             }
-            fn held_classifiers_for_sha(&self, _: &str, _: u64, _: &str) -> Result<Option<String>> {
+            fn held_classifiers_for_sha(&self, _: &RepoId, _: u64, _: &str) -> Result<Option<Vec<String>>> {
                 Ok(None)
             }
             fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>> {
@@ -730,16 +652,16 @@ mod tests {
             fn fingerprints(&self, _: &RepoId, _: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
                 Ok(Vec::new())
             }
-            fn ci_repair_attempts(&self, _: &str, _: u64, _: &str) -> Result<u32> {
+            fn ci_repair_attempts(&self, _: &RepoId, _: u64, _: &str) -> Result<u32> {
                 Ok(0)
             }
-            fn record_ci_repair_attempt(&self, _: &str, _: u64, _: &str, _: &str, _: &str) -> Result<u32> {
+            fn record_ci_repair_attempt(&self, _: &RepoId, _: u64, _: &str, _: &str, _: u64) -> Result<u32> {
                 Ok(1)
             }
-            fn handed_over_verdict(&self, _: &str, _: u64, _: &str) -> Result<Option<StatusVerdict>> {
+            fn handed_over_verdict(&self, _: &RepoId, _: u64, _: &str) -> Result<Option<StatusVerdict>> {
                 Ok(None)
             }
-            fn record_handed_over_verdict(&self, _: &str, _: u64, _: &str, _: &StatusVerdict) -> Result<()> {
+            fn record_handed_over_verdict(&self, _: &RepoId, _: u64, _: &str, _: &StatusVerdict) -> Result<()> {
                 Ok(())
             }
             fn record_resolution(&self, _: &Resolution) -> Result<()> {
@@ -754,10 +676,10 @@ mod tests {
             fn record_effect(&self, _: &EffectKey, _: u64) -> Result<()> {
                 Ok(())
             }
-            fn applied_effects(&self, _: &str, _: &str) -> Result<Vec<AppliedEffect>> {
+            fn applied_effects(&self, _: EffectKind, _: &str) -> Result<Vec<AppliedEffect>> {
                 Ok(Vec::new())
             }
-            fn count_effects(&self, _: &str, _: &str) -> Result<u64> {
+            fn count_effects(&self, _: EffectKind, _: &str) -> Result<u64> {
                 Ok(0)
             }
             fn record_branch_update(&self, _: &RepoId, _: &BranchUpdate) -> Result<()> {
@@ -790,7 +712,7 @@ mod tests {
             fn digest_snapshot(&self, _: Option<&str>) -> Result<DigestSnapshot> {
                 Ok(DigestSnapshot::default())
             }
-            fn effects_of_kind(&self, _: &str) -> Result<Vec<RecordedEffect>> {
+            fn effects_of_kind(&self, _: EffectKind) -> Result<Vec<RecordedEffect>> {
                 Ok(Vec::new())
             }
         }
@@ -803,10 +725,10 @@ mod tests {
             fn save_agent_activity(&self, _: &[ActivityMark]) -> Result<()> {
                 Ok(())
             }
-            fn replace_held_messages(&self, _: &str, _: &[HeldMessage], _: u64) -> Result<()> {
+            fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
                 Ok(())
             }
-            fn held_messages(&self, _: &str) -> Result<Vec<(HeldMessage, u64)>> {
+            fn held_messages(&self, _: &RepoId) -> Result<Vec<(HeldMessage, u64)>> {
                 Ok(Vec::new())
             }
             fn is_harness_in_cooldown(&self, _: &str, _: u64) -> Result<bool> {

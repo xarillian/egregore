@@ -10,9 +10,9 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::effect::{CLAIM, EffectKey, issue_subject};
+use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, Resolution, WorktreeManager};
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_factory_workflows::resolve::ResolveDesk;
 use egregore_factory_workflows::status::collect_status;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
@@ -25,7 +25,8 @@ use support::{
 const COMMENT: &str = "AC1 holds: `src/flag.rs` adds `--flag` in abc123.";
 
 fn record_claim(ledger: &SqliteLedger, repo: &RepoId, issue: &IssueId) -> egregore_factory_rules::error::Result<()> {
-    let claim = EffectKey { kind: CLAIM, subject: issue_subject(repo, issue), event: "episode 0".to_owned() };
+    let claim =
+        EffectKey { kind: EffectKind::Claim, subject: issue_subject(repo, issue), event: "episode 0".to_owned() };
     ledger.record_effect(&claim, 1_700_000_000)
 }
 
@@ -384,7 +385,7 @@ fn github_with_merged_issue_32() -> std::io::Result<MockServer> {
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?head=") && p.contains("issue-32") => {
-            (200, serde_json::json!([{ "state": "closed", "merged_at": "2026-12-08T00:00:00Z" }]).to_string())
+            (200, serde_json::json!([{ "number": 32, "state": "closed", "merged_at": "2026-12-08T00:00:00Z", "merge_commit_sha": "merge-32", "base": { "ref": "main" } }]).to_string())
         }
         ("GET", p) if p.contains("/pulls?") || p.contains("/issues/comments?") || p.contains("/issues?state=closed") => {
             (200, "[]".to_owned())
@@ -445,7 +446,8 @@ fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_s
         decision_model: &|_| Ok(None),
     };
 
-    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("the pass survives the failure");
+    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
+        .expect("the pass survives the failure");
 
     assert_eq!(summary.cleaned_worktrees, std::slice::from_ref(&merged));
     assert!(resolved.exists(), "an unknown comparison keeps the resolved worktree");
@@ -509,8 +511,11 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
             .expect("resolved in the first claim");
     }
     // The maintainer reopened #23 and the daemon claimed it again, so its fresh worktree belongs to a new agent.
-    let second_claim =
-        EffectKey { kind: CLAIM, subject: issue_subject(&repo, &IssueId::GitHub(23)), event: "episode 1".to_owned() };
+    let second_claim = EffectKey {
+        kind: EffectKind::Claim,
+        subject: issue_subject(&repo, &IssueId::GitHub(23)),
+        event: "episode 1".to_owned(),
+    };
     ledger.record_effect(&second_claim, 1_700_000_100).expect("second claim of 23");
     let log = daemon_log_in(&work.path).expect("daemon log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -536,7 +541,8 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
     ResolveDesk { tracker: &adapter, ledger: &ledger, log: &cli_log }
         .resolve(&repo, &IssueId::GitHub(21), "egregore/issue-21", COMMENT)
         .expect("resolve");
-    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass");
+    let summary =
+        run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("run pass");
 
     assert_eq!(summary.cleaned_worktrees, std::slice::from_ref(&worktree));
     assert!(!worktree.exists());

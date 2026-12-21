@@ -288,13 +288,13 @@ impl SwarmRuntimeState for FaultySwarmState {
     }
     fn replace_held_messages(
         &self,
-        repo: &str,
+        repo: &RepoId,
         held: &[egregore_contracts::HeldMessage],
         at_epoch_secs: u64,
     ) -> Result<()> {
         self.inner.replace_held_messages(repo, held, at_epoch_secs)
     }
-    fn held_messages(&self, repo: &str) -> Result<Vec<(egregore_contracts::HeldMessage, u64)>> {
+    fn held_messages(&self, repo: &RepoId) -> Result<Vec<(egregore_contracts::HeldMessage, u64)>> {
         self.inner.held_messages(repo)
     }
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
@@ -970,7 +970,8 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         decision_model: &|_| Ok(None),
     };
 
-    run_once(&cfg, &[], &once_deps, &mut inhibitor, || 1_796_652_000, digest).expect("once pass succeeds");
+    run_once(&cfg, &[], &once_deps, &mut inhibitor, || 1_796_652_000, digest, &PassContext::default())
+        .expect("once pass succeeds");
 
     let once_msgs = once_log.messages();
     assert!(
@@ -1023,7 +1024,8 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
     };
     let mut inhibitor = FakeInhibitor::idle();
 
-    let err = run_once(&cfg, &[], &deps, &mut inhibitor, || 1_796_652_000, || None).expect_err("once fails on pass");
+    let err = run_once(&cfg, &[], &deps, &mut inhibitor, || 1_796_652_000, || None, &PassContext::default())
+        .expect_err("once fails on pass");
     assert!(err.to_string().contains("hc missing"), "{err}");
     let msgs = log.messages();
     assert!(msgs.iter().any(|m| m == "Pass failed in 0s. Stopping."), "{msgs:?}");
@@ -1057,6 +1059,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
                 from: "egregore@resend.dev".to_owned(),
             })
         },
+        &PassContext::default(),
     )
     .expect_err("once fails on digest");
     assert!(err_digest.to_string().contains("resend 503"), "{err_digest}");

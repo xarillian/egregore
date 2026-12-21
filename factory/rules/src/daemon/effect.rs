@@ -9,34 +9,64 @@ use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_messag
 use crate::daemon::reconciler::{VerdictNotice, format_verdict_message};
 use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
-use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, USAGE_LIMIT, UsageLimitPause, stall_key};
+use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan, WaitReason};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
-    ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, MergeBasis, RepoId, Stage,
+    Approval, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, MergeBasis, RepoId,
+    Stage,
 };
 use crate::template::fill;
 
-/// Effect kind used to count launch/claim episodes per issue.
-pub const CLAIM: &str = "claim";
-
-/// Effect kind used to count the closes of a pull request that returned its issue to implementation.
-pub const RETURN: &str = "return";
-
-/// Effect kind used to count the conflict hand-overs on a pull request's head, apart from its CI repairs.
-pub const CONFLICT: &str = "conflict";
-
-/// Effect kind used to record when the daemon asked the aeon to review an issue's submitted spec.
-pub const SPEC_REVIEW_REQUEST: &str = "spec-review-request";
-
-/// Effect kind recording that the daemon logged a failed triage workflow run, or that it cannot read a repository's runs.
-pub const TRIAGE_RUN: &str = "triage-run";
-
-/// Effect kind recording that the daemon dispatched review triage for one pull request head.
-pub const TRIAGE_DISPATCH: &str = "triage-dispatch";
-
-/// Effect kind recording that the daemon told the maintainer a branch update needs a fresh approval.
-pub const REAPPROVAL_NOTICE: &str = "reapproval-notice";
+/// What an effect the daemon applied did. With its subject and event it keys the effect in the ledger, which counts
+/// and lists applied effects by kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EffectKind {
+    /// An aeon terminal launched, or the daemon first saw it.
+    AeonLaunch,
+    /// The daemon sent the aeon a watch prompt.
+    AeonWatch,
+    /// An agent heard that the default branch was brought into its pull request.
+    BranchUpdateNotice,
+    /// A launch or claim episode on an issue, counted per issue.
+    Claim,
+    /// A forge comment handed to an agent or skipped.
+    Comment,
+    /// A conflict hand-over on a pull request's head, counted apart from its CI repairs.
+    Conflict,
+    /// A specced issue reached its implementing agent.
+    Handover,
+    /// The first agent of a claim episode launched.
+    Launch,
+    Merge,
+    Nudge,
+    /// A red default branch paused dispatch.
+    Pause,
+    /// The daemon told the maintainer that a branch update needs a fresh approval.
+    ReapprovalNotice,
+    /// A closed issue's labels were released.
+    Release,
+    RemoveWorktree,
+    /// A reopened pull request moved its issue back to implementation.
+    Reopen,
+    /// A CI repair attempt on a pull request's head.
+    Repair,
+    /// A pull request closed unmerged and returned its issue to implementation, counted per pull request.
+    Return,
+    /// The daemon asked the aeon to review an issue's submitted spec.
+    SpecReviewRequest,
+    /// A stacked pull request's agent heard how the pull request underneath ended.
+    Stack,
+    /// The daemon stopped a stalled agent.
+    Stop,
+    /// The daemon dispatched review triage for one pull request head.
+    TriageDispatch,
+    /// The daemon logged a failed triage workflow run, or that it cannot read a repository's runs.
+    TriageRun,
+    UpdateBranch,
+    /// An agent paused at its harness's usage limit.
+    UsageLimit,
+}
 
 /// Reason spec hand-over went ahead without an aeon spec review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +98,7 @@ pub struct SpecReviewRequest {
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectKey {
-    pub kind: &'static str,
+    pub kind: EffectKind,
     pub subject: String,
     pub event: String,
 }
@@ -160,13 +190,13 @@ impl MessagePurpose {
     fn key(&self) -> Option<EffectKey> {
         match self {
             Self::CiRepair(candidate) => Some(repair_effect_key(candidate)),
-            Self::Nudge(notice) => Some(stall_key(NUDGE, &notice.observation, &notice.stall)),
+            Self::Nudge(notice) => Some(stall_key(EffectKind::Nudge, &notice.observation, &notice.stall)),
             Self::Comments(_) => None,
             Self::StackSettled(settlement) => Some(stack_handover_key(settlement)),
             Self::BranchUpdated(notice) => Some(notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha)),
             Self::Conflict(conflict) => Some(conflict_key(conflict)),
             Self::SpecReview(request) => {
-                Some(episode_key(SPEC_REVIEW_REQUEST, &request.repo, &request.issue_id, request.episode))
+                Some(episode_key(EffectKind::SpecReviewRequest, &request.repo, &request.issue_id, request.episode))
             }
             Self::Verdict(_) => None,
         }
@@ -307,7 +337,7 @@ pub enum Effect {
         head_sha: String,
         default_tip: String,
         /// Whether `head_sha` was signed off by maintainer approval before the update.
-        prior_approval: PriorApproval,
+        prior_approval: Approval,
     },
     /// Posts a comment noting that updating an approved branch created a new head that needs a fresh approval.
     NotifyReapprovalNeeded {
@@ -335,23 +365,6 @@ pub enum Effect {
     RecordUsageLimit(Box<UsageLimitPause>),
 }
 
-/// Whether the pull request head being updated already carried a maintainer approval.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PriorApproval {
-    /// Head passed triage without a maintainer approval sign-off.
-    None,
-    /// Head passed triage through a maintainer approval that a branch update will invalidate.
-    Maintainer,
-}
-
-impl PriorApproval {
-    /// Returns whether the head carried a maintainer approval.
-    #[must_use]
-    pub const fn is_maintainer(self) -> bool {
-        matches!(self, Self::Maintainer)
-    }
-}
-
 /// Effect targeted at one repository with an optional idempotency key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Intent {
@@ -370,7 +383,7 @@ impl Intent {
         terminals: Vec<ClosedTerminal>,
     ) -> Self {
         let key = EffectKey {
-            kind: "remove-worktree",
+            kind: EffectKind::RemoveWorktree,
             subject: worktree.path.display().to_string(),
             event: format!("at {}", worktree.head),
         };
@@ -380,7 +393,7 @@ impl Intent {
     /// Constructs a red-branch pause intent keyed by the failing default-branch CI run URL.
     #[must_use]
     pub fn record_pause(repo: RepoId, failed_run_url: String) -> Self {
-        let key = EffectKey { kind: "pause", subject: repo.to_string(), event: failed_run_url.clone() };
+        let key = EffectKey { kind: EffectKind::Pause, subject: repo.to_string(), event: failed_run_url.clone() };
         Self { repo, key: Some(key), effect: Effect::RecordPause { failed_run_url } }
     }
 
@@ -407,7 +420,7 @@ impl Intent {
     /// Constructs the intent stopping an agent still stalled after its nudge, once per stall.
     #[must_use]
     pub fn stop_agent(report: StallReport) -> Self {
-        let key = stall_key(STOP, &report.observation, &report.stall);
+        let key = stall_key(EffectKind::Stop, &report.observation, &report.stall);
         Self {
             repo: report.observation.agent.repo.clone(),
             key: Some(key),
@@ -418,7 +431,8 @@ impl Intent {
     /// Constructs the intent recording an agent paused at its harness's usage limit, once per pause.
     #[must_use]
     pub fn record_usage_limit(pause: UsageLimitPause) -> Self {
-        let key = EffectKey { kind: USAGE_LIMIT, subject: pause.agent.stall_subject(), event: pause.event() };
+        let key =
+            EffectKey { kind: EffectKind::UsageLimit, subject: pause.agent.stall_subject(), event: pause.event() };
         Self { repo: pause.agent.repo.clone(), key: Some(key), effect: Effect::RecordUsageLimit(Box::new(pause)) }
     }
 
@@ -427,7 +441,7 @@ impl Intent {
     /// `launch` is a [`LaunchIntent::Spec`] or [`LaunchIntent::Implement`] for `issue_id`.
     #[must_use]
     pub fn launch_issue(repo: RepoId, issue_id: &IssueId, launch: LaunchIntent, episode: u64) -> Self {
-        let key = episode_key("launch", &repo, issue_id, episode);
+        let key = episode_key(EffectKind::Launch, &repo, issue_id, episode);
         Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
@@ -452,7 +466,7 @@ impl Intent {
     /// Constructs an issue-claim intent keyed by issue and dispatch episode.
     #[must_use]
     pub fn claim_issue(repo: RepoId, issue_id: IssueId, episode: u64) -> Self {
-        let key = episode_key(CLAIM, &repo, &issue_id, episode);
+        let key = episode_key(EffectKind::Claim, &repo, &issue_id, episode);
         Self { repo, key: Some(key), effect: Effect::ClaimIssue { issue_id } }
     }
 
@@ -498,7 +512,7 @@ impl Intent {
         method: MergeMethod,
         basis: MergeBasis,
     ) -> Self {
-        let key = EffectKey { kind: "merge", subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        let key = EffectKey { kind: EffectKind::Merge, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
         Self { repo, key: Some(key), effect: Effect::MergePullRequest { pr_number, head_sha, method, basis } }
     }
 
@@ -510,10 +524,10 @@ impl Intent {
         pr_number: u64,
         head_sha: String,
         default_tip: String,
-        prior_approval: PriorApproval,
+        prior_approval: Approval,
     ) -> Self {
         let key = EffectKey {
-            kind: "update-branch",
+            kind: EffectKind::UpdateBranch,
             subject: pr_subject(&repo, pr_number),
             event: format!("{head_sha} onto {default_tip}"),
         };
@@ -528,7 +542,7 @@ impl Intent {
     #[must_use]
     pub fn notify_reapproval_needed(repo: RepoId, pr_number: u64, old_head_sha: String, new_head_sha: String) -> Self {
         let key = EffectKey {
-            kind: REAPPROVAL_NOTICE,
+            kind: EffectKind::ReapprovalNotice,
             subject: pr_subject(&repo, pr_number),
             event: format!("{old_head_sha}->{new_head_sha}"),
         };
@@ -598,7 +612,7 @@ impl Intent {
     #[must_use]
     pub fn release_issue(repo: RepoId, issue: ClosedIssue) -> Self {
         let key = EffectKey {
-            kind: "release",
+            kind: EffectKind::Release,
             subject: issue_subject(&repo, &issue.id),
             event: format!("closed at {}", issue.closed_at),
         };
@@ -610,7 +624,7 @@ impl Intent {
     #[must_use]
     pub fn return_issue(repo: RepoId, issue_id: IssueId, pr: &ClosedPullRequest, to: Stage) -> Self {
         let key = EffectKey {
-            kind: RETURN,
+            kind: EffectKind::Return,
             subject: pr_subject(&repo, pr.number),
             event: format!("closed at {}", pr.closed_at_epoch_secs),
         };
@@ -626,7 +640,7 @@ impl Intent {
     #[must_use]
     pub fn reclaim_issue(repo: RepoId, issue_id: IssueId, pr_number: u64, returns: u64) -> Self {
         let key = EffectKey {
-            kind: "reopen",
+            kind: EffectKind::Reopen,
             subject: pr_subject(&repo, pr_number),
             event: format!("after return {returns}"),
         };
@@ -652,7 +666,11 @@ impl Intent {
     /// Constructs a review triage dispatch for `pr_number`'s head, keyed by that head.
     #[must_use]
     pub fn dispatch_triage(repo: RepoId, pr_number: u64, head_sha: String) -> Self {
-        let key = EffectKey { kind: TRIAGE_DISPATCH, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        let key = EffectKey {
+            kind: EffectKind::TriageDispatch,
+            subject: pr_subject(&repo, pr_number),
+            event: head_sha.clone(),
+        };
         Self { repo, key: Some(key), effect: Effect::DispatchTriage { pr_number, head_sha } }
     }
 
@@ -669,12 +687,12 @@ impl Intent {
 /// Returns the key recording that `issue_id`'s spec from claim `episode` reached an implementing agent.
 #[must_use]
 pub fn handover_key(repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKey {
-    episode_key("handover", repo, issue_id, episode)
+    episode_key(EffectKind::Handover, repo, issue_id, episode)
 }
 
 /// Returns the key of the `kind` effect on `issue_id` in claim `episode`.
 #[must_use]
-pub fn episode_key(kind: &'static str, repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKey {
+pub fn episode_key(kind: EffectKind, repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKey {
     EffectKey { kind, subject: issue_subject(repo, issue_id), event: format!("episode {episode}") }
 }
 
@@ -684,7 +702,7 @@ pub fn parse_episode_event(event: &str) -> Option<u64> {
     event.strip_prefix("episode ")?.parse().ok()
 }
 
-/// Reads the head a branch update created back from the event of a [`REAPPROVAL_NOTICE`] key.
+/// Reads the head a branch update created back from the event of an [`EffectKind::ReapprovalNotice`] key.
 #[must_use]
 pub fn reapproval_new_head(event: &str) -> Option<&str> {
     event.split_once("->").map(|(_, new_head)| new_head)
@@ -693,13 +711,13 @@ pub fn reapproval_new_head(event: &str) -> Option<&str> {
 /// Returns the key recording that the daemon logged failed triage run `run_id` in `repo`.
 #[must_use]
 pub fn triage_run_key(repo: &RepoId, run_id: u64) -> EffectKey {
-    EffectKey { kind: TRIAGE_RUN, subject: repo.to_string(), event: format!("run {run_id}") }
+    EffectKey { kind: EffectKind::TriageRun, subject: repo.to_string(), event: format!("run {run_id}") }
 }
 
 /// Returns the key recording that the daemon logged that it cannot report failed triage runs in `repo`.
 #[must_use]
 pub fn triage_runs_unsupported_key(repo: &RepoId) -> EffectKey {
-    EffectKey { kind: TRIAGE_RUN, subject: repo.to_string(), event: "unsupported".to_owned() }
+    EffectKey { kind: EffectKind::TriageRun, subject: repo.to_string(), event: "unsupported".to_owned() }
 }
 
 /// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.
@@ -795,7 +813,7 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
         StackOutcome::Closed => "closed",
     };
     EffectKey {
-        kind: "stack",
+        kind: EffectKind::Stack,
         subject: pr_subject(&settlement.repo, settlement.pr_number),
         event: format!("base {}: pull request {} {ended}", settlement.recorded_base, settlement.underneath),
     }
@@ -803,7 +821,7 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
 
 fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
     EffectKey {
-        kind: "repair",
+        kind: EffectKind::Repair,
         subject: pr_subject(&candidate.repo, candidate.pr_number),
         event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
     }
@@ -811,14 +829,14 @@ fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
 
 fn conflict_key(conflict: &ConflictRepair) -> EffectKey {
     EffectKey {
-        kind: CONFLICT,
+        kind: EffectKind::Conflict,
         subject: conflict_subject(&conflict.repo, conflict.pr_number, &conflict.head_sha),
         event: format!("attempt {}", conflict.attempt),
     }
 }
 
 /// Formats the ledger subject of the conflict hand-overs on pull request `pr_number` at `head_sha`, so counting
-/// effects of kind [`CONFLICT`] under it counts that head's attempts.
+/// effects of kind [`EffectKind::Conflict`] under it counts that head's attempts.
 #[must_use]
 pub fn conflict_subject(repo: &RepoId, pr_number: u64, head_sha: &str) -> String {
     format!("{} at {head_sha}", pr_subject(repo, pr_number))

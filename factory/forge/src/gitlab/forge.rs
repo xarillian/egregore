@@ -7,8 +7,8 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId,
-    RequiredCheck, StatusVerdict, WatchedTargets,
+    JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck,
+    StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
@@ -62,6 +62,10 @@ impl CodeForge for GitLabAdapter {
         let path = format!("/projects/{project}/repository/commits/{sha}/merge_requests");
         let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
         Ok(mrs.into_iter().find(|mr| mr.state == "opened").map(|mr| mr.iid))
+    }
+
+    fn dispatch_review_triage(&self, _number: u64, _head_sha: &str, _default_branch: &str) -> Result<()> {
+        Err(Error::Forge("GitLab starts review triage from its own pipeline events".to_owned()))
     }
 
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
@@ -127,18 +131,9 @@ impl CodeForge for GitLabAdapter {
         Err(Error::Forge("failed triage run reporting is not supported on GitLab yet".to_owned()))
     }
 
-    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let mrs: Vec<GitLabMrSummary> = self.merge_requests_for_branch(branch)?;
-        if mrs.iter().any(|mr| mr.state == "opened") {
-            return Ok(PullRequestBranchState::Open);
-        }
-        if mrs.iter().any(|mr| mr.state == "merged") {
-            return Ok(PullRequestBranchState::Merged);
-        }
-        if mrs.iter().any(|mr| mr.state == "closed") {
-            return Ok(PullRequestBranchState::Closed);
-        }
-        Ok(PullRequestBranchState::None)
+    /// Returns no logs: the daemon does not read GitLab job logs yet.
+    fn failed_job_logs(&self, _run_id: u64) -> Result<Vec<JobLog>> {
+        Ok(Vec::new())
     }
 
     fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {

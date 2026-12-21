@@ -11,11 +11,11 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::effect::{CLAIM, EffectKey, issue_subject};
+use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{DaemonPollingState, HeldMessage, IssueId, LedgerStore, RepoId, WorktreeManager};
-use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_factory_workflows::status::collect_status;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
@@ -102,7 +102,9 @@ impl Factory {
     ) -> TestResult<PassSummary> {
         let harness = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
                        default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n";
-        self.with_specs(ledger, specs, harness, |config, projects, deps| run_pass(config, projects, deps, 14, NOW))
+        self.with_specs(ledger, specs, harness, |config, projects, deps| {
+            run_pass(config, projects, deps, 14, NOW, &PassContext::default())
+        })
     }
 
     /// Runs `act` against acme/app with the machine config's harness and role pool tables set to `slots`.
@@ -243,7 +245,7 @@ fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std:
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?head=") => {
-            (200, serde_json::json!([{ "state": "open", "merged_at": null }]).to_string())
+            (200, serde_json::json!([{ "number": 7, "state": "open", "merged_at": null, "base": { "ref": "main" } }]).to_string())
         }
         ("GET", p)
             if p.contains("/pulls?state=closed")
@@ -328,8 +330,8 @@ fn a_ci_repair_for_an_idle_agent_waits_for_a_slot_across_passes_and_costs_no_att
         "{:?}",
         factory.log_messages()?
     );
-    assert_eq!(ledger.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 0);
-    assert_eq!(factory.swarm.held_messages("acme/app")?, [(held, NOW)]);
+    assert_eq!(ledger.ci_repair_attempts(&RepoId::parse("acme/app")?, 22, HEAD_SHA)?, 0);
+    assert_eq!(factory.swarm.held_messages(&RepoId::parse("acme/app")?)?, [(held, NOW)]);
 
     factory.set_terminals(&[
         agent("t22", &repairing, "idle", "implement", 22)?,
@@ -341,8 +343,8 @@ fn a_ci_repair_for_an_idle_agent_waits_for_a_slot_across_passes_and_costs_no_att
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert!(sends[0].starts_with("t22 CI workflow `CI` failed on acme/app pull request #22"), "{}", sends[0]);
     assert_eq!(second.repaired_prs, [22]);
-    assert_eq!(ledger.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 1);
-    assert_eq!(factory.swarm.held_messages("acme/app")?, []);
+    assert_eq!(ledger.ci_repair_attempts(&RepoId::parse("acme/app")?, 22, HEAD_SHA)?, 1);
+    assert_eq!(factory.swarm.held_messages(&RepoId::parse("acme/app")?)?, []);
     Ok(())
 }
 
@@ -356,7 +358,8 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
     factory.record_fingerprint(6)?;
     let ledger = SqliteLedger::open(&factory.repo.path.join("egregore.db"))?;
     let (repo, issue) = (RepoId::parse("acme/app")?, IssueId::GitHub(6));
-    let claim = EffectKey { kind: CLAIM, subject: issue_subject(&repo, &issue), event: "episode 0".to_owned() };
+    let claim =
+        EffectKey { kind: EffectKind::Claim, subject: issue_subject(&repo, &issue), event: "episode 0".to_owned() };
     ledger.record_effect(&claim, NOW - 3_600)?;
     let specs = support::spec_store::MemorySpecStore::new();
     use egregore_factory_rules::ports::SpecStore as _;
@@ -431,8 +434,9 @@ fn work_waits_for_a_full_implementation_pool_on_a_harness_with_free_slots_and_st
         agent_on("t6", &speccing, "working", "spec", 6, "fable")?,
     ])?;
 
-    let summary =
-        factory.with(&ledger, ROLE_POOLS, |config, projects, deps| run_pass(config, projects, deps, 14, NOW))?;
+    let summary = factory.with(&ledger, ROLE_POOLS, |config, projects, deps| {
+        run_pass(config, projects, deps, 14, NOW, &PassContext::default())
+    })?;
     let status =
         factory.with(&ledger, ROLE_POOLS, |config, projects, deps| collect_status(config, projects, deps, 14, NOW))?;
 
@@ -474,6 +478,6 @@ fn a_daemon_paused_before_its_pass_acts_sends_no_ci_repair_it_planned() -> TestR
     // Assert
     assert_eq!(factory.sends()?, Vec::<String>::new());
     assert_eq!(summary.repaired_prs, Vec::<u64>::new());
-    assert_eq!(ledger.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 0);
+    assert_eq!(ledger.ci_repair_attempts(&RepoId::parse("acme/app")?, 22, HEAD_SHA)?, 0);
     Ok(())
 }

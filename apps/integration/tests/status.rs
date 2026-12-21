@@ -502,7 +502,9 @@ esac
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
     use egregore_contracts::SwarmRuntimeState;
-    test_swarm.replace_held_messages("acme/app", &[held], NOW - 120).expect("seed held message");
+    test_swarm
+        .replace_held_messages(&RepoId::parse("acme/app").expect("repo"), &[held], NOW - 120)
+        .expect("seed held message");
     let deps = DaemonDeps {
         worktrees: &worktrees,
         launcher: &launcher,

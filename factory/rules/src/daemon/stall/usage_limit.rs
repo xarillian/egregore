@@ -3,9 +3,6 @@
 use super::LabelledAgent;
 use crate::ports::{TerminalInfo, UsageLimit};
 
-/// Effect kind recording an agent first seen paused at its harness's usage limit.
-pub const USAGE_LIMIT: &str = "usage-limit";
-
 /// An agent whose session shows its harness reached a usage limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageLimitPause {

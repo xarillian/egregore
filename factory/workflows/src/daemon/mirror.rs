@@ -7,13 +7,12 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    CLAIM, CONFLICT, EffectKey, REAPPROVAL_NOTICE, RETURN, SPEC_REVIEW_REQUEST, conflict_subject, episode_key,
-    handover_key, issue_subject, pr_subject, reapproval_new_head,
+    EffectKey, EffectKind, conflict_subject, episode_key, handover_key, issue_subject, pr_subject, reapproval_new_head,
 };
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_factory_rules::daemon::roles::Role;
-use egregore_factory_rules::daemon::stall::{LabelledAgent, NUDGE, advance_activity};
+use egregore_factory_rules::daemon::stall::{LabelledAgent, advance_activity};
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
     StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
@@ -507,7 +506,8 @@ fn worktree_states(
                 Some(state) => state,
                 None => project
                     .forge
-                    .pr_state_for_branch(&worktree.branch)
+                    .pull_request_for_branch(&worktree.branch)
+                    .map(|pull_request| PullRequestBranchState::of(pull_request.as_ref()))
                     .map_err(|err| ("read pull request state", err))?,
             };
             let dirty = worktrees.is_dirty(&worktree.path).map_err(|err| ("check worktree for changes", err))?;
@@ -661,21 +661,22 @@ impl PullRequestLedger {
         let repo = &project.repo;
         let head = (repo.clone(), pr.number, pr.head_sha.clone());
         if matches!(pr.ci, HeadCi::Failed(_)) {
-            let attempts = deps.ledger.ci_repair_attempts(&repo.to_string(), pr.number, &pr.head_sha);
+            let attempts = deps.ledger.ci_repair_attempts(repo, pr.number, &pr.head_sha);
             self.ci_repair_attempts.insert(head.clone(), deps.check(Some(repo), "read CI repair attempts", attempts)?);
         }
         if conflicts_with_default_branch(pr, &project.default_branch) {
-            let attempts = deps.ledger.count_effects(CONFLICT, &conflict_subject(repo, pr.number, &pr.head_sha));
+            let attempts =
+                deps.ledger.count_effects(EffectKind::Conflict, &conflict_subject(repo, pr.number, &pr.head_sha));
             let attempts = deps.check(Some(repo), "count conflict hand-overs", attempts)?;
             self.conflict_repair_attempts.insert(head.clone(), attempts);
         }
-        let returns = deps.ledger.count_effects(RETURN, &pr_subject(repo, pr.number));
+        let returns = deps.ledger.count_effects(EffectKind::Return, &pr_subject(repo, pr.number));
         self.returns.insert((repo.clone(), pr.number), deps.check(Some(repo), "count return effects", returns)?);
-        let verdict = deps.ledger.handed_over_verdict(&repo.to_string(), pr.number, &pr.head_sha);
+        let verdict = deps.ledger.handed_over_verdict(repo, pr.number, &pr.head_sha);
         if let Some(verdict) = deps.check(Some(repo), "read handed-over verdict", verdict)? {
             self.handed_over_verdicts.insert(head.clone(), verdict);
         }
-        let notices = deps.ledger.applied_effects(REAPPROVAL_NOTICE, &pr_subject(repo, pr.number));
+        let notices = deps.ledger.applied_effects(EffectKind::ReapprovalNotice, &pr_subject(repo, pr.number));
         let notices = deps.check(Some(repo), "read reapproval notices", notices)?;
         if notices.iter().any(|notice| reapproval_new_head(&notice.event) == Some(pr.head_sha.as_str())) {
             self.reapproval_heads.insert(head);
@@ -699,7 +700,8 @@ impl IssueLedger {
                 continue;
             };
             for issue in issues.iter().filter(|issue| project.tracker.pickup_stages().contains(&issue.stage)) {
-                let count = deps.ledger.count_effects(CLAIM, &issue_subject(&project.repo, &issue.issue_id));
+                let count =
+                    deps.ledger.count_effects(EffectKind::Claim, &issue_subject(&project.repo, &issue.issue_id));
                 let count = deps.check(Some(&project.repo), "count claim effects", count)?;
                 claim_episodes.insert((project.repo.clone(), issue.issue_id.clone()), count);
             }
@@ -735,7 +737,7 @@ impl SpecStage {
                 if deps.check(Some(repo), "read spec review", reviewed)? {
                     self.reviewed.insert((repo.clone(), issue_id.clone(), episode));
                 }
-                let request = episode_key(SPEC_REVIEW_REQUEST, repo, issue_id, episode);
+                let request = episode_key(EffectKind::SpecReviewRequest, repo, issue_id, episode);
                 let requested = deps.ledger.applied_effects(request.kind, &request.subject);
                 let requested = deps.check(Some(repo), "read spec review request", requested)?;
                 if let Some(effect) = requested.into_iter().find(|effect| effect.event == request.event) {
@@ -856,7 +858,8 @@ fn load_nudges(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<BTre
     let mut nudges = BTreeMap::new();
     for agent in terminals.iter().filter_map(LabelledAgent::read) {
         let subject = agent.stall_subject();
-        let applied = deps.check(Some(&agent.repo), "read nudges", deps.ledger.applied_effects(NUDGE, &subject))?;
+        let applied =
+            deps.check(Some(&agent.repo), "read nudges", deps.ledger.applied_effects(EffectKind::Nudge, &subject))?;
         for effect in applied {
             nudges.insert((subject.clone(), effect.event), effect.applied_at);
         }

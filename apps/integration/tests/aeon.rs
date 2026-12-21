@@ -17,7 +17,7 @@ use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SleepInhibitor, WorktreeManager as _};
 use egregore_factory_workflows::daemon::{
-    DaemonDeps, PassContext, ProjectHandle, count_active_runs, run_once_with_context, run_pass_with_context,
+    DaemonDeps, PassContext, ProjectHandle, count_active_runs, run_once, run_pass,
 };
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
@@ -121,7 +121,7 @@ fn launch_aeon_with_config(
     let daemon_cfg = DaemonConfig::parse(&format!("{daemon_preamble}\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
     let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
 
-    run_pass_with_context(&daemon_cfg, &projects, &deps, 14, 1_000, &ctx)?;
+    run_pass(&daemon_cfg, &projects, &deps, 14, 1_000, &ctx)?;
 
     let runs = fs::read_to_string(work.path.join("runs.log"))?;
     let messages = logged_messages(&work.path)?;
@@ -268,7 +268,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     let no_aeon =
         DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display())).expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
-    run_pass_with_context(&no_aeon, &projects, &deps, 14, 1_000, &ctx).expect("pass without aeon");
+    run_pass(&no_aeon, &projects, &deps, 14, 1_000, &ctx).expect("pass without aeon");
     assert!(!runs_log.exists(), "no aeon launched without [aeon]");
 
     // 2. With [aeon], pass 1 launches aeon with default antigravity/gemini-pro-orchestrator-neon,
@@ -277,8 +277,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         DaemonConfig::parse(&format!("[aeon]\n[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))
             .expect("cfg");
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
-    let summary1 =
-        run_once_with_context(&with_aeon, &projects, &deps, &mut inhibitor, || 1_000, || None, &ctx).expect("pass 1");
+    let summary1 = run_once(&with_aeon, &projects, &deps, &mut inhibitor, || 1_000, || None, &ctx).expect("pass 1");
     assert_eq!(summary1.active_runs, 0, "aeon holds no harness slot");
     assert!(!inhibitor.is_active(), "aeon holds no sleep block");
 
@@ -291,7 +290,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     assert!(runs_content.contains("gemini-pro-orchestrator-neon"), "{runs_content}");
 
     // 3. Pass 2 sees the live aeon terminal and leaves it alone (no second launch).
-    let summary2 = run_pass_with_context(&with_aeon, &projects, &deps, 14, 1_060, &ctx).expect("pass 2");
+    let summary2 = run_pass(&with_aeon, &projects, &deps, 14, 1_060, &ctx).expect("pass 2");
     assert_eq!(summary2.active_runs, 0);
     assert_eq!(fs::read_to_string(&runs_log).expect("runs").matches("--name aeon").count(), 1);
 
@@ -350,7 +349,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
     };
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
 
-    run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass with fallback");
+    run_pass(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass with fallback");
 
     assert!(
         test_swarm.is_model_in_cooldown("antigravity", "gemini-pro-orchestrator-neon", 10_050).expect("cooling"),
@@ -395,7 +394,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    run_pass_with_context(&cfg, &[], &pre_deps, 14, 10_000, &ctx).expect("pre-cooled pass");
+    run_pass(&cfg, &[], &pre_deps, 14, 10_000, &ctx).expect("pre-cooled pass");
     let pre_runs = fs::read_to_string(&pre_cooled_runs).expect("pre runs");
     assert!(!pre_runs.contains("gemini-pro-orchestrator-neon"), "{pre_runs}");
     assert!(pre_runs.contains("--model fable"), "{pre_runs}");
@@ -429,7 +428,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         decision_model: &|_| Ok(None),
     };
     let claude_cfg = DaemonConfig::parse(CLAUDE_AEON).expect("claude cfg");
-    let err = run_pass_with_context(&claude_cfg, &[], &slow_deps, 14, 20_000, &ctx).expect_err("timeout fails pass");
+    let err = run_pass(&claude_cfg, &[], &slow_deps, 14, 20_000, &ctx).expect_err("timeout fails pass");
     assert!(err.to_string().contains("did not start"), "{err}");
     assert!(!test_swarm.is_model_in_cooldown("claude", "fable", 20_010).expect("not cooled on timeout"));
 }
@@ -475,7 +474,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
     };
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
 
-    run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("daytime pass");
+    run_pass(&cfg, &[], &deps, 14, 10_000, &ctx).expect("daytime pass");
 
     let runs = fs::read_to_string(&runs_log).expect("runs");
     assert_eq!(runs.matches("--name aeon").count(), 1, "{runs}");
@@ -621,7 +620,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
     // Pass 1: requests spec review from aeon and waits (no implementing agent launched).
-    run_pass_with_context(&cfg, &projects, &deps, 14, 1_000, &ctx).expect("pass 1");
+    run_pass(&cfg, &projects, &deps, 14, 1_000, &ctx).expect("pass 1");
     assert!(!runs_log.exists(), "should wait for spec review");
     let sends = fs::read_to_string(&sends_log).expect("sends");
     assert!(sends.contains("t-aeon Spec submitted for acme/app #5"), "{sends}");
@@ -631,7 +630,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     assert!(res.check.missing_criteria.is_empty());
 
     // Pass 2: now hands over with revised spec in the prompt AND p0 -> /code-review xhigh + aeon report line!
-    run_pass_with_context(&cfg, &projects, &deps, 14, 1_200, &ctx).expect("pass 2");
+    run_pass(&cfg, &projects, &deps, 14, 1_200, &ctx).expect("pass 2");
     let runs = fs::read_to_string(&runs_log).expect("runs");
     assert!(runs.contains("Revised spec covering AC1 thoroughly."), "{runs}");
     assert!(runs.contains("/code-review xhigh"), "{runs}");
@@ -667,8 +666,8 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     let desk_timeout =
         SpecDesk { tracker: &adapter, ledger: &ledger_timeout, specs: &specs_timeout, log: &log_timeout };
     desk_timeout.submit(&repo, &issue_id, "Timeout spec for AC1.", "deadbeef", 1_700_000_000).expect("submit timeout");
-    run_pass_with_context(&cfg, &projects, &deps_timeout, 14, 1_000, &ctx).expect("timeout pass 1 requests review");
-    run_pass_with_context(&cfg, &projects, &deps_timeout, 14, 1_900, &ctx).expect("timeout pass 2 hands over");
+    run_pass(&cfg, &projects, &deps_timeout, 14, 1_000, &ctx).expect("timeout pass 1 requests review");
+    run_pass(&cfg, &projects, &deps_timeout, 14, 1_900, &ctx).expect("timeout pass 2 hands over");
     let timeout_msgs = logged_messages(&work.path).expect("log");
     assert!(
         timeout_msgs
@@ -739,7 +738,7 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
     };
     let cfg = DaemonConfig::parse(&CLAUDE_AEON.replace("[aeon]\n", "[aeon]\nwatch_minutes = 15\n")).expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
-    let pass = |now| run_pass_with_context(&cfg, &[], &deps, 14, now, &ctx).expect("pass");
+    let pass = |now| run_pass(&cfg, &[], &deps, 14, now, &ctx).expect("pass");
 
     pass(1_000);
     assert_eq!(watch_prompts_sent(&temp), 0, "launching the aeon sends no watch prompt");
@@ -787,10 +786,10 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
 
-    run_pass_with_context(&cfg, &[], &deps, 14, 50_000, &ctx).expect("first sight");
+    run_pass(&cfg, &[], &deps, 14, 50_000, &ctx).expect("first sight");
     assert_eq!(watch_prompts_sent(&temp), 0, "first sight only records the launch");
 
-    run_pass_with_context(&cfg, &[], &deps, 14, 50_900, &ctx).expect("one interval later");
+    run_pass(&cfg, &[], &deps, 14, 50_900, &ctx).expect("one interval later");
     assert_eq!(watch_prompts_sent(&temp), 1);
     let msgs = logged_messages(&temp.path).expect("log");
     assert!(msgs.iter().any(|m| m.contains("Sent aeon terminal t-aeon watch prompt 1.")), "{msgs:?}");
@@ -817,8 +816,8 @@ fn without_an_aeon_table_no_watch_prompt_is_sent() {
     let cfg = DaemonConfig::parse("").expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
 
-    run_pass_with_context(&cfg, &[], &deps, 14, 1_000, &ctx).expect("pass 1");
-    run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass 2");
+    run_pass(&cfg, &[], &deps, 14, 1_000, &ctx).expect("pass 1");
+    run_pass(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass 2");
 
     assert_eq!(watch_prompts_sent(&temp), 0);
 }
@@ -865,7 +864,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
 
     // Execute
-    run_pass_with_context(&cfg, &[], &deps, 14, 50_000, &ctx).expect("pass 1");
+    run_pass(&cfg, &[], &deps, 14, 50_000, &ctx).expect("pass 1");
 
     // Assert
     assert!(!temp.path.join("runs.log").exists(), "must not spawn a duplicate aeon");

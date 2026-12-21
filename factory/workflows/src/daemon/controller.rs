@@ -16,7 +16,7 @@ use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor};
 use super::mirror::LIST_TERMINALS;
 use super::{
     DaemonDeps, PassContext, ProjectRoster, ReadPolicy, WaitOptions, count_active_runs, pass_closing, regina_hour,
-    run_pass_with_context, update_sleep_inhibitor, wait_for_next_pass,
+    run_pass, update_sleep_inhibitor, wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
 
@@ -89,7 +89,7 @@ where
         let pass_log = PassLog::new(deps.log);
         let pass_deps = DaemonDeps { log: &pass_log, ..**deps };
         let pass_context = PassContext { policy: ReadPolicy::BestEffort, ..**context };
-        let outcome = run_pass_with_context(config, &handles, &pass_deps, hour, started_at, &pass_context);
+        let outcome = run_pass(config, &handles, &pass_deps, hour, started_at, &pass_context);
         let active_runs = match &outcome {
             Ok(summary) => {
                 if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {

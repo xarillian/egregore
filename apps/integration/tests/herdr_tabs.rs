@@ -10,7 +10,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::ports::RepoId;
-use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
@@ -101,7 +101,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        Ok(run_pass(&config, &projects, &deps, 14, 1_700_000_000)?)
+        Ok(run_pass(&config, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?)
     }
 
     fn script(&self, name: &str) -> String {

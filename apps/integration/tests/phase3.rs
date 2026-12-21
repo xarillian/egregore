@@ -8,9 +8,10 @@ use egregore_factory_rules::config::{CiConfig, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{
-    IssueId, LedgerStore, OverrideRecord, RepoId, RunRecord, SnagInput, SnagKind, TriageVerdictRecord,
+    IssueId, LedgerStore, OverrideRecord, RepoId, RunRecord, SnagInput, SnagKind, TriageVerdict, TriageVerdictRecord,
 };
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_factory_rules::triage::review_rules::CheckConclusion;
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_factory_workflows::digest::send_digest;
 use egregore_factory_workflows::snags::report_snag;
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
@@ -215,10 +216,13 @@ default_effort = "high"
     };
 
     // Pass 1 repairs PR #22 and leaves PR #21/#23/#24 alone.
-    let first = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch).expect("pass 1");
+    let first = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch, &PassContext::default()).expect("pass 1");
     assert_eq!(first.repaired_prs, vec![22]);
     assert_eq!(first.active_runs, 1);
-    assert_eq!(ledger.ci_repair_attempts("xarillian/app", 22, "sha-stale").expect("attempts"), 1);
+    assert_eq!(
+        ledger.ci_repair_attempts(&RepoId::parse("xarillian/app").expect("repo"), 22, "sha-stale").expect("attempts"),
+        1
+    );
     let messages = logged_messages(&work_repo.path).expect("daemon log");
     assert!(
         messages.iter().any(|m| m
@@ -234,11 +238,11 @@ default_effort = "high"
 
     // Pass 2 (+60s): PR #22 is capped by the manifest's [ci] max_repair_attempts = 1, and PR #23 is still inside the
     // 10m grace window.
-    let second = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 60).expect("pass 2");
+    let second = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 60, &PassContext::default()).expect("pass 2");
     assert!(second.repaired_prs.is_empty());
 
     // Pass 3 (+10m): PR #23 has stayed failed past the delay and is now repaired; PR #22 remains capped.
-    let third = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 600).expect("pass 3");
+    let third = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 600, &PassContext::default()).expect("pass 3");
     assert_eq!(third.repaired_prs, vec![23]);
 }
 
@@ -335,9 +339,15 @@ fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
     assert_eq!(support::github_status_moves(&gh_server.requests()).len(), 1, "the repeat files nothing");
 
     // Confirm generated snag issue passes issue triage readiness rules cleanly.
-    let triage_outcome =
-        run_issue_triage(&tracker, None, "xarillian/egregore", &IssueId::GitHub(77), &repo.path, Some(&ledger))
-            .expect("triage filed snag issue");
+    let triage_outcome = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("xarillian/egregore").expect("repo"),
+        &IssueId::GitHub(77),
+        &repo.path,
+        Some(&ledger),
+    )
+    .expect("triage filed snag issue");
     assert_eq!(triage_outcome, IssueTriageOutcome::Ready);
 }
 
@@ -404,34 +414,36 @@ fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor(
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     ledger
         .record_run_start(&RunRecord {
-            repo: "xarillian/egregore".into(),
+            repo: RepoId::parse("xarillian/egregore").expect("repo"),
             issue_number: 5,
             harness: "claude".into(),
             model: "claude-sonnet".into(),
             effort: "high".into(),
             worktree: "/tmp/wt".into(),
             branch: "egregore/issue-5".into(),
-            started_at: "2026-12-04T09:00:00Z".into(),
+            // 2026-12-04T09:00:00Z
+            started_at: 1_796_374_800,
         })
         .expect("run");
     ledger
         .record_triage_verdict(&TriageVerdictRecord {
-            kind: "review".into(),
-            repo: "xarillian/chorus-rust".into(),
-            target_number: 290,
-            head_sha: Some("abc".into()),
-            verdict: "action_required".into(),
-            reasons_json: "[\"held diff\"]".into(),
-            classifiers_json: "[\"diff\"]".into(),
+            repo: RepoId::parse("xarillian/chorus-rust").expect("repo"),
+            verdict: TriageVerdict::Review {
+                number: 290,
+                head_sha: "abc".into(),
+                conclusion: CheckConclusion::ActionRequired,
+            },
+            reasons: vec!["held diff".into()],
+            classifiers: vec!["diff".into()],
         })
         .expect("verdict");
     ledger
         .record_override(&OverrideRecord {
-            repo: "xarillian/chorus-rust".into(),
+            repo: RepoId::parse("xarillian/chorus-rust").expect("repo"),
             pr_number: 290,
             head_sha: "abc".into(),
             method: "approval".into(),
-            classifiers_json: "[\"diff\"]".into(),
+            classifiers: vec!["diff".into()],
         })
         .expect("override");
     let _snag = report_snag(

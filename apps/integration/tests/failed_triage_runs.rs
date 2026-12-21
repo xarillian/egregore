@@ -12,7 +12,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::ports::{CodeForge, IssueTracker, RepoId};
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass, run_pass_with};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
@@ -85,7 +85,14 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass(&daemon_config(&self.repo.path)?, &[project(&self.repo.path, &forge, &forge)?], &deps, 14, NOW)?;
+        run_pass(
+            &daemon_config(&self.repo.path)?,
+            &[project(&self.repo.path, &forge, &forge)?],
+            &deps,
+            14,
+            NOW,
+            &PassContext::default(),
+        )?;
         Ok(())
     }
 
@@ -454,7 +461,14 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass_with(&config, &projects, &deps, &[], ReadPolicy::BestEffort, 14, NOW)?;
+        run_pass(
+            &config,
+            &projects,
+            &deps,
+            14,
+            NOW,
+            &PassContext { reconcilers: &[], policy: ReadPolicy::BestEffort, ..PassContext::default() },
+        )?;
     }
 
     let unsupported: Vec<String> =

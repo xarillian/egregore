@@ -235,8 +235,15 @@ backend = "none"
     let repo_id = RepoId::parse("xarillian/gl-app").expect("repo");
     let adapter = GitLabAdapter::with_api_base(repo_id, &gl_server.base_url, "gl-tok");
 
-    let outcome = run_issue_triage(&adapter, None, "xarillian/gl-app", &IssueId::GitLab(5), &repo.path, None)
-        .expect("issue triage");
+    let outcome = run_issue_triage(
+        &adapter,
+        None,
+        &RepoId::parse("xarillian/gl-app").expect("repo"),
+        &IssueId::GitLab(5),
+        &repo.path,
+        None,
+    )
+    .expect("issue triage");
     assert_eq!(outcome, IssueTriageOutcome::Ready);
 
     let git = LocalGit::default();

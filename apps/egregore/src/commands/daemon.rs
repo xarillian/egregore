@@ -26,7 +26,7 @@ use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, Le
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, ManifestRoster, PassContext,
-    ProjectRoster as _, run_once_with_context,
+    ProjectRoster as _, run_once,
 };
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
@@ -400,7 +400,7 @@ fn run_foreground(
     // The interface drew every startup record itself, so its log follows only what comes after them.
     let drawn = log_hub.last_seq();
     let ran = match mode {
-        RunMode::Once => run_once_with_context(
+        RunMode::Once => run_once(
             &daemon_cfg,
             &projects.handles(),
             &deps,

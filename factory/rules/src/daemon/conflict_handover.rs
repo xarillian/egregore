@@ -117,7 +117,7 @@ mod tests {
     use super::{ConflictHandover, ConflictRepair, format_conflict_message};
     use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::DaemonConfig;
-    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+    use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::HoldReason;
     use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
@@ -287,7 +287,7 @@ default_effort = \"high\"
         let key = intents[0].key.as_ref().expect("a hand-over is keyed");
         assert_eq!(
             (key.kind, key.subject.as_str(), key.event.as_str()),
-            ("conflict", "acme/app pull request 7 at sha-7", "attempt 1")
+            (EffectKind::Conflict, "acme/app pull request 7 at sha-7", "attempt 1")
         );
     }
 

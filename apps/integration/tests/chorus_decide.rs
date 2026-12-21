@@ -351,8 +351,15 @@ fn issue_triage_with_a_local_model_holds_the_issue_in_that_models_name() {
     );
     let local = adapter(&model).expect("adapter");
 
-    let outcome = run_issue_triage(&tracker, Some(&local), "xarillian/work", &IssueId::GitHub(23), &repo.path, None)
-        .expect("triage runs");
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&local),
+        &RepoId::parse("xarillian/work").expect("repo"),
+        &IssueId::GitHub(23),
+        &repo.path,
+        None,
+    )
+    .expect("triage runs");
 
     let IssueTriageOutcome::NotReady(reasons) = outcome else { panic!("expected the local model to hold the issue") };
     assert!(reasons[0].contains("t-decision put 0.40"), "{reasons:?}");

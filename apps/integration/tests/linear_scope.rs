@@ -7,7 +7,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::QueuedIssue;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{IssueId, IssueTracker, SnagInput, SnagKind};
+use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_factory_workflows::snags::report_snag;
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use serde_json::{Value, json};
@@ -215,7 +215,14 @@ fn triage(manifest: &str, linear: &MockServer) -> std::result::Result<IssueTriag
     repo.write(".agents/egregore.toml", &format!("default_branch = \"main\"\n\n{manifest}"))?;
     let model = FixedModel::answering("scope", "bounded", 0.92, "unbounded");
     let issue = IssueId::Linear("OPS-7".to_owned());
-    Ok(run_issue_triage(&tracker_for(manifest, linear)?, Some(&model), "acme/billing", &issue, &repo.path, None)?)
+    Ok(run_issue_triage(
+        &tracker_for(manifest, linear)?,
+        Some(&model),
+        &RepoId::parse("acme/billing")?,
+        &issue,
+        &repo.path,
+        None,
+    )?)
 }
 
 #[test]

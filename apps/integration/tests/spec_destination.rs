@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::daemon::effect::{CLAIM, EffectKey, issue_subject};
+use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SpecReviewOutcome, SpecStore as _};
 use egregore_factory_workflows::spec::SpecDesk;
 use support::spec_store::MemorySpecStore;
@@ -52,7 +52,8 @@ impl Desk {
         let repo = RepoId::parse("acme/app")?;
         let issue = IssueId::GitHub(21);
         let ledger = SqliteLedger::open_in_memory()?;
-        let claim = EffectKey { kind: CLAIM, subject: issue_subject(&repo, &issue), event: "episode 0".to_owned() };
+        let claim =
+            EffectKey { kind: EffectKind::Claim, subject: issue_subject(&repo, &issue), event: "episode 0".to_owned() };
         ledger.record_effect(&claim, DAY_ONE)?;
         Ok(Self {
             _origin: origin,

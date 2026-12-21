@@ -5,7 +5,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, RepoId, Resolution, RunRecord};
 
-use super::{DbResult as _, SqliteLedger, issue_tracker_kind, pr_number_param};
+use super::{DbResult as _, SqliteLedger, epoch_to_sql, issue_tracker_kind, pr_number_param};
 
 impl SqliteLedger {
     pub(crate) fn do_record_run_start(&self, record: &RunRecord) -> Result<()> {
@@ -14,16 +14,16 @@ impl SqliteLedger {
         self.conn
             .execute(
                 "INSERT INTO runs (repo, issue_number, harness, model, effort, worktree, branch, started_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%SZ', ?8, 'unixepoch'))",
                 params![
-                    record.repo,
+                    record.repo.to_string(),
                     issue_num,
                     record.harness,
                     record.model,
                     record.effort,
                     record.worktree,
                     record.branch,
-                    record.started_at,
+                    epoch_to_sql(record.started_at)?,
                 ],
             )
             .db()?;
@@ -73,12 +73,12 @@ impl SqliteLedger {
         Ok(fingerprints)
     }
 
-    pub(crate) fn do_ci_repair_attempts(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<u32> {
+    pub(crate) fn do_ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
         let count: Option<i64> = self
             .conn
             .query_row(
                 "SELECT repair_attempts FROM ci_failures WHERE repo = ?1 AND pr_number = ?2 AND head_sha = ?3",
-                params![repo, pr_number_param(pr_number)?, head_sha],
+                params![repo.to_string(), pr_number_param(pr_number)?, head_sha],
                 |r| r.get(0),
             )
             .optional()
@@ -88,22 +88,28 @@ impl SqliteLedger {
 
     pub(crate) fn do_record_ci_repair_attempt(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
         workflow_name: &str,
-        failed_at: &str,
+        failed_at: u64,
     ) -> Result<u32> {
         let updated: i64 = self
             .conn
             .query_row(
                 "INSERT INTO ci_failures (repo, pr_number, head_sha, workflow_name, failed_at, repair_attempts)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 1)
+                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%SZ', ?5, 'unixepoch'), 1)
                  ON CONFLICT(repo, pr_number, head_sha) DO UPDATE SET
                      repair_attempts = ci_failures.repair_attempts + 1,
                      failed_at = excluded.failed_at
                  RETURNING repair_attempts",
-                params![repo, pr_number_param(pr_number)?, head_sha, workflow_name, failed_at],
+                params![
+                    repo.to_string(),
+                    pr_number_param(pr_number)?,
+                    head_sha,
+                    workflow_name,
+                    epoch_to_sql(failed_at)?
+                ],
                 |r| r.get(0),
             )
             .db()?;

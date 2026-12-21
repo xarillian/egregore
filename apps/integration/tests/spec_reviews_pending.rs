@@ -4,7 +4,7 @@ mod support;
 
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::TrackerKind;
-use egregore_factory_rules::daemon::effect::{EffectKey, SPEC_REVIEW_REQUEST};
+use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SpecReviewOutcome, SpecStore};
 use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
@@ -13,7 +13,7 @@ const WINDOW_MINUTES: u64 = 30;
 
 fn request_review(ledger: &SqliteLedger, issue: u64, episode: u64, at: u64) -> Result<()> {
     let key = EffectKey {
-        kind: SPEC_REVIEW_REQUEST,
+        kind: EffectKind::SpecReviewRequest,
         subject: format!("acme/app {issue}"),
         event: format!("episode {episode}"),
     };
@@ -68,8 +68,11 @@ fn a_request_from_a_project_not_configured_is_not_shown() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let specs = support::spec_store::MemorySpecStore::new();
-    let key =
-        EffectKey { kind: SPEC_REVIEW_REQUEST, subject: "acme/other 7".to_owned(), event: "episode 0".to_owned() };
+    let key = EffectKey {
+        kind: EffectKind::SpecReviewRequest,
+        subject: "acme/other 7".to_owned(),
+        event: "episode 0".to_owned(),
+    };
     ledger.record_effect(&key, 1_000).expect("request review");
 
     // Execute / Assert

@@ -17,7 +17,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     CodeForge, IssueId, IssueTracker, LedgerStore, ProjectMirrorState, RepoId, WorktreeManager,
 };
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
@@ -167,7 +167,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass(&config, &projects, &deps, 14, NOW)?;
+        run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;
         Ok(())
     }
 

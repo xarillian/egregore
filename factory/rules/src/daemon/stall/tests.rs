@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use super::{Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess};
 use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
-use crate::daemon::effect::{Effect, EffectKey, Intent, MessagePurpose};
+use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
@@ -281,7 +281,7 @@ fn a_spec_agent_idle_past_its_window_with_no_spec_is_nudged_to_submit_one() {
     let key = intents[0].key.as_ref().expect("keyed");
     assert_eq!(
         (key.kind, key.subject.as_str(), key.event.as_str()),
-        ("nudge", "acme/app spec #21 t-agent", "no spec in episode 0")
+        (EffectKind::Nudge, "acme/app spec #21 t-agent", "no spec in episode 0")
     );
 }
 
@@ -443,7 +443,7 @@ fn an_agent_still_stalled_a_window_after_its_nudge_is_stopped_with_a_report() {
     let report = stop(&intents).expect("one stop");
     assert_eq!((report.stall.clone(), report.nudged_at), (Stall::NoPullRequest, minutes_ago(31)));
     let key = intents[0].key.as_ref().expect("keyed");
-    assert_eq!((key.kind, key.event.as_str()), ("stop", "no pull request"));
+    assert_eq!((key.kind, key.event.as_str()), (EffectKind::Stop, "no pull request"));
     assert!(stop(&Scene::implementing_agent("idle").nudged("no pull request", 30).intents()).is_some());
 }
 
@@ -551,7 +551,7 @@ fn an_agent_paused_at_its_usage_limit_waits_for_the_reset_without_a_nudge_or_sto
     let until = format!("until {}", NOW + 3600);
     assert_eq!(
         (key.kind, key.subject.as_str(), key.event.as_str()),
-        ("usage-limit", "acme/app implement #21 t-agent", until.as_str())
+        (EffectKind::UsageLimit, "acme/app implement #21 t-agent", until.as_str())
     );
     assert_eq!((pause.agent.harness.as_str(), pause.limit.resets_at), ("claude", Some(NOW + 3600)));
 }

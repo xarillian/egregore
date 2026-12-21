@@ -7,7 +7,7 @@ use capnp::capability::Rc;
 use egregore_contracts::SwarmRuntimeState as _;
 use egregore_contracts::error::Result;
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::{AgentCounts, LogRecord};
+use egregore_contracts::{AgentCounts, LogRecord, RepoId};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 use tokio::sync::broadcast::error::RecvError;
@@ -104,8 +104,8 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         params: sc::swarm_observer::HeldMessagesParams,
         mut results: sc::swarm_observer::HeldMessagesResults,
     ) -> capnp::Result<()> {
-        let repo = params.get()?.get_repo()?.to_str()?;
-        let held = self.handle.state.held_messages(repo).map_err(|err| capnp_err(&err))?;
+        let repo = RepoId::parse(params.get()?.get_repo()?.to_str()?).map_err(|err| capnp_err(&err))?;
+        let held = self.handle.state.held_messages(&repo).map_err(|err| capnp_err(&err))?;
         let mut out = results.get().init_messages(list_len(held.len()));
         for (i, (msg, held_at)) in (0..).zip(&held) {
             write_held_message(out.reborrow().get(i), msg, *held_at);

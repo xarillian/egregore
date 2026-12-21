@@ -576,12 +576,6 @@ pub(super) struct RestCreatedIssue {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct RestBranchPr {
-    pub(super) state: String,
-    pub(super) merged_at: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 pub(super) struct RestBranchPullRequest {
     pub(super) number: u64,
     pub(super) state: String,

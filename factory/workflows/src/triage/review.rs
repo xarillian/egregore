@@ -15,7 +15,8 @@ use egregore_factory_rules::guardrails::{covered_paths, listed_patterns};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     CiRun, ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueEvent, IssueId,
-    IssueTracker, LedgerStore, OverrideRecord, PullRequest, PullRequestOrigin, RuleRunner,
+    IssueTracker, LedgerStore, OverrideRecord, PullRequest, PullRequestOrigin, RepoId, RuleRunner, TriageVerdict,
+    TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::classifiers::{
     ClassifierScore, ReviewClassifier, choice_questions, load_lints, load_review_classifiers, score_review_answers,
@@ -26,7 +27,7 @@ use egregore_factory_rules::triage::review_rules::{
 };
 use egregore_factory_rules::triage::summary::{ReviewClassifierSummary, ReviewJudgement, render_summary};
 
-use super::{VerdictRecord, classified_issue, record_verdict};
+use super::{classified_issue, record_verdict};
 
 use crate::change::{WorkingChange, working_change};
 use crate::lint::{judge_lints, lints_need_a_model};
@@ -629,9 +630,8 @@ fn publish_verdict(
     verdict: &ReviewVerdict,
     size_limit: Option<NonZeroUsize>,
 ) -> Result<CheckConclusion> {
-    let repo_label = deps.forge.repo_id().to_string();
     if let ReviewVerdict::SignedOff(sign_off) = verdict {
-        record_override(deps.ledger, &repo_label, pr, *sign_off)?;
+        record_override(deps.ledger, deps.forge.repo_id(), pr, *sign_off)?;
     }
     let conclusion = verdict.conclusion();
     let reasons = verdict.hold_reasons();
@@ -654,7 +654,7 @@ fn publish_verdict(
         CheckConclusion::ActionRequired => hold_pull_request(deps.forge, pr, publish).map_err(Error::Forge)?,
     }
     let reason_strings: Vec<String> = reasons.iter().map(|r| r.reason.clone()).collect();
-    record_review_verdict(deps, pr, conclusion, &reason_strings, &verdict.held_classifiers())?;
+    record_review_verdict(deps, pr, conclusion, reason_strings, verdict.held_classifiers())?;
     Ok(conclusion)
 }
 
@@ -663,44 +663,36 @@ fn record_review_verdict(
     deps: &ReviewDeps<'_>,
     pr: &PullRequest,
     conclusion: CheckConclusion,
-    reasons: &[String],
-    classifiers: &[String],
+    reasons: Vec<String>,
+    classifiers: Vec<String>,
 ) -> Result<()> {
     record_verdict(
         deps.ledger,
-        &VerdictRecord {
-            kind: "review",
-            repo: &deps.forge.repo_id().to_string(),
-            target_number: pr.number,
-            head_sha: Some(&pr.head_sha),
-            verdict: conclusion.as_str(),
+        &TriageVerdictRecord {
+            repo: deps.forge.repo_id().clone(),
+            verdict: TriageVerdict::Review { number: pr.number, head_sha: pr.head_sha.clone(), conclusion },
             reasons,
             classifiers,
         },
     )
 }
 
-fn record_override(
-    ledger: Option<&dyn LedgerStore>,
-    repo_label: &str,
-    pr: &PullRequest,
-    sign_off: SignOff,
-) -> Result<()> {
+fn record_override(ledger: Option<&dyn LedgerStore>, repo: &RepoId, pr: &PullRequest, sign_off: SignOff) -> Result<()> {
     let Some(ledger) = ledger else {
         return Ok(());
     };
-    let Some(held_json) = ledger.held_classifiers_for_sha(repo_label, pr.number, &pr.head_sha)? else {
+    let Some(classifiers) = ledger.held_classifiers_for_sha(repo, pr.number, &pr.head_sha)? else {
         return Ok(());
     };
     let method = match sign_off {
         SignOff::ApprovedByMaintainer => "approval",
     };
     ledger.record_override(&OverrideRecord {
-        repo: repo_label.to_owned(),
+        repo: repo.clone(),
         pr_number: pr.number,
         head_sha: pr.head_sha.clone(),
         method: method.to_owned(),
-        classifiers_json: held_json,
+        classifiers,
     })
 }
 
@@ -734,7 +726,7 @@ fn publish_classifier_failure(
     if let Err(hold_err) = held {
         return Error::Forge(format!("{failure}; {hold_err}"));
     }
-    match record_review_verdict(deps, pr, CheckConclusion::ActionRequired, &[reason.reason], &[]) {
+    match record_review_verdict(deps, pr, CheckConclusion::ActionRequired, vec![reason.reason], Vec::new()) {
         Ok(()) => failure,
         Err(ledger_err) => {
             Error::Database(format!("{failure}; recording the hold in the ledger also failed: {ledger_err}"))

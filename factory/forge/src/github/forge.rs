@@ -6,8 +6,8 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, WatchedTargets,
+    JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft,
+    RemoteLabel, RepoId, RequiredCheck, WatchedTargets,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
@@ -65,6 +65,10 @@ impl CodeForge for GitHubAdapter {
         let open_path = format!("{}/pulls?state=open&per_page=100", self.repo_path());
         let open_prs: Vec<RestPrSummary> = self.rest_get(&open_path)?;
         Ok(open_prs.into_iter().find(|pr| pr.head.sha == sha).map(|pr| pr.number))
+    }
+
+    fn dispatch_review_triage(&self, _number: u64, _head_sha: &str, _default_branch: &str) -> Result<()> {
+        Err(Error::Forge("GitHub starts review triage from its own workflow events".to_owned()))
     }
 
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
@@ -145,20 +149,6 @@ impl CodeForge for GitHubAdapter {
             logs.push(JobLog { job_name: job.name, tail: job_log::tail(&raw, JOB_LOG_TAIL_MAX_CHARS) });
         }
         Ok(logs)
-    }
-
-    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let prs: Vec<RestBranchPr> = self.pulls_for_branch(branch)?;
-        if prs.iter().any(|pr| pr.state == "open") {
-            return Ok(PullRequestBranchState::Open);
-        }
-        if let Some(first) = prs.into_iter().next() {
-            if first.merged_at.is_some() {
-                return Ok(PullRequestBranchState::Merged);
-            }
-            return Ok(PullRequestBranchState::Closed);
-        }
-        Ok(PullRequestBranchState::None)
     }
 
     fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {

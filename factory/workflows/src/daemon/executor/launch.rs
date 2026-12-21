@@ -476,14 +476,14 @@ fn agent_terminal(spec: &AgentLaunchSpec, address: &str) -> AgentTerminal {
 
 fn run_record(spec: &AgentLaunchSpec, issue_id: &IssueId, started_at: u64) -> RunRecord {
     RunRecord {
-        repo: spec.repo.to_string(),
+        repo: spec.repo.clone(),
         issue_number: issue_id.telemetry_number(),
         harness: spec.harness.clone(),
         model: spec.model.clone(),
         effort: spec.effort.clone(),
         worktree: spec.worktree.display().to_string(),
         branch: spec.branch.clone(),
-        started_at: started_at.to_string(),
+        started_at,
     }
 }
 

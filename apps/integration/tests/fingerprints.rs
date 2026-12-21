@@ -10,11 +10,10 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, WorktreeManager};
-use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::pickup_fakes::{self, FakeIssue};
 use support::{
@@ -94,7 +93,7 @@ esac
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        Ok(run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, ReadPolicy::Strict, 14, 1_796_602_200)?)
+        Ok(run_pass(&config, &projects, &deps, 14, 1_796_602_200, &PassContext::default())?)
     }
 
     fn launches(&self) -> TestResult<String> {

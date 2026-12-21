@@ -10,14 +10,13 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_factory_rules::error::Result as EgregoreResult;
 use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierBackend, ClassifierUsage, DaemonPollingState, IssueId,
     LedgerStore as _, RepoId,
 };
 use egregore_factory_workflows::daemon::{
-    DaemonDeps, DecisionModel, PassSummary, ProjectHandle, ReadPolicy, run_pass_with,
+    DaemonDeps, DecisionModel, PassContext, PassSummary, ProjectHandle, run_pass,
 };
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
@@ -89,7 +88,7 @@ impl Factory {
             log: &log,
             decision_model,
         };
-        Ok(run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, ReadPolicy::Strict, 14, NOW)?)
+        Ok(run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?)
     }
 
     fn requests(&self) -> Vec<RecordedRequest> {

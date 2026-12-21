@@ -1,8 +1,8 @@
 use rusqlite::{OptionalExtension as _, params};
 
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{BranchUpdate, DaemonPollingState, RepoId, StackedBase};
+use egregore_factory_rules::ports::{Approval, BranchUpdate, DaemonPollingState, RepoId, StackedBase};
 
 use super::{DbResult as _, SqliteLedger, epoch_to_sql, pr_number_from_sql, pr_number_param, sql_to_epoch};
 
@@ -11,7 +11,7 @@ impl SqliteLedger {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM daemon_actions WHERE kind = ?1 AND subject = ?2 AND event = ?3)",
-                params![key.kind, key.subject, key.event],
+                params![effect_kind_label(key.kind), key.subject, key.event],
                 |r| r.get(0),
             )
             .db()
@@ -22,21 +22,22 @@ impl SqliteLedger {
         self.conn
             .execute(
                 "INSERT OR IGNORE INTO daemon_actions (kind, subject, event, applied_at) VALUES (?1, ?2, ?3, ?4)",
-                params![key.kind, key.subject, key.event, applied_at],
+                params![effect_kind_label(key.kind), key.subject, key.event, applied_at],
             )
             .db()?;
         Ok(())
     }
 
-    pub(crate) fn do_applied_effects(&self, kind: &str, subject: &str) -> Result<Vec<AppliedEffect>> {
+    pub(crate) fn do_applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT event, applied_at FROM daemon_actions WHERE kind = ?1 AND subject = ?2 ORDER BY applied_at, event",
             )
             .db()?;
-        let rows =
-            stmt.query_map(params![kind, subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).db()?;
+        let rows = stmt
+            .query_map(params![effect_kind_label(kind), subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .db()?;
         let mut effects = Vec::new();
         for row in rows {
             let (event, applied_at) = row.db()?;
@@ -45,12 +46,12 @@ impl SqliteLedger {
         Ok(effects)
     }
 
-    pub(crate) fn do_count_effects(&self, kind: &str, subject: &str) -> Result<u64> {
+    pub(crate) fn do_count_effects(&self, kind: EffectKind, subject: &str) -> Result<u64> {
         let count: i64 = self
             .conn
             .query_row(
                 "SELECT COUNT(*) FROM daemon_actions WHERE kind = ?1 AND subject = ?2",
-                params![kind, subject],
+                params![effect_kind_label(kind), subject],
                 |r| r.get(0),
             )
             .db()?;
@@ -72,7 +73,7 @@ impl SqliteLedger {
                     update.old_head_sha,
                     update.default_tip_sha,
                     epoch_to_sql(update.updated_at)?,
-                    i64::from(update.was_approved)
+                    approval_to_sql(update.prior_approval)
                 ],
             )
             .db()?;
@@ -110,7 +111,7 @@ impl SqliteLedger {
                 old_head_sha,
                 default_tip_sha,
                 updated_at: sql_to_epoch(at)?,
-                was_approved: approved != 0,
+                prior_approval: approval_from_sql(approved),
             })
         })
         .collect()
@@ -147,7 +148,7 @@ impl SqliteLedger {
         .collect()
     }
 
-    pub(crate) fn do_effects_of_kind(&self, kind: &str) -> Result<Vec<RecordedEffect>> {
+    pub(crate) fn do_effects_of_kind(&self, kind: EffectKind) -> Result<Vec<RecordedEffect>> {
         let mut stmt = self
             .conn
             .prepare(
@@ -156,7 +157,9 @@ impl SqliteLedger {
             )
             .db()?;
         let rows = stmt
-            .query_map(params![kind], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+            .query_map(params![effect_kind_label(kind)], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })
             .db()?;
         let mut effects = Vec::new();
         for row in rows {
@@ -190,4 +193,47 @@ impl SqliteLedger {
             .db()?;
         Ok(())
     }
+}
+
+/// Returns the `daemon_actions.kind` label `kind` is stored under. The labels key effects recorded by earlier releases,
+/// so they never change.
+const fn effect_kind_label(kind: EffectKind) -> &'static str {
+    match kind {
+        EffectKind::AeonLaunch => "aeon-launch",
+        EffectKind::AeonWatch => "aeon-watch",
+        EffectKind::BranchUpdateNotice => "branch-update-notice",
+        EffectKind::Claim => "claim",
+        EffectKind::Comment => "comment",
+        EffectKind::Conflict => "conflict",
+        EffectKind::Handover => "handover",
+        EffectKind::Launch => "launch",
+        EffectKind::Merge => "merge",
+        EffectKind::Nudge => "nudge",
+        EffectKind::Pause => "pause",
+        EffectKind::ReapprovalNotice => "reapproval-notice",
+        EffectKind::Release => "release",
+        EffectKind::RemoveWorktree => "remove-worktree",
+        EffectKind::Reopen => "reopen",
+        EffectKind::Repair => "repair",
+        EffectKind::Return => "return",
+        EffectKind::SpecReviewRequest => "spec-review-request",
+        EffectKind::Stack => "stack",
+        EffectKind::Stop => "stop",
+        EffectKind::TriageDispatch => "triage-dispatch",
+        EffectKind::TriageRun => "triage-run",
+        EffectKind::UpdateBranch => "update-branch",
+        EffectKind::UsageLimit => "usage-limit",
+    }
+}
+
+/// Stores `approval` in the `branch_updates.was_approved` column.
+fn approval_to_sql(approval: Approval) -> i64 {
+    match approval {
+        Approval::None => 0,
+        Approval::Maintainer => 1,
+    }
+}
+
+fn approval_from_sql(was_approved: i64) -> Approval {
+    if was_approved == 0 { Approval::None } else { Approval::Maintainer }
 }

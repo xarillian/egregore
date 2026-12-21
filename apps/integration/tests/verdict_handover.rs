@@ -13,7 +13,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId};
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
@@ -133,7 +133,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass(&config, &projects, &deps, 14, 1_796_385_600)?;
+        run_pass(&config, &projects, &deps, 14, 1_796_385_600, &PassContext::default())?;
         Ok(())
     }
 
@@ -181,7 +181,7 @@ fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
-        ("GET", p) if p.contains("/pulls?head=") => (200, serde_json::json!([{ "state": "open", "merged_at": null }]).to_string()),
+        ("GET", p) if p.contains("/pulls?head=") => (200, serde_json::json!([{ "number": 7, "state": "open", "merged_at": null, "base": { "ref": "main" } }]).to_string()),
         ("GET", "/repos/acme/app/pulls?state=open&per_page=50") => (
             200,
             serde_json::json!([{ "number": 106, "head": { "sha": HEAD_SHA, "ref": HEAD_BRANCH } }]).to_string(),
@@ -318,7 +318,7 @@ fn a_changed_verdict_waits_while_another_agent_holds_the_only_slot_and_goes_out_
     factory.pass(&ledger)?;
 
     assert_eq!(factory.sends()?, Vec::<String>::new());
-    assert_eq!(ledger.handed_over_verdict("acme/app", 106, HEAD_SHA)?, None);
+    assert_eq!(ledger.handed_over_verdict(&RepoId::parse("acme/app")?, 106, HEAD_SHA)?, None);
     let messages = factory.log_messages()?;
     assert!(
         messages.iter().any(|m| m

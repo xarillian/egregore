@@ -14,12 +14,6 @@ use crate::error::{Error, Result};
 /// Default interval in minutes between aeon factory watch passes.
 pub const DEFAULT_WATCH_MINUTES: u64 = 15;
 
-/// Effect kind recording when an aeon terminal launched, or when the daemon first saw it.
-pub const AEON_LAUNCH: &str = "aeon-launch";
-
-/// Effect kind recording a watch prompt the daemon sent the aeon.
-pub const AEON_WATCH: &str = "aeon-watch";
-
 /// Concrete `(harness, model, mode)` candidate considered when launching the aeon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AeonModelCandidate {

@@ -429,10 +429,9 @@ impl<'a> WorldView<'a> {
     /// an update still unheard by the agent moved the head, or an earlier pass posted a re-approval notice for it.
     #[must_use]
     pub fn awaits_reapproval(&self, repo: &RepoId, pr: &OpenPullRequest) -> bool {
-        let unheard_update = self
-            .pending_branch_updates(repo)
-            .iter()
-            .any(|update| update.pr_number == pr.number && update.was_approved && update.old_head_sha != pr.head_sha);
+        let unheard_update = self.pending_branch_updates(repo).iter().any(|update| {
+            update.pr_number == pr.number && update.prior_approval.is_maintainer() && update.old_head_sha != pr.head_sha
+        });
         unheard_update || self.ledger.reapproval_heads.contains(&(repo.clone(), pr.number, pr.head_sha.clone()))
     }
 

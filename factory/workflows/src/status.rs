@@ -189,11 +189,8 @@ fn pickup_line(project: &ProjectWorld, config: &ProjectConfig) -> Option<PickupL
 }
 
 fn held_messages(project: &ProjectWorld, now_epoch_secs: u64, deps: &DaemonDeps<'_>) -> Result<Vec<WaitingMessage>> {
-    let held = deps.check(
-        Some(&project.repo),
-        "read held messages",
-        deps.runtime_state.held_messages(&project.repo.to_string()),
-    )?;
+    let held =
+        deps.check(Some(&project.repo), "read held messages", deps.runtime_state.held_messages(&project.repo))?;
     Ok(held
         .into_iter()
         .map(|(message, held_at)| WaitingMessage { message, held_secs: now_epoch_secs.saturating_sub(held_at) })

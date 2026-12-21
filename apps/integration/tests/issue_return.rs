@@ -13,7 +13,7 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, IssueReturn, Reconciler};
 use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, MirrorStore, ProjectMirrorState, RepoId};
-use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -169,7 +169,8 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        let summary = run_pass_with(&config, &projects, &deps, reconcilers, ReadPolicy::Strict, 14, NOW)?;
+        let summary =
+            run_pass(&config, &projects, &deps, 14, NOW, &PassContext { reconcilers, ..PassContext::default() })?;
         let calls = self.server.requests().iter().skip(before).filter_map(stage_call).collect();
         Ok((summary, calls))
     }

@@ -27,7 +27,7 @@ use egregore_factory_rules::ports::{
     TerminalActivity, TerminalInfo,
 };
 use egregore_factory_rules::strata::StrataModel;
-use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass_with_context};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TestDaemonLog as DaemonLogWriter;
@@ -426,7 +426,7 @@ fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResul
     };
     let ctx = PassContext { daemon_cwd: Some(&machine.dir.path), ..PassContext::default() };
 
-    let refusal = run_pass_with_context(&config, &[], &deps, 14, 10_000, &ctx).expect_err("refused").to_string();
+    let refusal = run_pass(&config, &[], &deps, 14, 10_000, &ctx).expect_err("refused").to_string();
 
     assert!(refusal.contains("did not serve"), "{refusal}");
     let messages = logged_messages(&machine.dir.path)?;

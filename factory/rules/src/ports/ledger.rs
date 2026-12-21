@@ -3,32 +3,49 @@
 use std::collections::BTreeMap;
 
 use crate::config::TrackerKind;
-use crate::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
+use crate::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
 use crate::error::Result;
 use crate::fingerprint::Fingerprint;
+use crate::triage::review_rules::CheckConclusion;
 
 use super::{BranchUpdate, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StatusVerdict};
 
 /// Triage verdict persisted for analytics and override tracking.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriageVerdictRecord {
-    pub kind: String,
-    pub repo: String,
-    pub target_number: u64,
-    pub head_sha: Option<String>,
-    pub verdict: String,
-    pub reasons_json: String,
-    pub classifiers_json: String,
+    pub repo: RepoId,
+    pub verdict: TriageVerdict,
+    /// Why the triage held its target, empty when the target passed.
+    pub reasons: Vec<String>,
+    /// Names of the classifiers that held the target.
+    pub classifiers: Vec<String>,
+}
+
+/// What a triage decided, and about which target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TriageVerdict {
+    /// Issue triage judged the issue whose telemetry number is `number`.
+    Issue { number: u64, readiness: IssueReadiness },
+    /// Review triage concluded on pull request `number` at `head_sha`.
+    Review { number: u64, head_sha: String, conclusion: CheckConclusion },
+}
+
+/// Whether issue triage found an issue ready for an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueReadiness {
+    Ready,
+    NotReady,
 }
 
 /// Maintainer override recorded when a held head SHA is later approved.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverrideRecord {
-    pub repo: String,
+    pub repo: RepoId,
     pub pr_number: u64,
     pub head_sha: String,
     pub method: String,
-    pub classifiers_json: String,
+    /// Names of the classifiers that held the head the maintainer approved.
+    pub classifiers: Vec<String>,
 }
 
 /// Per-classifier hold and override counts reported by `egregore tally`.
@@ -116,16 +133,17 @@ pub struct DigestSnapshot {
 }
 
 /// Dispatched coding run recorded in SQLite.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecord {
-    pub repo: String,
+    pub repo: RepoId,
     pub issue_number: u64,
     pub harness: String,
     pub model: String,
     pub effort: String,
     pub worktree: String,
     pub branch: String,
-    pub started_at: String,
+    /// When the run started (Unix epoch seconds).
+    pub started_at: u64,
 }
 
 /// Issue an implementing agent closed as already solved, recorded against the claim episode and branch it ran on.
@@ -154,12 +172,13 @@ pub trait LedgerStore {
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn record_override(&self, record: &OverrideRecord) -> Result<()>;
 
-    /// Returns stored failed classifier names for the latest `action_required` verdict on `head_sha`.
+    /// Returns the names of the classifiers that held the latest `action_required` verdict on `head_sha`, or `None`
+    /// when review triage never held it.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn held_classifiers_for_sha(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<Option<String>>;
+    /// Returns [`crate::error::Error::Database`] on query failure or a stored classifier list that does not parse.
+    fn held_classifiers_for_sha(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<Option<Vec<String>>>;
 
     /// Aggregates hold and override counts per `(repo, classifier)`.
     ///
@@ -194,20 +213,21 @@ pub trait LedgerStore {
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
-    fn ci_repair_attempts(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<u32>;
+    fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32>;
 
-    /// Records a CI repair dispatch attempt and returns the updated attempt count.
+    /// Records a CI repair dispatch attempt for `workflow_name` failing at `failed_at` (Unix epoch seconds) and returns
+    /// the updated attempt count.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn record_ci_repair_attempt(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
         workflow_name: &str,
-        failed_at: &str,
+        failed_at: u64,
     ) -> Result<u32>;
 
     /// Returns the commit status verdict last handed to the implementing agent for `(repo, pr_number, head_sha)`.
@@ -215,7 +235,7 @@ pub trait LedgerStore {
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
-    fn handed_over_verdict(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>>;
+    fn handed_over_verdict(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>>;
 
     /// Records `verdict` as handed to the implementing agent for `(repo, pr_number, head_sha)`, replacing the last one.
     ///
@@ -224,7 +244,7 @@ pub trait LedgerStore {
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn record_handed_over_verdict(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
         verdict: &StatusVerdict,
@@ -263,14 +283,14 @@ pub trait LedgerStore {
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
-    fn applied_effects(&self, kind: &str, subject: &str) -> Result<Vec<AppliedEffect>>;
+    fn applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>>;
 
     /// Counts the applied effects of `kind` on `subject` across every event.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
-    fn count_effects(&self, kind: &str, subject: &str) -> Result<u64>;
+    fn count_effects(&self, kind: EffectKind, subject: &str) -> Result<u64>;
 
     /// Records that the daemon asked the forge to bring the default branch into a pull request in `repo`.
     ///
@@ -348,25 +368,21 @@ pub trait LedgerStore {
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
-    fn effects_of_kind(&self, kind: &str) -> Result<Vec<RecordedEffect>>;
+    fn effects_of_kind(&self, kind: EffectKind) -> Result<Vec<RecordedEffect>>;
 
     /// Returns whether the daemon is currently set to poll trackers or stay paused in standby.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
-    fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
-        Ok(DaemonPollingState::Polling)
-    }
+    fn daemon_polling_state(&self) -> Result<DaemonPollingState>;
 
     /// Sets whether the daemon polls trackers or stays paused in standby, recording `updated_at` (Unix epoch seconds).
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on write failure.
-    fn set_daemon_polling_state(&self, _state: DaemonPollingState, _updated_at: u64) -> Result<()> {
-        Ok(())
-    }
+    fn set_daemon_polling_state(&self, state: DaemonPollingState, updated_at: u64) -> Result<()>;
 }
 
 /// Pure-RAM store holding per-repository mirror cursors and observed pull requests.

@@ -6,16 +6,13 @@
 //! it pulls before it pushes again.
 
 use crate::config::ForgeKind;
-use crate::daemon::effect::{EffectKey, Intent, MessagePurpose, PriorApproval, pr_subject};
+use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
 use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
-use crate::ports::{BranchUpdate, HeadCi, MergeBasis, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
+use crate::ports::{Approval, BranchUpdate, HeadCi, MergeBasis, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 use crate::template::fill;
-
-/// Effect kind recording that an agent heard of, or had no agent to hear of, a branch update.
-pub const BRANCH_UPDATE_NOTICE: &str = "branch-update-notice";
 
 /// Returns whether `pr` may merge into `default_branch` once its head is built on the tip: it targets the default
 /// branch, `Review triage` (created by a trusted CI actor) and CI both passed on its head, no review thread waits for
@@ -37,7 +34,7 @@ pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: For
 #[must_use]
 pub fn notice_key(repo: &RepoId, pr_number: u64, old_head_sha: &str) -> EffectKey {
     EffectKey {
-        kind: BRANCH_UPDATE_NOTICE,
+        kind: EffectKind::BranchUpdateNotice,
         subject: pr_subject(repo, pr_number),
         event: format!("from {old_head_sha}"),
     }
@@ -127,9 +124,9 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
         Some(Intent::merge_pull_request(repo, next.number, head_sha, method, basis))
     } else {
         let prior = if next.review_triage.as_ref().is_some_and(StatusVerdict::is_maintainer_approval) {
-            PriorApproval::Maintainer
+            Approval::Maintainer
         } else {
-            PriorApproval::None
+            Approval::None
         };
         Some(Intent::update_branch(repo, next.number, head_sha, merge_state.default_tip.clone(), prior))
     }
@@ -178,7 +175,7 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
         else {
             continue;
         };
-        if update.was_approved {
+        if update.prior_approval.is_maintainer() {
             intents.push(Intent::notify_reapproval_needed(
                 project.repo.clone(),
                 pr.number,
@@ -219,7 +216,7 @@ mod tests {
     use super::{BranchUpdateNotice, MergeQueue, format_branch_update_message, notice_key};
     use crate::config::{AutoMergeMode, ForgeKind, MergeMethod, TrackerKind};
     use crate::daemon::DaemonConfig;
-    use crate::daemon::effect::{Effect, Intent, MessagePurpose, PriorApproval};
+    use crate::daemon::effect::{Effect, EffectKind, Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::HoldReason;
     use crate::daemon::world::testing::fingerprint_factory_work;
@@ -372,7 +369,7 @@ mod tests {
     }
 
     fn update(number: u64) -> Intent {
-        Intent::update_branch(repo(), number, format!("sha-{number}"), TIP.to_owned(), PriorApproval::None)
+        Intent::update_branch(repo(), number, format!("sha-{number}"), TIP.to_owned(), Approval::None)
     }
 
     #[test]
@@ -390,7 +387,7 @@ mod tests {
             }
         );
         let key = intents[0].key.as_ref().expect("a merge is keyed");
-        assert_eq!((key.kind, key.event.as_str()), ("merge", "sha-7"));
+        assert_eq!((key.kind, key.event.as_str()), (EffectKind::Merge, "sha-7"));
     }
 
     #[test]
@@ -404,11 +401,11 @@ mod tests {
                 pr_number: 7,
                 head_sha: "sha-7".to_owned(),
                 default_tip: TIP.to_owned(),
-                prior_approval: PriorApproval::None,
+                prior_approval: Approval::None,
             }
         );
         let key = intents[0].key.as_ref().expect("an update is keyed");
-        assert_eq!((key.kind, key.event.as_str()), ("update-branch", "sha-7 onto tip-sha"));
+        assert_eq!((key.kind, key.event.as_str()), (EffectKind::UpdateBranch, "sha-7 onto tip-sha"));
     }
 
     #[test]
@@ -509,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn updating_an_approved_branch_marks_was_approved_and_requests_reapproval_when_new_head_lands() {
+    fn updating_an_approved_branch_records_its_approval_and_requests_reapproval_when_new_head_lands() {
         let approved = OpenPullRequest {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
@@ -521,7 +518,7 @@ mod tests {
         let intents = step(project(vec![approved], &[]));
         assert_eq!(
             intents,
-            [Intent::update_branch(repo(), 7, "sha-7".to_owned(), TIP.to_owned(), PriorApproval::Maintainer)]
+            [Intent::update_branch(repo(), 7, "sha-7".to_owned(), TIP.to_owned(), Approval::Maintainer)]
         );
 
         let approved_update = BranchUpdate {
@@ -529,7 +526,7 @@ mod tests {
             old_head_sha: "sha-old".to_owned(),
             default_tip_sha: TIP.to_owned(),
             updated_at: 900,
-            was_approved: true,
+            prior_approval: Approval::Maintainer,
         };
         let ledger = LedgerSnapshot {
             pending_branch_updates: BTreeMap::from([(repo(), vec![approved_update])]),
@@ -602,7 +599,7 @@ mod tests {
             old_head_sha: old_head_sha.to_owned(),
             default_tip_sha: default_tip.to_owned(),
             updated_at: 900,
-            was_approved: false,
+            prior_approval: Approval::None,
         };
         LedgerSnapshot { pending_branch_updates: BTreeMap::from([(repo(), vec![update])]), ..LedgerSnapshot::default() }
     }

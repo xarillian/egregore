@@ -5,7 +5,7 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::config::{ForgeKind, MergeMethod};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::labels::LabelSpec;
 use crate::triage::review_rules::{CheckConclusion, SignOff};
 
@@ -37,6 +37,19 @@ pub enum PullRequestBranchState {
     Merged,
     Closed,
     None,
+}
+
+impl PullRequestBranchState {
+    /// Returns the state of a branch whose open, or else newest, pull request is `pull_request`.
+    #[must_use]
+    pub const fn of(pull_request: Option<&BranchPullRequest>) -> Self {
+        match pull_request {
+            None => Self::None,
+            Some(BranchPullRequest { state: BranchPullRequestState::Open, .. }) => Self::Open,
+            Some(BranchPullRequest { state: BranchPullRequestState::Merged { .. }, .. }) => Self::Merged,
+            Some(BranchPullRequest { state: BranchPullRequestState::Closed, .. }) => Self::Closed,
+        }
+    }
 }
 
 /// Newest pull request whose head is a branch, preferring an open one.
@@ -383,8 +396,8 @@ pub struct BranchUpdate {
     /// Default branch tip the update brought in.
     pub default_tip_sha: String,
     pub updated_at: u64,
-    /// Whether `old_head_sha` was signed off by maintainer approval, which the new head invalidates.
-    pub was_approved: bool,
+    /// Maintainer sign-off on `old_head_sha`, which the new head invalidates.
+    pub prior_approval: Approval,
 }
 
 /// Pull or merge request closed or merged since the previous mirror cursor.
@@ -567,9 +580,7 @@ pub trait CodeForge: Sync {
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
-    fn dispatch_review_triage(&self, _number: u64, _head_sha: &str, _default_branch: &str) -> Result<()> {
-        Err(Error::Forge("this forge starts review triage from its own events".to_owned()))
-    }
+    fn dispatch_review_triage(&self, number: u64, head_sha: &str, default_branch: &str) -> Result<()>;
 
     /// Lists reviews on pull request `number`.
     ///
@@ -623,16 +634,7 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] when the run's jobs or a failed job's
     /// log cannot be read.
-    fn failed_job_logs(&self, _run_id: u64) -> Result<Vec<JobLog>> {
-        Ok(Vec::new())
-    }
-
-    /// Returns the state of pull requests for `branch`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
-    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
+    fn failed_job_logs(&self, run_id: u64) -> Result<Vec<JobLog>>;
 
     /// Returns the open pull request whose head is `branch`, or else the newest one, or `None` when there is none.
     ///

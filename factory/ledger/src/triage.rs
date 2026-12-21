@@ -3,26 +3,28 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension as _, params};
 
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{ClassifierOverrideStat, OverrideRecord, StatusVerdict, TriageVerdictRecord};
+use egregore_factory_rules::ports::{
+    ClassifierOverrideStat, IssueReadiness, OverrideRecord, RepoId, StatusVerdict, TriageVerdict, TriageVerdictRecord,
+};
+use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
 use super::{DbResult as _, SqliteLedger, pr_number_param};
 
 impl SqliteLedger {
     pub(crate) fn do_record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()> {
-        let target_number = i64::try_from(record.target_number)
-            .map_err(|err| Error::Validation(format!("target number out of range: {err}")))?;
+        let (kind, target_number, head_sha, verdict) = verdict_columns(&record.verdict);
         self.conn
             .execute(
                 "INSERT INTO triage_verdicts (kind, repo, target_number, head_sha, verdict, reasons_json, classifiers_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
-                    record.kind,
-                    record.repo,
-                    target_number,
-                    record.head_sha,
-                    record.verdict,
-                    record.reasons_json,
-                    record.classifiers_json,
+                    kind,
+                    record.repo.to_string(),
+                    pr_number_param(target_number)?,
+                    head_sha,
+                    verdict,
+                    encode_names(&record.reasons)?,
+                    encode_names(&record.classifiers)?,
                 ],
             )
             .db()?;
@@ -35,11 +37,11 @@ impl SqliteLedger {
                 "INSERT OR IGNORE INTO overrides (repo, pr_number, head_sha, method, classifiers_json)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
-                    record.repo,
+                    record.repo.to_string(),
                     pr_number_param(record.pr_number)?,
                     record.head_sha,
                     record.method,
-                    record.classifiers_json
+                    encode_names(&record.classifiers)?
                 ],
             )
             .db()?;
@@ -48,22 +50,24 @@ impl SqliteLedger {
 
     pub(crate) fn do_held_classifiers_for_sha(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
-    ) -> Result<Option<String>> {
-        self.conn
+    ) -> Result<Option<Vec<String>>> {
+        let held: Option<String> = self
+            .conn
             .query_row(
                 "SELECT classifiers_json
                  FROM triage_verdicts
                  WHERE kind = 'review' AND repo = ?1 AND target_number = ?2 AND head_sha = ?3 AND verdict = 'action_required'
                  ORDER BY id DESC
                  LIMIT 1",
-                params![repo, pr_number_param(pr_number)?, head_sha],
+                params![repo.to_string(), pr_number_param(pr_number)?, head_sha],
                 |r| r.get(0),
             )
             .optional()
-            .db()
+            .db()?;
+        held.map(|raw| decode_names(&raw, "triage_verdicts")).transpose()
     }
 
     pub(crate) fn do_classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>> {
@@ -102,23 +106,21 @@ impl SqliteLedger {
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).db()?;
         rows.map(|row| {
             let (repo, raw_json) = row.db()?;
-            let held = serde_json::from_str(&raw_json)
-                .map_err(|err| Error::Database(format!("corrupt classifiers_json in {table}: {err}")))?;
-            Ok((repo, held))
+            Ok((repo, decode_names(&raw_json, table)?))
         })
         .collect()
     }
 
     pub(crate) fn do_handed_over_verdict(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
     ) -> Result<Option<StatusVerdict>> {
         self.conn
             .query_row(
                 "SELECT state, description, creator FROM verdict_handovers WHERE repo = ?1 AND pr_number = ?2 AND head_sha = ?3",
-                params![repo, pr_number_param(pr_number)?, head_sha],
+                params![repo.to_string(), pr_number_param(pr_number)?, head_sha],
                 |r| Ok(StatusVerdict { state: r.get(0)?, description: r.get(1)?, creator: r.get(2)? }),
             )
             .optional()
@@ -127,7 +129,7 @@ impl SqliteLedger {
 
     pub(crate) fn do_record_handed_over_verdict(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
         verdict: &StatusVerdict,
@@ -142,7 +144,7 @@ impl SqliteLedger {
                      creator = excluded.creator,
                      handed_over_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
                 params![
-                    repo,
+                    repo.to_string(),
                     pr_number_param(pr_number)?,
                     head_sha,
                     verdict.state,
@@ -153,4 +155,34 @@ impl SqliteLedger {
             .db()?;
         Ok(())
     }
+}
+
+/// Returns the `kind`, `target_number`, `head_sha`, and `verdict` columns `verdict` is stored as.
+fn verdict_columns(verdict: &TriageVerdict) -> (&'static str, u64, Option<&str>, &'static str) {
+    match verdict {
+        TriageVerdict::Issue { number, readiness } => {
+            let readiness = match readiness {
+                IssueReadiness::Ready => "ready",
+                IssueReadiness::NotReady => "not_ready",
+            };
+            ("issue", *number, None, readiness)
+        }
+        TriageVerdict::Review { number, head_sha, conclusion } => {
+            let conclusion = match conclusion {
+                CheckConclusion::Success => "success",
+                CheckConclusion::ActionRequired => "action_required",
+            };
+            ("review", *number, Some(head_sha), conclusion)
+        }
+    }
+}
+
+/// Encodes reason or classifier `names` as the JSON array a `*_json` column holds.
+fn encode_names(names: &[String]) -> Result<String> {
+    serde_json::to_string(names).map_err(|err| Error::Database(format!("JSON error: {err}")))
+}
+
+/// Decodes the JSON array of names a `*_json` column of `table` holds.
+fn decode_names(raw: &str, table: &str) -> Result<Vec<String>> {
+    serde_json::from_str(raw).map_err(|err| Error::Database(format!("corrupt classifiers_json in {table}: {err}")))
 }
