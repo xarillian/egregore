@@ -3,11 +3,11 @@
 mod live;
 
 use std::env;
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
@@ -211,6 +211,8 @@ fn name_aeon(startup: &mut Steps<'_>, herdr: &HerdrAdapter) -> Result<()> {
 const STRATA_TENDING_INTERVAL: Duration = Duration::from_secs(60);
 /// How often a paused daemon checks whether polling has resumed.
 const STANDBY_STEP: Duration = Duration::from_secs(2);
+/// How often a stopping daemon checks that the interface's terminal is still open.
+const INTERFACE_CHECK: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy)]
 enum RunMode {
@@ -407,10 +409,13 @@ fn run_foreground(
             let kept = scope.spawn(|| {
                 keeper.keep(STRATA_TENDING_INTERVAL, |duration| shutdown.sleep(duration), || !shutdown.requested());
             });
-            let watched = startup.into_interface().map(|ui| {
-                let (paths, shutdown, op_sender) = (paths.clone(), &shutdown, sender.clone());
-                scope.spawn(move || watch(ui, &started, &updates, &CliOperator::new(paths, op_sender), shutdown))
-            });
+            let watched = startup
+                .into_interface()
+                .map(|ui| {
+                    let operator = CliOperator::new(paths.clone(), sender.clone());
+                    spawn_interface(ui, started, updates, operator, shutdown.clone())
+                })
+                .transpose()?;
             let fed = watched.is_some().then(|| scope.spawn(|| feed(&paths, &sender, &shutdown)));
             let log_sub = watched
                 .is_some()
@@ -446,7 +451,7 @@ fn run_foreground(
                 fed.join().map_err(|_panic| joined("feeds the interface"))?;
             }
             if let Some(watched) = watched {
-                watched.join().map_err(|_panic| joined("runs the interface"))??;
+                await_interface(&watched, || io::stdout().is_terminal())?;
             }
             kept.join().map_err(|_panic| joined("stops idle Strata servers"))?;
             supervised
@@ -459,17 +464,39 @@ fn run_foreground(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Runs the interface until the operator stops it, then asks the daemon to stop too.
-fn watch(
+/// Runs the interface on its own thread until the operator stops it, then asks the daemon to stop too. Returns the
+/// channel that carries how the interface ended.
+fn spawn_interface(
     mut ui: Box<Interface>,
-    started: &str,
-    updates: &Receiver<Update>,
-    operator: &CliOperator,
-    shutdown: &ShutdownSignal,
-) -> Result<()> {
-    let outcome = ui.run(started, updates, operator, &|| !shutdown.requested()).map_err(Error::Io);
-    shutdown.request();
-    outcome
+    started: String,
+    updates: Receiver<Update>,
+    operator: CliOperator,
+    shutdown: ShutdownSignal,
+) -> Result<Receiver<Result<()>>> {
+    let (ended, outcome) = mpsc::channel();
+    thread::Builder::new().name("egregore-interface".to_owned()).spawn(move || {
+        let ran = ui.run(&started, &updates, &operator, &|| !shutdown.requested()).map_err(Error::Io);
+        // Hand the terminal back before the daemon can exit.
+        drop(ui);
+        shutdown.request();
+        drop(ended.send(ran));
+    })?;
+    Ok(outcome)
+}
+
+/// Waits for the interface to end while its terminal is open. Crossterm reads a closed terminal in a loop that never
+/// returns, so once the terminal is gone the daemon stops without the interface rather than wait on it forever.
+fn await_interface(outcome: &Receiver<Result<()>>, terminal_open: impl Fn() -> bool) -> Result<()> {
+    loop {
+        match outcome.recv_timeout(INTERFACE_CHECK) {
+            Ok(ran) => return ran,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Error::Config("the thread that runs the interface panicked".to_owned()));
+            }
+            Err(RecvTimeoutError::Timeout) if !terminal_open() => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 /// Returns `count` with the noun that fits it, as `1 project` or `3 projects`.
@@ -509,6 +536,9 @@ fn triages_with_jev(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> bool 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
 
     use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::daemon::DaemonConfig;
@@ -516,7 +546,7 @@ mod tests {
     use egregore_factory_rules::ports::RepoId;
     use egregore_factory_rules::secrets::Secret;
 
-    use super::unset_optional_secrets;
+    use super::{await_interface, unset_optional_secrets};
     use crate::wiring::LoadedProject;
 
     fn machine(toml: &str) -> DaemonConfig {
@@ -594,5 +624,50 @@ mod tests {
             warnings,
             ["[digest] has a recipient, but no digest is emailed: Configuration error: the keyring is locked"]
         );
+    }
+
+    #[test]
+    fn a_stopping_daemon_waits_for_the_interface_while_its_terminal_is_open() {
+        // Setup
+        let (ended, outcome) = mpsc::channel();
+        let interface = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            drop(ended.send(Err(Error::Config("the terminal could not be drawn".to_owned()))));
+        });
+
+        // Execute
+        let waited = await_interface(&outcome, || true);
+
+        // Assert
+        interface.join().expect("interface thread");
+        assert_eq!(
+            waited.map_err(|err| err.to_string()),
+            Err("Configuration error: the terminal could not be drawn".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_stopping_daemon_stops_waiting_for_an_interface_whose_terminal_closed() {
+        // Setup
+        let (_stuck, outcome) = mpsc::channel::<Result<()>>();
+
+        // Execute
+        let waited = await_interface(&outcome, || false);
+
+        // Assert
+        assert!(waited.is_ok());
+    }
+
+    #[test]
+    fn an_interface_that_panicked_is_an_error() {
+        // Setup
+        let (ended, outcome) = mpsc::channel::<Result<()>>();
+        drop(ended);
+
+        // Execute
+        let waited = await_interface(&outcome, || true);
+
+        // Assert
+        assert!(waited.is_err());
     }
 }

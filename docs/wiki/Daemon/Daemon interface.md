@@ -35,7 +35,7 @@ A swappable widget slot replaces the legacy three-column queue. By default, it r
 
 ## Keys
 
-Panel-switch keys apply outside text-input prompts. Each page closes with the key that opened it, or `Esc`, and returns to the log. Only the log quits.
+Panel-switch keys apply outside text-input prompts. Each page closes with the key that opened it, or `Esc`, and returns to the log. Only the log quits. Closing the daemon's terminal stops the daemon too. It does not wait for the interface once that terminal is gone, because crossterm keeps reading a closed terminal in a loop.
 
 | Key | Context | Action |
 |---|---|---|
