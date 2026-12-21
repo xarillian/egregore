@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::kitty;
+use crate::palette::Rgb;
 
 /// How long the interface waits for the terminal's answers. Every terminal answers the device attributes request, so
 /// the wait ends early everywhere but on a terminal that answers nothing.
@@ -23,7 +24,7 @@ pub enum Images {
 pub struct Probe {
     pub images: Images,
     /// The terminal's background colour, when it answered OSC 11.
-    pub background: Option<(u8, u8, u8)>,
+    pub background: Option<Rgb>,
 }
 
 impl Probe {
@@ -80,19 +81,20 @@ fn answered_attributes(seen: &[u8]) -> bool {
 }
 
 /// Reads `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` and keeps the high byte of each channel.
-fn background(text: &str) -> Option<(u8, u8, u8)> {
+fn background(text: &str) -> Option<Rgb> {
     let start = text.find("]11;rgb:")? + "]11;rgb:".len();
     let rest = text.get(start..)?;
     let mut channels = rest
         .split(['/', '\x1b', '\x07'])
         .take(3)
         .map(|channel| channel.get(..2).and_then(|high| u8::from_str_radix(high, 16).ok()));
-    Some((channels.next()??, channels.next()??, channels.next()??))
+    Some(Rgb(channels.next()??, channels.next()??, channels.next()??))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Images, Probe, answered_attributes};
+    use crate::palette::Rgb;
 
     #[test]
     fn a_terminal_that_answers_the_graphics_query_shows_images_and_reports_its_background() {
@@ -103,7 +105,7 @@ mod tests {
         let probe = Probe::parse(reply, None);
 
         // Assert
-        assert_eq!(probe, Probe { images: Images::Kitty, background: Some((0xF5, 0xF2, 0xE8)) });
+        assert_eq!(probe, Probe { images: Images::Kitty, background: Some(Rgb(0xF5, 0xF2, 0xE8)) });
     }
 
     #[test]
@@ -115,7 +117,7 @@ mod tests {
         let probe = Probe::parse(reply, Some("ghostty"));
 
         // Assert
-        assert_eq!(probe, Probe { images: Images::Kitty, background: Some((0x28, 0x2C, 0x34)) });
+        assert_eq!(probe, Probe { images: Images::Kitty, background: Some(Rgb(0x28, 0x2C, 0x34)) });
     }
 
     #[test]

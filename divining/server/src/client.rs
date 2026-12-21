@@ -15,9 +15,9 @@ use egregore_divining_rank::RankedThread;
 use tokio::sync::mpsc;
 
 use crate::wire::{
-    read_detail, read_event, read_message, read_proposal, read_ranked, read_spec, read_summary, read_verdict,
-    to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_new_engagement, write_new_spec,
-    write_new_thread_request, write_tags,
+    list_len, read_detail, read_event, read_message, read_proposal, read_ranked, read_spec, read_summary, read_verdict,
+    to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_list, write_new_engagement, write_new_spec,
+    write_new_thread_request, write_texts,
 };
 
 /// Requests a `BoardPoster` capability and posts a new thread.
@@ -52,7 +52,7 @@ pub async fn rpc_set_tags(
     let mut req = poster.set_tags_request();
     write_thread_id(req.get().init_thread_id(), thread_id);
     req.get().set_actor_id(actor_id);
-    write_tags(req.get().init_tags(u32::try_from(tags.len()).unwrap_or(u32::MAX)), tags);
+    write_texts(req.get().init_tags(list_len(tags)), tags);
     let resp = req.send().promise.await?;
     read_summary(resp.get()?.get_thread()?)
 }
@@ -72,11 +72,7 @@ pub async fn rpc_list_threads(
     req.get().set_board_id(board_id.map_or("", BoardId::as_str));
     req.get().set_include_resolved(filter == ThreadFilter::All);
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_threads()? {
-        out.push(read_summary(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_threads()?.iter().map(read_summary).collect()
 }
 
 /// Requests a `FeedViewer` capability and fetches the ranked feed.
@@ -96,11 +92,7 @@ pub async fn rpc_ranked_feed(
     req.get().set_include_resolved(filter == ThreadFilter::All);
     req.get().set_now_epoch_secs(now_epoch_secs);
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_threads()? {
-        out.push(read_ranked(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_threads()?.iter().map(read_ranked).collect()
 }
 
 /// Requests a `BoardReader` capability and fetches one thread in full.
@@ -131,11 +123,7 @@ pub async fn rpc_search_threads(
     req.get().set_query(query);
     req.get().set_limit(limit);
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_threads()? {
-        out.push(read_summary(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_threads()?.iter().map(read_summary).collect()
 }
 
 /// Requests a `BoardPoster` capability and posts a reply.
@@ -305,13 +293,7 @@ pub async fn rpc_record_engagement(
 ) -> Result<Seq> {
     let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
     let mut req = viewer.record_engagement_request();
-    let len = u32::try_from(events.len()).unwrap_or(u32::MAX);
-    let mut list = req.get().init_events(len);
-    for (idx, ev) in events.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            write_new_engagement(list.reborrow().get(i), ev);
-        }
-    }
+    write_list(req.get().init_events(list_len(events)), events, write_new_engagement);
     let resp = req.send().promise.await?;
     Ok(egregore_contracts::wire::read_seq(resp.get()?.get_last_seq()?))
 }
@@ -324,11 +306,7 @@ pub async fn rpc_record_engagement(
 pub async fn rpc_list_proposals(service: &dc::divining_service::Client) -> Result<Vec<WeightProposal>> {
     let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
     let resp = viewer.list_proposals_request().send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_proposals()? {
-        out.push(read_proposal(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_proposals()?.iter().map(read_proposal).collect()
 }
 
 /// Requests a `FeedViewer` capability and approves or rejects a pending weight proposal.

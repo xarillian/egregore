@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 
+use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::{DaemonConfig, ProjectEntry};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::RepoId;
@@ -58,7 +59,7 @@ fn project_root(start: &Path) -> Result<Option<PathBuf>> {
         Err(Error::Git(_)) => return Ok(None),
         Err(err) => return Err(err),
     };
-    if !checkout.join(".agents").join("egregore.toml").is_file() {
+    if !ProjectConfig::manifest_path(&checkout).is_file() {
         return Ok(None);
     }
     Ok(Some(fs::canonicalize(main_checkout_root(&checkout)?)?))
@@ -176,12 +177,15 @@ mod tests {
 
     #[test]
     fn inside_a_listed_project_only_its_entry_is_chosen() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let checkout = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("checkout");
         let config = machine_config(&checkout);
 
+        // Execute
         let chosen = chosen_projects(&config, &started_in(&checkout.join("src"))).expect("chosen");
 
+        // Assert
         assert_eq!(chosen, [config.projects[1].clone()]);
         assert_eq!(chosen[0].repo, "acme/listed");
         assert_eq!(chosen[0].max_concurrent.map(usize::from), Some(2));
@@ -189,99 +193,123 @@ mod tests {
 
     #[test]
     fn inside_an_unlisted_project_its_origin_names_the_one_project_chosen() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let listed = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("listed");
         let unlisted = scratch.checkout("unlisted", Some(WIDGETS_REMOTE), Manifest::Present).expect("unlisted");
 
+        // Execute
         let chosen = chosen_projects(&machine_config(&listed), &started_in(&unlisted)).expect("chosen");
 
+        // Assert
         assert_eq!(slugs_and_paths(&chosen), [("acme/widgets", unlisted.as_path())]);
         assert_eq!(chosen[0].max_concurrent, None);
     }
 
     #[test]
     fn an_unlisted_project_whose_origin_names_no_repository_is_an_error_naming_the_remote() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let listed = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("listed");
         let unlisted = scratch.checkout("unlisted", Some("/srv/git/widgets"), Manifest::Present).expect("unlisted");
 
+        // Execute
         let err = chosen_projects(&machine_config(&listed), &started_in(&unlisted)).expect_err("bad remote");
 
+        // Assert
         let message = err.to_string();
         assert!(message.contains("`origin` (/srv/git/widgets)"), "{message}");
     }
 
     #[test]
     fn an_unlisted_project_without_origin_is_an_error_naming_origin() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let listed = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("listed");
         let unlisted = scratch.checkout("unlisted", None, Manifest::Present).expect("unlisted");
 
+        // Execute
         let err = chosen_projects(&machine_config(&listed), &started_in(&unlisted)).expect_err("no remote");
 
+        // Assert
         let message = err.to_string();
         assert!(message.contains("remote `origin` of"), "{message}");
     }
 
     #[test]
     fn inside_a_worktree_of_a_listed_project_the_project_is_chosen() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let checkout = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("checkout");
         git(&checkout, &["worktree", "add", "--quiet", ".agents/worktrees/x", "-b", "x"]).expect("worktree");
         let config = machine_config(&checkout);
 
+        // Execute
         let chosen = chosen_projects(&config, &started_in(&checkout.join(".agents/worktrees/x"))).expect("chosen");
 
+        // Assert
         assert_eq!(slugs_and_paths(&chosen), [("acme/listed", checkout.as_path())]);
     }
 
     #[test]
     fn outside_any_git_checkout_every_listed_project_is_chosen() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let listed = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("listed");
         let plain = scratch.0.join("plain");
         fs::create_dir_all(&plain).expect("plain dir");
         let config = machine_config(&listed);
 
+        // Execute
         let chosen = chosen_projects(&config, &started_in(&plain)).expect("chosen");
 
+        // Assert
         assert_eq!(chosen, config.projects);
     }
 
     #[test]
     fn in_a_checkout_without_a_manifest_every_listed_project_is_chosen() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let listed = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("listed");
         let unmanaged = scratch.checkout("unmanaged", Some(WIDGETS_REMOTE), Manifest::Absent).expect("unmanaged");
         let config = machine_config(&listed);
 
+        // Execute
         let chosen = chosen_projects(&config, &started_in(&unmanaged)).expect("chosen");
 
+        // Assert
         assert_eq!(chosen, config.projects);
     }
 
     #[test]
     fn with_all_every_listed_project_is_chosen_even_inside_a_project() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let checkout = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("checkout");
         let config = machine_config(&checkout);
 
+        // Execute
         let chosen = chosen_projects(&config, &ProjectScope::All).expect("chosen");
 
+        // Assert
         assert_eq!(chosen, config.projects);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_listed_path_through_a_symlink_still_matches_its_checkout() {
+        // Setup
         let scratch = Scratch::new().expect("scratch");
         let checkout = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("checkout");
         let link = scratch.0.join("link");
         std::os::unix::fs::symlink(&checkout, &link).expect("symlink");
         let config = machine_config(&link);
 
+        // Execute
         let chosen = chosen_projects(&config, &started_in(&checkout)).expect("chosen");
 
+        // Assert
         assert_eq!(slugs_and_paths(&chosen), [("acme/listed", link.as_path())]);
     }
 }

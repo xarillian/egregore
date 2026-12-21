@@ -11,11 +11,10 @@ use egregore_factory_rules::error::Result as DomainResult;
 use egregore_factory_rules::ports::{IssueId, RepoId};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage, run_logged_issue_triage};
 use std::sync::Mutex;
+use support::TestResult;
 use support::{MockServer, RecordedRequest, TempRepo, github_status_moves, github_status_reply};
 
 const OPEN_QUESTION: &str = "## Description\n\nBounded work.\n\n## Open\n\n- Unsettled choice.";
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Collects the lines the daemon log would receive.
 #[derive(Default)]
@@ -89,8 +88,14 @@ fn failed_linear(on_fail: &str) -> Result<Vec<Effect>, Box<dyn std::error::Error
         LinearStates::default(),
     );
 
-    let outcome =
-        run_issue_triage(&tracker, None, "acme/app", &IssueId::Linear("CHR-197".to_owned()), &repo.path, None)?;
+    let outcome = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("acme/app")?,
+        &IssueId::Linear("CHR-197".to_owned()),
+        &repo.path,
+        None,
+    )?;
 
     assert_eq!(outcome, IssueTriageOutcome::NotReady(vec!["has 1 entry under Open".to_owned()]));
     let requests = server.requests();
@@ -127,7 +132,8 @@ fn failed_github(on_fail: &str) -> Result<Vec<Effect>, Box<dyn std::error::Error
         "tok",
     );
 
-    let outcome = run_issue_triage(&tracker, None, "acme/app", &IssueId::GitHub(12), &repo.path, None)?;
+    let outcome =
+        run_issue_triage(&tracker, None, &RepoId::parse("acme/app")?, &IssueId::GitHub(12), &repo.path, None)?;
 
     assert_eq!(outcome, IssueTriageOutcome::NotReady(vec!["has 1 entry under Open".to_owned()]));
     let requests = server.requests();

@@ -5,8 +5,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, RepoId, Resolution, RunRecord};
 
-use super::SqliteLedger;
-use super::issue_tracker_kind;
+use super::{DbResult as _, SqliteLedger, epoch_to_sql, issue_tracker_kind, pr_number_param};
 
 impl SqliteLedger {
     pub(crate) fn do_record_run_start(&self, record: &RunRecord) -> Result<()> {
@@ -15,19 +14,19 @@ impl SqliteLedger {
         self.conn
             .execute(
                 "INSERT INTO runs (repo, issue_number, harness, model, effort, worktree, branch, started_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%SZ', ?8, 'unixepoch'))",
                 params![
-                    record.repo,
+                    record.repo.to_string(),
                     issue_num,
                     record.harness,
                     record.model,
                     record.effort,
                     record.worktree,
                     record.branch,
-                    record.started_at,
+                    epoch_to_sql(record.started_at)?,
                 ],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
 
@@ -44,7 +43,7 @@ impl SqliteLedger {
                  ON CONFLICT(repo, tracker_kind, issue) DO NOTHING",
                 params![repo, tracker, issue, fingerprint.as_str()],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         let stored: String = self
             .conn
             .query_row(
@@ -52,7 +51,7 @@ impl SqliteLedger {
                 params![repo, tracker, issue],
                 |r| r.get(0),
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         parse_fingerprint(&stored)
     }
 
@@ -60,58 +59,60 @@ impl SqliteLedger {
         let mut stmt = self
             .conn
             .prepare("SELECT issue, fingerprint FROM fingerprints WHERE repo = ?1 AND tracker_kind = ?2 ORDER BY issue")
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         let rows = stmt
             .query_map(params![repo.to_string(), tracker.as_str()], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         let mut fingerprints = Vec::new();
         for row in rows {
-            let (issue, fingerprint) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let (issue, fingerprint) = row.db()?;
             fingerprints.push((IssueId::parse_for_tracker(&issue, tracker)?, parse_fingerprint(&fingerprint)?));
         }
         Ok(fingerprints)
     }
 
-    pub(crate) fn do_ci_repair_attempts(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<u32> {
-        let pr_i64 =
-            i64::try_from(pr_number).map_err(|err| Error::Validation(format!("PR number out of range: {err}")))?;
+    pub(crate) fn do_ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
         let count: Option<i64> = self
             .conn
             .query_row(
                 "SELECT repair_attempts FROM ci_failures WHERE repo = ?1 AND pr_number = ?2 AND head_sha = ?3",
-                params![repo, pr_i64, head_sha],
+                params![repo.to_string(), pr_number_param(pr_number)?, head_sha],
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(count.and_then(|v| u32::try_from(v).ok()).unwrap_or(0))
     }
 
     pub(crate) fn do_record_ci_repair_attempt(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
         workflow_name: &str,
-        failed_at: &str,
+        failed_at: u64,
     ) -> Result<u32> {
-        let pr_i64 =
-            i64::try_from(pr_number).map_err(|err| Error::Validation(format!("PR number out of range: {err}")))?;
         let updated: i64 = self
             .conn
             .query_row(
                 "INSERT INTO ci_failures (repo, pr_number, head_sha, workflow_name, failed_at, repair_attempts)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 1)
+                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%SZ', ?5, 'unixepoch'), 1)
                  ON CONFLICT(repo, pr_number, head_sha) DO UPDATE SET
                      repair_attempts = ci_failures.repair_attempts + 1,
                      failed_at = excluded.failed_at
                  RETURNING repair_attempts",
-                params![repo, pr_i64, head_sha, workflow_name, failed_at],
+                params![
+                    repo.to_string(),
+                    pr_number_param(pr_number)?,
+                    head_sha,
+                    workflow_name,
+                    epoch_to_sql(failed_at)?
+                ],
                 |r| r.get(0),
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         u32::try_from(updated).map_err(|err| Error::Database(format!("repair attempt count overflow: {err}")))
     }
 
@@ -127,7 +128,7 @@ impl SqliteLedger {
                      resolved_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
                 params![repo.to_string(), issue.to_string(), episode, branch],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
 
@@ -146,7 +147,7 @@ impl SqliteLedger {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         let Some((issue, episode)) = row else {
             return Ok(None);
         };

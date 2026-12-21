@@ -4,7 +4,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::{ThreadId, ThreadSummary, validate_author_tags};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{DiviningStore, db_err};
+use crate::{DbResult, DiviningStore};
 
 /// Who set a tag, as `thread_tags.set_by` records it.
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +29,7 @@ pub(crate) fn insert_tags(conn: &Connection, thread_id: &ThreadId, tags: &[Strin
             "INSERT OR IGNORE INTO thread_tags (thread_id, tag, set_by) VALUES (?1, ?2, ?3)",
             params![thread_id.as_str(), tag, set_by.as_str()],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
     }
     Ok(())
 }
@@ -43,19 +43,19 @@ impl DiviningStore {
     /// rules, and [`Error::Database`] on `SQLite` failure.
     pub fn set_tags(&self, thread_id: &ThreadId, actor_id: &str, tags: &[String]) -> Result<ThreadSummary> {
         validate_author_tags(tags)?;
-        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        let tx = self.conn.unchecked_transaction().db()?;
         let author: Option<String> = tx
             .query_row("SELECT author_id FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let author = author.ok_or_else(|| Error::Validation(format!("thread `{thread_id}` was not found")))?;
         if author != actor_id.trim() {
             return Err(Error::Validation(format!("only {author}, who started `{thread_id}`, can change its tags")));
         }
         tx.execute("DELETE FROM thread_tags WHERE thread_id = ?1 AND set_by = 'author'", params![thread_id.as_str()])
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         insert_tags(&tx, thread_id, tags, SetBy::Author)?;
-        tx.commit().map_err(|e| db_err(&e))?;
+        tx.commit().db()?;
         self.get_thread_summary(thread_id)?
             .ok_or_else(|| Error::Database(format!("thread `{thread_id}` missing after tagging")))
     }

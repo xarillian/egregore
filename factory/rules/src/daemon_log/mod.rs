@@ -21,6 +21,7 @@ use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::{AgentStatusChange, LabelChange, PrCiChange, PrHeadMoved, PrOpened};
 use crate::error::Error;
 use crate::labels::Priority;
+use crate::ports::CiSummary;
 use crate::ports::MergeBasis;
 use crate::ports::{
     AgentStage, FailedTriageRun, ForgeComment, HeldMessage, IssueId, IssueTransition, OpenPullRequest, RepoId,
@@ -306,8 +307,8 @@ pub enum DaemonEvent<'a> {
     CiChanged {
         repo: &'a RepoId,
         change: &'a PrCiChange,
-        /// The CI summary key of the same head in the previous pass; `None` when the head moved.
-        previous: Option<&'a str>,
+        /// The CI state of the same head in the previous pass; `None` when the head moved.
+        previous: Option<&'a CiSummary>,
     },
     TriageChanged {
         repo: &'a RepoId,
@@ -343,20 +344,6 @@ pub enum DaemonEvent<'a> {
     },
     AeonUnavailable {
         reason: &'a str,
-    },
-    /// The daemon stopped a Strata server that egregore started.
-    StrataServerStopped {
-        model: &'a str,
-        reason: &'a str,
-    },
-    /// The daemon is stopping and leaves a Strata server that egregore started running.
-    StrataServerLeftRunning {
-        model: &'a str,
-        reason: &'a str,
-    },
-    StrataServerStopFailed {
-        model: &'a str,
-        error: &'a str,
     },
     /// An agent is about to launch with the baseline alone because its role has no `[agents.<role>]` configuration.
     RoleWithoutContext {
@@ -394,18 +381,11 @@ pub enum DaemonEvent<'a> {
     StartupWarning {
         warning: &'a str,
     },
-    /// A decision, approval, or spec review began waiting on the maintainer, as the daemon's interface saw it.
-    AwaitingMaintainer {
-        ask: MaintainerAsk,
-        repo: &'a str,
-        issue: &'a str,
-        title: &'a str,
-    },
-    DecisionAnsweredFromChannel {
-        id: u64,
-        repo: &'a RepoId,
-        issue_id: &'a IssueId,
-        channel: &'a str,
+    /// Herdr reported a terminal in a state egregore does not know, which counts as not busy. The daemon logs it once
+    /// per state and terminal, so an orchestrator can file an issue to teach egregore the state.
+    UnknownAgentState {
+        address: &'a str,
+        state: &'a str,
     },
     /// A project's manifest changed between passes, and the daemon now runs the project by it.
     ManifestReloaded {
@@ -422,26 +402,6 @@ pub enum DaemonEvent<'a> {
     DaemonPaused,
     /// Daemon resumed polling after being paused.
     DaemonResumed,
-}
-
-/// What waits on the maintainer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MaintainerAsk {
-    Decision,
-    Approval,
-    SpecReview,
-}
-
-impl MaintainerAsk {
-    /// Returns the ask as a noun, as `spec review`.
-    #[must_use]
-    pub const fn noun(self) -> &'static str {
-        match self {
-            Self::Decision => "decision",
-            Self::Approval => "approval",
-            Self::SpecReview => "spec review",
-        }
-    }
 }
 
 /// Counts of what one pass did, closing the pass in the log.

@@ -10,10 +10,12 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
-    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, Mergeability, OpenPullRequest, PrReview,
-    PullRequest, PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck,
-    StatusVerdict, WatchedTargets,
+    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
+    PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, StatusVerdict,
+    WatchedTargets,
 };
+
+use crate::http::TransportResult as _;
 
 /// A branch protection cannot pin a status to a CI app on Forgejo, so the check is reported as CI-only, which the daemon
 /// enforces by trusting only the maintainer's status at merge time.
@@ -74,11 +76,7 @@ impl CodeForge for ForgejoAdapter {
                 "run_url": self.web_page("pulls", number),
             },
         });
-        let (status, body) = self.post_with_body(&path, &payload)?;
-        match status {
-            200..=299 => Ok(()),
-            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}: {body}"))),
-        }
+        crate::http::require_success("POST", &path, self.post(&path, &payload)?).map(drop)
     }
 
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
@@ -155,18 +153,9 @@ impl CodeForge for ForgejoAdapter {
         Ok(None)
     }
 
-    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let pulls = self.pull_requests_for_branch(branch)?;
-        if pulls.iter().any(|pull| pull.state == "open") {
-            return Ok(PullRequestBranchState::Open);
-        }
-        if pulls.iter().any(|pull| pull.is_merged()) {
-            return Ok(PullRequestBranchState::Merged);
-        }
-        if pulls.iter().any(|pull| pull.state == "closed") {
-            return Ok(PullRequestBranchState::Closed);
-        }
-        Ok(PullRequestBranchState::None)
+    /// Returns no logs: Forgejo serves a run's logs as an archive, which the adapter does not read.
+    fn failed_job_logs(&self, _run_id: u64) -> Result<Vec<JobLog>> {
+        Ok(Vec::new())
     }
 
     fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
@@ -205,23 +194,13 @@ impl CodeForge for ForgejoAdapter {
             "Do": merge_method(method),
             "head_commit_id": head_sha,
         });
-        let (status, body) = self.post_with_body(&path, &payload)?;
-        match status {
-            200..=299 => Ok(HeadGuarded::Applied),
-            // Forgejo refuses a merge whose named head is no longer the pull request's head.
-            409 => Ok(HeadGuarded::HeadMoved),
-            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}: {body}"))),
-        }
+        // Forgejo refuses a merge whose named head is no longer the pull request's head.
+        crate::http::read_head_guarded("POST", &path, self.post(&path, &payload)?, Some(409))
     }
 
     fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/update", self.encoded_repo());
-        let (status, body) = self.post_with_body(&path, &serde_json::json!({}))?;
-        match status {
-            200..=299 => Ok(HeadGuarded::Applied),
-            409 => Ok(HeadGuarded::HeadMoved),
-            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}: {body}"))),
-        }
+        crate::http::read_head_guarded("POST", &path, self.post(&path, &serde_json::json!({}))?, Some(409))
     }
 
     fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
@@ -448,13 +427,9 @@ impl CodeForge for ForgejoAdapter {
 }
 
 impl ForgejoAdapter {
-    fn post_with_body(&self, path: &str, payload: &serde_json::Value) -> Result<(u16, String)> {
+    fn post(&self, path: &str, payload: &serde_json::Value) -> Result<crate::http::Response> {
         let url = format!("{}{path}", self.api_base_url);
-        let mut response =
-            self.apply_headers(self.agent.post(&url)).send_json(payload).map_err(|err| Error::Http(err.to_string()))?;
-        let status = response.status().as_u16();
-        let body = super::read_body(response.body_mut())?;
-        Ok((status, body))
+        self.apply_headers(self.agent.post(&url)).send_json(payload).transport()
     }
 
     fn open_pull_requests(&self) -> Result<Vec<ForgejoPullRequest>> {

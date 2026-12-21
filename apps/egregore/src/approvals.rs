@@ -4,26 +4,28 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use egregore_contracts::WORKTREE_LABEL;
 use egregore_divining_domain::{
     AttachmentPayload, AuthorRole, NewReply, RequestedFile, ThreadDetail, ThreadEvent, ThreadEventBody, VerdictKind,
 };
-use egregore_divining_server::{
-    StoreHandle, ThreadScope, rpc_ack_events, rpc_subscribe_since, thread_subscription_client,
-};
+use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_runtime::sandbox::{Applied, ApprovedChange, apply_approved};
 use egregore_swarm_server::TerminalLister;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
+use crate::board_follow::{follow_thread_events, list_terminals};
 use crate::wiring::now_epoch_secs;
 
 /// The `subscription_checkpoints` consumer whose watermark records the last thread event handled.
 const CONSUMER: &str = "approvals";
 /// Who the daemon's answers on the board come from.
 const DAEMON: &str = "egregore";
+/// How long the writer waits before it follows the board again after an approval it could not handle.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Writes approved file changes and answers on their threads.
 pub(crate) struct ApprovalWriter {
@@ -41,28 +43,18 @@ impl ApprovalWriter {
         Self { store, list_terminals, log }
     }
 
-    /// Applies approvals from the last checkpoint on, then live ones, until `stop` fires.
-    pub(crate) async fn run(self, stop: oneshot::Receiver<()>) {
-        if let Err(err) = self.follow(stop).await {
-            self.report("apply approved file changes", &err);
-        }
-    }
-
-    async fn follow(&self, mut stop: oneshot::Receiver<()>) -> Result<()> {
-        let subscription = thread_subscription_client(self.store.clone(), ThreadScope::All);
-        let cursor = self.store.subscription_checkpoint(CONSUMER.to_owned()).await?;
-        let (events, mut received) = mpsc::unbounded_channel();
-        rpc_subscribe_since(&subscription, cursor, events).await?;
+    /// Applies approvals from the last checkpoint on, then live ones, until `stop` fires. An approval it cannot handle
+    /// keeps the checkpoint in place, and the writer follows the board again from it after [`RETRY_AFTER`]. A repeat
+    /// is safe, since a file that already holds the approved content is left as it is.
+    pub(crate) async fn run(self, mut stop: oneshot::Receiver<()>) {
         loop {
+            match follow_thread_events(&self.store, CONSUMER, &mut stop, async |event| self.handle(event).await).await {
+                Ok(()) => return,
+                Err(err) => self.report("apply approved file changes", &err),
+            }
             tokio::select! {
-                _ = &mut stop => return Ok(()),
-                event = received.recv() => {
-                    let Some(event) = event else { return Ok(()) };
-                    if let Err(err) = self.handle(&event).await {
-                        self.report("answer an approved file change", &err);
-                    }
-                    rpc_ack_events(&subscription, CONSUMER, event.seq).await?;
-                }
+                _ = &mut stop => return,
+                () = tokio::time::sleep(RETRY_AFTER) => {}
             }
         }
     }
@@ -104,10 +96,8 @@ impl ApprovalWriter {
 
     /// Returns the worktree the daemon labelled `author`'s terminal with.
     async fn worktree_of(&self, author: &str) -> Result<PathBuf> {
-        let list = Arc::clone(&self.list_terminals);
-        let terminals =
-            tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))??;
-        let terminal = terminals
+        let terminal = list_terminals(&self.list_terminals)
+            .await?
             .into_iter()
             .find(|terminal| terminal.name.as_deref() == Some(author))
             .ok_or_else(|| Error::Config(format!("{author} is no longer running")))?;
@@ -151,6 +141,7 @@ fn write_all(worktree: &std::path::Path, files: &[RequestedFile]) -> Result<Stri
         .map(|(file, applied)| match applied {
             Applied::Written => format!("Wrote the approved `{}`.", file.path),
             Applied::AlreadyThere => format!("`{}` already held the approved content.", file.path),
+            Applied::Failed(why) => format!("Did not write `{}`, because {why}.", file.path),
         })
         .collect();
     Ok(lines.join("\n"))

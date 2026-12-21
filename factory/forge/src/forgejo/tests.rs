@@ -212,8 +212,8 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     use egregore_factory_rules::config::MergeMethod;
     use egregore_factory_rules::labels::LabelSpec;
     use egregore_factory_rules::ports::{
-        Approval, BranchPullRequestState, CodeForge as _, CommitStatusRequest, HeadCi, HeadGuarded,
-        PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RequiredCheck, WatchedTargets,
+        Approval, BranchPullRequestState, CodeForge as _, CommitStatusRequest, HeadCi, HeadGuarded, PullRequestDraft,
+        PullRequestOrigin, RequiredCheck, WatchedTargets,
     };
     use egregore_factory_rules::triage::review_rules::CheckConclusion;
     use egregore_test_support::http::{MockHttpServer, MockResponse};
@@ -452,10 +452,6 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     let events = adapter.list_issue_events(7).expect("events");
     let main_fail = adapter.default_branch_failure("main").expect("main fail");
     let triage_fails = adapter.list_failed_triage_runs().expect("triage fails");
-    let open_state = adapter.pr_state_for_branch("feat/open").expect("open");
-    let merged_state = adapter.pr_state_for_branch("feat/merged").expect("merged");
-    let closed_state = adapter.pr_state_for_branch("feat/closed").expect("closed");
-    let none_state = adapter.pr_state_for_branch("feat/missing").expect("none");
     let branch_pr = adapter.pull_request_for_branch("feat/merged").expect("branch pr").expect("some");
     let main_sha = adapter.branch_head_sha("main").expect("sha");
     let reachable = adapter.contains_commit("desc", "anc").expect("reachable");
@@ -513,10 +509,6 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert_eq!(main_fail.as_deref(), Some("http://ci/main-fail"));
     assert_eq!(triage_fails.len(), 1);
     assert_eq!(triage_fails[0].pull_requests, [7]);
-    assert_eq!(open_state, PullRequestBranchState::Open);
-    assert_eq!(merged_state, PullRequestBranchState::Merged);
-    assert_eq!(closed_state, PullRequestBranchState::Closed);
-    assert_eq!(none_state, PullRequestBranchState::None);
     assert_eq!(branch_pr.state, BranchPullRequestState::Merged { merge_commit_sha: "m8".to_owned() });
     assert_eq!(main_sha, "main-sha");
     assert!(reachable);

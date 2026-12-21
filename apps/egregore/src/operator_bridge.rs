@@ -8,12 +8,11 @@ use std::thread;
 use std::time::Duration;
 
 use egregore_contracts::ids::ThreadId;
-use egregore_contracts::operator_name;
 use egregore_divining_bridge::{
     DiscordBridge, HerdrBridge, HerdrFocusAction, ParsedBridgeReply, TrackedLink, match_inbound_message,
     parse_reply_for_attachment,
 };
-use egregore_divining_domain::{AuthorRole, ExternalLink, NewReply, NewVerdict, ThreadFilter, ThreadSummary};
+use egregore_divining_domain::{ExternalLink, NewReply, NewVerdict, ThreadFilter, ThreadSummary};
 use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
@@ -187,16 +186,7 @@ async fn record_reply(store: &StoreHandle, thread_id: ThreadId, text: String, no
     };
     match parsed {
         Some((attachment_id, ParsedBridgeReply::Verdict { verdict, choice, note })) => store
-            .submit_verdict(NewVerdict {
-                attachment_id,
-                actor_id: operator_name(),
-                actor_role: AuthorRole::Operator,
-                verdict,
-                choice,
-                note,
-                message_id: None,
-                resolved_at: now,
-            })
+            .submit_verdict(NewVerdict { choice, note, ..NewVerdict::by_operator(attachment_id, verdict, now) })
             .await
             .map(drop),
         Some((_, ParsedBridgeReply::Reply { body })) => add_reply(store, thread_id, body, now).await,
@@ -205,16 +195,7 @@ async fn record_reply(store: &StoreHandle, thread_id: ThreadId, text: String, no
 }
 
 async fn add_reply(store: &StoreHandle, thread_id: ThreadId, body: String, now: u64) -> Result<()> {
-    let reply = NewReply {
-        id: None,
-        thread_id,
-        parent_message_id: None,
-        author_id: operator_name(),
-        author_role: AuthorRole::Operator,
-        body,
-        created_at: now,
-    };
-    store.add_reply(reply).await.map(drop)
+    store.add_reply(NewReply::by_operator(thread_id, body, now)).await.map(drop)
 }
 
 /// The bridge's own thread. Discord's HTTP calls and `hc` block, so they stay off the RPC `LocalSet`.

@@ -1,21 +1,23 @@
 //! The factory as a controller the swarm supervision loop hosts. A tick is one best-effort pass over the projects. A
 //! rest waits for the next pass and wakes early when a slot frees or a harness cooldown ends.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::Write;
-use std::sync::atomic::Ordering;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_contracts::{Controller, Slept};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon_log::DaemonEvent;
-use egregore_factory_rules::error::Error;
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor};
 
+use super::mirror::LIST_TERMINALS;
 use super::{
-    DaemonDeps, PassContext, PassLog, ProjectRoster, ReadPolicy, WaitOptions, log_loop_failure,
-    reconcile_inhibitor_after_failure, record_or_stderr, regina_hour, run_pass_with_context, update_sleep_inhibitor,
-    wait_for_next_pass,
+    DaemonDeps, PassContext, ProjectRoster, ReadPolicy, UnknownAgentState, WaitOptions, count_active_runs,
+    pass_closing, regina_hour, run_pass, update_sleep_inhibitor, wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
 
@@ -40,6 +42,8 @@ pub struct FactoryController<'a, N, D, W> {
     options: ControllerOptions<N, D, W>,
     /// Agent runs active after the last pass. A rest wakes early when one of them ends.
     active_runs: usize,
+    /// Unknown Herdr states already logged, so each terminal's warning appears once rather than every pass.
+    warned_states: BTreeSet<UnknownAgentState>,
 }
 
 impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
@@ -69,7 +73,7 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
         context: &'a PassContext<'a>,
         options: ControllerOptions<N, D, W>,
     ) -> Self {
-        Self { config, projects, deps, context, options, active_runs: 0 }
+        Self { config, projects, deps, context, options, active_runs: 0, warned_states: BTreeSet::new() }
     }
 }
 
@@ -80,7 +84,7 @@ where
     W: Write,
 {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
-        let Self { config, projects, deps, context, options, .. } = self;
+        let Self { config, projects, deps, context, options, warned_states, .. } = self;
         projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
         let handles = projects.handles();
         let started_at = (options.now_epoch_secs)();
@@ -88,25 +92,20 @@ where
         let pass_log = PassLog::new(deps.log);
         let pass_deps = DaemonDeps { log: &pass_log, ..**deps };
         let pass_context = PassContext { policy: ReadPolicy::BestEffort, ..**context };
-        let active_runs = match run_pass_with_context(config, &handles, &pass_deps, hour, started_at, &pass_context) {
+        let outcome = run_pass(config, &handles, &pass_deps, hour, started_at, &pass_context);
+        let active_runs = match &outcome {
             Ok(summary) => {
+                for unknown in &summary.unknown_states {
+                    if warned_states.insert(unknown.clone()) {
+                        record_or_stderr(deps.log, &mut options.stderr, &unknown.event());
+                    }
+                }
                 if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {
                     log_loop_failure(deps.log, &mut options.stderr, "hold sleep inhibitor", &err);
                 }
                 if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
                     log_loop_failure(deps.log, &mut options.stderr, "send digest", &err);
                 }
-                let finished_at = (options.now_epoch_secs)();
-                record_or_stderr(
-                    deps.log,
-                    &mut options.stderr,
-                    &DaemonEvent::PassFinished {
-                        tally: summary.tally(),
-                        took_secs: finished_at.saturating_sub(started_at),
-                        next_pass_at: Some(finished_at.saturating_add(options.interval.as_secs())),
-                        outlook: &summary.outlook,
-                    },
-                );
                 summary.active_runs
             }
             Err(pass_err) => {
@@ -114,25 +113,19 @@ where
                     // The daemon log itself failed, so stderr is the only remaining channel.
                     drop(writeln!(options.stderr, "Daemon log write failed: {pass_err}"));
                 } else if !pass_log.call_failed_logged.load(Ordering::Relaxed) {
-                    log_loop_failure(deps.log, &mut options.stderr, "run pass", &pass_err);
+                    log_loop_failure(deps.log, &mut options.stderr, "run pass", pass_err);
                 }
-                let active_runs = if pass_log.list_terminals_failed.load(Ordering::Relaxed) {
+                if pass_log.list_terminals_failed.load(Ordering::Relaxed) {
                     0
                 } else {
                     reconcile_inhibitor_after_failure(deps, inhibitor, &mut options.stderr)
-                };
-                let finished_at = (options.now_epoch_secs)();
-                record_or_stderr(
-                    deps.log,
-                    &mut options.stderr,
-                    &DaemonEvent::PassFailed {
-                        took_secs: finished_at.saturating_sub(started_at),
-                        next_pass_at: Some(finished_at.saturating_add(options.interval.as_secs())),
-                    },
-                );
-                active_runs
+                }
             }
         };
+        let finished_at = (options.now_epoch_secs)();
+        let next_pass_at = Some(finished_at.saturating_add(options.interval.as_secs()));
+        let closing = pass_closing(&outcome, finished_at.saturating_sub(started_at), next_pass_at);
+        record_or_stderr(deps.log, &mut options.stderr, &closing);
         self.active_runs = active_runs;
     }
 
@@ -168,5 +161,79 @@ where
                 record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonResumed);
             }
         }
+    }
+}
+
+/// Wraps the daemon log for one tick, noting what the pass logged, so a failed tick neither logs its failure twice nor
+/// lists the terminals again after that listing failed.
+struct PassLog<'a> {
+    inner: &'a dyn DaemonLog,
+    call_failed_logged: AtomicBool,
+    list_terminals_failed: AtomicBool,
+    write_failed: AtomicBool,
+}
+
+impl<'a> PassLog<'a> {
+    fn new(inner: &'a dyn DaemonLog) -> Self {
+        Self {
+            inner,
+            call_failed_logged: AtomicBool::new(false),
+            list_terminals_failed: AtomicBool::new(false),
+            write_failed: AtomicBool::new(false),
+        }
+    }
+}
+
+impl DaemonLog for PassLog<'_> {
+    fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
+        if let DaemonEvent::CallFailed { repo: None, call: LIST_TERMINALS, .. } = event {
+            self.list_terminals_failed.store(true, Ordering::Relaxed);
+        }
+        if matches!(event, DaemonEvent::CallFailed { .. }) {
+            self.call_failed_logged.store(true, Ordering::Relaxed);
+        }
+        let result = self.inner.record(event);
+        if result.is_err() {
+            self.write_failed.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        self.inner.local_time(epoch_secs)
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.inner.path()
+    }
+}
+
+fn reconcile_inhibitor_after_failure(
+    deps: &DaemonDeps<'_>,
+    inhibitor: &mut dyn SleepInhibitor,
+    stderr: &mut dyn Write,
+) -> usize {
+    match deps.launcher.list_terminals() {
+        Ok(terminals) => {
+            let active = count_active_runs(&terminals);
+            if let Err(err) = update_sleep_inhibitor(inhibitor, active) {
+                log_loop_failure(deps.log, stderr, "hold sleep inhibitor", &err);
+            }
+            active
+        }
+        Err(err) => {
+            log_loop_failure(deps.log, stderr, LIST_TERMINALS, &err);
+            0
+        }
+    }
+}
+
+fn log_loop_failure(log: &dyn DaemonLog, stderr: &mut dyn Write, call: &str, error: &Error) {
+    record_or_stderr(log, stderr, &DaemonEvent::CallFailed { repo: None, call, error });
+}
+
+fn record_or_stderr(log: &dyn DaemonLog, stderr: &mut dyn Write, event: &DaemonEvent<'_>) {
+    if let Err(err) = log.record(event) {
+        drop(writeln!(stderr, "Daemon log write failed: {err}"));
     }
 }

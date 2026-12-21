@@ -119,7 +119,7 @@ pub(crate) fn summon_aeon(
         ReadPolicy::Strict,
     )?;
     if !herdr.list_terminals()?.iter().any(is_aeon_terminal) {
-        return Err(Error::Config("no aeon could start; see the log".to_owned()));
+        return Err(Error::Config("no aeon could start. See the daemon log".to_owned()));
     }
     Ok(())
 }

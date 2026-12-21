@@ -10,12 +10,13 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    BranchUpdate, ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, RunRecord, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdictRecord,
+    BranchUpdate, ClassifierBackend, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore,
+    OverrideRecord, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdict,
+    TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -365,13 +366,14 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     ledger
         .record_triage_verdict(&TriageVerdictRecord {
-            kind: "review".to_owned(),
-            repo: "xarillian/egregore".to_owned(),
-            target_number: 50,
-            head_sha: Some(head_sha.to_owned()),
-            verdict: "action_required".to_owned(),
-            reasons_json: "[\"Classifier held diff\"]".to_owned(),
-            classifiers_json: "[\"diff\"]".to_owned(),
+            repo: RepoId::parse("xarillian/egregore").expect("repo"),
+            verdict: TriageVerdict::Review {
+                number: 50,
+                head_sha: head_sha.to_owned(),
+                conclusion: CheckConclusion::ActionRequired,
+            },
+            reasons: vec!["Classifier held diff".to_owned()],
+            classifiers: vec!["diff".to_owned()],
         })
         .expect("seed verdict");
 
@@ -849,10 +851,13 @@ fn missing_classifier_key_publishes_action_required_status_and_fails() {
     assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
     let verdicts = ledger.verdicts.borrow();
     let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
-    assert_eq!(verdict.verdict, "action_required");
-    assert_eq!(verdict.head_sha, head_sha);
-    assert!(verdict.reasons_json.contains("TYPESAFE_API_KEY must be set"), "reason: {}", verdict.reasons_json);
-    assert_eq!(verdict.classifiers_json, "[]");
+    assert_eq!(verdict.verdict, held_review(&head_sha));
+    assert!(
+        verdict.reasons.iter().any(|reason| reason.contains("TYPESAFE_API_KEY must be set")),
+        "{:?}",
+        verdict.reasons
+    );
+    assert!(verdict.classifiers.is_empty(), "{:?}", verdict.classifiers);
 }
 
 #[test]
@@ -931,9 +936,8 @@ fn diff_too_large_for_jev_is_held_for_the_maintainer_naming_its_size() {
     assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
     let verdicts = ledger.verdicts.borrow();
     let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
-    assert_eq!(verdict.verdict, "action_required");
-    assert_eq!(verdict.head_sha, head_sha);
-    assert!(verdict.reasons_json.contains(reason), "reason: {}", verdict.reasons_json);
+    assert_eq!(verdict.verdict, held_review(&head_sha));
+    assert!(verdict.reasons.iter().any(|held| held.contains(reason)), "{:?}", verdict.reasons);
 }
 
 #[test]
@@ -1017,13 +1021,9 @@ fn classifier_failure_names_the_ledger_failure_when_the_hold_cannot_be_recorded(
     assert!(message.contains("recording the hold in the ledger also failed"), "error names the ledger: {message}");
 }
 
-/// Captures the summary of one recorded triage verdict.
-#[derive(Debug, Clone)]
-struct RecordedVerdict {
-    head_sha: String,
-    verdict: String,
-    reasons_json: String,
-    classifiers_json: String,
+/// Returns the verdict review triage records when it holds pull request #42 at `head_sha`.
+fn held_review(head_sha: &str) -> TriageVerdict {
+    TriageVerdict::Review { number: 42, head_sha: head_sha.to_owned(), conclusion: CheckConclusion::ActionRequired }
 }
 
 /// Records triage verdicts in memory, or refuses them when `fail_writes` is set.
@@ -1031,7 +1031,7 @@ struct RecordedVerdict {
 /// Every other ledger method fails, since review triage reaches none of them on a classifier failure.
 #[derive(Debug, Default)]
 struct VerdictLedger {
-    verdicts: RefCell<Vec<RecordedVerdict>>,
+    verdicts: RefCell<Vec<TriageVerdictRecord>>,
     fail_writes: bool,
 }
 
@@ -1044,12 +1044,7 @@ impl LedgerStore for VerdictLedger {
         if self.fail_writes {
             return Err(Error::Database("disk I/O error".to_owned()));
         }
-        self.verdicts.borrow_mut().push(RecordedVerdict {
-            head_sha: record.head_sha.clone().unwrap_or_default(),
-            verdict: record.verdict.clone(),
-            reasons_json: record.reasons_json.clone(),
-            classifiers_json: record.classifiers_json.clone(),
-        });
+        self.verdicts.borrow_mut().push(record.clone());
         Ok(())
     }
 
@@ -1070,7 +1065,7 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
-    fn held_classifiers_for_sha(&self, _repo: &str, _pr: u64, _sha: &str) -> Result<Option<String>, Error> {
+    fn held_classifiers_for_sha(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<Option<Vec<String>>, Error> {
         Err(unused_ledger_method())
     }
 
@@ -1095,28 +1090,28 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
-    fn ci_repair_attempts(&self, _repo: &str, _pr: u64, _sha: &str) -> Result<u32, Error> {
+    fn ci_repair_attempts(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<u32, Error> {
         Err(unused_ledger_method())
     }
 
     fn record_ci_repair_attempt(
         &self,
-        _repo: &str,
+        _repo: &RepoId,
         _pr: u64,
         _sha: &str,
         _workflow: &str,
-        _failed_at: &str,
+        _failed_at: u64,
     ) -> Result<u32, Error> {
         Err(unused_ledger_method())
     }
 
-    fn handed_over_verdict(&self, _repo: &str, _pr: u64, _sha: &str) -> Result<Option<StatusVerdict>, Error> {
+    fn handed_over_verdict(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<Option<StatusVerdict>, Error> {
         Err(unused_ledger_method())
     }
 
     fn record_handed_over_verdict(
         &self,
-        _repo: &str,
+        _repo: &RepoId,
         _pr: u64,
         _sha: &str,
         _verdict: &StatusVerdict,
@@ -1156,15 +1151,15 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
-    fn count_effects(&self, _kind: &str, _subject: &str) -> Result<u64, Error> {
+    fn count_effects(&self, _kind: EffectKind, _subject: &str) -> Result<u64, Error> {
         Err(unused_ledger_method())
     }
 
-    fn applied_effects(&self, _kind: &str, _subject: &str) -> Result<Vec<AppliedEffect>, Error> {
+    fn applied_effects(&self, _kind: EffectKind, _subject: &str) -> Result<Vec<AppliedEffect>, Error> {
         Err(unused_ledger_method())
     }
 
-    fn effects_of_kind(&self, _kind: &str) -> Result<Vec<RecordedEffect>, Error> {
+    fn effects_of_kind(&self, _kind: EffectKind) -> Result<Vec<RecordedEffect>, Error> {
         Err(unused_ledger_method())
     }
 
@@ -1181,6 +1176,14 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn latest_branch_updates(&self, _repo: &RepoId) -> Result<Vec<BranchUpdate>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn daemon_polling_state(&self) -> Result<DaemonPollingState, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn set_daemon_polling_state(&self, _state: DaemonPollingState, _updated_at: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }
@@ -1447,7 +1450,7 @@ fn pull_request_at_the_line_limit_passes_the_size_rule() {
 fn publish_classified(
     name: &str,
     model: &FixedModel,
-) -> egregore_factory_rules::error::Result<(Published, RecordedVerdict)> {
+) -> egregore_factory_rules::error::Result<(Published, TriageVerdictRecord)> {
     let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
     publish_on(&repo, &server, model)
 }
@@ -1456,7 +1459,7 @@ fn publish_classified(
 fn publish_linted(
     name: &str,
     model: &FixedModel,
-) -> egregore_factory_rules::error::Result<(Published, RecordedVerdict)> {
+) -> egregore_factory_rules::error::Result<(Published, TriageVerdictRecord)> {
     let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
     repo.write(".agents/lints/comments.yml", COMMENTS_LINT)?;
     publish_on(&repo, &server, model)
@@ -1466,7 +1469,7 @@ fn publish_on(
     repo: &TempRepo,
     server: &MockServer,
     model: &FixedModel,
-) -> egregore_factory_rules::error::Result<(Published, RecordedVerdict)> {
+) -> egregore_factory_rules::error::Result<(Published, TriageVerdictRecord)> {
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore")?,
         &server.base_url,
@@ -1500,8 +1503,8 @@ fn classifier_hold_names_the_held_classifier_on_the_status_and_in_the_ledger() {
 
     assert_eq!(published.status["state"], "failure");
     assert_eq!(published.status["description"], "Requires maintainer review: Classifier held diff");
-    assert_eq!(verdict.reasons_json, r#"["Classifier held diff"]"#);
-    assert_eq!(verdict.classifiers_json, r#"["diff"]"#);
+    assert_eq!(verdict.reasons, ["Classifier held diff"]);
+    assert_eq!(verdict.classifiers, ["diff"]);
 }
 
 #[test]
@@ -1512,8 +1515,8 @@ fn classifier_pass_publishes_no_hold_reason_and_records_no_held_classifier() {
 
     assert_eq!(published.status["state"], "success");
     assert_eq!(published.status["description"], "May merge on its own");
-    assert_eq!(verdict.reasons_json, "[]");
-    assert_eq!(verdict.classifiers_json, "[]");
+    assert!(verdict.reasons.is_empty(), "{:?}", verdict.reasons);
+    assert!(verdict.classifiers.is_empty(), "{:?}", verdict.classifiers);
 }
 
 /// Lets the review classifier pass and answers the comments lint `clean` at `probability`.
@@ -1548,8 +1551,8 @@ fn failing_lint_passes_published_triage_naming_the_lint_on_the_status_for_the_ag
     assert!(summary.contains("**1 of 1 lint fell below the 80% lint floor:**"), "{summary}");
     assert!(summary.contains("| Fail | `lint:comments` |"), "{summary}");
     assert!(!summary.contains("egregore:bypass"), "a lint needs no override: {summary}");
-    assert_eq!(verdict.reasons_json, "[]");
-    assert_eq!(verdict.classifiers_json, "[]");
+    assert!(verdict.reasons.is_empty(), "{:?}", verdict.reasons);
+    assert!(verdict.classifiers.is_empty(), "{:?}", verdict.classifiers);
 }
 
 #[test]
@@ -1578,8 +1581,8 @@ fn passing_lint_lets_published_triage_merge() {
     let summary = &published.summary;
     assert!(summary.contains("**Lints passed:** `lint:comments` (90%)"), "{summary}");
     assert!(summary.contains("Full lint breakdown"), "{summary}");
-    assert_eq!(verdict.reasons_json, "[]");
-    assert_eq!(verdict.classifiers_json, "[]");
+    assert!(verdict.reasons.is_empty(), "{:?}", verdict.reasons);
+    assert!(verdict.classifiers.is_empty(), "{:?}", verdict.classifiers);
 }
 
 #[test]
@@ -1594,7 +1597,7 @@ fn classifier_hold_names_a_failing_lint_after_the_hold() {
         "Requires maintainer review: Classifier held diff; lint:comments failed (clean; passing choices 0.30, needs \
          0.80)"
     );
-    assert_eq!(verdict.classifiers_json, r#"["diff"]"#);
+    assert_eq!(verdict.classifiers, ["diff"]);
 }
 
 #[test]

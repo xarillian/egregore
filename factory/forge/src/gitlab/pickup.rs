@@ -65,13 +65,13 @@ mod tests {
 
     #[test]
     fn the_default_asks_once_for_each_of_the_credentials_user_the_maintainer_and_nobody() {
-        let queries = unclaimed_queries(
-            &PickupFilter::default(),
-            Some("austin"),
-            "egregore:implementation",
-            &LabelNames::default(),
-        );
+        // Setup
+        let filter = PickupFilter::default();
 
+        // Execute
+        let queries = unclaimed_queries(&filter, Some("austin"), "egregore:implementation", &LabelNames::default());
+
+        // Assert
         assert_eq!(
             queries,
             [
@@ -84,13 +84,16 @@ mod tests {
 
     #[test]
     fn every_setting_reaches_each_query_with_the_raw_filter_last() {
+        // Setup
         let manifest = "[tracker]\nkind = \"gitlab\"\n[pickup]\nassignee = [\"alice\"]\nlabels = [\"agent\"]\n\
                         exclude_labels = [\"blocked\", \"wontfix\"]\npriority = [\"p0\", \"p1\"]\ncreator = \"bob\"\n\
                         raw = \"milestone=v2\"";
         let filter = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
 
+        // Execute
         let queries = unclaimed_queries(&filter, Some("austin"), "egregore:triage", &LabelNames::default());
 
+        // Assert
         let rest = "not[labels]=blocked,wontfix&assignee_username=alice&author_username=bob&milestone=v2";
         assert_eq!(
             queries,

@@ -4,7 +4,7 @@ pub use egregore_contracts::git::{HoldReason, parse_rule_command_output};
 
 use crate::attribution::attribution_lines;
 use crate::config::{TrackerConfig, TrackerKind};
-use crate::ports::{CommitMessage, IssueEvent, IssueId, PrReview};
+use crate::ports::{CommitMessage, ISSUE_SLUG_PREFIX, IssueEvent, IssueId, PrReview};
 
 /// Name of the review triage commit status and GitHub workflow.
 pub const REVIEW_TRIAGE: &str = "Review triage";
@@ -47,9 +47,9 @@ impl CheckConclusion {
 #[must_use]
 pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> Option<IssueId> {
     match tracker.kind {
-        TrackerKind::GitHub => linked_issue_number(body, head_ref).map(IssueId::GitHub),
-        TrackerKind::GitLab => linked_issue_number(body, head_ref).map(IssueId::GitLab),
-        TrackerKind::Forgejo => linked_issue_number(body, head_ref).map(IssueId::Forgejo),
+        TrackerKind::GitHub | TrackerKind::GitLab | TrackerKind::Forgejo => {
+            IssueId::from_number(tracker.kind, linked_issue_number(body, head_ref)?)
+        }
         TrackerKind::Linear => {
             let team_key = tracker.team_key.as_deref()?;
             extract_linear_issue_id(body, head_ref, team_key).map(IssueId::Linear)
@@ -74,17 +74,17 @@ pub fn linked_issue_number(body: &str, head_ref: &str) -> Option<u64> {
     }
 
     let branch_tail = head_ref.rsplit('/').next().unwrap_or(head_ref);
-    let candidate = branch_tail.strip_prefix("issue-").unwrap_or(branch_tail);
-    let digits = candidate.split(['-', '_']).next()?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+    let candidate = branch_tail.strip_prefix(ISSUE_SLUG_PREFIX).unwrap_or(branch_tail);
+    parse_digits(candidate.split(['-', '_']).next()?)
 }
 
 fn parse_hash_issue_number(token: &str) -> Option<u64> {
     let trimmed = token.trim_start_matches('(').trim_end_matches([',', '.', ')', ';', ':']);
-    let digits = trimmed.strip_prefix('#')?;
+    parse_digits(trimmed.strip_prefix('#')?)
+}
+
+/// Parses a run of ASCII digits, refusing the leading `+` that `str::parse` accepts.
+fn parse_digits(digits: &str) -> Option<u64> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -92,10 +92,7 @@ fn parse_hash_issue_number(token: &str) -> Option<u64> {
 }
 
 fn extract_linear_issue_id(body: &str, head_ref: &str, team_key: &str) -> Option<String> {
-    if let Some(found) = find_linear_key_in_text(body, team_key) {
-        return Some(found);
-    }
-    find_linear_key_in_text(head_ref, team_key)
+    find_linear_key_in_text(body, team_key).or_else(|| find_linear_key_in_text(head_ref, team_key))
 }
 
 fn find_linear_key_in_text(text: &str, team_key: &str) -> Option<String> {

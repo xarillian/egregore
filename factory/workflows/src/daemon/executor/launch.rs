@@ -1,9 +1,8 @@
-//! Applies primitive effects emitted by pure reconcilers while isolating failures per `(reconciler, repo)`.
+//! Effects that start, message, stop, or cool down agents, and the launch specs and prompts they carry.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::servitor::Servitor;
 use egregore_factory_rules::aeon::is_aeon_terminal;
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork};
 use egregore_factory_rules::daemon::effect::{LaunchIntent, MessagePurpose, StackOutcome};
@@ -12,19 +11,19 @@ use egregore_factory_rules::daemon::stall::{StallReport, UsageLimitPause};
 use egregore_factory_rules::daemon::world::{PassOverlay, WorldSnapshot};
 use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan};
 use egregore_factory_rules::daemon_log::{AgentTerminal, DaemonEvent};
-use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
+use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, IssueId, JobLog, LaunchOutcome, RepoId, RunRecord, TabNaming,
 };
 
-use super::{IssueKickoff, PassSummary, ProjectHandle};
+use super::{Applied, Executor, Outcome, PassSummary, ProjectHandle, attempt};
 use crate::aeon::AEON_REPORT_INSTRUCTION;
 use crate::prompts::{
-    AeonPresence, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
+    AeonPresence, KickoffContext, assemble_ci_repair_prompt, assemble_comment_handover_prompt,
+    assemble_conflict_repair_prompt, assemble_kickoff_prompt, assemble_spec_prompt,
 };
-
-use super::{Applied, Executor, Outcome, attempt};
+use crate::servitor::Servitor;
 
 impl Executor<'_> {
     pub(super) fn launch_agent(
@@ -89,24 +88,13 @@ impl Executor<'_> {
                         Servitor::for_pull_request(*number, &batch.title, &taken),
                     ),
                 };
-                let aeon = aeon_presence(snapshot, overlay);
-                AgentLaunchSpec {
-                    name: servitor.name,
-                    title: servitor.title,
-                    heading: servitor.heading,
-                    repo: batch.repo.clone(),
-                    harness: entry.harness.clone(),
-                    model: entry.model.clone(),
-                    effort: entry.effort.clone(),
-                    work: work.to_work_ref(),
-                    prompt: assemble_comment_handover_prompt(batch, checkout, aeon),
+                let prompt = assemble_comment_handover_prompt(batch, checkout, aeon_presence(snapshot, overlay));
+                let checkout = AgentCheckout {
                     worktree: checkout.clone(),
                     branch: batch.branch.clone(),
-                    cargo_target_dir: self.cargo_target_dir(project),
-                    environment: agent_environment(&self.config.agents, project, Role::Implementation, checkout)
-                        .to_environment_bundle(),
                     fingerprint: batch.fingerprint.clone(),
-                }
+                };
+                self.launch_spec(project, servitor, entry, &work, prompt, checkout)
             }
             LaunchIntent::ConflictRepair { conflict, checkout, entry } => {
                 let target = RepairTarget {
@@ -220,45 +208,30 @@ impl Executor<'_> {
                     .map(|spec| (format!("{} rev {}", spec.id, spec.revision), spec.body))
             }
         };
-        let kickoff = IssueKickoff {
-            issue,
+        let kickoff = KickoffContext {
+            repo: &issue.repo,
+            issue_id: &issue.issue_id,
+            title: &issue.title,
             description: &description,
             worktree: &worktree,
             branch: &branch,
             default_branch: &project.config.default_branch,
-            aeon_live: is_aeon_live(snapshot, overlay),
-            review_passes,
-            spec_dir: &project.config.spec.dir,
-            spec_ref,
+            aeon: aeon_presence(snapshot, overlay),
+            review_passes: &review_passes,
+            spec_ref: spec_ref.as_ref().map(|(reference, body)| (reference.as_str(), body.as_str())),
         };
         let (work, prompt) = match stage {
-            AgentStage::Spec => (AgentWork::Spec(issue.issue_id.clone()), kickoff.spec_prompt()),
+            AgentStage::Spec => (AgentWork::Spec(issue.issue_id.clone()), assemble_spec_prompt(&kickoff)),
             AgentStage::Implement | AgentStage::Repair => {
-                (AgentWork::Implement(issue.issue_id.clone()), kickoff.implement_prompt())
+                (AgentWork::Implement(issue.issue_id.clone()), assemble_kickoff_prompt(&kickoff))
             }
         };
         let servitor = Servitor::for_issue(&issue.issue_id, &issue.title, &self.taken_names(snapshot, overlay));
-        Ok(AgentLaunchSpec {
-            name: servitor.name,
-            title: servitor.title,
-            heading: servitor.heading,
-            repo: issue.repo.clone(),
-            harness: plan.entry.harness.clone(),
-            model: plan.entry.model.clone(),
-            effort: plan.entry.effort.clone(),
-            work: work.to_work_ref(),
-            prompt,
-            environment: agent_environment(&self.config.agents, project, Role::of_stage(stage), &worktree)
-                .to_environment_bundle(),
-            worktree,
-            branch,
-            cargo_target_dir: self.cargo_target_dir(project),
-            fingerprint,
-        })
+        let checkout = AgentCheckout { worktree, branch, fingerprint };
+        Ok(self.launch_spec(project, servitor, &plan.entry, &work, prompt, checkout))
     }
 
-    /// Returns `worktree` once it carries `fingerprint`. A worktree without a fingerprint, such as one this launch
-    /// created, takes it. One carrying other work refuses the launch, so no agent starts beside work that is not its own.
+    /// Records the run of a launched issue agent and counts its issue as launched in this pass.
     pub(super) fn record_issue_run(
         &self,
         plan: &DispatchPlan,
@@ -278,14 +251,13 @@ impl Executor<'_> {
     pub(super) fn message_agent(
         &self,
         terminal: &str,
-        message: &str,
         purpose: &MessagePurpose,
         snapshot: &WorldSnapshot,
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let aeon = aeon_presence(snapshot, overlay);
-        let outgoing = message_with_aeon_instruction(message, purpose, aeon);
+        let outgoing = message_with_aeon_instruction(&purpose.message(), purpose, aeon);
         attempt("send message to agent", self.deps.launcher.send(terminal, &outgoing))?;
         if !matches!(purpose, MessagePurpose::SpecReview(_)) {
             overlay.message_terminal(terminal);
@@ -337,6 +309,7 @@ impl Executor<'_> {
                     terminal,
                 })?;
             }
+            MessagePurpose::Verdict(notice) => self.record_handed_over_verdict(notice, terminal)?,
         }
         Ok(Applied::Done)
     }
@@ -372,7 +345,7 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let cooldown_ends_at = self.config.default_cooldown_end(self.now_epoch_secs);
-        self.record_cooldown(harness, cooldown_ends_at, reason, overlay)?;
+        self.record_cooldown(harness, cooldown_ends_at, overlay)?;
         self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason })?;
         summary.note_rate_limited(harness);
         Ok(Applied::RateLimited)
@@ -385,19 +358,13 @@ impl Executor<'_> {
         let harness = &pause.agent.harness;
         let cooldown_ends_at =
             pause.limit.resets_at.unwrap_or_else(|| self.config.default_cooldown_end(self.now_epoch_secs));
-        self.record_cooldown(harness, cooldown_ends_at, &pause.limit.notice, overlay)?;
+        self.record_cooldown(harness, cooldown_ends_at, overlay)?;
         self.log(&DaemonEvent::AgentPausedAtUsageLimit { pause, cooldown_ends_at })?;
         Ok(Applied::Done)
     }
 
-    pub(super) fn record_cooldown(
-        &self,
-        harness: &str,
-        until: u64,
-        reason: &str,
-        overlay: &mut PassOverlay,
-    ) -> Outcome<()> {
-        attempt("record harness cooldown", self.deps.runtime_state.set_harness_cooldown(harness, until, reason))?;
+    pub(super) fn record_cooldown(&self, harness: &str, until: u64, overlay: &mut PassOverlay) -> Outcome<()> {
+        attempt("record harness cooldown", self.deps.runtime_state.set_harness_cooldown(harness, until))?;
         overlay.cool_down(harness);
         Ok(())
     }
@@ -409,17 +376,9 @@ impl Executor<'_> {
             return Ok(Vec::new());
         };
         let project = self.project(&candidate.repo)?;
-        match project.forge.failed_job_logs(run_id) {
-            Ok(logs) => Ok(logs),
-            Err(error) => {
-                self.log(&DaemonEvent::CallFailed {
-                    repo: Some(&candidate.repo),
-                    call: "read CI job logs",
-                    error: &error,
-                })?;
-                Ok(Vec::new())
-            }
-        }
+        let logs = project.forge.failed_job_logs(run_id);
+        let logs = self.deps.tolerate(Some(&candidate.repo), "read CI job logs", logs);
+        Ok(attempt("write daemon log", logs)?.unwrap_or_default())
     }
 
     /// Builds the launch spec of a repair agent on `target`, writing its prompt with the branch's agent marker.
@@ -435,23 +394,47 @@ impl Executor<'_> {
         let taken = self.taken_names(snapshot, overlay);
         let servitor = Servitor::for_pull_request(target.pr_number, target.title, &taken);
         let marker = branch_marker(snapshot, project, target.head_ref, target.pr_number);
-        Ok(AgentLaunchSpec {
+        let prompt = prompt(&target.worktree, &marker);
+        let work = AgentWork::Repair { pr_number: target.pr_number };
+        let checkout = AgentCheckout {
+            worktree: target.worktree,
+            branch: target.head_ref.to_owned(),
+            fingerprint: target.fingerprint.clone(),
+        };
+        Ok(self.launch_spec(project, servitor, entry, &work, prompt, checkout))
+    }
+
+    /// Builds the launch spec of `servitor` doing `work` with `prompt` on `entry`'s harness, in `checkout` of
+    /// `project`.
+    fn launch_spec(
+        &self,
+        project: &ProjectHandle<'_>,
+        servitor: Servitor,
+        entry: &PoolEntry,
+        work: &AgentWork,
+        prompt: String,
+        checkout: AgentCheckout,
+    ) -> AgentLaunchSpec {
+        let AgentCheckout { worktree, branch, fingerprint } = checkout;
+        let role = Role::of_stage(work.stage());
+        let environment =
+            AgentEnvironment::for_project(role, &project.repo, &worktree, &self.config.agents, &project.config.agents);
+        AgentLaunchSpec {
             name: servitor.name,
             title: servitor.title,
             heading: servitor.heading,
-            repo: target.repo.clone(),
+            repo: project.repo.clone(),
             harness: entry.harness.clone(),
             model: entry.model.clone(),
             effort: entry.effort.clone(),
-            work: AgentWork::Repair { pr_number: target.pr_number }.to_work_ref(),
-            prompt: prompt(&target.worktree, &marker),
-            environment: agent_environment(&self.config.agents, project, Role::Implementation, &target.worktree)
-                .to_environment_bundle(),
-            worktree: target.worktree,
-            branch: target.head_ref.to_owned(),
+            work: work.to_work_ref(),
+            prompt,
+            environment: environment.to_environment_bundle(),
+            worktree,
+            branch,
             cargo_target_dir: self.cargo_target_dir(project),
-            fingerprint: target.fingerprint.clone(),
-        })
+            fingerprint,
+        }
     }
 
     pub(super) fn taken_names(&self, snapshot: &WorldSnapshot, overlay: &PassOverlay) -> BTreeSet<String> {
@@ -467,13 +450,11 @@ impl Executor<'_> {
     }
 }
 
-fn agent_environment(
-    machine: &AgentsConfig,
-    project: &ProjectHandle<'_>,
-    role: Role,
-    checkout: &Path,
-) -> AgentEnvironment {
-    AgentEnvironment::for_project(role, &project.repo, checkout, machine, &project.config.agents)
+/// Where a launched agent works: its checkout, the branch there, and the fingerprint of its work.
+struct AgentCheckout {
+    worktree: PathBuf,
+    branch: String,
+    fingerprint: Fingerprint,
 }
 
 fn agent_terminal(spec: &AgentLaunchSpec, address: &str) -> AgentTerminal {
@@ -489,14 +470,14 @@ fn agent_terminal(spec: &AgentLaunchSpec, address: &str) -> AgentTerminal {
 
 fn run_record(spec: &AgentLaunchSpec, issue_id: &IssueId, started_at: u64) -> RunRecord {
     RunRecord {
-        repo: spec.repo.to_string(),
+        repo: spec.repo.clone(),
         issue_number: issue_id.telemetry_number(),
         harness: spec.harness.clone(),
         model: spec.model.clone(),
         effort: spec.effort.clone(),
         worktree: spec.worktree.display().to_string(),
         branch: spec.branch.clone(),
-        started_at: started_at.to_string(),
+        started_at,
     }
 }
 
@@ -521,17 +502,13 @@ fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: 
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number).marker()
 }
 
+/// Returns whether an aeon terminal is live, counting the terminals this pass launched and closed so far.
 fn aeon_presence(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> AeonPresence {
-    if is_aeon_live(snapshot, overlay) { AeonPresence::Live } else { AeonPresence::Absent }
-}
-
-fn is_aeon_live(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> bool {
-    snapshot
-        .terminals
-        .iter()
-        .chain(overlay.launched_agents.iter())
-        .filter(|t| !overlay.killed_terminals.contains(&t.address))
-        .any(is_aeon_terminal)
+    if overlay.live_terminals(&snapshot.terminals).any(is_aeon_terminal) {
+        AeonPresence::Live
+    } else {
+        AeonPresence::Absent
+    }
 }
 
 fn message_with_aeon_instruction(message: &str, purpose: &MessagePurpose, aeon: AeonPresence) -> String {
@@ -542,7 +519,8 @@ fn message_with_aeon_instruction(message: &str, purpose: &MessagePurpose, aeon: 
         MessagePurpose::CiRepair(_)
         | MessagePurpose::StackSettled(_)
         | MessagePurpose::BranchUpdated(_)
-        | MessagePurpose::Conflict(_) => format!("{message} {AEON_REPORT_INSTRUCTION}"),
+        | MessagePurpose::Conflict(_)
+        | MessagePurpose::Verdict(_) => format!("{message} {AEON_REPORT_INSTRUCTION}"),
         MessagePurpose::Comments(_) => format!("{message}\n\n{AEON_REPORT_INSTRUCTION}"),
         MessagePurpose::Nudge(_) | MessagePurpose::SpecReview(_) => message.to_owned(),
     }

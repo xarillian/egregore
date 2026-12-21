@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 egregore-contracts = { workspace = true }
+egregore-factory-forge = { workspace = true }
 egregore-factory-rules = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

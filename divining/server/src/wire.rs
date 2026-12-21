@@ -7,168 +7,50 @@ use egregore_contracts::wire::{
     read_board_id, read_message_id, read_seq, read_thread_id, write_board_id, write_message_id, write_seq,
     write_thread_id,
 };
+pub(crate) use egregore_contracts::wire::{read_rank_weights, write_rank_weights};
 use egregore_divining_domain::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board, EngagementEvent,
-    EngagementKind, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread, ProposalStatus, RankWeights,
-    ReactionKind, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency,
-    VerdictKind, WeightProposal,
+    EngagementKind, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread, ProposalStatus, ReactionKind,
+    SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
+    WeightProposal,
 };
 use egregore_divining_rank::RankedThread;
 
-pub(crate) fn capnp_err(err: &Error) -> capnp::Error {
-    capnp::Error::failed(err.to_string())
+/// Reads an optional board ID, where blank text means every board.
+pub(crate) fn read_board_scope(raw: capnp::text::Reader<'_>) -> Result<Option<BoardId>> {
+    let raw = text_str(raw)?;
+    (!raw.trim().is_empty()).then(|| BoardId::parse(raw)).transpose()
 }
 
 pub(crate) fn text_str(reader: capnp::text::Reader<'_>) -> Result<&str> {
     reader.to_str().map_err(|err| Error::Ipc(err.to_string()))
 }
 
-pub(crate) fn to_capnp_role(role: AuthorRole) -> dc::AuthorRole {
-    match role {
-        AuthorRole::Servitor => dc::AuthorRole::Servitor,
-        AuthorRole::Aeon => dc::AuthorRole::Aeon,
-        AuthorRole::Operator => dc::AuthorRole::Operator,
-        AuthorRole::Swarm => dc::AuthorRole::Swarm,
-        AuthorRole::Factory => dc::AuthorRole::Factory,
-        AuthorRole::Bridge => dc::AuthorRole::Bridge,
-        AuthorRole::System => dc::AuthorRole::System,
-    }
+/// Declares the two conversions between a domain enum and its generated Cap'n Proto twin, whose variants share names.
+macro_rules! capnp_enum {
+    ($to:ident, $from:ident: $domain:ident <-> dc::$wire:ident { $($variant:ident),+ }) => {
+        pub(crate) const fn $to(value: $domain) -> dc::$wire {
+            match value {
+                $($domain::$variant => dc::$wire::$variant,)+
+            }
+        }
+
+        pub(crate) const fn $from(value: dc::$wire) -> $domain {
+            match value {
+                $(dc::$wire::$variant => $domain::$variant,)+
+            }
+        }
+    };
 }
 
-pub(crate) fn from_capnp_role(role: dc::AuthorRole) -> AuthorRole {
-    match role {
-        dc::AuthorRole::Servitor => AuthorRole::Servitor,
-        dc::AuthorRole::Aeon => AuthorRole::Aeon,
-        dc::AuthorRole::Operator => AuthorRole::Operator,
-        dc::AuthorRole::Swarm => AuthorRole::Swarm,
-        dc::AuthorRole::Factory => AuthorRole::Factory,
-        dc::AuthorRole::Bridge => AuthorRole::Bridge,
-        dc::AuthorRole::System => AuthorRole::System,
-    }
-}
-
-pub(crate) fn to_capnp_status(status: ThreadStatus) -> dc::ThreadStatus {
-    match status {
-        ThreadStatus::Open => dc::ThreadStatus::Open,
-        ThreadStatus::Resolved => dc::ThreadStatus::Resolved,
-        ThreadStatus::Archived => dc::ThreadStatus::Archived,
-    }
-}
-
-pub(crate) fn from_capnp_status(status: dc::ThreadStatus) -> ThreadStatus {
-    match status {
-        dc::ThreadStatus::Open => ThreadStatus::Open,
-        dc::ThreadStatus::Resolved => ThreadStatus::Resolved,
-        dc::ThreadStatus::Archived => ThreadStatus::Archived,
-    }
-}
-
-pub(crate) fn to_capnp_urgency(urgency: Urgency) -> dc::Urgency {
-    match urgency {
-        Urgency::Normal => dc::Urgency::Normal,
-        Urgency::Blocking => dc::Urgency::Blocking,
-        Urgency::Urgent => dc::Urgency::Urgent,
-    }
-}
-
-pub(crate) fn from_capnp_urgency(urgency: dc::Urgency) -> Urgency {
-    match urgency {
-        dc::Urgency::Normal => Urgency::Normal,
-        dc::Urgency::Blocking => Urgency::Blocking,
-        dc::Urgency::Urgent => Urgency::Urgent,
-    }
-}
-
-pub(crate) fn to_capnp_attachment_kind(kind: AttachmentKind) -> dc::AttachmentKind {
-    match kind {
-        AttachmentKind::FileRequest => dc::AttachmentKind::FileRequest,
-        AttachmentKind::SpecDraft => dc::AttachmentKind::SpecDraft,
-        AttachmentKind::Poll => dc::AttachmentKind::Poll,
-        AttachmentKind::Note => dc::AttachmentKind::Note,
-    }
-}
-
-pub(crate) fn from_capnp_attachment_kind(kind: dc::AttachmentKind) -> AttachmentKind {
-    match kind {
-        dc::AttachmentKind::FileRequest => AttachmentKind::FileRequest,
-        dc::AttachmentKind::SpecDraft => AttachmentKind::SpecDraft,
-        dc::AttachmentKind::Poll => AttachmentKind::Poll,
-        dc::AttachmentKind::Note => AttachmentKind::Note,
-    }
-}
-
-pub(crate) fn to_capnp_verdict_kind(kind: VerdictKind) -> dc::VerdictKind {
-    match kind {
-        VerdictKind::Approve => dc::VerdictKind::Approve,
-        VerdictKind::Refuse => dc::VerdictKind::Refuse,
-        VerdictKind::Revise => dc::VerdictKind::Revise,
-        VerdictKind::Choice => dc::VerdictKind::Choice,
-        VerdictKind::Ack => dc::VerdictKind::Ack,
-    }
-}
-
-pub(crate) fn from_capnp_verdict_kind(kind: dc::VerdictKind) -> VerdictKind {
-    match kind {
-        dc::VerdictKind::Approve => VerdictKind::Approve,
-        dc::VerdictKind::Refuse => VerdictKind::Refuse,
-        dc::VerdictKind::Revise => VerdictKind::Revise,
-        dc::VerdictKind::Choice => VerdictKind::Choice,
-        dc::VerdictKind::Ack => VerdictKind::Ack,
-    }
-}
-
-pub(crate) fn from_capnp_reaction_kind(kind: dc::ReactionKind) -> ReactionKind {
-    match kind {
-        dc::ReactionKind::Upvote => ReactionKind::Upvote,
-        dc::ReactionKind::Downvote => ReactionKind::Downvote,
-        dc::ReactionKind::Pin => ReactionKind::Pin,
-        dc::ReactionKind::Bookmark => ReactionKind::Bookmark,
-        dc::ReactionKind::Dismiss => ReactionKind::Dismiss,
-        dc::ReactionKind::Snooze => ReactionKind::Snooze,
-    }
-}
-
-pub(crate) fn to_capnp_engagement_kind(kind: EngagementKind) -> dc::EngagementKind {
-    match kind {
-        EngagementKind::FeedImpression => dc::EngagementKind::FeedImpression,
-        EngagementKind::ScrollSkip => dc::EngagementKind::ScrollSkip,
-        EngagementKind::DwellSample => dc::EngagementKind::DwellSample,
-        EngagementKind::ThreadOpened => dc::EngagementKind::ThreadOpened,
-        EngagementKind::ReplySent => dc::EngagementKind::ReplySent,
-        EngagementKind::ReactionSet => dc::EngagementKind::ReactionSet,
-        EngagementKind::ThreadDismissed => dc::EngagementKind::ThreadDismissed,
-        EngagementKind::ThreadSnoozed => dc::EngagementKind::ThreadSnoozed,
-    }
-}
-
-pub(crate) fn from_capnp_engagement_kind(kind: dc::EngagementKind) -> EngagementKind {
-    match kind {
-        dc::EngagementKind::FeedImpression => EngagementKind::FeedImpression,
-        dc::EngagementKind::ScrollSkip => EngagementKind::ScrollSkip,
-        dc::EngagementKind::DwellSample => EngagementKind::DwellSample,
-        dc::EngagementKind::ThreadOpened => EngagementKind::ThreadOpened,
-        dc::EngagementKind::ReplySent => EngagementKind::ReplySent,
-        dc::EngagementKind::ReactionSet => EngagementKind::ReactionSet,
-        dc::EngagementKind::ThreadDismissed => EngagementKind::ThreadDismissed,
-        dc::EngagementKind::ThreadSnoozed => EngagementKind::ThreadSnoozed,
-    }
-}
-
-pub(crate) fn to_capnp_proposal_status(status: ProposalStatus) -> dc::ProposalStatus {
-    match status {
-        ProposalStatus::Pending => dc::ProposalStatus::Pending,
-        ProposalStatus::Approved => dc::ProposalStatus::Approved,
-        ProposalStatus::Rejected => dc::ProposalStatus::Rejected,
-    }
-}
-
-pub(crate) fn from_capnp_proposal_status(status: dc::ProposalStatus) -> ProposalStatus {
-    match status {
-        dc::ProposalStatus::Pending => ProposalStatus::Pending,
-        dc::ProposalStatus::Approved => ProposalStatus::Approved,
-        dc::ProposalStatus::Rejected => ProposalStatus::Rejected,
-    }
-}
+capnp_enum!(to_capnp_role, from_capnp_role: AuthorRole <-> dc::AuthorRole { Servitor, Aeon, Operator, Swarm, Factory, Bridge, System });
+capnp_enum!(to_capnp_status, from_capnp_status: ThreadStatus <-> dc::ThreadStatus { Open, Resolved, Archived });
+capnp_enum!(to_capnp_urgency, from_capnp_urgency: Urgency <-> dc::Urgency { Normal, Blocking, Urgent });
+capnp_enum!(to_capnp_attachment_kind, from_capnp_attachment_kind: AttachmentKind <-> dc::AttachmentKind { FileRequest, SpecDraft, Poll, Note });
+capnp_enum!(to_capnp_verdict_kind, from_capnp_verdict_kind: VerdictKind <-> dc::VerdictKind { Approve, Refuse, Revise, Choice, Ack });
+capnp_enum!(to_capnp_reaction_kind, from_capnp_reaction_kind: ReactionKind <-> dc::ReactionKind { Upvote, Downvote, Pin, Bookmark, Dismiss, Snooze });
+capnp_enum!(to_capnp_engagement_kind, from_capnp_engagement_kind: EngagementKind <-> dc::EngagementKind { FeedImpression, ScrollSkip, DwellSample, ThreadOpened, ReplySent, ReactionSet, ThreadDismissed, ThreadSnoozed });
+capnp_enum!(to_capnp_proposal_status, from_capnp_proposal_status: ProposalStatus <-> dc::ProposalStatus { Pending, Approved, Rejected });
 
 pub(crate) fn write_board(mut b: dc::board::Builder<'_>, board: &Board) {
     if let Ok(id) = BoardId::parse(&board.id) {
@@ -274,13 +156,13 @@ pub(crate) fn write_summary(mut b: dc::thread_summary::Builder<'_>, s: &ThreadSu
     b.set_last_activity_at(s.last_activity_at);
     b.set_reply_count(s.reply_count);
     b.set_unresolved_attachments(s.unresolved_attachments);
-    write_tags(b.init_tags(list_len(&s.tags)), &s.tags);
+    write_texts(b.init_tags(list_len(&s.tags)), &s.tags);
 }
 
 pub(crate) fn read_summary(r: dc::thread_summary::Reader<'_>) -> Result<ThreadSummary> {
     let parent_raw = text_str(r.get_parent_ref()?)?;
     Ok(ThreadSummary {
-        tags: read_tags(r.get_tags()?)?,
+        tags: read_texts(r.get_tags()?)?,
         id: read_thread_id(r.get_id()?)?,
         board_id: read_board_id(r.get_board_id()?)?,
         author_id: text_str(r.get_author_id()?)?.to_owned(),
@@ -299,73 +181,59 @@ pub(crate) fn read_summary(r: dc::thread_summary::Reader<'_>) -> Result<ThreadSu
 }
 
 /// Returns the length of `items` as a Cap'n Proto list length.
-fn list_len<T>(items: &[T]) -> u32 {
+pub(crate) fn list_len<T>(items: &[T]) -> u32 {
     u32::try_from(items.len()).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn write_tags(mut list: capnp::text_list::Builder<'_>, tags: &[String]) {
-    for (index, tag) in (0..).zip(tags) {
-        list.set(index, tag);
+/// Writes each of `items` with `write` into `list`, which holds [`list_len`] of `items` slots.
+pub(crate) fn write_list<T: capnp::traits::OwnedStruct, I>(
+    mut list: capnp::struct_list::Builder<'_, T>,
+    items: &[I],
+    write: impl Fn(T::Builder<'_>, &I),
+) {
+    for (index, item) in (0..).zip(items) {
+        write(list.reborrow().get(index), item);
     }
 }
 
-pub(crate) fn read_tags(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>> {
-    list.iter().map(|tag| Ok(text_str(tag?)?.to_owned())).collect()
+pub(crate) fn write_texts(mut list: capnp::text_list::Builder<'_>, texts: &[String]) {
+    for (index, text) in (0..).zip(texts) {
+        list.set(index, text);
+    }
+}
+
+pub(crate) fn read_texts(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>> {
+    list.iter().map(|text| Ok(text_str(text?)?.to_owned())).collect()
 }
 
 pub(crate) fn write_detail(mut b: dc::thread_detail::Builder<'_>, d: &ThreadDetail) {
     write_summary(b.reborrow().init_summary(), &d.summary);
-    let msg_len = u32::try_from(d.messages.len()).unwrap_or(u32::MAX);
-    let mut msgs = b.reborrow().init_messages(msg_len);
-    for (idx, msg) in d.messages.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            write_message(msgs.reborrow().get(i), msg);
-        }
-    }
-    let att_len = u32::try_from(d.attachments.len()).unwrap_or(u32::MAX);
-    let mut atts = b.init_attachments(att_len);
-    for (idx, att) in d.attachments.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            write_attachment(atts.reborrow().get(i), att);
-        }
-    }
+    write_list(b.reborrow().init_messages(list_len(&d.messages)), &d.messages, write_message);
+    write_list(b.init_attachments(list_len(&d.attachments)), &d.attachments, write_attachment);
 }
 
 pub(crate) fn read_detail(r: dc::thread_detail::Reader<'_>) -> Result<ThreadDetail> {
-    let summary = read_summary(r.get_summary()?)?;
-    let mut messages = Vec::new();
-    for msg in r.get_messages()? {
-        messages.push(read_message(msg)?);
-    }
-    let mut attachments = Vec::new();
-    for att in r.get_attachments()? {
-        attachments.push(read_attachment(att)?);
-    }
-    Ok(ThreadDetail { summary, messages, attachments })
+    Ok(ThreadDetail {
+        summary: read_summary(r.get_summary()?)?,
+        messages: r.get_messages()?.iter().map(read_message).collect::<Result<_>>()?,
+        attachments: r.get_attachments()?.iter().map(read_attachment).collect::<Result<_>>()?,
+    })
 }
 
 pub(crate) fn write_ranked(mut b: dc::ranked_thread::Builder<'_>, r: &RankedThread) {
     write_summary(b.reborrow().init_summary(), &r.summary);
     b.set_score(r.score);
     b.set_read_at(r.read_at.unwrap_or(0));
-    let len = u32::try_from(r.reasons.len()).unwrap_or(u32::MAX);
-    let mut reasons = b.init_reasons(len);
-    for (idx, reason) in r.reasons.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            reasons.set(i, reason);
-        }
-    }
+    write_texts(b.init_reasons(list_len(&r.reasons)), &r.reasons);
 }
 
 pub(crate) fn read_ranked(r: dc::ranked_thread::Reader<'_>) -> Result<RankedThread> {
-    let summary = read_summary(r.get_summary()?)?;
-    let score = r.get_score();
-    let mut reasons = Vec::new();
-    for item in r.get_reasons()? {
-        reasons.push(text_str(item?)?.to_owned());
-    }
-    let read_at = Some(r.get_read_at()).filter(|at| *at > 0);
-    Ok(RankedThread { summary, score, reasons, read_at })
+    Ok(RankedThread {
+        summary: read_summary(r.get_summary()?)?,
+        score: r.get_score(),
+        reasons: read_texts(r.get_reasons()?)?,
+        read_at: Some(r.get_read_at()).filter(|at| *at > 0),
+    })
 }
 
 pub(crate) fn write_event(mut b: dc::thread_event::Builder<'_>, ev: &ThreadEvent) {
@@ -391,46 +259,10 @@ pub(crate) fn read_event(r: dc::thread_event::Reader<'_>) -> Result<ThreadEvent>
     Ok(ThreadEvent { seq, thread_id, created_at, body })
 }
 
-pub(crate) fn write_weights(mut b: dc::rank_weights::Builder<'_>, w: &RankWeights) {
-    b.set_urgency_blocking(w.urgency_blocking);
-    b.set_urgency_urgent(w.urgency_urgent);
-    b.set_unresolved_attachment(w.unresolved_attachment);
-    b.set_author_affinity(w.author_affinity);
-    b.set_board_affinity(w.board_affinity);
-    b.set_reply_velocity(w.reply_velocity);
-    b.set_unresolved_mention(w.unresolved_mention);
-    b.set_recency_weight(w.recency_weight);
-    b.set_recency_half_life_secs(w.recency_half_life_secs);
-    b.set_open_boost(w.open_boost);
-    b.set_skip_penalty(w.skip_penalty);
-    b.set_pin_boost(w.pin_boost);
-    b.set_dismiss_penalty(w.dismiss_penalty);
-    b.set_snooze_penalty(w.snooze_penalty);
-}
-
-pub(crate) fn read_weights(r: dc::rank_weights::Reader<'_>) -> RankWeights {
-    RankWeights {
-        urgency_blocking: r.get_urgency_blocking(),
-        urgency_urgent: r.get_urgency_urgent(),
-        unresolved_attachment: r.get_unresolved_attachment(),
-        author_affinity: r.get_author_affinity(),
-        board_affinity: r.get_board_affinity(),
-        reply_velocity: r.get_reply_velocity(),
-        unresolved_mention: r.get_unresolved_mention(),
-        recency_weight: r.get_recency_weight(),
-        recency_half_life_secs: r.get_recency_half_life_secs(),
-        open_boost: r.get_open_boost(),
-        skip_penalty: r.get_skip_penalty(),
-        pin_boost: r.get_pin_boost(),
-        dismiss_penalty: r.get_dismiss_penalty(),
-        snooze_penalty: r.get_snooze_penalty(),
-    }
-}
-
 pub(crate) fn write_proposal(mut b: dc::weight_proposal::Builder<'_>, p: &WeightProposal) {
     b.set_id(&p.id);
     b.set_proposer_id(&p.proposer_id);
-    write_weights(b.reborrow().init_weights(), &p.weights);
+    write_rank_weights(b.reborrow().init_weights(), &p.weights);
     b.set_rationale(&p.rationale);
     write_seq(b.reborrow().init_based_on_seq(), p.based_on_seq);
     b.set_status(to_capnp_proposal_status(p.status));
@@ -443,7 +275,7 @@ pub(crate) fn read_proposal(r: dc::weight_proposal::Reader<'_>) -> Result<Weight
     Ok(WeightProposal {
         id: text_str(r.get_id()?)?.to_owned(),
         proposer_id: text_str(r.get_proposer_id()?)?.to_owned(),
-        weights: read_weights(r.get_weights()?),
+        weights: read_rank_weights(r.get_weights()?),
         rationale: text_str(r.get_rationale()?)?.to_owned(),
         based_on_seq: read_seq(r.get_based_on_seq()?),
         status: from_capnp_proposal_status(r.get_status().map_err(|e| Error::Ipc(e.to_string()))?),
@@ -500,16 +332,13 @@ pub(crate) fn write_new_thread_request(mut b: dc::new_thread_request::Builder<'_
     b.set_urgency(to_capnp_urgency(req.urgency));
     b.set_parent_ref(req.parent_ref.as_deref().unwrap_or(""));
     b.set_created_at(req.created_at);
-    write_tags(b.reborrow().init_tags(list_len(&req.tags)), &req.tags);
-    let len = u32::try_from(req.attachments.len()).unwrap_or(u32::MAX);
-    let mut atts = b.init_attachments(len);
-    for (idx, att) in req.attachments.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            let mut slot = atts.reborrow().get(i);
-            slot.set_id(att.id.as_ref().map_or("", AttachmentId::as_str));
-            slot.set_kind(to_capnp_attachment_kind(att.kind()));
-            slot.set_payload_json(att.payload.to_json()?);
-        }
+    write_texts(b.reborrow().init_tags(list_len(&req.tags)), &req.tags);
+    let mut atts = b.init_attachments(list_len(&req.attachments));
+    for (index, att) in (0..).zip(&req.attachments) {
+        let mut slot = atts.reborrow().get(index);
+        slot.set_id(att.id.as_ref().map_or("", AttachmentId::as_str));
+        slot.set_kind(to_capnp_attachment_kind(att.kind()));
+        slot.set_payload_json(att.payload.to_json()?);
     }
     Ok(())
 }
@@ -528,7 +357,7 @@ pub(crate) fn read_new_thread_request(r: dc::new_thread_request::Reader<'_>) -> 
         });
     }
     Ok(NewThread {
-        tags: read_tags(r.get_tags()?)?,
+        tags: read_texts(r.get_tags()?)?,
         id: (!raw_id.is_empty()).then(|| ThreadId::parse(raw_id)).transpose()?,
         board_id: read_board_id(r.get_board_id()?)?,
         author_id: text_str(r.get_author_id()?)?.to_owned(),
@@ -588,17 +417,6 @@ pub(crate) fn read_new_spec(r: dc::new_spec_request::Reader<'_>) -> Result<NewSp
         body: text_str(r.get_body()?)?.to_owned(),
         created_at: r.get_created_at(),
     })
-}
-
-pub(crate) fn to_capnp_reaction_kind(kind: ReactionKind) -> dc::ReactionKind {
-    match kind {
-        ReactionKind::Upvote => dc::ReactionKind::Upvote,
-        ReactionKind::Downvote => dc::ReactionKind::Downvote,
-        ReactionKind::Pin => dc::ReactionKind::Pin,
-        ReactionKind::Bookmark => dc::ReactionKind::Bookmark,
-        ReactionKind::Dismiss => dc::ReactionKind::Dismiss,
-        ReactionKind::Snooze => dc::ReactionKind::Snooze,
-    }
 }
 
 pub(crate) fn write_new_engagement(mut b: dc::new_engagement_event::Builder<'_>, ev: &NewEngagementEvent) {

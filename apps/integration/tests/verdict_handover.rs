@@ -5,7 +5,6 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
@@ -14,10 +13,12 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId};
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+use support::TestResult;
+use support::{
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
+};
 
 const HEAD_SHA: &str = "sha-106";
 const HEAD_BRANCH: &str = "egregore/issue-106";
@@ -25,8 +26,6 @@ const TRIAGE_RUN: &str = "https://github.com/acme/app/actions/runs/9";
 
 /// Review triage status the fake forge reports on the pull request's head, shared with the mock server.
 type TriageStatus = Arc<Mutex<serde_json::Value>>;
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A project with open pull request #106 for issue 106, its worktree, a fake forge, and a fake `hc` whose terminals a
 /// test sets. The ledger holds issue 106's fingerprint and the pull request's body carries it.
@@ -119,12 +118,7 @@ impl Factory {
             tracker: &forge,
             forge: &forge,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.repo.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.repo.path.join("fake_hc.sh"));
         let log = daemon_log_in(&self.repo.path)?;
         let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
         let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -138,7 +132,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass(&config, &projects, &deps, 14, 1_796_385_600)?;
+        run_pass(&config, &projects, &deps, 14, 1_796_385_600, &PassContext::default())?;
         Ok(())
     }
 
@@ -148,11 +142,11 @@ impl Factory {
     }
 
     fn sends(&self) -> TestResult<Vec<String>> {
-        read_lines(&self.repo.path.join("sends.log"))
+        Ok(recorded(&self.repo.path.join("sends.log"), "\n")?)
     }
 
     fn launches(&self) -> TestResult<Vec<String>> {
-        read_lines(&self.repo.path.join("runs.log"))
+        Ok(recorded(&self.repo.path.join("runs.log"), "\n")?)
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
@@ -160,31 +154,23 @@ impl Factory {
     }
 }
 
-/// Reads the lines the fake `hc` logged, or none when it never logged any.
-fn read_lines(path: &Path) -> TestResult<Vec<String>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    Ok(fs::read_to_string(path)?.lines().map(str::to_owned).collect())
-}
-
 /// Writes a fake `hc` that lists `terminals.json` and appends each `send` and `run` to a log beside it.
 fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
-    let dir = dir.display();
+    let shown = dir.display();
     let script = format!(
         r#"#!/usr/bin/env sh
 set -eu
 cmd=$1
 shift
 case "$cmd" in
-  ls) cat '{dir}/terminals.json' ;;
+  ls) cat '{shown}/terminals.json' ;;
   get) echo '{{"address":"t10p","parent":null,"status":null,"labels":{{}}}}' ;;
-  send) printf '%s\n' "$*" >> '{dir}/sends.log' ;;
-  run) printf '%s\n' "$*" >> '{dir}/runs.log' ; exit 1 ;;
+  send) printf '%s\n' "$*" >> '{shown}/sends.log' ;;
+  run) printf '%s\n' "$*" >> '{shown}/runs.log' ; exit 1 ;;
 esac
 "#
     );
-    create_executable_script(Path::new(&dir.to_string()), "fake_hc.sh", &script)
+    create_executable_script(dir, "fake_hc.sh", &script)
 }
 
 fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::Result<MockServer> {
@@ -194,7 +180,7 @@ fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
-        ("GET", p) if p.contains("/pulls?head=") => (200, serde_json::json!([{ "state": "open", "merged_at": null }]).to_string()),
+        ("GET", p) if p.contains("/pulls?head=") => (200, serde_json::json!([{ "number": 7, "state": "open", "merged_at": null, "base": { "ref": "main" } }]).to_string()),
         ("GET", "/repos/acme/app/pulls?state=open&per_page=50") => (
             200,
             serde_json::json!([{ "number": 106, "head": { "sha": HEAD_SHA, "ref": HEAD_BRANCH } }]).to_string(),
@@ -331,7 +317,7 @@ fn a_changed_verdict_waits_while_another_agent_holds_the_only_slot_and_goes_out_
     factory.pass(&ledger)?;
 
     assert_eq!(factory.sends()?, Vec::<String>::new());
-    assert_eq!(ledger.handed_over_verdict("acme/app", 106, HEAD_SHA)?, None);
+    assert_eq!(ledger.handed_over_verdict(&RepoId::parse("acme/app")?, 106, HEAD_SHA)?, None);
     let messages = factory.log_messages()?;
     assert!(
         messages.iter().any(|m| m

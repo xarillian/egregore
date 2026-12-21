@@ -22,6 +22,10 @@ use egregore_factory_rules::ports::{
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::git::LocalGit;
+use egregore_swarm_runtime::herdr::HerdrAdapter;
+
+/// What an integration test returns, so its body can use `?` on any error.
+pub(crate) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Test helper implementing [`egregore_factory_rules::daemon_log::DaemonLog`] over [`StructuredLogWriter`].
 pub(crate) type DaemonLogWriter<W> = TestDaemonLog<W>;
@@ -524,8 +528,9 @@ impl Default for TestHarnessBuilder {
 }
 
 impl TestHarnessBuilder {
-    pub(crate) fn with_machine(mut self, machine: egregore_harness_env::environment::Machine) -> Self {
-        self.machine = Some(machine);
+    /// Builds commands for a machine whose home is `dir/home` and whose XDG state is `dir/xdg-state`.
+    pub(crate) fn with_machine_under(mut self, dir: &Path) -> Self {
+        self.machine = Some(egregore_harness_env::environment::Machine::new(&dir.join("home"), &dir.join("xdg-state")));
         self
     }
 
@@ -571,7 +576,54 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for TestHarnessBuilder
     }
 }
 
-/// Returns a [`TestHarnessBuilder`] wrapped in [`Arc`] using process environment defaults.
-pub(crate) fn default_harness_builder() -> Arc<dyn egregore_factory_rules::ports::HarnessCommandBuilder> {
-    Arc::new(TestHarnessBuilder::default())
+/// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands from process defaults.
+pub(crate) fn fake_hc_launcher(bin: &Path) -> HerdrAdapter {
+    fake_hc_launcher_with(bin, TestHarnessBuilder::default())
+}
+
+/// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands with `builder`.
+pub(crate) fn fake_hc_launcher_with(bin: &Path, builder: TestHarnessBuilder) -> HerdrAdapter {
+    HerdrAdapter::with_bin(bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
+        .with_command_builder(Arc::new(builder))
+}
+
+/// Builds `claude --task` for every agent and `claude` for the aeon, whatever the spec says.
+#[derive(Debug)]
+pub(crate) struct PlainBuilder;
+
+impl egregore_factory_rules::ports::HarnessCommandBuilder for PlainBuilder {
+    fn preflight(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn build_agent_command(&self, _spec: &egregore_factory_rules::ports::AgentLaunchSpec) -> Result<Vec<String>> {
+        Ok(vec!["claude".to_owned(), "--task".to_owned()])
+    }
+
+    fn build_aeon_command(&self, _spec: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<Vec<String>> {
+        Ok(vec!["claude".to_owned()])
+    }
+
+    fn looks_rate_limited(&self, _text: &str) -> bool {
+        false
+    }
+
+    fn usage_limit_on_screen(
+        &self,
+        _screen: &str,
+        _rested_at: u64,
+    ) -> Option<egregore_factory_rules::ports::UsageLimit> {
+        None
+    }
+}
+
+/// Returns the entries a fake script appended to `path`, each ending with `terminator`, or none when the script never
+/// wrote the file.
+pub(crate) fn recorded(path: &Path, terminator: &str) -> io::Result<Vec<String>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    Ok(text.split(terminator).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
 }

@@ -13,8 +13,8 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
 use crate::ports::{
-    AgentLaunchSpec, AgentWork, Checkout, CiFailure, ClosedPullRequest, HeadCi, IssueId, LabelActor, LabelChangeKind,
-    ManagedWorktree, Mergeability, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
+    AgentLaunchSpec, AgentWork, Checkout, CiFailure, CiSummary, ClosedPullRequest, HeadCi, IssueId, LabelActor,
+    LabelChangeKind, Mergeability, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
     StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
 };
 
@@ -85,6 +85,7 @@ fn green_world(issues: Observed<Vec<QueuedIssue>>, open_prs: Vec<OpenPullRequest
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
+        triage_statuses: Observed::Skipped,
     }
 }
 
@@ -273,7 +274,7 @@ fn world_diff_detects_ci_triage_and_closed_pr_transitions() {
                 head_sha: "sha-1".to_owned(),
                 head_ref: "feat/x".to_owned(),
                 base_ref: "main".to_owned(),
-                ci_key: "passed".to_owned(),
+                ci: CiSummary::Passed,
                 review_triage: Some(StatusVerdict {
                     state: "pending".to_owned(),
                     description: "Wait".to_owned(),
@@ -289,6 +290,7 @@ fn world_diff_detects_ci_triage_and_closed_pr_transitions() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
@@ -350,18 +352,18 @@ fn world_diff_detects_ci_triage_and_closed_pr_transitions() {
     let project = &diff.projects[0];
     assert_eq!(project.closed_prs.len(), 1);
     assert_eq!(project.ci_changed.len(), 1);
-    assert_eq!(project.ci_changed[0].previous, CiBaseline::Head("passed".to_owned()));
+    assert_eq!(project.ci_changed[0].previous, CiBaseline::Head(CiSummary::Passed));
     assert_eq!(project.triage_changed.len(), 1);
     assert_eq!(project.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));
 }
 
-fn observed_pr(number: u64, head_sha: &str, ci_key: &str) -> ObservedPr {
+fn observed_pr(number: u64, head_sha: &str, ci: CiSummary) -> ObservedPr {
     ObservedPr {
         number,
         head_sha: head_sha.to_owned(),
         head_ref: format!("egregore/issue-{number}"),
         base_ref: "main".to_owned(),
-        ci_key: ci_key.to_owned(),
+        ci,
         review_triage: None,
     }
 }
@@ -412,7 +414,7 @@ fn an_opened_pull_request_whose_branch_and_body_name_no_issue_closes_none() {
 
 #[test]
 fn a_moved_head_with_passing_ci_on_both_heads_logs_the_move_and_a_ci_change_with_no_earlier_state() {
-    let previous = mirror_with(vec![observed_pr(167, "7d1f6e0aa", "passed")], None);
+    let previous = mirror_with(vec![observed_pr(167, "7d1f6e0aa", CiSummary::Passed)], None);
 
     let diff = diff_against(previous, vec![pr_at(167, "b8c019eaa")]);
 
@@ -426,7 +428,7 @@ fn a_moved_head_with_passing_ci_on_both_heads_logs_the_move_and_a_ci_change_with
 
 #[test]
 fn an_unmoved_head_with_unchanged_ci_reports_neither_a_move_nor_a_ci_change() {
-    let previous = mirror_with(vec![observed_pr(167, "7d1f6e0aa", "passed")], None);
+    let previous = mirror_with(vec![observed_pr(167, "7d1f6e0aa", CiSummary::Passed)], None);
 
     let diff = diff_against(previous, vec![pr_at(167, "7d1f6e0aa")]);
 
@@ -452,6 +454,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
@@ -468,7 +471,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             open_prs: Observed::Fresh(Vec::new()),
             closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(vec![WorktreeState {
-                worktree: ManagedWorktree {
+                worktree: Checkout {
                     path: wt_path.clone(),
                     branch: "egregore/1".to_owned(),
                     head: "abc".to_owned(),
@@ -619,6 +622,7 @@ fn fingerprinted_world(agent_status: &str) -> WorldSnapshot {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: repo("acme/green"),
             maintainer: "acme".to_owned(),
             spec_enabled: false,
@@ -782,6 +786,7 @@ fn world_view_returns_none_checkouts_when_checkouts_not_fresh() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,

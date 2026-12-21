@@ -413,13 +413,7 @@ fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {
     let Some(f) = raw else {
         return Ok(ForgeConfig::default());
     };
-    let host = match f.host {
-        Some(h) if h.trim().is_empty() => {
-            return Err(Error::Config("forge.host must not be empty".to_owned()));
-        }
-        Some(h) => Some(h.trim().to_owned()),
-        None => None,
-    };
+    let host = trimmed_name(f.host, "forge.host")?;
     Ok(ForgeConfig { kind: f.kind.unwrap_or(ForgeKind::GitHub), host })
 }
 
@@ -427,12 +421,12 @@ fn parse_labels(raw: Option<RawLabelNames>) -> Result<LabelNames> {
     let Some(raw) = raw else {
         return Ok(LabelNames::default());
     };
-    let duplicate = trimmed_label(raw.duplicate, "labels.duplicate")?.unwrap_or_else(|| "duplicate".to_owned());
-    let mut priorities = [
-        trimmed_label(raw.priority_0, "labels.priority_0")?.unwrap_or_else(|| "p0".to_owned()),
-        trimmed_label(raw.priority_1, "labels.priority_1")?.unwrap_or_else(|| "p1".to_owned()),
-        trimmed_label(raw.priority_2, "labels.priority_2")?.unwrap_or_else(|| "p2".to_owned()),
-        trimmed_label(raw.priority_3, "labels.priority_3")?.unwrap_or_else(|| "p3".to_owned()),
+    let duplicate = trimmed_name(raw.duplicate, "labels.duplicate")?.unwrap_or_else(|| "duplicate".to_owned());
+    let priorities = [
+        trimmed_name(raw.priority_0, "labels.priority_0")?.unwrap_or_else(|| "p0".to_owned()),
+        trimmed_name(raw.priority_1, "labels.priority_1")?.unwrap_or_else(|| "p1".to_owned()),
+        trimmed_name(raw.priority_2, "labels.priority_2")?.unwrap_or_else(|| "p2".to_owned()),
+        trimmed_name(raw.priority_3, "labels.priority_3")?.unwrap_or_else(|| "p3".to_owned()),
     ];
     let mut seen = vec![duplicate.clone()];
     for name in &priorities {
@@ -441,17 +435,7 @@ fn parse_labels(raw: Option<RawLabelNames>) -> Result<LabelNames> {
         }
         seen.push(name.clone());
     }
-    // A default name that the project reassigned must not linger in the set.
-    priorities = priorities.map(|name| name.trim().to_owned());
     Ok(LabelNames::new(duplicate, priorities))
-}
-
-fn trimmed_label(value: Option<String>, key: &str) -> Result<Option<String>> {
-    match value {
-        Some(value) if value.trim().is_empty() => Err(Error::Config(format!("{key} must not be empty"))),
-        Some(value) => Ok(Some(value.trim().to_owned())),
-        None => Ok(None),
-    }
 }
 
 fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
@@ -459,13 +443,7 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
         return Ok(TrackerConfig::default());
     };
     let kind = t.kind.unwrap_or(TrackerKind::GitHub);
-    let host = match t.host {
-        Some(h) if h.trim().is_empty() => {
-            return Err(Error::Config("tracker.host must not be empty".to_owned()));
-        }
-        Some(h) => Some(h.trim().to_owned()),
-        None => None,
-    };
+    let host = trimmed_name(t.host, "tracker.host")?;
     let team_key = t.team_key.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     if kind == TrackerKind::Linear && team_key.is_none() {
         return Err(Error::Config("tracker.team_key is required when tracker.kind = \"linear\"".to_owned()));
@@ -496,14 +474,18 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
 }
 
 fn merge_linear_state(flat: Option<String>, nested: Option<String>, default: &str, name: &str) -> Result<String> {
-    match (flat, nested) {
+    let (state, field) = match (flat, nested) {
         (Some(_), Some(_)) => {
-            Err(Error::Config(format!("set either tracker.{name}_state or tracker.states.{name}, not both")))
+            return Err(Error::Config(format!("set either tracker.{name}_state or tracker.states.{name}, not both")));
         }
-        (Some(v), None) => non_empty_or(Some(v), default, &format!("tracker.{name}_state")),
-        (None, Some(v)) => non_empty_or(Some(v), default, &format!("tracker.states.{name}")),
-        (None, None) => Ok(default.to_owned()),
+        (Some(state), None) => (state, format!("tracker.{name}_state")),
+        (None, Some(state)) => (state, format!("tracker.states.{name}")),
+        (None, None) => return Ok(default.to_owned()),
+    };
+    if state.trim().is_empty() {
+        return Err(Error::Config(format!("{field} must not be empty")));
     }
+    Ok(state)
 }
 
 fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig> {
@@ -546,8 +528,8 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
         size_exclude: r.size_exclude.unwrap_or_else(default_size_exclude),
         min_probability,
         auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
-        passes: r.passes.unwrap_or_else(|| ReviewConfig::default().passes),
-        thorough_priorities: r.thorough_priorities.unwrap_or_else(|| ReviewConfig::default().thorough_priorities),
+        passes: r.passes.unwrap_or_else(super::review_passes::default_passes),
+        thorough_priorities: r.thorough_priorities.unwrap_or_else(super::review_passes::default_thorough_priorities),
     })
 }
 
@@ -639,14 +621,6 @@ fn trimmed_name(value: Option<String>, field: &str) -> Result<Option<String>> {
         Some(raw) if raw.trim().is_empty() => Err(Error::Config(format!("{field} must not be empty"))),
         Some(raw) => Ok(Some(raw.trim().to_owned())),
         None => Ok(None),
-    }
-}
-
-fn non_empty_or(value: Option<String>, default: &str, field: &str) -> Result<String> {
-    match value {
-        Some(v) if v.trim().is_empty() => Err(Error::Config(format!("{field} must not be empty"))),
-        Some(v) => Ok(v),
-        None => Ok(default.to_owned()),
     }
 }
 

@@ -1,4 +1,4 @@
-//! Applies primitive effects emitted by pure reconcilers while isolating failures per `(reconciler, repo)`.
+//! Effects on agent worktrees: removing one with its terminals, and checking the fingerprint of the work it holds.
 
 use std::path::{Path, PathBuf};
 
@@ -7,17 +7,15 @@ use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::{CleanupReason, ClosedTerminal, DaemonEvent};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{ManagedWorktree, RepoId};
+use egregore_factory_rules::ports::{Checkout, RepoId};
 
-use super::PassSummary;
-
-use super::{Applied, Executor, Failure, Outcome, attempt};
+use super::{Applied, Executor, Failure, Outcome, PassSummary, attempt};
 
 impl Executor<'_> {
     pub(super) fn remove_worktree(
         &self,
         repo: &RepoId,
-        worktree: &ManagedWorktree,
+        worktree: &Checkout,
         reason: CleanupReason,
         terminals: &[ClosedTerminal],
         overlay: &mut PassOverlay,
@@ -64,6 +62,8 @@ impl Executor<'_> {
         Ok(())
     }
 
+    /// Returns `worktree` once it carries `fingerprint`. A worktree without a fingerprint, such as one this launch
+    /// created, takes it. One carrying other work refuses the launch, so no agent starts beside work that is not its own.
     pub(super) fn fingerprint_worktree(&self, worktree: &Path, fingerprint: &Fingerprint) -> Outcome<PathBuf> {
         match attempt("read worktree fingerprint", self.deps.worktrees.read_fingerprint(worktree))? {
             None => {

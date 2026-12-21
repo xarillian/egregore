@@ -189,11 +189,8 @@ fn pickup_line(project: &ProjectWorld, config: &ProjectConfig) -> Option<PickupL
 }
 
 fn held_messages(project: &ProjectWorld, now_epoch_secs: u64, deps: &DaemonDeps<'_>) -> Result<Vec<WaitingMessage>> {
-    let held = deps.check(
-        Some(&project.repo),
-        "read held messages",
-        deps.runtime_state.held_messages(&project.repo.to_string()),
-    )?;
+    let held =
+        deps.check(Some(&project.repo), "read held messages", deps.runtime_state.held_messages(&project.repo))?;
     Ok(held
         .into_iter()
         .map(|(message, held_at)| WaitingMessage { message, held_secs: now_epoch_secs.saturating_sub(held_at) })
@@ -204,7 +201,7 @@ impl ProjectOutlook {
     /// Builds `project`'s outlook from the live `terminals` and the dispatch `forecast` across all projects, judging
     /// each agent against `view` for the stall watch.
     #[must_use]
-    pub fn new<'a>(
+    pub(crate) fn new<'a>(
         project: &ProjectWorld,
         terminals: impl Iterator<Item = &'a TerminalInfo>,
         view: &WorldView<'_>,

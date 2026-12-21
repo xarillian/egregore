@@ -14,7 +14,6 @@ use types::*;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,16 +24,16 @@ use egregore_factory_rules::pickup::PickupFilter;
 use egregore_factory_rules::ports::{IssueId, RepoId, StatusVerdict};
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
+use crate::http::TransportResult as _;
+
 pub use staged::StagedForgejoTracker;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-pub(super) const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
 /// Paths Forgejo reads workflows from, in the order it prefers them.
 const WORKFLOW_DIRECTORIES: [&str; 3] = [".forgejo/workflows", ".gitea/workflows", ".github/workflows"];
 /// The workflow `egregore sync` writes, which is triage rather than the project's own CI.
 const TRIAGE_WORKFLOW: &str = "egregore.yml";
 /// Forgejo caps a page at fifty items by default.
-const PAGE_SIZE: u32 = 50;
+const PAGE_SIZE: usize = 50;
 /// Blocking Forgejo REST client serving as a [`egregore_factory_rules::ports::CodeForge`] and, wrapped with a
 /// [`egregore_factory_rules::ports::StageStore`], an [`egregore_factory_rules::ports::IssueTracker`].
 pub struct ForgejoAdapter {
@@ -69,18 +68,13 @@ impl ForgejoAdapter {
     pub fn new(repo: RepoId, api_base_url: impl Into<String>, token: impl Into<String>) -> Self {
         let api_base_url = api_base_url.into().trim_end_matches('/').to_owned();
         let web_base_url = api_base_url.strip_suffix("/api/v1").unwrap_or(&api_base_url).to_owned();
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(REQUEST_TIMEOUT))
-            .build()
-            .into();
         Self {
             maintainer: repo.owner.clone(),
             repo,
             api_base_url,
             web_base_url,
             token: token.into(),
-            agent,
+            agent: crate::http::agent(),
             pickup: PickupFilter::default(),
             label_ids: Mutex::new(BTreeMap::new()),
             labels: LabelNames::default(),
@@ -144,48 +138,35 @@ impl ForgejoAdapter {
 
     fn rest_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let url = format!("{}{path}", self.api_base_url);
-        let response = self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
-        read_json_response("GET", path, response)
+        let response = self.apply_headers(self.agent.get(&url)).call().transport()?;
+        crate::http::read_json_response("GET", path, response)
     }
 
     fn rest_get_optional<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
         let url = format!("{}{path}", self.api_base_url);
-        let response = self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        let response = self.apply_headers(self.agent.get(&url)).call().transport()?;
         let status = response.status().as_u16();
         if status == 404 {
             return Ok(None);
         }
-        read_json_response("GET", path, response).map(Some)
+        crate::http::read_json_response("GET", path, response).map(Some)
     }
 
     fn rest_post<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: &B) -> Result<T> {
         let url = format!("{}{path}", self.api_base_url);
-        let response =
-            self.apply_headers(self.agent.post(&url)).send_json(body).map_err(|err| Error::Http(err.to_string()))?;
-        read_json_response("POST", path, response)
+        let response = self.apply_headers(self.agent.post(&url)).send_json(body).transport()?;
+        crate::http::read_json_response("POST", path, response)
     }
 
     fn rest_patch<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: &B) -> Result<T> {
         let url = format!("{}{path}", self.api_base_url);
-        let response =
-            self.apply_headers(self.agent.patch(&url)).send_json(body).map_err(|err| Error::Http(err.to_string()))?;
-        read_json_response("PATCH", path, response)
+        let response = self.apply_headers(self.agent.patch(&url)).send_json(body).transport()?;
+        crate::http::read_json_response("PATCH", path, response)
     }
 
     /// Reads every page of a REST list, each page asking for [`PAGE_SIZE`] items.
     fn rest_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
-        let separator = if path.contains('?') { '&' } else { '?' };
-        let mut all = Vec::new();
-        let mut page = 1_u32;
-        loop {
-            let items: Vec<T> = self.rest_get(&format!("{path}{separator}limit={PAGE_SIZE}&page={page}"))?;
-            let full = items.len() == usize::try_from(PAGE_SIZE).unwrap_or(usize::MAX);
-            all.extend(items);
-            if !full {
-                return Ok(all);
-            }
-            page = page.saturating_add(1);
-        }
+        crate::http::read_all_pages(path, "limit", PAGE_SIZE, |paged| self.rest_get(paged))
     }
 
     /// Returns the login of the user the token belongs to.
@@ -259,7 +240,7 @@ impl ForgejoAdapter {
         let existing = comments
             .into_iter()
             .rev()
-            .find(|comment| comment.body.as_deref().is_some_and(|body| body.contains(FEEDBACK_MARKER)));
+            .find(|comment| comment.body.as_deref().is_some_and(|body| body.contains(crate::feedback::MARKER)));
         let Some(comment) = existing else {
             return self.post_comment(number, body);
         };
@@ -358,21 +339,4 @@ impl ForgejoAdapter {
             creator: status.creator.map(|user| user.login),
         }))
     }
-}
-
-fn read_json_response<T: DeserializeOwned>(
-    method: &str,
-    path: &str,
-    mut response: ureq::http::Response<ureq::Body>,
-) -> Result<T> {
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let body = read_body(response.body_mut())?;
-        return Err(Error::Forge(format!("{method} {path} failed with HTTP {status}: {body}")));
-    }
-    response.body_mut().read_json().map_err(|err| Error::Forge(format!("invalid JSON on {method} {path}: {err}")))
-}
-
-fn read_body(body: &mut ureq::Body) -> Result<String> {
-    body.read_to_string().map_err(|err| Error::Http(err.to_string()))
 }

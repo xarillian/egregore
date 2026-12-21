@@ -65,6 +65,7 @@ mod tests {
 
     #[test]
     fn a_row_must_match_both_provider_and_id() {
+        // Execute / Assert
         assert!(lists_model(LISTING, "llama.cpp", "qwen4-35b-a3b-balanced"));
         assert!(!lists_model(LISTING, "llama.cpp", "qwen4-35b-a3b"));
         assert!(!lists_model(LISTING, "openrouter", "qwen4-35b-a3b-balanced"));

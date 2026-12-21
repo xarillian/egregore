@@ -102,3 +102,18 @@ fn a_new_file_is_created_with_the_directories_above_it() {
     assert_eq!(read(&dir.join("wt/.agents/lints/no_sleep.toml")), "deny = true\n");
     drop(fs::remove_dir_all(&dir));
 }
+
+#[test]
+fn a_file_that_appears_between_the_check_and_the_write_is_reported_and_the_rest_stay_written() {
+    // Setup
+    let dir = scratch("raced");
+    let changes = [change("new.txt", None, "first\n"), change("new.txt", None, "second\n")];
+
+    // Execute
+    let applied = apply_approved(&dir.join("wt"), &changes).expect("checked");
+
+    // Assert
+    assert_eq!(applied, [Applied::Written, Applied::Failed("`new.txt` changed since the request".to_owned())]);
+    assert_eq!(read(&dir.join("wt/new.txt")), "first\n");
+    drop(fs::remove_dir_all(&dir));
+}

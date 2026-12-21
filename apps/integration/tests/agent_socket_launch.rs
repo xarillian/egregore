@@ -1,48 +1,20 @@
-//! A launched agent receives its own `divining` socket through `EGREGORE_BOARD_SOCKET`.
+//! A launched agent receives its own `divining` socket through `EGREGORE_BOARD_SOCKET`, and the daemon's own
+//! `egregore` first on its `PATH`.
 
 mod support;
 
+use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
-use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessCommandBuilder, HarnessLauncher, IssueId, RepoId, UsageLimit,
-};
+use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
-use support::{TempRepo, create_executable_script};
-
-type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-/// Builds `claude --task` for every agent.
-#[derive(Debug)]
-struct PlainBuilder;
-
-impl HarnessCommandBuilder for PlainBuilder {
-    fn preflight(&self) -> Result<()> {
-        Ok(())
-    }
-
-    fn build_agent_command(&self, _spec: &AgentLaunchSpec) -> Result<Vec<String>> {
-        Ok(vec!["claude".to_owned(), "--task".to_owned()])
-    }
-
-    fn build_aeon_command(&self, _spec: &AeonLaunchSpec) -> Result<Vec<String>> {
-        Ok(vec!["claude".to_owned()])
-    }
-
-    fn looks_rate_limited(&self, _text: &str) -> bool {
-        false
-    }
-
-    fn usage_limit_on_screen(&self, _screen: &str, _rested_at: u64) -> Option<UsageLimit> {
-        None
-    }
-}
+use support::TestResult;
+use support::{PlainBuilder, TempRepo, create_executable_script};
 
 fn agent() -> TestResult<AgentLaunchSpec> {
     Ok(AgentLaunchSpec {
@@ -156,5 +128,24 @@ esac
         run.trim_end().ends_with("-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock claude --task"),
         "{run}"
     );
+    Ok(())
+}
+
+#[test]
+fn an_agent_finds_the_daemons_own_egregore_first_on_its_path() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("own-egregore-launch")?;
+    let runs = dir.path.join("runs.log");
+    fake_hc(&dir, &runs)?;
+    let launcher = launcher(&dir).with_egregore(&dir.path.join("build").join("egregore"))?;
+
+    // Execute
+    launcher.launch(&agent()?)?;
+
+    // Assert
+    let run = fs::read_to_string(&runs)?;
+    assert!(run.contains("-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock PATH="), "{run}");
+    let path = run.split_whitespace().find_map(|word| word.strip_prefix("PATH=")).ok_or("no PATH")?;
+    assert_eq!(env::split_paths(path).next(), Some(dir.path.join("build")));
     Ok(())
 }

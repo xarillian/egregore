@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::ports::RepoId;
+use support::TestResult;
 use support::{MockServer, RecordedRequest, github_status_moves, github_status_reply};
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// What the fake repository holds: open issues with their labels and status, and the repository's labels.
 struct Repository {

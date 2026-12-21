@@ -29,11 +29,7 @@ pub async fn rpc_swarm_snapshot(service: &sc::swarm_service::Client) -> Result<S
     let snap = resp.get()?.get_snapshot()?;
     let polling = from_capnp_polling(snap.get_polling()?);
     let agents = read_agent_counts(snap.get_agents()?)?;
-    let raw_terms = snap.get_terminals()?;
-    let mut terminals = Vec::with_capacity(usize::try_from(raw_terms.len()).unwrap_or(0));
-    for t in raw_terms {
-        terminals.push(read_terminal(t)?);
-    }
+    let terminals = snap.get_terminals()?.iter().map(read_terminal).collect::<capnp::Result<_>>()?;
     Ok(SwarmSnapshot { polling, agents, terminals, now_epoch_secs: snap.get_now_epoch_secs() })
 }
 
@@ -52,12 +48,7 @@ pub async fn rpc_recent_logs(
     req.get().init_after_seq().set_after_seq(after_seq);
     req.get().set_limit(limit);
     let resp = req.send().promise.await?;
-    let raw = resp.get()?.get_records()?;
-    let mut out = Vec::with_capacity(usize::try_from(raw.len()).unwrap_or(0));
-    for rec in raw {
-        out.push(read_log_record(rec)?);
-    }
-    Ok(out)
+    Ok(resp.get()?.get_records()?.iter().map(read_log_record).collect::<capnp::Result<_>>()?)
 }
 
 /// Subscribes `sink` to live log records strictly after `after_seq`.
@@ -126,12 +117,7 @@ pub async fn rpc_request_shutdown(service: &sc::swarm_service::Client) -> Result
 pub async fn rpc_agent_activity(service: &sc::swarm_service::Client) -> Result<Vec<ActivityMark>> {
     let obs = service.observer_request().send().promise.await?.get()?.get_observer()?;
     let resp = obs.agent_activity_request().send().promise.await?;
-    let raw = resp.get()?.get_marks()?;
-    let mut out = Vec::with_capacity(usize::try_from(raw.len()).unwrap_or(0));
-    for m in raw {
-        out.push(read_activity_mark(m)?);
-    }
-    Ok(out)
+    Ok(resp.get()?.get_marks()?.iter().map(read_activity_mark).collect::<capnp::Result<_>>()?)
 }
 
 /// Reads held messages for `repo` via `SwarmObserver`.
@@ -144,12 +130,7 @@ pub async fn rpc_held_messages(service: &sc::swarm_service::Client, repo: &str) 
     let mut req = obs.held_messages_request();
     req.get().set_repo(repo);
     let resp = req.send().promise.await?;
-    let raw = resp.get()?.get_messages()?;
-    let mut out = Vec::with_capacity(usize::try_from(raw.len()).unwrap_or(0));
-    for m in raw {
-        out.push(read_held_message(m)?);
-    }
-    Ok(out)
+    Ok(resp.get()?.get_messages()?.iter().map(read_held_message).collect::<capnp::Result<_>>()?)
 }
 
 /// Checks whether `harness` is in cooldown via `SwarmObserver`.

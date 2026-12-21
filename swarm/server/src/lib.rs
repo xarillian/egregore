@@ -76,7 +76,7 @@ mod tests {
         // Setup
         let (dir, sock) = temp_sock("all");
         let state = InMemorySwarmState::new();
-        state.set_harness_cooldown("claude", 200, "429").expect("cooldown");
+        state.set_harness_cooldown("claude", 200).expect("cooldown");
         let hub = Arc::new(LogHub::new(16));
         hub.publish(LogRecord {
             seq: 0,

@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::Result;
+use egregore_contracts::files::write_if_changed;
 
 use crate::identity::ServitorLaunch;
 use crate::shell_quote;
@@ -32,7 +33,7 @@ pub(crate) fn install(servitor: &ServitorLaunch, search_path: Option<&OsStr>) ->
         match find_program(program, search_path, Some(&servitor.tool_dir)) {
             Some(real) => {
                 let body = script(variable, &servitor.token_command(credential), &servitor.tool_dir, &real);
-                write_if_changed(&wrapper, &body)?;
+                write_if_changed(&wrapper, &body, Some(fs::Permissions::from_mode(0o755)))?;
             }
             None => remove_if_present(&wrapper)?,
         }
@@ -105,17 +106,6 @@ pub fn find_program(program: &str, search_path: Option<&OsStr>, own_dir: Option<
 
 fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
-fn write_if_changed(path: &Path, text: &str) -> Result<()> {
-    if fs::read_to_string(path).is_ok_and(|current| current == text) {
-        return Ok(());
-    }
-    let staged = path.with_extension(format!("egregore-tmp-{}", std::process::id()));
-    fs::write(&staged, text)?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-    fs::rename(&staged, path)?;
-    Ok(())
 }
 
 fn remove_if_present(path: &Path) -> Result<()> {

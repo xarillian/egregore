@@ -162,7 +162,7 @@ impl Sandbox {
     /// read.
     pub fn wrap(&self, room: &AgentRoom<'_>) -> Result<Vec<String>> {
         let bwrap = self.host.bwrap.as_ref().ok_or_else(|| {
-            Error::Config("servitors run in bubblewrap, and `bwrap` is not on PATH: install bubblewrap".to_owned())
+            Error::Config("servitors run in bubblewrap, and `bwrap` is not on PATH. Install bubblewrap".to_owned())
         })?;
         let paths = RoomPaths {
             guarded: guarded_paths(room.worktree)?,

@@ -9,7 +9,7 @@ use std::time::Instant;
 use egregore_config::aeon::{AEON_ROLE_LABEL, DAEMON_ROLE_VALUE};
 use egregore_contracts::error::{Error, Result};
 
-use super::HerdrAdapter;
+use super::{HerdrAdapter, combined_output, hc_run_failed};
 
 /// A program to run as a terminal named `name`, with no parent and no pane.
 #[derive(Debug, Clone, Copy)]
@@ -48,16 +48,11 @@ impl HerdrAdapter {
     ///
     /// Returns [`Error::Config`] when `hc run` fails, or [`Error::Io`] when `hc` cannot start.
     pub fn start_detached(&self, spec: &ChildSpec<'_>) -> Result<()> {
-        let mut cmd = Command::new(&self.hc_bin);
-        cmd.args(["run", "--bg", "--no-parent", "--name", spec.name]);
-        cmd.arg("--cwd").arg(spec.cwd).arg("--").args(spec.argv);
-        let output = cmd.output()?;
+        let output = self.hc_run(spec.name, spec.cwd).arg("--").args(spec.argv).output()?;
         if output.status.success() {
             return Ok(());
         }
-        let combined =
-            format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        Err(Error::Config(format!("`hc run` failed for {}: {}", spec.name, combined.trim())))
+        Err(hc_run_failed(spec.name, &combined_output(&output)))
     }
 
     /// Labels terminal `address` as the one the daemon runs in, or clears that label for [`DaemonLabel::Clear`].

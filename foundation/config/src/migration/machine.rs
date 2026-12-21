@@ -8,28 +8,28 @@ use crate::error::{Error, Result};
 
 pub(super) const PROJECTS: Removal = Removal {
     file: ConfigFile::Machine,
-    found: |table| has_projects_list(table).then(|| "[[projects]]".to_owned()),
+    found: |table| is_array(table, "projects").then(|| "[[projects]]".to_owned()),
     replacement: "each project is a [projects.\"<owner>/<repo>\"] table",
-    rewrite: Rewrite::InPlace(key_projects),
+    rewrite: Rewrite::InPlace(|document| key_tables(document, "projects", "repo")),
 };
 
 pub(super) const HARNESSES: Removal = Removal {
     file: ConfigFile::Machine,
-    found: |table| has_harnesses_list(table).then(|| "[[harnesses]]".to_owned()),
+    found: |table| is_array(table, "harnesses").then(|| "[[harnesses]]".to_owned()),
     replacement: "each harness is a [harnesses.<name>] table",
-    rewrite: Rewrite::InPlace(key_harnesses),
+    rewrite: Rewrite::InPlace(|document| key_tables(document, "harnesses", "name")),
 };
 
 pub(super) const STRATA: Removal = Removal {
     file: ConfigFile::Machine,
-    found: |table| has_strata_list(table).then(|| "[[strata]]".to_owned()),
+    found: |table| is_array(table, "strata").then(|| "[[strata]]".to_owned()),
     replacement: "each Strata model is a [strata.\"<model>\"] table",
-    rewrite: Rewrite::InPlace(key_strata),
+    rewrite: Rewrite::InPlace(|document| key_tables(document, "strata", "model")),
 };
 
 pub(super) const ROUTING: Removal = Removal {
     file: ConfigFile::Machine,
-    found: |table| has_routing(table).then(|| "[[routing]]".to_owned()),
+    found: |table| table.contains_key("routing").then(|| "[[routing]]".to_owned()),
     replacement: "give each role a slot pool with [[role_slots]] (role, harness, model, effort, daytime_slots, \
                   nighttime_slots)",
     rewrite: Rewrite::InPlace(comment_out_routing),
@@ -37,53 +37,17 @@ pub(super) const ROUTING: Removal = Removal {
 
 pub(super) const DIGEST_HOUR: Removal = Removal {
     file: ConfigFile::Machine,
-    found: |table| has_digest_hour(table).then(|| "digest_hour".to_owned()),
+    found: |table| table.contains_key("digest_hour").then(|| "digest_hour".to_owned()),
     replacement: "set [digest].hour",
     rewrite: Rewrite::InPlace(move_digest_hour),
 };
 
 pub(super) const WORKTREE_BASE_DIR: Removal = Removal {
     file: ConfigFile::Machine,
-    found: |table| has_worktree_base_dir(table).then(|| "worktree_base_dir".to_owned()),
+    found: |table| table.contains_key("worktree_base_dir").then(|| "worktree_base_dir".to_owned()),
     replacement: "nothing read it, so delete it",
     rewrite: Rewrite::InPlace(delete_worktree_base_dir),
 };
-
-fn has_projects_list(table: &toml::Table) -> bool {
-    is_array(table, "projects")
-}
-
-fn has_harnesses_list(table: &toml::Table) -> bool {
-    is_array(table, "harnesses")
-}
-
-fn has_strata_list(table: &toml::Table) -> bool {
-    is_array(table, "strata")
-}
-
-fn has_routing(table: &toml::Table) -> bool {
-    table.contains_key("routing")
-}
-
-fn has_digest_hour(table: &toml::Table) -> bool {
-    table.contains_key("digest_hour")
-}
-
-fn has_worktree_base_dir(table: &toml::Table) -> bool {
-    table.contains_key("worktree_base_dir")
-}
-
-fn key_projects(document: &mut DocumentMut) -> Result<Vec<String>> {
-    key_tables(document, "projects", "repo")
-}
-
-fn key_harnesses(document: &mut DocumentMut) -> Result<Vec<String>> {
-    key_tables(document, "harnesses", "name")
-}
-
-fn key_strata(document: &mut DocumentMut) -> Result<Vec<String>> {
-    key_tables(document, "strata", "model")
-}
 
 /// Turns each entry of `list`, written as `[[list]]` tables or as an inline array of inline tables, into a
 /// `[list.<key>]` table named by its `key_field`, keeping the entry's comments. A `[[list]]` entry keeps its place in

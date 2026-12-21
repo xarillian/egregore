@@ -7,8 +7,8 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId,
-    RequiredCheck, StatusVerdict, WatchedTargets,
+    JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck,
+    StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
@@ -62,6 +62,10 @@ impl CodeForge for GitLabAdapter {
         let path = format!("/projects/{project}/repository/commits/{sha}/merge_requests");
         let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
         Ok(mrs.into_iter().find(|mr| mr.state == "opened").map(|mr| mr.iid))
+    }
+
+    fn dispatch_review_triage(&self, _number: u64, _head_sha: &str, _default_branch: &str) -> Result<()> {
+        Err(Error::Forge("GitLab starts review triage from its own pipeline events".to_owned()))
     }
 
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
@@ -127,18 +131,9 @@ impl CodeForge for GitLabAdapter {
         Err(Error::Forge("failed triage run reporting is not supported on GitLab yet".to_owned()))
     }
 
-    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let mrs: Vec<GitLabMrSummary> = self.merge_requests_for_branch(branch)?;
-        if mrs.iter().any(|mr| mr.state == "opened") {
-            return Ok(PullRequestBranchState::Open);
-        }
-        if mrs.iter().any(|mr| mr.state == "merged") {
-            return Ok(PullRequestBranchState::Merged);
-        }
-        if mrs.iter().any(|mr| mr.state == "closed") {
-            return Ok(PullRequestBranchState::Closed);
-        }
-        Ok(PullRequestBranchState::None)
+    /// Returns no logs: the daemon does not read GitLab job logs yet.
+    fn failed_job_logs(&self, _run_id: u64) -> Result<Vec<JobLog>> {
+        Ok(Vec::new())
     }
 
     fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
@@ -188,12 +183,12 @@ impl CodeForge for GitLabAdapter {
     fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
         let path = format!("/projects/{}/merge_requests/{number}/merge", self.encoded_project());
         let payload = serde_json::json!({ "sha": head_sha, "squash": method == MergeMethod::Squash });
-        crate::http::put_head_guarded(self.put_request(&path), &path, &payload, Some(409))
+        self.put_head_guarded(&path, &payload, Some(409))
     }
 
     fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("/projects/{}/merge_requests/{number}/rebase", self.encoded_project());
-        crate::http::put_head_guarded(self.put_request(&path), &path, &serde_json::json!({}), None)
+        self.put_head_guarded(&path, &serde_json::json!({}), None)
     }
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
@@ -249,7 +244,7 @@ impl CodeForge for GitLabAdapter {
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
         let project = self.encoded_project();
-        let after = crate::http::encode_path_segment(&crate::http::format_rfc3339_utc(since)?);
+        let after = crate::http::encode_path_segment(&egregore_contracts::time::rfc3339_utc(since)?);
         let path = format!("/projects/{project}/merge_requests?state=all&updated_after={after}&per_page=50");
         let mrs: Vec<GitLabUpdatedMr> = self.rest_get(&path)?;
         let ended_at = |at: Option<&str>| at.and_then(crate::http::parse_rfc3339_epoch_secs).filter(|at| *at >= since);

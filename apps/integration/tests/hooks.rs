@@ -4,9 +4,9 @@ use std::path::Path;
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::hooks::HookVerdict;
+use egregore_factory_rules::hooks::{HookVerdict, validate_commit_message};
 use egregore_factory_rules::ports::ClassifierBackend;
-use egregore_factory_workflows::hooks::{run_commit_msg, run_preflight};
+use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_harness_env::guardrails::{run_guard, run_stop};
 use egregore_swarm_runtime::git::LocalGit;
@@ -33,8 +33,8 @@ fn commit_msg_and_pre_pr_enforce_conventions_and_humanize_rules() {
     let repo = TempRepo::new("hook-preflight").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
 
-    assert_eq!(run_commit_msg("feat(hooks): enforce humanize checks"), HookVerdict::Allow);
-    assert!(matches!(run_commit_msg("bad commit message"), HookVerdict::Refuse(_)));
+    assert_eq!(validate_commit_message("feat(hooks): enforce humanize checks"), HookVerdict::Allow);
+    assert!(matches!(validate_commit_message("bad commit message"), HookVerdict::Refuse(_)));
 
     let valid_pr = "\
 Closes #19

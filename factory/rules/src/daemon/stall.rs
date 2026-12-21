@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::daemon::Stage;
-use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
+use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose};
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
@@ -20,12 +20,7 @@ mod usage_limit;
 
 pub use egregore_contracts::advance_activity;
 pub use text::{format_duration, pull_request_state, shorten};
-pub use usage_limit::{USAGE_LIMIT, UsageLimitPause};
-
-/// Effect kind recording a nudge, keyed by stall subject and event.
-pub const NUDGE: &str = "nudge";
-/// Effect kind recording a stop, keyed by stall subject and event.
-pub const STOP: &str = "stop";
+pub use usage_limit::UsageLimitPause;
 
 /// Nudges each stalled agent once per stall and stops one still stalled a stall window after its nudge.
 #[derive(Debug, Clone, Copy, Default)]
@@ -168,16 +163,7 @@ fn intervene(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo) 
 /// Nudges a working agent, which already holds its slot, at once. A resting agent wakes only once it gets a slot, and
 /// its nudge is held for a later pass otherwise.
 fn nudge(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo, notice: StallNotice) -> Intent {
-    if world.holds_slot(terminal) {
-        return Intent::nudge_agent(notice);
-    }
-    match slots.grant(world, terminal) {
-        Ok(()) => Intent::nudge_agent(notice),
-        Err(reason) => {
-            let repo = notice.observation.agent.repo.clone();
-            Intent::hold_message(repo, &terminal.address, &MessagePurpose::Nudge(Box::new(notice)), &reason)
-        }
-    }
+    slots.deliver(world, terminal, MessagePurpose::Nudge(Box::new(notice)))
 }
 
 /// Judges the agent in `terminal`, or returns `None` when it cannot be judged: it lacks stage labels, the daemon
@@ -191,7 +177,7 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
     if touched {
         return None;
     }
-    let project = world.snapshot.projects.iter().find(|project| project.repo == agent.repo)?;
+    let project = world.project(&agent.repo)?;
     let open_prs = project.open_prs.as_ref()?;
     let checkouts = world.active_checkouts(&agent.repo)?;
     let issue = match &agent.work {
@@ -269,9 +255,9 @@ pub fn nudged_at(world: &WorldView<'_>, observation: &Observation, stall: &Stall
     world.ledger.nudges.get(&(observation.agent.stall_subject(), stall.event(observation))).copied()
 }
 
-/// Returns the key recording `kind` (a nudge or a stop) for `stall` of the observed agent.
+/// Returns the key recording `kind` ([`EffectKind::Nudge`] or [`EffectKind::Stop`]) for `stall` of the observed agent.
 #[must_use]
-pub fn stall_key(kind: &'static str, observation: &Observation, stall: &Stall) -> EffectKey {
+pub fn stall_key(kind: EffectKind, observation: &Observation, stall: &Stall) -> EffectKey {
     EffectKey { kind, subject: observation.agent.stall_subject(), event: stall.event(observation) }
 }
 

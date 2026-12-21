@@ -90,10 +90,13 @@ mod tests {
 
     #[test]
     fn the_default_lists_claimed_issues_then_todo_issues_for_each_assignee() {
+        // Setup
         let assignees = [AssigneeTerm::User("egregore[bot]"), AssigneeTerm::User("austin"), AssigneeTerm::Nobody];
 
+        // Execute
         let searches = searches(&PickupFilter::default(), &repo(), &assignees, &LabelNames::default());
 
+        // Assert
         assert_eq!(
             searches,
             [
@@ -107,15 +110,18 @@ mod tests {
 
     #[test]
     fn every_setting_reaches_each_unclaimed_search_with_the_raw_filter_last() {
+        // Setup
         let pickup = filter(
             "assignee = [\"alice\", \"@none\"]\nlabels = [\"agent\", \"good first\"]\nexclude_labels = [\"blocked\"]\n\
              status = [\"Todo\", \"In progress\"]\nproject = \"acme/7\"\npriority = [\"p0\", \"p1\"]\ncreator = \"bob\"\n\
              raw = 'milestone:\"v2\"'",
         );
 
+        // Execute
         let searches =
             searches(&pickup, &repo(), &[AssigneeTerm::User("alice"), AssigneeTerm::Nobody], &LabelNames::default());
 
+        // Assert
         let rest =
             "label:agent label:\"good first\" -label:blocked label:p0,p1 author:bob project:acme/7 milestone:\"v2\"";
         assert_eq!(

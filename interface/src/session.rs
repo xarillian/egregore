@@ -12,6 +12,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{cursor, execute};
+use ratatui::layout::Position;
 
 use crate::board::{BoardLinkWidget, BoardStatus, Panel, SlotWidget};
 use crate::composition::{Composition, Shown};
@@ -58,6 +59,7 @@ pub struct Interface {
     model: Model,
     look: Look,
     slot_widget: Box<dyn SlotWidget>,
+    frame: Frame,
     /// The composition and pane size of the image the terminal shows, so it is sent again only when one changes.
     shown: Option<(Composition, u16, u16)>,
 }
@@ -75,8 +77,14 @@ impl Interface {
         take()?;
         let terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
         let look = Look { mode, images: probe.images, cell: Cell::ASSUMED };
-        let mut interface =
-            Self { terminal, model: Model::new(), look, slot_widget: Box::new(BoardLinkWidget), shown: None };
+        let mut interface = Self {
+            terminal,
+            model: Model::new(),
+            look,
+            slot_widget: Box::new(BoardLinkWidget),
+            frame: Frame::Stale,
+            shown: None,
+        };
         interface.draw()?;
         Ok(interface)
     }
@@ -151,39 +159,17 @@ impl Interface {
         keep_running: &dyn Fn() -> bool,
     ) -> io::Result<()> {
         self.model.start_running(time);
+        self.frame = Frame::Stale;
         while keep_running() {
-            while let Ok(update) = updates.try_recv() {
-                self.model.update(update);
-            }
+            self.take_updates(updates);
             self.flush_engagement(operator, FlushMode::Due);
-            self.draw()?;
+            if self.frame == Frame::Stale {
+                self.draw()?;
+            }
             if !event::poll(TICK)? {
                 continue;
             }
-            let command = match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    action(&self.model, key).and_then(|act| self.model.apply(act))
-                }
-                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
-                    let hit = self.model.board_link_rect.is_some_and(|rect| {
-                        mouse.column >= rect.x
-                            && mouse.column < rect.right()
-                            && mouse.row >= rect.y
-                            && mouse.row < rect.bottom()
-                    });
-                    if hit && self.model.phase == Phase::Running {
-                        self.model.apply(Action::SwitchPanel(Panel::Board))
-                    } else {
-                        None
-                    }
-                }
-                Event::FocusGained
-                | Event::FocusLost
-                | Event::Key(_)
-                | Event::Mouse(_)
-                | Event::Paste(_)
-                | Event::Resize(..) => None,
-            };
+            let command = self.handle(&event::read()?);
             self.flush_engagement(operator, FlushMode::Due);
             let Some(command) = command else {
                 continue;
@@ -196,6 +182,37 @@ impl Interface {
         }
         self.flush_engagement(operator, FlushMode::Force);
         Ok(())
+    }
+
+    fn take_updates(&mut self, updates: &Receiver<Update>) {
+        while let Ok(update) = updates.try_recv() {
+            self.model.update(update);
+            self.frame = Frame::Stale;
+        }
+    }
+
+    /// Applies one terminal event to the model and returns the command it asks for, if any.
+    fn handle(&mut self, event: &Event) -> Option<Command> {
+        match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                self.frame = Frame::Stale;
+                action(&self.model, *key).and_then(|act| self.model.apply(act))
+            }
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                let at = Position::new(mouse.column, mouse.row);
+                let hit = self.model.board_link_rect.is_some_and(|rect| rect.contains(at));
+                if !hit || self.model.phase != Phase::Running {
+                    return None;
+                }
+                self.frame = Frame::Stale;
+                self.model.apply(Action::SwitchPanel(Panel::Board))
+            }
+            Event::Resize(..) => {
+                self.frame = Frame::Stale;
+                None
+            }
+            Event::FocusGained | Event::FocusLost | Event::Key(_) | Event::Mouse(_) | Event::Paste(_) => None,
+        }
     }
 
     fn flush_engagement(&mut self, operator: &dyn Operator, mode: FlushMode) {
@@ -212,12 +229,14 @@ impl Interface {
             && let Err(message) = operator.perform(&Command::RecordEngagement(events))
         {
             self.model.notice = Some(message);
+            self.frame = Frame::Stale;
         }
     }
 
     fn perform(&mut self, command: &Command, operator: &dyn Operator) -> io::Result<()> {
         if *command == Command::ReadConfig {
             self.model.config_read(operator.config());
+            self.frame = Frame::Stale;
             return Ok(());
         }
         let outcome = if matches!(command, Command::ReviseSpec { .. }) {
@@ -229,6 +248,7 @@ impl Interface {
         };
         if let Err(message) = outcome {
             self.model.notice = Some(message);
+            self.frame = Frame::Stale;
         }
         Ok(())
     }
@@ -259,6 +279,7 @@ impl Interface {
             (shows, link_rect) = view::draw(model, &look, &composition, widget, frame.area(), frame.buffer_mut());
         })?;
         self.model.board_link_rect = link_rect;
+        self.frame = Frame::Current;
         if self.look.images == Images::Kitty {
             let wanted = (shows == Shown::Yes).then_some((composition, size.width, size.height));
             self.show_image(wanted, pixels)?;
@@ -289,6 +310,14 @@ impl Interface {
         execute!(out, DisableMouseCapture, LeaveAlternateScreen, cursor::Show)?;
         terminal::disable_raw_mode()
     }
+}
+
+/// Whether the screen still shows the model as it is. Nothing on screen reads the clock, so only a change to the
+/// model or the pane makes the frame stale; the tick alone never does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Current,
+    Stale,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

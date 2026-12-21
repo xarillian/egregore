@@ -11,7 +11,7 @@ use egregore_divining_domain::{
 };
 use rusqlite::{Connection, OpenFlags, params};
 
-use crate::{DiviningStore, db_err, to_u64};
+use crate::{DbResult, DiviningStore, to_u64};
 
 /// Summary counts produced by migrating legacy decision and spec review tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub struct MigrationReport {
 /// Returns [`Error::Database`] on SQLite read/write errors or [`Error::Validation`] if legacy
 /// JSON payloads or identifiers cannot be decoded.
 pub fn migrate_from_legacy_ledger(legacy_db_path: &Path, target: &DiviningStore) -> Result<MigrationReport> {
-    let conn = Connection::open_with_flags(legacy_db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| db_err(&e))?;
+    let conn = Connection::open_with_flags(legacy_db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).db()?;
     migrate_from_connection(&conn, target)
 }
 
@@ -61,17 +61,13 @@ pub fn migrate_from_connection(legacy: &Connection, target: &DiviningStore) -> R
 fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", params![name], |r| r.get(0))
-        .map_err(|e| db_err(&e))?;
+        .db()?;
     Ok(count > 0)
 }
 
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).map_err(|e| db_err(&e))?;
-    let names = stmt
-        .query_map([], |r| r.get::<_, String>(1))
-        .map_err(|e| db_err(&e))?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| db_err(&e))?;
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).db()?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(1)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
     Ok(names.iter().any(|n| n == column))
 }
 
@@ -89,7 +85,7 @@ fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut M
                 asked_at, answer, answered_at
          FROM decisions ORDER BY id ASC"
     );
-    let mut stmt = legacy.prepare(&sql).map_err(|e| db_err(&e))?;
+    let mut stmt = legacy.prepare(&sql).db()?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
@@ -108,9 +104,9 @@ fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut M
                 r.get::<_, Option<i64>>(12)?,
             ))
         })
-        .map_err(|e| db_err(&e))?
+        .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| db_err(&e))?;
+        .db()?;
 
     for (
         id,
@@ -220,14 +216,14 @@ fn verdict_from_legacy_answer(payload: &AttachmentPayload, answer: &str) -> (Ver
 fn migrate_notifications(legacy: &Connection, target: &DiviningStore, report: &mut MigrationReport) -> Result<()> {
     let mut stmt = legacy
         .prepare("SELECT decision_id, channel, external_channel_id, external_message_id FROM decision_notifications")
-        .map_err(|e| db_err(&e))?;
+        .db()?;
     let rows = stmt
         .query_map([], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
         })
-        .map_err(|e| db_err(&e))?
+        .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| db_err(&e))?;
+        .db()?;
 
     for (decision_id, channel, external_channel_id, external_message_id) in rows {
         let thread_id = ThreadId::parse(&format!("legacy-decision-{decision_id}"))?;
@@ -247,14 +243,12 @@ fn migrate_notifications(legacy: &Connection, target: &DiviningStore, report: &m
 }
 
 fn migrate_cursors(legacy: &Connection, target: &DiviningStore, report: &mut MigrationReport) -> Result<()> {
-    let mut stmt = legacy
-        .prepare("SELECT channel, external_channel_id, cursor FROM notification_cursors")
-        .map_err(|e| db_err(&e))?;
+    let mut stmt = legacy.prepare("SELECT channel, external_channel_id, cursor FROM notification_cursors").db()?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
-        .map_err(|e| db_err(&e))?
+        .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| db_err(&e))?;
+        .db()?;
 
     for (channel, external_channel_id, cursor) in rows {
         target.set_bridge_cursor(&channel, &external_channel_id, &cursor)?;
@@ -266,7 +260,7 @@ fn migrate_cursors(legacy: &Connection, target: &DiviningStore, report: &mut Mig
 fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mut MigrationReport) -> Result<()> {
     let mut stmt = legacy
         .prepare("SELECT repo, issue, episode, outcome, reviewed_at FROM spec_reviews ORDER BY reviewed_at ASC")
-        .map_err(|e| db_err(&e))?;
+        .db()?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
@@ -277,9 +271,9 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
                 r.get::<_, i64>(4)?,
             ))
         })
-        .map_err(|e| db_err(&e))?
+        .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| db_err(&e))?;
+        .db()?;
 
     for (repo, issue, episode, outcome, reviewed_at) in rows {
         let slug = format!("legacy-spec-{}-{}-{}", sanitize_segment(&repo), sanitize_segment(&issue), episode);

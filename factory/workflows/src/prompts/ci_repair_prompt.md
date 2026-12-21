@@ -2,8 +2,7 @@
 
 You are in `{{worktree}}` on branch `{{branch}}` (`{{head_sha}}`).
 Failing workflow: `{{workflow_name}}` (remaining failed past the configured delay with no newer run).
-Failed run: {{run_url}}
-{{failed_job_logs}}
+Failed run: {{run_url}}{{failed_job_logs}}
 
 Inspect the workflow failure and repository checks locally, fix the root cause on branch `{{branch}}`, verify locally, and push commits to update PR #{{pr_number}}. Do not open a duplicate pull request.
 

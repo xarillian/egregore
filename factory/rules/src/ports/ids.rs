@@ -7,6 +7,12 @@ pub use egregore_contracts::ids::RepoId;
 use crate::config::TrackerKind;
 use crate::error::{Error, Result};
 
+/// Prefix of the branch the daemon opens for an issue whose tracker suggests none, as in `egregore/issue-12`.
+const ISSUE_BRANCH_PREFIX: &str = "egregore/";
+
+/// Prefix naming a numbered issue in its branch and worktree slug, as in `issue-12`.
+pub const ISSUE_SLUG_PREFIX: &str = "issue-";
+
 /// Issue identifier across supported trackers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IssueId {
@@ -17,6 +23,39 @@ pub enum IssueId {
 }
 
 impl IssueId {
+    /// Returns the issue numbered `number` on `tracker`, or `None` on Linear, whose issues have no bare number.
+    #[must_use]
+    pub const fn from_number(tracker: TrackerKind, number: u64) -> Option<Self> {
+        match tracker {
+            TrackerKind::GitHub => Some(Self::GitHub(number)),
+            TrackerKind::GitLab => Some(Self::GitLab(number)),
+            TrackerKind::Forgejo => Some(Self::Forgejo(number)),
+            TrackerKind::Linear => None,
+        }
+    }
+
+    /// Returns the numbered issue on `tracker` that a daemon branch such as `egregore/issue-12` names.
+    #[must_use]
+    pub fn from_issue_branch(branch: &str, tracker: TrackerKind) -> Option<Self> {
+        let number = branch.strip_prefix(ISSUE_BRANCH_PREFIX)?.strip_prefix(ISSUE_SLUG_PREFIX)?.parse().ok()?;
+        Self::from_number(tracker, number)
+    }
+
+    /// Returns the bare number of a GitHub, GitLab, or Forgejo issue, or `None` for a Linear identifier.
+    #[must_use]
+    pub const fn number(&self) -> Option<u64> {
+        match self {
+            Self::GitHub(n) | Self::GitLab(n) | Self::Forgejo(n) => Some(*n),
+            Self::Linear(_) => None,
+        }
+    }
+
+    /// Returns the branch the daemon opens for this issue when the tracker suggests none.
+    #[must_use]
+    pub fn issue_branch(&self) -> String {
+        format!("{ISSUE_BRANCH_PREFIX}{}", self.worktree_slug())
+    }
+
     /// Parses an issue identifier according to `tracker_kind`.
     ///
     /// # Errors
@@ -59,7 +98,7 @@ impl IssueId {
     #[must_use]
     pub fn worktree_slug(&self) -> String {
         match self {
-            Self::GitHub(n) | Self::GitLab(n) | Self::Forgejo(n) => format!("issue-{n}"),
+            Self::GitHub(n) | Self::GitLab(n) | Self::Forgejo(n) => format!("{ISSUE_SLUG_PREFIX}{n}"),
             Self::Linear(ident) => ident.to_ascii_lowercase(),
         }
     }
@@ -131,5 +170,24 @@ mod tests {
             IssueId::Linear("CHR-197".to_owned())
         );
         assert!(IssueId::parse_for_tracker("197", TrackerKind::Linear).is_err());
+    }
+
+    #[test]
+    fn a_numbered_issue_round_trips_through_its_daemon_branch_on_every_numbered_tracker() {
+        let trackers = [TrackerKind::GitHub, TrackerKind::GitLab, TrackerKind::Forgejo];
+
+        let round_trips: Vec<Option<IssueId>> = trackers
+            .iter()
+            .map(|&tracker| {
+                let issue = IssueId::from_number(tracker, 12)?;
+                IssueId::from_issue_branch(&issue.issue_branch(), tracker)
+            })
+            .collect();
+
+        assert_eq!(round_trips, [Some(IssueId::GitHub(12)), Some(IssueId::GitLab(12)), Some(IssueId::Forgejo(12))]);
+        assert_eq!(IssueId::GitHub(12).issue_branch(), "egregore/issue-12");
+        assert_eq!(IssueId::from_number(TrackerKind::Linear, 12), None);
+        assert_eq!(IssueId::from_issue_branch("egregore/issue-12", TrackerKind::Linear), None);
+        assert_eq!(IssueId::from_issue_branch("egregore/12-flag", TrackerKind::GitHub), None);
     }
 }

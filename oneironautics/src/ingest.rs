@@ -101,7 +101,7 @@ fn ingest_source(
     }
     if end > from {
         // Re-check watermark inside the transaction in case a concurrent ingest finished while masking ran.
-        if watermark_tx(&tx, &source.file)? == from {
+        if watermark(&tx, &source.file)? == from {
             append_events(&tx, &source.session_id, &events)?;
             append_requests(&tx, &source.session_id, &usages)?;
             if transcript::names_aeon(harness, &records) {
@@ -163,10 +163,7 @@ fn mask_events(masker: &dyn Masker, mut events: Vec<NormalizedEvent>) -> Result<
 }
 
 fn append_events(conn: &Connection, session_id: &str, events: &[NormalizedEvent]) -> Result<()> {
-    let Some(first) = events.first() else {
-        return Ok(());
-    };
-    let Some(last) = events.last() else {
+    let (Some(first), Some(last)) = (events.first(), events.last()) else {
         return Ok(());
     };
 
@@ -292,10 +289,6 @@ fn watermark(conn: &Connection, file: &Path) -> Result<u64> {
     let offset: Option<i64> =
         conn.query_row("SELECT offset FROM watermarks WHERE source = ?1", [key.as_ref()], |r| r.get(0)).optional()?;
     Ok(offset.and_then(|v| u64::try_from(v).ok()).unwrap_or(0))
-}
-
-fn watermark_tx(conn: &Connection, file: &Path) -> Result<u64> {
-    watermark(conn, file)
 }
 
 fn set_watermark(conn: &Connection, file: &Path, offset: u64) -> Result<()> {

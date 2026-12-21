@@ -1,11 +1,8 @@
 //! Paints the composition: the ground, the bar, the Bauhaus Red rule while a decision waits, the wordmark, the Bauhaus
 //! Blue band, and the Bauhaus Yellow band while egregore polls.
 
-use crate::geometry::{Geometry, PPM};
+use crate::geometry::{Geometry, MILLI, PPM};
 use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, Mode, Rgb};
-
-/// Milli-pixels in a pixel, so the composition's coverage needs no float arithmetic.
-const MILLI_PIXEL: i64 = 1000;
 /// Offsets from a pixel's centre to the centres of the four by four grid its coverage samples the wordmark on.
 const TAPS: [i64; 4] = [-375, -125, 125, 375];
 /// How far, in milli-pixels of the wordmark's own frame at scale one, one of those samples lies from the pixel's
@@ -31,18 +28,18 @@ impl Mask {
     /// mask pixels around that point, so the letters keep the font's soft edges at any size. Pixels off the mask cover
     /// nothing.
     fn alpha(&self, along: i64, below: i64) -> u32 {
-        let (left, part_along) = split(self.origin.0 * MILLI_PIXEL + along * self.density);
-        let (top, part_below) = split(self.origin.1 * MILLI_PIXEL + below * self.density);
+        let (left, part_along) = split(self.origin.0 * MILLI + along * self.density);
+        let (top, part_below) = split(self.origin.1 * MILLI + below * self.density);
         let weight = |offsets: (i64, i64)| {
-            let along_weight = if offsets.0 == 0 { MILLI_PIXEL - part_along } else { part_along };
-            let below_weight = if offsets.1 == 0 { MILLI_PIXEL - part_below } else { part_below };
+            let along_weight = if offsets.0 == 0 { MILLI - part_along } else { part_along };
+            let below_weight = if offsets.1 == 0 { MILLI - part_below } else { part_below };
             along_weight * below_weight
         };
         let total: i64 = [(0, 0), (1, 0), (0, 1), (1, 1)]
             .into_iter()
             .map(|(dx, dy)| i64::from(self.pixel(left + dx, top + dy)) * weight((dx, dy)))
             .sum();
-        u32::try_from(total / (MILLI_PIXEL * MILLI_PIXEL)).unwrap_or(u32::MAX)
+        u32::try_from(total / (MILLI * MILLI)).unwrap_or(u32::MAX)
     }
 
     /// Returns the mask's coverage of one of its own pixels, or `0` off the mask.
@@ -57,8 +54,8 @@ impl Mask {
     /// pixel centred there could cover any of it. A pixel's samples stay within its own corners and each blend reads one
     /// mask pixel past a sample, so most of the composition lies out of reach and needs no sampling.
     fn within_reach(&self, geometry: &Geometry, along: i64, below: i64) -> bool {
-        let reach = (TAP_REACH + MILLI_PIXEL) * PPM / geometry.scale + MILLI_PIXEL / self.density;
-        let across = MILLI_PIXEL / self.density;
+        let reach = (TAP_REACH + MILLI) * PPM / geometry.scale + MILLI / self.density;
+        let across = MILLI / self.density;
         along >= -self.origin.0 * across - reach
             && along <= (self.size.0 - self.origin.0) * across + reach
             && below >= -self.origin.1 * across - reach
@@ -129,7 +126,7 @@ impl Composition {
             Vec::with_capacity(usize::try_from(width).unwrap_or(0) * usize::try_from(height).unwrap_or(0) * 4);
         for row in 0..i64::from(height) {
             for col in 0..i64::from(width) {
-                let colour = self.pixel(&geometry, col * 1000 + 500, row * 1000 + 500);
+                let colour = self.pixel(&geometry, col * MILLI + MILLI / 2, row * MILLI + MILLI / 2);
                 let alpha = if colour == self.mode.ground() { 0 } else { 0xFF };
                 pixels.extend_from_slice(&[colour.0, colour.1, colour.2, alpha]);
             }
@@ -157,8 +154,8 @@ fn wordmark_coverage(geometry: &Geometry, x: i64, y: i64) -> u32 {
 
 /// Splits a position in milli-pixels into the pixel before it and how far it lies into the next one.
 fn split(at: i64) -> (i64, i64) {
-    let pixel = at.div_euclid(MILLI_PIXEL);
-    (pixel, at - pixel * MILLI_PIXEL)
+    let pixel = at.div_euclid(MILLI);
+    (pixel, at - pixel * MILLI)
 }
 
 /// Returns `over` laid onto `under` by how much of the pixel it covers, `alpha` from 0 to 255.

@@ -28,7 +28,6 @@ use egregore_factory_workflows::daemon::{
 use egregore_factory_workflows::digest::{DigestDelivery, send_due_digest};
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -289,13 +288,13 @@ impl SwarmRuntimeState for FaultySwarmState {
     }
     fn replace_held_messages(
         &self,
-        repo: &str,
+        repo: &RepoId,
         held: &[egregore_contracts::HeldMessage],
         at_epoch_secs: u64,
     ) -> Result<()> {
         self.inner.replace_held_messages(repo, held, at_epoch_secs)
     }
-    fn held_messages(&self, repo: &str) -> Result<Vec<(egregore_contracts::HeldMessage, u64)>> {
+    fn held_messages(&self, repo: &RepoId) -> Result<Vec<(egregore_contracts::HeldMessage, u64)>> {
         self.inner.held_messages(repo)
     }
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
@@ -305,14 +304,14 @@ impl SwarmRuntimeState for FaultySwarmState {
         }
         self.inner.is_harness_in_cooldown(harness, now_epoch_secs)
     }
-    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.inner.set_harness_cooldown(harness, until_epoch_secs, reason)
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
+        self.inner.set_harness_cooldown(harness, until_epoch_secs)
     }
     fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool> {
         self.inner.is_model_in_cooldown(harness, model, now_epoch_secs)
     }
-    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.inner.set_model_cooldown(harness, model, until_epoch_secs, reason)
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
+        self.inner.set_model_cooldown(harness, model, until_epoch_secs)
     }
 }
 
@@ -381,7 +380,7 @@ fn agent_labels(fingerprint: &Fingerprint) -> serde_json::Value {
 }
 
 #[test]
-fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
+fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
     let (_bare_bad, work_bad) = setup_repo("resilience-bad").expect("bad repo");
     let (_bare_good, work_good) = setup_repo("resilience-good").expect("good repo");
     let wt_bad = std::fs::canonicalize(&work_bad.path).expect("canon").join(".agents/worktrees/pr-106");
@@ -517,12 +516,7 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     ];
 
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(
-        work_good.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work_good.path.join("fake_hc.sh"));
     let log = daemon_log_in(&work_good.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -544,9 +538,9 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     let messages = logged_messages(&work_good.path).expect("daemon log");
     let sends = std::fs::read_to_string(work_good.path.join("sends.log")).expect("sends log");
     assert!(sends.contains("t-good Review triage on acme/good pull request #200"), "{sends}");
+    assert!(!sends.contains("t-bad"), "{sends}");
     let runs = std::fs::read_to_string(work_good.path.join("runs.log")).expect("runs log");
     assert!(runs.contains("egregore.issue=#5"), "{runs}");
-    assert_eq!(test_mirrors.load_project_mirror(&bad_repo).expect("bad mirror").comments_cursor, None);
     assert!(test_mirrors.load_project_mirror(&good_repo).expect("good mirror").comments_cursor.is_some());
 
     assert!(
@@ -554,10 +548,7 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
         "{messages:?}"
     );
     assert!(
-        messages
-            .iter()
-            .any(|m| m
-                .starts_with("Skipping verdict handover for acme/bad this pass: read review triage status failed:")),
+        messages.iter().any(|m| m.starts_with("Skipping acme/bad (read review triage status) this pass:")),
         "{messages:?}"
     );
     assert!(messages.iter().any(|m| m.starts_with("Pass complete in ")), "{messages:?}");
@@ -665,6 +656,50 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     assert_eq!(flaky_msgs.iter().filter(|m| m.starts_with("list terminals failed:")).count(), 1, "{flaky_msgs:?}");
     assert!(flaky_msgs.iter().any(|m| m.starts_with("Pass failed in ")), "{flaky_msgs:?}");
     assert!(flaky_msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{flaky_msgs:?}");
+}
+
+#[test]
+fn an_unknown_herdr_state_is_warned_once_per_terminal_and_counts_as_not_busy() {
+    let cfg = DaemonConfig::parse("").expect("cfg");
+    let in_state = |address: &str, state: &str| TerminalInfo {
+        address: address.to_owned(),
+        status_state: state.to_owned(),
+        ..active_terminal()
+    };
+    let wt_mgr = LocalWorktreeManager;
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let launcher = FaultyLauncher::new(vec![Ok(vec![in_state("t-odd", "thinking"), in_state("t-new", "pondering")])]);
+    let log = RecordingLog::new();
+    let swarm = egregore_swarm_core::InMemorySwarmState::new();
+    let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        runtime_state: &swarm,
+        mirrors: &mirrors,
+        specs: support::spec_store::empty_specs(),
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let mut inhibitor = FakeInhibitor::held();
+
+    run_passes(&cfg, &[], &deps, &mut inhibitor, 3, |_| {}, || None);
+
+    let messages = log.messages();
+    let warnings: Vec<&String> = messages.iter().filter(|m| m.contains("which egregore does not know")).collect();
+    assert_eq!(
+        warnings,
+        [
+            "Herdr reports terminal t-odd in state `thinking`, which egregore does not know, so it counts the terminal \
+             as not busy.",
+            "Herdr reports terminal t-new in state `pondering`, which egregore does not know, so it counts the terminal \
+             as not busy.",
+        ],
+        "{messages:?}"
+    );
+    assert_eq!(messages.iter().filter(|m| m.starts_with("Pass complete in ")).count(), 3, "{messages:?}");
+    assert!(!inhibitor.is_active(), "agents in unknown states keep no machine awake");
 }
 
 #[test]
@@ -887,7 +922,7 @@ fn wait_for_next_pass_counts_unreadable_cooldown_as_cooling_and_wakes_when_it_en
     let cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
     // Call 1 is the read before the wait; call 2, on the first poll, fails.
     let swarm = FaultySwarmState::new(Some(2));
-    swarm.set_harness_cooldown("claude", 1_045, "429").expect("set cooldown");
+    swarm.set_harness_cooldown("claude", 1_045).expect("set cooldown");
     let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let mut inhibitor = FakeInhibitor::idle();
     let now_secs = AtomicU64::new(1_000);
@@ -979,7 +1014,8 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         decision_model: &|_| Ok(None),
     };
 
-    run_once(&cfg, &[], &once_deps, &mut inhibitor, || 1_796_652_000, digest).expect("once pass succeeds");
+    run_once(&cfg, &[], &once_deps, &mut inhibitor, || 1_796_652_000, digest, &PassContext::default())
+        .expect("once pass succeeds");
 
     let once_msgs = once_log.messages();
     assert!(
@@ -1032,7 +1068,8 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
     };
     let mut inhibitor = FakeInhibitor::idle();
 
-    let err = run_once(&cfg, &[], &deps, &mut inhibitor, || 1_796_652_000, || None).expect_err("once fails on pass");
+    let err = run_once(&cfg, &[], &deps, &mut inhibitor, || 1_796_652_000, || None, &PassContext::default())
+        .expect_err("once fails on pass");
     assert!(err.to_string().contains("hc missing"), "{err}");
     let msgs = log.messages();
     assert!(msgs.iter().any(|m| m == "Pass failed in 0s. Stopping."), "{msgs:?}");
@@ -1066,6 +1103,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
                 from: "egregore@resend.dev".to_owned(),
             })
         },
+        &PassContext::default(),
     )
     .expect_err("once fails on digest");
     assert!(err_digest.to_string().contains("resend 503"), "{err_digest}");

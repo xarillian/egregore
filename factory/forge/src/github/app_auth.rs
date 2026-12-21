@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use egregore_factory_rules::daemon::GitHubAppConfig;
 use egregore_factory_rules::error::{Error, Result};
 
+use crate::http::TransportResult as _;
+
 const DEFAULT_API_BASE: &str = "https://api.github.com";
 const CACHE_FILENAME: &str = "github-app-token.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -177,24 +179,8 @@ impl GitHubAppTokenProvider {
         }
         let jwt = self.sign_jwt(now_epoch_secs()?)?;
         let url = format!("{}/app", self.api_base);
-        let mut response = self
-            .agent
-            .get(&url)
-            .header("Authorization", &format!("Bearer {jwt}"))
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "egregore")
-            .call()
-            .map_err(|err| Error::Http(err.to_string()))?;
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Forge(format!("GET /app failed with HTTP {status}: {body}")));
-        }
-        let info: AppInfoResponse = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Forge(format!("GET /app returned invalid JSON: {err}")))?;
+        let response = super::with_github_headers(self.agent.get(&url), &jwt).call().transport()?;
+        let info: AppInfoResponse = crate::http::read_json_response("GET", "/app", response)?;
         *guard = Some(info.slug.clone());
         Ok(info.slug)
     }
@@ -239,24 +225,8 @@ impl GitHubAppTokenProvider {
         let jwt = self.sign_jwt(now_epoch_secs)?;
         let path = format!("/app/installations/{}/access_tokens", self.installation_id);
         let url = format!("{}{path}", self.api_base);
-        let mut response = self
-            .agent
-            .post(&url)
-            .header("Authorization", &format!("Bearer {jwt}"))
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "egregore")
-            .send_empty()
-            .map_err(|err| Error::Http(err.to_string()))?;
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Forge(format!("POST {path} failed with HTTP {status}: {body}")));
-        }
-        let body: AccessTokenResponse = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Forge(format!("POST {path} returned invalid JSON: {err}")))?;
+        let response = super::with_github_headers(self.agent.post(&url), &jwt).send_empty().transport()?;
+        let body: AccessTokenResponse = crate::http::read_json_response("POST", &path, response)?;
         let expires_at_epoch_secs = crate::http::parse_rfc3339_epoch_secs(&body.expires_at).ok_or_else(|| {
             Error::Forge(format!("GitHub App access token had invalid expires_at `{}`", body.expires_at))
         })?;

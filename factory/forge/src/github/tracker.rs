@@ -95,7 +95,7 @@ impl IssueTracker for GitHubAdapter {
         let number = Self::require_github_number(id)?;
         self.remove_label(number, EgregoreLabel::UnderSpecified.name())?;
         match note {
-            Some(note) => self.upsert_feedback_comment(number, &format!("{FEEDBACK_MARKER}\n{note}")),
+            Some(note) => self.upsert_feedback_comment(number, &crate::feedback::ready(note)),
             None => Ok(()),
         }
     }
@@ -111,23 +111,13 @@ impl IssueTracker for GitHubAdapter {
             return Ok(());
         }
 
-        let mut body = String::from(FEEDBACK_MARKER);
-        body.push_str(&format!(
-            "\n{} {}",
-            by.name(),
-            if on_fail.moves() {
-                "moved this issue to Backlog and `egregore:under-specified`. Address these and move the issue back \
-                 to Todo:\n"
-            } else {
-                "left this issue in Todo and added `egregore:under-specified`. Address these and remove the label \
-                 to have it triaged again:\n"
-            }
-        ));
-        for reason in reasons {
-            body.push_str("\n- ");
-            body.push_str(reason);
-        }
-        self.upsert_feedback_comment(number, &body)
+        let action = if on_fail.moves() {
+            "moved this issue to Backlog and `egregore:under-specified`. Address these and move the issue back to Todo"
+        } else {
+            "left this issue in Todo and added `egregore:under-specified`. Address these and remove the label to have \
+             it triaged again"
+        };
+        self.upsert_feedback_comment(number, &crate::feedback::sent_back(by, action, reasons))
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
@@ -227,7 +217,7 @@ impl IssueTracker for GitHubAdapter {
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
-        let path = format!("/repos/{}/{}/issues", self.repo.owner, self.repo.name);
+        let path = format!("{}/issues", self.repo_path());
         let mut labels = draft.labels.clone();
         if let Some(priority_label) = self.labels.priority(draft.priority) {
             labels.push(priority_label.to_owned());

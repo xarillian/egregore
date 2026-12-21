@@ -41,12 +41,7 @@ impl GitHubAdapter {
         }
         let present: Vec<String> = self.list_labels()?.into_iter().map(|label| label.name).collect();
         for label in retired_label_names().filter(|name| present.iter().any(|seen| seen == name)) {
-            let path = format!(
-                "/repos/{}/{}/labels/{}",
-                self.repo.owner,
-                self.repo.name,
-                crate::http::encode_path_segment(label)
-            );
+            let path = format!("{}/labels/{}", self.repo_path(), crate::http::encode_path_segment(label));
             if self.delete_if_present(&path)? {
                 report.deleted_labels.push(label.to_owned());
             }
@@ -142,21 +137,33 @@ mod tests {
 
     #[test]
     fn an_in_progress_label_moves_its_issue_to_in_progress_unless_it_is_already_claimed() {
+        // Setup
         let in_progress = labels(&["egregore:in-progress", "p1"]);
+        let current = [IssueStatus::Backlog, IssueStatus::Todo, IssueStatus::InProgress, IssueStatus::InReview];
 
-        assert_eq!(retirement_status(&in_progress, Some(IssueStatus::Backlog)), Some(IssueStatus::InProgress));
-        assert_eq!(retirement_status(&in_progress, Some(IssueStatus::Todo)), Some(IssueStatus::InProgress));
-        assert_eq!(retirement_status(&in_progress, Some(IssueStatus::InProgress)), None);
-        assert_eq!(retirement_status(&in_progress, Some(IssueStatus::InReview)), None);
+        // Execute
+        let moved: Vec<Option<IssueStatus>> =
+            current.into_iter().map(|status| retirement_status(&in_progress, Some(status))).collect();
+
+        // Assert
+        assert_eq!(moved, [Some(IssueStatus::InProgress), Some(IssueStatus::InProgress), None, None]);
     }
 
     #[test]
     fn a_triage_or_implementation_label_offers_a_backlog_issue_in_todo() {
-        for label in ["egregore:triage", "egregore:implementation"] {
-            assert_eq!(retirement_status(&labels(&[label]), Some(IssueStatus::Backlog)), Some(IssueStatus::Todo));
-            assert_eq!(retirement_status(&labels(&[label]), None), Some(IssueStatus::Todo));
-            assert_eq!(retirement_status(&labels(&[label]), Some(IssueStatus::InReview)), None);
-        }
-        assert_eq!(retirement_status(&labels(&["p1"]), Some(IssueStatus::Backlog)), None);
+        // Setup
+        let current = [Some(IssueStatus::Backlog), None, Some(IssueStatus::InReview)];
+
+        // Execute
+        let offered = |label: &str| -> Vec<Option<IssueStatus>> {
+            current.into_iter().map(|status| retirement_status(&labels(&[label]), status)).collect()
+        };
+        let (triage, implementation) = (offered("egregore:triage"), offered("egregore:implementation"));
+        let unrelated = retirement_status(&labels(&["p1"]), Some(IssueStatus::Backlog));
+
+        // Assert
+        assert_eq!(triage, [Some(IssueStatus::Todo), Some(IssueStatus::Todo), None]);
+        assert_eq!(implementation, triage);
+        assert_eq!(unrelated, None);
     }
 }

@@ -7,32 +7,29 @@ mod support;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     BranchPullRequest, BranchPullRequestState, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId,
 };
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass_with};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, written_field,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
+    written_field,
 };
 
 const NOW: u64 = 1_796_385_600;
 const MERGE_SHA: &str = "abc123";
 const STACKED_BRANCH: &str = "egregore/issue-105";
 const RECORDED_BASE: &str = "egregore/issue-87";
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// What the fake forge reports: whether #87 under #105 has merged, which branch #105 targets, the body of #105, and
 /// whether another pull request sits open on `egregore/issue-90`, a branch whose pull request lookup fails.
@@ -132,12 +129,7 @@ impl Factory {
             tracker: forge,
             forge,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.repo.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.repo.path.join("fake_hc.sh"));
         let log = daemon_log_in(&self.repo.path)?;
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,
@@ -149,7 +141,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, policy, 14, NOW)?;
+        run_pass(&config, &projects, &deps, 14, NOW, &PassContext { policy, ..PassContext::default() })?;
         Ok(())
     }
 
@@ -158,11 +150,7 @@ impl Factory {
     }
 
     fn sends(&self) -> TestResult<Vec<String>> {
-        let path = self.repo.path.join("sends.log");
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        Ok(fs::read_to_string(path)?.lines().map(str::to_owned).collect())
+        Ok(recorded(&self.repo.path.join("sends.log"), "\n")?)
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ports::{
-    ClosedPullRequest, HeadCi, IssueId, LabelActor, LabelChangeKind, ObservedPr, OpenPullRequest, ProjectMirrorState,
-    RepoId, StatusVerdict, TerminalInfo, WatchedState,
+    CiSummary, ClosedPullRequest, HeadCi, IssueId, LabelActor, LabelChangeKind, ObservedPr, OpenPullRequest,
+    ProjectMirrorState, RepoId, StatusVerdict, TerminalInfo, WatchedState,
 };
 use crate::triage::review_rules::linked_issue_number;
 
@@ -15,8 +15,8 @@ pub enum CiBaseline {
     Unseen,
     /// The head moved, so the earlier state belongs to another commit.
     OtherHead,
-    /// The CI summary key the same head had in the previous pass.
-    Head(String),
+    /// The CI state the same head had in the previous pass.
+    Head(CiSummary),
 }
 
 /// Pull request whose head CI state changed since the previous pass.
@@ -147,9 +147,8 @@ fn project_diff(
                     to: pr.head_sha.clone(),
                 });
             }
-            let ci_key = pr.ci.summary_key();
             let baseline = ci_baseline(prior_pr, pr);
-            if baseline != Some(CiBaseline::Head(ci_key)) {
+            if baseline != Some(CiBaseline::Head(pr.ci.summary())) {
                 ci_changed.push(PrCiChange {
                     pr_number: pr.number,
                     head_sha: pr.head_sha.clone(),
@@ -205,7 +204,7 @@ fn opened(pr: &OpenPullRequest) -> PrOpened {
 
 fn ci_baseline(prior_pr: Option<&ObservedPr>, pr: &OpenPullRequest) -> Option<CiBaseline> {
     let obs = prior_pr?;
-    Some(if obs.head_sha == pr.head_sha { CiBaseline::Head(obs.ci_key.clone()) } else { CiBaseline::OtherHead })
+    Some(if obs.head_sha == pr.head_sha { CiBaseline::Head(obs.ci.clone()) } else { CiBaseline::OtherHead })
 }
 
 fn issue_label_changes(watched: &WatchedState, project: &ProjectWorld) -> Vec<LabelChange> {

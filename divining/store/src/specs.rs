@@ -1,10 +1,13 @@
 //! Versioned factory issue spec storage in `egregore.db`.
 
 use egregore_contracts::error::{Error, Result};
-use egregore_divining_domain::{NewSpec, SpecRecord};
+use egregore_divining_domain::{
+    AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, NewSpec, NewVerdict, SpecRecord,
+    VerdictKind,
+};
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use crate::{DiviningStore, db_err, to_i64, to_u32, to_u64};
+use crate::{DbResult, DiviningStore, to_i64, to_u32, to_u64};
 
 impl DiviningStore {
     /// Saves a new revision of an issue spec, assigning the next monotonic revision number.
@@ -31,17 +34,16 @@ impl DiviningStore {
         let episode_i = to_i64(input.episode, "episode")?;
         let created_i = to_i64(input.created_at, "created_at")?;
 
-        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        let tx = self.conn.unchecked_transaction().db()?;
         let next_rev: i64 = tx
             .query_row(
                 "SELECT COALESCE(MAX(revision), 0) + 1 FROM specs WHERE repo = ?1 AND issue = ?2 AND episode = ?3",
                 params![repo, issue, episode_i],
                 |r| r.get(0),
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let revision = to_u32(next_rev, "revision")?;
-        let next_id: i64 =
-            tx.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM specs", [], |r| r.get(0)).map_err(|e| db_err(&e))?;
+        let next_id: i64 = tx.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM specs", [], |r| r.get(0)).db()?;
         let id = format!("spec-{next_id}");
 
         tx.execute(
@@ -49,8 +51,8 @@ impl DiviningStore {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![id, repo, issue, episode_i, next_rev, input.commit_sha.trim(), author_id, body, created_i],
         )
-        .map_err(|e| db_err(&e))?;
-        tx.commit().map_err(|e| db_err(&e))?;
+        .db()?;
+        tx.commit().db()?;
 
         Ok(SpecRecord {
             id,
@@ -72,14 +74,9 @@ impl DiviningStore {
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn get_spec(&self, id: &str) -> Result<Option<SpecRecord>> {
         self.conn
-            .query_row(
-                "SELECT id, repo, issue, episode, revision, commit_sha, author_id, body, created_at
-                 FROM specs WHERE id = ?1",
-                params![id],
-                decode_spec_row,
-            )
+            .query_row(&format!("{SPEC_SELECT} WHERE id = ?1"), params![id], decode_spec_row)
             .optional()
-            .map_err(|e| db_err(&e))?
+            .db()?
             .map(convert_spec)
             .transpose()
     }
@@ -91,34 +88,20 @@ impl DiviningStore {
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn latest_spec(&self, repo: &str, issue: &str, episode: Option<u64>) -> Result<Option<SpecRecord>> {
         let row = match episode {
-            Some(ep) => self
-                .conn
-                .query_row(
-                    "SELECT id, repo, issue, episode, revision, commit_sha, author_id, body, created_at
-                     FROM specs
-                     WHERE repo = ?1 AND issue = ?2 AND episode = ?3
-                     ORDER BY revision DESC
-                     LIMIT 1",
-                    params![repo, issue, to_i64(ep, "episode")?],
-                    decode_spec_row,
-                )
-                .optional()
-                .map_err(|e| db_err(&e))?,
-            None => self
-                .conn
-                .query_row(
-                    "SELECT id, repo, issue, episode, revision, commit_sha, author_id, body, created_at
-                     FROM specs
-                     WHERE repo = ?1 AND issue = ?2
-                     ORDER BY episode DESC, revision DESC
-                     LIMIT 1",
-                    params![repo, issue],
-                    decode_spec_row,
-                )
-                .optional()
-                .map_err(|e| db_err(&e))?,
+            Some(ep) => self.conn.query_row(
+                &format!(
+                    "{SPEC_SELECT} WHERE repo = ?1 AND issue = ?2 AND episode = ?3 ORDER BY revision DESC LIMIT 1"
+                ),
+                params![repo, issue, to_i64(ep, "episode")?],
+                decode_spec_row,
+            ),
+            None => self.conn.query_row(
+                &format!("{SPEC_SELECT} WHERE repo = ?1 AND issue = ?2 ORDER BY episode DESC, revision DESC LIMIT 1"),
+                params![repo, issue],
+                decode_spec_row,
+            ),
         };
-        row.map(convert_spec).transpose()
+        row.optional().db()?.map(convert_spec).transpose()
     }
 
     /// Lists all revisions of `(repo, issue, episode)` in ascending revision order.
@@ -129,21 +112,14 @@ impl DiviningStore {
     pub fn list_spec_revisions(&self, repo: &str, issue: &str, episode: u64) -> Result<Vec<SpecRecord>> {
         let mut stmt = self
             .conn
-            .prepare(
-                "SELECT id, repo, issue, episode, revision, commit_sha, author_id, body, created_at
-                 FROM specs
-                 WHERE repo = ?1 AND issue = ?2 AND episode = ?3
-                 ORDER BY revision ASC",
-            )
-            .map_err(|e| db_err(&e))?;
+            .prepare(&format!("{SPEC_SELECT} WHERE repo = ?1 AND issue = ?2 AND episode = ?3 ORDER BY revision ASC"))
+            .db()?;
         let rows = stmt
             .query_map(params![repo, issue, to_i64(episode, "episode")?], decode_spec_row)
-            .map_err(|e| db_err(&e))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(convert_spec(row.map_err(|e| db_err(&e))?)?);
-        }
-        Ok(out)
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        rows.into_iter().map(convert_spec).collect()
     }
 
     /// Saves a new revision of the spec referenced by `attachment_id` (a `spec_draft`) and submits a
@@ -155,13 +131,13 @@ impl DiviningStore {
     /// [`Error::Database`] on SQLite failure.
     pub fn revise_spec_attachment(
         &self,
-        attachment_id: &egregore_divining_domain::AttachmentId,
+        attachment_id: &AttachmentId,
         actor_id: &str,
-        actor_role: egregore_divining_domain::AuthorRole,
+        actor_role: AuthorRole,
         body: &str,
         note: &str,
         resolved_at: u64,
-    ) -> Result<(SpecRecord, egregore_divining_domain::AttachmentVerdict)> {
+    ) -> Result<(SpecRecord, AttachmentVerdict)> {
         let att_row: Option<(String, String)> = self
             .conn
             .query_row(
@@ -170,13 +146,13 @@ impl DiviningStore {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let Some((kind_raw, payload_json)) = att_row else {
             return Err(Error::Validation(format!("attachment `{attachment_id}` was not found")));
         };
-        let kind = egregore_divining_domain::AttachmentKind::parse(&kind_raw)?;
-        let egregore_divining_domain::AttachmentPayload::SpecDraft { repo, issue, episode, commit_sha, .. } =
-            egregore_divining_domain::AttachmentPayload::from_json(kind, &payload_json)?
+        let kind = AttachmentKind::parse(&kind_raw)?;
+        let AttachmentPayload::SpecDraft { repo, issue, episode, commit_sha, .. } =
+            AttachmentPayload::from_json(kind, &payload_json)?
         else {
             return Err(Error::Validation(format!("attachment `{attachment_id}` is not a spec_draft")));
         };
@@ -190,11 +166,11 @@ impl DiviningStore {
             body: body.to_owned(),
             created_at: resolved_at,
         })?;
-        let verdict = self.submit_verdict(&egregore_divining_domain::NewVerdict {
+        let verdict = self.submit_verdict(&NewVerdict {
             attachment_id: attachment_id.clone(),
             actor_id: actor_id.to_owned(),
             actor_role,
-            verdict: egregore_divining_domain::VerdictKind::Revise,
+            verdict: VerdictKind::Revise,
             choice: None,
             note: note.to_owned(),
             message_id: None,
@@ -203,6 +179,9 @@ impl DiviningStore {
         Ok((saved, verdict))
     }
 }
+
+const SPEC_SELECT: &str =
+    "SELECT id, repo, issue, episode, revision, commit_sha, author_id, body, created_at FROM specs";
 
 type RawSpecRow = (String, String, String, i64, i64, String, String, String, i64);
 

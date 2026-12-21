@@ -1,7 +1,5 @@
 mod support;
 
-use std::time::Duration;
-
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_ledger::SqliteLedger;
@@ -10,7 +8,6 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::ports::{HeldMessage, MirrorStore, ProjectMirrorState, RepoId, WorktreeManager};
 use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle};
 use egregore_factory_workflows::status::collect_status;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TestDaemonLog as DaemonLogWriter;
 use support::pickup_fakes::{self, FakeIssue};
@@ -216,9 +213,7 @@ esac
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher =
-        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
-            .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = DaemonLogWriter::console_only(Vec::new());
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -336,12 +331,7 @@ esac
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = DaemonLogWriter::console_only(Vec::new());
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -501,12 +491,7 @@ esac
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let held = HeldMessage {
         terminal: "t6".to_owned(),
@@ -517,7 +502,9 @@ esac
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
     use egregore_contracts::SwarmRuntimeState;
-    test_swarm.replace_held_messages("acme/app", &[held], NOW - 120).expect("seed held message");
+    test_swarm
+        .replace_held_messages(&RepoId::parse("acme/app").expect("repo"), &[held], NOW - 120)
+        .expect("seed held message");
     let deps = DaemonDeps {
         worktrees: &worktrees,
         launcher: &launcher,
@@ -586,12 +573,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
             .with_pickup(manifest.pickup_filter(), "austin");
     let projects =
         [ProjectHandle { repo, path: work.path.clone(), config: manifest, tracker: &adapter, forge: &adapter }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = DaemonLogWriter::console_only(Vec::new());
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();

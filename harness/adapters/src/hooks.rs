@@ -3,7 +3,7 @@
 use std::env;
 use std::path::PathBuf;
 
-use egregore_harness_core::{HarnessKind, HookEvent, HookReply, HookVerdict};
+use egregore_harness_core::{HarnessKind, HookEvent, HookReply, HookVerdict, antigravity};
 use egregore_harness_env::output_filter::{FilteredOutput, filter_shell_output, filter_shell_streams, reads_files};
 use serde_json::{Value, json};
 
@@ -16,15 +16,7 @@ pub fn extract_hook_directory(harness: HarnessKind, payload: &serde_json::Value)
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
             .or_else(|| env::var("CLAUDE_PROJECT_DIR").ok()),
-        HarnessKind::Antigravity => {
-            payload.get("cwd").and_then(serde_json::Value::as_str).map(str::to_owned).or_else(|| {
-                payload
-                    .get("workspacePaths")
-                    .and_then(|v| v.get(0))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-        }
+        HarnessKind::Antigravity => antigravity::hook_cwd(payload).map(str::to_owned),
         HarnessKind::Pi => payload.get("cwd").and_then(serde_json::Value::as_str).map(str::to_owned),
     };
     candidate.filter(|s| !s.is_empty()).map_or_else(|| PathBuf::from("."), PathBuf::from)

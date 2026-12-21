@@ -8,42 +8,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
-use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessCommandBuilder, HarnessLauncher, IssueId, RepoId, UsageLimit,
-};
+use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
-use support::{TempRepo, create_executable_script};
-
-type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-/// Builds `claude --task`.
-#[derive(Debug)]
-struct PlainBuilder;
-
-impl HarnessCommandBuilder for PlainBuilder {
-    fn preflight(&self) -> Result<()> {
-        Ok(())
-    }
-
-    fn build_agent_command(&self, _spec: &AgentLaunchSpec) -> Result<Vec<String>> {
-        Ok(vec!["claude".to_owned(), "--task".to_owned()])
-    }
-
-    fn build_aeon_command(&self, _spec: &AeonLaunchSpec) -> Result<Vec<String>> {
-        Ok(vec!["claude".to_owned()])
-    }
-
-    fn looks_rate_limited(&self, _text: &str) -> bool {
-        false
-    }
-
-    fn usage_limit_on_screen(&self, _screen: &str, _rested_at: u64) -> Option<UsageLimit> {
-        None
-    }
-}
+use support::TestResult;
+use support::{PlainBuilder, TempRepo, create_executable_script};
 
 /// A checkout whose `.agents/guardrails` guards `.github/workflows/`, with a fake `hc` that logs every call.
 struct Lab {

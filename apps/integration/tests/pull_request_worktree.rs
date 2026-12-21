@@ -10,8 +10,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::WorktreeManager;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TempRepo;
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use support::TestResult;
 
 /// A main checkout whose `origin` holds branch `feature/x` one commit past `main`.
 struct Pushed {

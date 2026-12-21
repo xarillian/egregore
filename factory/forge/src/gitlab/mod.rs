@@ -12,7 +12,6 @@ mod tests;
 use types::*;
 
 use std::fmt;
-use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -24,11 +23,13 @@ use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::PickupFilter;
 
-use egregore_factory_rules::ports::{CiFailure, CommentKind, ForgeComment, HeadCi, IssueId, RepoId, StatusVerdict};
+use egregore_factory_rules::ports::{
+    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, StatusVerdict,
+};
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
+use crate::http::TransportResult as _;
+
 const RULESETS_UNSUPPORTED: &str = "GitLab has no branch rulesets that require a commit status";
 /// GitLab's Developer role, the lowest that may push to a repository.
 const DEVELOPER_ACCESS: u64 = 30;
@@ -68,14 +69,12 @@ impl GitLabAdapter {
     /// Creates an adapter targeting a custom GitLab `/api/v4` base URL (for integration tests).
     #[must_use]
     pub fn with_api_base(repo: RepoId, api_base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        let config =
-            ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
         Self {
             maintainer: repo.owner.clone(),
             repo,
             api_base_url: api_base_url.into().trim_end_matches('/').to_owned(),
             token: token.into(),
-            agent: config.into(),
+            agent: crate::http::agent(),
             pickup: PickupFilter::default(),
             labels: LabelNames::default(),
         }
@@ -158,7 +157,7 @@ impl GitLabAdapter {
         let project = self.encoded_project();
         let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
         let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
-        let found_id = existing.into_iter().rev().find(|n| n.body.contains(FEEDBACK_MARKER)).map(|n| n.id);
+        let found_id = existing.into_iter().rev().find(|n| n.body.contains(crate::feedback::MARKER)).map(|n| n.id);
         let Some(note_id) = found_id else {
             return self.post_note(iid, body);
         };
@@ -192,14 +191,13 @@ impl GitLabAdapter {
     fn issue_links(&self, project: &str, iid: u64) -> Result<Vec<GitLabIssueLink>> {
         let path = format!("/projects/{}/issues/{iid}/links", crate::http::encode_path_segment(project));
         let url = format!("{}{path}", self.api_base_url);
-        let mut response =
-            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        let mut response = self.apply_headers(self.agent.get(&url)).call().transport()?;
         let status = response.status().as_u16();
         if status == 403 || status == 404 {
             return Ok(Vec::new());
         }
         if !(200..300).contains(&status) {
-            let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            let text = crate::http::error_body(&mut response);
             return Err(Error::Tracker(format!("GET {path} failed with HTTP {status}: {text}")));
         }
         response.body_mut().read_json().map_err(|err| Error::Tracker(format!("invalid JSON on GET {path}: {err}")))
@@ -221,19 +219,25 @@ impl GitLabAdapter {
 
     fn rest_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let url = format!("{}{path}", self.api_base_url);
-        let response = self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
-        read_json_response("GET", path, response)
+        let response = self.apply_headers(self.agent.get(&url)).call().transport()?;
+        crate::http::read_json_response("GET", path, response)
     }
 
     fn rest_post<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: &B) -> Result<T> {
         let url = format!("{}{path}", self.api_base_url);
-        let response =
-            self.apply_headers(self.agent.post(&url)).send_json(body).map_err(|err| Error::Http(err.to_string()))?;
-        read_json_response("POST", path, response)
+        let response = self.apply_headers(self.agent.post(&url)).send_json(body).transport()?;
+        crate::http::read_json_response("POST", path, response)
     }
 
-    fn put_request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
-        self.apply_headers(self.agent.put(&format!("{}{path}", self.api_base_url)))
+    fn put_head_guarded(
+        &self,
+        path: &str,
+        payload: &serde_json::Value,
+        moved_status: Option<u16>,
+    ) -> Result<HeadGuarded> {
+        let url = format!("{}{path}", self.api_base_url);
+        let response = self.apply_headers(self.agent.put(&url)).send_json(payload).transport()?;
+        crate::http::read_head_guarded("PUT", path, response, moved_status)
     }
 
     fn rest_put<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: Option<&B>) -> Result<T> {
@@ -243,22 +247,9 @@ impl GitLabAdapter {
             Some(payload) => req.send_json(payload),
             None => req.send_empty(),
         }
-        .map_err(|err| Error::Http(err.to_string()))?;
-        read_json_response("PUT", path, response)
+        .transport()?;
+        crate::http::read_json_response("PUT", path, response)
     }
-}
-
-fn read_json_response<T: DeserializeOwned>(
-    method: &str,
-    path: &str,
-    mut response: ureq::http::Response<ureq::Body>,
-) -> Result<T> {
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-        return Err(Error::Forge(format!("{method} {path} failed with HTTP {status}: {text}")));
-    }
-    response.body_mut().read_json().map_err(|err| Error::Forge(format!("invalid JSON on {method} {path}: {err}")))
 }
 
 impl GitLabAdapter {
@@ -355,20 +346,17 @@ impl GitLabAdapter {
     fn can_write(&self, user_id: u64) -> Result<bool> {
         let path = format!("/projects/{}/members/all/{user_id}", self.encoded_project());
         let url = format!("{}{path}", self.api_base_url);
-        let response = self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        let response = self.apply_headers(self.agent.get(&url)).call().transport()?;
         if response.status().as_u16() == 404 {
             return Ok(false);
         }
-        let member: GitLabMember = read_json_response("GET", &path, response)?;
+        let member: GitLabMember = crate::http::read_json_response("GET", &path, response)?;
         Ok(member.access_level >= DEVELOPER_ACCESS)
     }
 
     /// Reads every page of a REST list.
     fn rest_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
-        let separator = if path.contains('?') { '&' } else { '?' };
-        crate::http::read_all_pages(|page| {
-            self.rest_get(&format!("{path}{separator}per_page={}&page={page}", crate::http::PAGE_SIZE))
-        })
+        crate::http::read_all_pages(path, "per_page", crate::http::PAGE_SIZE, |paged| self.rest_get(paged))
     }
 
     /// Returns the web address GitLab serves its pages from: the API base without `/api/v4`.

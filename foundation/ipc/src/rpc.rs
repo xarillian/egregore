@@ -23,14 +23,7 @@ pub fn serve_stream<S>(stream: S, bootstrap: Client) -> RpcSystem<rpc_twoparty_c
 where
     S: AsyncRead + AsyncWrite + Unpin + 'static,
 {
-    let (reader, writer) = stream.compat().split();
-    let network = twoparty::VatNetwork::new(
-        BufReader::new(reader),
-        BufWriter::new(writer),
-        rpc_twoparty_capnp::Side::Server,
-        Default::default(),
-    );
-    RpcSystem::new(Box::new(network), Some(bootstrap))
+    rpc_system(stream, rpc_twoparty_capnp::Side::Server, Some(bootstrap))
 }
 
 /// Builds a client-side [`RpcSystem`] and its bootstrap capability handle over `stream`.
@@ -39,16 +32,23 @@ where
     S: AsyncRead + AsyncWrite + Unpin + 'static,
     C: FromClientHook,
 {
+    let mut system = rpc_system(stream, rpc_twoparty_capnp::Side::Client, None);
+    let client: C = system.bootstrap(rpc_twoparty_capnp::Side::Server);
+    (client, system)
+}
+
+/// Builds an [`RpcSystem`] for the `side` end of a two-party connection over `stream`.
+fn rpc_system<S>(
+    stream: S,
+    side: rpc_twoparty_capnp::Side,
+    bootstrap: Option<Client>,
+) -> RpcSystem<rpc_twoparty_capnp::Side>
+where
+    S: AsyncRead + AsyncWrite + Unpin + 'static,
+{
     let (reader, writer) = stream.compat().split();
-    let network = twoparty::VatNetwork::new(
-        BufReader::new(reader),
-        BufWriter::new(writer),
-        rpc_twoparty_capnp::Side::Client,
-        Default::default(),
-    );
-    let mut rpc_system = RpcSystem::new(Box::new(network), None);
-    let client: C = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
-    (client, rpc_system)
+    let network = twoparty::VatNetwork::new(BufReader::new(reader), BufWriter::new(writer), side, Default::default());
+    RpcSystem::new(Box::new(network), bootstrap)
 }
 
 /// Handle to a Unix domain socket RPC accept loop running on the current `LocalSet`.
@@ -125,22 +125,14 @@ where
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use capnp::capability::Rc;
     use egregore_contracts::ipc_capnp::{ping, scoped_ping};
+    use egregore_test_support::temp_socket_dir;
     use tokio::task::LocalSet;
 
     use super::{connect_duplex, connect_uds, spawn_uds_server};
     use crate::uds::PrivateUnixListener;
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_socket_dir(label: &str) -> PathBuf {
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("eg-rpc-{label}-{}-{seq}", std::process::id()))
-    }
 
     struct PingImpl;
 
@@ -209,7 +201,7 @@ mod tests {
     #[tokio::test]
     async fn uds_ping_and_capability_delegation_on_local_set() {
         // Setup
-        let dir = temp_socket_dir("uds");
+        let dir = temp_socket_dir("rpc-uds");
         let sock = dir.join("ping.sock");
         let local = LocalSet::new();
 

@@ -4,14 +4,15 @@ use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 
-use egregore_style::palette::{BAUHAUS_RED, CONCRETE, Mode};
+use egregore_style::palette::Mode;
+use egregore_style::text::TextStyles;
 
 /// Flush interval for batched high-frequency attention events.
-pub const ENGAGEMENT_FLUSH_INTERVAL: Duration = Duration::from_secs(3);
+const ENGAGEMENT_FLUSH_INTERVAL: Duration = Duration::from_secs(3);
 /// Maximum buffered high-frequency attention events before forcing a flush.
-pub const ENGAGEMENT_FLUSH_LIMIT: usize = 64;
+const ENGAGEMENT_FLUSH_LIMIT: usize = 64;
 
 /// Active view inside the main panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -189,17 +190,24 @@ pub struct BoardEngagement {
     pub created_at: u64,
 }
 
+impl BoardEngagement {
+    /// Returns an event of `kind` on one thread, stamped `created_at` Unix seconds.
+    pub(crate) fn on_thread(kind: EngagementEventKind, thread_id: &str, board_id: &str, created_at: u64) -> Self {
+        Self {
+            kind,
+            thread_id: Some(thread_id.to_owned()),
+            board_id: Some(board_id.to_owned()),
+            dwell_ms: 0,
+            created_at,
+        }
+    }
+}
+
 /// Batches high-frequency engagement events (flush every 3s or 64 events) and passes immediate ones right through.
 #[derive(Debug)]
 pub(crate) struct EngagementBuffer {
     pending: Vec<BoardEngagement>,
     last_flush: Instant,
-}
-
-impl Default for EngagementBuffer {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl EngagementBuffer {
@@ -254,10 +262,8 @@ impl SlotWidget for BoardLinkWidget {
         if rect.width == 0 || rect.height == 0 {
             return None;
         }
-        let ink = Style::new().fg(ctx.mode.ink().color());
-        let bold = ink.add_modifier(Modifier::BOLD);
-        let quiet = Style::new().fg(CONCRETE.color());
-        let accent = Style::new().fg(BAUHAUS_RED.color()).add_modifier(Modifier::BOLD);
+        let TextStyles { bold, quiet, red, .. } = TextStyles::of(ctx.mode);
+        let accent = red.add_modifier(Modifier::BOLD);
 
         let label = format!(" m board · {} unread ", ctx.unread_posts);
         let room = usize::from(rect.width);
@@ -290,9 +296,4 @@ impl SlotWidget for BoardLinkWidget {
 
         Some(link_rect)
     }
-}
-
-/// Counts the threads with activity the operator has not read.
-pub(crate) fn unread_count(feed: &[BoardFeedItem]) -> usize {
-    feed.iter().filter(|item| item.is_unread()).count()
 }

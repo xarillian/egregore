@@ -3,104 +3,87 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension as _, params};
 
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{ClassifierOverrideStat, OverrideRecord, StatusVerdict, TriageVerdictRecord};
+use egregore_factory_rules::ports::{
+    ClassifierOverrideStat, IssueReadiness, OverrideRecord, RepoId, StatusVerdict, TriageVerdict, TriageVerdictRecord,
+};
+use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
-use super::{SqliteLedger, pr_number_param};
+use super::{DbResult as _, SqliteLedger, pr_number_param};
 
 impl SqliteLedger {
     pub(crate) fn do_record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()> {
-        let target_number = i64::try_from(record.target_number)
-            .map_err(|err| Error::Validation(format!("target number out of range: {err}")))?;
+        let (kind, target_number, head_sha, verdict) = verdict_columns(&record.verdict);
         self.conn
             .execute(
                 "INSERT INTO triage_verdicts (kind, repo, target_number, head_sha, verdict, reasons_json, classifiers_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
-                    record.kind,
-                    record.repo,
-                    target_number,
-                    record.head_sha,
-                    record.verdict,
-                    record.reasons_json,
-                    record.classifiers_json,
+                    kind,
+                    record.repo.to_string(),
+                    pr_number_param(target_number)?,
+                    head_sha,
+                    verdict,
+                    encode_names(&record.reasons)?,
+                    encode_names(&record.classifiers)?,
                 ],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
 
     pub(crate) fn do_record_override(&self, record: &OverrideRecord) -> Result<()> {
-        let pr_number = i64::try_from(record.pr_number)
-            .map_err(|err| Error::Validation(format!("PR number out of range: {err}")))?;
         self.conn
             .execute(
                 "INSERT OR IGNORE INTO overrides (repo, pr_number, head_sha, method, classifiers_json)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![record.repo, pr_number, record.head_sha, record.method, record.classifiers_json],
+                params![
+                    record.repo.to_string(),
+                    pr_number_param(record.pr_number)?,
+                    record.head_sha,
+                    record.method,
+                    encode_names(&record.classifiers)?
+                ],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
 
     pub(crate) fn do_held_classifiers_for_sha(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
-    ) -> Result<Option<String>> {
-        let pr_i64 =
-            i64::try_from(pr_number).map_err(|err| Error::Validation(format!("PR number out of range: {err}")))?;
-        let mut stmt = self
+    ) -> Result<Option<Vec<String>>> {
+        let held: Option<String> = self
             .conn
-            .prepare(
+            .query_row(
                 "SELECT classifiers_json
                  FROM triage_verdicts
                  WHERE kind = 'review' AND repo = ?1 AND target_number = ?2 AND head_sha = ?3 AND verdict = 'action_required'
                  ORDER BY id DESC
                  LIMIT 1",
+                params![repo.to_string(), pr_number_param(pr_number)?, head_sha],
+                |r| r.get(0),
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
-        let mut rows = stmt.query(params![repo, pr_i64, head_sha]).map_err(|err| Error::Database(err.to_string()))?;
-        match rows.next().map_err(|err| Error::Database(err.to_string()))? {
-            Some(row) => Ok(Some(row.get(0).map_err(|err| Error::Database(err.to_string()))?)),
-            None => Ok(None),
-        }
+            .optional()
+            .db()?;
+        held.map(|raw| decode_names(&raw, "triage_verdicts")).transpose()
     }
 
     pub(crate) fn do_classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>> {
         let mut counts: BTreeMap<(String, String), (u64, u64)> = BTreeMap::new();
-
-        let mut verdict_stmt = self
-            .conn
-            .prepare(
-                "SELECT repo, classifiers_json FROM triage_verdicts WHERE kind = 'review' AND verdict = 'action_required'",
-            )
-            .map_err(|err| Error::Database(err.to_string()))?;
-        let mut verdict_rows = verdict_stmt.query([]).map_err(|err| Error::Database(err.to_string()))?;
-        while let Some(row) = verdict_rows.next().map_err(|err| Error::Database(err.to_string()))? {
-            let repo: String = row.get(0).map_err(|err| Error::Database(err.to_string()))?;
-            let raw_json: String = row.get(1).map_err(|err| Error::Database(err.to_string()))?;
-            let held: Vec<String> = serde_json::from_str(&raw_json)
-                .map_err(|err| Error::Database(format!("corrupt classifiers_json in triage_verdicts: {err}")))?;
+        let holds = self.classifiers_by_repo(
+            "SELECT repo, classifiers_json FROM triage_verdicts WHERE kind = 'review' AND verdict = 'action_required'",
+            "triage_verdicts",
+        )?;
+        for (repo, held) in holds {
             for classifier in held {
-                let entry = counts.entry((repo.clone(), classifier)).or_insert((0, 0));
-                entry.0 += 1;
+                counts.entry((repo.clone(), classifier)).or_default().0 += 1;
             }
         }
-
-        let mut override_stmt = self
-            .conn
-            .prepare("SELECT repo, classifiers_json FROM overrides")
-            .map_err(|err| Error::Database(err.to_string()))?;
-        let mut override_rows = override_stmt.query([]).map_err(|err| Error::Database(err.to_string()))?;
-        while let Some(row) = override_rows.next().map_err(|err| Error::Database(err.to_string()))? {
-            let repo: String = row.get(0).map_err(|err| Error::Database(err.to_string()))?;
-            let raw_json: String = row.get(1).map_err(|err| Error::Database(err.to_string()))?;
-            let held: Vec<String> = serde_json::from_str(&raw_json)
-                .map_err(|err| Error::Database(format!("corrupt classifiers_json in overrides: {err}")))?;
+        for (repo, held) in self.classifiers_by_repo("SELECT repo, classifiers_json FROM overrides", "overrides")? {
             for classifier in held {
-                let entry = counts.entry((repo.clone(), classifier)).or_insert((0, 0));
-                entry.1 += 1;
+                counts.entry((repo.clone(), classifier)).or_default().1 += 1;
             }
         }
 
@@ -117,25 +100,36 @@ impl SqliteLedger {
         Ok(stats)
     }
 
+    /// Returns each row's repository with the classifier names decoded from its `classifiers_json` column.
+    fn classifiers_by_repo(&self, sql: &str, table: &str) -> Result<Vec<(String, Vec<String>)>> {
+        let mut stmt = self.conn.prepare(sql).db()?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).db()?;
+        rows.map(|row| {
+            let (repo, raw_json) = row.db()?;
+            Ok((repo, decode_names(&raw_json, table)?))
+        })
+        .collect()
+    }
+
     pub(crate) fn do_handed_over_verdict(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
     ) -> Result<Option<StatusVerdict>> {
         self.conn
             .query_row(
                 "SELECT state, description, creator FROM verdict_handovers WHERE repo = ?1 AND pr_number = ?2 AND head_sha = ?3",
-                params![repo, pr_number_param(pr_number)?, head_sha],
+                params![repo.to_string(), pr_number_param(pr_number)?, head_sha],
                 |r| Ok(StatusVerdict { state: r.get(0)?, description: r.get(1)?, creator: r.get(2)? }),
             )
             .optional()
-            .map_err(|err| Error::Database(err.to_string()))
+            .db()
     }
 
     pub(crate) fn do_record_handed_over_verdict(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
         verdict: &StatusVerdict,
@@ -150,7 +144,7 @@ impl SqliteLedger {
                      creator = excluded.creator,
                      handed_over_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
                 params![
-                    repo,
+                    repo.to_string(),
                     pr_number_param(pr_number)?,
                     head_sha,
                     verdict.state,
@@ -158,7 +152,37 @@ impl SqliteLedger {
                     verdict.creator
                 ],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
+}
+
+/// Returns the `kind`, `target_number`, `head_sha`, and `verdict` columns `verdict` is stored as.
+fn verdict_columns(verdict: &TriageVerdict) -> (&'static str, u64, Option<&str>, &'static str) {
+    match verdict {
+        TriageVerdict::Issue { number, readiness } => {
+            let readiness = match readiness {
+                IssueReadiness::Ready => "ready",
+                IssueReadiness::NotReady => "not_ready",
+            };
+            ("issue", *number, None, readiness)
+        }
+        TriageVerdict::Review { number, head_sha, conclusion } => {
+            let conclusion = match conclusion {
+                CheckConclusion::Success => "success",
+                CheckConclusion::ActionRequired => "action_required",
+            };
+            ("review", *number, Some(head_sha), conclusion)
+        }
+    }
+}
+
+/// Encodes reason or classifier `names` as the JSON array a `*_json` column holds.
+fn encode_names(names: &[String]) -> Result<String> {
+    serde_json::to_string(names).map_err(|err| Error::Database(format!("JSON error: {err}")))
+}
+
+/// Decodes the JSON array of names a `*_json` column of `table` holds.
+fn decode_names(raw: &str, table: &str) -> Result<Vec<String>> {
+    serde_json::from_str(raw).map_err(|err| Error::Database(format!("corrupt classifiers_json in {table}: {err}")))
 }

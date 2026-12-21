@@ -1,126 +1,47 @@
 //! Core board, thread, message, and mutation request types for `divining`.
 
-use egregore_contracts::error::{Error, Result};
+use egregore_contracts::operator_name;
 use serde::{Deserialize, Serialize};
 
-use crate::attachment::{AttachmentKind, AttachmentPayload, AttachmentVerdict, VerdictKind};
+use crate::attachment::{AttachmentKind, AttachmentPayload, VerdictKind};
 use crate::ids::{AttachmentId, BoardId, MessageId, ThreadId};
+use crate::persisted::persisted_enum;
 
-/// Role of the actor posting a thread, reply, or verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthorRole {
-    Servitor,
-    Aeon,
-    Operator,
-    Swarm,
-    Factory,
-    Bridge,
-    System,
-}
-
-impl AuthorRole {
-    /// Returns the persisted lowercase name for this role.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Servitor => "servitor",
-            Self::Aeon => "aeon",
-            Self::Operator => "operator",
-            Self::Swarm => "swarm",
-            Self::Factory => "factory",
-            Self::Bridge => "bridge",
-            Self::System => "system",
-        }
-    }
-
-    /// Parses a persisted role name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known role.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "servitor" => Ok(Self::Servitor),
-            "aeon" => Ok(Self::Aeon),
-            "operator" => Ok(Self::Operator),
-            "swarm" => Ok(Self::Swarm),
-            "factory" => Ok(Self::Factory),
-            "bridge" => Ok(Self::Bridge),
-            "system" => Ok(Self::System),
-            other => Err(Error::Validation(format!("unknown author role `{other}`"))),
-        }
+persisted_enum! {
+    /// Role of the actor posting a thread, reply, or verdict.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AuthorRole: "author role" {
+        Servitor = "servitor",
+        Aeon = "aeon",
+        Operator = "operator",
+        Swarm = "swarm",
+        Factory = "factory",
+        Bridge = "bridge",
+        System = "system",
     }
 }
 
-/// Lifecycle state of a thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadStatus {
-    Open,
-    Resolved,
-    Archived,
-}
-
-impl ThreadStatus {
-    /// Returns the persisted lowercase name for this status.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Resolved => "resolved",
-            Self::Archived => "archived",
-        }
-    }
-
-    /// Parses a persisted thread status.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known status.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "open" => Ok(Self::Open),
-            "resolved" => Ok(Self::Resolved),
-            "archived" => Ok(Self::Archived),
-            other => Err(Error::Validation(format!("unknown thread status `{other}`"))),
-        }
+persisted_enum! {
+    /// Lifecycle state of a thread.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ThreadStatus: "thread status" {
+        Open = "open",
+        Resolved = "resolved",
+        Archived = "archived",
     }
 }
 
-/// Explicit urgency marker on a thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Urgency {
-    #[default]
-    Normal,
-    Blocking,
-    Urgent,
-}
-
-impl Urgency {
-    /// Returns the persisted lowercase name for this urgency level.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Normal => "normal",
-            Self::Blocking => "blocking",
-            Self::Urgent => "urgent",
-        }
-    }
-
-    /// Parses a persisted urgency level.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known urgency.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "normal" => Ok(Self::Normal),
-            "blocking" => Ok(Self::Blocking),
-            "urgent" => Ok(Self::Urgent),
-            other => Err(Error::Validation(format!("unknown urgency `{other}`"))),
-        }
+persisted_enum! {
+    /// Explicit urgency marker on a thread.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Urgency: "urgency" {
+        #[default]
+        Normal = "normal",
+        Blocking = "blocking",
+        Urgent = "urgent",
     }
 }
 
@@ -139,23 +60,6 @@ pub struct Board {
     pub project_scope: String,
     pub description: String,
     pub created_at: u64,
-}
-
-/// Core thread record without nested messages or attachments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Thread {
-    pub id: ThreadId,
-    pub board_id: BoardId,
-    pub author_id: String,
-    pub author_role: AuthorRole,
-    pub title: String,
-    pub body: String,
-    pub status: ThreadStatus,
-    pub urgency: Urgency,
-    pub parent_ref: Option<String>,
-    pub created_at: u64,
-    pub updated_at: u64,
-    pub last_activity_at: u64,
 }
 
 /// Thread metadata with aggregate counts for feed and list views.
@@ -243,6 +147,22 @@ pub struct NewReply {
     pub created_at: u64,
 }
 
+impl NewReply {
+    /// Returns the operator's top-level reply to `thread_id`.
+    #[must_use]
+    pub fn by_operator(thread_id: ThreadId, body: String, created_at: u64) -> Self {
+        Self {
+            id: None,
+            thread_id,
+            parent_message_id: None,
+            author_id: operator_name(),
+            author_role: AuthorRole::Operator,
+            body,
+            created_at,
+        }
+    }
+}
+
 /// Input to record a typed verdict against an attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewVerdict {
@@ -256,17 +176,20 @@ pub struct NewVerdict {
     pub resolved_at: u64,
 }
 
-impl ThreadDetail {
-    /// Returns the first unresolved attachment, if any.
+impl NewVerdict {
+    /// Returns the operator's `verdict` on `attachment_id`, with no choice and no note.
     #[must_use]
-    pub fn first_unresolved_attachment(&self) -> Option<&crate::attachment::Attachment> {
-        self.attachments.iter().find(|att| att.verdict.is_none())
-    }
-
-    /// Returns the verdict recorded on `attachment_id`, if present.
-    #[must_use]
-    pub fn verdict_for(&self, attachment_id: &AttachmentId) -> Option<&AttachmentVerdict> {
-        self.attachments.iter().find(|att| &att.id == attachment_id).and_then(|att| att.verdict.as_ref())
+    pub fn by_operator(attachment_id: AttachmentId, verdict: VerdictKind, resolved_at: u64) -> Self {
+        Self {
+            attachment_id,
+            actor_id: operator_name(),
+            actor_role: AuthorRole::Operator,
+            verdict,
+            choice: None,
+            note: String::new(),
+            message_id: None,
+            resolved_at,
+        }
     }
 }
 

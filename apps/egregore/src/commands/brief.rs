@@ -6,9 +6,9 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use egregore_contracts::time::rfc3339_utc;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_workflows::digest::{build_digest, send_digest};
-use egregore_factory_workflows::time::epoch_secs_to_iso;
 use egregore_swarm_runtime::email::ResendEmailAdapter;
 
 use egregore_factory_rules::secrets::Secret;
@@ -38,7 +38,7 @@ pub(crate) struct BriefArgs {
 pub(crate) fn handle_brief(args: BriefArgs) -> Result<ExitCode> {
     let daemon_cfg = load_optional_daemon_config(args.config.as_deref())?;
     let ledger_conn = open_ledger(args.ledger.as_deref())?;
-    let now_iso = epoch_secs_to_iso(now_epoch_secs());
+    let now_iso = rfc3339_utc(now_epoch_secs())?;
     let (recipient, sender_addr) = digest_addresses(daemon_cfg.as_ref(), args.to, args.from);
 
     if args.send {

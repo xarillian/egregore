@@ -99,6 +99,6 @@ fn without_bubblewrap_a_servitor_does_not_start_at_all() {
     let refused = sandbox.wrap(&room);
 
     // Assert
-    assert!(refused.is_err_and(|err| err.to_string().contains("install bubblewrap")));
+    assert!(refused.is_err_and(|err| err.to_string().contains("Install bubblewrap")));
     drop(fs::remove_dir_all(&dir));
 }

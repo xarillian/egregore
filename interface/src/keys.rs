@@ -44,15 +44,12 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         (Panel::Graph, _, KeyCode::Tab) => Some(Action::GraphNextProject),
         (Panel::Graph, _, KeyCode::BackTab) => Some(Action::GraphPrevProject),
         (Panel::Graph, _, KeyCode::Char('0') | KeyCode::Home) => Some(Action::GraphResetView),
+        (Panel::Board, _, KeyCode::Char('d')) => Some(Action::DismissThread),
+        (Panel::Board, _, KeyCode::Char('u')) => Some(Action::UpvoteThread),
+        (Panel::Board, _, KeyCode::Char('s')) => Some(Action::SnoozeThread),
         (Panel::Board, false, KeyCode::Enter) => Some(Action::OpenSelectedThread),
-        (Panel::Board, false, KeyCode::Char('d')) => Some(Action::DismissThread),
-        (Panel::Board, false, KeyCode::Char('u')) => Some(Action::UpvoteThread),
-        (Panel::Board, false, KeyCode::Char('s')) => Some(Action::SnoozeThread),
         (Panel::Board, true, KeyCode::Esc) => Some(Action::CloseThread),
         (Panel::Board, true, KeyCode::Char('t')) => Some(Action::WriteReply),
-        (Panel::Board, true, KeyCode::Char('d')) => Some(Action::DismissThread),
-        (Panel::Board, true, KeyCode::Char('u')) => Some(Action::UpvoteThread),
-        (Panel::Board, true, KeyCode::Char('s')) => Some(Action::SnoozeThread),
         (Panel::Board, true, KeyCode::Char('y')) => Some(Action::Approve),
         (Panel::Board, true, KeyCode::Char('n')) => Some(Action::Refuse),
         (Panel::Board, true, KeyCode::Char('e')) => Some(Action::Revise),
@@ -102,21 +99,18 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
         return vec![("↑ ↓ k j", "scroll"), ("c", "back")];
     }
     match (model.panel, &model.open_thread) {
-        (Panel::Board, Some(thread)) => {
-            let active = thread.attachments.iter().find(|a| a.verdict.is_none());
-            match active.map(|a| &a.payload) {
-                Some(BoardAttachmentKind::Poll { .. }) => {
-                    vec![("1-9", "vote"), ("t", "reply"), ("d", "dismiss"), ("esc", "back")]
-                }
-                Some(BoardAttachmentKind::FileRequest { .. }) => {
-                    vec![("y", "approve"), ("n", "refuse"), ("t", "reply"), ("esc", "back")]
-                }
-                Some(BoardAttachmentKind::SpecDraft { .. }) => {
-                    vec![("y", "approve"), ("e", "revise"), ("t", "reply"), ("esc", "back")]
-                }
-                _ => vec![("t", "reply"), ("d", "dismiss"), ("u", "up"), ("esc", "back")],
+        (Panel::Board, Some(_)) => match model.active_unresolved_attachment().map(|a| &a.payload) {
+            Some(BoardAttachmentKind::Poll { .. }) => {
+                vec![("1-9", "vote"), ("t", "reply"), ("d", "dismiss"), ("esc", "back")]
             }
-        }
+            Some(BoardAttachmentKind::FileRequest { .. }) => {
+                vec![("y", "approve"), ("n", "refuse"), ("t", "reply"), ("esc", "back")]
+            }
+            Some(BoardAttachmentKind::SpecDraft { .. }) => {
+                vec![("y", "approve"), ("e", "revise"), ("t", "reply"), ("esc", "back")]
+            }
+            _ => vec![("t", "reply"), ("d", "dismiss"), ("u", "up"), ("esc", "back")],
+        },
         (Panel::Board, None) => {
             vec![("enter", "open"), ("d", "dismiss"), ("u", "up"), ("l", "log"), ("q", "quit")]
         }

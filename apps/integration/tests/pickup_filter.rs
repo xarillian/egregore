@@ -14,23 +14,20 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, SleepInhibitor};
 use egregore_factory_workflows::daemon::{
-    ControllerOptions, DaemonDeps, FactoryController, ManifestRoster, OwnedProject, PassContext, PassSummary,
-    ReadPolicy, run_pass_with,
+    ControllerOptions, DaemonDeps, FactoryController, ManifestRoster, OwnedProject, PassContext, PassSummary, run_pass,
 };
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::pickup_fakes::{self, FakeIssue, LINEAR_VIEWER};
 use support::{
     ClassifierSet, GITHUB_LOGIN, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in,
     github_status_moves, github_status_reply, logged_messages, write_standard_classifiers,
 };
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Copy)]
 enum Tracker {
@@ -409,15 +406,7 @@ esac
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        Ok(run_pass_with(
-            &config,
-            &[project.handle()],
-            &deps,
-            &DEFAULT_RECONCILERS,
-            ReadPolicy::Strict,
-            14,
-            1_796_602_200,
-        )?)
+        Ok(run_pass(&config, &[project.handle()], &deps, 14, 1_796_602_200, &PassContext::default())?)
     }
 
     /// Runs `passes` passes of the looping daemon, calling `between` while it waits after each pass but the last.
@@ -497,12 +486,7 @@ esac
     }
 
     fn launcher(&self) -> HerdrAdapter {
-        HerdrAdapter::with_bin(
-            self.work.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder())
+        support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"))
     }
 
     /// Returns the search string of each issue search the daemon sent, in order.

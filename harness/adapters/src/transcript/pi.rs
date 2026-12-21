@@ -2,17 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
+use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, TranscriptSource};
 
-use super::{str_at, text_event, text_of_value, tokens_at};
-
-#[must_use]
-pub fn from_hook(payload: &serde_json::Value) -> HookSession {
-    let session_id = payload.get("session_id").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-    let transcript = payload.get("transcript_path").and_then(serde_json::Value::as_str).unwrap_or("");
-    let cwd = payload.get("cwd").and_then(serde_json::Value::as_str).unwrap_or(".");
-    HookSession { session_id, transcript: PathBuf::from(transcript), cwd: PathBuf::from(cwd) }
-}
+use super::{last_title, str_at, text_event, text_of_value, tokens_at};
 
 #[must_use]
 pub fn current_from_env() -> Option<(String, PathBuf)> {
@@ -35,11 +27,11 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
     if record.get("type").and_then(serde_json::Value::as_str) != Some("message") {
         return Vec::new();
     }
-    let at = record.get("timestamp").and_then(serde_json::Value::as_str).unwrap_or("");
+    let at = str_at(record, "timestamp");
     let Some(msg) = record.get("message") else {
         return Vec::new();
     };
-    let role = msg.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
+    let role = str_at(msg, "role");
     match role {
         "user" => {
             let content = msg.get("content").map(text_of_value).unwrap_or_default();
@@ -51,14 +43,14 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
             };
             let mut out = Vec::new();
             for block in blocks {
-                let kind = block.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+                let kind = str_at(block, "type");
                 match kind {
                     "text" => {
-                        let text = block.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
+                        let text = str_at(block, "text");
                         out.extend(text_event("assistant", text, at));
                     }
                     "thinking" => {
-                        let thinking = block.get("thinking").and_then(serde_json::Value::as_str).unwrap_or("");
+                        let thinking = str_at(block, "thinking");
                         out.extend(text_event("thinking", thinking, at));
                     }
                     "toolCall" => {
@@ -116,17 +108,7 @@ pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
 
 #[must_use]
 pub fn title(records: &[serde_json::Value]) -> Option<String> {
-    for record in records.iter().rev() {
-        if record.get("type").and_then(serde_json::Value::as_str) == Some("session_info")
-            && let Some(raw) = record.get("name").and_then(serde_json::Value::as_str)
-        {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
+    last_title(records, "session_info", "name")
 }
 
 #[must_use]

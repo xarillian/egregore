@@ -17,7 +17,7 @@ use capnp::capability::Rc;
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::xdg::runtime_socket_path;
-use egregore_contracts::{LogBlock, StructuredLog, swarm_capnp as sc};
+use egregore_contracts::{LogBlock, StructuredLog, divining_capnp as dc, factory_capnp as fc, swarm_capnp as sc};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, FileChange, NewEngagementEvent, NewReply, NewVerdict,
     ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
@@ -39,7 +39,7 @@ use egregore_interface::{
     BoardRequestedFile, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command, EngagementEventKind,
     Interface, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings, Snapshot, Update,
 };
-use egregore_ipc::rpc::connect_uds;
+use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
@@ -47,15 +47,17 @@ use egregore_swarm_server::{
     SwarmHandle, decode_log_record, rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs,
     rpc_swarm_snapshot, spawn_swarm_uds_server,
 };
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
-use tokio::task::LocalSet;
+use tokio::task::{JoinHandle, LocalSet};
 
-use crate::agent_sockets::{self, serve_agent_sockets};
+use crate::agent_sockets::{self, MintRequest, serve_agent_sockets};
 use crate::approvals::ApprovalWriter;
 use crate::board_relay::BoardRelay;
 use crate::credentials::{hold_secrets, unlock_prompts};
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
-use crate::wiring::now_epoch_secs;
+use crate::rpc::{call, call_if_live};
+use crate::wiring::{daemon_config_path, now_epoch_secs};
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
 const FEED_EVERY: Duration = Duration::from_secs(2);
@@ -74,6 +76,31 @@ pub(crate) struct RpcSockets {
     pub(crate) factory: PathBuf,
 }
 
+impl RpcSockets {
+    fn in_runtime_dir() -> Result<Self> {
+        Ok(Self {
+            divining: runtime_socket_path("divining")?,
+            swarm: runtime_socket_path("swarm")?,
+            factory: runtime_socket_path("factory")?,
+        })
+    }
+
+    fn ask_divining<T>(&self, op: impl AsyncFnOnce(dc::divining_service::Client) -> Result<T>) -> Answer<T> {
+        call(&self.divining, op).map_err(|err| err.to_string())
+    }
+
+    fn ask_swarm<T>(&self, op: impl AsyncFnOnce(sc::swarm_service::Client) -> Result<T>) -> Answer<T> {
+        call(&self.swarm, op).map_err(|err| err.to_string())
+    }
+
+    fn ask_factory<T>(&self, op: impl AsyncFnOnce(fc::factory_service::Client) -> Result<T>) -> Answer<T> {
+        call(&self.factory, op).map_err(|err| err.to_string())
+    }
+}
+
+/// A pillar's answer to the interface, or why it could not give one, as the interface shows it.
+type Answer<T> = std::result::Result<T, String>;
+
 /// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, `factory.sock`,
 /// and optionally `oneironautics.sock` plus the periodic dreaming loop.
 pub(crate) struct DaemonRpcHost {
@@ -85,7 +112,7 @@ pub(crate) struct DaemonRpcHost {
 }
 
 impl DaemonRpcHost {
-    /// Starts the pillar RPC servers on one shared `LocalSet` thread.
+    /// Starts the pillar RPC servers and the daemon's board workers on one shared `LocalSet` thread.
     ///
     /// # Errors
     ///
@@ -94,161 +121,29 @@ impl DaemonRpcHost {
         db_path: &Path,
         memory_db: Option<&Path>,
         bridge: OperatorBridge,
-        swarm_handle: SwarmHandle,
-        graph_registry: GraphRegistry,
+        swarm: SwarmHandle,
+        graphs: GraphRegistry,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
-        let oneironautics_sock = match memory_db {
-            Some(_) => Some(runtime_socket_path("oneironautics").map_err(|err| Error::Config(err.to_string()))?),
-            None => None,
-        };
-        let sockets = RpcSockets {
-            divining: runtime_socket_path("divining").map_err(|err| Error::Config(err.to_string()))?,
-            swarm: runtime_socket_path("swarm").map_err(|err| Error::Config(err.to_string()))?,
-            factory: runtime_socket_path("factory").map_err(|err| Error::Config(err.to_string()))?,
-        };
-        let store = DiviningStore::open(db_path).map_err(|err| Error::Database(err.to_string()))?;
-        let divining_handle = StoreHandle::spawn(store);
-        let bridge = BridgeThread::start(bridge, divining_handle.clone(), Arc::clone(log))?;
-        let prune_log = Arc::clone(log);
-        let sockets_log = Arc::clone(log);
+        let memory = memory_db.map(MemoryService::at).transpose()?;
+        let sockets = RpcSockets::in_runtime_dir()?;
+        let divining = StoreHandle::spawn(DiviningStore::open(db_path)?);
+        let bridge = BridgeThread::start(bridge, divining.clone(), Arc::clone(log))?;
         let (board_sockets, mint_requests) = agent_sockets::channel();
-        let list_terminals = Arc::clone(&swarm_handle.list_terminals);
-        let approval_parts = {
-            let log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
-            (Arc::clone(&swarm_handle.list_terminals), log)
+        let host = RpcThread {
+            sockets: sockets.clone(),
+            divining,
+            swarm,
+            graphs,
+            memory,
+            mint_requests,
+            log: Arc::clone(log),
         };
-        let relay_parts = swarm_handle.send_terminal.clone().map(|send| {
-            let log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
-            (Arc::clone(&swarm_handle.list_terminals), send, log)
-        });
-        let memory_db_owned = memory_db.map(Path::to_path_buf);
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
-        let socks = sockets.clone();
         let join = thread::Builder::new()
             .name("egregore-rpc".to_owned())
-            .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                    Ok(rt) => rt,
-                    Err(err) => {
-                        drop(ready_tx.send(Err(Error::Config(format!("failed to start rpc runtime: {err}")))));
-                        return;
-                    }
-                };
-                let local = LocalSet::new();
-                local.block_on(&rt, async move {
-                    let dream_handle = divining_handle.clone();
-                    let prune_task = tokio::task::spawn_local(prune_attention(divining_handle.clone(), prune_log));
-                    let (relay_stop, relay_stopped) = oneshot::channel::<()>();
-                    let relay_task = relay_parts.map(|(list, send, log)| {
-                        let relay = BoardRelay::new(divining_handle.clone(), list, send, log);
-                        tokio::task::spawn_local(relay.run(relay_stopped))
-                    });
-                    let (approvals_stop, approvals_stopped) = oneshot::channel::<()>();
-                    let (approval_terminals, approval_log) = approval_parts;
-                    let writer = ApprovalWriter::new(divining_handle.clone(), approval_terminals, approval_log);
-                    let approvals_task = tokio::task::spawn_local(writer.run(approvals_stopped));
-                    let (sockets_stop, sockets_stopped) = oneshot::channel::<()>();
-                    let sockets_task = tokio::task::spawn_local(serve_agent_sockets(
-                        divining_handle.clone(),
-                        list_terminals,
-                        mint_requests,
-                        sockets_stopped,
-                        sockets_log,
-                    ));
-                    let divining_srv = match spawn_divining_uds_server(&socks.divining, divining_handle) {
-                        Ok(srv) => srv,
-                        Err(err) => {
-                            drop(ready_tx.send(Err(Error::Config(err.to_string()))));
-                            return;
-                        }
-                    };
-                    let swarm_srv = match spawn_swarm_uds_server(&socks.swarm, swarm_handle) {
-                        Ok(srv) => srv,
-                        Err(err) => {
-                            drop(ready_tx.send(Err(Error::Config(err.to_string()))));
-                            divining_srv.shutdown().await;
-                            return;
-                        }
-                    };
-                    let factory_srv = match spawn_factory_uds_server(&socks.factory, graph_registry) {
-                        Ok(srv) => srv,
-                        Err(err) => {
-                            drop(ready_tx.send(Err(Error::Config(err.to_string()))));
-                            swarm_srv.shutdown().await;
-                            divining_srv.shutdown().await;
-                            return;
-                        }
-                    };
-                    let mut oneironautics_srv = None;
-                    let mut dream_task = None;
-                    if let (Some(mem_path), Some(mem_sock)) = (memory_db_owned, oneironautics_sock) {
-                        match oneironautics::server::MemoryHandle::spawn(
-                            &mem_path,
-                            Box::new(oneironautics::mask::BetterleaksMasker::new()),
-                        )
-                        .and_then(|handle| oneironautics::server::spawn_oneironautics_uds_server(&mem_sock, handle))
-                        {
-                            Ok(srv) => {
-                                oneironautics_srv = Some(srv);
-                                let reader = attention_log_reader_client(dream_handle.clone());
-                                let proposer = rank_weight_proposer_client(dream_handle);
-                                dream_task = Some(tokio::task::spawn_local(async move {
-                                    let start = tokio::time::Instant::now() + DREAM_EVERY;
-                                    let mut tick = tokio::time::interval_at(start, DREAM_EVERY);
-                                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                                    loop {
-                                        tick.tick().await;
-                                        let opts = oneironautics::dream::DreamOptions::for_epoch(now_epoch_secs());
-                                        drop(
-                                            oneironautics::dream::run_dream_cycle(&mem_path, &reader, &proposer, &opts)
-                                                .await,
-                                        );
-                                    }
-                                }));
-                            }
-                            Err(err) => {
-                                drop(
-                                    ready_tx.send(Err(Error::Config(format!("failed to start oneironautics: {err}")))),
-                                );
-                                factory_srv.shutdown().await;
-                                swarm_srv.shutdown().await;
-                                divining_srv.shutdown().await;
-                                return;
-                            }
-                        }
-                    }
-                    drop(ready_tx.send(Ok(())));
-                    // A dropped sender also means stop.
-                    drop(stop_rx.await);
-                    prune_task.abort();
-                    if sockets_stop.send(()).is_err() {
-                        // The socket task ended on its own.
-                    }
-                    drop(sockets_task.await);
-                    if relay_stop.send(()).is_err() {
-                        // The relay ended on its own and logged why.
-                    }
-                    if let Some(relay_task) = relay_task {
-                        drop(relay_task.await);
-                    }
-                    if approvals_stop.send(()).is_err() {
-                        // The writer ended on its own and logged why.
-                    }
-                    drop(approvals_task.await);
-                    if let Some(task) = dream_task {
-                        task.abort();
-                        drop(task.await);
-                    }
-                    if let Some(srv) = oneironautics_srv {
-                        srv.shutdown().await;
-                    }
-                    factory_srv.shutdown().await;
-                    swarm_srv.shutdown().await;
-                    divining_srv.shutdown().await;
-                });
-            })
+            .spawn(move || host.run(&ready_tx, stop_rx))
             .map_err(|err| Error::Config(format!("failed to spawn rpc thread: {err}")))?;
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self { sockets, stop: Some(stop_tx), join: Some(join), board_sockets, _bridge: bridge }),
@@ -280,6 +175,166 @@ impl Drop for DaemonRpcHost {
     }
 }
 
+/// What the RPC thread hosts: the pillar sockets and the daemon's board workers.
+struct RpcThread {
+    sockets: RpcSockets,
+    divining: StoreHandle,
+    swarm: SwarmHandle,
+    graphs: GraphRegistry,
+    memory: Option<MemoryService>,
+    mint_requests: UnboundedReceiver<MintRequest>,
+    log: Arc<FaceLog>,
+}
+
+impl RpcThread {
+    /// Serves until `stop` fires, first telling `ready` whether every socket bound. A dropped stop sender also means
+    /// stop.
+    fn run(self, ready: &std::sync::mpsc::Sender<Result<()>>, stop: oneshot::Receiver<()>) {
+        let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(rt) => rt,
+            Err(err) => {
+                drop(ready.send(Err(Error::Config(format!("failed to start rpc runtime: {err}")))));
+                return;
+            }
+        };
+        LocalSet::new().block_on(&rt, async move {
+            let memory_db = self.memory.as_ref().map(|memory| memory.db.clone());
+            let workers = Workers::spawn(&self.divining, &self.swarm, self.mint_requests, &self.log, memory_db);
+            let mut servers = Servers::default();
+            let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs, self.memory.as_ref());
+            if bound.is_ok() {
+                drop(ready.send(Ok(())));
+                drop(stop.await);
+            }
+            workers.stop().await;
+            servers.shutdown().await;
+            // Report a failed start only now: the caller exits on it, which would cut this shutdown short.
+            if let Err(err) = bound {
+                drop(ready.send(Err(err)));
+            }
+        });
+    }
+}
+
+/// Where `oneironautics` keeps `memory.db` and serves it.
+struct MemoryService {
+    db: PathBuf,
+    socket: PathBuf,
+}
+
+impl MemoryService {
+    fn at(db: &Path) -> Result<Self> {
+        Ok(Self { db: db.to_path_buf(), socket: runtime_socket_path("oneironautics")? })
+    }
+
+    fn serve(&self) -> Result<UdsServerHandle> {
+        oneironautics::server::MemoryHandle::spawn(&self.db, Box::new(oneironautics::mask::BetterleaksMasker::new()))
+            .and_then(|handle| oneironautics::server::spawn_oneironautics_uds_server(&self.socket, handle))
+            .map_err(|err| Error::Config(format!("failed to start oneironautics: {err}")))
+    }
+}
+
+/// The pillar sockets the RPC thread serves. They shut down in the reverse of the order they were bound.
+#[derive(Default)]
+struct Servers(Vec<UdsServerHandle>);
+
+impl Servers {
+    /// Binds each pillar's socket in turn, stopping at the first that fails. The ones bound before it stay held for
+    /// [`Servers::shutdown`].
+    fn bind(
+        &mut self,
+        sockets: &RpcSockets,
+        divining: StoreHandle,
+        swarm: SwarmHandle,
+        graphs: GraphRegistry,
+        memory: Option<&MemoryService>,
+    ) -> Result<()> {
+        self.0.push(spawn_divining_uds_server(&sockets.divining, divining)?);
+        self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm)?);
+        self.0.push(spawn_factory_uds_server(&sockets.factory, graphs)?);
+        if let Some(memory) = memory {
+            self.0.push(memory.serve()?);
+        }
+        Ok(())
+    }
+
+    async fn shutdown(self) {
+        for server in self.0.into_iter().rev() {
+            server.shutdown().await;
+        }
+    }
+}
+
+/// The daemon's background work beside the pillar sockets.
+#[derive(Default)]
+struct Workers {
+    /// Tasks told to stop, so they can finish the work in hand.
+    stoppable: Vec<(oneshot::Sender<()>, JoinHandle<()>)>,
+    /// Timed loops with nothing in hand worth finishing.
+    abortable: Vec<JoinHandle<()>>,
+}
+
+impl Workers {
+    fn spawn(
+        divining: &StoreHandle,
+        swarm: &SwarmHandle,
+        mint_requests: UnboundedReceiver<MintRequest>,
+        log: &Arc<FaceLog>,
+        memory_db: Option<PathBuf>,
+    ) -> Self {
+        let daemon_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
+        let terminals = &swarm.list_terminals;
+        let mut workers = Self::default();
+        workers.abortable.push(tokio::task::spawn_local(prune_attention(divining.clone(), Arc::clone(log))));
+        workers.spawn_stoppable(|stopped| {
+            serve_agent_sockets(divining.clone(), Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
+        });
+        if let Some(send) = swarm.send_terminal.clone() {
+            let relay = BoardRelay::new(divining.clone(), Arc::clone(terminals), send, Arc::clone(&daemon_log));
+            workers.spawn_stoppable(|stopped| relay.run(stopped));
+        }
+        let writer = ApprovalWriter::new(divining.clone(), Arc::clone(terminals), daemon_log);
+        workers.spawn_stoppable(|stopped| writer.run(stopped));
+        if let Some(memory_db) = memory_db {
+            workers.abortable.push(tokio::task::spawn_local(dream(memory_db, divining.clone())));
+        }
+        workers
+    }
+
+    fn spawn_stoppable<F: Future<Output = ()> + 'static>(&mut self, task: impl FnOnce(oneshot::Receiver<()>) -> F) {
+        let (stop, stopped) = oneshot::channel();
+        self.stoppable.push((stop, tokio::task::spawn_local(task(stopped))));
+    }
+
+    async fn stop(self) {
+        for task in &self.abortable {
+            task.abort();
+        }
+        for (stop, task) in self.stoppable {
+            if stop.send(()).is_err() {
+                // The task ended on its own and logged why.
+            }
+            drop(task.await);
+        }
+        for task in self.abortable {
+            drop(task.await);
+        }
+    }
+}
+
+/// Runs `oneironautics` dreaming against the board every [`DREAM_EVERY`].
+async fn dream(memory_db: PathBuf, divining: StoreHandle) {
+    let reader = attention_log_reader_client(divining.clone());
+    let proposer = rank_weight_proposer_client(divining);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + DREAM_EVERY, DREAM_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let opts = oneironautics::dream::DreamOptions::for_epoch(now_epoch_secs());
+        drop(oneironautics::dream::run_dream_cycle(&memory_db, &reader, &proposer, &opts).await);
+    }
+}
+
 /// Prunes old high-frequency attention rows once a day on the store's worker thread.
 async fn prune_attention(store: StoreHandle, log: Arc<FaceLog>) {
     let mut tick = tokio::time::interval(PRUNE_EVERY);
@@ -292,56 +347,6 @@ async fn prune_attention(store: StoreHandle, log: Arc<FaceLog>) {
             drop(log.record(&DaemonEvent::CallFailed { repo: None, call: "prune the attention log", error: &error }));
         }
     }
-}
-
-/// Runs `f` against the daemon serving `socket_path`, or returns `None` when no daemon accepts the connection.
-///
-/// # Errors
-///
-/// Returns the error `f` returns once connected, or [`Error::Config`] if the client runtime cannot start.
-pub(crate) fn with_live_daemon<C, T, F, Fut>(socket_path: &Path, f: F) -> Result<Option<T>>
-where
-    C: capnp::capability::FromClientHook,
-    F: FnOnce(C) -> Fut,
-    Fut: std::future::Future<Output = egregore_contracts::error::Result<T>>,
-{
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| Error::Config(format!("tokio runtime failed: {err}")))?;
-    let local = LocalSet::new();
-    local.block_on(&rt, async move {
-        let Ok((service, task)) = connect_uds::<C>(socket_path).await else {
-            return Ok(None);
-        };
-        let out = f(service).await;
-        task.abort();
-        drop(task.await);
-        out.map(Some)
-    })
-}
-
-fn with_rpc_client<C, T, F, Fut>(socket_path: &Path, f: F) -> std::result::Result<T, String>
-where
-    C: capnp::capability::FromClientHook,
-    F: FnOnce(C) -> Fut,
-    Fut: std::future::Future<Output = egregore_contracts::error::Result<T>>,
-{
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("tokio runtime failed: {err}"))?;
-    let local = LocalSet::new();
-    let sock = socket_path.to_path_buf();
-    local
-        .block_on(&rt, async move {
-            let (service, task) = connect_uds::<C>(&sock).await?;
-            let out = f(service).await;
-            task.abort();
-            drop(task.await);
-            out
-        })
-        .map_err(|err| err.to_string())
 }
 
 /// Where the daemon shows its startup and its log.
@@ -568,26 +573,17 @@ pub(crate) struct Paths {
 
 /// Subscribes to `swarm.sock` `LogStream` and forwards live [`egregore_contracts::LogRecord`]s into the TUI update channel.
 pub(crate) fn subscribe_logs(swarm_socket: &Path, after_seq: u64, updates: &Sender<Update>, shutdown: &ShutdownSignal) {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return;
-    };
-    let local = LocalSet::new();
-    let sock = swarm_socket.to_path_buf();
     let tx = updates.clone();
-    local.block_on(&rt, async move {
-        let Ok((service, task)) = connect_uds::<sc::swarm_service::Client>(&sock).await else {
-            return;
-        };
+    let streamed = call_if_live(swarm_socket, async move |service: sc::swarm_service::Client| {
         let sink: sc::log_sink::Client = capnp_rpc::new_client(UiLogSink { tx, seen: RefCell::new(after_seq) });
-        if rpc_subscribe_logs(&service, after_seq, sink).await.is_ok() {
-            while !shutdown.requested() {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
+        rpc_subscribe_logs(&service, after_seq, sink).await?;
+        while !shutdown.requested() {
+            tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        drop(service);
-        task.abort();
-        drop(task.await);
+        Ok(())
     });
+    // The interface runs on without live log lines, so a stream that cannot start ends quietly.
+    drop(streamed);
 }
 
 struct UiLogSink {
@@ -646,17 +642,11 @@ fn snapshot(
     clock: &StructuredLogWriter<io::Sink>,
 ) -> std::result::Result<(Snapshot, String, Vec<egregore_contracts::graph::GraphSnapshot>), String> {
     let now = now_epoch_secs();
-    let ranked = with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-        &paths.sockets.divining,
-        |service| async move { rpc_ranked_feed(&service, None, ThreadFilter::OpenOnly, now).await },
-    )?;
-    let swarm = with_rpc_client::<sc::swarm_service::Client, _, _, _>(&paths.sockets.swarm, |service| async move {
-        rpc_swarm_snapshot(&service).await
-    })?;
-    let graphs = with_rpc_client::<egregore_contracts::factory_capnp::factory_service::Client, _, _, _>(
-        &paths.sockets.factory,
-        |service| async move { rpc_all_graph_snapshots(&service).await },
-    )?;
+    let ranked = paths
+        .sockets
+        .ask_divining(|service| async move { rpc_ranked_feed(&service, None, ThreadFilter::OpenOnly, now).await })?;
+    let swarm = paths.sockets.ask_swarm(|service| async move { rpc_swarm_snapshot(&service).await })?;
+    let graphs = paths.sockets.ask_factory(|service| async move { rpc_all_graph_snapshots(&service).await })?;
     let feed = ranked.iter().map(to_board_feed_item).collect();
     let snap = Snapshot {
         feed,
@@ -680,11 +670,11 @@ impl CliOperator {
     }
 
     fn revise_spec(&self, attachment_id: &str, spec_id: &str, issue: &str) -> std::result::Result<(), String> {
-        let spec = with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-            &self.paths.sockets.divining,
-            |service| async move { rpc_get_spec(&service, spec_id).await },
-        )?
-        .ok_or_else(|| format!("spec `{spec_id}` was not found in egregore.db"))?;
+        let spec = self
+            .paths
+            .sockets
+            .ask_divining(|service| async move { rpc_get_spec(&service, spec_id).await })?
+            .ok_or_else(|| format!("spec `{spec_id}` was not found in egregore.db"))?;
         let draft = env::temp_dir().join(format!("egregore-spec-{}.md", issue.trim_start_matches('#')));
         fs::write(&draft, format!("{}\n", spec.body.trim()))
             .map_err(|err| format!("could not write {}: {err}", draft.display()))?;
@@ -696,31 +686,17 @@ impl CliOperator {
         }
         let revised = fs::read_to_string(&draft).map_err(|err| format!("could not read {}: {err}", draft.display()))?;
         let att_id = AttachmentId::parse(attachment_id).map_err(|err| err.to_string())?;
-        with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-            &self.paths.sockets.divining,
-            |service| async move {
-                rpc_revise_spec(
-                    &service,
-                    &att_id,
-                    &operator_name(),
-                    AuthorRole::Operator,
-                    &revised,
-                    "",
-                    now_epoch_secs(),
-                )
+        self.paths.sockets.ask_divining(|service| async move {
+            rpc_revise_spec(&service, &att_id, &operator_name(), AuthorRole::Operator, &revised, "", now_epoch_secs())
                 .await
-            },
-        )?;
+        })?;
         Ok(())
     }
 }
 
 impl Operator for CliOperator {
     fn config(&self) -> std::result::Result<String, String> {
-        let path = match &self.paths.config {
-            Some(path) => path.clone(),
-            None => DaemonConfig::default_path().map_err(|err| err.to_string())?,
-        };
+        let path = daemon_config_path(self.paths.config.as_deref()).map_err(|err| err.to_string())?;
         fs::read_to_string(&path).map_err(|err| format!("{} could not be read: {err}", path.display()))
     }
 
@@ -728,58 +704,37 @@ impl Operator for CliOperator {
         match command {
             Command::SetPolling(state) => {
                 let target = *state;
-                with_rpc_client::<sc::swarm_service::Client, _, _, _>(&self.paths.sockets.swarm, |service| async move {
-                    rpc_set_polling_state(&service, target, now_epoch_secs()).await
-                })
+                self.paths
+                    .sockets
+                    .ask_swarm(|service| async move { rpc_set_polling_state(&service, target, now_epoch_secs()).await })
             }
             Command::ReadConfig => self.config().map(drop),
             Command::OpenThread { thread_id } => {
                 let tid = ThreadId::parse(thread_id).map_err(|err| err.to_string())?;
-                let detail = with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-                    &self.paths.sockets.divining,
-                    |service| async move { rpc_get_thread(&service, &tid).await },
-                )?;
+                let detail =
+                    self.paths.sockets.ask_divining(|service| async move { rpc_get_thread(&service, &tid).await })?;
                 drop(self.updates.send(Update::ThreadLoaded(to_board_thread_detail(&detail))));
                 Ok(())
             }
             Command::ReplyThread { thread_id, body } => {
                 let tid = ThreadId::parse(thread_id).map_err(|err| err.to_string())?;
-                let reply = NewReply {
-                    id: None,
-                    thread_id: tid.clone(),
-                    parent_message_id: None,
-                    author_id: operator_name(),
-                    author_role: AuthorRole::Operator,
-                    body: body.clone(),
-                    created_at: now_epoch_secs(),
-                };
-                with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-                    &self.paths.sockets.divining,
-                    |service| async move { rpc_reply(&service, &reply).await },
-                )?;
-                let refreshed = with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-                    &self.paths.sockets.divining,
-                    |service| async move { rpc_get_thread(&service, &tid).await },
-                )?;
+                let reply = NewReply::by_operator(tid.clone(), body.clone(), now_epoch_secs());
+                self.paths.sockets.ask_divining(|service| async move { rpc_reply(&service, &reply).await })?;
+                let refreshed =
+                    self.paths.sockets.ask_divining(|service| async move { rpc_get_thread(&service, &tid).await })?;
                 drop(self.updates.send(Update::ThreadLoaded(to_board_thread_detail(&refreshed))));
                 Ok(())
             }
             Command::SubmitVerdict { attachment_id, verdict, choice, note } => {
                 let att_id = AttachmentId::parse(attachment_id).map_err(|err| err.to_string())?;
                 let payload = NewVerdict {
-                    attachment_id: att_id,
-                    actor_id: operator_name(),
-                    actor_role: AuthorRole::Operator,
-                    verdict: from_board_verdict(*verdict),
                     choice: choice.clone(),
                     note: note.clone(),
-                    message_id: None,
-                    resolved_at: now_epoch_secs(),
+                    ..NewVerdict::by_operator(att_id, from_board_verdict(*verdict), now_epoch_secs())
                 };
-                with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-                    &self.paths.sockets.divining,
-                    |service| async move { rpc_submit_verdict(&service, &payload).await },
-                )?;
+                self.paths
+                    .sockets
+                    .ask_divining(|service| async move { rpc_submit_verdict(&service, &payload).await })?;
                 Ok(())
             }
             Command::ReviseSpec { attachment_id, spec_id, issue } => self.revise_spec(attachment_id, spec_id, issue),
@@ -791,25 +746,19 @@ impl Operator for CliOperator {
                     BoardReaction::Snooze => ReactionKind::Snooze,
                 };
                 let target = ReactionTarget::Thread(tid);
-                with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-                    &self.paths.sockets.divining,
-                    |service| async move {
-                        rpc_set_reaction(&service, &target, &operator_name(), kind, now_epoch_secs()).await
-                    },
-                )
+                self.paths.sockets.ask_divining(|service| async move {
+                    rpc_set_reaction(&service, &target, &operator_name(), kind, now_epoch_secs()).await
+                })
             }
             Command::RecordEngagement(events) => {
                 let converted: Vec<NewEngagementEvent> = events.iter().map(to_new_engagement).collect();
-                with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
-                    &self.paths.sockets.divining,
-                    |service| async move { rpc_record_engagement(&service, &converted).await },
-                )
-                .map(drop)
+                self.paths
+                    .sockets
+                    .ask_divining(|service| async move { rpc_record_engagement(&service, &converted).await })
+                    .map(drop)
             }
             Command::Stop => {
-                with_rpc_client::<sc::swarm_service::Client, _, _, _>(&self.paths.sockets.swarm, |service| async move {
-                    rpc_request_shutdown(&service).await
-                })
+                self.paths.sockets.ask_swarm(|service| async move { rpc_request_shutdown(&service).await })
             }
         }
     }

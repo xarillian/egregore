@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use egregore_contracts::{ActivityMark, DaemonPollingState, Error, HeldMessage, Result, SwarmRuntimeState};
+use egregore_contracts::{ActivityMark, DaemonPollingState, Error, HeldMessage, RepoId, Result, SwarmRuntimeState};
 
 use crate::mailbox::Mailbox;
 
@@ -12,8 +12,10 @@ struct Inner {
     polling: DaemonPollingState,
     activity: Vec<ActivityMark>,
     mailbox: Mailbox,
-    harness_cooldowns: BTreeMap<String, (u64, String)>,
-    model_cooldowns: BTreeMap<(String, String), (u64, String)>,
+    /// When each harness leaves cooldown, in epoch seconds.
+    harness_cooldowns: BTreeMap<String, u64>,
+    /// When each `(harness, model)` leaves cooldown, in epoch seconds.
+    model_cooldowns: BTreeMap<(String, String), u64>,
 }
 
 /// Thread-safe in-memory store holding ephemeral swarm state served over Cap'n Proto RPC.
@@ -65,21 +67,21 @@ impl SwarmRuntimeState for InMemorySwarmState {
         Ok(())
     }
 
-    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
+    fn replace_held_messages(&self, repo: &RepoId, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
         self.lock()?.mailbox.replace(repo, held, at_epoch_secs);
         Ok(())
     }
 
-    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>> {
+    fn held_messages(&self, repo: &RepoId) -> Result<Vec<(HeldMessage, u64)>> {
         Ok(self.lock()?.mailbox.for_repo(repo))
     }
 
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
-        Ok(self.lock()?.harness_cooldowns.get(harness).is_some_and(|(until, _)| *until > now_epoch_secs))
+        Ok(self.lock()?.harness_cooldowns.get(harness).is_some_and(|until| *until > now_epoch_secs))
     }
 
-    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.lock()?.harness_cooldowns.insert(harness.to_owned(), (until_epoch_secs, reason.to_owned()));
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
+        self.lock()?.harness_cooldowns.insert(harness.to_owned(), until_epoch_secs);
         Ok(())
     }
 
@@ -88,20 +90,18 @@ impl SwarmRuntimeState for InMemorySwarmState {
             .lock()?
             .model_cooldowns
             .get(&(harness.to_owned(), model.to_owned()))
-            .is_some_and(|(until, _)| *until > now_epoch_secs))
+            .is_some_and(|until| *until > now_epoch_secs))
     }
 
-    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.lock()?
-            .model_cooldowns
-            .insert((harness.to_owned(), model.to_owned()), (until_epoch_secs, reason.to_owned()));
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
+        self.lock()?.model_cooldowns.insert((harness.to_owned(), model.to_owned()), until_epoch_secs);
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use egregore_contracts::{ActivityMark, DaemonPollingState, HeldMessage, SwarmRuntimeState};
+    use egregore_contracts::{ActivityMark, DaemonPollingState, HeldMessage, RepoId, SwarmRuntimeState};
 
     use super::InMemorySwarmState;
 
@@ -117,12 +117,13 @@ mod tests {
             since: 10,
         };
         let held = HeldMessage { terminal: "t2".to_owned(), about: "CI".to_owned(), reason: "full".to_owned() };
+        let repo = RepoId::parse("acme/app").expect("repo");
 
         // Execute
         state.save_agent_activity(std::slice::from_ref(&mark)).expect("save activity");
-        state.set_harness_cooldown("claude", 200, "429").expect("harness cooldown");
-        state.set_model_cooldown("pi", "local", 300, "limit").expect("model cooldown");
-        state.replace_held_messages("acme/app", std::slice::from_ref(&held), 50).expect("hold");
+        state.set_harness_cooldown("claude", 200).expect("harness cooldown");
+        state.set_model_cooldown("pi", "local", 300).expect("model cooldown");
+        state.replace_held_messages(&repo, std::slice::from_ref(&held), 50).expect("hold");
         state.set_polling_state(DaemonPollingState::Paused).expect("pause");
 
         // Assert
@@ -130,7 +131,7 @@ mod tests {
         assert!(state.is_harness_in_cooldown("claude", 150).expect("cooling"));
         assert!(!state.is_harness_in_cooldown("claude", 250).expect("expired"));
         assert!(state.is_model_in_cooldown("pi", "local", 250).expect("cooling"));
-        assert_eq!(state.held_messages("acme/app").expect("held"), [(held, 50)]);
+        assert_eq!(state.held_messages(&repo).expect("held"), [(held, 50)]);
         assert_eq!(state.polling_state().expect("polling"), DaemonPollingState::Paused);
     }
 }

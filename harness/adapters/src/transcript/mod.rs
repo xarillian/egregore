@@ -31,12 +31,12 @@ pub fn quiet_reply(harness: HarnessKind, payload: &serde_json::Value) -> String 
     }
 }
 
-/// Parses hook JSON payload fields into normalized session locator inputs.
+/// Parses hook JSON payload fields into normalized session locator inputs. Pi's payload comes from Egregore's own
+/// extension, which sends Claude Code's shape.
 #[must_use]
 pub fn from_hook(harness: HarnessKind, payload: &serde_json::Value) -> HookSession {
     match harness {
-        HarnessKind::Claude => claude::from_hook(payload),
-        HarnessKind::Pi => pi::from_hook(payload),
+        HarnessKind::Claude | HarnessKind::Pi => claude::from_hook(payload),
         HarnessKind::Antigravity => antigravity::from_hook(payload),
     }
 }
@@ -144,6 +144,17 @@ pub(crate) fn text_of_value(value: &serde_json::Value) -> String {
 /// Returns the string at `field` of `value`, or an empty string when it is missing.
 pub(crate) fn str_at<'a>(value: &'a serde_json::Value, field: &str) -> &'a str {
     value.get(field).and_then(serde_json::Value::as_str).unwrap_or("")
+}
+
+/// Returns the trimmed, non-blank `field` of the last record in `records` whose `type` is `record_type`.
+pub(crate) fn last_title(records: &[serde_json::Value], record_type: &str, field: &str) -> Option<String> {
+    records
+        .iter()
+        .rev()
+        .filter(|record| str_at(record, "type") == record_type)
+        .map(|record| str_at(record, field).trim())
+        .find(|title| !title.is_empty())
+        .map(str::to_owned)
 }
 
 /// Returns the token count at `field` of `value`, or 0 when it is missing.

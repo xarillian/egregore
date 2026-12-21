@@ -83,6 +83,13 @@ impl From<capnp::NotInSchema> for Error {
     }
 }
 
+/// Answers a Cap'n Proto call that failed on an Egregore error with that error's message.
+impl From<Error> for capnp::Error {
+    fn from(err: Error) -> Self {
+        Self::failed(err.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;

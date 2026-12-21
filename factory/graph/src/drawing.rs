@@ -4,16 +4,17 @@
 use serde::Serialize;
 
 use super::geometry::{BAR_HEIGHT, BOX_HEIGHT, BOX_WIDTH, Grid, Point, STAGE_BAND};
-use super::{BOTTLENECK_FAN_OUT, Course, DependencyGraph, FINISHED_NOTE, Hold};
-use egregore_factory_rules::ports::{Membership, Progress};
+use super::{DependencyGraph, EdgeCourse, FINISHED_NOTE, GraphHold};
+use egregore_contracts::graph::{BOTTLENECK_FAN_OUT, GraphProgress, NodeMembership};
 
-/// Renders `graph` of `project` as the JSON drawing.
+/// Renders `graph` as the JSON drawing.
 ///
 /// # Errors
 ///
 /// Returns [`egregore_contracts::error::Error::Validation`] if the drawing cannot be serialized.
-pub fn render_drawing(graph: &DependencyGraph, project: &str) -> egregore_contracts::error::Result<String> {
+pub fn render_drawing(graph: &DependencyGraph) -> egregore_contracts::error::Result<String> {
     let grid = Grid::of(graph);
+    let project = graph.project();
     let drawing = Drawing {
         project,
         cycles: !graph.cycles().is_empty(),
@@ -30,34 +31,31 @@ pub fn render_drawing(graph: &DependencyGraph, project: &str) -> egregore_contra
             .iter()
             .map(|issue| (issue, grid.box_origin(issue)))
             .chain(graph.loose().iter().map(|issue| (issue, grid.shelf_origin(issue))))
-            .map(|(issue, (x, y))| {
-                let related = &issue.issue;
-                DrawnBox {
-                    key: &related.key,
-                    label: label(&related.key, project),
-                    title: &related.title,
-                    status: &related.status,
-                    progress: match related.progress {
-                        Progress::NotStarted => "not-started",
-                        Progress::Started => "started",
-                        Progress::Finished => "finished",
-                    },
-                    outside: related.membership == Membership::Outside,
-                    hold: match issue.hold {
-                        Hold::Finished => "finished",
-                        Hold::Free => "free",
-                        Hold::WaitsOn(_) => "waits",
-                        Hold::HeldOutside(_) => "outside",
-                        Hold::InCycle(_) => "cycle",
-                    },
-                    mark: mark(&issue.hold, project),
-                    holds_up: &issue.holds_up,
-                    url: related.url.as_deref(),
-                    x,
-                    y,
-                    width: BOX_WIDTH,
-                    height: BOX_HEIGHT,
-                }
+            .map(|(issue, (x, y))| DrawnBox {
+                key: &issue.key,
+                label: &issue.label,
+                title: &issue.title,
+                status: &issue.status,
+                progress: match issue.progress {
+                    GraphProgress::NotStarted => "not-started",
+                    GraphProgress::Started => "started",
+                    GraphProgress::Finished => "finished",
+                },
+                outside: issue.membership == NodeMembership::Outside,
+                hold: match issue.hold {
+                    GraphHold::Finished => "finished",
+                    GraphHold::Free => "free",
+                    GraphHold::WaitsOn(_) => "waits",
+                    GraphHold::HeldOutside(_) => "outside",
+                    GraphHold::InCycle(_) => "cycle",
+                },
+                mark: mark(&issue.hold, project),
+                holds_up: &issue.holds_up,
+                url: issue.url.as_deref(),
+                x,
+                y,
+                width: BOX_WIDTH,
+                height: BOX_HEIGHT,
             })
             .collect(),
         arrows: graph
@@ -65,9 +63,9 @@ pub fn render_drawing(graph: &DependencyGraph, project: &str) -> egregore_contra
             .iter()
             .zip(grid.routes(graph))
             .map(|(arrow, points)| DrawnArrow {
-                from: &graph.boxes()[arrow.from].issue.key,
-                to: &graph.boxes()[arrow.to].issue.key,
-                cycle: arrow.course == Course::Cycle,
+                from: &graph.boxes()[arrow.from_index].key,
+                to: &graph.boxes()[arrow.to_index].key,
+                cycle: arrow.course == EdgeCourse::Cycle,
                 points,
             })
             .collect(),
@@ -139,13 +137,13 @@ pub(crate) fn label<'a>(key: &'a str, project: &str) -> &'a str {
 }
 
 /// Returns the line under an issue's title that says what holds it.
-fn mark(hold: &Hold, project: &str) -> String {
+fn mark(hold: &GraphHold, project: &str) -> String {
     let labels = |keys: &[String]| keys.iter().map(|key| label(key, project)).collect::<Vec<_>>().join(", ");
     match hold {
-        Hold::Finished => String::new(),
-        Hold::Free => "unblocked".to_owned(),
-        Hold::WaitsOn(keys) => format!("waits on {}", labels(keys)),
-        Hold::HeldOutside(keys) => format!("held by {} outside", labels(keys)),
-        Hold::InCycle(keys) => format!("in a cycle with {}", labels(keys)),
+        GraphHold::Finished => String::new(),
+        GraphHold::Free => "unblocked".to_owned(),
+        GraphHold::WaitsOn(keys) => format!("waits on {}", labels(keys)),
+        GraphHold::HeldOutside(keys) => format!("held by {} outside", labels(keys)),
+        GraphHold::InCycle(keys) => format!("in a cycle with {}", labels(keys)),
     }
 }

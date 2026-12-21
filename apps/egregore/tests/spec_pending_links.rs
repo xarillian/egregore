@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use egregore_divining_domain::NewSpec;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::daemon::effect::{EffectKey, SPEC_REVIEW_REQUEST};
+use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
 use egregore_factory_rules::ports::LedgerStore as _;
 use serde_json::Value;
 
@@ -46,8 +46,11 @@ impl Project {
             body: "1. Do the thing.\n".to_owned(),
             created_at: now()?,
         })?;
-        let key =
-            EffectKey { kind: SPEC_REVIEW_REQUEST, subject: "acme/app 7".to_owned(), event: "episode 0".to_owned() };
+        let key = EffectKey {
+            kind: EffectKind::SpecReviewRequest,
+            subject: "acme/app 7".to_owned(),
+            event: "episode 0".to_owned(),
+        };
         SqliteLedger::open(&db_path)?.record_effect(&key, now()?)?;
         Ok(Self(root, saved.id))
     }

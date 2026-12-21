@@ -1,8 +1,11 @@
 use super::geometry::{BOX_HEIGHT, BOX_WIDTH, Grid, Point};
 use serde_json::Value;
 
-use super::{Course, DependencyGraph, Hold, render_drawing};
+use super::{DependencyGraph, EdgeCourse, GraphHold, render_drawing};
+use egregore_contracts::graph::NodeMembership;
 use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
+
+const PROJECT: &str = "acme/app";
 
 fn issue(key: &str, blocked_by: &[&str]) -> RelatedIssue {
     RelatedIssue {
@@ -28,16 +31,16 @@ fn outside(mut issue: RelatedIssue) -> RelatedIssue {
 }
 
 fn keys_of_arrows(graph: &DependencyGraph) -> Vec<(String, String)> {
-    let key = |index: usize| graph.boxes()[index].issue.key.clone();
-    graph.arrows().iter().map(|arrow| (key(arrow.from), key(arrow.to))).collect()
+    let key = |index: usize| graph.boxes()[index].key.clone();
+    graph.arrows().iter().map(|arrow| (key(arrow.from_index), key(arrow.to_index))).collect()
 }
 
-fn hold_of<'a>(graph: &'a DependencyGraph, key: &str) -> &'a Hold {
-    &graph.boxes().iter().find(|b| b.issue.key == key).expect("box").hold
+fn hold_of<'a>(graph: &'a DependencyGraph, key: &str) -> &'a GraphHold {
+    &graph.boxes().iter().find(|b| b.key == key).expect("box").hold
 }
 
-fn drawn(graph: &DependencyGraph, project: &str) -> Value {
-    serde_json::from_str(&render_drawing(graph, project).expect("drawing")).expect("JSON")
+fn drawn(graph: &DependencyGraph) -> Value {
+    serde_json::from_str(&render_drawing(graph).expect("drawing")).expect("JSON")
 }
 
 fn drawn_box<'a>(drawing: &'a Value, key: &str) -> &'a Value {
@@ -48,21 +51,17 @@ fn drawn_box<'a>(drawing: &'a Value, key: &str) -> &'a Value {
 fn every_relation_between_listed_issues_becomes_one_arrow_and_nothing_else_does() {
     let issues = vec![issue("#3", &["#1", "#2", "#2"]), issue("#2", &["#1"]), issue("#1", &["#404"]), issue("#4", &[])];
 
-    let graph = DependencyGraph::from_relations(issues);
+    let graph = DependencyGraph::from_relations(PROJECT, issues);
 
     let mut arrows = keys_of_arrows(&graph);
     arrows.sort();
     let expected: Vec<(String, String)> =
         [("#1", "#2"), ("#1", "#3"), ("#2", "#3")].iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect();
     assert_eq!(arrows, expected);
-    assert_eq!(graph.boxes().iter().map(|b| b.issue.key.as_str()).collect::<Vec<_>>(), ["#1", "#2", "#3"]);
-    let loose: Vec<&str> = graph.loose().iter().map(|b| b.issue.key.as_str()).collect();
+    assert_eq!(graph.boxes().iter().map(|b| b.key.as_str()).collect::<Vec<_>>(), ["#1", "#2", "#3"]);
+    let loose: Vec<&str> = graph.loose().iter().map(|b| b.key.as_str()).collect();
     assert_eq!(loose, ["#4"], "#4 has no relation, so it sits on the shelf below the graph");
-    assert_eq!(
-        drawn_box(&drawn(&graph, "acme/loom"), "#4")["mark"],
-        "unblocked",
-        "the drawing places the loose issue too"
-    );
+    assert_eq!(drawn_box(&drawn(&graph), "#4")["mark"], "unblocked", "the drawing places the loose issue too");
 }
 
 #[test]
@@ -76,13 +75,13 @@ fn each_issue_sits_in_a_column_right_of_every_issue_that_blocks_it() {
         issue("#6", &["#1"]),
     ];
 
-    let graph = DependencyGraph::from_relations(issues);
+    let graph = DependencyGraph::from_relations(PROJECT, issues);
 
     for arrow in graph.arrows() {
-        let (from, to) = (&graph.boxes()[arrow.from], &graph.boxes()[arrow.to]);
-        assert!(from.column < to.column, "{} sits at or right of {}", from.issue.key, to.issue.key);
+        let (from, to) = (&graph.boxes()[arrow.from_index], &graph.boxes()[arrow.to_index]);
+        assert!(from.column < to.column, "{} sits at or right of {}", from.key, to.key);
     }
-    let column = |key: &str| graph.boxes().iter().find(|b| b.issue.key == key).expect("box").column;
+    let column = |key: &str| graph.boxes().iter().find(|b| b.key == key).expect("box").column;
     assert_eq!(column("#5"), 4, "the longest chain of blockers sets the column");
 }
 
@@ -95,7 +94,7 @@ fn every_forward_arrow_runs_left_to_right_at_right_angles_inside_the_grid() {
         issue("#5", &["#4", "#1"]),
         issue("#1", &[]),
     ];
-    let graph = DependencyGraph::from_relations(issues);
+    let graph = DependencyGraph::from_relations(PROJECT, issues);
 
     let grid = Grid::of(&graph);
     let routes = grid.routes(&graph);
@@ -114,7 +113,8 @@ fn every_forward_arrow_runs_left_to_right_at_right_angles_inside_the_grid() {
 
 #[test]
 fn arrows_from_different_blockers_turn_in_lanes_of_their_own() {
-    let graph = DependencyGraph::from_relations(vec![issue("#1", &[]), issue("#2", &[]), issue("#3", &["#1", "#2"])]);
+    let graph =
+        DependencyGraph::from_relations(PROJECT, vec![issue("#1", &[]), issue("#2", &[]), issue("#3", &["#1", "#2"])]);
 
     let lanes: Vec<usize> = Grid::of(&graph).routes(&graph).iter().map(|points| points[1].0).collect();
 
@@ -124,17 +124,19 @@ fn arrows_from_different_blockers_turn_in_lanes_of_their_own() {
 
 #[test]
 fn an_arrow_that_skips_a_column_runs_between_rows_rather_than_through_a_box() {
-    let graph =
-        DependencyGraph::from_relations(vec![issue("#1", &[]), issue("#2", &["#1"]), issue("#3", &["#1", "#2"])]);
+    let graph = DependencyGraph::from_relations(
+        PROJECT,
+        vec![issue("#1", &[]), issue("#2", &["#1"]), issue("#3", &["#1", "#2"])],
+    );
     let skipping = graph
         .arrows()
         .iter()
-        .position(|arrow| graph.boxes()[arrow.from].issue.key == "#1" && graph.boxes()[arrow.to].issue.key == "#3");
+        .position(|arrow| graph.boxes()[arrow.from_index].key == "#1" && graph.boxes()[arrow.to_index].key == "#3");
 
     let grid = Grid::of(&graph);
     let routes = grid.routes(&graph);
 
-    let between = graph.boxes().iter().find(|b| b.issue.key == "#2").expect("box");
+    let between = graph.boxes().iter().find(|b| b.key == "#2").expect("box");
     let points = &routes[skipping.expect("#1 blocks #3")];
     for pair in points.windows(2) {
         assert!(!crosses((pair[0], pair[1]), grid.box_origin(between)), "the arrow from #1 to #3 runs through #2");
@@ -143,12 +145,10 @@ fn an_arrow_that_skips_a_column_runs_between_rows_rather_than_through_a_box() {
 
 #[test]
 fn arrows_into_one_issue_each_meet_it_at_a_point_of_their_own() {
-    let graph = DependencyGraph::from_relations(vec![
-        issue("#1", &[]),
-        issue("#2", &[]),
-        issue("#3", &[]),
-        issue("#4", &["#1", "#2", "#3"]),
-    ]);
+    let graph = DependencyGraph::from_relations(
+        PROJECT,
+        vec![issue("#1", &[]), issue("#2", &[]), issue("#3", &[]), issue("#4", &["#1", "#2", "#3"])],
+    );
 
     let heads: Vec<Point> =
         Grid::of(&graph).routes(&graph).iter().filter_map(|points| points.last().copied()).collect();
@@ -168,9 +168,9 @@ fn crosses(((x1, y1), (x2, y2)): (Point, Point), (x, y): Point) -> bool {
 fn an_issue_sits_beside_its_blockers_rather_than_in_key_order() {
     let issues = vec![issue("#1", &[]), issue("#2", &[]), issue("#3", &["#2"]), issue("#4", &["#1"])];
 
-    let graph = DependencyGraph::from_relations(issues);
+    let graph = DependencyGraph::from_relations(PROJECT, issues);
 
-    let row = |key: &str| graph.boxes().iter().find(|b| b.issue.key == key).expect("box").row;
+    let row = |key: &str| graph.boxes().iter().find(|b| b.key == key).expect("box").row;
     assert_eq!((row("#4"), row("#3")), (0, 1), "#4 follows #1 in the top row though #3 comes first by key");
 }
 
@@ -184,39 +184,39 @@ fn a_blocker_outside_the_project_is_drawn_and_holds_everything_downstream_of_it(
         issue("#4", &["#3"]),
     ];
 
-    let graph = DependencyGraph::from_relations(issues);
+    let graph = DependencyGraph::from_relations(PROJECT, issues);
 
-    let outside_box = graph.boxes().iter().find(|b| b.issue.key == "ops/infra#9").expect("outside box");
-    assert_eq!(outside_box.issue.membership, Membership::Outside);
-    assert_eq!(hold_of(&graph, "#1"), &Hold::HeldOutside(vec!["ops/infra#9".to_owned()]));
-    assert_eq!(hold_of(&graph, "#2"), &Hold::HeldOutside(vec!["ops/infra#9".to_owned()]));
-    assert_eq!(hold_of(&graph, "#4"), &Hold::WaitsOn(vec!["#3".to_owned()]));
-    assert_eq!(hold_of(&graph, "#3"), &Hold::Free);
+    let outside_box = graph.boxes().iter().find(|b| b.key == "ops/infra#9").expect("outside box");
+    assert_eq!(outside_box.membership, NodeMembership::Outside);
+    assert_eq!(hold_of(&graph, "#1"), &GraphHold::HeldOutside(vec!["ops/infra#9".to_owned()]));
+    assert_eq!(hold_of(&graph, "#2"), &GraphHold::HeldOutside(vec!["ops/infra#9".to_owned()]));
+    assert_eq!(hold_of(&graph, "#4"), &GraphHold::WaitsOn(vec!["#3".to_owned()]));
+    assert_eq!(hold_of(&graph, "#3"), &GraphHold::Free);
 }
 
 #[test]
 fn a_finished_blocker_holds_nothing() {
     let issues = vec![finished(outside(issue("ENG-1", &[]))), issue("APP-2", &["ENG-1"])];
 
-    let graph = DependencyGraph::from_relations(issues);
+    let graph = DependencyGraph::from_relations(PROJECT, issues);
 
-    assert_eq!(hold_of(&graph, "ENG-1"), &Hold::Finished);
-    assert_eq!(hold_of(&graph, "APP-2"), &Hold::Free);
+    assert_eq!(hold_of(&graph, "ENG-1"), &GraphHold::Finished);
+    assert_eq!(hold_of(&graph, "APP-2"), &GraphHold::Free);
 }
 
 #[test]
 fn a_cycle_still_builds_and_names_the_issues_in_it() {
     let issues = vec![issue("#1", &["#3"]), issue("#2", &["#1"]), issue("#3", &["#2"]), issue("#4", &["#3"])];
 
-    let graph = DependencyGraph::from_relations(issues);
-    let drawing = drawn(&graph, "acme/app");
+    let graph = DependencyGraph::from_relations(PROJECT, issues);
+    let drawing = drawn(&graph);
 
     assert_eq!(graph.cycles(), [vec!["#1".to_owned(), "#2".to_owned(), "#3".to_owned()]]);
-    let in_cycle = graph.arrows().iter().filter(|arrow| arrow.course == Course::Cycle).count();
+    let in_cycle = graph.arrows().iter().filter(|arrow| arrow.course == EdgeCourse::Cycle).count();
     assert_eq!(in_cycle, 3);
-    let column = |key: &str| graph.boxes().iter().find(|b| b.issue.key == key).expect("box").column;
+    let column = |key: &str| graph.boxes().iter().find(|b| b.key == key).expect("box").column;
     assert!(column("#4") > column("#3"), "the issue the cycle blocks still sits to its right");
-    assert_eq!(graph.boxes()[0].hold, Hold::InCycle(vec!["#2".to_owned(), "#3".to_owned()]));
+    assert_eq!(graph.boxes()[0].hold, GraphHold::InCycle(vec!["#2".to_owned(), "#3".to_owned()]));
     assert_eq!(
         drawn_box(&drawing, "#1")["mark"],
         "in a cycle with #2, #3",
@@ -230,9 +230,9 @@ fn the_drawing_gives_each_issue_its_key_title_status_link_and_hold() {
     blocked.title = "Fix <script> & \"quotes\"".to_owned();
     blocked.status = "In progress".to_owned();
     blocked.progress = Progress::Started;
-    let graph = DependencyGraph::from_relations(vec![issue("#1", &[]), blocked]);
+    let graph = DependencyGraph::from_relations(PROJECT, vec![issue("#1", &[]), blocked]);
 
-    let drawing = drawn(&graph, "acme/app");
+    let drawing = drawn(&graph);
 
     let drawn = drawn_box(&drawing, "#2");
     assert_eq!(drawing["project"], "acme/app");
@@ -245,10 +245,12 @@ fn the_drawing_gives_each_issue_its_key_title_status_link_and_hold() {
 
 #[test]
 fn an_outside_blocker_is_marked_outside_in_the_drawing() {
-    let graph =
-        DependencyGraph::from_relations(vec![outside(issue("acme/lib#7", &[])), issue("APP-1", &["acme/lib#7"])]);
+    let graph = DependencyGraph::from_relations(
+        PROJECT,
+        vec![outside(issue("acme/lib#7", &[])), issue("APP-1", &["acme/lib#7"])],
+    );
 
-    let drawing = drawn(&graph, "acme/app");
+    let drawing = drawn(&graph);
 
     let blocker = drawn_box(&drawing, "acme/lib#7");
     assert_eq!(blocker["outside"], true);
@@ -264,23 +266,26 @@ fn the_same_relations_listed_in_any_order_draw_the_same_drawing() {
     let mut shuffled = issues.clone();
     shuffled.reverse();
 
-    let first = render_drawing(&DependencyGraph::from_relations(issues), "acme/app").expect("first");
-    let second = render_drawing(&DependencyGraph::from_relations(shuffled), "acme/app").expect("second");
+    let first = render_drawing(&DependencyGraph::from_relations(PROJECT, issues)).expect("first");
+    let second = render_drawing(&DependencyGraph::from_relations(PROJECT, shuffled)).expect("second");
 
     assert_eq!(first, second);
 }
 
 #[test]
 fn an_issue_that_three_unfinished_issues_of_the_next_stage_wait_on_is_a_bottleneck() {
-    let graph = DependencyGraph::from_relations(vec![
-        issue("#1", &[]),
-        issue("#2", &["#1"]),
-        issue("#3", &["#1"]),
-        issue("#4", &["#1"]),
-        finished(issue("#5", &["#1"])),
-    ]);
+    let graph = DependencyGraph::from_relations(
+        PROJECT,
+        vec![
+            issue("#1", &[]),
+            issue("#2", &["#1"]),
+            issue("#3", &["#1"]),
+            issue("#4", &["#1"]),
+            finished(issue("#5", &["#1"])),
+        ],
+    );
 
-    let first = graph.boxes().iter().find(|b| b.issue.key == "#1").expect("box");
+    let first = graph.boxes().iter().find(|b| b.key == "#1").expect("box");
 
     assert_eq!(first.holds_up, ["#2", "#3", "#4"], "the finished #5 waits on nothing");
     assert!(first.is_bottleneck());
@@ -288,14 +293,12 @@ fn an_issue_that_three_unfinished_issues_of_the_next_stage_wait_on_is_a_bottlene
 
 #[test]
 fn an_issue_whose_dependents_spread_over_later_stages_is_no_bottleneck() {
-    let graph = DependencyGraph::from_relations(vec![
-        issue("#1", &[]),
-        issue("#2", &["#1"]),
-        issue("#3", &["#1", "#2"]),
-        issue("#4", &["#1", "#3"]),
-    ]);
+    let graph = DependencyGraph::from_relations(
+        PROJECT,
+        vec![issue("#1", &[]), issue("#2", &["#1"]), issue("#3", &["#1", "#2"]), issue("#4", &["#1", "#3"])],
+    );
 
-    let first = graph.boxes().iter().find(|b| b.issue.key == "#1").expect("box");
+    let first = graph.boxes().iter().find(|b| b.key == "#1").expect("box");
 
     assert_eq!(first.holds_up, ["#2"], "only #2 sits in the next stage");
     assert!(!first.is_bottleneck());

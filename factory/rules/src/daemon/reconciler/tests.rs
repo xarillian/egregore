@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::config::{AutoMergeMode, TrackerKind, TriageOnFail};
-use crate::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove};
+use crate::daemon::effect::{
+    Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
+};
 use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::roles::Role;
 use crate::daemon::world::{
@@ -15,8 +17,7 @@ use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
     BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
-    HeldMessage, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity,
-    TerminalInfo,
+    HeldMessage, IssueId, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
 };
 
 use super::{
@@ -63,7 +64,7 @@ enum TreeState {
 
 fn worktree_state(name: &str, pull_request: PullRequestBranchState, tree: TreeState) -> WorktreeState {
     WorktreeState {
-        worktree: ManagedWorktree {
+        worktree: Checkout {
             path: PathBuf::from(format!("/wt/{name}")),
             branch: format!("egregore/{name}"),
             head: format!("head-{name}"),
@@ -82,6 +83,7 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
@@ -143,7 +145,7 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
     assert_eq!(
         intents[0].effect,
         Effect::RemoveWorktree {
-            worktree: ManagedWorktree {
+            worktree: Checkout {
                 path: PathBuf::from("/wt/merged"),
                 branch: "egregore/merged".to_owned(),
                 head: "head-merged".to_owned(),
@@ -253,7 +255,7 @@ fn github_issue(number: u64, stage: Stage) -> QueuedIssue {
 #[test]
 fn issue_return_moves_an_in_progress_issue_back_to_ready_when_its_pull_request_closes_unmerged() {
     let world = ReturnWorld::new(
-        vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])],
+        vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])],
         vec![unmerged_close(74, "Closes #53", "feature")],
         Vec::new(),
     );
@@ -264,17 +266,32 @@ fn issue_return_moves_an_in_progress_issue_back_to_ready_when_its_pull_request_c
     let key = intents[0].key.as_ref().expect("key");
     assert_eq!(
         (key.kind, key.subject.as_str(), key.event.as_str()),
-        ("return", "acme/app pull request 74", "closed at 900")
+        (EffectKind::Return, "acme/app pull request 74", "closed at 900")
     );
     assert_eq!(
         intents[0].effect,
         Effect::MoveIssueStage(StageMove {
-            issue_id: IssueId::GitHub(53),
+            issue_id: IssueId::GitLab(53),
             pr_number: 74,
             cause: PullRequestEvent::ClosedUnmerged,
             to: Stage::Ready,
         })
     );
+}
+
+#[test]
+fn issue_return_moves_a_forgejo_issue_when_its_pull_request_closes_unmerged() {
+    let mut world = ReturnWorld::new(
+        vec![labelled_issue(IssueId::Forgejo(53), &[EgregoreLabel::InProgress])],
+        vec![unmerged_close(74, "Closes #53", "feature")],
+        Vec::new(),
+    );
+    world.snapshot.projects[0].tracker = TrackerKind::Forgejo;
+
+    let intents = world.reconcile();
+
+    let moved: Vec<&IssueId> = stage_moves(&intents).into_iter().map(|moved| &moved.issue_id).collect();
+    assert_eq!(moved, [&IssueId::Forgejo(53)]);
 }
 
 #[test]
@@ -301,7 +318,7 @@ fn issue_return_keeps_a_human_stage_label_that_holds_the_issue() {
         [(EgregoreLabel::Triage, Stage::Triage), (EgregoreLabel::UnderSpecified, Stage::UnderSpecified)]
     {
         let world = ReturnWorld::new(
-            vec![labelled_issue(IssueId::GitHub(53), &[held, EgregoreLabel::InProgress])],
+            vec![labelled_issue(IssueId::GitLab(53), &[held, EgregoreLabel::InProgress])],
             vec![unmerged_close(74, "Closes #53", "feature")],
             Vec::new(),
         );
@@ -354,7 +371,7 @@ fn issue_return_leaves_merged_unclaimed_and_linear_issues_alone() {
 
 #[test]
 fn issue_return_moves_an_issue_once_and_not_at_all_when_another_pull_request_merges_it() {
-    let issue = labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress]);
+    let issue = labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress]);
     let twice_closed = ReturnWorld::new(
         vec![issue.clone()],
         vec![unmerged_close(74, "Closes #53", "feature"), unmerged_close(75, "Fixes #53", "feature-2")],
@@ -378,7 +395,7 @@ fn issue_return_moves_an_issue_once_and_not_at_all_when_another_pull_request_mer
 #[test]
 fn issue_return_reclaims_a_ready_issue_when_its_returned_pull_request_reopens() {
     let world = ReturnWorld::new(
-        vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Implementation])],
+        vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::Implementation])],
         Vec::new(),
         vec![reopened(74, "Closes #53")],
     )
@@ -390,12 +407,12 @@ fn issue_return_reclaims_a_ready_issue_when_its_returned_pull_request_reopens() 
     let key = intents[0].key.as_ref().expect("key");
     assert_eq!(
         (key.kind, key.subject.as_str(), key.event.as_str()),
-        ("reopen", "acme/app pull request 74", "after return 1")
+        (EffectKind::Reopen, "acme/app pull request 74", "after return 1")
     );
     assert_eq!(
         intents[0].effect,
         Effect::MoveIssueStage(StageMove {
-            issue_id: IssueId::GitHub(53),
+            issue_id: IssueId::GitLab(53),
             pr_number: 74,
             cause: PullRequestEvent::Reopened,
             to: Stage::InProgress,
@@ -473,6 +490,7 @@ fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_an
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
@@ -523,7 +541,7 @@ fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_an
     assert_eq!(
         removed,
         [&Effect::RemoveWorktree {
-            worktree: ManagedWorktree {
+            worktree: Checkout {
                 path: PathBuf::from("/wt/solved"),
                 branch: "egregore/solved".to_owned(),
                 head: "head-solved".to_owned(),
@@ -547,6 +565,7 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
@@ -623,6 +642,7 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                triage_statuses: Observed::Skipped,
                 repo: red.clone(),
                 maintainer: red.owner.clone(),
                 spec_enabled: false,
@@ -660,6 +680,7 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                triage_statuses: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
@@ -741,6 +762,7 @@ fn plain_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
+        triage_statuses: Observed::Skipped,
         repo: repo.clone(),
         maintainer: repo.owner.clone(),
         spec_enabled: false,
@@ -854,7 +876,7 @@ fn a_submitted_spec_goes_to_an_implementing_agent_once_its_spec_agent_stops_work
 
     assert_eq!(intents.len(), 1);
     let key = intents[0].key.as_ref().expect("keyed");
-    assert_eq!((key.kind, key.event.as_str()), ("handover", "episode 3"));
+    assert_eq!((key.kind, key.event.as_str()), (EffectKind::Handover, "episode 3"));
     let [LaunchIntent::HandOver { plan, spec_agents, .. }] = launches(&intents)[..] else {
         panic!("expected a handover, got {intents:?}");
     };
@@ -943,6 +965,7 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                triage_statuses: Observed::Skipped,
                 repo: red.clone(),
                 maintainer: red.owner.clone(),
                 spec_enabled: false,
@@ -980,6 +1003,7 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                triage_statuses: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
@@ -1092,6 +1116,7 @@ fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observe
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
+        triage_statuses: Observed::Skipped,
         repo,
         maintainer,
         spec_enabled: false,
@@ -1381,7 +1406,7 @@ fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
 
 fn managed(path: &str, branch: &str) -> WorktreeState {
     WorktreeState {
-        worktree: ManagedWorktree {
+        worktree: Checkout {
             path: PathBuf::from(path),
             branch: branch.to_owned(),
             head: "h".to_owned(),
@@ -1458,7 +1483,7 @@ fn settle_stacks(snapshot: &WorldSnapshot) -> Vec<Intent> {
 
 fn handover_key(ended: &str) -> Option<EffectKey> {
     Some(EffectKey {
-        kind: "stack",
+        kind: EffectKind::Stack,
         subject: "acme/green pull request 105".to_owned(),
         event: format!("base egregore/issue-87: pull request 87 {ended}"),
     })
@@ -1473,12 +1498,12 @@ fn move_onto_main() -> Effect {
     }
 }
 
-fn message_text(intent: &Intent) -> &str {
-    let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::StackSettled(_) } = &intent.effect else {
+fn message_text(intent: &Intent) -> String {
+    let Effect::MessageAgent { terminal, purpose: purpose @ MessagePurpose::StackSettled(_) } = &intent.effect else {
         panic!("expected a stack message, got {:?}", intent.effect);
     };
     assert_eq!(terminal, "t7");
-    message
+    purpose.message()
 }
 
 #[test]
@@ -2315,6 +2340,7 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: repo.clone(),
             maintainer: repo.owner.clone(),
             spec_enabled: false,

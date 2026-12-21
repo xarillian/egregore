@@ -11,21 +11,20 @@ mod tests;
 pub use diff::*;
 pub use view::*;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
-    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, FailedTriageRun, ForgeComment, ManagedWorktree,
+    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment,
     OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo, WatchedState,
 };
 
 use crate::daemon::QueuedIssue;
-pub use crate::daemon::implementing_agent::is_busy_status;
 
 pub use crate::ports::{ISSUE_LABEL, PULL_REQUEST_LABEL};
-pub use egregore_contracts::{FINGERPRINT_LABEL, HARNESS_LABEL, MODEL_LABEL, REPO_LABEL, STAGE_LABEL};
+pub use egregore_contracts::{FINGERPRINT_LABEL, HARNESS_LABEL, MODEL_LABEL, REPO_LABEL, STAGE_LABEL, is_busy_status};
 
 /// Individual mirror slice refreshed by [`ResourceSet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +39,7 @@ pub enum Resource {
     StackedPrs,
     MergeState,
     FailedRuns,
+    TriageStatuses,
 }
 
 impl Resource {
@@ -55,6 +55,7 @@ impl Resource {
             Self::StackedPrs => 1 << 7,
             Self::MergeState => 1 << 8,
             Self::FailedRuns => 1 << 9,
+            Self::TriageStatuses => 1 << 10,
         }
     }
 }
@@ -75,7 +76,8 @@ impl ResourceSet {
             | Resource::Worktrees.bit()
             | Resource::StackedPrs.bit()
             | Resource::MergeState.bit()
-            | Resource::FailedRuns.bit(),
+            | Resource::FailedRuns.bit()
+            | Resource::TriageStatuses.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -132,7 +134,7 @@ impl<T> Observed<T> {
 /// Managed worktree with the pull request state of its branch and whether dirty files exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeState {
-    pub worktree: ManagedWorktree,
+    pub worktree: Checkout,
     pub pull_request: PullRequestBranchState,
     pub dirty: bool,
 }
@@ -187,6 +189,9 @@ pub struct ProjectWorld {
     pub merge_state: Observed<MergeState>,
     /// The Egregore workflow runs that finished as failed, newest first.
     pub failed_runs: Observed<Vec<FailedTriageRun>>,
+    /// `Review triage` statuses by pull request number, read after the ledger only on heads whose ready agent may not
+    /// have heard the verdict, and `Skipped` otherwise.
+    pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
 }
 
 impl ProjectWorld {
@@ -240,7 +245,7 @@ pub fn is_agent_of(terminal: &TerminalInfo, repo: &RepoId) -> bool {
 
 /// Returns whether an agent reported a state it stopped working in: `idle`, `done`, or `error`.
 fn is_settled_status(status_state: &str) -> bool {
-    !status_state.is_empty() && !is_busy_status(status_state)
+    matches!(status_state, "idle" | "done" | "error")
 }
 
 fn agent_work(terminal: &TerminalInfo) -> Option<String> {

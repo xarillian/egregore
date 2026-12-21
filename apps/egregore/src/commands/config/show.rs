@@ -8,13 +8,13 @@ use std::process::ExitCode;
 
 use clap::Args;
 
-use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::migration::ConfigFile;
 use egregore_factory_rules::schema::{Setting, Source, effective, pools};
 
 use super::migrate::checkout_manifest;
+use crate::wiring::daemon_config_path;
 
 #[derive(Args)]
 pub(crate) struct ShowArgs {
@@ -68,10 +68,7 @@ pub(super) fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
 /// Reads the machine config and the manifest, and notes on `out` each file the command reads or cannot find.
 fn sections(args: &ShowArgs, out: &mut impl Write) -> Result<Vec<Section>> {
     let mut sections = Vec::new();
-    let machine = match &args.config {
-        Some(path) => path.clone(),
-        None => DaemonConfig::default_path()?,
-    };
+    let machine = daemon_config_path(args.config.as_deref())?;
     match read(&machine)? {
         Some(text) => {
             writeln!(out, "# machine config: {}", machine.display())?;

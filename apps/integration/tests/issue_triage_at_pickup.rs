@@ -5,23 +5,21 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_factory_rules::error::Result as EgregoreResult;
 use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierBackend, ClassifierUsage, DaemonPollingState, IssueId,
     LedgerStore as _, RepoId,
 };
 use egregore_factory_workflows::daemon::{
-    DaemonDeps, DecisionModel, PassSummary, ProjectHandle, ReadPolicy, run_pass_with,
+    DaemonDeps, DecisionModel, PassContext, PassSummary, ProjectHandle, run_pass,
 };
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, github_status_moves,
     github_status_reply, logged_messages,
@@ -36,8 +34,6 @@ const OPEN_BODY: &str = "# Description\n\nAdd the flag.\n\n## Open\n\n- Which na
 /// The stage labels GitHub no longer carries, since an issue's status holds its stage there.
 const RETIRED_LABELS: [&str; 4] =
     ["egregore:triage", "egregore:implementation", "egregore:in-progress", "egregore:awaiting-decision"];
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A checkout of acme/app whose GitHub double offers issue 53 in Todo with `body`.
 struct Factory {
@@ -76,12 +72,7 @@ impl Factory {
             tracker: &github,
             forge: &github,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.work.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"));
         let ledger = SqliteLedger::open(&self.work.path.join("egregore.db"))?;
         let log = daemon_log_in(&self.work.path)?;
         let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -96,7 +87,7 @@ impl Factory {
             log: &log,
             decision_model,
         };
-        Ok(run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, ReadPolicy::Strict, 14, NOW)?)
+        Ok(run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?)
     }
 
     fn requests(&self) -> Vec<RecordedRequest> {

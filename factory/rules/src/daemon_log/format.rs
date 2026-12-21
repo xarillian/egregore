@@ -5,7 +5,7 @@ use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::roles::Role;
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrOpened};
 use crate::environment::missing_table_notice;
-use crate::ports::{ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, RepoId};
+use crate::ports::{ForgeComment, IssueId, IssueTransition, LabelChangeKind, RepoId};
 use crate::triage::IssueTriageOutcome;
 
 use super::*;
@@ -236,7 +236,7 @@ impl DaemonEvent<'_> {
                     change.current.describe()
                 );
                 match previous {
-                    Some(previous) => format!("{now} (was {}).", HeadCi::describe_key(previous)),
+                    Some(previous) => format!("{now} (was {}).", previous.describe()),
                     None => format!("{now}."),
                 }
             }
@@ -258,15 +258,6 @@ impl DaemonEvent<'_> {
                 format!("Rate-limited aeon model {harness}/{model} until {}: {reason}", local_time(*cooldown_ends_at))
             }
             Self::AeonUnavailable { reason } => format!("Could not launch aeon this pass: {reason}"),
-            Self::StrataServerStopped { model, reason } => {
-                format!("Stopped the Strata server for {model}, which egregore started, because {reason}.")
-            }
-            Self::StrataServerLeftRunning { model, reason } => {
-                format!("Left the Strata server for {model} running, because {reason}.")
-            }
-            Self::StrataServerStopFailed { model, error } => {
-                format!("Could not stop the Strata server for {model}: {error}")
-            }
             Self::RoleWithoutContext { repo, role } => describe_role_without_context(*repo, *role),
             Self::AeonWatchPrompted { address, watch } => {
                 format!("Sent aeon terminal {address} watch prompt {watch}.")
@@ -283,12 +274,10 @@ impl DaemonEvent<'_> {
             }
             Self::StartupStep { step, outcome } => format!("Startup {step}: {outcome}."),
             Self::StartupWarning { warning } => format!("Startup warning: {warning}"),
-            Self::AwaitingMaintainer { ask, repo, issue, title } => {
-                format!("A {} on {repo} {issue} waits on the maintainer: {title}", ask.noun())
-            }
-            Self::DecisionAnsweredFromChannel { id, repo, issue_id, channel } => {
-                format!("Answered decision #{id} on {} via {channel}.", issue_ref(repo, issue_id))
-            }
+            Self::UnknownAgentState { address, state } => format!(
+                "Herdr reports terminal {address} in state `{state}`, which egregore does not know, so it counts the \
+                 terminal as not busy."
+            ),
             Self::ManifestReloaded { repo, manifest } => {
                 format!("Reloaded the manifest of {repo} from {}.", manifest.display())
             }

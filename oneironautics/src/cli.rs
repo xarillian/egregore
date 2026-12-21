@@ -22,6 +22,7 @@ use crate::recall::{
     record_event_read, supersedes,
 };
 use crate::time::{format_date, iso_days_ago, iso_offset_days, now_epoch_secs, now_iso};
+use egregore_contracts::time::rfc3339_utc;
 use egregore_harness_adapters::transcript::{self, antigravity};
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::transcript::ActiveEnvSession;
@@ -200,10 +201,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let masker = BetterleaksMasker::new();
             let result = run_query(&mut conn, &sql, &masker)?;
             if let Some(rows) = result.rows {
-                let mut lines = Vec::with_capacity(rows.len());
-                for row in rows {
-                    lines.push(serde_json::to_string(&row)?);
-                }
+                let lines = rows.iter().map(serde_json::to_string).collect::<serde_json::Result<Vec<_>>>()?;
                 writeln!(out, "{}", truncate_output(&lines.join("\n"), QUERY_CHARS))?;
             } else {
                 let noun = if result.changes == 1 { "row" } else { "rows" };
@@ -317,7 +315,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let masker = BetterleaksMasker::new();
             let scope = if everywhere { EVERYWHERE.to_owned() } else { current_project()? };
             let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
+            let iso = rfc3339_utc(epoch)?;
             let session = active_session();
             let written = write_note(
                 &mut conn,
@@ -343,10 +341,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 writeln!(out, "Superseded note {target_id}.")?;
             }
             if pin || expires.is_some() {
-                let expires_at = match expires {
-                    Some(days) => Some(iso_offset_days(epoch, days)?),
-                    None => None,
-                };
+                let expires_at = expires.map(|days| iso_offset_days(epoch, days)).transpose()?;
                 pin_note(&conn, written.id, &iso, expires_at.as_deref(), &iso)?;
                 writeln!(out, "Pinned note {} for {}.", written.id, scope_title(&written.project))?;
             }
@@ -430,11 +425,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Pin { id, expires } => {
             let conn = open_log(&db_path)?;
             let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
-            let expires_at = match expires {
-                Some(days) => Some(iso_offset_days(epoch, days)?),
-                None => None,
-            };
+            let iso = rfc3339_utc(epoch)?;
+            let expires_at = expires.map(|days| iso_offset_days(epoch, days)).transpose()?;
             let entry = pin_note(&conn, id, &iso, expires_at.as_deref(), &iso)?;
             writeln!(out, "Pinned note {id} for {}.", scope_title(&entry.project))?;
             Ok(ExitCode::SUCCESS)
@@ -453,7 +445,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Pinned => {
             let conn = open_log(&db_path)?;
             let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
+            let iso = rfc3339_utc(epoch)?;
             prune_expired_pins(&conn, &iso)?;
             let proj = current_project()?;
             for scope in shown_by_scope(&conn, &proj, epoch, &iso)? {
@@ -492,7 +484,7 @@ fn handle_hook(harness: HarnessKind, db_path: &Path, action: HookAction, out: &m
             start_session(&conn, harness, &session.session_id, &session.cwd, None)?;
             let proj = project_of(&session.cwd);
             let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
+            let iso = rfc3339_utc(epoch)?;
             prune_expired_pins(&conn, &iso)?;
             let ctx = session_context(&conn, proj.to_string_lossy().as_ref(), epoch, &iso)?;
             Ok(transcript::session_start_reply(harness, &ctx))
@@ -531,24 +523,12 @@ fn format_event_heading(
     format!("event {id}  {date_time}  {}  session {session_id} seq {seq}  {kind_col}", scope_title(project))
 }
 
-fn single_line(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if matches!(ch, '\n' | '\r' | '\t') {
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 fn preview_text(text: &str, limit: usize) -> String {
     if text.is_empty() {
         return String::new();
     }
     let body = antigravity::user_request(text).unwrap_or(text);
-    let cleaned = single_line(body).replace("<USER_REQUEST>", " ").replace("</USER_REQUEST>", " ");
+    let cleaned = body.replace(['\n', '\r', '\t'], " ").replace("<USER_REQUEST>", " ").replace("</USER_REQUEST>", " ");
     let trimmed = cleaned.trim();
     let count = trimmed.chars().count();
     if count <= limit {

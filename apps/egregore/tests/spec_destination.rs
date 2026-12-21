@@ -104,6 +104,6 @@ fn diagnose_reports_worktree_dir_and_fails_the_manifest_for_removed_destination(
     let reported = text(&good.egregore(&["diagnose"]).expect("diagnose good"));
     let refused = text(&bad.egregore(&["diagnose"]).expect("diagnose bad"));
 
-    assert!(reported.contains("spec") && reported.contains("enabled; specs stored in egregore.db"), "{reported}");
+    assert!(reported.contains("spec") && reported.contains("enabled, with specs stored in egregore.db"), "{reported}");
     assert!(refused.contains("spec.destination") && refused.contains("egregore config migrate"), "{refused}");
 }

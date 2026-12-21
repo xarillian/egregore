@@ -11,7 +11,6 @@ use egregore_factory_rules::ports::{
 };
 
 use super::types::*;
-/// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
 use super::*;
 
 impl IssueTracker for GitLabAdapter {
@@ -148,7 +147,7 @@ impl IssueTracker for GitLabAdapter {
             &[EgregoreLabel::Triage.name(), EgregoreLabel::UnderSpecified.name()],
         )?;
         match note {
-            Some(note) => self.upsert_feedback_note(iid, &format!("{FEEDBACK_MARKER}\n{note}")),
+            Some(note) => self.upsert_feedback_note(iid, &crate::feedback::ready(note)),
             None => Ok(()),
         }
     }
@@ -166,21 +165,12 @@ impl IssueTracker for GitLabAdapter {
             return Ok(());
         }
 
-        let mut body = String::from(FEEDBACK_MARKER);
-        body.push_str(&format!(
-            "\n{} {}",
-            by.name(),
-            if on_fail.moves() {
-                "moved this issue to `egregore:under-specified`. Address these and re-apply `egregore:triage`:\n"
-            } else {
-                "left this issue's labels as they are. Address these and re-apply `egregore:triage`:\n"
-            }
-        ));
-        for reason in reasons {
-            body.push_str("\n- ");
-            body.push_str(reason);
-        }
-        self.upsert_feedback_note(iid, &body)
+        let action = if on_fail.moves() {
+            "moved this issue to `egregore:under-specified`. Address these and re-apply `egregore:triage`"
+        } else {
+            "left this issue's labels as they are. Address these and re-apply `egregore:triage`"
+        };
+        self.upsert_feedback_note(iid, &crate::feedback::sent_back(by, action, reasons))
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

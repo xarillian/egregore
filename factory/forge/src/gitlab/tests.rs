@@ -17,16 +17,26 @@ fn mergeability(merge_status: &str, detailed_merge_status: &str) -> Mergeability
 
 #[test]
 fn a_merge_request_waiting_on_the_maintainer_reads_as_blocked() {
-    for status in ["not_approved", "draft_status", "blocked_status", "requested_changes"] {
-        assert_eq!(mergeability("can_be_merged", status), Mergeability::Blocked, "{status}");
-    }
+    // Setup
+    let statuses = ["not_approved", "draft_status", "blocked_status", "requested_changes"];
+
+    // Execute
+    let read: Vec<Mergeability> = statuses.iter().map(|status| mergeability("can_be_merged", status)).collect();
+
+    // Assert
+    assert!(read.iter().all(|merge| *merge == Mergeability::Blocked), "{read:?}");
 }
 
 #[test]
 fn a_merge_request_the_daemon_can_bring_up_to_date_reads_as_clean() {
-    for status in ["mergeable", "need_rebase", "ci_must_pass", "discussions_not_resolved"] {
-        assert_eq!(mergeability("can_be_merged", status), Mergeability::Clean, "{status}");
-    }
+    // Setup
+    let statuses = ["mergeable", "need_rebase", "ci_must_pass", "discussions_not_resolved"];
+
+    // Execute
+    let read: Vec<Mergeability> = statuses.iter().map(|status| mergeability("can_be_merged", status)).collect();
+
+    // Assert
+    assert!(read.iter().all(|merge| *merge == Mergeability::Clean), "{read:?}");
 }
 
 #[test]
@@ -143,9 +153,7 @@ fn gitlab_stage_pipeline_issue_type_and_position_helpers_cover_all_branches() {
 fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
     // Setup
     use egregore_factory_rules::config::MergeMethod;
-    use egregore_factory_rules::ports::{
-        BranchPullRequestState, CodeForge as _, HeadGuarded, PullRequestBranchState, RepoId,
-    };
+    use egregore_factory_rules::ports::{BranchPullRequestState, CodeForge as _, HeadGuarded, RepoId};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
 
     let server = MockHttpServer::with_handler(|req| match (req.method.as_str(), req.path.as_str()) {
@@ -225,7 +233,6 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
     let main_fail = adapter.default_branch_failure("main").expect("fail");
     let triage = adapter.list_failed_triage_runs().expect("triage");
     let first_err = adapter.first_error_line(1);
-    let state = adapter.pr_state_for_branch("feat/merged").expect("state");
     let branch_pr = adapter.pull_request_for_branch("feat/merged").expect("branch pr").expect("some");
     let sha = adapter.branch_head_sha("main").expect("sha");
     let contains = adapter.contains_commit("desc", "anc-1").expect("contains");
@@ -248,7 +255,6 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
     assert_eq!(main_fail.as_deref(), Some("http://gl/p/fail"));
     assert!(triage.is_empty());
     assert!(first_err.is_err());
-    assert_eq!(state, PullRequestBranchState::Merged);
     assert_eq!(branch_pr.state, BranchPullRequestState::Merged { merge_commit_sha: "m-6".to_owned() });
     assert_eq!(sha, "main-gl");
     assert!(contains);

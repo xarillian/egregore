@@ -1,16 +1,15 @@
 //! Typesafe Jev HTTP adapter implementing [`ClassifierBackend`].
 
 use std::fmt;
-use std::time::Duration;
 
 use serde::Serialize;
 
+use egregore_factory_forge::http::{self, TransportResult as _};
 use egregore_factory_rules::config::DEFAULT_JEV_MODEL;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{ClassificationRequest, ClassificationResponse, ClassifierBackend};
 
 const DEFAULT_JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Jev request body pairing the shared classification request with the target Jev model.
 #[derive(Serialize)]
@@ -48,13 +47,11 @@ impl JevAdapter {
     /// Creates a Jev adapter targeting a custom endpoint URL (for integration tests).
     #[must_use]
     pub fn with_endpoint_url(endpoint_url: impl Into<String>, api_key: impl Into<String>) -> Self {
-        let config =
-            ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
         Self {
             endpoint_url: endpoint_url.into(),
             api_key: api_key.into(),
             model: DEFAULT_JEV_MODEL.to_owned(),
-            agent: config.into(),
+            agent: http::agent(),
         }
     }
 
@@ -83,11 +80,11 @@ impl ClassifierBackend for JevAdapter {
             .header("Authorization", &format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .send_json(JevRequest { model: &self.model, request })
-            .map_err(|err| Error::Http(err.to_string()))?;
+            .transport()?;
 
         let status = response.status().as_u16();
         if status != 200 {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            let body = http::error_body(&mut response);
             let failure = format!("Jev answered HTTP {status}: {}", self.redact(&body));
             return Err(if exceeds_context(&body) {
                 Error::TooLargeForModel(failure)
@@ -115,10 +112,13 @@ mod tests {
 
     #[test]
     fn debug_output_names_the_model_and_hides_the_api_key() {
+        // Setup
         let jev = JevAdapter::new("sk-secret").with_model("jev-2.0.0");
 
+        // Execute
         let shown = format!("{jev:?}");
 
+        // Assert
         assert!(shown.contains("jev-2.0.0"), "{shown}");
         assert!(shown.contains("[REDACTED]"), "{shown}");
         assert!(!shown.contains("sk-secret"), "{shown}");

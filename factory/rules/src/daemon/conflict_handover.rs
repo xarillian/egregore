@@ -11,6 +11,7 @@ use crate::daemon::slots::{BranchHandover, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{Mergeability, OpenPullRequest, RepoId};
+use crate::template::fill;
 
 /// Factory pull request that conflicts with the default branch, with the hand-over attempt this would be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,12 +31,16 @@ pub struct ConflictRepair {
 #[must_use]
 pub fn format_conflict_message(conflict: &ConflictRepair) -> String {
     let ConflictRepair { repo, pr_number, head_ref, default_branch, default_tip, .. } = conflict;
-    CONFLICT_MESSAGE
-        .replace("{{repo}}", &repo.to_string())
-        .replace("{{pr_number}}", &pr_number.to_string())
-        .replace("{{head_ref}}", head_ref)
-        .replace("{{default_branch}}", default_branch)
-        .replace("{{default_tip}}", default_tip)
+    fill(
+        CONFLICT_MESSAGE,
+        &[
+            ("repo", &repo.to_string()),
+            ("pr_number", &pr_number.to_string()),
+            ("head_ref", head_ref),
+            ("default_branch", default_branch),
+            ("default_tip", default_tip),
+        ],
+    )
 }
 
 const CONFLICT_MESSAGE: &str = include_str!("prompts/conflict_message.md").trim_ascii_end();
@@ -93,10 +98,8 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
 
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair) -> Option<Intent> {
     Some(match slots.hand_over(world, &conflict.repo, &conflict.fingerprint, &conflict.head_ref)? {
-        BranchHandover::Message(terminal) => Intent::message_conflict(conflict, terminal),
-        BranchHandover::Hold(terminal, reason) => {
-            let repo = conflict.repo.clone();
-            Intent::hold_message(repo, &terminal, &MessagePurpose::Conflict(Box::new(conflict)), &reason)
+        BranchHandover::Deliver(terminal) => {
+            slots.deliver(world, terminal, MessagePurpose::Conflict(Box::new(conflict)))
         }
         BranchHandover::Launch(checkout, entry) => Intent::repair_conflict(conflict, checkout, entry),
         BranchHandover::Wait(reason) => {
@@ -114,7 +117,7 @@ mod tests {
     use super::{ConflictHandover, ConflictRepair, format_conflict_message};
     use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::DaemonConfig;
-    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+    use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::HoldReason;
     use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
@@ -186,6 +189,7 @@ mod tests {
             stacked_prs: Observed::Skipped,
             merge_state: Observed::Fresh(MergeState { default_tip: "tip-sha".to_owned(), current: Default::default() }),
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
         }
     }
 
@@ -279,11 +283,11 @@ default_effort = \"high\"
     fn an_idle_agent_gets_one_message_naming_the_pull_request_branch_default_branch_and_tip() {
         let intents = hand_over(project(conflicting()), vec![agent("idle")], &LedgerSnapshot::default());
 
-        assert_eq!(intents, [Intent::message_conflict(repair(1), "t7".to_owned())]);
+        assert_eq!(intents, [Intent::message_agent(MessagePurpose::Conflict(Box::new(repair(1))), "t7".to_owned())]);
         let key = intents[0].key.as_ref().expect("a hand-over is keyed");
         assert_eq!(
             (key.kind, key.subject.as_str(), key.event.as_str()),
-            ("conflict", "acme/app pull request 7 at sha-7", "attempt 1")
+            (EffectKind::Conflict, "acme/app pull request 7 at sha-7", "attempt 1")
         );
     }
 
@@ -302,7 +306,10 @@ default_effort = \"high\"
             (conflict, checkout.as_path(), entry.harness.as_str()),
             (&repair(1), PathBuf::from(WORKTREE).as_path(), "claude")
         );
-        assert_eq!(intents[0].key, Intent::message_conflict(repair(1), "t7".to_owned()).key);
+        assert_eq!(
+            intents[0].key,
+            Intent::message_agent(MessagePurpose::Conflict(Box::new(repair(1))), "t7".to_owned()).key
+        );
     }
 
     #[test]
@@ -313,7 +320,7 @@ default_effort = \"high\"
 
         let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
         let purpose = MessagePurpose::Conflict(Box::new(repair(1)));
-        assert_eq!(intents, [Intent::hold_message(repo(), "t7", &purpose, &full)]);
+        assert_eq!(intents, [Intent::hold_message("t7", &purpose, &full)]);
         assert_eq!(intents[0].key, None, "a held hand-over records nothing, so the next pass tries again");
     }
 
@@ -329,7 +336,7 @@ default_effort = \"high\"
         let below_cap = hand_over(project(conflicting()), vec![agent("done")], &attempts(1, 0));
         let at_cap = hand_over(project(conflicting()), vec![agent("done")], &attempts(2, 0));
 
-        assert_eq!(below_cap, [Intent::message_conflict(repair(2), "t7".to_owned())]);
+        assert_eq!(below_cap, [Intent::message_agent(MessagePurpose::Conflict(Box::new(repair(2))), "t7".to_owned())]);
         assert_eq!(at_cap, []);
     }
 
@@ -337,7 +344,7 @@ default_effort = \"high\"
     fn spent_ci_repair_attempts_do_not_hold_back_a_conflict_hand_over() {
         let intents = hand_over(project(conflicting()), vec![agent("idle")], &attempts(0, 2));
 
-        assert_eq!(intents, [Intent::message_conflict(repair(1), "t7".to_owned())]);
+        assert_eq!(intents, [Intent::message_agent(MessagePurpose::Conflict(Box::new(repair(1))), "t7".to_owned())]);
     }
 
     #[test]

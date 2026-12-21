@@ -8,12 +8,11 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_rules::config::LinearStates;
 use egregore_factory_rules::ports::{IssueId, RepoId};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use support::TestResult;
 use support::{
     ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, github_status_moves, github_status_reply,
     write_standard_classifiers,
 };
-
-type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// What a passing triage run left behind: the tracker's requests and what the decision model was asked.
 struct TriageRun {
@@ -99,7 +98,8 @@ fn triage_github(blockers: &[u64]) -> TestResult<TriageRun> {
     );
     let model = passing_model();
 
-    let outcome = run_issue_triage(&tracker, Some(&model), "acme/app", &IssueId::GitHub(12), &repo.path, None)?;
+    let outcome =
+        run_issue_triage(&tracker, Some(&model), &RepoId::parse("acme/app")?, &IssueId::GitHub(12), &repo.path, None)?;
 
     Ok(TriageRun { outcome, tracker_requests: server.requests(), model })
 }
@@ -135,7 +135,8 @@ fn triage_gitlab(blockers: &[u64]) -> TestResult<TriageRun> {
     let tracker = GitLabAdapter::with_api_base(RepoId::parse("acme/app")?, &server.base_url, "gl-tok");
     let model = passing_model();
 
-    let outcome = run_issue_triage(&tracker, Some(&model), "acme/app", &IssueId::GitLab(5), &repo.path, None)?;
+    let outcome =
+        run_issue_triage(&tracker, Some(&model), &RepoId::parse("acme/app")?, &IssueId::GitLab(5), &repo.path, None)?;
 
     Ok(TriageRun { outcome, tracker_requests: server.requests(), model })
 }
@@ -187,8 +188,14 @@ fn triage_linear(blockers: &[&str]) -> TestResult<TriageRun> {
     );
     let model = passing_model();
 
-    let outcome =
-        run_issue_triage(&tracker, Some(&model), "acme/app", &IssueId::Linear("CHR-197".to_owned()), &repo.path, None)?;
+    let outcome = run_issue_triage(
+        &tracker,
+        Some(&model),
+        &RepoId::parse("acme/app")?,
+        &IssueId::Linear("CHR-197".to_owned()),
+        &repo.path,
+        None,
+    )?;
 
     Ok(TriageRun { outcome, tracker_requests: server.requests(), model })
 }

@@ -25,47 +25,66 @@ fn ci(suites: &[(&str, &str, Option<&str>, &str)]) -> HeadCi {
 
 #[test]
 fn a_head_passes_only_when_every_workflow_passed_and_none_still_runs() {
-    let passed = ci(&[
+    // Setup
+    let all_passed = [
         ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:00:00Z"),
         ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
-    ]);
-    let running = ci(&[
+    ];
+    let one_running = [
         ("CI", "IN_PROGRESS", None, "2026-12-08T11:00:00Z"),
         ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
-    ]);
+    ];
 
+    // Execute
+    let passed = ci(&all_passed);
+    let running = ci(&one_running);
+
+    // Assert
     assert_eq!(passed, HeadCi::Passed);
     assert_eq!(running, HeadCi::Unfinished);
 }
 
 #[test]
 fn a_failed_workflow_is_not_hidden_by_another_that_passed_later() {
-    let head_ci = ci(&[
+    // Setup
+    let suites = [
         ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
         ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
-    ]);
+    ];
 
+    // Execute
+    let head_ci = ci(&suites);
+
+    // Assert
     let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
     assert_eq!((failure.workflow_name.as_str(), failure.has_newer_run), ("CI", false));
 }
 
 #[test]
 fn a_workflow_that_passed_on_a_later_run_no_longer_fails_the_head() {
-    let head_ci = ci(&[
+    // Setup
+    let suites = [
         ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
         ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:10:00Z"),
-    ]);
+    ];
 
+    // Execute
+    let head_ci = ci(&suites);
+
+    // Assert
     assert_eq!(head_ci, HeadCi::Passed);
 }
 
 #[test]
 fn a_failure_with_a_run_still_going_reports_the_newer_run() {
-    let head_ci = ci(&[
-        ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
-        ("CI", "QUEUED", None, "2026-12-08T11:10:00Z"),
-    ]);
+    // Setup
+    let suites =
+        [("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"), ("CI", "QUEUED", None, "2026-12-08T11:10:00Z")];
 
+    // Execute
+    let head_ci = ci(&suites);
+
+    // Assert
     let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
     assert!(failure.has_newer_run);
 }
@@ -124,12 +143,15 @@ fn actor(label: &str, change: LabelChangeKind, actor: &str, minute: u64) -> Labe
 
 #[test]
 fn the_latest_application_and_removal_of_each_label_names_its_actor_and_time() {
+    // Setup
     let labeled =
         events(&[("egregore:triage", "User", "xarillian"), ("egregore:implementation", "Bot", "github-actions")]);
     let unlabeled = events(&[("egregore:triage", "User", "mallory"), ("egregore:triage", "Bot", "github-actions")]);
 
+    // Execute
     let actors = latest_label_actors(labeled, unlabeled).expect("readable times");
 
+    // Assert
     assert_eq!(
         actors,
         [
@@ -142,10 +164,15 @@ fn the_latest_application_and_removal_of_each_label_names_its_actor_and_time() {
 
 #[test]
 fn a_label_event_with_an_unreadable_time_fails_the_read() {
+    // Setup
     let labeled = serde_json::from_value(serde_json::json!([
         { "createdAt": "yesterday", "label": { "name": "egregore:triage" }, "actor": null }
     ]))
     .expect("timeline events");
 
-    assert!(latest_label_actors(labeled, Vec::new()).is_err());
+    // Execute
+    let actors = latest_label_actors(labeled, Vec::new());
+
+    // Assert
+    assert!(actors.is_err(), "{actors:?}");
 }

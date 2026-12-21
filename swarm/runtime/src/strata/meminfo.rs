@@ -32,13 +32,22 @@ mod tests {
 
     #[test]
     fn mem_available_rounds_down_to_whole_gib() {
+        // Setup
         let meminfo = "MemTotal:       32542512 kB\nMemFree:         3000000 kB\nMemAvailable:   12582911 kB\n";
 
-        assert_eq!(parse_mem_available_gib(meminfo).expect("parsed"), 11);
+        // Execute
+        let gib = parse_mem_available_gib(meminfo).expect("parsed");
+
+        // Assert
+        assert_eq!(gib, 11);
     }
 
     #[test]
     fn meminfo_without_mem_available_is_an_error() {
-        assert!(parse_mem_available_gib("MemTotal: 1 kB\n").is_err());
+        // Execute
+        let parsed = parse_mem_available_gib("MemTotal: 1 kB\n");
+
+        // Assert
+        assert!(parsed.is_err());
     }
 }

@@ -71,15 +71,19 @@ mod tests {
 
     #[test]
     fn install_root_is_the_parent_of_bin() {
+        // Execute
         let root = install_root(Path::new("/home/a/.local/bin/egregore")).expect("root");
 
+        // Assert
         assert_eq!(root, Path::new("/home/a/.local"));
     }
 
     #[test]
     fn binary_outside_bin_has_no_install_root() {
+        // Execute
         let err = install_root(Path::new("/home/a/target/debug/egregore")).expect_err("not in bin");
 
+        // Assert
         assert!(err.to_string().contains("is not in a `bin` directory"), "{err}");
     }
 }

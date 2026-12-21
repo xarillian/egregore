@@ -60,3 +60,24 @@ impl From<egregore_contracts::Error> for Error {
         Self::Ipc(value.to_string())
     }
 }
+
+/// Covers a Cap'n Proto text field that is not UTF-8.
+impl From<std::str::Utf8Error> for Error {
+    fn from(value: std::str::Utf8Error) -> Self {
+        Self::Ipc(value.to_string())
+    }
+}
+
+/// Covers a Cap'n Proto enum value this build's schema does not know.
+impl From<capnp::NotInSchema> for Error {
+    fn from(value: capnp::NotInSchema) -> Self {
+        Self::Ipc(value.to_string())
+    }
+}
+
+/// Lets an RPC server method return a store error with `?`.
+impl From<Error> for capnp::Error {
+    fn from(value: Error) -> Self {
+        Self::failed(value.to_string())
+    }
+}

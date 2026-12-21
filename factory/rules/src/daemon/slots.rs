@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::aeon::is_aeon_terminal;
+use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
 use crate::daemon::roles::{PoolEntry, Role};
 use crate::daemon::world::MODEL_LABEL;
@@ -57,6 +58,21 @@ impl Slots {
         Self { harnesses, entries, repo_counts: world.active_runs_by_repo() }
     }
 
+    /// Delivers `purpose` to the agent in `terminal`: at once to an agent that already holds its slot, once granted
+    /// one to a resting agent, and as a held message for a later pass when no slot is free.
+    pub(crate) fn deliver(
+        &mut self,
+        world: &WorldView<'_>,
+        terminal: &TerminalInfo,
+        purpose: MessagePurpose,
+    ) -> Intent {
+        let granted = if world.holds_slot(terminal) { Ok(()) } else { self.grant(world, terminal) };
+        match granted {
+            Ok(()) => Intent::message_agent(purpose, terminal.address.clone()),
+            Err(reason) => Intent::hold_message(&terminal.address, &purpose, &reason),
+        }
+    }
+
     /// Gives `terminal` a slot on its own harness and its own role pool entry before the daemon messages it.
     ///
     /// A terminal the daemon did not launch, or one whose harness has left the config, takes no slot and is always
@@ -67,7 +83,7 @@ impl Slots {
     ///
     /// Returns why the message has to wait: the project already runs its `max_concurrent`, the harness is full or
     /// cooling down, or the agent's entry is full or its model is cooling down. Nothing is taken then.
-    pub fn grant(&mut self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Result<(), HoldReason> {
+    fn grant(&mut self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Result<(), HoldReason> {
         let Some(pool) = terminal.labels.get(HARNESS_LABEL).and_then(|h| world.config.harness(h)) else {
             return Ok(());
         };
@@ -88,23 +104,19 @@ impl Slots {
         Ok(())
     }
 
-    /// Decides how work carrying `fingerprint` on `branch` reaches its agent: a message to a ready agent granted a slot,
-    /// a held message when it gets none, a launch in the checkout of `branch` carrying the fingerprint on a free
-    /// `implementation` entry when no agent is alive, a wait when no entry is free, the agent stopped on an error, or
-    /// `branch` is checked out without the fingerprint, or nothing while the agent is busy or `branch` is checked out
-    /// nowhere.
-    pub(crate) fn hand_over(
+    /// Decides how work carrying `fingerprint` on `branch` reaches its agent: a delivery to a ready agent, a launch in
+    /// the checkout of `branch` carrying the fingerprint on a free `implementation` entry when no agent is alive, a wait
+    /// when no entry is free, the agent stopped on an error, or `branch` is checked out without the fingerprint, or
+    /// nothing while the agent is busy or `branch` is checked out nowhere.
+    pub(crate) fn hand_over<'a>(
         &mut self,
-        world: &WorldView<'_>,
+        world: &WorldView<'a>,
         repo: &RepoId,
         fingerprint: &Fingerprint,
         branch: &str,
-    ) -> Option<BranchHandover> {
+    ) -> Option<BranchHandover<'a>> {
         match world.fingerprinted_agent(fingerprint) {
-            ImplementingAgent::Ready(terminal) => Some(match self.grant(world, terminal) {
-                Ok(()) => BranchHandover::Message(terminal.address.clone()),
-                Err(reason) => BranchHandover::Hold(terminal.address.clone(), reason),
-            }),
+            ImplementingAgent::Ready(terminal) => Some(BranchHandover::Deliver(terminal)),
             ImplementingAgent::Absent => {
                 let checkout = match world.launch_checkout(repo, fingerprint, branch) {
                     Ok(checkout) => checkout?.path.clone(),
@@ -200,11 +212,9 @@ impl EntryUse {
 }
 
 /// How work on a branch reaches its implementing agent.
-pub(crate) enum BranchHandover {
-    /// Message the ready agent in this terminal, which now holds a slot.
-    Message(String),
-    /// Hold the message for the ready agent in this terminal, which got no slot.
-    Hold(String, HoldReason),
+pub(crate) enum BranchHandover<'a> {
+    /// Deliver the work to the ready agent in this terminal through [`Slots::deliver`].
+    Deliver(&'a TerminalInfo),
     /// Launch an agent in this checkout on this `implementation` entry.
     Launch(PathBuf, PoolEntry),
     /// Wait for a later pass, since no `implementation` entry is free or the agent stopped on an error.
@@ -290,7 +300,7 @@ pub fn waiting_on(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Wait
     let repo = RepoId::parse(label(REPO_LABEL)?).ok()?;
     let checkouts = world.active_checkouts(&repo)?;
     let branch = &innermost_checkout(&terminal.cwd, &checkouts)?.branch;
-    let project = world.snapshot.projects.iter().find(|project| project.repo == repo)?;
+    let project = world.project(&repo)?;
     let pr = project.open_prs.as_ref()?.iter().find(|pr| &pr.head_ref == branch)?;
     Some(classify(world, project, pr))
 }
@@ -521,6 +531,7 @@ mod tests {
                 stacked_prs: Observed::Skipped,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                triage_statuses: Observed::Skipped,
             };
             Self {
                 config,

@@ -4,6 +4,8 @@ use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::RankWeights;
 use rusqlite::{Connection, params};
 
+use crate::DbResult;
+
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -197,17 +199,16 @@ fn rename_maintainer_role(conn: &Connection) -> Result<()> {
          INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 2, 0);
          COMMIT;",
     )
-    .map_err(|err| Error::Database(err.to_string()))
+    .db()
 }
 
 /// Rebuilds `thread_events` in a database created before `thread_posted` events, because `SQLite` cannot alter a
 /// `CHECK` constraint. Seqs carry over, and the `AUTOINCREMENT` counter stays where it was.
 fn allow_thread_posted_events(conn: &Connection) -> Result<()> {
-    let db = |err: rusqlite::Error| Error::Database(err.to_string());
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(db)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
     let table_sql: String = tx
         .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'thread_events'", [], |r| r.get(0))
-        .map_err(db)?;
+        .db()?;
     if !table_sql.contains("'thread_posted'") {
         tx.execute_batch(
             "CREATE TABLE thread_events_rebuilt (
@@ -227,25 +228,24 @@ fn allow_thread_posted_events(conn: &Connection) -> Result<()> {
              ALTER TABLE thread_events_rebuilt RENAME TO thread_events;
              INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 3, 0);",
         )
-        .map_err(db)?;
+        .db()?;
     }
-    tx.commit().map_err(db)
+    tx.commit().db()
 }
 
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
+    conn.execute_batch(SCHEMA_SQL).db()?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 1, 0)",
         [],
     )
-    .map_err(|err| Error::Database(err.to_string()))?;
+    .db()?;
     rename_maintainer_role(conn)?;
     allow_thread_posted_events(conn)?;
     crate::search::init_search_index(conn)?;
-    let active_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))
-        .map_err(|err| Error::Database(err.to_string()))?;
+    let active_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;
     if active_count == 0 {
         let weights_json = serde_json::to_string(&RankWeights::default())
             .map_err(|err| Error::Database(format!("failed to serialize default rank weights: {err}")))?;
@@ -253,7 +253,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
             "INSERT INTO rank_weights (weights_json, active, source_proposal_id, activated_at) VALUES (?1, 1, NULL, 0)",
             params![weights_json],
         )
-        .map_err(|err| Error::Database(err.to_string()))?;
+        .db()?;
     }
     Ok(())
 }

@@ -2,9 +2,11 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::declared_env::{existing_manifest_path, profile_skills};
 use egregore_factory_rules::BETTERLEAKS_MISSING;
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
@@ -14,9 +16,7 @@ use egregore_factory_rules::config::{
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
-use egregore_factory_rules::environment::{
-    AgentsConfig, RoleEnvironment, existing_manifest_path, missing_table_notice, role_skills,
-};
+use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, missing_table_notice};
 use egregore_factory_rules::guardrails::{covers, listed_patterns};
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::pickup::MISSING_PICKUP;
@@ -27,6 +27,7 @@ use egregore_factory_rules::triage::classifiers::{
     LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
 };
 
+use crate::lint::LINTS_NEED_A_MODEL;
 use crate::merge_rule::check_merge_rule;
 
 /// Result of one diagnostic check.
@@ -40,12 +41,33 @@ pub enum CheckStatus {
     Skip,
 }
 
+impl CheckStatus {
+    /// Returns the badge a doctor line opens with.
+    #[must_use]
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Warn => "WARN",
+            Self::Skip => "SKIP",
+            Self::Fail => "FAIL",
+        }
+    }
+}
+
 /// Single diagnostic finding produced by `egregore diagnose`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorFinding {
     pub check: String,
     pub status: CheckStatus,
     pub detail: String,
+}
+
+/// Writes the doctor line `[PASS] check                detail` that `egregore diagnose`, lints, and review triage
+/// all print, with the check name padded so the details line up.
+impl fmt::Display for DoctorFinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {:<20} {}", self.status.badge(), self.check, self.detail)
+    }
 }
 
 impl DoctorFinding {
@@ -134,11 +156,11 @@ fn check_agent_environment(repo_path: &Path, home: &Path, role: Role, declared: 
     }
     let mut problems: Vec<String> = declared
         .declared_paths()
-        .filter_map(|path| existing_manifest_path(path, role, Some(repo_path), home).err())
+        .filter_map(|path| existing_manifest_path(path, role.as_str(), Some(repo_path), home).err())
         .map(|err| err.to_string())
         .collect();
     if problems.is_empty()
-        && let Err(err) = role_skills(declared, role, Some(repo_path), home)
+        && let Err(err) = profile_skills(declared, role.as_str(), Some(repo_path), home)
     {
         problems.push(err.to_string());
     }
@@ -170,7 +192,7 @@ fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
 /// Reports whether the spec stage is on. Specs live in the `divining` board's `specs` table in `egregore.db`.
 fn check_spec(spec: &SpecConfig) -> DoctorFinding {
     let stage = if spec.enabled { "enabled" } else { "disabled" };
-    DoctorFinding::pass("spec", format!("{stage}; specs stored in egregore.db"))
+    DoctorFinding::pass("spec", format!("{stage}, with specs stored in egregore.db"))
 }
 
 /// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
@@ -189,11 +211,7 @@ fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFin
     match fs::read_to_string(&guardrails_path) {
         Ok(raw) => {
             let patterns = listed_patterns(&raw);
-            let status = if patterns.is_empty() {
-                DoctorFinding::fail("guardrails", ".agents/guardrails defines no patterns")
-            } else {
-                DoctorFinding::pass("guardrails", format!(".agents/guardrails defines {} patterns", patterns.len()))
-            };
+            let status = pattern_count("guardrails", ".agents/guardrails", patterns.len());
             vec![status, check_guardrail_coverage(&patterns, forge, repo_path)]
         }
         Err(err) => vec![DoctorFinding::fail("guardrails", format!("missing .agents/guardrails: {err}"))],
@@ -203,15 +221,17 @@ fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFin
 fn check_protected(repo_path: &Path) -> DoctorFinding {
     let protected_path = repo_path.join(".agents/protected");
     match fs::read_to_string(&protected_path) {
-        Ok(raw) => {
-            let count = listed_patterns(&raw).len();
-            if count == 0 {
-                DoctorFinding::fail("protected", ".agents/protected defines no patterns")
-            } else {
-                DoctorFinding::pass("protected", format!(".agents/protected defines {count} patterns"))
-            }
-        }
+        Ok(raw) => pattern_count("protected", ".agents/protected", listed_patterns(&raw).len()),
         Err(err) => DoctorFinding::fail("protected", format!("missing .agents/protected: {err}")),
+    }
+}
+
+/// Passes a pattern list at `file` that defines any patterns, and fails an empty one, which protects nothing.
+fn pattern_count(check: &str, file: &str, count: usize) -> DoctorFinding {
+    if count == 0 {
+        DoctorFinding::fail(check, format!("{file} defines no patterns"))
+    } else {
+        DoctorFinding::pass(check, format!("{file} defines {count} patterns"))
     }
 }
 
@@ -240,9 +260,7 @@ fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> Doct
         Ok(None) => {
             DoctorFinding::pass("lints", format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
         }
-        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => {
-            DoctorFinding::fail("lints", "lints need a decision model, but [classifier].backend is `none`")
-        }
+        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => DoctorFinding::fail("lints", LINTS_NEED_A_MODEL),
         Ok(Some(lints)) => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
         Err(err) => DoctorFinding::fail("lints", err.to_string()),
     }
@@ -536,20 +554,20 @@ pub fn check_secrets(
     daemon_serving: std::result::Result<bool, &str>,
 ) -> DoctorFinding {
     let daemon = match daemon_serving {
-        Ok(true) => "the daemon serves agents' credentials".to_owned(),
-        Ok(false) => "no daemon is serving credentials, so agent commands read secrets themselves".to_owned(),
-        Err(reason) => format!("the credential socket cannot be located ({reason})"),
+        Ok(true) => "The daemon serves agents' credentials".to_owned(),
+        Ok(false) => "No daemon is serving credentials, so agent commands read secrets themselves".to_owned(),
+        Err(reason) => format!("The credential socket cannot be located ({reason})"),
     };
     match file {
         Err(reason) => DoctorFinding::fail("secrets", reason),
         Ok(None) => DoctorFinding::pass(
             "secrets",
-            format!("no ~/.config/egregore/secrets.env, so secrets come from the environment and keyring; {daemon}"),
+            format!("no ~/.config/egregore/secrets.env, so secrets come from the environment and keyring. {daemon}"),
         ),
         Ok(Some(file)) => {
             let named: Vec<String> =
                 file.entries().map(|(secret, source)| format!("{secret} ({})", source.kind())).collect();
-            DoctorFinding::pass("secrets", format!("secrets.env names {}; {daemon}", named.join(", ")))
+            DoctorFinding::pass("secrets", format!("secrets.env names {}. {daemon}", named.join(", ")))
         }
     }
 }
@@ -642,52 +660,34 @@ fn check_forge_identity(
                 ),
             ),
             Ok(Some(detail)) => (CheckStatus::Pass, format!("GitHub uses App identity ({detail})")),
-            Ok(None) => match forge {
-                Ok(forge) => check_forge_actor(
-                    forge,
-                    config.tracker.effective_maintainer(forge.repo_id()),
-                    "GitHub",
-                    "configure [github_app] in ~/.config/egregore/config.toml",
-                ),
-                Err(reason) => (
-                    CheckStatus::Skip,
-                    format!(
-                        "cannot verify GitHub agent identity ({reason}); configure [github_app] in \
-                         ~/.config/egregore/config.toml"
-                    ),
-                ),
-            },
+            Ok(None) => {
+                verify_forge_actor(config, forge, "GitHub", "configure [github_app] in ~/.config/egregore/config.toml")
+            }
         },
-        ForgeKind::GitLab => match forge {
-            Ok(forge) => check_forge_actor(
-                forge,
-                config.tracker.effective_maintainer(forge.repo_id()),
-                "GitLab",
-                "set GITLAB_TOKEN to a project access token or a dedicated Developer bot user token",
-            ),
-            Err(reason) => (
-                CheckStatus::Skip,
-                format!(
-                    "cannot verify GitLab agent identity ({reason}); set GITLAB_TOKEN to a project access token or a \
-                     dedicated Developer bot user token"
-                ),
-            ),
-        },
-        ForgeKind::Forgejo => match forge {
-            Ok(forge) => check_forge_actor(
-                forge,
-                config.tracker.effective_maintainer(forge.repo_id()),
-                "Forgejo",
-                "set FORGEJO_TOKEN to a dedicated servitor user's token",
-            ),
-            Err(reason) => (
-                CheckStatus::Skip,
-                format!(
-                    "cannot verify Forgejo agent identity ({reason}); set FORGEJO_TOKEN to a dedicated servitor user's \
-                     token"
-                ),
-            ),
-        },
+        ForgeKind::GitLab => verify_forge_actor(
+            config,
+            forge,
+            "GitLab",
+            "set GITLAB_TOKEN to a project access token or a dedicated Developer bot user token",
+        ),
+        ForgeKind::Forgejo => {
+            verify_forge_actor(config, forge, "Forgejo", "set FORGEJO_TOKEN to a dedicated servitor user's token")
+        }
+    }
+}
+
+/// Checks the forge token's actor against the maintainer, skipping with `fix` when the forge cannot be read.
+fn verify_forge_actor(
+    config: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    forge_name: &str,
+    fix: &str,
+) -> (CheckStatus, String) {
+    match forge {
+        Ok(forge) => check_forge_actor(forge, config.tracker.effective_maintainer(forge.repo_id()), forge_name, fix),
+        Err(reason) => {
+            (CheckStatus::Skip, format!("cannot verify {forge_name} agent identity ({reason}). To fix it, {fix}"))
+        }
     }
 }
 

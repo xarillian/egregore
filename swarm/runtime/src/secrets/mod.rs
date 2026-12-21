@@ -97,11 +97,9 @@ impl Default for SecretTools {
     }
 }
 
-/// Resolves every secret `file` names, asking 1Password and Bitwarden at most once each.
-///
-/// # Errors
-///
-/// Returns an error when a password manager the file names is missing, refuses, or returns no value.
+/// Resolves every secret `file` names, asking 1Password and Bitwarden at most once each. A password manager that is
+/// missing, refuses, or returns no value leaves its secrets unset and is named in [`Resolved::unread`].
+#[must_use]
 pub fn resolve_file(file: &SecretsFile, tools: &SecretTools) -> Resolved {
     let wanted: Vec<Secret> = file.entries().map(|(secret, _)| secret).collect();
     let Sorted { mut values, one_password, bitwarden } = Sorted::of(file, &wanted);

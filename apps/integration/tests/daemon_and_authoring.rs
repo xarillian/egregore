@@ -19,16 +19,13 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::daemon::{
-    DaemonDeps, ProjectHandle, WaitOptions, WakeReason, record_pass_end, run_pass, update_sleep_inhibitor,
+    DaemonDeps, PassContext, ProjectHandle, WaitOptions, WakeReason, run_once, run_pass, update_sleep_inhibitor,
     wait_for_next_pass,
 };
 use egregore_factory_workflows::lint::LintDeps;
-use egregore_harness_env::environment::Machine;
 use egregore_swarm_runtime::git::LocalGit;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use std::sync::Arc;
 use support::{
     ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time,
     lint_deps_without_model, linted_repo_with_change, logged_messages, no_fallback, stamped_lines,
@@ -196,11 +193,11 @@ esac
         // PR states for cleanup
         ("GET", p) if p.contains("/repos/xarillian/green/pulls") && p.contains("issue-1") => (
             200,
-            serde_json::json!([{ "state": "closed", "merged_at": "2026-12-04T01:00:00Z" }]).to_string(),
+            serde_json::json!([{ "number": 1, "state": "closed", "merged_at": "2026-12-04T01:00:00Z", "merge_commit_sha": "merge-1", "base": { "ref": "main" } }]).to_string(),
         ),
         ("GET", p) if p.contains("/repos/xarillian/green/pulls") && p.contains("issue-2") => (
             200,
-            serde_json::json!([{ "state": "closed", "merged_at": null }]).to_string(),
+            serde_json::json!([{ "number": 2, "state": "closed", "merged_at": null, "merge_commit_sha": null, "base": { "ref": "main" } }]).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
         // Open issues and open PRs on green/red repos (#10 is blocked, #11 is ready to build, #12 still has an open question)
@@ -320,12 +317,10 @@ default_effort = "high"
         },
     ];
 
-    let launcher =
-        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
-            .with_command_builder(Arc::new(
-                support::TestHarnessBuilder::default()
-                    .with_machine(Machine::new(&work_green.path.join("home"), &work_green.path.join("xdg-state"))),
-            ));
+    let launcher = support::fake_hc_launcher_with(
+        &hc_bin,
+        support::TestHarnessBuilder::default().with_machine_under(&work_green.path),
+    );
     let ledger = SqliteLedger::open(&work_green.path.join("ledger.db")).expect("ledger");
     let log = daemon_log_in(&work_green.path).expect("daemon log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -341,8 +336,19 @@ default_effort = "high"
         decision_model: &|_| Ok(None),
     };
 
-    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass");
-    record_pass_end(&log, &summary, 4, Some(1_700_000_300)).expect("pass end");
+    let mut clock = [1_700_000_000, 1_700_000_004].into_iter();
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
+    let summary = run_once(
+        &daemon_cfg,
+        &projects,
+        &deps,
+        &mut inhibitor,
+        || clock.next().unwrap_or(1_700_000_004),
+        || None,
+        &PassContext::default(),
+    )
+    .expect("run pass");
+    drop(inhibitor);
 
     assert_eq!(summary.cleaned_worktrees, vec![clean_wt.clone()]);
     assert!(!clean_wt.exists());
@@ -418,12 +424,12 @@ default_effort = "high"
     );
     assert_eq!(messages[10], "Moved xarillian/green#11 to In progress.");
     assert_eq!(messages[11], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
-    let (outlook, next_pass) = messages[12]
+    let outlook = messages[12]
         .strip_prefix(
             "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
              active. ",
         )
-        .and_then(|rest| rest.rsplit_once("Next pass by "))
+        .and_then(|rest| rest.strip_suffix("No next pass."))
         .expect("pass end line");
     let launched_fingerprint = Fingerprint::mint(&green_id, &IssueId::GitHub(11), "Eligible p1");
     assert_eq!(
@@ -433,7 +439,6 @@ default_effort = "high"
              t42 [{launched_fingerprint}] (working). Nothing queued or in flight for xarillian/red. "
         )
     );
-    assert!(is_local_time(next_pass.trim_end_matches('.')), "{next_pass}");
 
     let requests = github_server.requests();
     assert_eq!(
@@ -649,12 +654,7 @@ fn linear_pass(
     .with_tracker(&config.tracker)
     .with_pickup(config.pickup_filter());
     let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &tracker, forge: &forge }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -670,7 +670,7 @@ fn linear_pass(
         decision_model: &|_| Ok(None),
     };
 
-    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000)?;
+    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?;
 
     Ok(LinearPass {
         launched: summary.launched.iter().map(|plan| (plan.issue.issue_id.clone(), plan.issue.repo.clone())).collect(),
@@ -812,12 +812,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         tracker: &forge,
         forge: &forge,
     }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("daemon log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -833,7 +828,8 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         decision_model: &|_| Ok(None),
     };
 
-    let error = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect_err("the forge fails");
+    let error = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
+        .expect_err("the forge fails");
 
     let messages = logged_messages(&work.path).expect("daemon log");
     assert_eq!(
@@ -981,7 +977,7 @@ fn wait_for_next_pass_wakes_on_cooldown_expiry() {
     use egregore_contracts::SwarmRuntimeState;
     let daemon_cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 2\n").expect("cfg");
     let swarm = egregore_swarm_core::InMemorySwarmState::new();
-    swarm.set_harness_cooldown("claude", 1_045, "429").expect("set cooldown");
+    swarm.set_harness_cooldown("claude", 1_045).expect("set cooldown");
     let launcher = MockWaitLauncher::new(vec![Vec::new()]);
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
     let now_secs = AtomicU64::new(1_000);

@@ -19,6 +19,7 @@ use egregore_factory_workflows::diagnose::{
     check_agent_identity, check_compose_networks, check_decision_models, check_github_token, check_issue_statuses,
     check_secret_scanner, check_secrets, check_strata, check_worktree_stacks, run_doctor,
 };
+use egregore_factory_workflows::pillar_dag::check_pillar_dag;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_runtime::docker::compose_projects;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
@@ -46,15 +47,7 @@ pub(crate) struct DiagnoseArgs {
 
 pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     if args.pillar_dag {
-        let mut findings = Vec::new();
-        if let Some(finding) = egregore_factory_workflows::pillar_dag::check_pillar_dag(&args.repo_path) {
-            findings.push(finding);
-        }
-        let mut out = io::stdout().lock();
-        for finding in &findings {
-            writeln!(out, "[{}] {:<20} {}", badge(finding.status), finding.check, finding.detail)?;
-        }
-        return Ok(if diagnose_passes(&findings) { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        return report(&Vec::from_iter(check_pillar_dag(&args.repo_path)));
     }
     let project_config = ProjectConfig::load_from_repo(&args.repo_path).ok();
     let machine_cfg_res = load_optional_daemon_config(args.config.as_deref());
@@ -96,23 +89,17 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
         let statuses = diagnose_issue_statuses(args.repo.as_deref(), machine_cfg);
         findings.push(check_issue_statuses(statuses.as_deref().map_err(String::as_str)));
     }
-    if let Some(finding) = egregore_factory_workflows::pillar_dag::check_pillar_dag(&args.repo_path) {
-        findings.push(finding);
-    }
-    let mut out = io::stdout().lock();
-    for finding in &findings {
-        writeln!(out, "[{}] {:<20} {}", badge(finding.status), finding.check, finding.detail)?;
-    }
-    Ok(if diagnose_passes(&findings) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    findings.extend(check_pillar_dag(&args.repo_path));
+    report(&findings)
 }
 
-const fn badge(status: CheckStatus) -> &'static str {
-    match status {
-        CheckStatus::Pass => "PASS",
-        CheckStatus::Warn => "WARN",
-        CheckStatus::Skip => "SKIP",
-        CheckStatus::Fail => "FAIL",
+/// Prints one line per finding and fails when any finding failed.
+fn report(findings: &[DoctorFinding]) -> Result<ExitCode> {
+    let mut out = io::stdout().lock();
+    for finding in findings {
+        writeln!(out, "{finding}")?;
     }
+    Ok(if diagnose_passes(findings) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 pub(crate) fn diagnose_passes(findings: &[DoctorFinding]) -> bool {
@@ -226,9 +213,11 @@ mod tests {
 
     #[test]
     fn diagnose_passes_with_a_warning_but_not_with_a_failure() {
+        // Setup
         let warned = [finding(CheckStatus::Pass), finding(CheckStatus::Warn)];
         let failed = [finding(CheckStatus::Warn), finding(CheckStatus::Fail)];
 
+        // Execute / Assert
         assert!(diagnose_passes(&warned));
         assert!(!diagnose_passes(&failed));
     }

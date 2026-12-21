@@ -11,7 +11,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,10 +21,11 @@ use egregore_factory_rules::labels::{LabelNames, LabelSpec};
 use egregore_factory_rules::pickup::PickupFilter;
 use egregore_factory_rules::ports::IssueId;
 
+use crate::http::TransportResult as _;
+
 const DEFAULT_GRAPHQL_URL: &str = "https://api.linear.app/graphql";
 const DEFAULT_OAUTH_TOKEN_URL: &str = "https://api.linear.app/oauth/token";
 const OAUTH_CACHE_FILENAME: &str = "linear-app-token.json";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Authentication credentials supported by the Linear API.
 #[derive(Clone)]
@@ -118,8 +118,6 @@ impl LinearAdapter {
     /// Creates a Linear adapter targeting a custom GraphQL endpoint (for integration tests).
     #[must_use]
     pub fn with_graphql_url(auth: LinearAuth, graphql_url: impl Into<String>, states: LinearStates) -> Self {
-        let config =
-            ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
         Self {
             auth,
             graphql_url: graphql_url.into(),
@@ -131,7 +129,7 @@ impl LinearAdapter {
             labels: LabelNames::default(),
             oauth_cache_path: None,
             cached_oauth_token: Mutex::new(None),
-            agent: config.into(),
+            agent: crate::http::agent(),
         }
     }
 
@@ -259,11 +257,11 @@ impl LinearAdapter {
                 ("client_id", client_id),
                 ("client_secret", client_secret),
             ])
-            .map_err(|err| Error::Http(err.to_string()))?;
+            .transport()?;
 
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            let body = crate::http::error_body(&mut response);
             return Err(Error::Tracker(format!("Linear OAuth failed with HTTP {status}: {body}")));
         }
         let parsed: OAuthTokenResponse = response
@@ -456,7 +454,7 @@ impl LinearAdapter {
                 .header("Authorization", &auth_header)
                 .header("Content-Type", "application/json")
                 .send_json(&payload)
-                .map_err(|err| Error::Http(err.to_string()))?;
+                .transport()?;
 
             let status = response.status().as_u16();
             if status == 401 && attempt == 0 && matches!(self.auth, LinearAuth::OAuthClientCredentials { .. }) {
@@ -464,25 +462,15 @@ impl LinearAdapter {
                 continue;
             }
             if !(200..300).contains(&status) {
-                let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+                let body = crate::http::error_body(&mut response);
                 return Err(Error::Tracker(format!("Linear GraphQL failed with HTTP {status}: {body}")));
             }
 
-            let envelope: GraphQlEnvelope<Resp> = response
+            let envelope: crate::http::GraphQlEnvelope<Resp> = response
                 .body_mut()
                 .read_json()
                 .map_err(|err| Error::Tracker(format!("invalid Linear GraphQL JSON: {err}")))?;
-
-            if let Some(errors) = envelope.errors
-                && !errors.is_empty()
-            {
-                let joined: Vec<String> = errors.into_iter().map(|e| e.message).collect();
-                return Err(Error::Tracker(format!("Linear GraphQL errors: {}", joined.join("; "))));
-            }
-
-            return envelope
-                .data
-                .ok_or_else(|| Error::Tracker("Linear GraphQL response had no `data` field".to_owned()));
+            return envelope.into_data("Linear GraphQL", Error::Tracker);
         }
         Err(Error::Tracker("Linear GraphQL request failed after OAuth token refresh".to_owned()))
     }

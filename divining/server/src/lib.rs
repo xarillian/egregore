@@ -17,27 +17,26 @@ pub use client::{
     rpc_post_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_resolve_proposal, rpc_revise_spec,
     rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since,
 };
-pub use worker::StoreHandle;
+pub use worker::{StoreHandle, compute_ranked_feed};
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeSet;
     use std::fs;
-    use std::path::PathBuf;
     use std::rc::Rc as StdRc;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use capnp::capability::Rc;
     use egregore_contracts::divining_capnp as dc;
     use egregore_contracts::ids::{BoardId, Cursor, Seq};
-    use egregore_contracts::wire::{read_cursor, read_seq, write_cursor, write_seq};
+    use egregore_contracts::wire::{read_seq, write_cursor, write_seq};
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RankWeights, RequestedFile,
         ThreadEvent, ThreadFilter, Urgency, VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
     use egregore_ipc::rpc::{connect_duplex, connect_uds};
+    use egregore_test_support::temp_socket_dir;
     use tokio::task::LocalSet;
 
     use super::{
@@ -47,15 +46,8 @@ mod tests {
         thread_subscription_client,
     };
     use crate::wire::{
-        read_engagement, read_event, read_proposal, read_weights, write_new_thread_request, write_weights,
+        read_engagement, read_event, read_proposal, read_rank_weights, write_new_thread_request, write_rank_weights,
     };
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_socket_dir(label: &str) -> PathBuf {
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("eg-div-{label}-{}-{seq}", std::process::id()))
-    }
 
     struct RecordingSink {
         events: StdRc<RefCell<Vec<ThreadEvent>>>,
@@ -103,7 +95,7 @@ mod tests {
     #[tokio::test]
     async fn uds_round_trip_posts_lists_reads_and_ranks_threads() {
         // Setup
-        let dir = temp_socket_dir("uds");
+        let dir = temp_socket_dir("div-uds");
         let sock = dir.join("divining.sock");
         let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
         let local = LocalSet::new();
@@ -143,7 +135,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_socket_posts_as_its_agent_and_reads_the_whole_board() {
         // Setup
-        let dir = temp_socket_dir("agent");
+        let dir = temp_socket_dir("div-agent");
         let sock = dir.join("421-ldthmrgp.sock");
         let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
         let mut other = sample_new_thread("acme", "Someone else's question");
@@ -239,7 +231,7 @@ mod tests {
     #[tokio::test]
     async fn the_aeon_cannot_approve_a_file_request_by_claiming_the_operator_role() {
         // Setup
-        let dir = temp_socket_dir("aeon-verdict");
+        let dir = temp_socket_dir("div-aeon-verdict");
         let sock = dir.join("aeon.sock");
         let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
         let asked = handle.post_thread(sample_new_thread("acme", "May I edit CI?")).await.expect("request");
@@ -278,7 +270,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_retags_only_its_own_threads_whoever_it_claims_to_be() {
         // Setup
-        let dir = temp_socket_dir("tags");
+        let dir = temp_socket_dir("div-tags");
         let sock = dir.join("421-ldthmrgp.sock");
         let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
         let mut mine = sample_new_thread("acme", "Mine");
@@ -509,7 +501,7 @@ mod tests {
 
                 let mut prop_req = proposer.propose_weights_request();
                 prop_req.get().set_proposer_id("oneironautics");
-                write_weights(
+                write_rank_weights(
                     prop_req.get().init_weights(),
                     &RankWeights { urgency_urgent: 88.0, ..RankWeights::default() },
                 );
@@ -521,7 +513,7 @@ mod tests {
                 )
                 .expect("proposal");
 
-                let before = read_weights(
+                let before = read_rank_weights(
                     proposer
                         .active_weights_request()
                         .send()
@@ -543,7 +535,7 @@ mod tests {
                 )
                 .expect("resolved");
 
-                let after = read_weights(
+                let after = read_rank_weights(
                     proposer
                         .active_weights_request()
                         .send()
@@ -556,8 +548,6 @@ mod tests {
                         .expect("w"),
                 );
 
-                let _cursor_unused = read_cursor;
-                let _seq_unused = Seq::new(0);
                 (events.len(), before.urgency_urgent, after.urgency_urgent, resolved.status)
             })
             .await;
@@ -701,7 +691,7 @@ mod tests {
                     .expect("pr");
                 let mut prop_req = proposer.propose_weights_request();
                 prop_req.get().set_proposer_id("oneironautics");
-                write_weights(
+                write_rank_weights(
                     prop_req.get().init_weights(),
                     &RankWeights { urgency_urgent: 91.0, ..RankWeights::default() },
                 );

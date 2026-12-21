@@ -16,7 +16,7 @@ use egregore_factory_rules::error::Result;
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
-use super::{ApprovalWriter, CONSUMER};
+use super::{ApprovalWriter, CONSUMER, write_all};
 
 struct QuietLog;
 
@@ -178,5 +178,26 @@ async fn a_refused_request_writes_nothing() {
     // Assert
     assert_eq!(fs::read_to_string(dir.join(".github/ci.yml")).expect("ci"), "on: push\n");
     assert!(replies.is_empty(), "{replies:?}");
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_write_that_fails_after_an_earlier_one_landed_says_which_was_written() {
+    // Setup
+    let dir = worktree("partial");
+    let new_file = |after: &str| RequestedFile {
+        path: "new.txt".to_owned(),
+        reason: "add it".to_owned(),
+        change: Some(FileChange { before: None, after: after.to_owned() }),
+    };
+
+    // Execute
+    let answer = write_all(&dir, &[new_file("first\n"), new_file("second\n")]).expect("checked");
+
+    // Assert
+    assert_eq!(
+        answer,
+        "Wrote the approved `new.txt`.\nDid not write `new.txt`, because `new.txt` changed since the request."
+    );
     drop(fs::remove_dir_all(&dir));
 }

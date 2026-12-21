@@ -5,7 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Course, DependencyGraph, IssueBox};
+use egregore_contracts::graph::GraphNode;
+
+use super::{DependencyGraph, EdgeCourse};
 
 pub(super) const BOX_WIDTH: usize = 256;
 pub(super) const BOX_HEIGHT: usize = 80;
@@ -87,12 +89,12 @@ impl Grid {
     }
 
     /// Returns the top left corner of `issue`'s box.
-    pub(super) fn box_origin(&self, issue: &IssueBox) -> Point {
+    pub(super) fn box_origin(&self, issue: &GraphNode) -> Point {
         (self.column_x[issue.column], self.row_y[issue.row])
     }
 
     /// Returns the top left corner of the loose `issue`'s box on the shelf.
-    pub(super) fn shelf_origin(&self, issue: &IssueBox) -> Point {
+    pub(super) fn shelf_origin(&self, issue: &GraphNode) -> Point {
         let top = self.shelf_top.unwrap_or(self.height);
         (issue.column * (BOX_WIDTH + SHELF_GAP), top + issue.row * (BOX_HEIGHT + SHELF_GAP))
     }
@@ -105,7 +107,8 @@ impl Grid {
     /// Returns the corners of each arrow of `graph`, in the order of `graph.arrows()`, from where it leaves its
     /// blocker to where its head touches the issue it blocks.
     pub(super) fn routes(&self, graph: &DependencyGraph) -> Vec<Vec<Point>> {
-        let ways: Vec<Way> = graph.arrows().iter().map(|arrow| self.way(graph, arrow.from, arrow.to)).collect();
+        let ways: Vec<Way> =
+            graph.arrows().iter().map(|arrow| self.way(graph, arrow.from_index, arrow.to_index)).collect();
         let ports = Ports::of(graph, &ways);
         graph
             .arrows()
@@ -113,19 +116,19 @@ impl Grid {
             .zip(ways)
             .enumerate()
             .map(|(index, (arrow, way))| {
-                let to = &graph.boxes()[arrow.to];
+                let to = &graph.boxes()[arrow.to_index];
                 let (to_x, to_y) = self.box_origin(to);
                 let (start, leave) = (way.start, way.leave);
                 match (arrow.course, way.channel) {
-                    (Course::Cycle, _) => {
+                    (EdgeCourse::Cycle, _) => {
                         let entry = to_y + BOX_HEIGHT / 2 + CYCLE_ENTRY;
                         vec![start, (leave, start.1), (leave, entry), (to_x + BOX_WIDTH, entry)]
                     }
-                    (Course::Forward, None) => {
+                    (EdgeCourse::Forward, None) => {
                         let port = to_y + ports.offset(index);
                         vec![start, (leave, start.1), (leave, port), (to_x, port)]
                     }
-                    (Course::Forward, Some((channel, enter))) => {
+                    (EdgeCourse::Forward, Some((channel, enter))) => {
                         let port = to_y + ports.offset(index);
                         vec![start, (leave, start.1), (leave, channel), (enter, channel), (enter, port), (to_x, port)]
                     }
@@ -201,11 +204,11 @@ impl Lanes {
         let rows = graph.boxes().iter().map(|b| b.row + 1).max().unwrap_or(0);
         let mut lanes = Self { gaps: vec![BTreeSet::new(); columns], channels: vec![BTreeSet::new(); rows] };
         for arrow in graph.arrows() {
-            let (from, to) = (&graph.boxes()[arrow.from], &graph.boxes()[arrow.to]);
-            lanes.gaps[from.column].insert(Owner::Leaving(from.row, arrow.from));
-            if arrow.course == Course::Forward && to.column > from.column + 1 {
-                lanes.gaps[to.column - 1].insert(Owner::Entering(to.row, arrow.to));
-                lanes.channels[to.row].insert((to.column, arrow.to));
+            let (from, to) = (&graph.boxes()[arrow.from_index], &graph.boxes()[arrow.to_index]);
+            lanes.gaps[from.column].insert(Owner::Leaving(from.row, arrow.from_index));
+            if arrow.course == EdgeCourse::Forward && to.column > from.column + 1 {
+                lanes.gaps[to.column - 1].insert(Owner::Entering(to.row, arrow.to_index));
+                lanes.channels[to.row].insert((to.column, arrow.to_index));
             }
         }
         lanes
@@ -223,9 +226,9 @@ impl Ports {
     fn of(graph: &DependencyGraph, ways: &[Way]) -> Self {
         let mut arriving: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
         for (index, (arrow, way)) in graph.arrows().iter().zip(ways).enumerate() {
-            if arrow.course == Course::Forward {
+            if arrow.course == EdgeCourse::Forward {
                 let from_height = way.channel.map_or(way.start.1, |(channel, _)| channel);
-                arriving.entry(arrow.to).or_default().push((from_height, index));
+                arriving.entry(arrow.to_index).or_default().push((from_height, index));
             }
         }
         let mut offset = vec![BOX_HEIGHT / 2; ways.len()];

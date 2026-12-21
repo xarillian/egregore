@@ -110,13 +110,7 @@ impl Priority {
     /// Parses a priority label name (`p0` through `p3`), returning `None` for other labels.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "p0" => Some(Self::P0),
-            "p1" => Some(Self::P1),
-            "p2" => Some(Self::P2),
-            "p3" => Some(Self::P3),
-            _ => None,
-        }
+        Self::EXPLICIT.into_iter().find(|priority| priority.name() == Some(name))
     }
 
     /// Resolves the highest priority present across an issue's labels, defaulting to `Unset`.
@@ -217,14 +211,19 @@ impl LabelNames {
     #[must_use]
     pub fn specs(&self) -> Vec<LabelSpec> {
         let mut specs = vec![EgregoreLabel::Duplicate.spec_with(self)];
-        specs.extend(Priority::EXPLICIT.into_iter().filter_map(|priority| {
+        specs.extend(self.priority_specs());
+        specs
+    }
+
+    /// Returns the label specification of every priority, under the names the project gives them.
+    fn priority_specs(&self) -> impl Iterator<Item = LabelSpec> + '_ {
+        Priority::EXPLICIT.into_iter().filter_map(|priority| {
             Some(LabelSpec {
                 name: self.priority(priority)?.to_owned(),
                 color: priority.color()?,
                 description: priority.description()?,
             })
-        }));
-        specs
+        })
     }
 }
 
@@ -239,13 +238,7 @@ pub fn canonical_labels(tracker: TrackerKind, names: &LabelNames) -> Vec<LabelSp
     };
     let mut specs: Vec<LabelSpec> =
         EgregoreLabel::ALL.into_iter().filter(|label| !retired(label)).map(|label| label.spec_with(names)).collect();
-    specs.extend(Priority::EXPLICIT.into_iter().filter_map(|priority| {
-        Some(LabelSpec {
-            name: names.priority(priority)?.to_owned(),
-            color: priority.color()?,
-            description: priority.description()?,
-        })
-    }));
+    specs.extend(names.priority_specs());
     specs
 }
 

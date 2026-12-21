@@ -46,9 +46,7 @@ impl DaemonLog for StructuredDaemonLog<'_> {
     fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
         let sentences = event.sentences(&|secs| self.inner.local_time(secs));
         let (verb, tone) = verb_and_tone(event);
-        let text = if let DaemonEvent::AwaitingMaintainer { issue, title, .. } = event {
-            format!("{issue} {title}")
-        } else if let DaemonEvent::StartupStep { outcome, .. } = event {
+        let text = if let DaemonEvent::StartupStep { outcome, .. } = event {
             (*outcome).to_owned()
         } else if let DaemonEvent::StartupWarning { warning } = event {
             (*warning).to_owned()
@@ -90,9 +88,8 @@ impl DaemonLog for StructuredDaemonLog<'_> {
 pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
     match event {
         DaemonEvent::PullRequestMerged { .. } => ("merged", LogTone::Plain),
-        DaemonEvent::AwaitingMaintainer { .. } => ("board", LogTone::Plain),
         DaemonEvent::StartupStep { .. } => ("started", LogTone::Quiet),
-        DaemonEvent::StartupWarning { .. } => ("warning", LogTone::Warning),
+        DaemonEvent::StartupWarning { .. } | DaemonEvent::UnknownAgentState { .. } => ("warning", LogTone::Warning),
         DaemonEvent::PrOpened { .. } => ("opened", LogTone::Plain),
         DaemonEvent::AgentLaunched { .. }
         | DaemonEvent::RepairLaunched { .. }
@@ -126,7 +123,6 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
         DaemonEvent::IssueTriaged { .. } | DaemonEvent::TriageChanged { .. } => ("triage", LogTone::Plain),
         DaemonEvent::IssueStageReverted { .. } => ("reverted", LogTone::Plain),
         DaemonEvent::CiChanged { .. } => ("ci", LogTone::Plain),
-        DaemonEvent::DecisionAnsweredFromChannel { .. } => ("answered", LogTone::Plain),
         DaemonEvent::ManifestReloaded { .. } => ("config", LogTone::Plain),
         DaemonEvent::DaemonPaused => ("paused", LogTone::Plain),
         DaemonEvent::DaemonResumed => ("resumed", LogTone::Plain),
@@ -147,9 +143,6 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
         DaemonEvent::PrHeadMoved { .. } => ("head", LogTone::Quiet),
         DaemonEvent::AgentStateChanged { .. } => ("agent", LogTone::Quiet),
         DaemonEvent::TriageRunsUnsupported { .. } => ("triage", LogTone::Quiet),
-        DaemonEvent::StrataServerStopped { .. } | DaemonEvent::StrataServerLeftRunning { .. } => {
-            ("strata", LogTone::Quiet)
-        }
         DaemonEvent::PassFailed { .. }
         | DaemonEvent::TerminalCloseFailed { .. }
         | DaemonEvent::BoardEventUndelivered { .. }
@@ -157,7 +150,6 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
         | DaemonEvent::CallFailed { .. }
         | DaemonEvent::SourceFailed { .. }
         | DaemonEvent::TriageRunFailed { .. }
-        | DaemonEvent::StrataServerStopFailed { .. }
         | DaemonEvent::AeonUnavailable { .. }
         | DaemonEvent::ManifestRefused { .. } => ("failed", LogTone::Warning),
         DaemonEvent::SpecBlocked { .. } => ("blocked", LogTone::Warning),

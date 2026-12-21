@@ -18,6 +18,7 @@ use egregore_factory_workflows::diagnose::{
     check_github_token, run_doctor,
 };
 use egregore_factory_workflows::sync::{sync_labels, write_workflow_stubs};
+use support::TestResult;
 use support::{
     COMMENTS_LINT, ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers,
 };
@@ -193,8 +194,14 @@ fn doctor_reports_where_the_spec_stage_puts_its_specs() {
     })
     .expect("spec finding");
 
-    assert_eq!((default.status, default.detail.as_str()), (CheckStatus::Pass, "disabled; specs stored in egregore.db"));
-    assert_eq!((custom.status, custom.detail.as_str()), (CheckStatus::Pass, "enabled; specs stored in egregore.db"));
+    assert_eq!(
+        (default.status, default.detail.as_str()),
+        (CheckStatus::Pass, "disabled, with specs stored in egregore.db")
+    );
+    assert_eq!(
+        (custom.status, custom.detail.as_str()),
+        (CheckStatus::Pass, "enabled, with specs stored in egregore.db")
+    );
 }
 
 #[test]
@@ -771,8 +778,6 @@ fn a_linear_project_on_a_personal_api_key_fails_agent_identity() -> Result<(), B
     assert_eq!(oauth.status, CheckStatus::Pass, "{}", oauth.detail);
     Ok(())
 }
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn machine_config_finding(machine: &str) -> TestResult<DoctorFinding> {
     let dir = TempRepo::new("machine-config")?;

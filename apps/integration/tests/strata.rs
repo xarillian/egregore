@@ -27,17 +27,15 @@ use egregore_factory_rules::ports::{
     TerminalActivity, TerminalInfo,
 };
 use egregore_factory_rules::strata::StrataModel;
-use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass_with_context};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TestDaemonLog as DaemonLogWriter;
+use support::TestResult;
 use support::{MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 const MODEL: &str = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs";
 const SERVED_ID: &str = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
-
-type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// A scratch directory with a fake `serve` that counts its runs, a fake `pi` that lists a catalog file plus what its
 /// agent directory's `models.json` names, and a blind `pi` that lists only the catalog file.
@@ -409,12 +407,7 @@ fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResul
         serve = machine.path("serve.sh").display(),
         base_url = strata.base_url
     ))?;
-    let herdr = HerdrAdapter::with_bin(
-        machine.path("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let herdr = support::fake_hc_launcher(&machine.path("fake_hc.sh"));
     let launcher = StrataLauncher::new(&herdr, config.strata.clone(), machine.server(plenty_of_ram));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&machine.dir.path)?;
@@ -432,7 +425,7 @@ fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResul
     };
     let ctx = PassContext { daemon_cwd: Some(&machine.dir.path), ..PassContext::default() };
 
-    let refusal = run_pass_with_context(&config, &[], &deps, 14, 10_000, &ctx).expect_err("refused").to_string();
+    let refusal = run_pass(&config, &[], &deps, 14, 10_000, &ctx).expect_err("refused").to_string();
 
     assert!(refusal.contains("did not serve"), "{refusal}");
     let messages = logged_messages(&machine.dir.path)?;

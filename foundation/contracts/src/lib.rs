@@ -7,6 +7,7 @@
 pub mod declared_env;
 pub mod email;
 pub mod error;
+pub mod files;
 pub mod fingerprint;
 pub mod git;
 pub mod graph;
@@ -15,8 +16,10 @@ pub mod hooks;
 pub mod identity;
 pub mod ids;
 pub mod log;
+pub mod rank_weights;
 pub mod sigil;
 pub mod swarm;
+pub mod time;
 pub mod usage_limit;
 pub mod wire;
 pub mod xdg;
@@ -34,10 +37,10 @@ pub use swarm::{
     AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ActivityMark, AeonLaunchSpec, AgentCounts, AgentLaunchSpec,
     Checkout, Controller, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME, DaemonPollingState, EnvironmentBundle,
     FINGERPRINT_LABEL, HARNESS_LABEL, HarnessCommandBuilder, HarnessLauncher, HeldMessage, LEGACY_AEON_TERMINAL_NAME,
-    LEGACY_DEMIURGE_ROLE_VALUE, LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, ManagedWorktree, NamedTab,
-    PaneManager, REPO_LABEL, STAGE_LABEL, SleepInhibitor, Slept, SwarmRuntimeState, TabNaming, TerminalActivity,
-    TerminalInfo, WORKTREE_LABEL, WorkRef, WorktreeManager, advance_activity, is_aeon_terminal, is_busy_status,
-    is_daemon_terminal,
+    LEGACY_DEMIURGE_ROLE_VALUE, LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager,
+    REPO_LABEL, STAGE_LABEL, SleepInhibitor, Slept, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo,
+    WORKTREE_LABEL, WorkRef, WorktreeManager, advance_activity, is_aeon_terminal, is_busy_status, is_daemon_terminal,
+    is_known_status,
 };
 pub use usage_limit::UsageLimit;
 pub use xdg::xdg_path;

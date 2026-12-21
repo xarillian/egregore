@@ -14,7 +14,7 @@ pub use egregore_config::stage::Stage;
 use crate::daemon::slots::{HoldReason, SkippedEntry, Slots};
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
-use crate::ports::{IssueId, LabelActor, OpenPrCiStatus, RepoId};
+use crate::ports::{IssueId, LabelActor, RepoId};
 use crate::roles::PoolEntry;
 use crate::roles::Role;
 use crate::triage::issue_rules::IssueType;
@@ -54,7 +54,7 @@ impl QueuedIssue {
     /// Returns the branch the daemon opens for the issue: the tracker's suggestion, else `egregore/<slug>`.
     #[must_use]
     pub fn branch(&self) -> String {
-        self.branch_hint.clone().unwrap_or_else(|| comment_handover::issue_branch(&self.issue_id))
+        self.branch_hint.clone().unwrap_or_else(|| self.issue_id.issue_branch())
     }
 
     /// Returns who moved the issue to `Ready` when that actor was not `maintainer`.
@@ -105,14 +105,14 @@ impl fmt::Display for WaitReason {
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
             Self::NoFreeSlot { role, skipped } => {
                 if skipped.is_empty() {
-                    return write!(f, "no free {role} slot: its pool has no entries");
+                    return write!(f, "no free {role} slot, because its pool has no entries");
                 }
                 let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
                 write!(f, "no free {role} slot: {}", skipped.join("; "))
             }
             Self::FingerprintLive { terminal } => write!(f, "agent {terminal} already carries its fingerprint"),
             Self::AgentErrored { terminal } => {
-                write!(f, "agent {terminal} carries its fingerprint and stopped on an error; close it to free the work")
+                write!(f, "agent {terminal} carries its fingerprint and stopped on an error. Close it to free the work")
             }
             Self::NoFingerprint => {
                 f.write_str("it has no fingerprint, since it was claimed before fingerprints existed")
@@ -161,46 +161,6 @@ pub struct CiRepairCandidate {
     pub fingerprint: Fingerprint,
 }
 
-/// Filters failed open PRs that stayed red past `delay_minutes` without newer CI runs or active workers.
-#[must_use]
-pub fn select_ci_repairs(
-    candidates: &[(RepoId, OpenPrCiStatus, u32)],
-    busy_branches: &BTreeSet<(RepoId, String)>,
-    delay_minutes: u64,
-    max_attempts: u32,
-    now_epoch_secs: u64,
-) -> Vec<CiRepairCandidate> {
-    let min_age_secs = delay_minutes.saturating_mul(60);
-    let mut selected = Vec::new();
-    for (repo, status, attempts) in candidates {
-        if status.workflow_name.eq_ignore_ascii_case("review triage")
-            || status.has_newer_run
-            || *attempts >= max_attempts
-            || busy_branches.contains(&(repo.clone(), status.head_ref.clone()))
-        {
-            continue;
-        }
-        let ready_at = status.failed_at_epoch_secs.saturating_add(min_age_secs);
-        if now_epoch_secs < ready_at {
-            continue;
-        }
-        selected.push(CiRepairCandidate {
-            repo: repo.clone(),
-            pr_number: status.pr_number,
-            title: status.title.clone(),
-            head_sha: status.head_sha.clone(),
-            head_ref: status.head_ref.clone(),
-            workflow_name: status.workflow_name.clone(),
-            run_url: status.run_url.clone(),
-            run_id: status.run_id,
-            failed_at_epoch_secs: status.failed_at_epoch_secs,
-            attempt: attempts.saturating_add(1),
-            fingerprint: status.fingerprint.clone(),
-        });
-    }
-    selected
-}
-
 /// Returns the role a newly claimed issue in `repo` launches for: `spec` when its project runs the spec stage.
 #[must_use]
 pub fn launch_role(spec_repos: &BTreeSet<RepoId>, repo: &RepoId) -> Role {
@@ -220,8 +180,7 @@ pub fn select_next_dispatch(
 ) -> Option<DispatchPlan> {
     let mut eligible: Vec<&QueuedIssue> = queued_issues
         .iter()
-        .filter(|issue| green_repos.contains(&issue.repo) && issue.open_blockers.is_empty())
-        .filter(|issue| project_full(config, &slots.repo_counts, &issue.repo).is_none())
+        .filter(|issue| project_hold(config, &slots.repo_counts, green_repos, issue).is_none())
         .collect();
     eligible.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.created_at.cmp(&b.created_at)));
     eligible.into_iter().find_map(|issue| {
@@ -262,15 +221,7 @@ fn project_hold(
     if !issue.open_blockers.is_empty() {
         return Some(WaitReason::OpenBlockers(issue.open_blockers.clone()));
     }
-    project_full(config, active_repo_counts, &issue.repo)
-}
-
-pub(crate) fn project_full(
-    config: &DaemonConfig,
-    active_repo_counts: &BTreeMap<RepoId, usize>,
-    repo: &RepoId,
-) -> Option<WaitReason> {
-    full_project_limit(config, active_repo_counts, repo).map(|limit| WaitReason::ProjectFull { limit })
+    full_project_limit(config, active_repo_counts, &issue.repo).map(|limit| WaitReason::ProjectFull { limit })
 }
 
 /// Returns `repo`'s `max_concurrent` when its runs in `active_repo_counts` have reached it.

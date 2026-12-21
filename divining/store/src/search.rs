@@ -6,7 +6,7 @@ use egregore_fulltext::websearch;
 use rusqlite::{Connection, params};
 
 use crate::threads::{THREAD_SUMMARY_SELECT, decode_summary_row, read_summary_row};
-use crate::{DiviningStore, db_err};
+use crate::{DbResult, DiviningStore, sql_limit};
 
 /// `thread_search` holds one row per thread, so the words of one query can match across the title, the
 /// body, and the discussion of a thread. The discussion is the replies, the attachment text, the
@@ -56,8 +56,6 @@ const REINDEXING_WRITES: [(&str, &str, &str); 6] = [
 const INDEX_DOCUMENTS_SQL: &str = "INSERT INTO thread_search (thread_id, title, body, discussion)
 SELECT thread_id, title, body, discussion FROM thread_search_documents";
 
-/// The `divining` schema version that added `thread_search`.
-const SEARCH_INDEX_VERSION: i64 = 2;
 /// The `divining` schema version that added tags to `thread_search_documents`.
 const TAGS_INDEXED_VERSION: i64 = 4;
 
@@ -82,12 +80,12 @@ impl DiviningStore {
     /// [`Error::Validation`](egregore_contracts::error::Error::Validation) if stored fields are malformed.
     pub fn search_threads(&self, query: &str, limit: u32) -> Result<Vec<ThreadSummary>> {
         let sql = format!("{THREAD_SUMMARY_SELECT}{RANKED_MATCH_SQL}");
-        let mut stmt = self.conn.prepare(&sql).map_err(|e| db_err(&e))?;
+        let mut stmt = self.conn.prepare(&sql).db()?;
         let rows = stmt
             .query_map(params![websearch(query), sql_limit(limit)], read_summary_row)
-            .map_err(|e| db_err(&e))?
+            .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         rows.into_iter().map(decode_summary_row).collect()
     }
 }
@@ -97,13 +95,12 @@ impl DiviningStore {
 pub(crate) fn init_search_index(conn: &Connection) -> Result<()> {
     let tags_unindexed = !recorded(conn, TAGS_INDEXED_VERSION)?;
     if tags_unindexed {
-        conn.execute_batch("DROP VIEW IF EXISTS thread_search_documents").map_err(|e| db_err(&e))?;
+        conn.execute_batch("DROP VIEW IF EXISTS thread_search_documents").db()?;
     }
-    conn.execute_batch(SEARCH_INDEX_SQL).map_err(|e| db_err(&e))?;
+    conn.execute_batch(SEARCH_INDEX_SQL).db()?;
     for write in REINDEXING_WRITES {
-        conn.execute_batch(&reindex_trigger(write)).map_err(|e| db_err(&e))?;
+        conn.execute_batch(&reindex_trigger(write)).db()?;
     }
-    index_existing_threads(conn, SEARCH_INDEX_VERSION)?;
     index_existing_threads(conn, TAGS_INDEXED_VERSION)
 }
 
@@ -113,7 +110,7 @@ fn recorded(conn: &Connection, version: i64) -> Result<bool> {
         params![version],
         |r| r.get(0),
     )
-    .map_err(|e| db_err(&e))
+    .db()
 }
 
 /// Returns a trigger that rebuilds the `thread_search` row of the thread that a write touched.
@@ -129,24 +126,19 @@ fn reindex_trigger((name, write, thread_id): (&str, &str, &str)) -> String {
 
 /// Indexes every thread afresh the first time `version` is recorded.
 fn index_existing_threads(conn: &Connection, version: i64) -> Result<()> {
-    let tx = conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+    let tx = conn.unchecked_transaction().db()?;
     let recorded = tx
         .execute(
             "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
              VALUES ('divining', ?1, unixepoch())",
             params![version],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
     if recorded == 1 {
-        tx.execute_batch("DELETE FROM thread_search").map_err(|e| db_err(&e))?;
-        tx.execute_batch(INDEX_DOCUMENTS_SQL).map_err(|e| db_err(&e))?;
+        tx.execute_batch("DELETE FROM thread_search").db()?;
+        tx.execute_batch(INDEX_DOCUMENTS_SQL).db()?;
     }
-    tx.commit().map_err(|e| db_err(&e))
-}
-
-/// Returns the SQL `LIMIT` for `limit`. SQLite reads a negative limit as no limit.
-fn sql_limit(limit: u32) -> i64 {
-    if limit == 0 { -1 } else { i64::from(limit) }
+    tx.commit().db()
 }
 
 #[cfg(test)]
@@ -289,7 +281,7 @@ mod tests {
             .conn
             .execute_batch(
                 "DELETE FROM thread_search;
-                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 2;",
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 4;",
             )
             .expect("forget the index");
 

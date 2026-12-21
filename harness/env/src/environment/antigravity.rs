@@ -68,8 +68,8 @@ pub(super) fn write(
 /// Returns the user's hooks with the role's hooks file merged over them.
 fn hooks(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Map<String, Value>> {
     let mut hooks = read_json_object(&machine.gemini_dir.join("config/hooks.json"))?;
-    let declared = contents.spec.declared.antigravity.as_ref().and_then(|agy| agy.hooks.clone());
-    for path in contents.manifest.existing_all(declared.as_slice(), ANTIGRAVITY_HOOKS, PathKind::File)? {
+    let declared = contents.spec.declared.antigravity.as_ref().map_or(&[][..], |agy| agy.hooks.as_slice());
+    for path in contents.manifest.existing_all(declared, ANTIGRAVITY_HOOKS, PathKind::File)? {
         merge_into(&mut hooks, &read_json_object(&path)?);
     }
     Ok(hooks)
@@ -120,8 +120,20 @@ mod tests {
 
     #[test]
     fn a_command_gains_its_name_in_front_matter() {
-        assert_eq!(named_skill("mend", "---\ndescription: d\n---\nBody"), "---\nname: mend\ndescription: d\n---\nBody");
-        assert_eq!(named_skill("mend", "Body"), "---\nname: mend\n---\n\nBody");
-        assert_eq!(named_skill("mend", "---\nname: other\n---\nBody"), "---\nname: other\n---\nBody");
+        // Setup
+        let commands = ["---\ndescription: d\n---\nBody", "Body", "---\nname: other\n---\nBody"];
+
+        // Execute
+        let skills = commands.map(|command| named_skill("mend", command));
+
+        // Assert
+        assert_eq!(
+            skills,
+            [
+                "---\nname: mend\ndescription: d\n---\nBody",
+                "---\nname: mend\n---\n\nBody",
+                "---\nname: other\n---\nBody"
+            ]
+        );
     }
 }

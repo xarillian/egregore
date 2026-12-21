@@ -26,67 +26,22 @@ pub use server::{
 /// Issues joined by blocking relations, each placed in a column to the right of every issue that blocks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DependencyGraph {
-    boxes: Vec<IssueBox>,
-    arrows: Vec<Arrow>,
+    project: String,
+    boxes: Vec<GraphNode>,
+    arrows: Vec<GraphEdge>,
     cycles: Vec<Vec<String>>,
-    loose: Vec<IssueBox>,
-}
-
-/// One issue and the grid cell it sits in: on the graph, or for a loose issue, on the shelf below it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueBox {
-    pub issue: RelatedIssue,
-    pub column: usize,
-    pub row: usize,
-    pub hold: Hold,
-    /// The unfinished issues in the next stage that this one blocks directly. Empty once finished.
-    pub holds_up: Vec<String>,
+    loose: Vec<GraphNode>,
 }
 
 /// Why a finished issue may be missing from the graph, and how to show them all.
 pub const FINISHED_NOTE: &str = "Finished issues show only where they block an open one; set [graph] finished = true in .agents/egregore.toml to \
      show them all.";
 
-/// How many unfinished issues of the next stage an issue must block directly to be a bottleneck.
-pub const BOTTLENECK_FAN_OUT: usize = 3;
-
-impl IssueBox {
-    /// Returns whether this issue holds up enough of the next stage that the work narrows to it alone.
-    #[must_use]
-    pub fn is_bottleneck(&self) -> bool {
-        self.holds_up.len() >= BOTTLENECK_FAN_OUT
-    }
-}
-
-/// What keeps an issue from being worked on, read from the blocking relations alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Hold {
-    Finished,
-    Free,
-    WaitsOn(Vec<String>),
-    HeldOutside(Vec<String>),
-    InCycle(Vec<String>),
-}
-
-/// Blocking relation from the box at index `from` to the box at index `to`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Arrow {
-    pub from: usize,
-    pub to: usize,
-    pub course: Course,
-}
-
-/// How an arrow runs across the grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Course {
-    Forward,
-    Cycle,
-}
-
 impl DependencyGraph {
-    /// Builds the graph of every issue that takes part in a blocking relation among `issues`, and shelves the rest.
+    /// Builds the graph of `project` from every issue that takes part in a blocking relation among `issues`, and
+    /// shelves the rest.
     #[must_use]
-    pub fn from_relations(issues: Vec<RelatedIssue>) -> Self {
+    pub fn from_relations(project: &str, issues: Vec<RelatedIssue>) -> Self {
         let listed = listed_in_key_order(issues);
         let relations = relations_among(&listed);
         let (issues, relations, loose) = split_loose(listed, &relations);
@@ -96,84 +51,56 @@ impl DependencyGraph {
         let holds_up = holds_up(&issues, &relations, &placement.column);
         let arrows = relations
             .iter()
-            .map(|&(from, to)| {
-                let course =
-                    if placement.component[from] == placement.component[to] { Course::Cycle } else { Course::Forward };
-                Arrow { from, to, course }
+            .map(|&(from_index, to_index)| {
+                let course = if placement.component[from_index] == placement.component[to_index] {
+                    EdgeCourse::Cycle
+                } else {
+                    EdgeCourse::Forward
+                };
+                GraphEdge { from_index, to_index, course }
             })
             .collect();
         let boxes = issues
             .into_iter()
             .zip(holds.into_iter().zip(holds_up))
             .enumerate()
-            .map(|(index, (issue, (hold, holds_up)))| IssueBox {
-                issue,
+            .map(|(index, (issue, (hold, holds_up)))| GraphNode {
                 column: placement.column[index],
                 row: placement.row[index],
-                hold,
                 holds_up,
+                ..node(project, issue, NodePlacement::Graph, hold)
             })
             .collect();
-        let loose = shelve(loose, placement.column.iter().max().map_or(0, |last| last + 1));
-        Self { boxes, arrows, cycles, loose }
+        let loose = shelve(project, loose, placement.column.iter().max().map_or(0, |last| last + 1));
+        Self { project: project.to_owned(), boxes, arrows, cycles, loose }
     }
 
-    /// Exports this graph as a transport-ready [`GraphSnapshot`] for `project`.
+    /// Exports this graph as a transport-ready [`GraphSnapshot`]: the drawn issues, then the loose ones.
     #[must_use]
-    pub fn to_snapshot(&self, project: &str) -> GraphSnapshot {
-        let convert_box = |item: &IssueBox, placement: NodePlacement| GraphNode {
-            key: item.issue.key.clone(),
-            label: drawing::label(&item.issue.key, project).to_owned(),
-            title: item.issue.title.clone(),
-            status: item.issue.status.clone(),
-            progress: match item.issue.progress {
-                Progress::NotStarted => GraphProgress::NotStarted,
-                Progress::Started => GraphProgress::Started,
-                Progress::Finished => GraphProgress::Finished,
-            },
-            membership: match item.issue.membership {
-                Membership::Inside => NodeMembership::Inside,
-                Membership::Outside => NodeMembership::Outside,
-            },
-            column: item.column,
-            row: item.row,
-            placement,
-            hold: match &item.hold {
-                Hold::Finished => GraphHold::Finished,
-                Hold::Free => GraphHold::Free,
-                Hold::WaitsOn(keys) => GraphHold::WaitsOn(keys.clone()),
-                Hold::HeldOutside(keys) => GraphHold::HeldOutside(keys.clone()),
-                Hold::InCycle(keys) => GraphHold::InCycle(keys.clone()),
-            },
-            holds_up: item.holds_up.clone(),
-            url: item.issue.url.clone(),
-        };
-        let mut nodes: Vec<GraphNode> = self.boxes.iter().map(|b| convert_box(b, NodePlacement::Graph)).collect();
-        nodes.extend(self.loose.iter().map(|b| convert_box(b, NodePlacement::Loose)));
-        let edges = self
-            .arrows
-            .iter()
-            .map(|a| GraphEdge {
-                from_index: a.from,
-                to_index: a.to,
-                course: match a.course {
-                    Course::Forward => EdgeCourse::Forward,
-                    Course::Cycle => EdgeCourse::Cycle,
-                },
-            })
-            .collect();
-        GraphSnapshot { project: project.to_owned(), nodes, edges, finished_note: FINISHED_NOTE.to_owned() }
+    pub fn to_snapshot(&self) -> GraphSnapshot {
+        GraphSnapshot {
+            project: self.project.clone(),
+            nodes: self.boxes.iter().chain(&self.loose).cloned().collect(),
+            edges: self.arrows.clone(),
+            finished_note: FINISHED_NOTE.to_owned(),
+        }
+    }
+
+    /// Returns the project this graph shows.
+    #[must_use]
+    pub fn project(&self) -> &str {
+        &self.project
     }
 
     /// Returns the drawn issues, in key order.
     #[must_use]
-    pub fn boxes(&self) -> &[IssueBox] {
+    pub fn boxes(&self) -> &[GraphNode] {
         &self.boxes
     }
 
-    /// Returns one arrow per blocking relation between drawn issues.
+    /// Returns one edge per blocking relation between drawn issues, indexing into [`Self::boxes`].
     #[must_use]
-    pub fn arrows(&self) -> &[Arrow] {
+    pub fn arrows(&self) -> &[GraphEdge] {
         &self.arrows
     }
 
@@ -185,7 +112,7 @@ impl DependencyGraph {
 
     /// Returns the issues that neither block nor wait on any other, in key order, shelved below the graph.
     #[must_use]
-    pub fn loose(&self) -> &[IssueBox] {
+    pub fn loose(&self) -> &[GraphNode] {
         &self.loose
     }
 }
@@ -238,19 +165,41 @@ fn split_loose(
 
 const SHELF_WIDTH: usize = 4;
 
-fn shelve(loose: Vec<RelatedIssue>, columns: usize) -> Vec<IssueBox> {
+fn shelve(project: &str, loose: Vec<RelatedIssue>, columns: usize) -> Vec<GraphNode> {
     let width = columns.max(SHELF_WIDTH);
     loose
         .into_iter()
         .enumerate()
-        .map(|(index, issue)| IssueBox {
-            hold: if issue.progress == Progress::Finished { Hold::Finished } else { Hold::Free },
-            issue,
-            column: index % width,
-            row: index / width,
-            holds_up: Vec::new(),
+        .map(|(index, issue)| {
+            let hold = if issue.progress == Progress::Finished { GraphHold::Finished } else { GraphHold::Free };
+            GraphNode { column: index % width, row: index / width, ..node(project, issue, NodePlacement::Loose, hold) }
         })
         .collect()
+}
+
+/// Returns `issue` of `project` as a node in the first cell, holding up nothing.
+fn node(project: &str, issue: RelatedIssue, placement: NodePlacement, hold: GraphHold) -> GraphNode {
+    GraphNode {
+        label: drawing::label(&issue.key, project).to_owned(),
+        key: issue.key,
+        title: issue.title,
+        status: issue.status,
+        progress: match issue.progress {
+            Progress::NotStarted => GraphProgress::NotStarted,
+            Progress::Started => GraphProgress::Started,
+            Progress::Finished => GraphProgress::Finished,
+        },
+        membership: match issue.membership {
+            Membership::Inside => NodeMembership::Inside,
+            Membership::Outside => NodeMembership::Outside,
+        },
+        column: 0,
+        row: 0,
+        placement,
+        hold,
+        holds_up: Vec::new(),
+        url: issue.url,
+    }
 }
 
 fn cycles(issues: &[RelatedIssue], component: &[usize]) -> Vec<Vec<String>> {
@@ -263,7 +212,7 @@ fn cycles(issues: &[RelatedIssue], component: &[usize]) -> Vec<Vec<String>> {
     cycles
 }
 
-fn holds(issues: &[RelatedIssue], relations: &[(usize, usize)], cycles: &[Vec<String>]) -> Vec<Hold> {
+fn holds(issues: &[RelatedIssue], relations: &[(usize, usize)], cycles: &[Vec<String>]) -> Vec<GraphHold> {
     let mut blockers: Vec<Vec<usize>> = vec![Vec::new(); issues.len()];
     for &(from, to) in relations {
         blockers[to].push(from);
@@ -272,19 +221,19 @@ fn holds(issues: &[RelatedIssue], relations: &[(usize, usize)], cycles: &[Vec<St
     (0..issues.len())
         .map(|index| {
             if !unfinished(&index) {
-                return Hold::Finished;
+                return GraphHold::Finished;
             }
             let key = &issues[index].key;
             if let Some(cycle) = cycles.iter().find(|cycle| cycle.contains(key)) {
-                return Hold::InCycle(cycle.iter().filter(|other| *other != key).cloned().collect());
+                return GraphHold::InCycle(cycle.iter().filter(|other| *other != key).cloned().collect());
             }
             let outside = unfinished_outside_upstream(index, issues, &blockers);
             if !outside.is_empty() {
-                return Hold::HeldOutside(outside);
+                return GraphHold::HeldOutside(outside);
             }
             let waits: Vec<String> =
                 blockers[index].iter().filter(|b| unfinished(b)).map(|&b| issues[b].key.clone()).collect();
-            if waits.is_empty() { Hold::Free } else { Hold::WaitsOn(waits) }
+            if waits.is_empty() { GraphHold::Free } else { GraphHold::WaitsOn(waits) }
         })
         .collect()
 }
@@ -342,27 +291,30 @@ mod rpc_tests {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("eg-fac-{}-{n}", std::process::id()));
         let sock = dir.join("factory.sock");
-        let graph = DependencyGraph::from_relations(vec![
-            RelatedIssue {
-                key: "acme/app#1".to_owned(),
-                title: "First".to_owned(),
-                status: "Todo".to_owned(),
-                progress: Progress::NotStarted,
-                membership: Membership::Inside,
-                blocked_by: vec![],
-                url: Some("https://example.com/1".to_owned()),
-            },
-            RelatedIssue {
-                key: "acme/app#2".to_owned(),
-                title: "Second".to_owned(),
-                status: "Todo".to_owned(),
-                progress: Progress::NotStarted,
-                membership: Membership::Inside,
-                blocked_by: vec!["acme/app#1".to_owned()],
-                url: None,
-            },
-        ]);
-        let snapshot = graph.to_snapshot("acme/app");
+        let graph = DependencyGraph::from_relations(
+            "acme/app",
+            vec![
+                RelatedIssue {
+                    key: "acme/app#1".to_owned(),
+                    title: "First".to_owned(),
+                    status: "Todo".to_owned(),
+                    progress: Progress::NotStarted,
+                    membership: Membership::Inside,
+                    blocked_by: vec![],
+                    url: Some("https://example.com/1".to_owned()),
+                },
+                RelatedIssue {
+                    key: "acme/app#2".to_owned(),
+                    title: "Second".to_owned(),
+                    status: "Todo".to_owned(),
+                    progress: Progress::NotStarted,
+                    membership: Membership::Inside,
+                    blocked_by: vec!["acme/app#1".to_owned()],
+                    url: None,
+                },
+            ],
+        );
+        let snapshot = graph.to_snapshot();
         let registry = GraphRegistry::new();
         registry.update(snapshot.clone());
         let local = LocalSet::new();

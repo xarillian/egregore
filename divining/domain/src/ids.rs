@@ -3,7 +3,7 @@
 use std::fmt;
 
 use egregore_contracts::error::{Error, Result};
-pub use egregore_contracts::ids::{AgentId, BoardId, Cursor, MessageId, Seq, ThreadId};
+pub use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 
 /// Identifier for a structured attachment inside a `divining` thread.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

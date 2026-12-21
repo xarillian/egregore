@@ -4,6 +4,7 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::fnv1a_64;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, LedgerStore, SnagInput, SnagKind, SnagRecord};
+use egregore_factory_rules::template::fill;
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
 const SNAG_ISSUE_TEMPLATE: &str = include_str!("snag_issue_template.md");
@@ -18,7 +19,7 @@ pub struct SnagReportOutcome {
 /// Computes a stable 64-bit FNV-1a hex fingerprint normalized over kind, repo, and summary whitespace.
 #[must_use]
 pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
-    let normalized_summary = summary.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let normalized_summary = collapse_whitespace(summary).to_ascii_lowercase();
     let canonical = format!("{}:{}:{}", kind.as_str(), repo.trim().to_ascii_lowercase(), normalized_summary);
     format!("{:016x}", fnv1a_64(canonical.as_bytes()))
 }
@@ -73,14 +74,18 @@ pub fn report_snag(
 
 fn render_snag_issue_body(record: &SnagRecord) -> String {
     let hypothesis = suspected_cause(record.hypothesis.as_deref());
-    SNAG_ISSUE_TEMPLATE
-        .replace("{{summary}}", &record.summary)
-        .replace("{{repo}}", &record.repo)
-        .replace("{{model}}", &record.model)
-        .replace("{{kind}}", record.kind.as_str())
-        .replace("{{hypothesis}}", &hypothesis)
-        .replace("{{occurrences}}", &record.occurrences.to_string())
-        .replace("{{fingerprint}}", &record.fingerprint)
+    fill(
+        SNAG_ISSUE_TEMPLATE,
+        &[
+            ("summary", &record.summary),
+            ("repo", &record.repo),
+            ("model", &record.model),
+            ("kind", record.kind.as_str()),
+            ("hypothesis", &hypothesis),
+            ("occurrences", &record.occurrences.to_string()),
+            ("fingerprint", &record.fingerprint),
+        ],
+    )
 }
 
 /// Labels a hypothesis as the reporter's unverified inference, so the maintainer never reads it as a finding.
@@ -91,8 +96,12 @@ fn suspected_cause(hypothesis: Option<&str>) -> String {
     }
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn single_line_summary(summary: &str, max_chars: usize) -> String {
-    let joined = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let joined = collapse_whitespace(summary);
     let count = joined.chars().count();
     if count <= max_chars {
         joined
@@ -135,6 +144,7 @@ mod tests {
         );
         assert!(body.contains("The reporting agent's inference, not verified:\nrustup installs no proxies"), "{body}");
         assert!(open_entries(&body).is_empty(), "{body}");
+        assert!(!body.contains("{{"), "{body}");
     }
 
     #[test]

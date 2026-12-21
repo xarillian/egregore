@@ -10,8 +10,8 @@ pub mod hooks;
 pub mod issue_status;
 pub mod ports;
 pub mod spec;
+pub mod template;
 pub mod triage;
-pub mod web_links;
 
 pub use egregore_config::{
     aeon, compose, config, decision, environment, labels, migration, notify, pickup, roles, schema, secrets, stage,

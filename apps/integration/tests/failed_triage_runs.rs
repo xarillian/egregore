@@ -5,7 +5,6 @@ mod support;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -13,14 +12,13 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::ports::{CodeForge, IssueTracker, RepoId};
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass, run_pass_with};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time, logged_messages,
 };
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const PR_HEAD: &str = "sha-151";
 const FORGE_ERROR: &str = "Error: Code forge error: GraphQL errors: Resource not accessible by integration";
@@ -86,7 +84,14 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass(&daemon_config(&self.repo.path)?, &[project(&self.repo.path, &forge, &forge)?], &deps, 14, NOW)?;
+        run_pass(
+            &daemon_config(&self.repo.path)?,
+            &[project(&self.repo.path, &forge, &forge)?],
+            &deps,
+            14,
+            NOW,
+            &PassContext::default(),
+        )?;
         Ok(())
     }
 
@@ -155,12 +160,7 @@ fn project<'a>(path: &Path, tracker: &'a dyn IssueTracker, forge: &'a dyn CodeFo
 }
 
 fn fake_launcher(dir: &Path) -> HerdrAdapter {
-    HerdrAdapter::with_bin(
-        dir.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder())
+    support::fake_hc_launcher(&dir.join("fake_hc.sh"))
 }
 
 fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
@@ -460,7 +460,14 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass_with(&config, &projects, &deps, &[], ReadPolicy::BestEffort, 14, NOW)?;
+        run_pass(
+            &config,
+            &projects,
+            &deps,
+            14,
+            NOW,
+            &PassContext { reconcilers: &[], policy: ReadPolicy::BestEffort, ..PassContext::default() },
+        )?;
     }
 
     let unsupported: Vec<String> =

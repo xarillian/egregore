@@ -1,18 +1,12 @@
-//! Commit-message and pull-request preflight hook orchestration.
+//! Pull-request preflight hook orchestration.
 
 use std::path::Path;
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::hooks::{HookVerdict, validate_commit_message, validate_pr_body};
+use egregore_factory_rules::hooks::{HookVerdict, validate_pr_body};
 
 use crate::lint::{LintDeps, advise_on_lints};
-
-/// Validates a commit message against Conventional Commits rules.
-#[must_use]
-pub fn run_commit_msg(message: &str) -> HookVerdict {
-    validate_commit_message(message)
-}
 
 /// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules, then runs the lints against
 /// `origin/<base_branch>` (the manifest's `default_branch` when `None`), the base a pull request's review triage diffs

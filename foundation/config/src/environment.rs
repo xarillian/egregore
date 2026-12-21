@@ -41,21 +41,6 @@ pub(crate) fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
     Ok(())
 }
 
-/// Returns the skill directories a role receives: every skill its `skills` entries give, minus every skill its
-/// `exclude_skills` entries give.
-///
-/// # Errors
-///
-/// Returns [`Error::Config`] when an entry is missing or names no skill directory.
-pub fn role_skills(
-    declared: &RoleEnvironment,
-    role: Role,
-    repo_root: Option<&Path>,
-    home: &Path,
-) -> Result<Vec<PathBuf>> {
-    egregore_contracts::declared_env::profile_skills(declared, role.as_str(), repo_root, home)
-}
-
 /// Returns the sentence telling the maintainer a role has no table and how to silence the warning.
 #[must_use]
 pub fn missing_table_notice(role: Role) -> String {
@@ -63,20 +48,6 @@ pub fn missing_table_notice(role: Role) -> String {
         "neither the machine config nor .agents/egregore.toml has [agents.{role}]. Set no_context = true in either to \
          silence this."
     )
-}
-
-/// Resolves `declared` with [`resolve_manifest_path`] and checks it is the kind its key needs.
-///
-/// # Errors
-///
-/// Returns [`Error::Config`] naming the role, the key, the path as written, and what is wrong with it.
-pub fn existing_manifest_path(
-    declared: DeclaredPath<'_>,
-    role: Role,
-    repo_root: Option<&Path>,
-    home: &Path,
-) -> Result<PathBuf> {
-    egregore_contracts::declared_env::existing_manifest_path(declared, role.as_str(), repo_root, home)
 }
 
 /// A baseline skill compiled into Egregore, and the roles that receive it.
@@ -226,10 +197,9 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{
-        AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, baseline_skills, resolve_manifest_path, role_skills,
-    };
+    use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, baseline_skills, resolve_manifest_path};
     use crate::roles::Role;
+    use egregore_contracts::declared_env::profile_skills;
 
     #[derive(serde::Deserialize)]
     struct Manifest {
@@ -447,7 +417,7 @@ mod tests {
 
         // Execute
         let layered = RoleEnvironment::layered(&machine[&Role::Spec], &manifest[&Role::Spec]);
-        let skills = role_skills(&layered, Role::Spec, Some(&repo), &home).expect("skills");
+        let skills = profile_skills(&layered, Role::Spec.as_str(), Some(&repo), &home).expect("skills");
 
         // Assert
         assert_eq!(skills, [kept_machine, kept_project]);
@@ -462,7 +432,7 @@ mod tests {
         let declared = role("skills = [\"~/skills\"]\nexclude_skills = [\"~/skills/truesigth\"]\n");
 
         // Execute
-        let refused = role_skills(&declared, Role::Spec, None, &home).expect_err("typo").to_string();
+        let refused = profile_skills(&declared, Role::Spec.as_str(), None, &home).expect_err("typo").to_string();
 
         // Assert
         assert!(refused.contains("[agents.spec] exclude_skills lists ~/skills/truesigth"), "{refused}");
@@ -479,7 +449,7 @@ mod tests {
         let declared = role("skills = [\"~/skills\"]\nexclude_skills = [\"~/elsewhere/noisy\"]\n");
 
         // Execute
-        let skills = role_skills(&declared, Role::Spec, None, &home).expect("skills");
+        let skills = profile_skills(&declared, Role::Spec.as_str(), None, &home).expect("skills");
 
         // Assert
         assert_eq!(skills, [given]);
@@ -658,8 +628,8 @@ mod tests {
                 "factory/workflows/src/prompts/ci_repair_prompt.md",
                 "factory/workflows/src/prompts/comment_handover_prompt.md",
                 "factory/workflows/src/prompts/conflict_repair_prompt.md",
-                "factory/workflows/src/daemon/prompts/verdict_message.md",
-                "factory/workflows/src/daemon/prompts/verdict_triage_run.md",
+                "factory/rules/src/daemon/prompts/verdict_message.md",
+                "factory/rules/src/daemon/prompts/verdict_triage_run.md",
                 "factory/rules/src/daemon/prompts/branch_update_message.md",
                 "factory/rules/src/daemon/prompts/ci_repair_failed_run.md",
                 "factory/rules/src/daemon/prompts/ci_repair_message.md",

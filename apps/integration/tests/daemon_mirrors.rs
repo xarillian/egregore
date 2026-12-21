@@ -1,8 +1,8 @@
 mod support;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -14,9 +14,10 @@ use egregore_factory_rules::daemon::issue_triage::IssueTriage;
 use egregore_factory_rules::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
 use egregore_factory_rules::daemon::world::{CiBaseline, WorldDiff, WorldView};
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{CodeForge, HeadCi, IssueId, IssueTracker, RepoId, Stage, WorktreeManager};
-use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass, run_pass_with};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
+use egregore_factory_rules::ports::{
+    CiSummary, CodeForge, HeadCi, IssueId, IssueTracker, RepoId, Stage, WorktreeManager,
+};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -53,7 +54,7 @@ fn setup_repo(prefix: &str) -> Result<(TempRepo, TempRepo)> {
     Ok((bare, work))
 }
 
-fn fake_hc(dir: &TempRepo) -> Result<String> {
+fn fake_hc(dir: &TempRepo) -> Result<PathBuf> {
     let path = dir.path.join("fake_hc.sh");
     create_executable_script(
         &dir.path,
@@ -68,7 +69,7 @@ case "$1" in
 esac
 "#,
     )?;
-    Ok(path.display().to_string())
+    Ok(path)
 }
 
 fn daemon_config_for(repos: &[(&str, &TempRepo)]) -> Result<DaemonConfig> {
@@ -150,8 +151,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger_path = work.path.join("ledger.db");
     let log = daemon_log_in(&work.path).expect("log");
     let swarm_state = egregore_swarm_core::InMemorySwarmState::new();
@@ -169,7 +169,8 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_000).expect("pass 1 finishes");
+        let summary =
+            run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("pass 1 finishes");
         assert_eq!(summary.launched.len(), 1);
         // Mirror cursors do not advance for a project whose reconciler hit a failure.
         assert_eq!(
@@ -194,7 +195,8 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_060).expect("pass 2 recovers");
+        let summary =
+            run_pass(&cfg, &projects, &deps, 14, 1_700_000_060, &PassContext::default()).expect("pass 2 recovers");
         assert!(summary.launched.is_empty(), "must not relaunch an already launched episode");
         assert!(
             egregore_factory_rules::ports::MirrorStore::load_project_mirror(&mirrors, &repo)
@@ -274,8 +276,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     ];
 
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let swarm_state = egregore_swarm_core::InMemorySwarmState::new();
     let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -291,7 +292,8 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         decision_model: &|_| Ok(None),
     };
 
-    let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_000).expect("pass survives project failure");
+    let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
+        .expect("pass survives project failure");
     let launched_ids: Vec<_> =
         summary.launched.iter().map(|p| (p.issue.repo.clone(), p.issue.issue_id.clone())).collect();
     assert!(launched_ids.contains(&(good_repo.clone(), IssueId::GitHub(3))));
@@ -384,8 +386,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let log = daemon_log_in(&work.path).expect("log");
 
     let ledger1 = SqliteLedger::open_in_memory().expect("ledger1");
@@ -401,7 +402,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    run_pass(&cfg, &projects, &deps1, 14, 1_700_000_000).expect("baseline pass");
+    run_pass(&cfg, &projects, &deps1, 14, 1_700_000_000, &PassContext::default()).expect("baseline pass");
     let baseline_requests: Vec<_> = server.requests().into_iter().map(|r| (r.method, r.path)).collect();
     assert!(
         !baseline_requests.iter().any(|(_, p)| p.contains("/pulls?head=")),
@@ -421,14 +422,16 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    run_pass_with(
+    run_pass(
         &cfg,
         &projects,
         &deps2,
-        &[&WorktreeCleanup, &CiRepair, &Dispatch, &ReadOnlyObserver],
-        ReadPolicy::Strict,
         14,
         1_700_000_000,
+        &PassContext {
+            reconcilers: &[&WorktreeCleanup, &CiRepair, &Dispatch, &ReadOnlyObserver],
+            ..PassContext::default()
+        },
     )
     .expect("pass with extra reconciler");
     let after_requests: Vec<_> =
@@ -486,8 +489,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         },
     ];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_good.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -503,9 +505,19 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         decision_model: &|_| Ok(None),
     };
 
-    let summary =
-        run_pass_with(&cfg, &projects, &deps, &[&IssueTriage, &Dispatch], ReadPolicy::BestEffort, 14, 1_700_000_000)
-            .expect("best-effort pass completes");
+    let summary = run_pass(
+        &cfg,
+        &projects,
+        &deps,
+        14,
+        1_700_000_000,
+        &PassContext {
+            reconcilers: &[&IssueTriage, &Dispatch],
+            policy: ReadPolicy::BestEffort,
+            ..PassContext::default()
+        },
+    )
+    .expect("best-effort pass completes");
     assert_eq!(summary.launched.len(), 1);
     assert_eq!(summary.launched[0].issue.issue_id, IssueId::GitHub(5));
 
@@ -621,8 +633,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -642,15 +653,31 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
     let recorder = DiffRecorder(&diffs);
 
     // t = 1796601600 is 2026-12-07T00:00:00Z
-    run_pass_with(&cfg, &projects, &deps, &[&recorder], ReadPolicy::Strict, 14, 1_796_601_600).expect("pass 1");
+    run_pass(
+        &cfg,
+        &projects,
+        &deps,
+        14,
+        1_796_601_600,
+        &PassContext { reconcilers: &[&recorder], ..PassContext::default() },
+    )
+    .expect("pass 1");
     pass_two.store(true, Ordering::Relaxed);
-    run_pass_with(&cfg, &projects, &deps, &[&recorder], ReadPolicy::Strict, 14, 1_796_601_720).expect("pass 2");
+    run_pass(
+        &cfg,
+        &projects,
+        &deps,
+        14,
+        1_796_601_720,
+        &PassContext { reconcilers: &[&recorder], ..PassContext::default() },
+    )
+    .expect("pass 2");
 
     let recorded = diffs.lock().expect("lock").clone();
     assert_eq!(recorded.len(), 2);
     let p2 = &recorded[1].projects[0];
     assert_eq!(p2.ci_changed.len(), 1);
-    assert_eq!(p2.ci_changed[0].previous, CiBaseline::Head("passed".to_owned()));
+    assert_eq!(p2.ci_changed[0].previous, CiBaseline::Head(CiSummary::Passed));
     assert!(matches!(p2.ci_changed[0].current, HeadCi::Failed(_)));
     assert_eq!(p2.triage_changed.len(), 1);
     assert_eq!(p2.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));
@@ -813,8 +840,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -830,12 +856,26 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         decision_model: &|_| Ok(None),
     };
 
-    let first =
-        run_pass_with(&cfg, &projects, &deps, &[&ClaimRelease], ReadPolicy::Strict, 14, 1_796_601_800).expect("pass 1");
+    let first = run_pass(
+        &cfg,
+        &projects,
+        &deps,
+        14,
+        1_796_601_800,
+        &PassContext { reconcilers: &[&ClaimRelease], ..PassContext::default() },
+    )
+    .expect("pass 1");
     assert_eq!(first.released_issues, vec![(RepoId::parse("acme/app").expect("repo"), IssueId::GitLab(15))]);
 
-    let second =
-        run_pass_with(&cfg, &projects, &deps, &[&ClaimRelease], ReadPolicy::Strict, 14, 1_796_601_860).expect("pass 2");
+    let second = run_pass(
+        &cfg,
+        &projects,
+        &deps,
+        14,
+        1_796_601_860,
+        &PassContext { reconcilers: &[&ClaimRelease], ..PassContext::default() },
+    )
+    .expect("pass 2");
     assert!(second.released_issues.is_empty(), "same closed event must only release once");
 
     let releases: Vec<_> = server
@@ -904,8 +944,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -921,10 +960,10 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         decision_model: &|_| Ok(None),
     };
 
-    run_pass(&cfg, &projects, &deps, 14, 1_700_000_000).expect("first pass");
+    run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("first pass");
     let first = logged_messages(&work.path).expect("daemon log");
     reprioritised.store(true, Ordering::Relaxed);
-    run_pass(&cfg, &projects, &deps, 14, 1_700_000_060).expect("second pass");
+    run_pass(&cfg, &projects, &deps, 14, 1_700_000_060, &PassContext::default()).expect("second pass");
 
     let second: Vec<String> = logged_messages(&work.path).expect("daemon log").split_off(first.len());
     assert!(!first.iter().any(|m| m.contains("acme/app#12: p2")), "the first pass only records a baseline: {first:?}");

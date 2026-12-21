@@ -1,18 +1,18 @@
-//! Applies primitive effects emitted by pure reconcilers while isolating failures per `(reconciler, repo)`.
+//! Effects written to the forge, the tracker, and the ledger: merges, branch updates, stage moves, comments, and triage.
 
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::daemon::CiRepairCandidate;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, SkipReason, comment_key};
-use egregore_factory_rules::daemon::effect::{EffectKey, PriorApproval, PullRequestEvent, StageMove};
+use egregore_factory_rules::daemon::effect::{EffectKey, PullRequestEvent, StageMove};
+use egregore_factory_rules::daemon::reconciler::VerdictNotice;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::{DaemonEvent, QueueStep};
-use egregore_factory_rules::ports::MergeBasis;
-use egregore_factory_rules::ports::{BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, RepoId, Stage};
+use egregore_factory_rules::ports::{
+    Approval, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, MergeBasis, RepoId, Stage,
+};
 
-use super::PassSummary;
+use super::{Applied, Executor, Outcome, PassSummary, attempt};
 use crate::triage::issue::{IssueTriageOutcome, judge_issue, publish_judgement};
-
-use super::{Applied, Executor, Outcome, attempt};
 
 impl Executor<'_> {
     pub(super) fn merge_pull_request(
@@ -42,7 +42,7 @@ impl Executor<'_> {
         pr_number: u64,
         head_sha: &str,
         default_tip: &str,
-        prior_approval: PriorApproval,
+        prior_approval: Approval,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         match attempt("update pull request branch", project.forge.update_pull_request_branch(pr_number, head_sha))? {
@@ -52,7 +52,7 @@ impl Executor<'_> {
                     old_head_sha: head_sha.to_owned(),
                     default_tip_sha: default_tip.to_owned(),
                     updated_at: self.now_epoch_secs,
-                    was_approved: prior_approval.is_maintainer(),
+                    prior_approval,
                 };
                 attempt("record branch update", self.deps.ledger.record_branch_update(repo, &update))?;
                 let default_branch = &project.config.default_branch;
@@ -154,13 +154,22 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
+    /// Records `notice`'s verdict as the last one handed over on its head, so neither a later pass nor a restarted daemon
+    /// hands it over again.
+    pub(super) fn record_handed_over_verdict(&self, notice: &VerdictNotice, terminal: &str) -> Outcome<()> {
+        let VerdictNotice { repo, pr_number, head_sha, status } = notice;
+        let recorded = self.deps.ledger.record_handed_over_verdict(repo, *pr_number, head_sha, &status.verdict);
+        attempt("record handed-over verdict", recorded)?;
+        self.log(&DaemonEvent::VerdictHandedOver { repo, pr_number: *pr_number, terminal, verdict: &status.verdict })
+    }
+
     pub(super) fn record_repair_attempt(&self, candidate: &CiRepairCandidate) -> Outcome<()> {
         let recorded = self.deps.ledger.record_ci_repair_attempt(
-            &candidate.repo.to_string(),
+            &candidate.repo,
             candidate.pr_number,
             &candidate.head_sha,
             &candidate.workflow_name,
-            &candidate.failed_at_epoch_secs.to_string(),
+            candidate.failed_at_epoch_secs,
         );
         attempt("record CI repair attempt", recorded).map(drop)
     }
@@ -226,14 +235,13 @@ impl Executor<'_> {
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         let backend = attempt("triage issue", (self.deps.decision_model)(&project.config))?;
-        let label = repo.to_string();
         let judgement =
             attempt("triage issue", judge_issue(project.tracker, backend.as_deref(), issue_id, &project.path))?;
         // A pause drops the verdict unposted. The classifier's cost is spent, and the next pass judges the issue again.
         if attempt("read daemon polling state", self.paused())? {
             return Ok(Applied::Paused);
         }
-        let published = publish_judgement(project.tracker, &judgement, &label, Some(self.deps.ledger));
+        let published = publish_judgement(project.tracker, &judgement, repo, Some(self.deps.ledger));
         let outcome = attempt("triage issue", published)?;
         match outcome {
             IssueTriageOutcome::Ready => overlay.pass_triage(repo, issue_id),

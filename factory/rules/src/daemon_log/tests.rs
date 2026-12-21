@@ -1,7 +1,9 @@
 use crate::fingerprint::Fingerprint;
 use std::path::Path;
 
-use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, MaintainerAsk, PassTally, QueueStep};
+use egregore_contracts::LogTone;
+
+use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep, verb_and_tone};
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
@@ -17,8 +19,8 @@ use crate::daemon::world::{
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
-    AgentStage, CiFailure, CommentKind, CommentTarget, FailedTriageRun, ForgeComment, HeadCi, HeldMessage, IssueId,
-    IssueTransition, LabelChangeKind, Mergeability, OpenPullRequest, RepoId, StatusVerdict, UsageLimit,
+    AgentStage, CiFailure, CiSummary, CommentKind, CommentTarget, FailedTriageRun, ForgeComment, HeadCi, HeldMessage,
+    IssueId, IssueTransition, LabelChangeKind, Mergeability, OpenPullRequest, RepoId, StatusVerdict, UsageLimit,
 };
 use crate::triage::IssueTriageOutcome;
 
@@ -144,7 +146,7 @@ fn a_ci_change_names_the_short_head_and_both_states_without_the_old_run_url() {
         pr_number: 9,
         head_sha: "3f2a9c1d00".to_owned(),
         head_ref: "egregore/issue-9".to_owned(),
-        previous: CiBaseline::Head("failed:https://ci.example/runs/1".to_owned()),
+        previous: CiBaseline::Head(CiSummary::Failed { run_url: "https://ci.example/runs/1".to_owned() }),
         current: HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/runs/2".to_owned(),
@@ -155,12 +157,15 @@ fn a_ci_change_names_the_short_head_and_both_states_without_the_old_run_url() {
     };
     let line = |previous| describe(&DaemonEvent::CiChanged { repo: &green, change: &change, previous: Some(previous) });
 
+    let failed = CiSummary::Failed { run_url: "https://ci.example/runs/1".to_owned() };
+    let cancelled = CiSummary::Other("cancelled".to_owned());
+
     assert_eq!(
-        line("failed:https://ci.example/runs/1"),
+        line(&failed),
         "CI on acme/green pull request #9 at 3f2a9c1 is now failed in https://ci.example/runs/2 (was failed)."
     );
-    assert!(line("other:cancelled").ends_with("(was cancelled)."), "{}", line("other:cancelled"));
-    assert!(line("unfinished").ends_with("(was unfinished)."), "{}", line("unfinished"));
+    assert!(line(&cancelled).ends_with("(was cancelled)."), "{}", line(&cancelled));
+    assert!(line(&CiSummary::Unfinished).ends_with("(was unfinished)."), "{}", line(&CiSummary::Unfinished));
 }
 
 #[test]
@@ -1117,46 +1122,28 @@ fn a_conflict_hand_over_names_the_pull_request_the_tip_and_the_attempt() {
 }
 
 #[test]
-fn strata_server_lines_name_the_model_and_why() {
-    // Setup
-    let model = "llama.cpp/qwen";
-
-    // Execute
-    let stopped = describe(&DaemonEvent::StrataServerStopped { model, reason: "the daemon is stopping" });
-    let left = describe(&DaemonEvent::StrataServerLeftRunning { model, reason: "terminal t-pi runs on its model" });
-    let failed = describe(&DaemonEvent::StrataServerStopFailed { model, error: "stop exited with 1" });
-
-    // Assert
-    assert_eq!(
-        stopped,
-        "Stopped the Strata server for llama.cpp/qwen, which egregore started, because the daemon is stopping."
-    );
-    assert_eq!(left, "Left the Strata server for llama.cpp/qwen running, because terminal t-pi runs on its model.");
-    assert_eq!(failed, "Could not stop the Strata server for llama.cpp/qwen: stop exited with 1");
-}
-
-#[test]
-fn interface_lines_name_the_startup_step_the_warning_and_what_waits() {
+fn interface_lines_name_the_startup_step_and_the_warning() {
     // Setup
     let step = DaemonEvent::StartupStep { step: "ledger", outcome: "/l.db" };
     let warning = DaemonEvent::StartupWarning { warning: "no Discord token" };
-    let waiting = DaemonEvent::AwaitingMaintainer {
-        ask: MaintainerAsk::SpecReview,
-        repo: "acme/app",
-        issue: "#512",
-        title: "spec for #512",
-    };
 
     // Execute
-    let lines = [describe(&step), describe(&warning), describe(&waiting)];
+    let lines = [describe(&step), describe(&warning)];
 
     // Assert
+    assert_eq!(lines, ["Startup ledger: /l.db.", "Startup warning: no Discord token"]);
+}
+
+#[test]
+fn an_unknown_agent_state_names_the_terminal_and_the_state() {
+    let unknown = DaemonEvent::UnknownAgentState { address: "t7", state: "thinking" };
+
+    let line = describe(&unknown);
+
     assert_eq!(
-        lines,
-        [
-            "Startup ledger: /l.db.",
-            "Startup warning: no Discord token",
-            "A spec review on acme/app #512 waits on the maintainer: spec for #512",
-        ]
+        line,
+        "Herdr reports terminal t7 in state `thinking`, which egregore does not know, so it counts the terminal as not \
+         busy."
     );
+    assert_eq!(verb_and_tone(&unknown), ("warning", LogTone::Warning));
 }

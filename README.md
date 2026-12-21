@@ -10,7 +10,7 @@ A single Rust binary (`egregore`) that turns tracker issues into merged pull req
 
 Each repository owns its definition of correctness (tests, lints, guardrails, and classifiers). Egregore runs the delivery loop around them. Repositories stay buildable and testable without Egregore installed, and Egregore manages itself through the same pipeline.
 
-See [the specification vault](docs/egregore-spec/egregore.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
+See [the specification vault](docs/wiki/egregore.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
 
 ## Pipeline
 
@@ -34,7 +34,7 @@ cargo install --path crates/cli --root ~/.local
 
 Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
-Egregore gives Claude Code agents the code intelligence plugin of each language a repository uses (see `docs/egregore-spec/Configuration/Agent environments.md`). This repository is Rust, so a machine that runs its agents needs two things:
+Egregore gives Claude Code agents the code intelligence plugin of each language a repository uses (see `docs/wiki/Configuration/Agent environments.md`). This repository is Rust, so a machine that runs its agents needs two things:
 
 - The `rust-analyzer-lsp@claude-plugins-official` plugin, installed in Claude Code. `claude plugin list` lists it.
 - The `rust-analyzer` binary for the toolchain in `rust-toolchain.toml`. That toolchain installs only `rustfmt` and `clippy`, so with rustup, run `rustup component add rust-analyzer` in the checkout, and again after the `channel` changes. Without the component, `rust-analyzer` exits with `Unknown binary 'rust-analyzer'`.
@@ -49,7 +49,7 @@ To onboard a repository:
 4. Verify with `egregore diagnose --repo <owner>/<repo>`.
 5. Add the repository as a `[projects."<owner>/<repo>"]` table with its `path` in `~/.config/egregore/config.toml`.
 
-**Tokens:** Put each secret in `~/.config/egregore/secrets.env` (mode 600) as a value, an `op://` reference, or a `bw://` item, or export it, or store it in the keyring. Set only the ones the machine uses: `GH_TOKEN` for GitHub (else `gh auth token`), `GITLAB_TOKEN` for GitLab, and `LINEAR_API_KEY` for Linear. `identity = "servitor"` in `~/.config/egregore/config.toml` makes agents act as their own GitHub App and Linear app instead. See `docs/egregore-spec/Architecture/Secrets.md`.
+**Tokens:** Put each secret in `~/.config/egregore/secrets.env` (mode 600) as a value, an `op://` reference, or a `bw://` item, or export it, or store it in the keyring. Set only the ones the machine uses: `GH_TOKEN` for GitHub (else `gh auth token`), `GITLAB_TOKEN` for GitLab, and `LINEAR_API_KEY` for Linear. `identity = "servitor"` in `~/.config/egregore/config.toml` makes agents act as their own GitHub App and Linear app instead. See `docs/wiki/Architecture/Secrets.md`.
 
 ## Commands
 

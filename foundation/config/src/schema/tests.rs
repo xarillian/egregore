@@ -20,7 +20,7 @@ fn reference_note(file: ConfigFile) -> PathBuf {
         ConfigFile::Machine => "Machine config.md",
         ConfigFile::Manifest => "Project manifest.md",
     };
-    repository_root().join("docs/egregore-spec/Configuration").join(note)
+    repository_root().join("docs/wiki/Configuration").join(note)
 }
 
 /// Returns the note's text with its generated section replaced by `generated`.

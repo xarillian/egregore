@@ -6,6 +6,7 @@ use std::time::Duration;
 use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::{Attachment, AttachmentPayload, FileChange, ThreadSummary};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 const DEFAULT_DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -99,23 +100,14 @@ impl DiscordBridge {
             url.push_str("&after=");
             url.push_str(after);
         }
-        let mut response = self
+        let response = self
             .agent
             .get(&url)
             .header("Authorization", &self.auth_header())
             .header("User-Agent", "egregore")
             .call()
             .map_err(|err| Error::Http(err.to_string()))?;
-
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Http(format!("Discord read replies failed with HTTP {status}: {body}")));
-        }
-        let mut raw_messages: Vec<DiscordMessage> = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Http(format!("invalid Discord messages JSON: {err}")))?;
+        let mut raw_messages: Vec<DiscordMessage> = read_json_reply(response, "read replies", "messages")?;
         raw_messages.sort_by(|a, b| compare_snowflakes(&a.id, &b.id));
         Ok(raw_messages
             .into_iter()
@@ -136,50 +128,49 @@ impl DiscordBridge {
     fn open_dm_channel(&self) -> Result<String> {
         let url = format!("{}/users/@me/channels", self.api_base);
         let payload = serde_json::json!({ "recipient_id": self.user_id });
-        let mut response = self
-            .agent
-            .post(&url)
-            .header("Authorization", &self.auth_header())
-            .header("Content-Type", "application/json")
-            .header("User-Agent", "egregore")
-            .send_json(&payload)
-            .map_err(|err| Error::Http(err.to_string()))?;
-
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Http(format!("Discord DM open failed with HTTP {status}: {body}")));
-        }
-        let channel: DiscordChannel = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Http(format!("invalid Discord DM channel JSON: {err}")))?;
+        let channel: DiscordChannel = self.post_json(&url, &payload, "DM open", "DM channel")?;
         Ok(channel.id)
     }
 
     fn post_message(&self, channel_id: &str, content: &str) -> Result<String> {
         let url = format!("{}/channels/{channel_id}/messages", self.api_base);
         let payload = serde_json::json!({ "content": content });
-        let mut response = self
+        let message: DiscordMessage = self.post_json(&url, &payload, "message post", "message")?;
+        Ok(message.id)
+    }
+
+    fn post_json<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        payload: &serde_json::Value,
+        action: &str,
+        reply_kind: &str,
+    ) -> Result<T> {
+        let response = self
             .agent
-            .post(&url)
+            .post(url)
             .header("Authorization", &self.auth_header())
             .header("Content-Type", "application/json")
             .header("User-Agent", "egregore")
-            .send_json(&payload)
+            .send_json(payload)
             .map_err(|err| Error::Http(err.to_string()))?;
-
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Http(format!("Discord message post failed with HTTP {status}: {body}")));
-        }
-        let message: DiscordMessage = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Http(format!("invalid Discord message JSON: {err}")))?;
-        Ok(message.id)
+        read_json_reply(response, action, reply_kind)
     }
+}
+
+/// Reads a successful Discord reply as JSON, naming `action` when Discord refuses it and `reply_kind` when the body
+/// does not parse.
+fn read_json_reply<T: DeserializeOwned>(
+    mut response: ureq::http::Response<ureq::Body>,
+    action: &str,
+    reply_kind: &str,
+) -> Result<T> {
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+        return Err(Error::Http(format!("Discord {action} failed with HTTP {status}: {body}")));
+    }
+    response.body_mut().read_json().map_err(|err| Error::Http(format!("invalid Discord {reply_kind} JSON: {err}")))
 }
 
 /// Formats a `divining` thread notification respecting Discord's 2000-character limit.

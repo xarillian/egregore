@@ -5,7 +5,6 @@
 mod support;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -14,9 +13,9 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, IssueReturn, Reconciler};
 use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, MirrorStore, ProjectMirrorState, RepoId};
-use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
 };
@@ -47,8 +46,6 @@ const STATUSES: [(&str, &str); 5] = [
     ("S_review", "In review"),
     ("S_done", "Done"),
 ];
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Copy)]
 enum Forge {
@@ -158,12 +155,7 @@ impl Factory {
             tracker,
             forge,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.work.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"));
         let ledger = self.ledger()?;
         let log = daemon_log_in(&self.work.path)?;
         let deps = DaemonDeps {
@@ -176,7 +168,8 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        let summary = run_pass_with(&config, &projects, &deps, reconcilers, ReadPolicy::Strict, 14, NOW)?;
+        let summary =
+            run_pass(&config, &projects, &deps, 14, NOW, &PassContext { reconcilers, ..PassContext::default() })?;
         let calls = self.server.requests().iter().skip(before).filter_map(stage_call).collect();
         Ok((summary, calls))
     }

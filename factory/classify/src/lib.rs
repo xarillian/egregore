@@ -5,5 +5,3 @@
 pub mod chorus;
 pub mod harness_vote;
 pub mod jev;
-
-pub(crate) use egregore_contracts::xdg_path;

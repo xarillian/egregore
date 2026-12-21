@@ -317,34 +317,55 @@ mod tests {
 
     #[test]
     fn dry_run_report_says_when_the_size_limit_is_off() {
+        // Setup
         let off = ReviewConfig { max_diff_lines: None, ..ReviewConfig::default() };
 
+        // Execute
         let without_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &off);
         let with_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default());
 
+        // Assert
         assert_eq!(without_limit[..2], ["Dry run.", SIZE_LIMIT_OFF]);
         assert!(!with_limit.iter().any(|line| line == SIZE_LIMIT_OFF), "{with_limit:?}");
     }
 
     #[test]
     fn dry_run_naming_no_pull_request_or_commit_reviews_the_working_tree() {
-        assert!(parse(&["--dry-run"]).expect("args").reviews_working_tree());
+        // Execute
+        let args = parse(&["--dry-run"]).expect("args");
+
+        // Assert
+        assert!(args.reviews_working_tree());
     }
 
     #[test]
     fn dry_run_naming_a_pull_request_reviews_the_pull_request() {
-        assert!(!parse(&["--dry-run", "--pr", "4"]).expect("args").reviews_working_tree());
+        // Execute
+        let args = parse(&["--dry-run", "--pr", "4"]).expect("args");
+
+        // Assert
+        assert!(!args.reviews_working_tree());
     }
 
     #[test]
     fn dry_run_naming_a_head_commit_reviews_its_pull_request() {
-        assert!(!parse(&["--dry-run", "--head-sha", "abc123"]).expect("args").reviews_working_tree());
+        // Execute
+        let args = parse(&["--dry-run", "--head-sha", "abc123"]).expect("args");
+
+        // Assert
+        assert!(!args.reviews_working_tree());
     }
 
     #[test]
     fn working_tree_flags_need_a_dry_run_without_a_pull_request() {
-        assert!(parse(&["--base", "main"]).is_err(), "--base needs --dry-run");
-        assert!(parse(&["--dry-run", "--pr", "4", "--issue", "12"]).is_err(), "--issue conflicts with --pr");
-        assert!(parse(&["--dry-run", "--ledger", "verdicts.db"]).is_err(), "a dry run records nothing");
+        // Execute
+        let base_without_dry_run = parse(&["--base", "main"]);
+        let issue_with_pr = parse(&["--dry-run", "--pr", "4", "--issue", "12"]);
+        let dry_run_with_ledger = parse(&["--dry-run", "--ledger", "verdicts.db"]);
+
+        // Assert
+        assert!(base_without_dry_run.is_err(), "--base needs --dry-run");
+        assert!(issue_with_pr.is_err(), "--issue conflicts with --pr");
+        assert!(dry_run_with_ledger.is_err(), "a dry run records nothing");
     }
 }

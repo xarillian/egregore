@@ -7,24 +7,23 @@ use std::process::ExitCode;
 use clap::Args;
 
 use egregore_contracts::xdg::runtime_socket_path;
-use egregore_contracts::{ActivityMark, HeldMessage, SwarmRuntimeState, swarm_capnp as sc};
+use egregore_contracts::{ActivityMark, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::Result;
 use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, OwnedProject, ProjectHandle};
 use egregore_factory_workflows::status::collect_status;
 use egregore_factory_workflows::time::regina_hour;
-use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{
     rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown,
 };
-use tokio::task::LocalSet;
 
 use crate::credentials::daemon_build;
 use crate::divining_adapter::DiviningSpecStore;
 use crate::projects::{ProjectScopeArgs, chosen_projects};
+use crate::rpc::call_if_live;
 use crate::wiring::{
     build_readonly_herdr_launcher, decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects,
     resolve_ledger_path,
@@ -53,21 +52,8 @@ impl RpcOrMemorySwarmState {
         Self { socket: runtime_socket_path("swarm").ok().filter(|p| p.exists()), fallback: InMemorySwarmState::new() }
     }
 
-    fn query<T, F, Fut>(&self, f: F) -> Option<T>
-    where
-        F: FnOnce(sc::swarm_service::Client) -> Fut,
-        Fut: std::future::Future<Output = egregore_contracts::error::Result<T>>,
-    {
-        let sock = self.socket.as_ref()?.clone();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-        let local = LocalSet::new();
-        local.block_on(&rt, async move {
-            let (service, task) = connect_uds::<sc::swarm_service::Client>(&sock).await.ok()?;
-            let out = f(service).await.ok();
-            task.abort();
-            drop(task.await);
-            out
-        })
+    fn query<T>(&self, op: impl AsyncFnOnce(sc::swarm_service::Client) -> Result<T>) -> Option<T> {
+        call_if_live(self.socket.as_ref()?, op).ok().flatten()
     }
 }
 
@@ -83,12 +69,12 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
         self.fallback.save_agent_activity(marks)
     }
 
-    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
+    fn replace_held_messages(&self, repo: &RepoId, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
         self.fallback.replace_held_messages(repo, held, at_epoch_secs)
     }
 
-    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>> {
-        let key = repo.to_owned();
+    fn held_messages(&self, repo: &RepoId) -> Result<Vec<(HeldMessage, u64)>> {
+        let key = repo.to_string();
         if let Some(held) = self.query(move |svc| async move { rpc_held_messages(&svc, &key).await }) {
             return Ok(held);
         }
@@ -105,8 +91,8 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
         self.fallback.is_harness_in_cooldown(harness, now_epoch_secs)
     }
 
-    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.fallback.set_harness_cooldown(harness, until_epoch_secs, reason)
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
+        self.fallback.set_harness_cooldown(harness, until_epoch_secs)
     }
 
     fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool> {
@@ -119,8 +105,8 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
         self.fallback.is_model_in_cooldown(harness, model, now_epoch_secs)
     }
 
-    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.fallback.set_model_cooldown(harness, model, until_epoch_secs, reason)
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
+        self.fallback.set_model_cooldown(harness, model, until_epoch_secs)
     }
 }
 

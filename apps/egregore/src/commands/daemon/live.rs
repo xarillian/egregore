@@ -12,7 +12,7 @@ use egregore_contracts::xdg::runtime_socket_path;
 use egregore_factory_rules::error::Result;
 use egregore_swarm_server::{rpc_recent_logs, rpc_request_shutdown};
 
-use crate::interface::with_live_daemon;
+use crate::rpc::call_if_live;
 
 /// How often `daemon log --follow` asks the daemon for new records.
 const FOLLOW_EVERY: Duration = Duration::from_secs(1);
@@ -34,9 +34,11 @@ pub(crate) struct DaemonLogArgs {
 /// Returns an error when the runtime socket path cannot be resolved or the daemon refuses the request.
 pub(crate) fn handle_stop() -> Result<ExitCode> {
     let swarm = runtime_socket_path("swarm")?;
-    let asked = with_live_daemon::<sc::swarm_service::Client, _, _, _>(&swarm, |service| async move {
-        rpc_request_shutdown(&service).await
-    })?;
+    let asked =
+        call_if_live::<sc::swarm_service::Client, _>(
+            &swarm,
+            |service| async move { rpc_request_shutdown(&service).await },
+        )?;
     let message = match asked {
         Some(()) => "Asked the daemon to stop. It finishes the step in progress first.",
         None => "No daemon is running.",
@@ -53,11 +55,11 @@ pub(crate) fn handle_stop() -> Result<ExitCode> {
 pub(crate) fn handle_log(args: &DaemonLogArgs) -> Result<ExitCode> {
     let swarm = runtime_socket_path("swarm")?;
     let (limit, follow) = (args.limit, args.follow);
-    let read = with_live_daemon::<sc::swarm_service::Client, _, _, _>(&swarm, |service| async move {
+    let read = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let records = rpc_recent_logs(&service, 0, u32::MAX).await?;
-        let after = print_records(records.iter().skip(records.len().saturating_sub(limit)))?;
+        print_records(records.iter().skip(records.len().saturating_sub(limit)))?;
         if follow {
-            follow_from(&service, after).await?;
+            follow_from(&service, newest_seq(&records, 0)).await?;
         }
         Ok(())
     })?;
@@ -76,23 +78,71 @@ async fn follow_from(service: &sc::swarm_service::Client, mut after: u64) -> io:
         let Ok(more) = rpc_recent_logs(service, after, u32::MAX).await else {
             return writeln!(io::stdout().lock(), "The daemon stopped.");
         };
-        after = print_records(more.iter())?.max(after);
+        print_records(more.iter())?;
+        after = newest_seq(&more, after);
     }
 }
 
-/// Prints `records` one per line and returns the last sequence number printed, or 0 for none.
-fn print_records<'a>(records: impl Iterator<Item = &'a LogRecord>) -> io::Result<u64> {
+/// Prints `records` one per line.
+fn print_records<'a>(records: impl Iterator<Item = &'a LogRecord>) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    let mut last = 0;
     for record in records {
         writeln!(out, "{}", line(record))?;
-        last = record.seq;
     }
-    Ok(last)
+    Ok(())
+}
+
+/// Returns the sequence number to follow on from: the newest in `records`, printed or not, or `after` when it is newer.
+fn newest_seq(records: &[LogRecord], after: u64) -> u64 {
+    records.iter().map(|record| record.seq).fold(after, u64::max)
 }
 
 /// Returns `record` as `<timestamp> <verb> <sentences>`, the form `daemon.log` keeps.
 fn line(record: &LogRecord) -> String {
     let body = if record.sentences.is_empty() { record.text.clone() } else { record.sentences.join(" ") };
     format!("{} {} {body}", record.timestamp, record.verb)
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_contracts::{LogBlock, LogRecord, LogTone};
+
+    use super::newest_seq;
+
+    fn record(seq: u64) -> LogRecord {
+        LogRecord {
+            seq,
+            timestamp: "2026-12-20T20:00:00-06:00".to_owned(),
+            verb: "pass".to_owned(),
+            text: "pass".to_owned(),
+            sentences: Vec::new(),
+            tone: LogTone::Quiet,
+            block: LogBlock::None,
+            next_pass: None,
+        }
+    }
+
+    #[test]
+    fn following_starts_after_the_newest_record_even_when_none_was_printed() {
+        // Setup
+        let records = [record(1), record(2), record(3)];
+
+        // Execute
+        let after = newest_seq(&records, 0);
+
+        // Assert
+        assert_eq!(after, 3);
+    }
+
+    #[test]
+    fn a_read_with_no_new_records_keeps_the_place_already_reached() {
+        // Setup
+        let nothing_new: [LogRecord; 0] = [];
+
+        // Execute
+        let after = newest_seq(&nothing_new, 7);
+
+        // Assert
+        assert_eq!(after, 7);
+    }
 }

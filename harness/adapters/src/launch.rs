@@ -1,9 +1,9 @@
 //! Command lines that start each harness with its prompt or system context and its heading as the terminal title.
 
-use std::fs;
 use std::path::Path;
 
 use egregore_contracts::error::Result;
+use egregore_contracts::files::write_if_changed;
 use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
 use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind, shell_quote};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
@@ -53,12 +53,8 @@ fn claude_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<String> 
         "--autocompact".to_owned(),
         COMPACT_AT_TOKENS.to_string(),
     ]);
-    if !spec.model.trim().is_empty() {
-        cmd.extend(["--model".to_owned(), spec.model.clone()]);
-    }
-    if !spec.effort.trim().is_empty() {
-        cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
-    }
+    push_flag_if_set(&mut cmd, "--model", &spec.model);
+    push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--name".to_owned(), spec.heading.clone()]);
     match &spec.prompt {
         PromptDelivery::InitialMessage(prompt) => cmd.push(prompt.clone()),
@@ -79,12 +75,8 @@ fn antigravity_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<Str
     .to_string();
     let mut cmd = start(launch, "agy");
     cmd.extend(["--mode".to_owned(), cli_mode]);
-    if !cli_model.trim().is_empty() {
-        cmd.extend(["--model".to_owned(), cli_model]);
-    }
-    if !spec.effort.trim().is_empty() {
-        cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
-    }
+    push_flag_if_set(&mut cmd, "--model", &cli_model);
+    push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--settings".to_owned(), settings]);
     if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
         cmd.extend(["--prompt-interactive".to_owned(), prompt.clone()]);
@@ -109,58 +101,35 @@ fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (Strin
     }
 }
 
+/// Returns the pi argv. A system-context prompt reaches pi through its environment's context file, so only an initial
+/// message goes on the command line.
 fn pi_command(spec: &LaunchSpec, heading_extension: &Path, launch: &LaunchEnvironment) -> Vec<String> {
-    let prompt = match &spec.prompt {
-        PromptDelivery::InitialMessage(text) => Some(text.as_str()),
-        PromptDelivery::SystemContext(_) => None,
-    };
-    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), prompt)
-}
-
-/// Returns the pi argv, passing `--model` and `--thinking` only when `model` and `effort` are set, so a blank one
-/// leaves pi on its own default. Appends `prompt` as a positional argument only when `Some`.
-fn pi_argv(
-    launch: &LaunchEnvironment,
-    heading_extension: &Path,
-    heading: &str,
-    (model, effort): (&str, &str),
-    prompt: Option<&str>,
-) -> Vec<String> {
     let mut cmd = start(launch, "pi");
     cmd.extend([
         "-e".to_owned(),
         heading_extension.display().to_string(),
         "--egregore-heading".to_owned(),
-        heading.to_owned(),
+        spec.heading.clone(),
     ]);
-    if !model.trim().is_empty() {
-        cmd.extend(["--model".to_owned(), model.to_owned()]);
-    }
-    if !effort.trim().is_empty() {
-        cmd.extend(["--thinking".to_owned(), effort.to_owned()]);
-    }
-    if let Some(prompt) = prompt {
-        cmd.push(prompt.to_owned());
+    push_flag_if_set(&mut cmd, "--model", &spec.model);
+    push_flag_if_set(&mut cmd, "--thinking", &spec.effort);
+    if let PromptDelivery::InitialMessage(prompt) = &spec.prompt {
+        cmd.push(prompt.clone());
     }
     cmd
 }
 
-/// Writes the pi heading extension under `machine`'s state directory, unless the copy there already matches.
-fn install_pi_heading_extension(machine: &Machine) -> Result<&Path> {
-    write_if_changed(&machine.pi_heading_extension, PI_HEADING_EXTENSION)?;
-    Ok(&machine.pi_heading_extension)
+/// Appends `flag value` unless `value` is blank, so a blank setting leaves the harness on its own default.
+fn push_flag_if_set(cmd: &mut Vec<String>, flag: &str, value: &str) {
+    if !value.trim().is_empty() {
+        cmd.extend([flag.to_owned(), value.to_owned()]);
+    }
 }
 
-/// Writes `content` to `path`, creating its directory, unless the file there already holds it.
-fn write_if_changed(path: &Path, content: &str) -> Result<()> {
-    if fs::read_to_string(path).is_ok_and(|existing| existing == content) {
-        return Ok(());
-    }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(path, content)?;
-    Ok(())
+/// Writes the pi heading extension under `machine`'s state directory, unless the copy there already matches.
+fn install_pi_heading_extension(machine: &Machine) -> Result<&Path> {
+    write_if_changed(&machine.pi_heading_extension, PI_HEADING_EXTENSION, None)?;
+    Ok(&machine.pi_heading_extension)
 }
 
 #[cfg(test)]
@@ -178,7 +147,7 @@ mod tests {
     use egregore_harness_env::identity::{AgentIdentityConfig, ServitorLaunch};
     use egregore_test_support::write_executable;
 
-    use super::{antigravity_command, build_command, claude_command, harness_command, pi_command, write_if_changed};
+    use super::{antigravity_command, build_command, claude_command, harness_command, pi_command};
     use crate::flag_value;
 
     fn bare() -> LaunchEnvironment {
@@ -283,12 +252,13 @@ mod tests {
 
     #[test]
     fn pi_loads_the_heading_extension_and_passes_it_the_heading_model_and_thinking() {
-        let cmd = pi_command(
-            &agent_spec(HarnessKind::Pi, "llama.cpp/qwen"),
-            Path::new("/state/egregore/pi/heading.ts"),
-            &bare(),
-        );
+        // Setup
+        let agent = agent_spec(HarnessKind::Pi, "llama.cpp/qwen");
 
+        // Execute
+        let cmd = pi_command(&agent, Path::new("/state/egregore/pi/heading.ts"), &bare());
+
+        // Assert
         assert_eq!(
             cmd,
             [
@@ -308,10 +278,13 @@ mod tests {
 
     #[test]
     fn pi_leaves_a_blank_model_and_effort_to_its_own_defaults() {
+        // Setup
         let blank = LaunchSpec { effort: " ".to_owned(), ..agent_spec(HarnessKind::Pi, "") };
 
+        // Execute
         let cmd = pi_command(&blank, Path::new("/state/egregore/pi/heading.ts"), &bare());
 
+        // Assert
         assert_eq!(
             cmd,
             ["pi", "-e", "/state/egregore/pi/heading.ts", "--egregore-heading", "(#86) Title", "Implement #86"]
@@ -320,8 +293,13 @@ mod tests {
 
     #[test]
     fn antigravity_titles_the_terminal_with_a_command_printing_the_heading() {
-        let cmd = antigravity_command(&agent_spec(HarnessKind::Antigravity, "gemini"), &bare());
+        // Setup
+        let agent = agent_spec(HarnessKind::Antigravity, "gemini");
 
+        // Execute
+        let cmd = antigravity_command(&agent, &bare());
+
+        // Assert
         let settings_at = cmd.iter().position(|arg| arg == "--settings").expect("settings flag") + 1;
         let settings: serde_json::Value = serde_json::from_str(&cmd[settings_at]).expect("settings json");
         assert_eq!(settings["title"]["type"], "command");
@@ -332,23 +310,14 @@ mod tests {
 
     #[test]
     fn a_quoted_heading_reaches_the_shell_as_one_literal_word() {
+        // Setup
         let heading = r#"(#9) Don't run $(touch pwned) or `id`; "quote" \ it"#;
 
+        // Execute
         let printed = Command::new("sh").arg("-c").arg(format!("printf '%s' {}", shell_quote(heading))).output();
 
+        // Assert
         assert_eq!(String::from_utf8_lossy(&printed.expect("sh").stdout), heading);
-    }
-
-    #[test]
-    fn installing_the_pi_extension_creates_its_directory_and_replaces_a_stale_copy() {
-        let dir = std::env::temp_dir().join(format!("egregore-pi-heading-{}", std::process::id()));
-        let path = dir.join("pi/heading.ts");
-
-        write_if_changed(&path, "stale").expect("first install");
-        write_if_changed(&path, "current").expect("second install");
-
-        assert_eq!(fs::read_to_string(&path).expect("installed"), "current");
-        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -421,10 +390,13 @@ mod tests {
 
     #[test]
     fn pi_takes_its_environment_flags_before_the_heading_extension() {
+        // Setup
         let launch = LaunchEnvironment { prefix: Vec::new(), flags: vec!["--agent-dir".to_owned(), "/env".to_owned()] };
 
+        // Execute
         let cmd = pi_command(&system_spec(HarnessKind::Pi, "", None, ""), Path::new("/state/heading.ts"), &launch);
 
+        // Assert
         assert_eq!(cmd[..4], ["pi", "--agent-dir", "/env", "-e"]);
     }
 

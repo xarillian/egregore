@@ -12,6 +12,7 @@ use egregore_factory_rules::triage::classifiers::{LINTS_DIR, ReviewClassifier, l
 use egregore_factory_rules::triage::summary::ReviewClassifierSummary;
 
 use crate::change::{WorkingChange, working_change};
+use crate::diagnose::DoctorFinding;
 use crate::triage::review::{judge, score_line};
 
 /// Tells an agent whose lints cannot run locally that the pull request need not wait for them.
@@ -124,9 +125,12 @@ pub(crate) fn judge_lints(
     judge(model, lints, serde_json::json!({ "diff": diff }), config.lint.min_probability)
 }
 
+/// Says why a project whose `[classifier].backend` is `none` cannot judge its lints.
+pub(crate) const LINTS_NEED_A_MODEL: &str = "lints need a decision model, but [classifier].backend is `none`";
+
 /// Returns the error for lints in a project whose `[classifier].backend` is `none`.
 pub(crate) fn lints_need_a_model() -> Error {
-    Error::Config("lints need a decision model, but [classifier].backend is `none`".to_owned())
+    Error::Config(LINTS_NEED_A_MODEL.to_owned())
 }
 
 /// Runs the lints against `base` before a pull request opens and shows the agent what they found, without ever refusing
@@ -180,7 +184,7 @@ fn both_failed(cause: &Error, fallback: &Error) -> Error {
 }
 
 fn nothing_to_judge(reason: &str) -> String {
-    format!("[PASS] {:<20} {reason}, so there is nothing to judge", "lints")
+    DoctorFinding::pass("lints", format!("{reason}, so there is nothing to judge")).to_string()
 }
 
 #[cfg(test)]

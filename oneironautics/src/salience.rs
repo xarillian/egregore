@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+pub use egregore_contracts::rank_weights::RankWeights;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
@@ -81,79 +82,6 @@ pub struct AttentionThread {
     pub reply_count: u32,
     pub unresolved_attachments: u32,
     pub last_activity_at: u64,
-}
-
-/// Mirror of `divining`'s 14 heuristic feed ranking weights.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RankWeights {
-    pub urgency_blocking: f64,
-    pub urgency_urgent: f64,
-    pub unresolved_attachment: f64,
-    pub author_affinity: f64,
-    pub board_affinity: f64,
-    pub reply_velocity: f64,
-    pub unresolved_mention: f64,
-    pub recency_weight: f64,
-    pub recency_half_life_secs: f64,
-    pub open_boost: f64,
-    pub skip_penalty: f64,
-    pub pin_boost: f64,
-    pub dismiss_penalty: f64,
-    pub snooze_penalty: f64,
-}
-
-impl Default for RankWeights {
-    fn default() -> Self {
-        Self {
-            urgency_blocking: 40.0,
-            urgency_urgent: 75.0,
-            unresolved_attachment: 25.0,
-            author_affinity: 4.0,
-            board_affinity: 3.0,
-            reply_velocity: 2.5,
-            unresolved_mention: 18.0,
-            recency_weight: 20.0,
-            recency_half_life_secs: 6.0 * 3600.0,
-            open_boost: 2.0,
-            skip_penalty: 1.5,
-            pin_boost: 100.0,
-            dismiss_penalty: 120.0,
-            snooze_penalty: 60.0,
-        }
-    }
-}
-
-impl RankWeights {
-    /// Checks that all weights are finite and `recency_half_life_secs` is strictly positive.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if any weight is non-finite or the half-life is non-positive.
-    pub fn validate(&self) -> Result<()> {
-        let values = [
-            self.urgency_blocking,
-            self.urgency_urgent,
-            self.unresolved_attachment,
-            self.author_affinity,
-            self.board_affinity,
-            self.reply_velocity,
-            self.unresolved_mention,
-            self.recency_weight,
-            self.recency_half_life_secs,
-            self.open_boost,
-            self.skip_penalty,
-            self.pin_boost,
-            self.dismiss_penalty,
-            self.snooze_penalty,
-        ];
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err(Error::Validation("rank weights must be finite numbers".to_owned()));
-        }
-        if self.recency_half_life_secs <= 0.0 {
-            return Err(Error::Validation("recency_half_life_secs must be greater than zero".to_owned()));
-        }
-        Ok(())
-    }
 }
 
 /// Aggregated engagement signal for a `(dimension, target)` pair.
@@ -250,6 +178,9 @@ pub fn derive_weight_proposal(
     }
 
     let step = config.max_step_fraction.clamp(0.0, 0.5);
+    // Move each weight by half the damped step.
+    let grow = 1.0 + step * 0.5;
+    let shrink = 1.0 - step * 0.5;
     let mut next = current.clone();
     let mut changes = Vec::new();
 
@@ -263,11 +194,11 @@ pub fn derive_weight_proposal(
     }
 
     if has_affinity_spread(signals, "board") {
-        let updated = round2((current.board_affinity * (1.0 + step * 0.5)).clamp(0.5, 12.0));
+        let updated = scaled(current.board_affinity, grow, 0.5, 12.0);
         record_change(&mut next.board_affinity, updated, "board_affinity", 0.1, &mut changes);
     }
     if has_affinity_spread(signals, "author") {
-        let updated = round2((current.author_affinity * (1.0 + step * 0.5)).clamp(0.5, 12.0));
+        let updated = scaled(current.author_affinity, grow, 0.5, 12.0);
         record_change(&mut next.author_affinity, updated, "author_affinity", 0.1, &mut changes);
     }
 
@@ -281,27 +212,26 @@ pub fn derive_weight_proposal(
     let snoozes = actionable.iter().filter(|e| e.kind == EngagementKind::ThreadSnoozed).count();
 
     if usize_to_f64(skips) / total_actionable > 0.45 {
-        let updated = round2((current.skip_penalty * (1.0 + step * 0.5)).clamp(0.5, 8.0));
+        let updated = scaled(current.skip_penalty, grow, 0.5, 8.0);
         record_change(&mut next.skip_penalty, updated, "skip_penalty", 0.1, &mut changes);
     }
     if usize_to_f64(opens_and_replies) / total_actionable > 0.60 {
-        let updated = round2((current.open_boost * (1.0 + step * 0.5)).clamp(0.5, 8.0));
+        let updated = scaled(current.open_boost, grow, 0.5, 8.0);
         record_change(&mut next.open_boost, updated, "open_boost", 0.1, &mut changes);
     }
     if usize_to_f64(dismissals) / total_actionable > 0.25 {
-        let updated = round2((current.dismiss_penalty * (1.0 + step * 0.5)).clamp(60.0, 200.0));
+        let updated = scaled(current.dismiss_penalty, grow, 60.0, 200.0);
         record_change(&mut next.dismiss_penalty, updated, "dismiss_penalty", 0.1, &mut changes);
     }
     if usize_to_f64(snoozes) / total_actionable > 0.20 {
-        let updated = round2((current.snooze_penalty * (1.0 + step * 0.5)).clamp(30.0, 120.0));
+        let updated = scaled(current.snooze_penalty, grow, 30.0, 120.0);
         record_change(&mut next.snooze_penalty, updated, "snooze_penalty", 0.1, &mut changes);
     }
 
     if let Some(median_age_secs) = median_engagement_age_secs(&actionable, threads) {
         if median_age_secs < 1_800 {
-            let updated_recency = round2((current.recency_weight * (1.0 + step * 0.5)).clamp(5.0, 50.0));
-            let updated_half_life =
-                (current.recency_half_life_secs * (1.0 - step * 0.5)).clamp(1_800.0, 86_400.0).round();
+            let updated_recency = scaled(current.recency_weight, grow, 5.0, 50.0);
+            let updated_half_life = (current.recency_half_life_secs * shrink).clamp(1_800.0, 86_400.0).round();
             record_change(&mut next.recency_weight, updated_recency, "recency_weight", 0.1, &mut changes);
             record_change(
                 &mut next.recency_half_life_secs,
@@ -311,8 +241,7 @@ pub fn derive_weight_proposal(
                 &mut changes,
             );
         } else if median_age_secs > 14_400 {
-            let updated_half_life =
-                (current.recency_half_life_secs * (1.0 + step * 0.5)).clamp(1_800.0, 86_400.0).round();
+            let updated_half_life = (current.recency_half_life_secs * grow).clamp(1_800.0, 86_400.0).round();
             record_change(
                 &mut next.recency_half_life_secs,
                 updated_half_life,
@@ -411,28 +340,19 @@ fn positive_ratio_for_urgency(signals: &[SalienceSignal], urgency: &str) -> Opti
 
 fn nudge_urgency(current: f64, positive_ratio: f64, step: f64, min: f64, max: f64) -> f64 {
     if positive_ratio > 0.65 {
-        round2((current * (1.0 + step * 0.5)).clamp(min, max))
+        scaled(current, 1.0 + step * 0.5, min, max)
     } else if positive_ratio < 0.35 {
-        round2((current * (1.0 - step * 0.5)).clamp(min, max))
+        scaled(current, 1.0 - step * 0.5, min, max)
     } else {
         current
     }
 }
 
 fn has_affinity_spread(signals: &[SalienceSignal], dimension: &str) -> bool {
-    let mut scores = signals.iter().filter(|s| s.dimension == dimension).map(|s| s.score);
-    let Some(first) = scores.next() else {
-        return false;
-    };
-    let mut min_score = first;
-    let mut max_score = first;
-    let mut count = 1_usize;
-    for score in scores {
-        count += 1;
-        min_score = min_score.min(score);
-        max_score = max_score.max(score);
-    }
-    count >= 2 && (max_score - min_score) >= 2.0
+    let scores = signals.iter().filter(|s| s.dimension == dimension).map(|s| s.score);
+    let (min, max) =
+        scores.fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), score| (min.min(score), max.max(score)));
+    max - min >= 2.0
 }
 
 fn median_engagement_age_secs(
@@ -461,6 +381,11 @@ fn record_change(slot: &mut f64, candidate: f64, name: &str, min_delta: f64, cha
         *slot = candidate;
         changes.push(format!("{name} {prev:.2}->{candidate:.2}"));
     }
+}
+
+/// Returns `value` times `factor`, clamped to `min..=max` and rounded to two decimals.
+fn scaled(value: f64, factor: f64, min: f64, max: f64) -> f64 {
+    round2((value * factor).clamp(min, max))
 }
 
 fn round2(value: f64) -> f64 {

@@ -12,6 +12,7 @@ use egregore_factory_rules::error::Result;
 mod agent_sockets;
 mod approvals;
 mod board_events;
+mod board_follow;
 mod board_relay;
 mod commands;
 mod credentials;
@@ -21,6 +22,7 @@ mod interface;
 mod issue_command;
 mod operator_bridge;
 mod projects;
+mod rpc;
 mod wiring;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
@@ -118,8 +120,7 @@ enum Commands {
 
 /// Renders the full CLI help text for embedding in agent prompts.
 pub(crate) fn render_cli_help() -> String {
-    let mut cmd = Cli::command();
-    cmd.render_long_help().to_string()
+    Cli::command().render_long_help().to_string()
 }
 
 fn main() -> ExitCode {
@@ -166,8 +167,11 @@ mod tests {
 
     #[test]
     fn bare_egregore_parses_workspace_invocation() {
+        // Execute
         let cli = Cli::try_parse_from(["egregore", "--config", "/tmp/c.toml", "--ledger", "/tmp/l.db"])
             .expect("bare egregore parses");
+
+        // Assert
         assert!(cli.command.is_none());
         assert_eq!(cli.config, Some(PathBuf::from("/tmp/c.toml")));
         assert_eq!(cli.ledger, Some(PathBuf::from("/tmp/l.db")));
@@ -175,19 +179,28 @@ mod tests {
 
     #[test]
     fn daemon_run_and_pause_parse() {
-        assert!(Cli::try_parse_from(["egregore", "daemon", "run"]).is_ok());
-        assert!(Cli::try_parse_from(["egregore", "daemon", "run", "--once"]).is_ok());
-        assert!(Cli::try_parse_from(["egregore", "daemon", "run", "--paused"]).is_ok());
-        assert!(Cli::try_parse_from(["egregore", "daemon", "pause"]).is_ok());
+        // Setup
+        let cases: &[&[&str]] = &[
+            &["egregore", "daemon", "run"],
+            &["egregore", "daemon", "run", "--once"],
+            &["egregore", "daemon", "run", "--paused"],
+            &["egregore", "daemon", "pause"],
+        ];
+
+        // Execute / Assert
+        for args in cases {
+            assert!(Cli::try_parse_from(*args).is_ok(), "failed to parse {args:?}");
+        }
     }
 
     #[test]
     fn noun_verb_subcommands_parse() {
-        assert!(Cli::try_parse_from(["egregore", "status"]).is_ok());
-        assert!(Cli::try_parse_from(["egregore", "graph", "--all", "--dir", "/tmp/graphs"]).is_ok());
-        assert!(Cli::try_parse_from(["egregore", "spec", "show", "7"]).is_ok());
-        assert!(
-            Cli::try_parse_from([
+        // Setup
+        let cases: &[&[&str]] = &[
+            &["egregore", "status"],
+            &["egregore", "graph", "--all", "--dir", "/tmp/graphs"],
+            &["egregore", "spec", "show", "7"],
+            &[
                 "egregore",
                 "issue",
                 "create",
@@ -197,26 +210,16 @@ mod tests {
                 "--body-file",
                 "body.md",
                 "--repo-path",
-                "."
-            ])
-            .is_ok()
-        );
-        assert!(
-            Cli::try_parse_from([
-                "egregore",
-                "pr",
-                "open",
-                "owner/repo",
-                "--title",
-                "Fix",
-                "--body-file",
-                "body.md",
-                "--head",
-                "feat/x"
-            ])
-            .is_ok()
-        );
-        assert!(Cli::try_parse_from(["egregore", "snag", "--kind", "repair", "--repo-path", ".", "bug"]).is_ok());
+                ".",
+            ],
+            &["egregore", "pr", "open", "owner/repo", "--title", "Fix", "--body-file", "body.md", "--head", "feat/x"],
+            &["egregore", "snag", "--kind", "repair", "--repo-path", ".", "bug"],
+        ];
+
+        // Execute / Assert
+        for args in cases {
+            assert!(Cli::try_parse_from(*args).is_ok(), "failed to parse {args:?}");
+        }
     }
 
     #[test]

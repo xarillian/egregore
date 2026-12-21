@@ -244,7 +244,7 @@ fn require_listed_harness(config: &DaemonConfig, entry: &RoleSlotEntry) -> Resul
 fn require_role_options(entry: &RoleSlotEntry) -> Result<()> {
     if entry.role == Role::Aeon && entry.effort.is_some() {
         return Err(Error::Config(
-            "[[role_slots]] entry for role aeon sets effort; set it in [aeon] instead".to_owned(),
+            "[[role_slots]] entry for role aeon sets effort. Set it in [aeon] instead".to_owned(),
         ));
     }
     if entry.role != Role::Aeon && entry.mode.is_some() {

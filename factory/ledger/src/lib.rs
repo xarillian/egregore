@@ -12,15 +12,15 @@ mod triage;
 #[cfg(test)]
 mod tests;
 
-use std::env;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+use egregore_contracts::xdg_path;
 use egregore_factory_rules::config::TrackerKind;
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
@@ -53,7 +53,7 @@ impl SqliteLedger {
         {
             fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path).map_err(|err| Error::Database(err.to_string()))?;
+        let conn = Connection::open(path).db()?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -64,7 +64,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().map_err(|err| Error::Database(err.to_string()))?;
+        let conn = Connection::open_in_memory().db()?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -75,23 +75,27 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Config`] if `XDG_DATA_HOME` and `HOME` are both unset.
     pub fn default_path() -> Result<PathBuf> {
-        default_xdg_ledger_path()
+        xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "the ledger")
     }
 }
 
-fn default_xdg_ledger_path() -> Result<PathBuf> {
-    if let Ok(xdg) = env::var("XDG_DATA_HOME")
-        && !xdg.is_empty()
-    {
-        return Ok(PathBuf::from(xdg).join("egregore").join("egregore.db"));
+/// Converts a SQLite failure into [`Error::Database`].
+pub(crate) trait DbResult<T> {
+    fn db(self) -> Result<T>;
+}
+
+impl<T> DbResult<T> for rusqlite::Result<T> {
+    fn db(self) -> Result<T> {
+        self.map_err(|err| Error::Database(err.to_string()))
     }
-    let home = env::var("HOME")
-        .map_err(|err| Error::Config(format!("neither XDG_DATA_HOME nor HOME is set for ledger path: {err}")))?;
-    Ok(PathBuf::from(home).join(".local").join("share").join("egregore").join("egregore.db"))
 }
 
 pub(crate) fn pr_number_param(pr_number: u64) -> Result<i64> {
     i64::try_from(pr_number).map_err(|err| Error::Database(format!("PR number out of range: {err}")))
+}
+
+pub(crate) fn pr_number_from_sql(pr_number: i64) -> Result<u64> {
+    u64::try_from(pr_number).map_err(|err| Error::Database(format!("PR number out of range: {err}")))
 }
 
 pub(crate) fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {
@@ -118,7 +122,7 @@ impl LedgerStore for SqliteLedger {
     fn record_override(&self, record: &OverrideRecord) -> Result<()> {
         self.do_record_override(record)
     }
-    fn held_classifiers_for_sha(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<Option<String>> {
+    fn held_classifiers_for_sha(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<Option<Vec<String>>> {
         self.do_held_classifiers_for_sha(repo, pr_number, head_sha)
     }
     fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>> {
@@ -133,25 +137,25 @@ impl LedgerStore for SqliteLedger {
     fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
         self.do_fingerprints(repo, tracker)
     }
-    fn ci_repair_attempts(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<u32> {
+    fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
         self.do_ci_repair_attempts(repo, pr_number, head_sha)
     }
     fn record_ci_repair_attempt(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
         workflow_name: &str,
-        failed_at: &str,
+        failed_at: u64,
     ) -> Result<u32> {
         self.do_record_ci_repair_attempt(repo, pr_number, head_sha, workflow_name, failed_at)
     }
-    fn handed_over_verdict(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>> {
+    fn handed_over_verdict(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>> {
         self.do_handed_over_verdict(repo, pr_number, head_sha)
     }
     fn record_handed_over_verdict(
         &self,
-        repo: &str,
+        repo: &RepoId,
         pr_number: u64,
         head_sha: &str,
         verdict: &StatusVerdict,
@@ -170,10 +174,10 @@ impl LedgerStore for SqliteLedger {
     fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
         self.do_record_effect(key, applied_at)
     }
-    fn applied_effects(&self, kind: &str, subject: &str) -> Result<Vec<AppliedEffect>> {
+    fn applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>> {
         self.do_applied_effects(kind, subject)
     }
-    fn count_effects(&self, kind: &str, subject: &str) -> Result<u64> {
+    fn count_effects(&self, kind: EffectKind, subject: &str) -> Result<u64> {
         self.do_count_effects(kind, subject)
     }
     fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()> {
@@ -206,7 +210,7 @@ impl LedgerStore for SqliteLedger {
     fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
         self.do_digest_snapshot(since_iso)
     }
-    fn effects_of_kind(&self, kind: &str) -> Result<Vec<RecordedEffect>> {
+    fn effects_of_kind(&self, kind: EffectKind) -> Result<Vec<RecordedEffect>> {
         self.do_effects_of_kind(kind)
     }
     fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
