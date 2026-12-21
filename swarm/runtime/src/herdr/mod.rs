@@ -226,10 +226,9 @@ impl HerdrAdapter {
             cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
         }
         let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
-        let assignments: Vec<&OsString> = board.iter().chain(self.agent_path.iter()).collect();
-        if !assignments.is_empty() {
-            cmd.arg("env").args(assignments);
-        }
+        // Incremental caches grow without bound in each agent's target directory and filled the operator's disk.
+        let not_incremental = OsString::from("CARGO_INCREMENTAL=0");
+        cmd.arg("env").args(board.iter().chain(self.agent_path.iter()).chain([&not_incremental]));
         cmd.args(agent_cmd);
         Ok(())
     }
