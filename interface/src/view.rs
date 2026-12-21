@@ -587,19 +587,20 @@ impl Canvas<'_> {
 
     /// Draws the reply being written, wrapped upward from the bottom line, so its end and the cursor stay in sight.
     fn reply_prompt(&mut self, rect: Rect, text: &str) {
-        const LABEL: &str = "reply › ";
-        let indent = width_of(LABEL);
-        let width = rect.width.saturating_sub(indent).max(1);
-        let chars: Vec<char> = format!("{text}▏").chars().collect();
-        let lines: Vec<String> = chars.chunks(usize::from(width)).map(|chunk| chunk.iter().collect()).collect();
+        let lines = prompt_lines(&format!("{text}▏"), usize::from(rect.width));
         let shown = lines.len().min(PROMPT_ROWS);
         let top = rect.y.saturating_sub(u16::try_from(shown - 1).unwrap_or(0));
-        let ground = self.look.mode.ground();
-        self.fill(Rect::new(rect.x, top.saturating_sub(1), rect.width, rect.y + 1 - top.saturating_sub(1)), ground);
-        for (row, line) in (top..).zip(&lines[lines.len() - shown..]) {
-            self.put(rect.x + indent, row, line, self.styles.bold, width);
+        let rule = top.saturating_sub(1);
+        let blank = " ".repeat(usize::from(rect.width));
+        for row in rule..=rect.y {
+            self.put(rect.x, row, &blank, self.styles.ink, rect.width);
         }
-        self.put(rect.x, top, LABEL, self.styles.quiet, indent);
+        let label_end = self.put(rect.x, rule, "reply ", self.styles.bold, rect.width);
+        let rest = rect.right().saturating_sub(label_end);
+        self.put(label_end, rule, &"─".repeat(usize::from(rest)), self.styles.quiet, rest);
+        for (row, line) in (top..).zip(lines.iter().skip(lines.len() - shown)) {
+            self.put(rect.x, row, line, self.styles.ink, rect.width);
+        }
     }
 
     fn keys(&mut self, rect: Rect, model: &Model) {
@@ -624,6 +625,26 @@ impl Canvas<'_> {
             x = self.put(x + 1, rect.y, what, self.styles.quiet, rect.right().saturating_sub(x + 1)) + 2;
         }
     }
+}
+
+/// Splits a reply being written into rows of at most `width` characters, breaking after the last space that fits and
+/// keeping every space the operator typed, so the cursor moves with each key.
+fn prompt_lines(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line: Vec<char> = Vec::new();
+    for character in text.chars() {
+        line.push(character);
+        if line.len() <= width {
+            continue;
+        }
+        let cut = line.iter().take(width).rposition(|c| *c == ' ').map_or(width, |space| space + 1);
+        let rest = line.split_off(cut);
+        lines.push(line.into_iter().collect());
+        line = rest;
+    }
+    lines.push(line.into_iter().collect());
+    lines
 }
 
 /// Returns how many replies `count` is, in words.
@@ -905,6 +926,50 @@ mod tests {
             "{oldest}"
         );
         assert!(!oldest.contains("reply number 30"), "{oldest}");
+    }
+
+    #[test]
+    fn a_reply_being_written_breaks_between_words_and_keeps_its_spaces() {
+        // Execute
+        let lines = super::prompt_lines("hello world, again ", 7);
+
+        // Assert
+        assert_eq!(lines, ["hello ", "world, ", "again "]);
+    }
+
+    #[test]
+    fn a_long_reply_clears_the_thread_under_it() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        model.open_thread = Some(BoardThreadDetail {
+            tags: Vec::new(),
+            id: "thr-1".to_owned(),
+            board_id: "general".to_owned(),
+            author_id: "aeon".to_owned(),
+            title: "Hello".to_owned(),
+            body: "x".repeat(2_000),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            last_activity_at: 0,
+            messages: Vec::new(),
+            attachments: Vec::new(),
+        });
+        model.prompt = crate::model::Prompt::Writing("word ".repeat(40));
+        let area = Rect::new(0, 0, 60, 30);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+
+        // Assert
+        let shown = text(&buf);
+        let rows: Vec<&str> = shown.lines().collect();
+        let rule = rows.iter().position(|row| row.contains("reply ─")).expect("rule");
+        assert!(rows[rule..].iter().all(|row| !row.contains('x')), "{shown}");
+        assert!(rows[rule + 1].trim_start().starts_with("word word"), "{shown}");
     }
 
     #[test]
