@@ -27,7 +27,7 @@ jobs:
     concurrency:
       group: review-triage-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || inputs.number }}
       cancel-in-progress: true
-    uses: xarillian/egregore/.github/workflows/review-triage.yml@main
+    uses: xarillian/egregore/.github/workflows/review-triage.yml@da4598ce9ad9f52e9fea14ea64952cdc0f3713d9 # main
     permissions:
       actions: read
       contents: read
@@ -38,7 +38,7 @@ jobs:
       head_sha: ${{ github.event.workflow_run.head_sha || '' }}
       event_name: ${{ github.event_name }}
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      egregore_ref: main
+      egregore_ref: da4598ce9ad9f52e9fea14ea64952cdc0f3713d9
       environment: "Triage"
     secrets:
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
