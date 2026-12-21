@@ -24,24 +24,33 @@ pub struct ApprovedChange<'a> {
 }
 
 /// What applying one approved change did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied {
     Written,
     /// The file already held the approved content, as after an earlier run that the daemon did not record.
     AlreadyThere,
+    /// The write failed after every change passed its check, as when the servitor changed the file in between. Says
+    /// why.
+    Failed(String),
 }
 
-/// Writes every change into `worktree`, or none of them: each file must still hold what the operator saw, or already
-/// hold the approved content.
+/// Checks every change against `worktree` and writes none of them if one fails its check. Each file must still hold
+/// what the operator saw, or already hold the approved content. The writes come after the checks, so a file can still
+/// change in between. That write comes back as [`Applied::Failed`], and the changes before and after it are still
+/// written.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Validation`] naming the first path that leaves the worktree, enters `.git`, crosses a symlink, is not
-/// a regular file, or changed since the request, and an I/O error if a write fails.
+/// a regular file, or changed since the request. Nothing is written then.
 pub fn apply_approved(worktree: &Path, changes: &[ApprovedChange<'_>]) -> Result<Vec<Applied>> {
     let root = open_dir(worktree)?;
     let plans = changes.iter().map(|change| plan(&root, change)).collect::<Result<Vec<_>>>()?;
-    plans.into_iter().zip(changes).map(|(plan, change)| carry_out(&root, plan, change)).collect()
+    Ok(plans
+        .into_iter()
+        .zip(changes)
+        .map(|(plan, change)| carry_out(&root, plan, change).unwrap_or_else(|err| Applied::Failed(reason(&err))))
+        .collect())
 }
 
 /// What one change needs once every file has been checked.
@@ -77,8 +86,11 @@ fn carry_out(root: &OwnedFd, plan: Plan, change: &ApprovedChange<'_>) -> Result<
         Plan::Overwrite(file) => file,
         Plan::Create => {
             let parts = parts(change.path)?;
+            // A file that appeared after the check is a change since the request.
             open_file(root, &parts, OFlags::CREATE | OFlags::EXCL)
-                .map_err(|errno| refusal(change.path, errno))?
+                .map_err(
+                    |errno| if errno == Errno::EXIST { moved_on(change.path) } else { refusal(change.path, errno) },
+                )?
                 .ok_or_else(|| moved_on(change.path))?
         }
     };
@@ -156,6 +168,11 @@ fn refusal(path: &str, errno: Errno) -> Error {
         other => io::Error::from(other).to_string(),
     };
     Error::Validation(format!("`{path}` {why}"))
+}
+
+/// Returns why a write failed, without the error kind's prefix.
+fn reason(err: &Error) -> String {
+    if let Error::Validation(why) = err { why.clone() } else { err.to_string() }
 }
 
 fn moved_on(path: &str) -> Error {

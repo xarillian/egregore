@@ -134,6 +134,7 @@ fn write_all(worktree: &std::path::Path, files: &[RequestedFile]) -> Result<Stri
         .map(|(file, applied)| match applied {
             Applied::Written => format!("Wrote the approved `{}`.", file.path),
             Applied::AlreadyThere => format!("`{}` already held the approved content.", file.path),
+            Applied::Failed(why) => format!("Did not write `{}`, because {why}.", file.path),
         })
         .collect();
     Ok(lines.join("\n"))
