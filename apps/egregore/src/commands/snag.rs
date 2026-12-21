@@ -14,7 +14,7 @@ use egregore_factory_workflows::snags::{SnagReportOutcome, report_snag};
 use egregore_swarm_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
 use crate::wiring::{
-    build_linear_tracker, build_tracker, github_adapter, linear_adapter, load_optional_daemon_config, open_ledger,
+    build_linear_tracker, build_tracker, github_adapter, linear_adapter, open_ledger, readable_machine_config,
 };
 
 #[derive(Args)]
@@ -102,7 +102,7 @@ impl SnagProject {
         };
         // A worktree of a project whose `.agents/` is untracked has no manifest of its own.
         let root = &main_checkout_root(checkout)?;
-        if !root.join(".agents").join("egregore.toml").is_file() {
+        if !ProjectConfig::manifest_path(root).is_file() {
             return Ok(SnagFiling::LedgerOnly(format!("{} has no .agents/egregore.toml", root.display())));
         }
         let config = ProjectConfig::load_from_repo(root)?;
@@ -112,7 +112,7 @@ impl SnagProject {
                 root.display()
             )),
             SnagTarget::GitHub(repo) => {
-                let machine = load_optional_daemon_config(None).ok().flatten();
+                let machine = readable_machine_config();
                 SnagFiling::reach(
                     repo.to_string(),
                     github_adapter(repo, machine.as_ref()).map(|github| -> Box<dyn IssueTracker> { Box::new(github) }),
@@ -150,7 +150,7 @@ fn linear_filing(team_key: &str, project: Option<&str>) -> SnagFiling {
     let destination = linear_destination(team_key, project);
     let tracker =
         TrackerConfig { kind: TrackerKind::Linear, team_key: Some(team_key.to_owned()), ..TrackerConfig::default() };
-    let machine = load_optional_daemon_config(None).ok().flatten();
+    let machine = readable_machine_config();
     let adapter = linear_adapter(&tracker, machine.as_ref())
         .map(|adapter| -> Box<dyn IssueTracker> { Box::new(adapter.with_project(project.map(str::to_owned))) });
     SnagFiling::reach(destination, adapter)

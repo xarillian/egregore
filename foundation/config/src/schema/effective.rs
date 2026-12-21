@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use toml_edit::{Document, Item, TableLike};
 
-use super::{KeyDoc, NAME, keys};
+use super::{KeyDoc, NAME, join, keys};
 use crate::aeon::AeonConfig;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
@@ -41,7 +41,7 @@ pub enum Source {
 ///
 /// Returns [`Error::Config`] if `text` is not TOML.
 pub fn effective(file: ConfigFile, text: &str) -> Result<Vec<Setting>> {
-    let document = Document::parse(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))?;
+    let document = parse_document(text)?;
     let docs = keys(file);
     let mut found = Vec::new();
     for doc in docs.iter().filter(|doc| is_leaf(doc, &docs)) {
@@ -60,7 +60,7 @@ pub fn effective(file: ConfigFile, text: &str) -> Result<Vec<Setting>> {
 /// Returns [`Error::Config`] if `text` does not load as a machine config.
 pub fn pools(text: &str) -> Result<Vec<Setting>> {
     let config = DaemonConfig::parse(text)?;
-    let document = Document::parse(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))?;
+    let document = parse_document(text)?;
     let mut found = Vec::new();
     for role in Role::ALL {
         if role == Role::Aeon {
@@ -84,6 +84,10 @@ pub fn pools(text: &str) -> Result<Vec<Setting>> {
         }
     }
     Ok(found)
+}
+
+fn parse_document(text: &str) -> Result<Document<&str>> {
+    Document::parse(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))
 }
 
 /// Returns the aeon's model chain, which its `[[role_slots]]` entries set or the default chain fills.
@@ -273,10 +277,6 @@ fn line_of(text: &str, span: Option<Range<usize>>) -> Source {
         Some(before) => Source::Line(before.matches('\n').count() + 1),
         None => Source::Default,
     }
-}
-
-fn join(path: &str, segment: &str) -> String {
-    if path.is_empty() { segment.to_owned() } else { format!("{path}.{segment}") }
 }
 
 fn bare_or_quoted(name: &str) -> String {

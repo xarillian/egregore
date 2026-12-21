@@ -23,7 +23,7 @@ impl CodeForge for GitHubAdapter {
         match &self.auth {
             GitHubAuth::App(provider) => Ok(AuthenticatedActor { login: provider.bot_login()?, is_bot: true }),
             GitHubAuth::Static(_) => {
-                let user: RestAuthenticatedUser = self.rest_json("GET", "/user", Option::<&()>::None)?;
+                let user: RestAuthenticatedUser = self.rest_get("/user")?;
                 Ok(AuthenticatedActor { login: user.login, is_bot: user.kind.eq_ignore_ascii_case("Bot") })
             }
         }
@@ -34,8 +34,8 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
-        let path = format!("/repos/{}/{}/pulls/{number}", self.repo.owner, self.repo.name);
-        let raw: RestPullRequest = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let path = format!("{}/pulls/{number}", self.repo_path());
+        let raw: RestPullRequest = self.rest_get(&path)?;
         let origin = raw.origin();
         Ok(PullRequest {
             node_id: raw.node_id,
@@ -54,28 +54,28 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
-        let commit_path = format!("/repos/{}/{}/commits/{sha}/pulls", self.repo.owner, self.repo.name);
-        let associated: Result<Vec<RestPrSummary>> = self.rest_json("GET", &commit_path, Option::<&()>::None);
+        let commit_path = format!("{}/commits/{sha}/pulls", self.repo_path());
+        let associated: Result<Vec<RestPrSummary>> = self.rest_get(&commit_path);
         if let Ok(prs) = associated
             && let Some(found) = prs.into_iter().find(|pr| pr.state == "open" && pr.head.sha == sha)
         {
             return Ok(Some(found.number));
         }
 
-        let open_path = format!("/repos/{}/{}/pulls?state=open&per_page=100", self.repo.owner, self.repo.name);
-        let open_prs: Vec<RestPrSummary> = self.rest_json("GET", &open_path, Option::<&()>::None)?;
+        let open_path = format!("{}/pulls?state=open&per_page=100", self.repo_path());
+        let open_prs: Vec<RestPrSummary> = self.rest_get(&open_path)?;
         Ok(open_prs.into_iter().find(|pr| pr.head.sha == sha).map(|pr| pr.number))
     }
 
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
-        let path = format!("/repos/{}/{}/pulls/{number}/reviews?per_page=100", self.repo.owner, self.repo.name);
-        let raw: Vec<RestPrReview> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let path = format!("{}/pulls/{number}/reviews?per_page=100", self.repo_path());
+        let raw: Vec<RestPrReview> = self.rest_get(&path)?;
         Ok(raw.into_iter().map(|r| PrReview { author: r.user.login, state: r.state, commit_id: r.commit_id }).collect())
     }
 
     fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
-        let path = format!("/repos/{}/{}/issues/{number}/events?per_page=100", self.repo.owner, self.repo.name);
-        let raw: Vec<RestIssueEvent> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let path = format!("{}/issues/{number}/events?per_page=100", self.repo_path());
+        let raw: Vec<RestIssueEvent> = self.rest_get(&path)?;
         Ok(raw
             .into_iter()
             .map(|e| IssueEvent {
@@ -88,11 +88,8 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>> {
-        let path = format!(
-            "/repos/{}/{}/actions/runs?head_sha={sha}&event=pull_request&per_page=50",
-            self.repo.owner, self.repo.name
-        );
-        let raw: RestWorkflowRuns = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&per_page=50", self.repo_path());
+        let raw: RestWorkflowRuns = self.rest_get(&path)?;
         Ok(raw
             .workflow_runs
             .into_iter()
@@ -102,8 +99,8 @@ impl CodeForge for GitHubAdapter {
 
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let encoded = crate::http::encode_path_segment(branch);
-        let path = format!("/repos/{}/{}/actions/runs?branch={encoded}&per_page=20", self.repo.owner, self.repo.name);
-        let raw: RestWorkflowRuns = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let path = format!("{}/actions/runs?branch={encoded}&per_page=20", self.repo_path());
+        let raw: RestWorkflowRuns = self.rest_get(&path)?;
         let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.conclusion.is_some());
         Ok(latest_ci.filter(|run| run.conclusion.as_deref() != Some("success")).map(|run| run.html_url))
     }
@@ -135,7 +132,7 @@ impl CodeForge for GitHubAdapter {
 
     fn failed_job_logs(&self, run_id: u64) -> Result<Vec<JobLog>> {
         let jobs_path = format!("{}/actions/runs/{run_id}/jobs?per_page=100", self.repo_path());
-        let jobs: RestRunJobs = self.rest_json("GET", &jobs_path, Option::<&()>::None)?;
+        let jobs: RestRunJobs = self.rest_get(&jobs_path)?;
         let mut logs = Vec::new();
         for job in jobs.jobs {
             if !matches!(job.conclusion.as_deref(), Some("failure" | "timed_out")) {
@@ -181,7 +178,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
-        let path = format!("/repos/{}/{}/pulls/{number}", self.repo.owner, self.repo.name);
+        let path = format!("{}/pulls/{number}", self.repo_path());
         let payload = serde_json::json!({ "base": base });
         let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&payload))?;
         Ok(())
@@ -189,26 +186,26 @@ impl CodeForge for GitHubAdapter {
 
     fn branch_head_sha(&self, branch: &str) -> Result<String> {
         let path = format!("{}/branches/{}", self.repo_path(), crate::http::encode_path_segment(branch));
-        let branch: RestBranchHead = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let branch: RestBranchHead = self.rest_get(&path)?;
         Ok(branch.commit.sha)
     }
 
     fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool> {
         let path = format!("{}/compare/{ancestor}...{descendant}", self.repo_path());
-        let comparison: RestComparison = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let comparison: RestComparison = self.rest_get(&path)?;
         Ok(comparison.behind_by == 0)
     }
 
     fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/merge", self.repo_path());
         let payload = serde_json::json!({ "sha": head_sha, "merge_method": rest_merge_method(method) });
-        self.put_head_guarded_path(&path, &payload, Some(409))
+        self.put_head_guarded(&path, &payload, Some(409))
     }
 
     fn update_pull_request_branch(&self, number: u64, expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/update-branch", self.repo_path());
         let payload = serde_json::json!({ "expected_head_sha": expected_head_sha });
-        self.put_head_guarded_path(&path, &payload, Some(422))
+        self.put_head_guarded(&path, &payload, Some(422))
     }
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
@@ -301,8 +298,8 @@ impl CodeForge for GitHubAdapter {
 
     fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
         // The plural endpoint returns statuses newest-first with creator metadata; the singular `/status` omits creator.
-        let path = format!("/repos/{}/{}/commits/{sha}/statuses?per_page=100", self.repo.owner, self.repo.name);
-        let statuses: Vec<RestCommitStatus> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let path = format!("{}/commits/{sha}/statuses?per_page=100", self.repo_path());
+        let statuses: Vec<RestCommitStatus> = self.rest_get(&path)?;
         statuses
             .into_iter()
             .find(|status| status.context == context)
@@ -311,11 +308,8 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
-        let path = format!(
-            "/repos/{}/{}/pulls?state=closed&sort=updated&direction=desc&per_page=50",
-            self.repo.owner, self.repo.name
-        );
-        let closed: Vec<RestClosedPr> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let path = format!("{}/pulls?state=closed&sort=updated&direction=desc&per_page=50", self.repo_path());
+        let closed: Vec<RestClosedPr> = self.rest_get(&path)?;
         Ok(closed
             .into_iter()
             .filter_map(|pr| {
@@ -333,7 +327,7 @@ impl CodeForge for GitHubAdapter {
             .collect())
     }
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
-        let path = format!("/repos/{}/{}/pulls", self.repo.owner, self.repo.name);
+        let path = format!("{}/pulls", self.repo_path());
         let payload = serde_json::json!({
             "title": draft.title,
             "body": draft.body,
@@ -345,7 +339,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
-        let path = format!("/repos/{}/{}/statuses/{}", self.repo.owner, self.repo.name, request.sha);
+        let path = format!("{}/statuses/{}", self.repo_path(), request.sha);
         let state = match request.conclusion {
             CheckConclusion::Success => "success",
             CheckConclusion::ActionRequired => "failure",
@@ -362,8 +356,8 @@ impl CodeForge for GitHubAdapter {
 
     fn branch_rulesets(&self, branch: &str) -> Result<Vec<BranchRuleset>> {
         let encoded = crate::http::encode_path_segment(branch);
-        let path = format!("/repos/{}/{}/rules/branches/{encoded}?per_page=100", self.repo.owner, self.repo.name);
-        let rules: Vec<RestBranchRule> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let path = format!("{}/rules/branches/{encoded}?per_page=100", self.repo_path());
+        let rules: Vec<RestBranchRule> = self.rest_get(&path)?;
         let mut ids: Vec<u64> = rules
             .into_iter()
             .filter(|rule| rule.ruleset_source_type == "Repository")
@@ -381,7 +375,7 @@ impl CodeForge for GitHubAdapter {
         if !bypass_actors.iter().any(RestBypassActor::is_repository_admin) {
             bypass_actors.push(RestBypassActor::repository_admin());
         }
-        let path = format!("/repos/{}/{}/rulesets/{ruleset_id}", self.repo.owner, self.repo.name);
+        let path = format!("{}/rulesets/{ruleset_id}", self.repo_path());
         let payload = serde_json::json!({ "rules": ruleset.rules, "bypass_actors": bypass_actors });
         let _: serde_json::Value = self.rest_json("PUT", &path, Some(&payload))?;
         Ok(())
@@ -390,7 +384,7 @@ impl CodeForge for GitHubAdapter {
     fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<String> {
         let mut rules = Vec::new();
         require_check(&mut rules, check)?;
-        let path = format!("/repos/{}/{}/rulesets", self.repo.owner, self.repo.name);
+        let path = format!("{}/rulesets", self.repo_path());
         let payload = serde_json::json!({
             "name": name,
             "target": "branch",
@@ -405,7 +399,7 @@ impl CodeForge for GitHubAdapter {
 
     fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>> {
         let encoded = crate::http::encode_path_segment(environment);
-        let path = format!("/repos/{}/{}/environments/{encoded}/secrets?per_page=100", self.repo.owner, self.repo.name);
+        let path = format!("{}/environments/{encoded}/secrets?per_page=100", self.repo_path());
         let listing: Option<RestEnvironmentSecrets> = self.rest_get_optional(&path)?;
         Ok(listing.map(|listing| listing.secrets.into_iter().map(|secret| secret.name).collect()))
     }
@@ -423,12 +417,12 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
-        let path = format!("/repos/{}/{}/labels?per_page=100", self.repo.owner, self.repo.name);
-        self.rest_json("GET", &path, Option::<&()>::None)
+        let path = format!("{}/labels?per_page=100", self.repo_path());
+        self.rest_get(&path)
     }
 
     fn create_label(&self, spec: LabelSpec) -> Result<()> {
-        let path = format!("/repos/{}/{}/labels", self.repo.owner, self.repo.name);
+        let path = format!("{}/labels", self.repo_path());
         let payload = serde_json::json!({
             "name": spec.name,
             "color": spec.color,
@@ -440,7 +434,7 @@ impl CodeForge for GitHubAdapter {
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {
         let encoded = crate::http::encode_path_segment(&spec.name);
-        let path = format!("/repos/{}/{}/labels/{encoded}", self.repo.owner, self.repo.name);
+        let path = format!("{}/labels/{encoded}", self.repo_path());
         let payload = serde_json::json!({
             "new_name": spec.name,
             "color": spec.color,

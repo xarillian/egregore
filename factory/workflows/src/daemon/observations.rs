@@ -36,7 +36,7 @@ fn log_project(log: &dyn DaemonLog, project: &ProjectDiff) -> Result<()> {
             // A pull request seen for the first time has no earlier CI state to compare against.
             CiBaseline::Unseen => continue,
             CiBaseline::OtherHead => None,
-            CiBaseline::Head(key) => Some(key.as_str()),
+            CiBaseline::Head(key) => Some(key),
         };
         log.record(&DaemonEvent::CiChanged { repo, change, previous })?;
     }
@@ -54,7 +54,7 @@ mod tests {
     use std::sync::Mutex;
 
     use egregore_factory_rules::daemon::world::{CiBaseline, PrCiChange, PrHeadMoved, PrOpened};
-    use egregore_factory_rules::ports::{HeadCi, RepoId};
+    use egregore_factory_rules::ports::{CiSummary, HeadCi, RepoId};
 
     use super::*;
 
@@ -133,8 +133,11 @@ mod tests {
 
     #[test]
     fn a_ci_change_on_the_same_head_keeps_its_was_clause() {
-        let lines =
-            logged(&project_diff(Vec::new(), Vec::new(), vec![ci_change(CiBaseline::Head("failed".to_owned()))]));
+        let lines = logged(&project_diff(
+            Vec::new(),
+            Vec::new(),
+            vec![ci_change(CiBaseline::Head(CiSummary::Failed { run_url: "https://ci.example/runs/1".to_owned() }))],
+        ));
 
         assert!(lines[0].ends_with("is now passed (was failed)."), "{lines:?}");
     }

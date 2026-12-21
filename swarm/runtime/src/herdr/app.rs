@@ -121,6 +121,7 @@ mod tests {
 
     #[test]
     fn a_tab_named_only_by_its_position_counts_as_unnamed() {
+        // Execute / Assert
         assert!(tab("12").has_positional_name());
         assert!(!tab("fix login").has_positional_name());
         assert!(!tab("hndvrycm").has_positional_name());
@@ -133,10 +134,12 @@ mod tests {
 
     #[test]
     fn a_failure_reads_the_app_error_then_stderr_then_the_exit_status() {
+        // Setup
         let refused = failed(1, "{\n  \"error\": \"no tab \\\"tb1\\\"\"\n}\n", "");
         let closed = failed(2, "", "herdr-app: no Herdr window at /h/herdr-app.sock\n");
         let silent = failed(3, "", "");
 
+        // Execute / Assert
         assert_eq!(failure_reason(&refused), "no tab \"tb1\"");
         assert_eq!(failure_reason(&closed), "herdr-app: no Herdr window at /h/herdr-app.sock");
         assert_eq!(failure_reason(&silent), "herdr-app exited with exit status: 3");
@@ -144,10 +147,13 @@ mod tests {
 
     #[test]
     fn parses_live_herdr_app_ls_json_schema() {
+        // Setup
         let ls_json = r#"{"spaces":[{"id":"sp9a","name":"~","folder":"/tmp","machine":null,"active":false,"tabs":[{"id":"tbc4","name":"1","active":false,"settled":false,"terminals":[{"terminal":"t6x","pane":"p73","status":null,"app":null,"name":null,"sub_agents":[]}]},{"id":"tb-egregore-hndvrycm-1","name":"hndvrycm","active":true,"settled":false,"terminals":[]}]}]}"#;
 
+        // Execute
         let listing: AppListing = serde_json::from_str(ls_json).expect("herdr-app ls schema");
 
+        // Assert
         let tabs: Vec<(&str, &str)> =
             listing.spaces[0].tabs.iter().map(|tab| (tab.id.as_str(), tab.name.as_str())).collect();
         assert_eq!(tabs, [("tbc4", "1"), ("tb-egregore-hndvrycm-1", "hndvrycm")]);

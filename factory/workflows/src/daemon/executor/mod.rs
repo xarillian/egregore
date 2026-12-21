@@ -4,14 +4,14 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::effect::{Effect, Intent, PriorApproval};
+use egregore_factory_rules::daemon::effect::{Effect, Intent};
 use egregore_factory_rules::daemon::reconciler::Reconciler;
 use egregore_factory_rules::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, RepoId};
 
-use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
+use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 
 mod forge_effects;
 mod launch;
@@ -44,17 +44,6 @@ enum Applied {
     Paused,
 }
 
-struct Failure {
-    call: &'static str,
-    error: Error,
-}
-
-type Outcome<T> = std::result::Result<T, Failure>;
-
-fn attempt<T>(call: &'static str, result: Result<T>) -> Outcome<T> {
-    result.map_err(|error| Failure { call, error })
-}
-
 type Scope = (&'static str, RepoId);
 
 impl Executor<'_> {
@@ -69,7 +58,6 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Result<(PassOverlay, BTreeSet<RepoId>)> {
         let mut skipped_scopes = BTreeSet::new();
-        let mut skipped_repos = BTreeSet::new();
 
         'reconcilers: for reconciler in reconcilers {
             let max_attempts = self.config.harnesses.len();
@@ -91,9 +79,7 @@ impl Executor<'_> {
             }
         }
 
-        for (_, repo) in skipped_scopes {
-            skipped_repos.insert(repo);
-        }
+        let skipped_repos = skipped_scopes.into_iter().map(|(_, repo)| repo).collect();
         Ok((overlay, skipped_repos))
     }
 
@@ -158,8 +144,8 @@ impl Executor<'_> {
                 Applied::Done
             }
             Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
-            Effect::MessageAgent { terminal, message, purpose } => {
-                self.message_agent(terminal, message, purpose, snapshot, overlay, summary)?
+            Effect::MessageAgent { terminal, purpose } => {
+                self.message_agent(terminal, purpose, snapshot, overlay, summary)?
             }
             Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,
             Effect::RemoveIssueLabels { issue_id, labels } => {
@@ -191,9 +177,8 @@ impl Executor<'_> {
             Effect::MergePullRequest { pr_number, head_sha, method, basis } => {
                 self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method, *basis)?
             }
-            Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip, was_approved } => {
-                let prior = if *was_approved { PriorApproval::Maintainer } else { PriorApproval::None };
-                self.update_branch(&intent.repo, *pr_number, head_sha, default_tip, prior)?
+            Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip, prior_approval } => {
+                self.update_branch(&intent.repo, *pr_number, head_sha, default_tip, *prior_approval)?
             }
             Effect::NotifyReapprovalNeeded { pr_number, old_head_sha, new_head_sha } => {
                 self.notify_reapproval_needed(&intent.repo, *pr_number, old_head_sha, new_head_sha)?
@@ -210,16 +195,16 @@ impl Executor<'_> {
         Ok(applied)
     }
 
-    pub(self) fn project(&self, repo: &RepoId) -> Outcome<&ProjectHandle<'_>> {
+    fn project(&self, repo: &RepoId) -> Outcome<&ProjectHandle<'_>> {
         let unknown = || Error::Config(format!("{repo} is not a project this pass polls"));
         attempt("find project", self.projects.iter().find(|project| &project.repo == repo).ok_or_else(unknown))
     }
 
-    pub(self) fn cargo_target_dir(&self, project: &ProjectHandle<'_>) -> Option<PathBuf> {
+    fn cargo_target_dir(&self, project: &ProjectHandle<'_>) -> Option<PathBuf> {
         project.config.worktree.shared_target_dir.then(|| self.deps.worktrees.shared_target_dir(&project.path))
     }
 
-    pub(self) fn log(&self, event: &DaemonEvent<'_>) -> Outcome<()> {
+    fn log(&self, event: &DaemonEvent<'_>) -> Outcome<()> {
         attempt("write daemon log", self.deps.log.record(event))
     }
 }
@@ -331,7 +316,7 @@ mod tests {
         let without_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &[], AeonPresence::Absent);
 
         // Assert
-        assert!(with_logs.contains("## Failed job logs"), "{with_logs}");
+        assert!(with_logs.contains("Failed run: https://ci.example/1\n\n## Failed job logs"), "{with_logs}");
         assert!(with_logs.contains("### test\n\n````text\n```rs\npanic!(\"{{decisions}}\")\n```\n````"), "{with_logs}");
         assert!(with_logs.contains("### clippy\n\n```text\nerror: unused variable\n```"), "{with_logs}");
         assert!(!without_logs.contains("Failed job logs"), "{without_logs}");

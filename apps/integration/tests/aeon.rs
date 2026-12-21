@@ -20,7 +20,6 @@ use egregore_factory_workflows::daemon::{
     DaemonDeps, PassContext, ProjectHandle, count_active_runs, run_once_with_context, run_pass_with_context,
 };
 use egregore_factory_workflows::spec::SpecDesk;
-use egregore_harness_env::environment::Machine;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
@@ -101,15 +100,10 @@ fn launch_aeon_with_config(
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
     let config = ProjectConfig::load_from_repo(&work.path)?;
     let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &adapter, forge: &adapter }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(Arc::new(
-        support::TestHarnessBuilder::default()
-            .with_machine(Machine::new(&work.path.join("home"), &work.path.join("xdg-state"))),
-    ));
+    let launcher = support::fake_hc_launcher_with(
+        &work.path.join("fake_hc.sh"),
+        support::TestHarnessBuilder::default().with_machine_under(&work.path),
+    );
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -254,12 +248,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     let projects =
         [ProjectHandle { repo, path: work.path.clone(), config: project_cfg, tracker: &adapter, forge: &adapter }];
 
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -341,15 +330,10 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
     .expect("fake hc");
 
     let cfg = DaemonConfig::parse("[aeon]\n").expect("default chain");
-    let launcher = HerdrAdapter::with_bin(
-        temp.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(Arc::new(
-        support::TestHarnessBuilder::default()
-            .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state"))),
-    ));
+    let launcher = support::fake_hc_launcher_with(
+        &temp.path.join("fake_hc.sh"),
+        support::TestHarnessBuilder::default().with_machine_under(&temp.path),
+    );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -396,12 +380,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         ),
     )
     .expect("pre hc");
-    let pre_launcher = HerdrAdapter::with_bin(
-        pre_cooled_dir.join("pre_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let pre_launcher = support::fake_hc_launcher(&pre_cooled_dir.join("pre_hc.sh"));
     let pre_ledger = SqliteLedger::open_in_memory().expect("pre ledger");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -435,7 +414,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         Duration::from_millis(60),
         Duration::from_millis(15),
     )
-    .with_command_builder(support::default_harness_builder());
+    .with_command_builder(Arc::new(support::TestHarnessBuilder::default()));
     let slow_ledger = SqliteLedger::open_in_memory().expect("slow ledger");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -476,15 +455,10 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
          [[role_slots]]\nrole = \"aeon\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
     )
     .expect("cfg");
-    let launcher = HerdrAdapter::with_bin(
-        temp.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(Arc::new(
-        support::TestHarnessBuilder::default()
-            .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state"))),
-    ));
+    let launcher = support::fake_hc_launcher_with(
+        &temp.path.join("fake_hc.sh"),
+        support::TestHarnessBuilder::default().with_machine_under(&temp.path),
+    );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -613,12 +587,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         work.path.display()
     ))
     .expect("cfg");
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let specs = MemorySpecStore::new();
     let log = daemon_log_in(&work.path).expect("log");
@@ -738,12 +707,7 @@ fn watch_hc(temp: &TempRepo, at_start: &AeonAtStart) -> std::io::Result<HerdrAda
              kill|rm) exit 0 ;;\nesac\n"
         ),
     )?;
-    Ok(HerdrAdapter::with_bin(
-        temp.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(support::default_harness_builder()))
+    Ok(support::fake_hc_launcher(&temp.path.join("fake_hc.sh")))
 }
 
 fn watch_prompts_sent(temp: &TempRepo) -> usize {
@@ -879,15 +843,10 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         ),
     )
     .expect("fake hc");
-    let launcher = HerdrAdapter::with_bin(
-        temp.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(Arc::new(
-        support::TestHarnessBuilder::default()
-            .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state"))),
-    ));
+    let launcher = support::fake_hc_launcher_with(
+        &temp.path.join("fake_hc.sh"),
+        support::TestHarnessBuilder::default().with_machine_under(&temp.path),
+    );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();

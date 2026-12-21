@@ -241,17 +241,10 @@ impl oc::memory_reader::Server for MemoryReaderServer {
         let project = opt_text(p.get_project()?)?;
         let since = opt_text(p.get_since()?)?;
         let limit = usize::try_from(p.get_limit()).unwrap_or(usize::MAX);
-        let sessions = self
-            .handle
-            .call(|reply| MemoryCommand::ListSessions { project, since, limit, reply })
-            .await
-            .map_err(|e| capnp_err(&e))?;
-        let len = u32::try_from(sessions.len()).unwrap_or(u32::MAX);
-        let mut out = results.get().init_sessions(len);
-        for (idx, s) in sessions.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_session(out.reborrow().get(i), s);
-            }
+        let sessions = self.handle.call(|reply| MemoryCommand::ListSessions { project, since, limit, reply }).await?;
+        let mut out = results.get().init_sessions(list_len(sessions.len()));
+        for (i, s) in (0_u32..).zip(&sessions) {
+            write_session(out.reborrow().get(i), s);
         }
         Ok(())
     }
@@ -262,7 +255,7 @@ impl oc::memory_reader::Server for MemoryReaderServer {
         mut results: oc::memory_reader::ReadNoteResults,
     ) -> capnp::Result<()> {
         let note_id = params.get()?.get_note_id();
-        match self.handle.call(|reply| MemoryCommand::ReadNote { note_id, reply }).await.map_err(|e| capnp_err(&e))? {
+        match self.handle.call(|reply| MemoryCommand::ReadNote { note_id, reply }).await? {
             Some(note) => {
                 let mut res = results.get();
                 res.set_found(true);
@@ -282,17 +275,10 @@ impl oc::memory_reader::Server for MemoryReaderServer {
         let project = p.get_project()?.to_str()?.to_owned();
         let now_iso = p.get_now_iso()?.to_str()?.to_owned();
         let limit = usize::try_from(p.get_limit()).unwrap_or(usize::MAX);
-        let notes = self
-            .handle
-            .call(|reply| MemoryCommand::PinnedNotes { project, now_iso, limit, reply })
-            .await
-            .map_err(|e| capnp_err(&e))?;
-        let len = u32::try_from(notes.len()).unwrap_or(u32::MAX);
-        let mut out = results.get().init_notes(len);
-        for (idx, n) in notes.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_pinned_note(out.reborrow().get(i), n);
-            }
+        let notes = self.handle.call(|reply| MemoryCommand::PinnedNotes { project, now_iso, limit, reply }).await?;
+        let mut out = results.get().init_notes(list_len(notes.len()));
+        for (i, n) in (0_u32..).zip(&notes) {
+            write_pinned_note(out.reborrow().get(i), n);
         }
         Ok(())
     }
@@ -305,17 +291,10 @@ impl oc::memory_reader::Server for MemoryReaderServer {
         let p = params.get()?;
         let dimension = opt_text(p.get_dimension()?)?;
         let limit = usize::try_from(p.get_limit()).unwrap_or(usize::MAX);
-        let signals = self
-            .handle
-            .call(|reply| MemoryCommand::SalienceSignals { dimension, limit, reply })
-            .await
-            .map_err(|e| capnp_err(&e))?;
-        let len = u32::try_from(signals.len()).unwrap_or(u32::MAX);
-        let mut out = results.get().init_signals(len);
-        for (idx, s) in signals.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_salience_signal(out.reborrow().get(i), s);
-            }
+        let signals = self.handle.call(|reply| MemoryCommand::SalienceSignals { dimension, limit, reply }).await?;
+        let mut out = results.get().init_signals(list_len(signals.len()));
+        for (i, s) in (0_u32..).zip(&signals) {
+            write_salience_signal(out.reborrow().get(i), s);
         }
         Ok(())
     }
@@ -326,17 +305,10 @@ impl oc::memory_reader::Server for MemoryReaderServer {
         mut results: oc::memory_reader::RecentDreamRunsResults,
     ) -> capnp::Result<()> {
         let limit = usize::try_from(params.get()?.get_limit()).unwrap_or(usize::MAX);
-        let runs = self
-            .handle
-            .call(|reply| MemoryCommand::RecentDreamRuns { limit, reply })
-            .await
-            .map_err(|e| capnp_err(&e))?;
-        let len = u32::try_from(runs.len()).unwrap_or(u32::MAX);
-        let mut out = results.get().init_runs(len);
-        for (idx, r) in runs.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_dream_run(out.reborrow().get(i), r);
-            }
+        let runs = self.handle.call(|reply| MemoryCommand::RecentDreamRuns { limit, reply }).await?;
+        let mut out = results.get().init_runs(list_len(runs.len()));
+        for (i, r) in (0_u32..).zip(&runs) {
+            write_dream_run(out.reborrow().get(i), r);
         }
         Ok(())
     }
@@ -355,18 +327,14 @@ impl oc::note_writer::Server for NoteWriterServer {
         let p = params.get()?;
         let project = p.get_project()?.to_str()?.to_owned();
         let note = p.get_note()?.to_str()?.to_owned();
-        let mut sources = Vec::new();
-        for id in p.get_sources()? {
-            sources.push(id);
-        }
+        let sources = p.get_sources()?.iter().collect();
         let supersedes_id = p.get_has_supersedes_id().then_some(p.get_supersedes_id());
         let session_id = opt_text(p.get_session_id()?)?;
         let at = p.get_at()?.to_str()?.to_owned();
         let saved = self
             .handle
             .call(|reply| MemoryCommand::WriteNote { project, note, sources, supersedes_id, session_id, at, reply })
-            .await
-            .map_err(|e| capnp_err(&e))?;
+            .await?;
         write_note_record(results.get().init_written(), &saved);
         Ok(())
     }
@@ -381,11 +349,8 @@ impl oc::note_writer::Server for NoteWriterServer {
         let pinned_at = p.get_pinned_at()?.to_str()?.to_owned();
         let expires_at = if p.get_has_expires_at() { Some(p.get_expires_at()?.to_str()?.to_owned()) } else { None };
         let now_iso = p.get_now_iso()?.to_str()?.to_owned();
-        let pinned = self
-            .handle
-            .call(|reply| MemoryCommand::PinNote { note_id, pinned_at, expires_at, now_iso, reply })
-            .await
-            .map_err(|e| capnp_err(&e))?;
+        let pinned =
+            self.handle.call(|reply| MemoryCommand::PinNote { note_id, pinned_at, expires_at, now_iso, reply }).await?;
         write_note_record(results.get().init_note(), &pinned);
         Ok(())
     }
@@ -396,8 +361,7 @@ impl oc::note_writer::Server for NoteWriterServer {
         mut results: oc::note_writer::ForgetNoteResults,
     ) -> capnp::Result<()> {
         let note_id = params.get()?.get_note_id();
-        let forgot =
-            self.handle.call(|reply| MemoryCommand::ForgetNote { note_id, reply }).await.map_err(|e| capnp_err(&e))?;
+        let forgot = self.handle.call(|reply| MemoryCommand::ForgetNote { note_id, reply }).await?;
         results.get().set_forgot(forgot);
         Ok(())
     }
@@ -414,14 +378,10 @@ impl oc::token_usage_reader::Server for TokenUsageReaderServer {
         mut results: oc::token_usage_reader::UsageByRoleResults,
     ) -> capnp::Result<()> {
         let project = opt_text(params.get()?.get_project()?)?;
-        let rows =
-            self.handle.call(|reply| MemoryCommand::UsageByRole { project, reply }).await.map_err(|e| capnp_err(&e))?;
-        let len = u32::try_from(rows.len()).unwrap_or(u32::MAX);
-        let mut out = results.get().init_rows(len);
-        for (idx, r) in rows.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_role_usage(out.reborrow().get(i), r);
-            }
+        let rows = self.handle.call(|reply| MemoryCommand::UsageByRole { project, reply }).await?;
+        let mut out = results.get().init_rows(list_len(rows.len()));
+        for (i, r) in (0_u32..).zip(&rows) {
+            write_role_usage(out.reborrow().get(i), r);
         }
         Ok(())
     }
@@ -434,17 +394,10 @@ impl oc::token_usage_reader::Server for TokenUsageReaderServer {
         let p = params.get()?;
         let project = opt_text(p.get_project()?)?;
         let limit = usize::try_from(p.get_limit()).unwrap_or(usize::MAX);
-        let rows = self
-            .handle
-            .call(|reply| MemoryCommand::SessionContexts { project, limit, reply })
-            .await
-            .map_err(|e| capnp_err(&e))?;
-        let len = u32::try_from(rows.len()).unwrap_or(u32::MAX);
-        let mut out = results.get().init_rows(len);
-        for (idx, r) in rows.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_session_context(out.reborrow().get(i), r);
-            }
+        let rows = self.handle.call(|reply| MemoryCommand::SessionContexts { project, limit, reply }).await?;
+        let mut out = results.get().init_rows(list_len(rows.len()));
+        for (i, r) in (0_u32..).zip(&rows) {
+            write_session_context(out.reborrow().get(i), r);
         }
         Ok(())
     }
@@ -467,11 +420,7 @@ pub async fn rpc_list_sessions(
     req.get().set_since(since.unwrap_or(""));
     req.get().set_limit(limit);
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_sessions()? {
-        out.push(read_session(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_sessions()?.iter().map(read_session).collect()
 }
 
 /// Calls `MemoryReader::readNote` on `service`.
@@ -505,11 +454,7 @@ pub async fn rpc_pinned_notes(
     req.get().set_now_iso(now_iso);
     req.get().set_limit(limit);
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_notes()? {
-        out.push(read_pinned_note(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_notes()?.iter().map(read_pinned_note).collect()
 }
 
 /// Calls `MemoryReader::salienceSignals` on `service`.
@@ -527,11 +472,7 @@ pub async fn rpc_salience_signals(
     req.get().set_dimension(dimension.unwrap_or(""));
     req.get().set_limit(limit);
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_signals()? {
-        out.push(read_salience_signal(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_signals()?.iter().map(read_salience_signal).collect()
 }
 
 /// Calls `MemoryReader::recentDreamRuns` on `service`.
@@ -544,11 +485,7 @@ pub async fn rpc_recent_dream_runs(service: &oc::oneironautics_service::Client, 
     let mut req = reader.recent_dream_runs_request();
     req.get().set_limit(limit);
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_runs()? {
-        out.push(read_dream_run(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_runs()?.iter().map(read_dream_run).collect()
 }
 
 /// Calls `NoteWriter::writeNote` on `service`.
@@ -562,12 +499,9 @@ pub async fn rpc_write_note(service: &oc::oneironautics_service::Client, input: 
     let mut params = req.get();
     params.set_project(input.project);
     params.set_note(input.note);
-    let len = u32::try_from(input.sources.len()).unwrap_or(u32::MAX);
-    let mut sources = params.reborrow().init_sources(len);
-    for (idx, &id) in input.sources.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            sources.set(i, id);
-        }
+    let mut sources = params.reborrow().init_sources(list_len(input.sources.len()));
+    for (i, &id) in (0_u32..).zip(input.sources) {
+        sources.set(i, id);
     }
     params.set_has_supersedes_id(input.supersedes_id.is_some());
     params.set_supersedes_id(input.supersedes_id.unwrap_or(0));
@@ -626,11 +560,7 @@ pub async fn rpc_usage_by_role(
     let mut req = reader.usage_by_role_request();
     req.get().set_project(project.unwrap_or(""));
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_rows()? {
-        out.push(read_role_usage(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_rows()?.iter().map(read_role_usage).collect()
 }
 
 /// Calls `TokenUsageReader::sessionContexts` on `service`.
@@ -648,15 +578,17 @@ pub async fn rpc_session_contexts(
     req.get().set_project(project.unwrap_or(""));
     req.get().set_limit(limit);
     let resp = req.send().promise.await?;
-    let mut out = Vec::new();
-    for item in resp.get()?.get_rows()? {
-        out.push(read_session_context(item)?);
-    }
-    Ok(out)
+    resp.get()?.get_rows()?.iter().map(read_session_context).collect()
 }
 
-fn capnp_err(err: &Error) -> capnp::Error {
-    capnp::Error::failed(err.to_string())
+/// Returns `len` as a Cap'n Proto list length. A list cannot hold more than `u32::MAX` entries, so longer input is cut.
+fn list_len(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Returns the text of an optional record field, or `None` when the record's `has` flag marks it absent.
+fn present(field: Option<capnp::Result<capnp::text::Reader<'_>>>) -> Result<Option<String>> {
+    field.map(|text| Ok(text?.to_str()?.to_owned())).transpose()
 }
 
 fn opt_text(reader: capnp::text::Reader<'_>) -> capnp::Result<Option<String>> {
@@ -683,35 +615,15 @@ fn write_session(mut b: oc::session_record::Builder<'_>, s: &SessionSummary) {
 
 fn read_session(r: oc::session_record::Reader<'_>) -> Result<SessionSummary> {
     Ok(SessionSummary {
-        id: r.get_id()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        harness: r.get_harness()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        project: r.get_project()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        title: if r.get_has_title() {
-            Some(r.get_title()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
-        } else {
-            None
-        },
-        parent_session_id: if r.get_has_parent_session_id() {
-            Some(r.get_parent_session_id()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
-        } else {
-            None
-        },
-        started_at: if r.get_has_started_at() {
-            Some(r.get_started_at()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
-        } else {
-            None
-        },
-        ended_at: if r.get_has_ended_at() {
-            Some(r.get_ended_at()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
-        } else {
-            None
-        },
+        id: r.get_id()?.to_str()?.to_owned(),
+        harness: r.get_harness()?.to_str()?.to_owned(),
+        project: r.get_project()?.to_str()?.to_owned(),
+        title: present(r.get_has_title().then(|| r.get_title()))?,
+        parent_session_id: present(r.get_has_parent_session_id().then(|| r.get_parent_session_id()))?,
+        started_at: present(r.get_has_started_at().then(|| r.get_started_at()))?,
+        ended_at: present(r.get_has_ended_at().then(|| r.get_ended_at()))?,
         events: r.get_events(),
-        first_prompt: if r.get_has_first_prompt() {
-            Some(r.get_first_prompt()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
-        } else {
-            None
-        },
+        first_prompt: present(r.get_has_first_prompt().then(|| r.get_first_prompt()))?,
     })
 }
 
@@ -722,25 +634,19 @@ fn write_note_record(mut b: oc::note_record::Builder<'_>, n: &Note) {
     b.set_written_at(&n.written_at);
     b.set_has_superseded_by(n.superseded_by.is_some());
     b.set_superseded_by(n.superseded_by.unwrap_or(0));
-    let len = u32::try_from(n.sources.len()).unwrap_or(u32::MAX);
-    let mut sources = b.init_sources(len);
-    for (idx, &id) in n.sources.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            sources.set(i, id);
-        }
+    let mut sources = b.init_sources(list_len(n.sources.len()));
+    for (i, &id) in (0_u32..).zip(&n.sources) {
+        sources.set(i, id);
     }
 }
 
 fn read_note_record(r: oc::note_record::Reader<'_>) -> Result<Note> {
-    let mut sources = Vec::new();
-    for id in r.get_sources()? {
-        sources.push(id);
-    }
+    let sources = r.get_sources()?.iter().collect();
     Ok(Note {
         id: r.get_id(),
-        project: r.get_project()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        note: r.get_note()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        written_at: r.get_written_at()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
+        project: r.get_project()?.to_str()?.to_owned(),
+        note: r.get_note()?.to_str()?.to_owned(),
+        written_at: r.get_written_at()?.to_str()?.to_owned(),
         superseded_by: r.get_has_superseded_by().then_some(r.get_superseded_by()),
         sources,
     })
@@ -754,32 +660,22 @@ fn write_pinned_note(mut b: oc::pinned_note_record::Builder<'_>, n: &PinnedNote)
     b.set_pinned_at(&n.pinned_at);
     b.set_has_expires_at(n.expires_at.is_some());
     b.set_expires_at(n.expires_at.as_deref().unwrap_or(""));
-    let len = u32::try_from(n.sources.len()).unwrap_or(u32::MAX);
-    let mut sources = b.init_sources(len);
-    for (idx, &id) in n.sources.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            sources.set(i, id);
-        }
+    let mut sources = b.init_sources(list_len(n.sources.len()));
+    for (i, &id) in (0_u32..).zip(&n.sources) {
+        sources.set(i, id);
     }
 }
 
 fn read_pinned_note(r: oc::pinned_note_record::Reader<'_>) -> Result<PinnedNote> {
-    let mut sources = Vec::new();
-    for id in r.get_sources()? {
-        sources.push(id);
-    }
+    let sources = r.get_sources()?.iter().collect();
     Ok(PinnedNote {
         id: r.get_id(),
-        project: r.get_project()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        note: r.get_note()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        written_at: r.get_written_at()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
+        project: r.get_project()?.to_str()?.to_owned(),
+        note: r.get_note()?.to_str()?.to_owned(),
+        written_at: r.get_written_at()?.to_str()?.to_owned(),
         sources,
-        pinned_at: r.get_pinned_at()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        expires_at: if r.get_has_expires_at() {
-            Some(r.get_expires_at()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
-        } else {
-            None
-        },
+        pinned_at: r.get_pinned_at()?.to_str()?.to_owned(),
+        expires_at: present(r.get_has_expires_at().then(|| r.get_expires_at()))?,
     })
 }
 
@@ -800,8 +696,8 @@ fn write_salience_signal(mut b: oc::salience_signal_record::Builder<'_>, s: &Sal
 
 fn read_salience_signal(r: oc::salience_signal_record::Reader<'_>) -> Result<SalienceSignal> {
     Ok(SalienceSignal {
-        dimension: r.get_dimension()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        target: r.get_target()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
+        dimension: r.get_dimension()?.to_str()?.to_owned(),
+        target: r.get_target()?.to_str()?.to_owned(),
         opens: r.get_opens(),
         replies: r.get_replies(),
         reactions: r.get_reactions(),
@@ -811,7 +707,7 @@ fn read_salience_signal(r: oc::salience_signal_record::Reader<'_>) -> Result<Sal
         dwell_ms: r.get_dwell_ms(),
         impressions: r.get_impressions(),
         score: r.get_score(),
-        updated_at: r.get_updated_at()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
+        updated_at: r.get_updated_at()?.to_str()?.to_owned(),
     })
 }
 
@@ -830,20 +726,12 @@ fn write_dream_run(mut b: oc::dream_run_record::Builder<'_>, r: &DreamRun) {
 fn read_dream_run(r: oc::dream_run_record::Reader<'_>) -> Result<DreamRun> {
     Ok(DreamRun {
         id: r.get_id(),
-        ran_at: r.get_ran_at()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
+        ran_at: r.get_ran_at()?.to_str()?.to_owned(),
         from_seq: r.get_from_seq(),
         to_seq: r.get_to_seq(),
         events_ingested: r.get_events_ingested(),
-        proposal_id: if r.get_has_proposal_id() {
-            Some(r.get_proposal_id()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
-        } else {
-            None
-        },
-        rationale: if r.get_has_rationale() {
-            Some(r.get_rationale()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
-        } else {
-            None
-        },
+        proposal_id: present(r.get_has_proposal_id().then(|| r.get_proposal_id()))?,
+        rationale: present(r.get_has_rationale().then(|| r.get_rationale()))?,
     })
 }
 
@@ -861,10 +749,10 @@ fn write_role_usage(mut b: oc::role_usage_record::Builder<'_>, r: &RoleUsage) {
 
 fn read_role_usage(r: oc::role_usage_record::Reader<'_>) -> Result<RoleUsage> {
     Ok(RoleUsage {
-        project: r.get_project()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        role: r.get_role()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        harness: r.get_harness()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        model: r.get_model()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
+        project: r.get_project()?.to_str()?.to_owned(),
+        role: r.get_role()?.to_str()?.to_owned(),
+        harness: r.get_harness()?.to_str()?.to_owned(),
+        model: r.get_model()?.to_str()?.to_owned(),
         requests: r.get_requests(),
         input_tokens: r.get_input_tokens(),
         cache_read_tokens: r.get_cache_read_tokens(),
@@ -886,10 +774,10 @@ fn write_session_context(mut b: oc::session_context_record::Builder<'_>, r: &Ses
 
 fn read_session_context(r: oc::session_context_record::Reader<'_>) -> Result<SessionContext> {
     Ok(SessionContext {
-        session_id: r.get_session_id()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        project: r.get_project()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        role: r.get_role()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-        harness: r.get_harness()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
+        session_id: r.get_session_id()?.to_str()?.to_owned(),
+        project: r.get_project()?.to_str()?.to_owned(),
+        role: r.get_role()?.to_str()?.to_owned(),
+        harness: r.get_harness()?.to_str()?.to_owned(),
         requests: r.get_requests(),
         first_context: r.get_has_first_context().then_some(r.get_first_context()),
         max_context: r.get_max_context(),

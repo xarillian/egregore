@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::migration::{
@@ -124,7 +125,7 @@ fn files_to_migrate(args: &MigrateArgs) -> Result<Targets> {
 fn listed_manifests(machine_text: &str) -> (Vec<PathBuf>, Vec<MissingManifest>) {
     let (found, missing): (Vec<_>, Vec<_>) = listed_project_paths(machine_text)
         .into_iter()
-        .map(|project| (project.join(".agents").join("egregore.toml"), project))
+        .map(|project| (ProjectConfig::manifest_path(&project), project))
         .partition(|(manifest, _)| manifest.is_file());
     let missing = missing.into_iter().map(|(manifest, project)| MissingManifest { project, manifest }).collect();
     (found.into_iter().map(|(manifest, _)| manifest).collect(), missing)
@@ -135,7 +136,7 @@ pub(super) fn checkout_manifest() -> Result<Option<PathBuf>> {
     let Ok(root) = checkout_root(&std::env::current_dir()?) else {
         return Ok(None);
     };
-    Ok(Some(root.join(".agents").join("egregore.toml")).filter(|path| path.is_file()))
+    Ok(Some(ProjectConfig::manifest_path(&root)).filter(|path| path.is_file()))
 }
 
 fn read(path: &Path) -> Result<String> {

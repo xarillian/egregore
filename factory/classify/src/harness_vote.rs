@@ -74,63 +74,69 @@ impl ClassifierBackend for HarnessClassifierAdapter {
 
     fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
         let prompt = build_classification_prompt(request)?;
-        let sample_count = self.samples.get();
-        let mut vote_counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-
-        for (question_name, question) in &request.questions {
-            let mut choices = BTreeMap::new();
-            for choice_key in question.criteria.keys() {
-                choices.insert(choice_key.clone(), 0usize);
-            }
-            vote_counts.insert(question_name.clone(), choices);
+        let mut votes = empty_ballot(request);
+        for sample in 1..=self.samples.get() {
+            let answers = self
+                .run_once(&prompt)
+                .map_err(|err| Error::Classifier(format!("harness sample {sample}/{} failed: {err}", self.samples)))?;
+            cast(&mut votes, &answers)?;
         }
-
-        for sample_idx in 0..sample_count {
-            let sample_answers = self.run_once(&prompt).map_err(|err| {
-                Error::Classifier(format!("harness sample {}/{} failed: {err}", sample_idx + 1, sample_count))
-            })?;
-
-            for (question_name, question) in &request.questions {
-                let chosen = sample_answers
-                    .get(question_name)
-                    .ok_or_else(|| Error::Classifier(format!("harness output omitted answer for `{question_name}`")))?;
-                if !question.criteria.contains_key(chosen) {
-                    return Err(Error::Classifier(format!(
-                        "harness chose `{chosen}` for `{question_name}`, which is not a valid criteria key"
-                    )));
-                }
-                if let Some(counts) = vote_counts.get_mut(question_name)
-                    && let Some(counter) = counts.get_mut(chosen)
-                {
-                    *counter += 1;
-                }
-            }
-        }
-
-        let total_f = usize_to_f64(sample_count)?;
-        let mut answers = BTreeMap::new();
-        for (question_name, counts) in vote_counts {
-            let mut probabilities = BTreeMap::new();
-            let mut best_choice = String::new();
-            let mut best_votes = 0usize;
-
-            for (choice_key, votes) in counts {
-                if votes > best_votes || best_choice.is_empty() {
-                    best_votes = votes;
-                    best_choice = choice_key.clone();
-                }
-                probabilities.insert(choice_key, usize_to_f64(votes)? / total_f);
-            }
-
-            answers.insert(question_name, ClassifierAnswer { choice: best_choice, probabilities });
-        }
-
         Ok(ClassificationResponse {
             model: format!("harness:{}", self.model),
             usage: ClassifierUsage { input_tokens: 0 },
-            answers,
+            answers: tally(votes, self.samples)?,
         })
     }
+}
+
+/// Vote count of each choice, by question.
+type Votes = BTreeMap<String, BTreeMap<String, usize>>;
+
+/// Returns every choice of every question in `request` with no votes.
+fn empty_ballot(request: &ClassificationRequest) -> Votes {
+    request
+        .questions
+        .iter()
+        .map(|(name, question)| (name.clone(), question.criteria.keys().map(|key| (key.clone(), 0)).collect()))
+        .collect()
+}
+
+/// Counts one sample's `answers`, refusing an answer that is missing or names no criteria key of its question.
+fn cast(votes: &mut Votes, answers: &BTreeMap<String, String>) -> Result<()> {
+    for (question_name, counts) in votes {
+        let chosen = answers
+            .get(question_name)
+            .ok_or_else(|| Error::Classifier(format!("harness output omitted answer for `{question_name}`")))?;
+        let counter = counts.get_mut(chosen).ok_or_else(|| {
+            Error::Classifier(format!(
+                "harness chose `{chosen}` for `{question_name}`, which is not a valid criteria key"
+            ))
+        })?;
+        *counter += 1;
+    }
+    Ok(())
+}
+
+/// Turns vote counts over `samples` runs into each question's top choice and choice probabilities.
+fn tally(votes: Votes, samples: NonZeroUsize) -> Result<BTreeMap<String, ClassifierAnswer>> {
+    let total = usize_to_f64(samples.get())?;
+    votes
+        .into_iter()
+        .map(|(question_name, counts)| {
+            let choice = most_voted(&counts);
+            let probabilities = counts
+                .into_iter()
+                .map(|(choice_key, count)| Ok((choice_key, usize_to_f64(count)? / total)))
+                .collect::<Result<_>>()?;
+            Ok((question_name, ClassifierAnswer { choice, probabilities }))
+        })
+        .collect()
+}
+
+/// Returns the choice with the most votes, breaking ties toward the first key.
+fn most_voted(counts: &BTreeMap<String, usize>) -> String {
+    // max_by_key keeps the last of equal maxima, so walk the keys backwards.
+    counts.iter().rev().max_by_key(|(_, count)| **count).map_or_else(String::new, |(key, _)| key.clone())
 }
 
 const CLASSIFY_PROMPT_TEMPLATE: &str = include_str!("prompts/classify_prompt.md");
@@ -240,20 +246,60 @@ fn usize_to_f64(value: usize) -> Result<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_answers_from_output;
+    use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
+
+    use super::{Votes, cast, parse_answers_from_output, tally};
+
+    #[test]
+    fn tally_picks_the_most_voted_choice_and_breaks_ties_toward_the_first_key() {
+        // Setup
+        let votes = Votes::from([
+            ("scope".to_owned(), BTreeMap::from([("bounded".to_owned(), 1), ("unbounded".to_owned(), 3)])),
+            ("tie".to_owned(), BTreeMap::from([("no".to_owned(), 2), ("yes".to_owned(), 2)])),
+        ]);
+
+        // Execute
+        let answers = tally(votes, NonZeroUsize::new(4).expect("four samples")).expect("tally");
+
+        // Assert
+        assert_eq!(answers["scope"].choice, "unbounded");
+        assert_eq!(
+            answers["scope"].probabilities,
+            BTreeMap::from([("bounded".to_owned(), 0.25), ("unbounded".to_owned(), 0.75)])
+        );
+        assert_eq!(answers["tie"].choice, "no");
+    }
+
+    #[test]
+    fn a_sample_choosing_outside_the_criteria_is_refused_without_counting() {
+        // Setup
+        let mut votes = Votes::from([("scope".to_owned(), BTreeMap::from([("bounded".to_owned(), 0)]))]);
+        let answers = BTreeMap::from([("scope".to_owned(), "sideways".to_owned())]);
+
+        // Execute
+        let outcome = cast(&mut votes, &answers);
+
+        // Assert
+        assert!(outcome.is_err());
+        assert_eq!(votes["scope"]["bounded"], 0);
+    }
 
     #[test]
     fn extracts_answers_from_raw_fenced_and_claude_json_outputs() {
+        // Setup
         let raw = r#"{"answers":{"scope":"bounded","open_questions":"no"}}"#;
-        let parsed_raw = parse_answers_from_output(raw).expect("raw json");
-        assert_eq!(parsed_raw.get("scope").map(String::as_str), Some("bounded"));
-
         let fenced = "Here is the verdict:\n```json\n{\"answers\":{\"scope\":\"unbounded\"}}\n```\n";
-        let parsed_fenced = parse_answers_from_output(fenced).expect("fenced json");
-        assert_eq!(parsed_fenced.get("scope").map(String::as_str), Some("unbounded"));
-
         let claude_envelope = r#"{"type":"result","result":"```json\n{\"answers\":{\"diff\":\"same_intent\"}}\n```"}"#;
+
+        // Execute
+        let parsed_raw = parse_answers_from_output(raw).expect("raw json");
+        let parsed_fenced = parse_answers_from_output(fenced).expect("fenced json");
         let parsed_claude = parse_answers_from_output(claude_envelope).expect("claude envelope");
+
+        // Assert
+        assert_eq!(parsed_raw.get("scope").map(String::as_str), Some("bounded"));
+        assert_eq!(parsed_fenced.get("scope").map(String::as_str), Some("unbounded"));
         assert_eq!(parsed_claude.get("diff").map(String::as_str), Some("same_intent"));
     }
 }

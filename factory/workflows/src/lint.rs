@@ -124,9 +124,12 @@ pub(crate) fn judge_lints(
     judge(model, lints, serde_json::json!({ "diff": diff }), config.lint.min_probability)
 }
 
+/// Says why a project whose `[classifier].backend` is `none` cannot judge its lints.
+pub(crate) const LINTS_NEED_A_MODEL: &str = "lints need a decision model, but [classifier].backend is `none`";
+
 /// Returns the error for lints in a project whose `[classifier].backend` is `none`.
 pub(crate) fn lints_need_a_model() -> Error {
-    Error::Config("lints need a decision model, but [classifier].backend is `none`".to_owned())
+    Error::Config(LINTS_NEED_A_MODEL.to_owned())
 }
 
 /// Runs the lints against `base` before a pull request opens and shows the agent what they found, without ever refusing

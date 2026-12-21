@@ -98,7 +98,7 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
         .snapshot
         .projects
         .iter()
-        .filter(|project| world.is_spec_enabled(&project.repo))
+        .filter(|project| project.spec_enabled)
         .map(|project| project.repo.clone())
         .collect();
     let mut fingerprints = BTreeMap::new();

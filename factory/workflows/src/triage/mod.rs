@@ -1,10 +1,19 @@
 //! Issue and pull request triage workflows.
 
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{LedgerStore, TriageVerdictRecord};
+use egregore_factory_rules::ports::{LedgerStore, TrackerIssue, TriageVerdictRecord};
 
 pub mod issue;
 pub mod review;
+
+/// Returns the `issue` object both triages hand the classifiers, the fields their questions may name.
+pub(super) fn classified_issue(issue: &TrackerIssue) -> serde_json::Value {
+    serde_json::json!({
+        "identifier": issue.id.to_string(),
+        "title": issue.title,
+        "description": issue.body.as_deref().unwrap_or(""),
+    })
+}
 
 pub(super) struct VerdictRecord<'a> {
     pub(super) kind: &'a str,

@@ -2,6 +2,7 @@
 
 use crate::attribution::attribution_lines;
 use crate::config::TrackerConfig;
+use crate::triage::issue_rules::parse_markdown_heading;
 use crate::triage::review_rules::extract_issue_id;
 
 pub use egregore_contracts::HookVerdict;
@@ -138,15 +139,8 @@ pub fn validate_pr_body(body: &str, head_ref: &str, tracker: &TrackerConfig) -> 
     }
 }
 
-fn has_markdown_heading(body: &str, expected_lower: &str) -> bool {
-    body.lines().any(|line| {
-        let trimmed = line.trim();
-        let after_hashes = trimmed.trim_start_matches('#');
-        let count = trimmed.len().saturating_sub(after_hashes.len());
-        (1..=6).contains(&count)
-            && after_hashes.starts_with(char::is_whitespace)
-            && after_hashes.trim().eq_ignore_ascii_case(expected_lower)
-    })
+fn has_markdown_heading(body: &str, expected: &str) -> bool {
+    body.lines().any(|line| parse_markdown_heading(line.trim()).is_some_and(|text| text.eq_ignore_ascii_case(expected)))
 }
 
 fn strip_code_spans_and_blocks(text: &str) -> String {

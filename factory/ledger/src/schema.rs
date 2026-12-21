@@ -1,6 +1,8 @@
 use rusqlite::Connection;
 
-use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::error::Result;
+
+use super::DbResult as _;
 
 /// Pure-RAM tables retired from SQLite in ledger schema v2.
 pub(crate) const RETIRED_RAM_TABLES: &[&str] = &[
@@ -168,12 +170,12 @@ CREATE TABLE IF NOT EXISTS daemon_state (
 /// Runs the durable factory schema, adds columns introduced in earlier releases, and applies v2 cleanup dropping
 /// pure-RAM tables moved into daemon memory.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
+    conn.execute_batch(SCHEMA_SQL).db()?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 1, 0)",
         [],
     )
-    .map_err(|err| Error::Database(err.to_string()))?;
+    .db()?;
     ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
     drop_retired_ram_tables(conn)?;
@@ -181,28 +183,26 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 2, 0)",
         [],
     )
-    .map_err(|err| Error::Database(err.to_string()))?;
+    .db()?;
     Ok(())
 }
 
 fn drop_retired_ram_tables(conn: &Connection) -> Result<()> {
     for table in RETIRED_RAM_TABLES {
-        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), []).map_err(|err| Error::Database(err.to_string()))?;
+        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), []).db()?;
     }
     Ok(())
 }
 
 fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<()> {
-    let mut stmt =
-        conn.prepare(&format!("PRAGMA table_info({table})")).map_err(|err| Error::Database(err.to_string()))?;
-    let mut rows = stmt.query([]).map_err(|err| Error::Database(err.to_string()))?;
-    while let Some(row) = rows.next().map_err(|err| Error::Database(err.to_string()))? {
-        let name: String = row.get(1).map_err(|err| Error::Database(err.to_string()))?;
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).db()?;
+    let mut rows = stmt.query([]).db()?;
+    while let Some(row) = rows.next().db()? {
+        let name: String = row.get(1).db()?;
         if name == column {
             return Ok(());
         }
     }
-    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])
-        .map_err(|err| Error::Database(err.to_string()))?;
+    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), []).db()?;
     Ok(())
 }

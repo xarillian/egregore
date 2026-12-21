@@ -98,14 +98,9 @@ fn hand_over(
     agent: ImplementingAgent<'_>,
 ) -> Option<Intent> {
     match agent {
-        ImplementingAgent::Ready(terminal) => Some(match slots.grant(world, terminal) {
-            Ok(()) => Intent::message_stack_settled(settlement, terminal.address.clone()),
-            Err(reason) => {
-                let repo = settlement.repo.clone();
-                let purpose = MessagePurpose::StackSettled(Box::new(settlement));
-                Intent::hold_message(repo, &terminal.address, &purpose, &reason)
-            }
-        }),
+        ImplementingAgent::Ready(terminal) => {
+            Some(slots.deliver(world, terminal, MessagePurpose::StackSettled(Box::new(settlement))))
+        }
         ImplementingAgent::Absent => Some(Intent::conclude_stack_handover(&settlement)),
         // An agent stopped on an error still owns the pull request, so it hears once the maintainer resumes it.
         ImplementingAgent::Busy | ImplementingAgent::Errored(_) => None,

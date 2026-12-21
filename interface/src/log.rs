@@ -40,24 +40,24 @@ impl LogLine {
         } else {
             record.text.clone()
         };
-        Self { time: clock(&record.timestamp), verb: record.verb.clone(), text, tone }
+        Self { time: clock(&record.timestamp).to_owned(), verb: record.verb.clone(), text, tone }
     }
 
     /// Returns a warning line stamped `time`.
     #[must_use]
     pub fn warning(verb: &str, text: &str, time: &str) -> Self {
-        Self { time: clock(time), verb: verb.to_owned(), text: text.to_owned(), tone: Tone::Warning }
+        Self { time: clock(time).to_owned(), verb: verb.to_owned(), text: text.to_owned(), tone: Tone::Warning }
     }
 
     /// Returns a startup step's line: its label as the verb and what it found.
     pub(crate) fn step(label: &str, text: &str, time: &str, tone: Tone) -> Self {
-        Self { time: clock(time), verb: label.to_owned(), text: text.to_owned(), tone }
+        Self { time: clock(time).to_owned(), verb: label.to_owned(), text: text.to_owned(), tone }
     }
 }
 
 /// Keeps `HH:MM` from an RFC 3339 time, or the text itself when it is already short.
-fn clock(time: &str) -> String {
-    time.get(11..16).filter(|hhmm| hhmm.as_bytes().get(2) == Some(&b':')).unwrap_or(time).to_owned()
+pub(crate) fn clock(time: &str) -> &str {
+    time.get(11..16).filter(|hhmm| hhmm.as_bytes().get(2) == Some(&b':')).unwrap_or(time)
 }
 
 #[cfg(test)]

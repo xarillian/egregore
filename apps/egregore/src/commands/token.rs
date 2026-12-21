@@ -191,11 +191,14 @@ mod tests {
 
     #[test]
     fn git_credential_get_returns_app_token_for_github_com() {
+        // Setup
         let mut input = Cursor::new("protocol=https\nhost=github.com\npath=xarillian/egregore.git\n\n");
         let mut out = Vec::new();
 
+        // Execute
         run_git_credential("get", &mut input, &mut out, || Ok("ghs_secret_123".to_owned())).expect("credential");
 
+        // Assert
         assert_eq!(
             String::from_utf8(out).expect("utf8"),
             "protocol=https\nhost=github.com\nusername=x-access-token\npassword=ghs_secret_123\n"
@@ -204,27 +207,36 @@ mod tests {
 
     #[test]
     fn git_credential_get_ignores_other_hosts_without_minting_a_token() {
+        // Setup
         let called = Cell::new(false);
         let mut input = Cursor::new("protocol=https\nhost=gitlab.com\n\n");
         let mut out = Vec::new();
 
+        // Execute
         run_git_credential("get", &mut input, &mut out, || {
             called.set(true);
             Ok("unused".to_owned())
         })
         .expect("ignored host");
 
+        // Assert
         assert!(!called.get());
         assert!(out.is_empty());
     }
 
     #[test]
     fn git_credential_store_and_erase_are_silent_noops() {
-        for action in ["store", "erase"] {
-            let mut input = Cursor::new("protocol=https\nhost=github.com\n\n");
+        // Setup
+        let request = "protocol=https\nhost=github.com\n\n";
+
+        // Execute
+        let printed = ["store", "erase"].map(|action| {
             let mut out = Vec::new();
-            run_git_credential(action, &mut input, &mut out, || Ok("unused".to_owned())).expect("noop");
-            assert!(out.is_empty(), "{action}");
-        }
+            run_git_credential(action, &mut Cursor::new(request), &mut out, || Ok("unused".to_owned())).expect("noop");
+            out
+        });
+
+        // Assert
+        assert_eq!(printed, [Vec::<u8>::new(), Vec::new()]);
     }
 }

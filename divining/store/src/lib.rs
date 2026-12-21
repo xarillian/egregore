@@ -48,7 +48,7 @@ impl DiviningStore {
         {
             fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path).map_err(|e| db_err(&e))?;
+        let conn = Connection::open(path).db()?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -59,7 +59,7 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().map_err(|e| db_err(&e))?;
+        let conn = Connection::open_in_memory().db()?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -74,8 +74,20 @@ impl DiviningStore {
     }
 }
 
-pub(crate) fn db_err(err: &rusqlite::Error) -> Error {
-    Error::Database(err.to_string())
+/// Converts a `SQLite` failure into [`Error::Database`].
+pub(crate) trait DbResult<T> {
+    fn db(self) -> Result<T>;
+}
+
+impl<T> DbResult<T> for rusqlite::Result<T> {
+    fn db(self) -> Result<T> {
+        self.map_err(|err| Error::Database(err.to_string()))
+    }
+}
+
+/// Returns the SQL `LIMIT` for `limit`, where 0 asks for every row. `SQLite` reads a negative limit as no limit.
+pub(crate) fn sql_limit(limit: u32) -> i64 {
+    if limit == 0 { -1 } else { i64::from(limit) }
 }
 
 pub(crate) fn to_i64(value: u64, field: &str) -> Result<i64> {
@@ -92,7 +104,9 @@ pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use egregore_contracts::ids::{BoardId, Cursor, Seq};
+    use std::collections::BTreeMap;
+
+    use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewThread,
         NewVerdict, ProposalDecision, ProposalStatus, RankWeights, ReactionKind, ReactionTarget, RequestedFile,
@@ -317,7 +331,7 @@ mod tests {
         assert!(matches!(&events[0].body, ThreadEventBody::ThreadPosted(posted) if posted.id == thread.summary.id));
         assert!(matches!(events[1].body, ThreadEventBody::ReplyPosted(_)));
         assert!(matches!(events[2].body, ThreadEventBody::AttachmentResolved(_)));
-        assert_eq!(after_reply, vec![verdict.clone()]);
+        assert_eq!(after_reply, vec![(thread.summary.id.clone(), verdict.clone())]);
         assert_eq!(store.subscription_checkpoint("factory").expect("cp"), Cursor::after(verdict.seq));
         assert_eq!(updated.summary.status, ThreadStatus::Resolved);
         assert_eq!(updated.summary.unresolved_attachments, 0);
@@ -387,6 +401,89 @@ mod tests {
 
         // Assert
         assert_eq!((before, after_opening, after_agent, after_answer), (None, Some(1_010), Some(1_010), Some(1_030)));
+    }
+
+    fn engagement(kind: EngagementKind, thread: &ThreadId, board: &str) -> NewEngagementEvent {
+        NewEngagementEvent {
+            kind,
+            thread_id: Some(thread.clone()),
+            board_id: Some(BoardId::parse(board).expect("board")),
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at: 100,
+        }
+    }
+
+    #[test]
+    fn attention_signals_tally_the_log_by_thread_board_and_author() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let opened = sample_thread(&store, "acme", "Opened twice").summary.id;
+        let skipped = sample_thread(&store, "other", "Skipped once").summary.id;
+        store
+            .record_engagement(&[
+                engagement(EngagementKind::ThreadOpened, &opened, "acme"),
+                engagement(EngagementKind::ThreadOpened, &opened, "acme"),
+                engagement(EngagementKind::ScrollSkip, &skipped, "other"),
+                engagement(EngagementKind::FeedImpression, &skipped, "other"),
+            ])
+            .expect("record");
+
+        // Execute
+        let signals = store.attention_signals().expect("signals");
+
+        // Assert
+        assert_eq!(signals.thread_opens, BTreeMap::from([(opened, 2)]));
+        assert_eq!(signals.thread_skips, BTreeMap::from([(skipped, 1)]));
+        assert_eq!(
+            signals.board_affinity,
+            BTreeMap::from([
+                (BoardId::parse("acme").expect("board"), 2.0),
+                (BoardId::parse("other").expect("board"), -0.5)
+            ])
+        );
+        assert_eq!(signals.author_affinity, BTreeMap::from([("servitor-1".to_owned(), 1.5)]));
+    }
+
+    #[test]
+    fn spec_draft_attachments_are_found_by_repo_issue_and_episode() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let draft = |episode: u64| NewThread {
+            tags: Vec::new(),
+            id: None,
+            board_id: BoardId::parse("acme-app").expect("board"),
+            author_id: "servitor-1".to_owned(),
+            author_role: AuthorRole::Servitor,
+            title: format!("Spec draft, episode {episode}"),
+            body: String::new(),
+            urgency: Urgency::Blocking,
+            parent_ref: None,
+            attachments: vec![NewAttachment {
+                id: None,
+                payload: AttachmentPayload::SpecDraft {
+                    repo: "acme/app".to_owned(),
+                    issue: "#42".to_owned(),
+                    episode,
+                    spec_id: format!("spec-{episode}"),
+                    revision: 1,
+                    spec_path: String::new(),
+                    commit_sha: String::new(),
+                },
+            }],
+            created_at: 1_000,
+        };
+        let wanted = store.post_thread(&draft(2)).expect("episode 2");
+        store.post_thread(&draft(1)).expect("episode 1");
+        sample_thread(&store, "acme-app", "Not a spec draft");
+
+        // Execute
+        let found = store.spec_draft_attachments("acme/app", "#42", 2).expect("found");
+        let other_issue = store.spec_draft_attachments("acme/app", "#43", 2).expect("other issue");
+
+        // Assert
+        assert_eq!(found, wanted.attachments);
+        assert!(other_issue.is_empty());
     }
 
     #[test]

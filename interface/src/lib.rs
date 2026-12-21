@@ -17,8 +17,8 @@ mod view;
 
 pub use board::{
     BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardLinkWidget, BoardMessage, BoardReaction,
-    BoardRequestedFile, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, ENGAGEMENT_FLUSH_INTERVAL,
-    ENGAGEMENT_FLUSH_LIMIT, EngagementEventKind, Panel, ResolvedVerdict, SlotContext, SlotWidget,
+    BoardRequestedFile, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, EngagementEventKind, Panel,
+    ResolvedVerdict, SlotContext, SlotWidget,
 };
 pub use egregore_style::ModeChoice;
 pub use log::{LogLine, Tone};

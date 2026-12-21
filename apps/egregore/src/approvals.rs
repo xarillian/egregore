@@ -9,15 +9,14 @@ use egregore_contracts::WORKTREE_LABEL;
 use egregore_divining_domain::{
     AttachmentPayload, AuthorRole, NewReply, RequestedFile, ThreadDetail, ThreadEvent, ThreadEventBody, VerdictKind,
 };
-use egregore_divining_server::{
-    StoreHandle, ThreadScope, rpc_ack_events, rpc_subscribe_since, thread_subscription_client,
-};
+use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_runtime::sandbox::{Applied, ApprovedChange, apply_approved};
 use egregore_swarm_server::TerminalLister;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
+use crate::board_follow::{follow_thread_events, list_terminals};
 use crate::wiring::now_epoch_secs;
 
 /// The `subscription_checkpoints` consumer whose watermark records the last thread event handled.
@@ -43,27 +42,13 @@ impl ApprovalWriter {
 
     /// Applies approvals from the last checkpoint on, then live ones, until `stop` fires.
     pub(crate) async fn run(self, stop: oneshot::Receiver<()>) {
-        if let Err(err) = self.follow(stop).await {
-            self.report("apply approved file changes", &err);
-        }
-    }
-
-    async fn follow(&self, mut stop: oneshot::Receiver<()>) -> Result<()> {
-        let subscription = thread_subscription_client(self.store.clone(), ThreadScope::All);
-        let cursor = self.store.subscription_checkpoint(CONSUMER.to_owned()).await?;
-        let (events, mut received) = mpsc::unbounded_channel();
-        rpc_subscribe_since(&subscription, cursor, events).await?;
-        loop {
-            tokio::select! {
-                _ = &mut stop => return Ok(()),
-                event = received.recv() => {
-                    let Some(event) = event else { return Ok(()) };
-                    if let Err(err) = self.handle(&event).await {
-                        self.report("answer an approved file change", &err);
-                    }
-                    rpc_ack_events(&subscription, CONSUMER, event.seq).await?;
-                }
+        let answer = async |event: &ThreadEvent| {
+            if let Err(err) = self.handle(event).await {
+                self.report("answer an approved file change", &err);
             }
+        };
+        if let Err(err) = follow_thread_events(&self.store, CONSUMER, stop, answer).await {
+            self.report("apply approved file changes", &err);
         }
     }
 
@@ -104,10 +89,8 @@ impl ApprovalWriter {
 
     /// Returns the worktree the daemon labelled `author`'s terminal with.
     async fn worktree_of(&self, author: &str) -> Result<PathBuf> {
-        let list = Arc::clone(&self.list_terminals);
-        let terminals =
-            tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))??;
-        let terminal = terminals
+        let terminal = list_terminals(&self.list_terminals)
+            .await?
             .into_iter()
             .find(|terminal| terminal.name.as_deref() == Some(author))
             .ok_or_else(|| Error::Config(format!("{author} is no longer running")))?;

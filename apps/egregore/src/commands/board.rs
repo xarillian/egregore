@@ -1,6 +1,5 @@
 //! `egregore board`: replacement CLI for the `divining` message board pillar.
 
-use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write as _};
@@ -10,7 +9,7 @@ use std::process::{Command, ExitCode};
 use clap::{Args, Subcommand, ValueEnum};
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
+use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::xdg::{BOARD_SOCKET_ENV, runtime_socket_path};
 use egregore_divining_domain::{
@@ -18,20 +17,17 @@ use egregore_divining_domain::{
     ProposalDecision, ProposalStatus, RequestedFile, ThreadDetail, ThreadFilter, ThreadSummary, Urgency, VerdictKind,
     WeightProposal,
 };
-use egregore_divining_rank::{AttentionSignals, RankedThread, rank};
+use egregore_divining_rank::RankedThread;
 use egregore_divining_server::{
-    rpc_get_thread, rpc_list_proposals, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply,
-    rpc_resolve_proposal, rpc_search_threads, rpc_set_tags, rpc_submit_verdict,
+    compute_ranked_feed, rpc_get_thread, rpc_list_proposals, rpc_list_threads, rpc_post_thread, rpc_ranked_feed,
+    rpc_reply, rpc_resolve_proposal, rpc_search_threads, rpc_set_tags, rpc_submit_verdict,
 };
 use egregore_divining_store::{DiviningStore, migrate_from_legacy_ledger};
 use egregore_factory_ledger::SqliteLedger;
-use egregore_ipc::rpc::connect_uds;
 use serde::Serialize;
 
 use crate::OutputFormat;
 use crate::wiring::now_epoch_secs;
-
-const RECENT_VELOCITY_WINDOW_SECS: u64 = 3600;
 
 #[derive(Subcommand)]
 pub(crate) enum BoardAction {
@@ -478,15 +474,7 @@ impl ProposalView {
 }
 
 fn run_with_rpc<T>(sock: &Path, op: impl AsyncFnOnce(dc::divining_service::Client) -> Result<T>) -> Result<T> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let local = tokio::task::LocalSet::new();
-    rt.block_on(local.run_until(async {
-        let (service, task) = connect_uds::<dc::divining_service::Client>(sock).await?;
-        let out = op(service).await;
-        task.abort();
-        drop(task.await);
-        out
-    }))
+    crate::rpc::call(sock, op)
 }
 
 fn build_post_request(args: &PostArgs, now: u64, worktree: &Path) -> Result<NewThread> {
@@ -609,20 +597,7 @@ fn handle_list(args: &ListArgs) -> Result<ExitCode> {
             Transport::Rpc(sock) => {
                 run_with_rpc(&sock, |svc| async move { rpc_ranked_feed(&svc, board_id.as_ref(), filter, now).await })?
             }
-            Transport::Direct(db) => {
-                let store = DiviningStore::open(&db)?;
-                let snaps = store.load_rank_snapshots(
-                    board_id.as_ref(),
-                    filter,
-                    now.saturating_sub(RECENT_VELOCITY_WINDOW_SECS),
-                )?;
-                let events = store.read_attention_since(Cursor::START, 0)?;
-                let authors: BTreeMap<ThreadId, String> =
-                    snaps.iter().map(|s| (s.summary.id.clone(), s.summary.author_id.clone())).collect();
-                let signals = AttentionSignals::from_events(&events, &authors);
-                let weights = store.active_weights()?;
-                rank(&snaps, &signals, &weights.weights, now)
-            }
+            Transport::Direct(db) => compute_ranked_feed(&DiviningStore::open(&db)?, board_id.as_ref(), filter, now)?,
         };
         let ranked: Vec<RankedThread> =
             ranked.into_iter().filter(|r| tagged(&r.summary, args.tag.as_deref())).collect();
@@ -779,20 +754,7 @@ fn handle_record(args: &RecordArgs) -> Result<ExitCode> {
         Transport::Rpc(sock) => run_with_rpc(&sock, |svc| async move {
             let posted = rpc_post_thread(&svc, &req).await?;
             if let Some(att) = posted.attachments.first() {
-                rpc_submit_verdict(
-                    &svc,
-                    &NewVerdict {
-                        attachment_id: att.id.clone(),
-                        actor_id: operator_name(),
-                        actor_role: AuthorRole::Operator,
-                        verdict: VerdictKind::Ack,
-                        choice: None,
-                        note: args.answer.clone(),
-                        message_id: None,
-                        resolved_at: now,
-                    },
-                )
-                .await?;
+                rpc_submit_verdict(&svc, &operator_ack(att.id.clone(), &args.answer, now)).await?;
             }
             rpc_get_thread(&svc, &posted.summary.id).await
         })?,
@@ -800,16 +762,7 @@ fn handle_record(args: &RecordArgs) -> Result<ExitCode> {
             let store = DiviningStore::open(&db)?;
             let posted = store.post_thread(&req)?;
             if let Some(att) = posted.attachments.first() {
-                store.submit_verdict(&NewVerdict {
-                    attachment_id: att.id.clone(),
-                    actor_id: operator_name(),
-                    actor_role: AuthorRole::Operator,
-                    verdict: VerdictKind::Ack,
-                    choice: None,
-                    note: args.answer.clone(),
-                    message_id: None,
-                    resolved_at: now,
-                })?;
+                store.submit_verdict(&operator_ack(att.id.clone(), &args.answer, now))?;
             }
             store
                 .get_thread(&posted.summary.id)?
@@ -818,6 +771,11 @@ fn handle_record(args: &RecordArgs) -> Result<ExitCode> {
     };
     writeln!(io::stdout().lock(), "{}", detail.summary.id)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns the operator's acknowledgement of the note that records a settled outcome.
+fn operator_ack(attachment_id: AttachmentId, answer: &str, now: u64) -> NewVerdict {
+    NewVerdict { note: answer.to_owned(), ..NewVerdict::by_operator(attachment_id, VerdictKind::Ack, now) }
 }
 
 fn handle_search(args: &SearchArgs) -> Result<ExitCode> {

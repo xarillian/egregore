@@ -12,11 +12,11 @@ use egregore_factory_rules::ports::{
 pub use egregore_factory_rules::triage::IssueTriageOutcome;
 use egregore_factory_rules::triage::blocker_note::blocker_note;
 use egregore_factory_rules::triage::classifiers::{
-    issue_choice_questions, load_issue_classifiers, score_issue_answers,
+    IssueRefusal, issue_choice_questions, load_issue_classifiers, score_issue_answers,
 };
 use egregore_factory_rules::triage::issue_rules::check_issue;
 
-use super::{VerdictRecord, record_verdict};
+use super::{VerdictRecord, classified_issue, record_verdict};
 
 /// Runs [`run_issue_triage`] and writes the verdict to the daemon log, the line the daemon writes for the same verdict.
 ///
@@ -32,9 +32,9 @@ pub fn run_logged_issue_triage(
     repo_path: &Path,
     ledger: Option<&dyn LedgerStore>,
 ) -> Result<IssueTriageOutcome> {
-    let outcome = run_issue_triage(tracker, classifier, &repo.to_string(), issue_id, repo_path, ledger)?;
-    let on_fail = ProjectConfig::load_from_repo(repo_path)?.triage.on_fail;
-    log.record(&DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outcome, on_fail })?;
+    let judgement = judge_issue(tracker, classifier, issue_id, repo_path)?;
+    let outcome = publish_judgement(tracker, &judgement, &repo.to_string(), ledger)?;
+    log.record(&DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outcome, on_fail: judgement.on_fail })?;
     Ok(outcome)
 }
 
@@ -60,7 +60,7 @@ pub fn run_issue_triage(
 
 /// What issue triage found about one issue, before the tracker or the ledger hears it.
 #[derive(Debug)]
-pub struct Judgement {
+pub(crate) struct Judgement {
     issue_id: IssueId,
     reasons: Vec<String>,
     held_classifiers: Vec<String>,
@@ -74,7 +74,7 @@ pub struct Judgement {
 ///
 /// Returns what [`run_issue_triage`] returns. The tracker hears only that an issue outside the triage stage was not
 /// judged.
-pub fn judge_issue(
+pub(crate) fn judge_issue(
     tracker: &dyn IssueTracker,
     classifier: Option<&dyn ClassifierBackend>,
     issue_id: &IssueId,
@@ -108,24 +108,17 @@ pub fn judge_issue(
             .map(|c| serde_json::json!({ "author": c.author, "body": c.body }))
             .collect();
 
-        let state = serde_json::json!({
-            "issue": {
-                "identifier": issue.id.to_string(),
-                "title": issue.title,
-                "description": issue.body.as_deref().unwrap_or(""),
-                "comments": comments,
-            }
-        });
+        let mut issue_state = classified_issue(&issue);
+        issue_state["comments"] = comments.into();
+        let state = serde_json::json!({ "issue": issue_state });
 
         let response = backend.evaluate(&ClassificationRequest { state, questions })?;
         let refusals =
             score_issue_answers(&classifiers, &response.answers, config.review.min_probability, backend.label());
-        for refusal in &refusals {
-            if let Some((name, _)) = refusal.split_once(':') {
-                held_classifiers.push(name.to_owned());
-            }
+        for IssueRefusal { classifier, reason } in refusals {
+            held_classifiers.push(classifier);
+            reasons.push(reason);
         }
-        reasons.extend(refusals);
     }
 
     Ok(Judgement {
@@ -142,43 +135,32 @@ pub fn judge_issue(
 /// # Errors
 ///
 /// Returns tracker or ledger errors.
-pub fn publish_judgement(
+pub(crate) fn publish_judgement(
     tracker: &dyn IssueTracker,
     judgement: &Judgement,
     repo_label: &str,
     ledger: Option<&dyn LedgerStore>,
 ) -> Result<IssueTriageOutcome> {
     let Judgement { issue_id, reasons, held_classifiers, blocker_note, on_fail } = judgement;
-    let target_number = issue_id.telemetry_number();
-    if reasons.is_empty() {
+    // A classifier holds an issue only through a reason, so a ready issue records no reasons and no classifiers.
+    let (verdict, outcome) = if reasons.is_empty() {
         tracker.mark_ready(issue_id, blocker_note.as_deref())?;
-        record_verdict(
-            ledger,
-            &VerdictRecord {
-                kind: "issue",
-                repo: repo_label,
-                target_number,
-                head_sha: None,
-                verdict: "ready",
-                reasons: &[],
-                classifiers: &[],
-            },
-        )?;
-        Ok(IssueTriageOutcome::Ready)
+        ("ready", IssueTriageOutcome::Ready)
     } else {
         tracker.mark_not_ready(issue_id, SentBackBy::IssueTriage, reasons, *on_fail)?;
-        record_verdict(
-            ledger,
-            &VerdictRecord {
-                kind: "issue",
-                repo: repo_label,
-                target_number,
-                head_sha: None,
-                verdict: "not_ready",
-                reasons,
-                classifiers: held_classifiers,
-            },
-        )?;
-        Ok(IssueTriageOutcome::NotReady(reasons.clone()))
-    }
+        ("not_ready", IssueTriageOutcome::NotReady(reasons.clone()))
+    };
+    record_verdict(
+        ledger,
+        &VerdictRecord {
+            kind: "issue",
+            repo: repo_label,
+            target_number: issue_id.telemetry_number(),
+            head_sha: None,
+            verdict,
+            reasons,
+            classifiers: held_classifiers,
+        },
+    )?;
+    Ok(outcome)
 }

@@ -99,27 +99,30 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
         kill_terminal: None,
         now_epoch_secs: Arc::new(|| 200),
     };
-    let graph_snap = DependencyGraph::from_relations(vec![
-        RelatedIssue {
-            key: "acme/app#1".to_owned(),
-            title: "First".to_owned(),
-            status: "Todo".to_owned(),
-            progress: Progress::NotStarted,
-            membership: Membership::Inside,
-            blocked_by: vec![],
-            url: None,
-        },
-        RelatedIssue {
-            key: "acme/app#2".to_owned(),
-            title: "Second".to_owned(),
-            status: "Todo".to_owned(),
-            progress: Progress::NotStarted,
-            membership: Membership::Inside,
-            blocked_by: vec!["acme/app#1".to_owned()],
-            url: None,
-        },
-    ])
-    .to_snapshot("acme/app");
+    let graph_snap = DependencyGraph::from_relations(
+        "acme/app",
+        vec![
+            RelatedIssue {
+                key: "acme/app#1".to_owned(),
+                title: "First".to_owned(),
+                status: "Todo".to_owned(),
+                progress: Progress::NotStarted,
+                membership: Membership::Inside,
+                blocked_by: vec![],
+                url: None,
+            },
+            RelatedIssue {
+                key: "acme/app#2".to_owned(),
+                title: "Second".to_owned(),
+                status: "Todo".to_owned(),
+                progress: Progress::NotStarted,
+                membership: Membership::Inside,
+                blocked_by: vec!["acme/app#1".to_owned()],
+                url: None,
+            },
+        ],
+    )
+    .to_snapshot();
     let registry = GraphRegistry::new();
     registry.update(graph_snap.clone());
     let received = StdRc::new(RefCell::new(Vec::new()));

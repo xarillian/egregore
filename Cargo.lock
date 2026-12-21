@@ -640,6 +640,7 @@ dependencies = [
 name = "egregore-factory-ledger"
 version = "0.1.0"
 dependencies = [
+ "egregore-contracts",
  "egregore-factory-rules",
  "rusqlite",
  "serde_json",

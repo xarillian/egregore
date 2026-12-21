@@ -26,55 +26,44 @@ impl SystemSleepInhibitor {
     }
 
     fn spawn_inhibitor(&mut self, reason: &str) -> Result<()> {
-        if let Some(cmd) = &self.custom_command {
-            let Some((program, args)) = cmd.split_first() else {
-                return Err(Error::Config("custom sleep inhibitor command must not be empty".to_owned()));
-            };
-            let child = Command::new(program)
-                .args(args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
-            self.child = Some(child);
-            self.logical_active = true;
-            return Ok(());
+        let command = match &self.custom_command {
+            Some(argv) => Some(custom_inhibitor(argv)?),
+            None => platform_inhibitor(reason),
+        };
+        if let Some(mut command) = command {
+            self.child = Some(command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?);
         }
-
-        #[cfg(target_os = "linux")]
-        {
-            let child = Command::new("systemd-inhibit")
-                .args(["--what=idle:sleep:handle-lid-switch", "--who=egregore", "--why", reason, "--mode=block", "cat"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
-            self.child = Some(child);
-            self.logical_active = true;
-            Ok(())
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            let _unused = reason;
-            let child = Command::new("caffeinate")
-                .args(["-i", "-s"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
-            self.child = Some(child);
-            self.logical_active = true;
-            Ok(())
-        }
-
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _unused = reason;
-            self.logical_active = true;
-            Ok(())
-        }
+        self.logical_active = true;
+        Ok(())
     }
+}
+
+fn custom_inhibitor(argv: &[String]) -> Result<Command> {
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| Error::Config("custom sleep inhibitor command must not be empty".to_owned()))?;
+    let mut command = Command::new(program);
+    command.args(args);
+    Ok(command)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_inhibitor(reason: &str) -> Option<Command> {
+    let mut command = Command::new("systemd-inhibit");
+    command.args(["--what=idle:sleep:handle-lid-switch", "--who=egregore", "--why", reason, "--mode=block", "cat"]);
+    Some(command)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_inhibitor(_reason: &str) -> Option<Command> {
+    let mut command = Command::new("caffeinate");
+    command.args(["-i", "-s"]);
+    Some(command)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn platform_inhibitor(_reason: &str) -> Option<Command> {
+    None
 }
 
 impl SleepInhibitor for SystemSleepInhibitor {

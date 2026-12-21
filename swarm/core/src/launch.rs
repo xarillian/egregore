@@ -38,10 +38,8 @@ pub fn to_environment_spec(bundle: &EnvironmentBundle) -> EnvironmentSpec {
 ///
 /// Returns [`Error::Validation`] if `spec.harness` is not a supported harness name.
 pub fn agent_to_launch_spec(spec: &AgentLaunchSpec) -> Result<LaunchSpec> {
-    let harness = HarnessKind::named(&spec.harness)
-        .ok_or_else(|| Error::Validation(format!("unsupported harness `{}`", spec.harness)))?;
     Ok(LaunchSpec {
-        harness,
+        harness: harness_named(&spec.harness)?,
         model: spec.model.clone(),
         effort: spec.effort.clone(),
         mode: None,
@@ -58,10 +56,8 @@ pub fn agent_to_launch_spec(spec: &AgentLaunchSpec) -> Result<LaunchSpec> {
 ///
 /// Returns [`Error::Validation`] if `spec.harness` is not a supported harness name.
 pub fn aeon_to_launch_spec(spec: &AeonLaunchSpec) -> Result<LaunchSpec> {
-    let harness = HarnessKind::named(&spec.harness)
-        .ok_or_else(|| Error::Validation(format!("unsupported harness `{}`", spec.harness)))?;
     Ok(LaunchSpec {
-        harness,
+        harness: harness_named(&spec.harness)?,
         model: spec.model.clone(),
         effort: spec.effort.clone(),
         mode: spec.mode.clone(),
@@ -70,4 +66,8 @@ pub fn aeon_to_launch_spec(spec: &AeonLaunchSpec) -> Result<LaunchSpec> {
         prompt: PromptDelivery::SystemContext(spec.prompt.clone()),
         environment: to_environment_spec(&spec.environment),
     })
+}
+
+fn harness_named(name: &str) -> Result<HarnessKind> {
+    HarnessKind::named(name).ok_or_else(|| Error::Validation(format!("unsupported harness `{name}`")))
 }

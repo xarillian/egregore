@@ -26,7 +26,7 @@ use egregore_factory_rules::triage::review_rules::{
 };
 use egregore_factory_rules::triage::summary::{ReviewClassifierSummary, ReviewJudgement, render_summary};
 
-use super::{VerdictRecord, record_verdict};
+use super::{VerdictRecord, classified_issue, record_verdict};
 
 use crate::change::{WorkingChange, working_change};
 use crate::lint::{judge_lints, lints_need_a_model};
@@ -176,10 +176,7 @@ impl ReviewVerdict {
 /// Names one hold for the classifiers that held the change.
 fn judgement_holds(judgement: &ReviewJudgement) -> Vec<HoldReason> {
     let held: Vec<&str> = failing(&judgement.classifiers).map(|score| score.name.as_str()).collect();
-    (!held.is_empty())
-        .then(|| HoldReason { reason: format!("Classifier held {}", held.join(", ")), findings: Vec::new() })
-        .into_iter()
-        .collect()
+    (!held.is_empty()).then(|| hold(format!("Classifier held {}", held.join(", ")))).into_iter().collect()
 }
 
 /// Names each failing lint with its choice, score, and floor, for the implementing agent to fix. A lint never holds.
@@ -440,14 +437,11 @@ impl<'a> ModelJudges<'a> {
     }
 
     fn size_hold(&self, size: ChangeSize) -> HoldReason {
-        HoldReason {
-            reason: format!(
-                "{}, more than {} can judge in one request, {MAINTAINER_REVIEWS}",
-                changed_lines(size),
-                self.model.label()
-            ),
-            findings: Vec::new(),
-        }
+        hold(format!(
+            "{}, more than {} can judge in one request, {MAINTAINER_REVIEWS}",
+            changed_lines(size),
+            self.model.label()
+        ))
     }
 
     /// Asks the review classifiers about the change against its issue, then the lints about its diff.
@@ -508,7 +502,7 @@ impl FixedRules {
             Some(issue_id) if reasons.is_empty() => Self::Passed(issue_id),
             Some(_) => Self::Held(reasons),
             None => {
-                reasons.push(HoldReason { reason: "names no tracked issue".to_owned(), findings: Vec::new() });
+                reasons.push(hold("names no tracked issue"));
                 Self::Held(reasons)
             }
         }
@@ -528,17 +522,14 @@ fn pull_request_rules(
     if pr.origin == PullRequestOrigin::Fork
         && !labelled_after_push(EgregoreLabel::Review.name(), maintainer, &pr.labels, events, ci_created_at)
     {
-        reasons.push(HoldReason {
-            reason: format!(
-                "fork PR waits for the maintainer to add the `{}` label after its latest push",
-                EgregoreLabel::Review.name()
-            ),
-            findings: Vec::new(),
-        });
+        reasons.push(hold(format!(
+            "fork PR waits for the maintainer to add the `{}` label after its latest push",
+            EgregoreLabel::Review.name()
+        )));
     }
 
     if ci_run.and_then(|run| run.conclusion.as_deref()) != Some("success") {
-        reasons.push(HoldReason { reason: "CI has not passed".to_owned(), findings: Vec::new() });
+        reasons.push(hold("CI has not passed"));
     }
     reasons
 }
@@ -584,10 +575,12 @@ fn size_hold(review: &ReviewConfig, diff: &ChangeDiff) -> Option<HoldReason> {
         return None;
     }
     let uncounted = diff.generated_files().map_or_else(String::new, |files| format!(" ({files} not counted)"));
-    Some(HoldReason {
-        reason: format!("{}, over the limit of {max_lines}{uncounted}, {MAINTAINER_REVIEWS}", changed_lines(size)),
-        findings: Vec::new(),
-    })
+    Some(hold(format!("{}, over the limit of {max_lines}{uncounted}, {MAINTAINER_REVIEWS}", changed_lines(size))))
+}
+
+/// Returns a hold that names no files.
+fn hold(reason: impl Into<String>) -> HoldReason {
+    HoldReason { reason: reason.into(), findings: Vec::new() }
 }
 
 /// Ends every size hold, since a size limit routes a change to the maintainer instead of asking its author to shrink it.
@@ -607,11 +600,7 @@ fn classify_change(
     let issue = tracker.get_issue(proposal.issue_id)?;
     let classifiers = load_review_classifiers(repo_path)?;
     let state = serde_json::json!({
-        "issue": {
-            "identifier": issue.id.to_string(),
-            "title": issue.title,
-            "description": issue.body.as_deref().unwrap_or(""),
-        },
+        "issue": classified_issue(&issue),
         "pull_request": {
             "title": proposal.title,
             "description": proposal.description,
@@ -665,20 +654,30 @@ fn publish_verdict(
         CheckConclusion::ActionRequired => hold_pull_request(deps.forge, pr, publish).map_err(Error::Forge)?,
     }
     let reason_strings: Vec<String> = reasons.iter().map(|r| r.reason.clone()).collect();
-    let held_classifiers = verdict.held_classifiers();
+    record_review_verdict(deps, pr, conclusion, &reason_strings, &verdict.held_classifiers())?;
+    Ok(conclusion)
+}
+
+/// Records the review triage verdict `conclusion` on `pr`'s head in the ledger.
+fn record_review_verdict(
+    deps: &ReviewDeps<'_>,
+    pr: &PullRequest,
+    conclusion: CheckConclusion,
+    reasons: &[String],
+    classifiers: &[String],
+) -> Result<()> {
     record_verdict(
         deps.ledger,
         &VerdictRecord {
             kind: "review",
-            repo: &repo_label,
+            repo: &deps.forge.repo_id().to_string(),
             target_number: pr.number,
             head_sha: Some(&pr.head_sha),
             verdict: conclusion.as_str(),
-            reasons: &reason_strings,
-            classifiers: &held_classifiers,
+            reasons,
+            classifiers,
         },
-    )?;
-    Ok(conclusion)
+    )
 }
 
 fn record_override(
@@ -717,7 +716,7 @@ fn publish_classifier_failure(
     failure: Error,
     size_limit: Option<NonZeroUsize>,
 ) -> Error {
-    let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
+    let reason = hold(failure.to_string());
     let held = hold_pull_request(deps.forge, pr, || {
         conclude_review(
             deps.forge,
@@ -735,20 +734,7 @@ fn publish_classifier_failure(
     if let Err(hold_err) = held {
         return Error::Forge(format!("{failure}; {hold_err}"));
     }
-    let repo_label = deps.forge.repo_id().to_string();
-    let reasons = [reason.reason];
-    match record_verdict(
-        deps.ledger,
-        &VerdictRecord {
-            kind: "review",
-            repo: &repo_label,
-            target_number: pr.number,
-            head_sha: Some(&pr.head_sha),
-            verdict: "action_required",
-            reasons: &reasons,
-            classifiers: &[],
-        },
-    ) {
+    match record_review_verdict(deps, pr, CheckConclusion::ActionRequired, &[reason.reason], &[]) {
         Ok(()) => failure,
         Err(ledger_err) => {
             Error::Database(format!("{failure}; recording the hold in the ledger also failed: {ledger_err}"))

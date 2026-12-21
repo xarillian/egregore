@@ -63,7 +63,8 @@ fn log_run_once(
         }
         Supersession::Standing => {}
     }
-    let error = first_error_line(deps, forge, repo, run.id)?;
+    // A failed read leaves the line without its error, since the run's line is written only once.
+    let error = deps.tolerate(Some(repo), "read triage run log", forge.first_error_line(run.id))?.flatten();
     let verdict = verdict_on_run_head(run, pr);
     deps.log.record(&DaemonEvent::TriageRunFailed { repo, run, pr, error: error.as_deref(), verdict })?;
     deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs))
@@ -84,41 +85,15 @@ fn review_status_supersedes(
     repo: &RepoId,
     run: &FailedTriageRun,
 ) -> Result<Supersession> {
-    match forge.commit_status(&run.head_sha, REVIEW_TRIAGE) {
-        Ok(status) if status.as_ref().is_some_and(|status| status_supersedes_run(status, run)) => {
-            Ok(Supersession::Superseded)
-        }
-        Ok(_) => Ok(Supersession::Standing),
-        Err(error) => {
-            deps.log.record(&DaemonEvent::CallFailed {
-                repo: Some(repo),
-                call: "read review triage status",
-                error: &error,
-            })?;
-            Ok(Supersession::Unknown)
-        }
-    }
-}
-
-/// Reads the run's first error line. A failed read is logged and leaves the line without one, since the run's line is
-/// written only once.
-fn first_error_line(
-    deps: &DaemonDeps<'_>,
-    forge: &dyn CodeForge,
-    repo: &RepoId,
-    run_id: u64,
-) -> Result<Option<String>> {
-    match forge.first_error_line(run_id) {
-        Ok(line) => Ok(line),
-        Err(error) => {
-            deps.log.record(&DaemonEvent::CallFailed {
-                repo: Some(repo),
-                call: "read triage run log",
-                error: &error,
-            })?;
-            Ok(None)
-        }
-    }
+    let status = forge.commit_status(&run.head_sha, REVIEW_TRIAGE);
+    let Some(status) = deps.tolerate(Some(repo), "read review triage status", status)? else {
+        return Ok(Supersession::Unknown);
+    };
+    Ok(if status.as_ref().is_some_and(|status| status_supersedes_run(status, run)) {
+        Supersession::Superseded
+    } else {
+        Supersession::Standing
+    })
 }
 
 fn log_unsupported_once(deps: &DaemonDeps<'_>, repo: &RepoId, now_epoch_secs: u64) -> Result<()> {

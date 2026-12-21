@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::xdg_path;
 use egregore_factory_rules::error::{Error, Result};
 
 /// Guards numbering, so two callers never take the same ticket.
@@ -42,8 +43,7 @@ impl DecisionQueue {
     ///
     /// Returns [`Error::Config`] if `XDG_STATE_HOME` and `HOME` are both unset.
     pub fn for_machine() -> Result<Self> {
-        crate::xdg_path("XDG_STATE_HOME", &[".local", "state"], "decision-queue", "the decision model queue")
-            .map(Self::at)
+        xdg_path("XDG_STATE_HOME", &[".local", "state"], "decision-queue", "the decision model queue").map(Self::at)
     }
 
     /// Waits until every caller that asked before this one is done, then returns this caller's turn.

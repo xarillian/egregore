@@ -128,10 +128,10 @@ fn rename_show(document: &mut DocumentMut) -> Result<Vec<String>> {
     let mut changes = Vec::new();
     for section in ["aeon", "demiurge"] {
         if let Some(table) = document.get_mut(section).and_then(Item::as_table_like_mut)
-            && let Some(item) = table.get_mut("show")
-            && item.as_str() == Some("demiurge")
+            && let Some(show) = table.get_mut("show").and_then(Item::as_value_mut)
+            && show.as_str() == Some("demiurge")
         {
-            set_string_preserving_decor(item, "aeon");
+            set_preserving_decor(show, "aeon");
             changes.push(format!("Changed [{section}] show from \"demiurge\" to \"aeon\"."));
         }
     }
@@ -147,10 +147,10 @@ fn rename_role_slots(document: &mut DocumentMut) -> Result<Vec<String>> {
     match item {
         Item::ArrayOfTables(tables) => {
             for table in tables.iter_mut() {
-                if let Some(role) = table.get_mut("role")
+                if let Some(role) = table.get_mut("role").and_then(Item::as_value_mut)
                     && role.as_str() == Some("demiurge")
                 {
-                    set_string_preserving_decor(role, "aeon");
+                    set_preserving_decor(role, "aeon");
                     changes.push("Changed [[role_slots]] role from \"demiurge\" to \"aeon\".".to_owned());
                 }
             }
@@ -161,10 +161,7 @@ fn rename_role_slots(document: &mut DocumentMut) -> Result<Vec<String>> {
                     && let Some(role) = table.get_mut("role")
                     && role.as_str() == Some("demiurge")
                 {
-                    let decor = role.decor().clone();
-                    let mut next = Value::from("aeon");
-                    *next.decor_mut() = decor;
-                    *role = next;
+                    set_preserving_decor(role, "aeon");
                     changes.push("Changed [[role_slots]] role from \"demiurge\" to \"aeon\".".to_owned());
                 }
             }
@@ -216,13 +213,11 @@ fn rename_key_in_place(table: &mut Table, old_key: &str, new_key: &str) {
     *table = rebuilt;
 }
 
-fn set_string_preserving_decor(item: &mut Item, new_value: &str) {
-    let decor = item.as_value().map(|v| v.decor().clone());
-    let mut next = value(new_value);
-    if let (Some(decor), Some(v)) = (decor, next.as_value_mut()) {
-        *v.decor_mut() = decor;
-    }
-    *item = next;
+/// Replaces `value` with the string `new_value`, keeping the comments and spacing around it.
+fn set_preserving_decor(value: &mut Value, new_value: &str) {
+    let decor = value.decor().clone();
+    *value = Value::from(new_value);
+    *value.decor_mut() = decor;
 }
 
 /// Replaces `[demiurge].harness` and `[demiurge.models]` with one `[[role_slots]]` entry per model of the chain they

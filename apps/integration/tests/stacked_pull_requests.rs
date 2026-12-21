@@ -7,7 +7,6 @@ mod support;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -21,10 +20,10 @@ use egregore_factory_rules::ports::{
     BranchPullRequest, BranchPullRequestState, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass_with};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, written_field,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
+    written_field,
 };
 
 const NOW: u64 = 1_796_385_600;
@@ -132,12 +131,7 @@ impl Factory {
             tracker: forge,
             forge,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.repo.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.repo.path.join("fake_hc.sh"));
         let log = daemon_log_in(&self.repo.path)?;
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,
@@ -158,11 +152,7 @@ impl Factory {
     }
 
     fn sends(&self) -> TestResult<Vec<String>> {
-        let path = self.repo.path.join("sends.log");
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        Ok(fs::read_to_string(path)?.lines().map(str::to_owned).collect())
+        Ok(recorded(&self.repo.path.join("sends.log"), "\n")?)
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {

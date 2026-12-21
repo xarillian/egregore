@@ -22,6 +22,7 @@ use egregore_swarm_server::TerminalLister;
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::board_follow::list_terminals;
 use crate::interface::FaceLog;
 
 /// How often the daemon matches agent sockets to live agent terminals.
@@ -65,7 +66,7 @@ type SocketPath<'a> = dyn Fn(&str) -> Result<PathBuf> + 'a;
 /// Serves agent sockets on the RPC `LocalSet` until `stop` fires, then unlinks every one.
 pub(crate) async fn serve_agent_sockets(
     store: StoreHandle,
-    list_terminals: TerminalLister,
+    lister: TerminalLister,
     mut requests: tokio_mpsc::UnboundedReceiver<MintRequest>,
     mut stop: oneshot::Receiver<()>,
     log: Arc<FaceLog>,
@@ -86,13 +87,9 @@ pub(crate) async fn serve_agent_sockets(
                 drop(reply.send(mint(&mut served, &store, &agent_id, &agent_socket_path)));
             }
             _ = tidy.tick() => {
-                let lister = Arc::clone(&list_terminals);
-                match tokio::task::spawn_blocking(move || lister()).await {
-                    Ok(Ok(terminals)) => {
-                        tidy_sockets(&mut served, &store, &terminals, &agent_socket_path, &report).await;
-                    }
-                    Ok(Err(err)) => report("list terminals for agent sockets", &err),
-                    Err(err) => report("list terminals for agent sockets", &Error::Config(err.to_string())),
+                match list_terminals(&lister).await {
+                    Ok(terminals) => tidy_sockets(&mut served, &store, &terminals, &agent_socket_path, &report).await,
+                    Err(err) => report("list terminals for agent sockets", &err),
                 }
             }
         }

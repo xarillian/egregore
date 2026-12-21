@@ -1,9 +1,10 @@
 //! Core board, thread, message, and mutation request types for `divining`.
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::operator_name;
 use serde::{Deserialize, Serialize};
 
-use crate::attachment::{AttachmentKind, AttachmentPayload, AttachmentVerdict, VerdictKind};
+use crate::attachment::{AttachmentKind, AttachmentPayload, VerdictKind};
 use crate::ids::{AttachmentId, BoardId, MessageId, ThreadId};
 
 /// Role of the actor posting a thread, reply, or verdict.
@@ -141,23 +142,6 @@ pub struct Board {
     pub created_at: u64,
 }
 
-/// Core thread record without nested messages or attachments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Thread {
-    pub id: ThreadId,
-    pub board_id: BoardId,
-    pub author_id: String,
-    pub author_role: AuthorRole,
-    pub title: String,
-    pub body: String,
-    pub status: ThreadStatus,
-    pub urgency: Urgency,
-    pub parent_ref: Option<String>,
-    pub created_at: u64,
-    pub updated_at: u64,
-    pub last_activity_at: u64,
-}
-
 /// Thread metadata with aggregate counts for feed and list views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadSummary {
@@ -243,6 +227,22 @@ pub struct NewReply {
     pub created_at: u64,
 }
 
+impl NewReply {
+    /// Returns the operator's top-level reply to `thread_id`.
+    #[must_use]
+    pub fn by_operator(thread_id: ThreadId, body: String, created_at: u64) -> Self {
+        Self {
+            id: None,
+            thread_id,
+            parent_message_id: None,
+            author_id: operator_name(),
+            author_role: AuthorRole::Operator,
+            body,
+            created_at,
+        }
+    }
+}
+
 /// Input to record a typed verdict against an attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewVerdict {
@@ -256,17 +256,20 @@ pub struct NewVerdict {
     pub resolved_at: u64,
 }
 
-impl ThreadDetail {
-    /// Returns the first unresolved attachment, if any.
+impl NewVerdict {
+    /// Returns the operator's `verdict` on `attachment_id`, with no choice and no note.
     #[must_use]
-    pub fn first_unresolved_attachment(&self) -> Option<&crate::attachment::Attachment> {
-        self.attachments.iter().find(|att| att.verdict.is_none())
-    }
-
-    /// Returns the verdict recorded on `attachment_id`, if present.
-    #[must_use]
-    pub fn verdict_for(&self, attachment_id: &AttachmentId) -> Option<&AttachmentVerdict> {
-        self.attachments.iter().find(|att| &att.id == attachment_id).and_then(|att| att.verdict.as_ref())
+    pub fn by_operator(attachment_id: AttachmentId, verdict: VerdictKind, resolved_at: u64) -> Self {
+        Self {
+            attachment_id,
+            actor_id: operator_name(),
+            actor_role: AuthorRole::Operator,
+            verdict,
+            choice: None,
+            note: String::new(),
+            message_id: None,
+            resolved_at,
+        }
     }
 }
 

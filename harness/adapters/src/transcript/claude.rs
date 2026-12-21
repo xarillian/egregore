@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
 
-use super::{str_at, text_event, text_of_value, tokens_at};
+use super::{last_title, str_at, text_event, text_of_value, tokens_at};
 
 /// Model name Claude Code gives to messages it writes itself, which are not model requests.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
@@ -19,8 +19,8 @@ const LEGACY_DEMIURGE_AGENT_NAME: &str = "egregore-demiurge";
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
-    let session_id = payload.get("session_id").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-    let transcript = payload.get("transcript_path").and_then(serde_json::Value::as_str).unwrap_or("");
+    let session_id = str_at(payload, "session_id").to_owned();
+    let transcript = str_at(payload, "transcript_path");
     let cwd = payload.get("cwd").and_then(serde_json::Value::as_str).unwrap_or(".");
     HookSession { session_id, transcript: PathBuf::from(transcript), cwd: PathBuf::from(cwd) }
 }
@@ -73,8 +73,8 @@ pub fn sources(transcript: &Path, session_id: &str) -> Vec<TranscriptSource> {
 
 #[must_use]
 pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
-    let rec_type = record.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
-    let at = record.get("timestamp").and_then(serde_json::Value::as_str).unwrap_or("");
+    let rec_type = str_at(record, "type");
+    let at = str_at(record, "timestamp");
 
     if rec_type == "attachment" {
         return queued_prompt(record, at);
@@ -91,7 +91,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
     let Some(msg) = record.get("message") else {
         return Vec::new();
     };
-    let role = msg.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
+    let role = str_at(msg, "role");
     let origin = if record.get("isMeta").and_then(serde_json::Value::as_bool) == Some(true) {
         MessageOrigin::Meta
     } else {
@@ -110,14 +110,14 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
 
     let mut out = Vec::new();
     for block in blocks {
-        let block_type = block.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+        let block_type = str_at(block, "type");
         match block_type {
             "text" => {
-                let text = block.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
+                let text = str_at(block, "text");
                 out.extend(spoken_text(role, origin, text, at));
             }
             "thinking" => {
-                let thinking = block.get("thinking").and_then(serde_json::Value::as_str).unwrap_or("");
+                let thinking = str_at(block, "thinking");
                 out.extend(text_event("thinking", thinking, at));
             }
             "tool_use" => {
@@ -224,17 +224,7 @@ pub fn names_aeon(record: &serde_json::Value) -> bool {
 
 #[must_use]
 pub fn title(records: &[serde_json::Value]) -> Option<String> {
-    for record in records.iter().rev() {
-        if record.get("type").and_then(serde_json::Value::as_str) == Some("custom-title")
-            && let Some(raw) = record.get("customTitle").and_then(serde_json::Value::as_str)
-        {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
+    last_title(records, "custom-title", "customTitle")
 }
 
 #[must_use]

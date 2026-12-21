@@ -4,7 +4,7 @@ use crate::config::TrackerKind;
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::Intent;
 use crate::daemon::world::{Observed, ProjectWorld, WorldView};
-use crate::ports::{ClosedPullRequest, IssueId, OpenPullRequest, RepoId, Stage};
+use crate::ports::{ClosedPullRequest, IssueId, OpenPullRequest, Stage};
 use crate::triage::review_rules::linked_issue_number;
 
 use super::Reconciler;
@@ -32,7 +32,7 @@ impl Reconciler for IssueReturn {
             if let Observed::Fresh(open_prs) = &project.open_prs {
                 intents.extend(reclaim_intents(world, project, issues, open_prs, &mut moved));
                 if project.tracker.holds(Stage::InReview) {
-                    intents.extend(review_intents(&project.repo, issues, open_prs, &moved));
+                    intents.extend(review_intents(project, issues, open_prs, &moved));
                 }
             }
         }
@@ -51,12 +51,12 @@ fn return_intents(
     let merging: BTreeSet<&IssueId> = closed_prs
         .iter()
         .filter(|pr| pr.merged)
-        .filter_map(|pr| linked_issue(issues, &pr.body, &pr.head_ref))
+        .filter_map(|pr| linked_issue(issues, project.tracker, &pr.body, &pr.head_ref))
         .map(|issue| &issue.issue_id)
         .collect();
     let mut intents = Vec::new();
     for pr in closed_prs.iter().filter(|pr| !pr.merged) {
-        let Some(issue) = linked_issue(issues, &pr.body, &pr.head_ref) else {
+        let Some(issue) = linked_issue(issues, project.tracker, &pr.body, &pr.head_ref) else {
             continue;
         };
         if merging.contains(&issue.issue_id) || !issue.stage.is_claimed() || !moved.insert(issue.issue_id.clone()) {
@@ -94,7 +94,7 @@ fn reclaim_intents(
         if returns == 0 {
             continue;
         }
-        let Some(issue) = linked_issue(issues, &pr.body, &pr.head_ref) else {
+        let Some(issue) = linked_issue(issues, project.tracker, &pr.body, &pr.head_ref) else {
             continue;
         };
         if !project.tracker.pickup_stages().contains(&issue.stage)
@@ -111,7 +111,7 @@ fn reclaim_intents(
 /// Moves each in-progress issue whose pull request is open to review, unless this pass already moved it. A reclaimed
 /// issue therefore reaches review on the next pass.
 fn review_intents(
-    repo: &RepoId,
+    project: &ProjectWorld,
     issues: &[QueuedIssue],
     open_prs: &[OpenPullRequest],
     moved: &BTreeSet<IssueId>,
@@ -119,19 +119,24 @@ fn review_intents(
     let mut reviewed = BTreeSet::new();
     open_prs
         .iter()
-        .filter_map(|pr| Some((pr.number, linked_issue(issues, &pr.body, &pr.head_ref)?)))
+        .filter_map(|pr| Some((pr.number, linked_issue(issues, project.tracker, &pr.body, &pr.head_ref)?)))
         .filter(|(_, issue)| {
             issue.stage == Stage::InProgress
                 && !moved.contains(&issue.issue_id)
                 && reviewed.insert(issue.issue_id.clone())
         })
-        .map(|(pr_number, issue)| Intent::review_issue(repo.clone(), issue.issue_id.clone(), pr_number))
+        .map(|(pr_number, issue)| Intent::review_issue(project.repo.clone(), issue.issue_id.clone(), pr_number))
         .collect()
 }
 
 /// Finds the open issue a pull request closes. Linear issues never match, because Linear's own workflow states already
 /// move them when a pull request closes.
-fn linked_issue<'i>(issues: &'i [QueuedIssue], body: &str, head_ref: &str) -> Option<&'i QueuedIssue> {
-    let number = linked_issue_number(body, head_ref)?;
-    issues.iter().find(|issue| matches!(issue.issue_id, IssueId::GitHub(n) | IssueId::GitLab(n) if n == number))
+fn linked_issue<'i>(
+    issues: &'i [QueuedIssue],
+    tracker: TrackerKind,
+    body: &str,
+    head_ref: &str,
+) -> Option<&'i QueuedIssue> {
+    let linked = IssueId::from_number(tracker, linked_issue_number(body, head_ref)?)?;
+    issues.iter().find(|issue| issue.issue_id == linked)
 }

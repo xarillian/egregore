@@ -188,12 +188,12 @@ impl CodeForge for GitLabAdapter {
     fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
         let path = format!("/projects/{}/merge_requests/{number}/merge", self.encoded_project());
         let payload = serde_json::json!({ "sha": head_sha, "squash": method == MergeMethod::Squash });
-        crate::http::put_head_guarded(self.put_request(&path), &path, &payload, Some(409))
+        self.put_head_guarded(&path, &payload, Some(409))
     }
 
     fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("/projects/{}/merge_requests/{number}/rebase", self.encoded_project());
-        crate::http::put_head_guarded(self.put_request(&path), &path, &serde_json::json!({}), None)
+        self.put_head_guarded(&path, &serde_json::json!({}), None)
     }
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {

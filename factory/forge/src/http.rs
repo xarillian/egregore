@@ -1,16 +1,109 @@
-//! Shared HTTP pagination, timestamp, path-encoding, and private cache helpers for forge adapters.
+//! Shared HTTP transport, response, pagination, timestamp, path-encoding, and private cache helpers for forge adapters.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::HeadGuarded;
+
+/// A forge's answer to one request.
+pub(crate) type Response = ureq::http::Response<ureq::Body>;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Builds the blocking agent every adapter sends through. It hands back error statuses as responses, so each adapter
+/// reads the status itself.
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build().into()
+}
+
+/// Converts a transport failure, one that left no response to read, into [`Error::Http`].
+pub(crate) trait TransportResult<T> {
+    fn transport(self) -> Result<T>;
+}
+
+impl<T> TransportResult<T> for std::result::Result<T, ureq::Error> {
+    fn transport(self) -> Result<T> {
+        self.map_err(|err| Error::Http(err.to_string()))
+    }
+}
+
+/// Returns `response` when its status is a success.
+///
+/// # Errors
+///
+/// Returns [`Error::Forge`] naming `method`, `path`, the status, and the body the forge sent.
+pub(crate) fn require_success(method: &str, path: &str, mut response: Response) -> Result<Response> {
+    let status = response.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(response);
+    }
+    Err(Error::Forge(format!("{method} {path} failed with HTTP {status}: {}", error_body(&mut response))))
+}
+
+/// Reads a successful `response` to `method` `path` as JSON.
+///
+/// # Errors
+///
+/// Returns [`Error::Forge`] when the status is not a success or the body is not the expected JSON.
+pub(crate) fn read_json_response<T: DeserializeOwned>(method: &str, path: &str, response: Response) -> Result<T> {
+    require_success(method, path, response)?
+        .body_mut()
+        .read_json()
+        .map_err(|err| Error::Forge(format!("invalid JSON on {method} {path}: {err}")))
+}
+
+/// Reads the forge's answer to a write to `path` that may name the head SHA it expects. `moved_status` is the status
+/// the forge answers when the branch moved first, or `None` when the write names no head.
+pub(crate) fn read_head_guarded(
+    method: &str,
+    path: &str,
+    response: Response,
+    moved_status: Option<u16>,
+) -> Result<HeadGuarded> {
+    if moved_status == Some(response.status().as_u16()) {
+        return Ok(HeadGuarded::HeadMoved);
+    }
+    require_success(method, path, response).map(|_| HeadGuarded::Applied)
+}
+
+/// Reads the body of a failed response for an error message. A body that cannot be read leaves the message without
+/// it, since the status already says the request failed.
+pub(crate) fn error_body(response: &mut Response) -> String {
+    response.body_mut().read_to_string().unwrap_or_else(|_| String::new())
+}
+
+/// The envelope a GraphQL API wraps every answer in.
+#[derive(Debug, Deserialize)]
+pub(crate) struct GraphQlEnvelope<T> {
+    data: Option<T>,
+    errors: Option<Vec<GraphQlError>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlError {
+    message: String,
+}
+
+impl<T> GraphQlEnvelope<T> {
+    /// Returns the answer's data, or the errors `api` reported through `to_error`.
+    pub(crate) fn into_data(self, api: &str, to_error: fn(String) -> Error) -> Result<T> {
+        if let Some(errors) = self.errors
+            && !errors.is_empty()
+        {
+            let joined: Vec<String> = errors.into_iter().map(|e| e.message).collect();
+            return Err(to_error(format!("{api} errors: {}", joined.join("; "))));
+        }
+        self.data.ok_or_else(|| to_error(format!("{api} response had no `data` field")))
+    }
+}
 
 /// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds.
 pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
@@ -104,37 +197,23 @@ pub(crate) fn encode_path_segment(value: &str) -> String {
     encoded
 }
 
-/// Sends `payload` with `request`, a `PUT` to `path` that may name the head SHA it expects, and reads the forge's
-/// answer. `moved_status` is the status the forge answers when the branch moved first, or `None` when the write
-/// names no head.
-pub(crate) fn put_head_guarded(
-    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
-    path: &str,
-    payload: &serde_json::Value,
-    moved_status: Option<u16>,
-) -> Result<HeadGuarded> {
-    let mut response = request.send_json(payload).map_err(|err| Error::Http(err.to_string()))?;
-    let status = response.status().as_u16();
-    if (200..300).contains(&status) {
-        Ok(HeadGuarded::Applied)
-    } else if moved_status == Some(status) {
-        Ok(HeadGuarded::HeadMoved)
-    } else {
-        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-        Err(Error::Forge(format!("PUT {path} failed with HTTP {status}: {body}")))
-    }
-}
-
 /// Number of items a forge list asks for per page, the largest GitHub and GitLab both serve.
 pub(crate) const PAGE_SIZE: usize = 100;
 
-/// Reads pages 1, 2, and on from `fetch_page` until one comes back short of [`PAGE_SIZE`].
-pub(crate) fn read_all_pages<T>(mut fetch_page: impl FnMut(u32) -> Result<Vec<T>>) -> Result<Vec<T>> {
+/// Reads every page of the list at `path`, fetching each paged path with `fetch_page` until a page comes back short
+/// of `page_size`. `size_param` is the query parameter that sets the page size, such as `per_page`.
+pub(crate) fn read_all_pages<T>(
+    path: &str,
+    size_param: &str,
+    page_size: usize,
+    mut fetch_page: impl FnMut(&str) -> Result<Vec<T>>,
+) -> Result<Vec<T>> {
+    let separator = if path.contains('?') { '&' } else { '?' };
     let mut all = Vec::new();
     let mut page = 1_u32;
     loop {
-        let items = fetch_page(page)?;
-        let full = items.len() == PAGE_SIZE;
+        let items = fetch_page(&format!("{path}{separator}{size_param}={page_size}&page={page}"))?;
+        let full = items.len() == page_size;
         all.extend(items);
         if !full {
             return Ok(all);
@@ -159,29 +238,146 @@ pub(crate) fn cached<K: Ord + Clone, V: Copy>(
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_path_segment, format_rfc3339_utc, open_or_newest, parse_rfc3339_epoch_secs};
+    use egregore_factory_rules::error::Error;
+    use egregore_factory_rules::ports::HeadGuarded;
+
+    use super::{
+        GraphQlEnvelope, Response, encode_path_segment, format_rfc3339_utc, open_or_newest, parse_rfc3339_epoch_secs,
+        read_all_pages, read_head_guarded, read_json_response,
+    };
+
+    fn response(status: u16, body: &str) -> Response {
+        ureq::http::Response::builder()
+            .status(status)
+            .body(ureq::Body::builder().data(body.to_owned()))
+            .expect("response")
+    }
 
     #[test]
     fn an_open_pull_request_wins_over_newer_closed_ones_and_the_newest_wins_otherwise() {
+        // Setup
         let is_open = |state: &&str| *state == "open";
 
-        assert_eq!(open_or_newest(vec!["closed", "open", "merged"], is_open), Some("open"));
-        assert_eq!(open_or_newest(vec!["merged", "closed"], is_open), Some("merged"));
-        assert_eq!(open_or_newest(Vec::<&str>::new(), is_open), None);
+        // Execute
+        let open_among_closed = open_or_newest(vec!["closed", "open", "merged"], is_open);
+        let all_closed = open_or_newest(vec!["merged", "closed"], is_open);
+        let none = open_or_newest(Vec::<&str>::new(), is_open);
+
+        // Assert
+        assert_eq!(open_among_closed, Some("open"));
+        assert_eq!(all_closed, Some("merged"));
+        assert_eq!(none, None);
     }
 
     #[test]
     fn parses_and_formats_rfc3339_timestamps() {
-        assert_eq!(parse_rfc3339_epoch_secs("2026-12-07T00:00:00Z"), Some(1_796_601_600));
-        assert_eq!(parse_rfc3339_epoch_secs("2026-12-06T18:00:00-06:00"), Some(1_796_601_600));
-        assert_eq!(parse_rfc3339_epoch_secs("not-a-timestamp"), None);
-        assert_eq!(format_rfc3339_utc(1_796_601_600).expect("format"), "2026-12-07T00:00:00Z");
+        // Setup
+        let utc = "2026-12-07T00:00:00Z";
+        let offset = "2026-12-06T18:00:00-06:00";
+
+        // Execute
+        let parsed = (parse_rfc3339_epoch_secs(utc), parse_rfc3339_epoch_secs(offset));
+        let unreadable = parse_rfc3339_epoch_secs("not-a-timestamp");
+        let formatted = format_rfc3339_utc(1_796_601_600).expect("format");
+
+        // Assert
+        assert_eq!(parsed, (Some(1_796_601_600), Some(1_796_601_600)));
+        assert_eq!(unreadable, None);
+        assert_eq!(formatted, utc);
     }
 
     #[test]
     fn encodes_colon_and_spaces_for_path_segments() {
-        assert_eq!(encode_path_segment("egregore:triage"), "egregore%3Atriage");
-        assert_eq!(encode_path_segment("area: parity"), "area%3A%20parity");
-        assert_eq!(encode_path_segment("acme/platform/payments"), "acme%2Fplatform%2Fpayments");
+        // Setup
+        let segments = ["egregore:triage", "area: parity", "acme/platform/payments", "a-b_c.d~e"];
+
+        // Execute
+        let encoded: Vec<String> = segments.iter().map(|segment| encode_path_segment(segment)).collect();
+
+        // Assert
+        assert_eq!(encoded, ["egregore%3Atriage", "area%3A%20parity", "acme%2Fplatform%2Fpayments", "a-b_c.d~e"]);
+    }
+
+    #[test]
+    fn a_failed_request_names_its_status_and_the_body_the_forge_sent() {
+        // Setup
+        let refused = response(403, "Resource not accessible");
+
+        // Execute
+        let result = read_json_response::<serde_json::Value>("GET", "/repos/acme/app", refused);
+
+        // Assert
+        let Err(Error::Forge(message)) = result else { panic!("expected a forge error, got {result:?}") };
+        assert_eq!(message, "GET /repos/acme/app failed with HTTP 403: Resource not accessible");
+    }
+
+    #[test]
+    fn a_successful_request_is_read_as_json() {
+        // Setup
+        let ok = response(200, r#"{"number": 7}"#);
+
+        // Execute
+        let value: serde_json::Value = read_json_response("GET", "/pulls/7", ok).expect("json");
+
+        // Assert
+        assert_eq!(value["number"], 7);
+    }
+
+    #[test]
+    fn a_head_guarded_write_tells_a_moved_head_from_an_applied_write_and_a_failure() {
+        // Setup
+        let (applied, moved, refused) = (response(204, ""), response(409, ""), response(405, "not mergeable"));
+
+        // Execute
+        let applied = read_head_guarded("PUT", "/merge", applied, Some(409)).expect("applied");
+        let moved = read_head_guarded("PUT", "/merge", moved, Some(409)).expect("moved");
+        let refused = read_head_guarded("PUT", "/merge", refused, Some(409));
+
+        // Assert
+        assert_eq!((applied, moved), (HeadGuarded::Applied, HeadGuarded::HeadMoved));
+        assert!(refused.is_err(), "{refused:?}");
+    }
+
+    #[test]
+    fn graphql_errors_win_over_data_and_a_missing_data_field_is_an_error() {
+        // Setup
+        let failed: GraphQlEnvelope<u8> =
+            serde_json::from_str(r#"{"data": 1, "errors": [{"message": "a"}, {"message": "b"}]}"#).expect("failed");
+        let empty: GraphQlEnvelope<u8> = serde_json::from_str(r#"{"errors": []}"#).expect("empty");
+        let answered: GraphQlEnvelope<u8> = serde_json::from_str(r#"{"data": 1}"#).expect("answered");
+
+        // Execute
+        let failed = failed.into_data("GraphQL", Error::Forge);
+        let empty = empty.into_data("GraphQL", Error::Forge);
+        let answered = answered.into_data("GraphQL", Error::Forge);
+
+        // Assert
+        assert!(matches!(failed, Err(Error::Forge(message)) if message == "GraphQL errors: a; b"));
+        assert!(matches!(empty, Err(Error::Forge(message)) if message == "GraphQL response had no `data` field"));
+        assert_eq!(answered.expect("data"), 1);
+    }
+
+    #[test]
+    fn pages_are_read_until_one_comes_back_short() {
+        // Setup
+        let mut asked = Vec::new();
+
+        // Execute
+        let items = read_all_pages("/issues?state=open", "limit", 2, |paged| {
+            asked.push(paged.to_owned());
+            Ok(if asked.len() < 3 { vec![1, 2] } else { vec![3] })
+        })
+        .expect("pages");
+
+        // Assert
+        assert_eq!(items, [1, 2, 1, 2, 3]);
+        assert_eq!(
+            asked,
+            [
+                "/issues?state=open&limit=2&page=1",
+                "/issues?state=open&limit=2&page=2",
+                "/issues?state=open&limit=2&page=3"
+            ]
+        );
     }
 }

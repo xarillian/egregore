@@ -6,7 +6,6 @@ mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -19,9 +18,10 @@ use egregore_factory_rules::ports::{
     CodeForge, IssueId, IssueTracker, LedgerStore, ProjectMirrorState, RepoId, WorktreeManager,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+use support::{
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
+};
 
 /// 2026-12-04T12:00:00Z.
 const NOW: u64 = 1_796_385_600;
@@ -154,12 +154,7 @@ impl Factory {
             tracker,
             forge,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.repo.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.repo.path.join("fake_hc.sh"));
         let ledger = self.ledger()?;
         let log = daemon_log_in(&self.repo.path)?;
         let deps = DaemonDeps {
@@ -181,23 +176,16 @@ impl Factory {
     }
 
     fn sends(&self) -> TestResult<Vec<String>> {
-        entries(&self.repo.path.join("sends.log"), "end-of-send\n")
+        Ok(recorded(&self.repo.path.join("sends.log"), "end-of-send\n")?)
     }
 
     fn launches(&self) -> TestResult<Vec<String>> {
-        entries(&self.repo.path.join("runs.log"), "end-of-run\n")
+        Ok(recorded(&self.repo.path.join("runs.log"), "end-of-run\n")?)
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
         Ok(logged_messages(&self.repo.path)?)
     }
-}
-
-fn entries(path: &Path, separator: &str) -> TestResult<Vec<String>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    Ok(fs::read_to_string(path)?.split(separator).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
 }
 
 fn write_fake_hc(dir: &Path) -> std::io::Result<()> {

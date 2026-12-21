@@ -4,7 +4,7 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, RecordedE
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{BranchUpdate, DaemonPollingState, RepoId, StackedBase};
 
-use super::{SqliteLedger, epoch_to_sql, pr_number_param, sql_to_epoch};
+use super::{DbResult as _, SqliteLedger, epoch_to_sql, pr_number_from_sql, pr_number_param, sql_to_epoch};
 
 impl SqliteLedger {
     pub(crate) fn do_is_effect_applied(&self, key: &EffectKey) -> Result<bool> {
@@ -14,7 +14,7 @@ impl SqliteLedger {
                 params![key.kind, key.subject, key.event],
                 |r| r.get(0),
             )
-            .map_err(|err| Error::Database(err.to_string()))
+            .db()
     }
 
     pub(crate) fn do_record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
@@ -24,7 +24,7 @@ impl SqliteLedger {
                 "INSERT OR IGNORE INTO daemon_actions (kind, subject, event, applied_at) VALUES (?1, ?2, ?3, ?4)",
                 params![key.kind, key.subject, key.event, applied_at],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
 
@@ -34,13 +34,12 @@ impl SqliteLedger {
             .prepare(
                 "SELECT event, applied_at FROM daemon_actions WHERE kind = ?1 AND subject = ?2 ORDER BY applied_at, event",
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
-        let rows = stmt
-            .query_map(params![kind, subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
+        let rows =
+            stmt.query_map(params![kind, subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).db()?;
         let mut effects = Vec::new();
         for row in rows {
-            let (event, applied_at) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let (event, applied_at) = row.db()?;
             effects.push(AppliedEffect { event, applied_at: sql_to_epoch(applied_at)? });
         }
         Ok(effects)
@@ -54,7 +53,7 @@ impl SqliteLedger {
                 params![kind, subject],
                 |r| r.get(0),
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         u64::try_from(count).map_err(|err| Error::Database(format!("negative effect count: {err}")))
     }
 
@@ -76,7 +75,7 @@ impl SqliteLedger {
                     i64::from(update.was_approved)
                 ],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
 
@@ -92,7 +91,7 @@ impl SqliteLedger {
                  )
                  ORDER BY pr_number",
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         let rows = stmt
             .query_map(params![repo.to_string()], |r| {
                 Ok((
@@ -103,13 +102,16 @@ impl SqliteLedger {
                     r.get::<_, i64>(4)?,
                 ))
             })
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         rows.map(|row| {
-            let (number, old_head_sha, default_tip_sha, at, approved) =
-                row.map_err(|err| Error::Database(err.to_string()))?;
-            let pr_number = u64::try_from(number).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
-            let updated_at = u64::try_from(at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))?;
-            Ok(BranchUpdate { pr_number, old_head_sha, default_tip_sha, updated_at, was_approved: approved != 0 })
+            let (number, old_head_sha, default_tip_sha, at, approved) = row.db()?;
+            Ok(BranchUpdate {
+                pr_number: pr_number_from_sql(number)?,
+                old_head_sha,
+                default_tip_sha,
+                updated_at: sql_to_epoch(at)?,
+                was_approved: approved != 0,
+            })
         })
         .collect()
     }
@@ -127,7 +129,7 @@ impl SqliteLedger {
                  VALUES (?1, ?2, ?3, ?4)",
                 params![repo.to_string(), pr_number_param(pr_number)?, base_ref, epoch_to_sql(recorded_at)?],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
 
@@ -135,14 +137,12 @@ impl SqliteLedger {
         let mut stmt = self
             .conn
             .prepare("SELECT pr_number, base_ref FROM stacked_pull_requests WHERE repo = ?1 ORDER BY pr_number, recorded_at, base_ref")
-            .map_err(|err| Error::Database(err.to_string()))?;
-        let rows = stmt
-            .query_map(params![repo.to_string()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
+        let rows =
+            stmt.query_map(params![repo.to_string()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).db()?;
         rows.map(|row| {
-            let (number, base_ref) = row.map_err(|err| Error::Database(err.to_string()))?;
-            let pr_number = u64::try_from(number).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
-            Ok(StackedBase { pr_number, base_ref })
+            let (number, base_ref) = row.db()?;
+            Ok(StackedBase { pr_number: pr_number_from_sql(number)?, base_ref })
         })
         .collect()
     }
@@ -154,24 +154,21 @@ impl SqliteLedger {
                 "SELECT subject, event, applied_at FROM daemon_actions WHERE kind = ?1
                  ORDER BY applied_at ASC, subject ASC, event ASC",
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         let rows = stmt
             .query_map(params![kind], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         let mut effects = Vec::new();
         for row in rows {
-            let (subject, event, applied_at) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let (subject, event, applied_at) = row.db()?;
             effects.push(RecordedEffect { subject, event, applied_at: sql_to_epoch(applied_at)? });
         }
         Ok(effects)
     }
 
     pub(crate) fn load_daemon_polling_state(&self) -> Result<DaemonPollingState> {
-        let polling: Option<i64> = self
-            .conn
-            .query_row("SELECT polling FROM daemon_state WHERE id = 1", [], |r| r.get(0))
-            .optional()
-            .map_err(|err| Error::Database(err.to_string()))?;
+        let polling: Option<i64> =
+            self.conn.query_row("SELECT polling FROM daemon_state WHERE id = 1", [], |r| r.get(0)).optional().db()?;
         Ok(match polling {
             Some(0) => DaemonPollingState::Paused,
             Some(_) | None => DaemonPollingState::Polling,
@@ -190,7 +187,7 @@ impl SqliteLedger {
                  ON CONFLICT(id) DO UPDATE SET polling = excluded.polling, updated_at = excluded.updated_at",
                 params![polling, updated],
             )
-            .map_err(|err| Error::Database(err.to_string()))?;
+            .db()?;
         Ok(())
     }
 }

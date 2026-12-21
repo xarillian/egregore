@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use egregore_contracts::ids::{BoardId, ThreadId};
-use egregore_divining_domain::{EngagementEvent, EngagementKind, RankWeights, ThreadSummary, Urgency};
+use egregore_divining_domain::{EngagementKind, RankWeights, ThreadSummary, Urgency};
 
 /// Two-variant flag replacing `bool` fields on [`ThreadSnapshot`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -20,6 +20,12 @@ impl FlagState {
     #[must_use]
     pub const fn is_present(self) -> bool {
         matches!(self, Self::Present)
+    }
+}
+
+impl From<bool> for FlagState {
+    fn from(present: bool) -> Self {
+        if present { Self::Present } else { Self::Absent }
     }
 }
 
@@ -44,47 +50,62 @@ pub struct AttentionSignals {
 }
 
 impl AttentionSignals {
-    /// Builds affinity and open/skip counts from historical [`EngagementEvent`] records.
+    /// Builds affinity and open/skip counts from tallies of the operator's engagement.
     #[must_use]
-    pub fn from_events(events: &[EngagementEvent], thread_authors: &BTreeMap<ThreadId, String>) -> Self {
+    pub fn from_tallies(tallies: &[EngagementTally]) -> Self {
         let mut signals = Self::default();
-        for event in events {
-            let delta = match event.kind {
-                EngagementKind::ThreadOpened => {
-                    if let Some(tid) = &event.thread_id {
-                        let count = signals.thread_opens.entry(tid.clone()).or_insert(0);
-                        *count = count.saturating_add(1);
-                    }
-                    1.0
+        for tally in tallies {
+            if let Some(tid) = &tally.thread_id {
+                let counts = match tally.kind {
+                    EngagementKind::ThreadOpened => Some(&mut signals.thread_opens),
+                    EngagementKind::ScrollSkip => Some(&mut signals.thread_skips),
+                    EngagementKind::FeedImpression
+                    | EngagementKind::DwellSample
+                    | EngagementKind::ReplySent
+                    | EngagementKind::ReactionSet
+                    | EngagementKind::ThreadDismissed
+                    | EngagementKind::ThreadSnoozed => None,
+                };
+                if let Some(counts) = counts {
+                    let count = counts.entry(tid.clone()).or_insert(0);
+                    *count = count.saturating_add(tally.count);
                 }
-                EngagementKind::ReplySent => 1.5,
-                EngagementKind::ReactionSet => 0.5,
-                EngagementKind::ScrollSkip => {
-                    if let Some(tid) = &event.thread_id {
-                        let count = signals.thread_skips.entry(tid.clone()).or_insert(0);
-                        *count = count.saturating_add(1);
-                    }
-                    -0.5
-                }
-                EngagementKind::ThreadDismissed => -1.5,
-                EngagementKind::ThreadSnoozed => -0.75,
-                EngagementKind::FeedImpression | EngagementKind::DwellSample => 0.0,
-            };
+            }
+            let delta = affinity_delta(tally.kind) * f64::from(tally.count);
             if delta == 0.0 {
                 continue;
             }
-            if let Some(board_id) = &event.board_id {
-                let score = signals.board_affinity.entry(board_id.clone()).or_insert(0.0);
-                *score += delta;
+            if let Some(board_id) = &tally.board_id {
+                *signals.board_affinity.entry(board_id.clone()).or_insert(0.0) += delta;
             }
-            if let Some(tid) = &event.thread_id
-                && let Some(author) = thread_authors.get(tid)
-            {
-                let score = signals.author_affinity.entry(author.clone()).or_insert(0.0);
-                *score += delta;
+            if let Some(author) = &tally.thread_author {
+                *signals.author_affinity.entry(author.clone()).or_insert(0.0) += delta;
             }
         }
         signals
+    }
+}
+
+/// How many times the operator engaged one way with one board and thread, with that thread's author when it exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngagementTally {
+    pub kind: EngagementKind,
+    pub board_id: Option<BoardId>,
+    pub thread_id: Option<ThreadId>,
+    pub thread_author: Option<String>,
+    pub count: u32,
+}
+
+/// Returns how far one engagement of `kind` moves the affinity of its board and its thread's author.
+const fn affinity_delta(kind: EngagementKind) -> f64 {
+    match kind {
+        EngagementKind::ThreadOpened => 1.0,
+        EngagementKind::ReplySent => 1.5,
+        EngagementKind::ReactionSet => 0.5,
+        EngagementKind::ScrollSkip => -0.5,
+        EngagementKind::ThreadDismissed => -1.5,
+        EngagementKind::ThreadSnoozed => -0.75,
+        EngagementKind::FeedImpression | EngagementKind::DwellSample => 0.0,
     }
 }
 
@@ -216,12 +237,10 @@ fn score_thread(
 mod tests {
     use std::collections::BTreeMap;
 
-    use egregore_contracts::ids::{BoardId, Seq, ThreadId};
-    use egregore_divining_domain::{
-        AuthorRole, EngagementEvent, EngagementKind, RankWeights, ThreadStatus, ThreadSummary, Urgency,
-    };
+    use egregore_contracts::ids::{BoardId, ThreadId};
+    use egregore_divining_domain::{AuthorRole, EngagementKind, RankWeights, ThreadStatus, ThreadSummary, Urgency};
 
-    use super::{AttentionSignals, FlagState, ThreadSnapshot, rank};
+    use super::{AttentionSignals, EngagementTally, FlagState, ThreadSnapshot, rank};
 
     fn snapshot(id: &str, board: &str, author: &str, urgency: Urgency, last_activity_at: u64) -> ThreadSnapshot {
         ThreadSnapshot {
@@ -279,6 +298,16 @@ mod tests {
         assert!(ranked[4].reasons.iter().any(|r| r.contains("dismissed")));
     }
 
+    fn tally(kind: EngagementKind, thread: &str, board: &str, author: &str, count: u32) -> EngagementTally {
+        EngagementTally {
+            kind,
+            board_id: Some(BoardId::parse(board).expect("board id")),
+            thread_id: Some(ThreadId::parse(thread).expect("thread id")),
+            thread_author: Some(author.to_owned()),
+            count,
+        }
+    }
+
     #[test]
     fn attention_signals_float_opened_boards_and_authors_above_skipped_ones() {
         // Setup
@@ -286,47 +315,40 @@ mod tests {
         let weights = RankWeights::default();
         let t_open = snapshot("t-a", "board-hot", "alice", Urgency::Normal, now);
         let t_skip = snapshot("t-b", "board-cold", "bob", Urgency::Normal, now);
-        let events = vec![
-            EngagementEvent {
-                seq: Seq::new(1),
-                kind: EngagementKind::ThreadOpened,
-                thread_id: Some(ThreadId::parse("t-a").expect("tid")),
-                board_id: Some(BoardId::parse("board-hot").expect("bid")),
-                dwell_ms: 0,
-                metadata_json: "{}".to_owned(),
-                created_at: now - 10,
-            },
-            EngagementEvent {
-                seq: Seq::new(2),
-                kind: EngagementKind::ReplySent,
-                thread_id: Some(ThreadId::parse("t-a").expect("tid")),
-                board_id: Some(BoardId::parse("board-hot").expect("bid")),
-                dwell_ms: 0,
-                metadata_json: "{}".to_owned(),
-                created_at: now - 5,
-            },
-            EngagementEvent {
-                seq: Seq::new(3),
-                kind: EngagementKind::ScrollSkip,
-                thread_id: Some(ThreadId::parse("t-b").expect("tid")),
-                board_id: Some(BoardId::parse("board-cold").expect("bid")),
-                dwell_ms: 0,
-                metadata_json: "{}".to_owned(),
-                created_at: now - 2,
-            },
+        let tallies = [
+            tally(EngagementKind::ThreadOpened, "t-a", "board-hot", "alice", 1),
+            tally(EngagementKind::ReplySent, "t-a", "board-hot", "alice", 1),
+            tally(EngagementKind::ScrollSkip, "t-b", "board-cold", "bob", 1),
         ];
-        let mut authors = BTreeMap::new();
-        authors.insert(ThreadId::parse("t-a").expect("tid"), "alice".to_owned());
-        authors.insert(ThreadId::parse("t-b").expect("tid"), "bob".to_owned());
 
         // Execute
-        let signals = AttentionSignals::from_events(&events, &authors);
+        let signals = AttentionSignals::from_tallies(&tallies);
         let ranked = rank(&[t_skip, t_open], &signals, &weights, now);
 
         // Assert
         assert_eq!(ranked[0].summary.id.as_str(), "t-a");
         assert_eq!(ranked[1].summary.id.as_str(), "t-b");
         assert!(ranked[0].score > ranked[1].score);
+    }
+
+    #[test]
+    fn a_tally_counts_as_that_many_engagements_and_impressions_count_for_nothing() {
+        // Setup
+        let tallies = [
+            tally(EngagementKind::ThreadOpened, "t-a", "hot", "alice", 3),
+            tally(EngagementKind::ScrollSkip, "t-a", "hot", "alice", 2),
+            tally(EngagementKind::FeedImpression, "t-b", "cold", "bob", 40),
+        ];
+
+        // Execute
+        let signals = AttentionSignals::from_tallies(&tallies);
+
+        // Assert
+        let t_a = ThreadId::parse("t-a").expect("thread id");
+        assert_eq!(signals.thread_opens, BTreeMap::from([(t_a.clone(), 3)]));
+        assert_eq!(signals.thread_skips, BTreeMap::from([(t_a, 2)]));
+        assert_eq!(signals.board_affinity, BTreeMap::from([(BoardId::parse("hot").expect("board id"), 2.0)]));
+        assert_eq!(signals.author_affinity, BTreeMap::from([("alice".to_owned(), 2.0)]));
     }
 
     #[test]

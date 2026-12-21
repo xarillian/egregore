@@ -5,7 +5,6 @@ mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use egregore_contracts::SwarmRuntimeState;
 use egregore_factory_forge::github::GitHubAdapter;
@@ -18,9 +17,10 @@ use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{DaemonPollingState, HeldMessage, IssueId, LedgerStore, RepoId, WorktreeManager};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
 use egregore_factory_workflows::status::collect_status;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+use support::{
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
+};
 
 const NOW: u64 = 1_796_385_600;
 const FAILED_AT: &str = "2026-12-04T11:40:00Z";
@@ -142,12 +142,7 @@ impl Factory {
             tracker: &forge,
             forge: &forge,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.repo.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.repo.path.join("fake_hc.sh"));
         let log = daemon_log_in(&self.repo.path)?;
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,
@@ -163,11 +158,11 @@ impl Factory {
     }
 
     fn sends(&self) -> TestResult<Vec<String>> {
-        read_lines(&self.repo.path.join("sends.log"))
+        Ok(recorded(&self.repo.path.join("sends.log"), "\n")?)
     }
 
     fn launches(&self) -> TestResult<Vec<String>> {
-        read_lines(&self.repo.path.join("runs.log"))
+        Ok(recorded(&self.repo.path.join("runs.log"), "\n")?)
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
@@ -222,29 +217,22 @@ fn issue_node(number: u64, title: &str, status: &str) -> serde_json::Value {
     })
 }
 
-fn read_lines(path: &Path) -> TestResult<Vec<String>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    Ok(fs::read_to_string(path)?.lines().map(str::to_owned).collect())
-}
-
 fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
-    let dir = dir.display();
+    let shown = dir.display();
     let script = format!(
         r#"#!/usr/bin/env sh
 set -eu
 cmd=$1
 shift
 case "$cmd" in
-  ls) cat '{dir}/terminals.json' ;;
+  ls) cat '{shown}/terminals.json' ;;
   get) echo '{{"address":"t0","parent":null,"status":null,"labels":{{}}}}' ;;
-  send) printf '%s\n' "$*" >> '{dir}/sends.log' ;;
-  run) printf '%s\n' "$*" >> '{dir}/runs.log' ; exit 1 ;;
+  send) printf '%s\n' "$*" >> '{shown}/sends.log' ;;
+  run) printf '%s\n' "$*" >> '{shown}/runs.log' ; exit 1 ;;
 esac
 "#
     );
-    create_executable_script(Path::new(&dir.to_string()), "fake_hc.sh", &script)
+    create_executable_script(dir, "fake_hc.sh", &script)
 }
 
 fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std::io::Result<MockServer> {

@@ -1,8 +1,7 @@
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -23,7 +22,7 @@ use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use jiff::tz::{self, TimeZone};
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
-    write_standard_classifiers,
+    recorded, write_standard_classifiers,
 };
 
 const T0: u64 = 1_700_000_000;
@@ -89,14 +88,10 @@ impl Factory {
     }
 
     fn launcher(&self) -> HerdrAdapter {
-        HerdrAdapter::with_bin(
-            self.work.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(std::sync::Arc::new(
+        support::fake_hc_launcher_with(
+            &self.work.path.join("fake_hc.sh"),
             support::TestHarnessBuilder::default().in_time_zone(TimeZone::fixed(tz::offset(-6))),
-        ))
+        )
     }
 
     /// Shows `text` on the screen of terminal `address`.
@@ -148,16 +143,6 @@ impl Factory {
     fn daemon_messages(&self) -> std::io::Result<Vec<String>> {
         logged_messages(&self.work.path)
     }
-}
-
-/// Reads what the fake `hc` recorded at `path`, split into entries, or none when it recorded nothing.
-fn recorded(path: &Path, separator: &str) -> std::io::Result<Vec<String>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-    };
-    Ok(text.split(separator).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
 }
 
 /// Issue #21 as the GitHub mock holds it.

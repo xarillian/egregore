@@ -1,6 +1,7 @@
 //! Cap'n Proto capability implementations for `swarm`.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use capnp::capability::Rc;
 use egregore_contracts::SwarmRuntimeState as _;
@@ -13,7 +14,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
 use crate::wire::{
-    from_capnp_polling, to_capnp_polling, write_activity_mark, write_agent_counts, write_held_message,
+    from_capnp_polling, list_len, to_capnp_polling, write_activity_mark, write_agent_counts, write_held_message,
     write_log_record, write_terminal,
 };
 
@@ -70,18 +71,16 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         mut results: sc::swarm_observer::SnapshotResults,
     ) -> capnp::Result<()> {
         let polling = self.handle.state.polling_state().map_err(|err| capnp_err(&err))?;
-        let list = std::sync::Arc::clone(&self.handle.list_terminals);
+        let list = Arc::clone(&self.handle.list_terminals);
         let terminals = off_thread(move || list()).await?;
         let counts = AgentCounts::from_terminals(&terminals);
         let now = (self.handle.now_epoch_secs)();
         let mut snap = results.get().init_snapshot();
         snap.set_polling(to_capnp_polling(polling));
         write_agent_counts(snap.reborrow().init_agents(), &counts);
-        let mut out = snap.reborrow().init_terminals(u32::try_from(terminals.len()).unwrap_or(u32::MAX));
-        for (idx, term) in terminals.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_terminal(out.reborrow().get(i), term);
-            }
+        let mut out = snap.reborrow().init_terminals(list_len(terminals.len()));
+        for (i, term) in (0..).zip(&terminals) {
+            write_terminal(out.reborrow().get(i), term);
         }
         snap.set_now_epoch_secs(now);
         Ok(())
@@ -93,11 +92,9 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         mut results: sc::swarm_observer::AgentActivityResults,
     ) -> capnp::Result<()> {
         let marks = self.handle.state.load_agent_activity().map_err(|err| capnp_err(&err))?;
-        let mut out = results.get().init_marks(u32::try_from(marks.len()).unwrap_or(u32::MAX));
-        for (idx, mark) in marks.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_activity_mark(out.reborrow().get(i), mark);
-            }
+        let mut out = results.get().init_marks(list_len(marks.len()));
+        for (i, mark) in (0..).zip(&marks) {
+            write_activity_mark(out.reborrow().get(i), mark);
         }
         Ok(())
     }
@@ -109,11 +106,9 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
     ) -> capnp::Result<()> {
         let repo = params.get()?.get_repo()?.to_str()?;
         let held = self.handle.state.held_messages(repo).map_err(|err| capnp_err(&err))?;
-        let mut out = results.get().init_messages(u32::try_from(held.len()).unwrap_or(u32::MAX));
-        for (idx, (msg, held_at)) in held.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_held_message(out.reborrow().get(i), msg, *held_at);
-            }
+        let mut out = results.get().init_messages(list_len(held.len()));
+        for (i, (msg, held_at)) in (0..).zip(&held) {
+            write_held_message(out.reborrow().get(i), msg, *held_at);
         }
         Ok(())
     }
@@ -163,11 +158,9 @@ impl sc::log_stream::Server for LogStreamServer {
         let after_seq = p.get_after_seq()?.get_after_seq();
         let limit = usize::try_from(p.get_limit()).unwrap_or(usize::MAX);
         let records = self.handle.log_hub.recent_after(after_seq, limit);
-        let mut out = results.get().init_records(u32::try_from(records.len()).unwrap_or(u32::MAX));
-        for (idx, rec) in records.iter().enumerate() {
-            if let Ok(i) = u32::try_from(idx) {
-                write_log_record(out.reborrow().get(i), rec);
-            }
+        let mut out = results.get().init_records(list_len(records.len()));
+        for (i, rec) in (0..).zip(&records) {
+            write_log_record(out.reborrow().get(i), rec);
         }
         Ok(())
     }
@@ -270,8 +263,7 @@ impl sc::swarm_control::Server for SwarmControlServer {
             .as_ref()
             .ok_or_else(|| capnp::Error::failed("swarm send control is not enabled".to_owned()))?;
         let p = params.get()?;
-        let (hook, terminal, text) =
-            (std::sync::Arc::clone(hook), p.get_terminal()?.to_string()?, p.get_text()?.to_string()?);
+        let (hook, terminal, text) = (Arc::clone(hook), p.get_terminal()?.to_string()?, p.get_text()?.to_string()?);
         off_thread(move || hook(&terminal, &text)).await
     }
 
@@ -285,7 +277,7 @@ impl sc::swarm_control::Server for SwarmControlServer {
             .kill_terminal
             .as_ref()
             .ok_or_else(|| capnp::Error::failed("swarm kill control is not enabled".to_owned()))?;
-        let (hook, terminal) = (std::sync::Arc::clone(hook), params.get()?.get_terminal()?.to_string()?);
+        let (hook, terminal) = (Arc::clone(hook), params.get()?.get_terminal()?.to_string()?);
         off_thread(move || hook(&terminal)).await
     }
 }

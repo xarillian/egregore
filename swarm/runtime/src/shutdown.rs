@@ -8,7 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use egregore_contracts::error::{Error, Result};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::runtime::Runtime;
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 #[derive(Debug, Default)]
 struct Inner {
@@ -53,50 +54,17 @@ impl ShutdownSignal {
         thread::Builder::new()
             .name("egregore-signal".to_owned())
             .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                    Ok(rt) => rt,
-                    Err(err) => {
-                        drop(ready_tx.send(Err(format!("tokio runtime for signals: {err}"))));
+                let (rt, signals) = match listen_for_stop_signals() {
+                    Ok(listening) => {
+                        drop(ready_tx.send(Ok(())));
+                        listening
+                    }
+                    Err(msg) => {
+                        drop(ready_tx.send(Err(msg)));
                         return;
                     }
                 };
-                rt.block_on(async move {
-                    let mut sigint = match signal(SignalKind::interrupt()) {
-                        Ok(s) => s,
-                        Err(err) => {
-                            drop(ready_tx.send(Err(format!("SIGINT handler: {err}"))));
-                            return;
-                        }
-                    };
-                    let mut sigterm = match signal(SignalKind::terminate()) {
-                        Ok(s) => s,
-                        Err(err) => {
-                            drop(ready_tx.send(Err(format!("SIGTERM handler: {err}"))));
-                            return;
-                        }
-                    };
-                    let mut sighup = match signal(SignalKind::hangup()) {
-                        Ok(s) => s,
-                        Err(err) => {
-                            drop(ready_tx.send(Err(format!("SIGHUP handler: {err}"))));
-                            return;
-                        }
-                    };
-                    drop(ready_tx.send(Ok(())));
-                    loop {
-                        tokio::select! {
-                            _ = sigint.recv() => {
-                                if bg.interrupted.swap(true, Ordering::SeqCst) {
-                                    drop(Command::new("kill").args(["-KILL", &process::id().to_string()]).status());
-                                    break;
-                                }
-                                bg.request();
-                            }
-                            _ = sigterm.recv() => bg.request(),
-                            _ = sighup.recv() => bg.request(),
-                        }
-                    }
-                });
+                rt.block_on(relay_stop_signals(signals, &bg));
             })
             .map_err(Error::Io)?;
         match ready_rx.recv() {
@@ -139,6 +107,46 @@ impl ShutdownSignal {
                 return;
             };
             guard = next;
+        }
+    }
+}
+
+/// The SIGINT, SIGTERM, and SIGHUP listeners, registered on the runtime that polls them.
+struct StopSignals {
+    interrupt: Signal,
+    terminate: Signal,
+    hangup: Signal,
+}
+
+fn listen_for_stop_signals() -> std::result::Result<(Runtime, StopSignals), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("tokio runtime for signals: {err}"))?;
+    let listen = |kind, name: &str| signal(kind).map_err(|err| format!("{name} handler: {err}"));
+    let signals = {
+        let _entered = rt.enter();
+        StopSignals {
+            interrupt: listen(SignalKind::interrupt(), "SIGINT")?,
+            terminate: listen(SignalKind::terminate(), "SIGTERM")?,
+            hangup: listen(SignalKind::hangup(), "SIGHUP")?,
+        }
+    };
+    Ok((rt, signals))
+}
+
+async fn relay_stop_signals(mut signals: StopSignals, inner: &Inner) {
+    loop {
+        tokio::select! {
+            _ = signals.interrupt.recv() => {
+                if inner.interrupted.swap(true, Ordering::SeqCst) {
+                    drop(Command::new("kill").args(["-KILL", &process::id().to_string()]).status());
+                    break;
+                }
+                inner.request();
+            }
+            _ = signals.terminate.recv() => inner.request(),
+            _ = signals.hangup.recv() => inner.request(),
         }
     }
 }

@@ -21,10 +21,10 @@ pub use attachment::{
 pub use attention::{EngagementEvent, EngagementKind, NewEngagementEvent};
 pub use egregore_contracts::error::{Error, Result};
 pub use events::{ExternalLink, ThreadEvent, ThreadEventBody};
-pub use ids::{AgentId, AttachmentId, BoardId, Cursor, MessageId, Seq, ThreadId};
+pub use ids::{AttachmentId, BoardId, Cursor, MessageId, Seq, ThreadId};
 pub use mentions::mentions;
 pub use model::{
-    AuthorRole, Board, Message, NewAttachment, NewReply, NewThread, NewVerdict, Thread, ThreadDetail, ThreadFilter,
+    AuthorRole, Board, Message, NewAttachment, NewReply, NewThread, NewVerdict, ThreadDetail, ThreadFilter,
     ThreadStatus, ThreadSummary, Urgency,
 };
 pub use reaction::{Reaction, ReactionKind, ReactionTarget};

@@ -168,16 +168,7 @@ fn intervene(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo) 
 /// Nudges a working agent, which already holds its slot, at once. A resting agent wakes only once it gets a slot, and
 /// its nudge is held for a later pass otherwise.
 fn nudge(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo, notice: StallNotice) -> Intent {
-    if world.holds_slot(terminal) {
-        return Intent::nudge_agent(notice);
-    }
-    match slots.grant(world, terminal) {
-        Ok(()) => Intent::nudge_agent(notice),
-        Err(reason) => {
-            let repo = notice.observation.agent.repo.clone();
-            Intent::hold_message(repo, &terminal.address, &MessagePurpose::Nudge(Box::new(notice)), &reason)
-        }
-    }
+    slots.deliver(world, terminal, MessagePurpose::Nudge(Box::new(notice)))
 }
 
 /// Judges the agent in `terminal`, or returns `None` when it cannot be judged: it lacks stage labels, the daemon
@@ -191,7 +182,7 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
     if touched {
         return None;
     }
-    let project = world.snapshot.projects.iter().find(|project| project.repo == agent.repo)?;
+    let project = world.project(&agent.repo)?;
     let open_prs = project.open_prs.as_ref()?;
     let checkouts = world.active_checkouts(&agent.repo)?;
     let issue = match &agent.work {

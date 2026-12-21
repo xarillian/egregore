@@ -98,7 +98,9 @@ pub struct SpecCheckReport {
 pub fn check_spec_alignment(issue_body: &str, spec: &str) -> SpecCheckReport {
     let body_without_spec = strip_spec_section(issue_body);
     let acceptance_criteria = extract_ac_ids(&body_without_spec);
-    let missing_criteria = acceptance_criteria.iter().filter(|ac| !contains_token_ci(spec, ac)).cloned().collect();
+    let spec = spec.to_ascii_lowercase();
+    let missing_criteria =
+        acceptance_criteria.iter().filter(|ac| !contains_token(&spec, &ac.to_ascii_lowercase())).cloned().collect();
     let decided_items = extract_decided_items(&body_without_spec);
     SpecCheckReport { acceptance_criteria, missing_criteria, decided_items }
 }
@@ -154,23 +156,15 @@ fn extract_ac_ids(text: &str) -> Vec<String> {
     ids
 }
 
-fn contains_token_ci(haystack: &str, token: &str) -> bool {
-    let hay_lower = haystack.to_ascii_lowercase();
-    let tok_lower = token.to_ascii_lowercase();
-    let hbytes = hay_lower.as_bytes();
-    let tlen = tok_lower.len();
-    let mut offset = 0usize;
-    while let Some(pos) = hay_lower.get(offset..).and_then(|slice| slice.find(&tok_lower)) {
-        let start = offset + pos;
-        let end = start + tlen;
-        let left_ok = start == 0 || !hbytes[start - 1].is_ascii_alphanumeric();
-        let right_ok = end == hbytes.len() || !hbytes[end].is_ascii_alphanumeric();
-        if left_ok && right_ok {
-            return true;
-        }
-        offset = start + 1;
-    }
-    false
+/// Returns whether `token`, an alphanumeric word, stands as a whole word in `haystack`. Overlapping matches need not be
+/// tried: one starts inside an earlier match, right after an alphanumeric byte of it, so it is never a whole word.
+fn contains_token(haystack: &str, token: &str) -> bool {
+    let alphanumeric_at = |index: Option<usize>| {
+        index.and_then(|index| haystack.as_bytes().get(index)).is_some_and(u8::is_ascii_alphanumeric)
+    };
+    haystack
+        .match_indices(token)
+        .any(|(start, _)| !alphanumeric_at(start.checked_sub(1)) && !alphanumeric_at(Some(start + token.len())))
 }
 
 fn extract_decided_items(text: &str) -> Vec<String> {

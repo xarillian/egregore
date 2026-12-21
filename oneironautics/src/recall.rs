@@ -152,11 +152,7 @@ pub fn event_window(conn: &Connection, event_id: i64, around: i64) -> Result<Vec
             project: r.get(8)?,
         })
     })?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Returns active (non-superseded) note IDs citing `event_id`.
@@ -173,11 +169,7 @@ pub fn active_notes_citing(conn: &Connection, event_id: i64) -> Result<Vec<i64>>
          ORDER BY ns.note_id",
     )?;
     let rows = stmt.query_map([event_id], |r| r.get::<_, i64>(0))?;
-    let mut out = Vec::new();
-    for id in rows {
-        out.push(id?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Returns IDs of notes superseded by `note_id`.
@@ -188,11 +180,7 @@ pub fn active_notes_citing(conn: &Connection, event_id: i64) -> Result<Vec<i64>>
 pub fn supersedes(conn: &Connection, note_id: i64) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare("SELECT id FROM notes WHERE superseded_by = ?1 ORDER BY id")?;
     let rows = stmt.query_map([note_id], |r| r.get::<_, i64>(0))?;
-    let mut out = Vec::new();
-    for id in rows {
-        out.push(id?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Lists recent sessions optionally filtered by `project` and `since` date/timestamp.
@@ -229,11 +217,7 @@ pub fn list_sessions(
             first_prompt: r.get(8)?,
         })
     })?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Returns DDL statements and high-level counts describing the database.
@@ -332,11 +316,7 @@ pub fn usage_by_role(conn: &Connection, project: Option<&str>) -> Result<Vec<Rol
             output_tokens: r.get(8)?,
         })
     })?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Queries per-session context summaries, optionally filtered by `project`.
@@ -364,11 +344,7 @@ pub fn session_contexts(conn: &Connection, project: Option<&str>, limit: usize) 
             max_context: r.get(6)?,
         })
     })?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Records at most one access per `(note_id, session_id)`.
@@ -459,11 +435,7 @@ pub fn hot_uncited_events(
             sessions: r.get(8)?,
         })
     })?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Queries the most-accessed non-superseded notes for `scope` since `since`, excluding active pins.

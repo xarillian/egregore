@@ -7,17 +7,6 @@ pub(super) struct OAuthTokenResponse {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct GraphQlEnvelope<T> {
-    pub(super) data: Option<T>,
-    pub(super) errors: Option<Vec<GraphQlError>>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct GraphQlError {
-    pub(super) message: String,
-}
-
-#[derive(Debug, Deserialize)]
 pub(super) struct IssueQueryData {
     pub(super) issue: Option<RawLinearIssue>,
 }

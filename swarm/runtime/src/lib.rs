@@ -26,12 +26,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use egregore_contracts::error::{Error, Result};
 
-/// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds.
-pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
-    let ts: jiff::Timestamp = iso.trim().parse().ok()?;
-    u64::try_from(ts.as_second()).ok()
-}
-
 pub(crate) use egregore_contracts::xdg_path;
 
 /// Returns the folder dependency graph pages go in: `$XDG_STATE_HOME/egregore/graphs`, or

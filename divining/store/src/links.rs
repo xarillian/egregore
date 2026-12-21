@@ -5,7 +5,7 @@ use egregore_contracts::ids::{MessageId, ThreadId};
 use egregore_divining_domain::ExternalLink;
 use rusqlite::{OptionalExtension as _, params};
 
-use crate::{DiviningStore, db_err};
+use crate::{DbResult, DiviningStore};
 
 impl DiviningStore {
     /// Stores or updates a mapping between a thread/message and an external bridge message.
@@ -28,7 +28,7 @@ impl DiviningStore {
                     link.external_message_id,
                 ],
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         Ok(())
     }
 
@@ -44,7 +44,7 @@ impl DiviningStore {
                 "SELECT thread_id, message_id, bridge, external_channel_id, external_message_id
                  FROM external_links WHERE bridge = ?1 ORDER BY thread_id ASC",
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let rows = stmt
             .query_map(params![bridge], |r| {
                 Ok((
@@ -55,9 +55,9 @@ impl DiviningStore {
                     r.get::<_, String>(4)?,
                 ))
             })
-            .map_err(|e| db_err(&e))?
+            .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         rows.into_iter()
             .map(|(tid, mid, bridge, channel_id, msg_id)| {
                 Ok(ExternalLink {
@@ -84,7 +84,7 @@ impl DiviningStore {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|e| db_err(&e))
+            .db()
     }
 
     /// Updates the stored polling cursor for `(bridge, external_channel_id)`.
@@ -100,7 +100,7 @@ impl DiviningStore {
                  ON CONFLICT(bridge, external_channel_id) DO UPDATE SET cursor = excluded.cursor",
                 params![bridge, external_channel_id, cursor],
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         Ok(())
     }
 }

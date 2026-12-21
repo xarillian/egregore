@@ -11,7 +11,7 @@ use egregore_contracts::fingerprint::Fingerprint;
 use egregore_contracts::git::CommitMessage;
 use egregore_contracts::{Checkout, WorktreeManager};
 
-use crate::git::{COMMIT_LOG_FORMAT, main_checkout_root, parse_commit_log};
+use crate::git::{COMMIT_LOG_FORMAT, common_dir, main_checkout_root, parse_commit_log, run_git};
 use crate::logged_command::{Exit, run_logged};
 
 const FINGERPRINT_FILE: &str = "egregore-fingerprint";
@@ -155,9 +155,8 @@ impl WorktreeManager for LocalWorktreeManager {
 /// Returns where the teardown of `worktree` writes its output: a file in the repository's shared git directory, which
 /// outlives the worktree and is never committed.
 fn teardown_log(worktree: &Path) -> Result<PathBuf> {
-    let common = run_git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let name = worktree.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    Ok(PathBuf::from(common.trim()).join(format!("egregore-teardown-{name}.log")))
+    Ok(common_dir(worktree)?.join(format!("egregore-teardown-{name}.log")))
 }
 
 /// Returns the directory that holds the managed worktrees of the repository containing `repo_path`.
@@ -230,19 +229,6 @@ fn parse_worktree_list(porcelain: &str) -> Vec<Checkout> {
     checkouts
 }
 
-fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(repo_path)
-        .output()
-        .map_err(|err| Error::Git(format!("failed to run git: {err}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Git(format!("git {} failed: {}", args.join(" "), stderr.trim())));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -253,14 +239,17 @@ mod tests {
 
     #[test]
     fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() {
+        // Setup
         let porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n\
                          worktree /repo/.agents/worktrees/issue-7\nHEAD bbb\nbranch refs/heads/egregore/issue-7\n\n\
                          worktree /scratch/bisect\nHEAD ccc\ndetached\n\n\
                          worktree /mirror.git\nbare\n\n\
                          worktree /side\nHEAD ddd\nbranch refs/heads/fix/red-ci\n";
 
+        // Execute
         let checkouts = parse_worktree_list(porcelain);
 
+        // Assert
         let expected = [
             ("/repo", "main", "aaa"),
             ("/repo/.agents/worktrees/issue-7", "egregore/issue-7", "bbb"),

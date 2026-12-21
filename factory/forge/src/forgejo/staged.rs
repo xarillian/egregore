@@ -14,8 +14,8 @@ use egregore_factory_rules::ports::{
     SentBackBy, StageStore, TrackerIssue,
 };
 
+use super::ForgejoAdapter;
 use super::types::ForgejoIssue;
-use super::{FEEDBACK_MARKER, ForgejoAdapter};
 
 /// Wraps a [`ForgejoAdapter`] with the ledger's stage store, so its issues carry the stage Forgejo cannot hold.
 pub struct StagedForgejoTracker {
@@ -130,7 +130,7 @@ impl IssueTracker for StagedForgejoTracker {
         let number = ForgejoAdapter::require_number(id)?;
         self.set(number, Stage::Ready)?;
         match note {
-            Some(note) => self.inner.upsert_feedback_note(number, &format!("{FEEDBACK_MARKER}\n{note}")),
+            Some(note) => self.inner.upsert_feedback_note(number, &crate::feedback::ready(note)),
             None => Ok(()),
         }
     }
@@ -149,12 +149,7 @@ impl IssueTracker for StagedForgejoTracker {
         if !on_fail.comments() {
             return Ok(());
         }
-        let mut body = String::from(FEEDBACK_MARKER);
-        body.push_str(&format!("\n{} moved this issue back for refinement:\n", by.name()));
-        for reason in reasons {
-            body.push_str("\n- ");
-            body.push_str(reason);
-        }
+        let body = crate::feedback::sent_back(by, "moved this issue back for refinement", reasons);
         self.inner.upsert_feedback_note(number, &body)
     }
 

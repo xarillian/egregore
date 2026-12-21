@@ -1,8 +1,8 @@
 mod support;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -14,9 +14,10 @@ use egregore_factory_rules::daemon::issue_triage::IssueTriage;
 use egregore_factory_rules::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
 use egregore_factory_rules::daemon::world::{CiBaseline, WorldDiff, WorldView};
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{CodeForge, HeadCi, IssueId, IssueTracker, RepoId, Stage, WorktreeManager};
+use egregore_factory_rules::ports::{
+    CiSummary, CodeForge, HeadCi, IssueId, IssueTracker, RepoId, Stage, WorktreeManager,
+};
 use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass, run_pass_with};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -53,7 +54,7 @@ fn setup_repo(prefix: &str) -> Result<(TempRepo, TempRepo)> {
     Ok((bare, work))
 }
 
-fn fake_hc(dir: &TempRepo) -> Result<String> {
+fn fake_hc(dir: &TempRepo) -> Result<PathBuf> {
     let path = dir.path.join("fake_hc.sh");
     create_executable_script(
         &dir.path,
@@ -68,7 +69,7 @@ case "$1" in
 esac
 "#,
     )?;
-    Ok(path.display().to_string())
+    Ok(path)
 }
 
 fn daemon_config_for(repos: &[(&str, &TempRepo)]) -> Result<DaemonConfig> {
@@ -150,8 +151,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger_path = work.path.join("ledger.db");
     let log = daemon_log_in(&work.path).expect("log");
     let swarm_state = egregore_swarm_core::InMemorySwarmState::new();
@@ -274,8 +274,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     ];
 
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let swarm_state = egregore_swarm_core::InMemorySwarmState::new();
     let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -384,8 +383,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let log = daemon_log_in(&work.path).expect("log");
 
     let ledger1 = SqliteLedger::open_in_memory().expect("ledger1");
@@ -486,8 +484,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         },
     ];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_good.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -621,8 +618,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -650,7 +646,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
     assert_eq!(recorded.len(), 2);
     let p2 = &recorded[1].projects[0];
     assert_eq!(p2.ci_changed.len(), 1);
-    assert_eq!(p2.ci_changed[0].previous, CiBaseline::Head("passed".to_owned()));
+    assert_eq!(p2.ci_changed[0].previous, CiBaseline::Head(CiSummary::Passed));
     assert!(matches!(p2.ci_changed[0].current, HeadCi::Failed(_)));
     assert_eq!(p2.triage_changed.len(), 1);
     assert_eq!(p2.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));
@@ -813,8 +809,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         forge: &adapter,
     }];
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -904,8 +899,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20))
-        .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();

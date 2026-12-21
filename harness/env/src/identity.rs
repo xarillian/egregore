@@ -49,6 +49,7 @@ impl AgentIdentityConfig {
 }
 
 /// How a servitor terminal reaches its credentials.
+#[derive(Clone)]
 pub struct ServitorLaunch {
     /// The `egregore` executable the tools ask for tokens.
     pub egregore_bin: PathBuf,
@@ -68,24 +69,7 @@ impl ServitorLaunch {
     /// Returns the shell command that prints `credential`'s token, as the tool wrappers run it.
     #[must_use]
     pub fn token_command(&self, credential: &str) -> String {
-        let bin = shell_quote(&self.egregore_bin.display().to_string());
-        match &self.config_path {
-            Some(cfg) => format!("{bin} token --config {} {credential}", shell_quote(&cfg.display().to_string())),
-            None => format!("{bin} token {credential}"),
-        }
-    }
-}
-
-impl Clone for ServitorLaunch {
-    fn clone(&self) -> Self {
-        Self {
-            egregore_bin: self.egregore_bin.clone(),
-            config_path: self.config_path.clone(),
-            tool_dir: self.tool_dir.clone(),
-            gh_config_dir: self.gh_config_dir.clone(),
-            unset_env_vars: self.unset_env_vars.clone(),
-            preflight: self.preflight.as_ref().map(Arc::clone),
-        }
+        format!("{} {credential}", token_invocation(&self.egregore_bin, self.config_path.as_deref()))
     }
 }
 
@@ -123,10 +107,15 @@ pub fn default_tool_dir() -> Result<PathBuf> {
 /// Returns the `credential.helper` value pointing git at `<egregore_bin> token --git-credential`.
 #[must_use]
 pub fn egregore_credential_helper(egregore_bin: &Path, config_path: Option<&Path>) -> String {
+    format!("!{} --git-credential", token_invocation(egregore_bin, config_path))
+}
+
+/// Returns the shell words that run `egregore token`, with `--config` when the configuration is not the default.
+fn token_invocation(egregore_bin: &Path, config_path: Option<&Path>) -> String {
     let bin = shell_quote(&egregore_bin.display().to_string());
     match config_path {
-        Some(cfg) => format!("!{bin} token --config {} --git-credential", shell_quote(&cfg.display().to_string())),
-        None => format!("!{bin} token --git-credential"),
+        Some(cfg) => format!("{bin} token --config {}", shell_quote(&cfg.display().to_string())),
+        None => format!("{bin} token"),
     }
 }
 
@@ -196,12 +185,12 @@ mod tests {
     fn an_agent_environment_drops_the_secret_manager_sessions() {
         // Setup
         let identity = AgentIdentityConfig::operator(["FORGEJO_TOKEN"]);
-        let wrapped = wrap_with_identity(vec!["true".to_owned()], &identity).expect("wrap");
 
         // Execute
-        let script = &wrapped[2];
+        let wrapped = wrap_with_identity(vec!["true".to_owned()], &identity).expect("wrap");
 
         // Assert
+        let script = &wrapped[2];
         assert!(script.contains("BW_SESSION"), "{script}");
         assert!(script.contains("OP_SERVICE_ACCOUNT_TOKEN"), "{script}");
         assert!(script.contains("FORGEJO_TOKEN"), "{script}");

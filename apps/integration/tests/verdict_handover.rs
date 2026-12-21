@@ -5,7 +5,6 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
@@ -15,9 +14,10 @@ use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId};
 use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+use support::{
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
+};
 
 const HEAD_SHA: &str = "sha-106";
 const HEAD_BRANCH: &str = "egregore/issue-106";
@@ -119,12 +119,7 @@ impl Factory {
             tracker: &forge,
             forge: &forge,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.repo.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.repo.path.join("fake_hc.sh"));
         let log = daemon_log_in(&self.repo.path)?;
         let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
         let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -148,11 +143,11 @@ impl Factory {
     }
 
     fn sends(&self) -> TestResult<Vec<String>> {
-        read_lines(&self.repo.path.join("sends.log"))
+        Ok(recorded(&self.repo.path.join("sends.log"), "\n")?)
     }
 
     fn launches(&self) -> TestResult<Vec<String>> {
-        read_lines(&self.repo.path.join("runs.log"))
+        Ok(recorded(&self.repo.path.join("runs.log"), "\n")?)
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
@@ -160,31 +155,23 @@ impl Factory {
     }
 }
 
-/// Reads the lines the fake `hc` logged, or none when it never logged any.
-fn read_lines(path: &Path) -> TestResult<Vec<String>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    Ok(fs::read_to_string(path)?.lines().map(str::to_owned).collect())
-}
-
 /// Writes a fake `hc` that lists `terminals.json` and appends each `send` and `run` to a log beside it.
 fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
-    let dir = dir.display();
+    let shown = dir.display();
     let script = format!(
         r#"#!/usr/bin/env sh
 set -eu
 cmd=$1
 shift
 case "$cmd" in
-  ls) cat '{dir}/terminals.json' ;;
+  ls) cat '{shown}/terminals.json' ;;
   get) echo '{{"address":"t10p","parent":null,"status":null,"labels":{{}}}}' ;;
-  send) printf '%s\n' "$*" >> '{dir}/sends.log' ;;
-  run) printf '%s\n' "$*" >> '{dir}/runs.log' ; exit 1 ;;
+  send) printf '%s\n' "$*" >> '{shown}/sends.log' ;;
+  run) printf '%s\n' "$*" >> '{shown}/runs.log' ; exit 1 ;;
 esac
 "#
     );
-    create_executable_script(Path::new(&dir.to_string()), "fake_hc.sh", &script)
+    create_executable_script(dir, "fake_hc.sh", &script)
 }
 
 fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::Result<MockServer> {

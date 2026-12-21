@@ -8,9 +8,9 @@ use egregore_contracts::{AgentCounts, DaemonPollingState, operator_name};
 
 use crate::board::{
     BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardThreadDetail,
-    BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, unread_count,
+    BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, ResolvedVerdict,
 };
-use crate::graph::{GraphDir, move_focus};
+use crate::graph::{GraphDir, move_focus, scroll_to};
 use crate::log::{LogLine, Tone};
 
 /// Lines of log the interface keeps. `daemon.log` keeps them all.
@@ -240,7 +240,7 @@ impl Model {
 
     /// Returns how many threads have activity the operator has not read.
     pub(crate) fn unread(&self) -> usize {
-        unread_count(&self.feed)
+        self.feed.iter().filter(|item| item.is_unread()).count()
     }
 
     fn mark_read(&mut self, thread_id: &str) {
@@ -284,20 +284,14 @@ impl Model {
             Update::Aeon(aeon) => self.aeon = aeon,
             Update::Graphs(graphs) => {
                 self.graphs = graphs;
-                if self.graph_project >= self.graphs.len() {
-                    self.graph_project = self.graphs.len().saturating_sub(1);
-                }
-                if let Some(snap) = self.graphs.get(self.graph_project)
-                    && self.graph_selected >= snap.nodes.len()
-                {
-                    self.graph_selected = snap.nodes.len().saturating_sub(1);
+                self.graph_project = self.graph_project.min(self.graphs.len().saturating_sub(1));
+                if let Some(snap) = self.graphs.get(self.graph_project) {
+                    self.graph_selected = self.graph_selected.min(snap.nodes.len().saturating_sub(1));
                 }
             }
             Update::Snapshot(snapshot) => {
                 self.feed = snapshot.feed;
-                if self.selected >= self.feed.len() {
-                    self.selected = self.feed.len().saturating_sub(1);
-                }
+                self.selected = self.selected.min(self.feed.len().saturating_sub(1));
                 self.agents = snapshot.agents;
                 self.polling = snapshot.polling;
                 self.now = snapshot.now;
@@ -342,7 +336,8 @@ impl Model {
         self.feed.get(self.selected)
     }
 
-    fn active_unresolved_attachment(&self) -> Option<&BoardAttachment> {
+    /// Returns the open thread's first attachment still waiting for a verdict.
+    pub(crate) fn active_unresolved_attachment(&self) -> Option<&BoardAttachment> {
         self.open_thread.as_ref()?.attachments.iter().find(|att| att.verdict.is_none())
     }
 
@@ -380,48 +375,19 @@ impl Model {
                 None
             }
             Action::GraphMove(dir) => {
-                if let Some(snap) = self.graphs.get(self.graph_project) {
-                    if let Some(next) = move_focus(snap, self.graph_selected, dir) {
-                        self.graph_selected = next;
-                        if let Some(node) = snap.nodes.get(next) {
-                            let target_x = node.column * 29;
-                            let target_y = node.row * 5;
-                            self.graph_scroll_x = target_x.saturating_sub(12);
-                            self.graph_scroll_y = target_y.saturating_sub(4);
-                        }
-                    } else {
-                        match dir {
-                            GraphDir::Right => self.graph_scroll_x = self.graph_scroll_x.saturating_add(6),
-                            GraphDir::Left => self.graph_scroll_x = self.graph_scroll_x.saturating_sub(6),
-                            GraphDir::Down => self.graph_scroll_y = self.graph_scroll_y.saturating_add(2),
-                            GraphDir::Up => self.graph_scroll_y = self.graph_scroll_y.saturating_sub(2),
-                        }
-                    }
-                }
+                self.move_graph_focus(dir);
                 None
             }
             Action::GraphNextProject => {
-                if !self.graphs.is_empty() {
-                    self.graph_project = (self.graph_project + 1) % self.graphs.len();
-                    self.graph_selected = 0;
-                    self.graph_scroll_x = 0;
-                    self.graph_scroll_y = 0;
-                }
+                self.step_graph_project(1);
                 None
             }
             Action::GraphPrevProject => {
-                if !self.graphs.is_empty() {
-                    self.graph_project = (self.graph_project + self.graphs.len() - 1) % self.graphs.len();
-                    self.graph_selected = 0;
-                    self.graph_scroll_x = 0;
-                    self.graph_scroll_y = 0;
-                }
+                self.step_graph_project(self.graphs.len().saturating_sub(1));
                 None
             }
             Action::GraphResetView => {
-                self.graph_selected = 0;
-                self.graph_scroll_x = 0;
-                self.graph_scroll_y = 0;
+                self.reset_graph_view();
                 None
             }
             Action::AskStop => {
@@ -479,13 +445,12 @@ impl Model {
         self.screen = Screen::Main;
         if target == Panel::Board {
             for item in &self.feed {
-                self.engagement.push_high_frequency(BoardEngagement {
-                    kind: EngagementEventKind::FeedImpression,
-                    thread_id: Some(item.id.clone()),
-                    board_id: Some(item.board_id.clone()),
-                    dwell_ms: 0,
-                    created_at: self.now,
-                });
+                self.engagement.push_high_frequency(BoardEngagement::on_thread(
+                    EngagementEventKind::FeedImpression,
+                    &item.id,
+                    &item.board_id,
+                    self.now,
+                ));
             }
             return None;
         }
@@ -499,16 +464,12 @@ impl Model {
     }
 
     fn open_selected_thread(&mut self) -> Option<Command> {
-        let item = self.selected_item()?.clone();
-        self.mark_read(&item.id);
-        self.immediate_engagement.push(BoardEngagement {
-            kind: EngagementEventKind::ThreadOpened,
-            thread_id: Some(item.id.clone()),
-            board_id: Some(item.board_id),
-            dwell_ms: 0,
-            created_at: self.now,
-        });
-        Some(Command::OpenThread { thread_id: item.id })
+        let item = self.selected_item()?;
+        let event = BoardEngagement::on_thread(EngagementEventKind::ThreadOpened, &item.id, &item.board_id, self.now);
+        let thread_id = item.id.clone();
+        self.mark_read(&thread_id);
+        self.immediate_engagement.push(event);
+        Some(Command::OpenThread { thread_id })
     }
 
     fn scroll_log(&mut self, way: Scroll) {
@@ -531,13 +492,12 @@ impl Model {
         if self.selected != previous
             && let Some(skipped) = self.feed.get(previous)
         {
-            self.engagement.push_high_frequency(BoardEngagement {
-                kind: EngagementEventKind::ScrollSkip,
-                thread_id: Some(skipped.id.clone()),
-                board_id: Some(skipped.board_id.clone()),
-                dwell_ms: 0,
-                created_at: self.now,
-            });
+            self.engagement.push_high_frequency(BoardEngagement::on_thread(
+                EngagementEventKind::ScrollSkip,
+                &skipped.id,
+                &skipped.board_id,
+                self.now,
+            ));
         }
     }
 
@@ -550,6 +510,39 @@ impl Model {
             Scroll::Down => (self.graph_selected + 1) % snap.nodes.len(),
             Scroll::Up => (self.graph_selected + snap.nodes.len() - 1) % snap.nodes.len(),
         };
+    }
+
+    /// Focuses the nearest node in `dir` and scrolls it into view, or pans the canvas when no node lies that way.
+    fn move_graph_focus(&mut self, dir: GraphDir) {
+        let Some(snap) = self.graphs.get(self.graph_project) else { return };
+        let Some(next) = move_focus(snap, self.graph_selected, dir) else {
+            match dir {
+                GraphDir::Right => self.graph_scroll_x = self.graph_scroll_x.saturating_add(6),
+                GraphDir::Left => self.graph_scroll_x = self.graph_scroll_x.saturating_sub(6),
+                GraphDir::Down => self.graph_scroll_y = self.graph_scroll_y.saturating_add(2),
+                GraphDir::Up => self.graph_scroll_y = self.graph_scroll_y.saturating_sub(2),
+            }
+            return;
+        };
+        self.graph_selected = next;
+        if let Some(node) = snap.nodes.get(next) {
+            (self.graph_scroll_x, self.graph_scroll_y) = scroll_to(node);
+        }
+    }
+
+    /// Moves `by` projects forward, wrapping around, and shows the new project from its start.
+    fn step_graph_project(&mut self, by: usize) {
+        if self.graphs.is_empty() {
+            return;
+        }
+        self.graph_project = (self.graph_project + by) % self.graphs.len();
+        self.reset_graph_view();
+    }
+
+    fn reset_graph_view(&mut self) {
+        self.graph_selected = 0;
+        self.graph_scroll_x = 0;
+        self.graph_scroll_y = 0;
     }
 
     fn scroll_config(&mut self, way: Scroll) {
@@ -589,13 +582,12 @@ impl Model {
         if text.trim().is_empty() {
             return None;
         }
-        self.immediate_engagement.push(BoardEngagement {
-            kind: EngagementEventKind::ReplySent,
-            thread_id: Some(thread.id.clone()),
-            board_id: Some(thread.board_id.clone()),
-            dwell_ms: 0,
-            created_at: self.now,
-        });
+        self.immediate_engagement.push(BoardEngagement::on_thread(
+            EngagementEventKind::ReplySent,
+            &thread.id,
+            &thread.board_id,
+            self.now,
+        ));
         Some(Command::ReplyThread { thread_id: thread.id.clone(), body: text })
     }
 
@@ -637,21 +629,13 @@ impl Model {
                 (item.id.clone(), item.board_id.clone())
             }
         };
-        self.immediate_engagement.push(BoardEngagement {
-            kind: event_kind,
-            thread_id: Some(thread_id.clone()),
-            board_id: Some(board_id),
-            dwell_ms: 0,
-            created_at: self.now,
-        });
+        self.immediate_engagement.push(BoardEngagement::on_thread(event_kind, &thread_id, &board_id, self.now));
         if reaction == BoardReaction::Dismiss {
             self.feed.retain(|item| item.id != thread_id);
             if self.open_thread.as_ref().is_some_and(|d| d.id == thread_id) {
                 self.open_thread = None;
             }
-            if self.selected >= self.feed.len() {
-                self.selected = self.feed.len().saturating_sub(1);
-            }
+            self.selected = self.selected.min(self.feed.len().saturating_sub(1));
         }
         Some(Command::ReactThread { thread_id, reaction })
     }
@@ -660,7 +644,7 @@ impl Model {
         if let Some(detail) = &mut self.open_thread
             && let Some(att) = detail.attachments.iter_mut().find(|a| a.id == attachment_id)
         {
-            att.verdict = Some(crate::board::ResolvedVerdict {
+            att.verdict = Some(ResolvedVerdict {
                 actor_id: operator_name(),
                 verdict,
                 choice,

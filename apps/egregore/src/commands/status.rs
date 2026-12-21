@@ -13,18 +13,17 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, OwnedProject, ProjectHandle};
 use egregore_factory_workflows::status::collect_status;
 use egregore_factory_workflows::time::regina_hour;
-use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{
     rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown,
 };
-use tokio::task::LocalSet;
 
 use crate::credentials::daemon_build;
 use crate::divining_adapter::DiviningSpecStore;
 use crate::projects::{ProjectScopeArgs, chosen_projects};
+use crate::rpc::call_if_live;
 use crate::wiring::{
     build_readonly_herdr_launcher, decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects,
     resolve_ledger_path,
@@ -53,21 +52,8 @@ impl RpcOrMemorySwarmState {
         Self { socket: runtime_socket_path("swarm").ok().filter(|p| p.exists()), fallback: InMemorySwarmState::new() }
     }
 
-    fn query<T, F, Fut>(&self, f: F) -> Option<T>
-    where
-        F: FnOnce(sc::swarm_service::Client) -> Fut,
-        Fut: std::future::Future<Output = egregore_contracts::error::Result<T>>,
-    {
-        let sock = self.socket.as_ref()?.clone();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-        let local = LocalSet::new();
-        local.block_on(&rt, async move {
-            let (service, task) = connect_uds::<sc::swarm_service::Client>(&sock).await.ok()?;
-            let out = f(service).await.ok();
-            task.abort();
-            drop(task.await);
-            out
-        })
+    fn query<T>(&self, op: impl AsyncFnOnce(sc::swarm_service::Client) -> Result<T>) -> Option<T> {
+        call_if_live(self.socket.as_ref()?, op).ok().flatten()
     }
 }
 

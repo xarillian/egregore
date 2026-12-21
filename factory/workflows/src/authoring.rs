@@ -52,10 +52,7 @@ pub fn create_pr(
         HookVerdict::AllowWithNotice(notice) => Some(notice),
         HookVerdict::Allow => None,
     };
-    let pull_request = match fingerprint {
-        Some(fingerprint) => forge
-            .create_pull_request(&PullRequestDraft { body: with_marker(&draft.body, fingerprint), ..draft.clone() })?,
-        None => forge.create_pull_request(draft)?,
-    };
+    let body = fingerprint.map_or_else(|| draft.body.clone(), |fingerprint| with_marker(&draft.body, fingerprint));
+    let pull_request = forge.create_pull_request(&PullRequestDraft { body, ..draft.clone() })?;
     Ok(OpenedPullRequest { pull_request, notice })
 }

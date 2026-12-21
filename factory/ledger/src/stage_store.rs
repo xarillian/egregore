@@ -10,8 +10,7 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{IssueId, RepoId, Stage, StageStore};
 
-use crate::SqliteLedger;
-use crate::issue_tracker_kind;
+use crate::{DbResult as _, SqliteLedger, issue_tracker_kind};
 
 /// Ledger-backed stage store for a tracker whose forge cannot hold an issue's stage.
 ///
@@ -55,17 +54,16 @@ impl SqliteStageStore {
 impl StageStore for SqliteStageStore {
     fn stages(&self, repo: &RepoId, tracker: TrackerKind) -> Result<BTreeMap<IssueId, Stage>> {
         self.with(|conn| {
-            let mut statement = conn
-                .prepare("SELECT tracker_kind, issue, stage FROM issue_stages WHERE repo = ?1")
-                .map_err(|err| Error::Database(err.to_string()))?;
+            let mut statement =
+                conn.prepare("SELECT tracker_kind, issue, stage FROM issue_stages WHERE repo = ?1").db()?;
             let rows = statement
                 .query_map(params![repo.to_string()], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
                 })
-                .map_err(|err| Error::Database(err.to_string()))?;
+                .db()?;
             let mut stages = BTreeMap::new();
             for row in rows {
-                let (kind, issue, stage) = row.map_err(|err| Error::Database(err.to_string()))?;
+                let (kind, issue, stage) = row.db()?;
                 let Some(kind) = TrackerKind::parse(&kind) else {
                     return Err(Error::Database(format!("unknown tracker kind `{kind}` in a stored issue stage")));
                 };
@@ -92,7 +90,7 @@ impl StageStore for SqliteStageStore {
                 params![repo.to_string(), kind.as_str(), issue.to_string(), stage.as_str()],
             )
             .map(drop)
-            .map_err(|err| Error::Database(err.to_string()))
+            .db()
         })
     }
 
@@ -104,7 +102,7 @@ impl StageStore for SqliteStageStore {
                 params![repo.to_string(), kind.as_str(), issue.to_string()],
             )
             .map(drop)
-            .map_err(|err| Error::Database(err.to_string()))
+            .db()
         })
     }
 }

@@ -85,11 +85,14 @@ mod tests {
 
     #[test]
     fn a_failing_command_reports_its_status_and_last_log_lines() {
+        // Setup
         let log = log_path("failing");
 
+        // Execute
         let exit =
             run_logged(&argv("echo loading; echo out of memory >&2; exit 6"), None, &log, far(), short()).expect("ran");
 
+        // Assert
         let Exit::Failed(reason) = exit else { panic!("expected a failure, got {exit:?}") };
         assert!(reason.contains("exit status: 6") && reason.contains("out of memory"), "{reason}");
         drop(std::fs::remove_file(log));
@@ -97,19 +100,27 @@ mod tests {
 
     #[test]
     fn a_command_past_its_deadline_is_stopped() {
+        // Setup
         let log = log_path("slow");
 
+        // Execute
         let exit = run_logged(&argv("sleep 5"), None, &log, Instant::now(), short()).expect("ran");
 
+        // Assert
         assert!(matches!(exit, Exit::Failed(ref reason) if reason.contains("did not finish in time")), "{exit:?}");
         drop(std::fs::remove_file(log));
     }
 
     #[test]
     fn a_succeeding_command_succeeds() {
+        // Setup
         let log = log_path("ok");
 
-        assert_eq!(run_logged(&argv("true"), None, &log, far(), short()).expect("ran"), Exit::Success);
+        // Execute
+        let exit = run_logged(&argv("true"), None, &log, far(), short()).expect("ran");
+
+        // Assert
+        assert_eq!(exit, Exit::Success);
         drop(std::fs::remove_file(log));
     }
 

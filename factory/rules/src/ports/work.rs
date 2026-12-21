@@ -47,13 +47,12 @@ impl AgentWork {
     /// Converts this factory work item into an opaque [`WorkRef`] for `swarm` launches.
     #[must_use]
     pub fn to_work_ref(&self) -> WorkRef {
-        let (kind, key) = match self {
-            Self::Spec(issue) => ("spec", issue.to_string()),
-            Self::Implement(issue) => ("implement", issue.to_string()),
-            Self::Repair { pr_number } => ("repair", format!("pr#{pr_number}")),
+        let key = match self {
+            Self::Spec(issue) | Self::Implement(issue) => issue.to_string(),
+            Self::Repair { pr_number } => format!("pr#{pr_number}"),
         };
         let labels = self.labels().into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-        WorkRef { kind: kind.to_owned(), key, labels }
+        WorkRef { kind: self.stage().as_str().to_owned(), key, labels }
     }
 }
 

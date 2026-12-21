@@ -4,7 +4,7 @@ use std::fmt;
 
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::comment_handover::AgentMarker;
-use egregore_factory_rules::daemon::effect::SPEC_REVIEW_REQUEST;
+use egregore_factory_rules::daemon::effect::{SPEC_REVIEW_REQUEST, parse_episode_event};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -54,7 +54,7 @@ pub fn pending_spec_reviews(
         }) else {
             continue;
         };
-        let Some(episode) = request.event.strip_prefix("episode ").and_then(|n| n.parse().ok()) else {
+        let Some(episode) = parse_episode_event(&request.event) else {
             continue;
         };
         let closes_at_epoch_secs = request.applied_at.saturating_add(project.window_minutes.saturating_mul(60));

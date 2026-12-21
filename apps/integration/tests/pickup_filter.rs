@@ -497,12 +497,7 @@ esac
     }
 
     fn launcher(&self) -> HerdrAdapter {
-        HerdrAdapter::with_bin(
-            self.work.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder())
+        support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"))
     }
 
     /// Returns the search string of each issue search the daemon sent, in order.

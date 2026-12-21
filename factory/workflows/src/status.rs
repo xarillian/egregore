@@ -204,7 +204,7 @@ impl ProjectOutlook {
     /// Builds `project`'s outlook from the live `terminals` and the dispatch `forecast` across all projects, judging
     /// each agent against `view` for the stall watch.
     #[must_use]
-    pub fn new<'a>(
+    pub(crate) fn new<'a>(
         project: &ProjectWorld,
         terminals: impl Iterator<Item = &'a TerminalInfo>,
         view: &WorldView<'_>,

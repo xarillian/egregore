@@ -143,7 +143,7 @@ impl StrataServer {
         let Some(stop) = &entry.stop else {
             return Ok(Tended::NoStopCommand);
         };
-        let log = self.lock_dir.join(format!("{}.stop.log", encode_path_segment(&entry.model)));
+        let log = self.entry_file(entry, "stop.log");
         match run_logged(stop, None, &log, Instant::now() + STOP_TIMEOUT, self.poll_interval)? {
             Exit::Success => {
                 fs::remove_file(&marker)?;
@@ -157,14 +157,19 @@ impl StrataServer {
     /// server is not stopped while a launch readies it.
     fn lock(&self, entry: &StrataModel) -> Result<File> {
         fs::create_dir_all(&self.lock_dir)?;
-        let file = File::create(self.lock_dir.join(format!("{}.lock", encode_path_segment(&entry.model))))?;
+        let file = File::create(self.entry_file(entry, "lock"))?;
         file.lock()?;
         Ok(file)
     }
 
     /// Returns the path of the file whose presence records that egregore started `entry`'s server.
     fn marker_path(&self, entry: &StrataModel) -> PathBuf {
-        self.lock_dir.join(format!("{}.started", encode_path_segment(&entry.model)))
+        self.entry_file(entry, "started")
+    }
+
+    /// Returns `<lock_dir>/<model>.<extension>`, with the model name made safe for a file name.
+    fn entry_file(&self, entry: &StrataModel, extension: &str) -> PathBuf {
+        self.lock_dir.join(format!("{}.{extension}", encode_path_segment(&entry.model)))
     }
 
     fn ensure_serving(&self, entry: &StrataModel) -> Result<()> {
@@ -183,7 +188,7 @@ impl StrataServer {
     }
 
     fn serve(&self, entry: &StrataModel, deadline: Instant) -> Result<()> {
-        let log = self.log_path(entry);
+        let log = self.entry_file(entry, "serve.log");
         match run_logged(&entry.serve, None, &log, deadline, self.poll_interval)? {
             Exit::Success => Ok(()),
             Exit::Failed(reason) => Err(Error::Config(format!("strata {}: serve {reason}", entry.model))),
@@ -208,10 +213,6 @@ impl StrataServer {
             }
             thread::sleep(self.poll_interval);
         }
-    }
-
-    fn log_path(&self, entry: &StrataModel) -> PathBuf {
-        self.lock_dir.join(format!("{}.serve.log", encode_path_segment(&entry.model)))
     }
 }
 

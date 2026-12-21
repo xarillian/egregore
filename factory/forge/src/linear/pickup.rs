@@ -100,9 +100,13 @@ mod tests {
 
     #[test]
     fn the_default_lists_claimed_issues_and_unclaimed_ones_held_by_the_viewer_the_maintainer_or_nobody() {
-        let filter = open_issues_filter(&PickupFilter::default(), "OPS", &STATES, Some("austin@example.com"), None)
-            .expect("filter");
+        // Setup
+        let pickup = PickupFilter::default();
 
+        // Execute
+        let filter = open_issues_filter(&pickup, "OPS", &STATES, Some("austin@example.com"), None).expect("filter");
+
+        // Assert
         assert_eq!(
             filter,
             json!({ "team": { "key": { "eq": "OPS" } }, "or": [
@@ -121,14 +125,17 @@ mod tests {
 
     #[test]
     fn every_setting_joins_the_unclaimed_branch_with_the_raw_filter_last() {
+        // Setup
         let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"alice\"]\n\
                         labels = [\"agent\"]\nexclude_labels = [\"blocked\"]\nstatus = [\"Agent Queue\"]\n\
                         project = \"Factory\"\npriority = [\"p0\", \"p3\"]\ncreator = \"bob\"\n\
                         raw = '{\"estimate\": {\"eq\": 3}}'";
         let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
 
+        // Execute
         let filter = open_issues_filter(&pickup, "OPS", &STATES, None, Some("proj-factory")).expect("filter");
 
+        // Assert
         assert_eq!(
             filter["or"][1]["and"],
             json!([
@@ -147,11 +154,14 @@ mod tests {
 
     #[test]
     fn a_maintainer_only_filter_without_a_maintainer_lists_only_claimed_issues() {
+        // Setup
         let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"@maintainer\"]";
         let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
 
+        // Execute
         let filter = open_issues_filter(&pickup, "OPS", &STATES, None, None).expect("filter");
 
+        // Assert
         assert_eq!(filter["or"], json!([{ "state": { "name": { "in": ["In Progress"] } } }]));
     }
 }

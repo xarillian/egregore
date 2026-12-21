@@ -12,7 +12,7 @@ use egregore_contracts::xdg::runtime_socket_path;
 use egregore_factory_rules::error::Result;
 use egregore_swarm_server::{rpc_recent_logs, rpc_request_shutdown};
 
-use crate::interface::with_live_daemon;
+use crate::rpc::call_if_live;
 
 /// How often `daemon log --follow` asks the daemon for new records.
 const FOLLOW_EVERY: Duration = Duration::from_secs(1);
@@ -34,9 +34,11 @@ pub(crate) struct DaemonLogArgs {
 /// Returns an error when the runtime socket path cannot be resolved or the daemon refuses the request.
 pub(crate) fn handle_stop() -> Result<ExitCode> {
     let swarm = runtime_socket_path("swarm")?;
-    let asked = with_live_daemon::<sc::swarm_service::Client, _, _, _>(&swarm, |service| async move {
-        rpc_request_shutdown(&service).await
-    })?;
+    let asked =
+        call_if_live::<sc::swarm_service::Client, _>(
+            &swarm,
+            |service| async move { rpc_request_shutdown(&service).await },
+        )?;
     let message = match asked {
         Some(()) => "Asked the daemon to stop. It finishes the step in progress first.",
         None => "No daemon is running.",
@@ -53,7 +55,7 @@ pub(crate) fn handle_stop() -> Result<ExitCode> {
 pub(crate) fn handle_log(args: &DaemonLogArgs) -> Result<ExitCode> {
     let swarm = runtime_socket_path("swarm")?;
     let (limit, follow) = (args.limit, args.follow);
-    let read = with_live_daemon::<sc::swarm_service::Client, _, _, _>(&swarm, |service| async move {
+    let read = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let records = rpc_recent_logs(&service, 0, u32::MAX).await?;
         let after = print_records(records.iter().skip(records.len().saturating_sub(limit)))?;
         if follow {

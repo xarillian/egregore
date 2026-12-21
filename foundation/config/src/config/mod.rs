@@ -200,21 +200,20 @@ impl ForgeConfig {
     /// Returns the GitLab v4 REST API base URL (`https://gitlab.com/api/v4` when `host` is unset).
     #[must_use]
     pub fn effective_gitlab_api_base(&self) -> String {
-        match &self.host {
-            None => "https://gitlab.com/api/v4".to_owned(),
-            Some(host) => {
-                let trimmed = host.trim_end_matches('/');
-                if trimmed.ends_with("/api/v4") { trimmed.to_owned() } else { format!("{trimmed}/api/v4") }
-            }
-        }
+        self.host.as_deref().map_or_else(|| "https://gitlab.com/api/v4".to_owned(), |host| api_base(host, "/api/v4"))
     }
 
     /// Returns the Forgejo `/api/v1` REST API base URL for `host`, appending the suffix when it is missing.
     #[must_use]
     pub fn forgejo_api_base(host: &str) -> String {
-        let trimmed = host.trim_end_matches('/');
-        if trimmed.ends_with("/api/v1") { trimmed.to_owned() } else { format!("{trimmed}/api/v1") }
+        api_base(host, "/api/v1")
     }
+}
+
+/// Returns `host` without trailing slashes, ending in `api_path` once.
+fn api_base(host: &str, api_path: &str) -> String {
+    let trimmed = host.trim_end_matches('/');
+    if trimmed.ends_with(api_path) { trimmed.to_owned() } else { format!("{trimmed}{api_path}") }
 }
 
 /// Issue tracker backend configured for a repository.

@@ -99,9 +99,7 @@ pub fn attention_cursor(conn: &Connection) -> Result<u64> {
     let raw: Option<i64> = conn
         .query_row("SELECT offset FROM watermarks WHERE source = ?1", [ATTENTION_WATERMARK_SOURCE], |r| r.get(0))
         .optional()?;
-    raw.map_or(Ok(0), |v| {
-        u64::try_from(v).map_err(|err| Error::Validation(format!("negative watermark offset: {err}")))
-    })
+    raw.map_or(Ok(0), |v| to_u64(v, "watermark offset"))
 }
 
 /// Returns the highest `to_seq` recorded for a dream run that submitted a weight proposal.
@@ -112,9 +110,7 @@ pub fn attention_cursor(conn: &Connection) -> Result<u64> {
 pub fn last_proposed_seq(conn: &Connection) -> Result<u64> {
     let raw: Option<i64> =
         conn.query_row("SELECT MAX(to_seq) FROM dream_runs WHERE proposal_id IS NOT NULL", [], |r| r.get(0))?;
-    raw.map_or(Ok(0), |v| {
-        u64::try_from(v).map_err(|err| Error::Validation(format!("negative dream_runs.to_seq: {err}")))
-    })
+    raw.map_or(Ok(0), |v| to_u64(v, "dream_runs.to_seq"))
 }
 
 /// Upserts `threads`, inserts `events` idempotently, and advances the `divining:attention` watermark
@@ -373,11 +369,7 @@ pub fn list_salience_signals(conn: &Connection, dimension: Option<&str>, limit: 
             updated_at: r.get(11)?,
         })
     })?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Appends a record to `dream_runs` and returns its row ID.
@@ -481,27 +473,21 @@ pub async fn run_dream_cycle(
     let mode = options.mode;
     let analysis_window = options.analysis_window;
     let salience_cfg = options.salience.clone();
-    let events_for_db = events.clone();
-    let threads_for_db = threads.clone();
+    let threads_updated = threads.len();
     let now_for_db = now_iso.clone();
     let (events_ingested, signals_updated, proposed) = tokio::task::spawn_blocking(move || {
         let mut conn = open_log(&work_path)?;
         let (ingested, recent_events, recent_threads) = if mode == DreamMode::Apply {
-            let inserted = store_attention_batch(&mut conn, &events_for_db, &threads_for_db, &now_for_db)?;
+            let inserted = store_attention_batch(&mut conn, &events, &threads, &now_for_db)?;
             let (ev, th) = load_recent_attention(&conn, analysis_window)?;
             (inserted, ev, th)
         } else {
             let (mut ev, mut th) = load_recent_attention(&conn, analysis_window)?;
+            let fetched = events.len();
             let seen: BTreeSet<u64> = ev.iter().map(|e| e.seq).collect();
-            for item in &events_for_db {
-                if !seen.contains(&item.seq) {
-                    ev.push(item.clone());
-                }
-            }
-            for t in &threads_for_db {
-                th.insert(t.thread_id.clone(), t.clone());
-            }
-            (events_for_db.len(), ev, th)
+            ev.extend(events.into_iter().filter(|item| !seen.contains(&item.seq)));
+            th.extend(threads.into_iter().map(|t| (t.thread_id.clone(), t)));
+            (fetched, ev, th)
         };
         let signals = compute_salience(&recent_events, &recent_threads, &now_for_db);
         if mode == DreamMode::Apply {
@@ -564,7 +550,7 @@ pub async fn run_dream_cycle(
         from_seq,
         to_seq,
         events_ingested,
-        threads_updated: threads.len(),
+        threads_updated,
         signals_updated,
         proposal_id,
         rationale,
@@ -633,10 +619,10 @@ async fn fetch_attention_events(
         let mut page_max = cursor;
         for item in items {
             let seq = item.get_seq()?.get_value();
-            let kind = capnp_engagement_kind(item.get_kind().map_err(|e| Error::Ipc(e.to_string()))?);
-            let tid_raw = item.get_thread_id()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?;
-            let bid_raw = item.get_board_id()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?;
-            let meta = item.get_metadata_json()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?;
+            let kind = capnp_engagement_kind(item.get_kind()?);
+            let tid_raw = item.get_thread_id()?.to_str()?;
+            let bid_raw = item.get_board_id()?.to_str()?;
+            let meta = item.get_metadata_json()?.to_str()?;
             page_max = page_max.max(seq);
             all.push(AttentionEvent {
                 seq,
@@ -673,15 +659,15 @@ async fn fetch_thread_metadata(
         };
         let summary = resp.get()?.get_summary()?;
         threads.push(AttentionThread {
-            thread_id: summary.get_id()?.get_value()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-            board_id: summary.get_board_id()?.get_value()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-            author_id: summary.get_author_id()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-            author_role: capnp_role_str(summary.get_author_role().map_err(|e| Error::Ipc(e.to_string()))?).to_owned(),
-            title: summary.get_title()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned(),
-            status: capnp_status_str(summary.get_status().map_err(|e| Error::Ipc(e.to_string()))?).to_owned(),
-            urgency: capnp_urgency_str(summary.get_urgency().map_err(|e| Error::Ipc(e.to_string()))?).to_owned(),
+            thread_id: summary.get_id()?.get_value()?.to_str()?.to_owned(),
+            board_id: summary.get_board_id()?.get_value()?.to_str()?.to_owned(),
+            author_id: summary.get_author_id()?.to_str()?.to_owned(),
+            author_role: capnp_role_str(summary.get_author_role()?).to_owned(),
+            title: summary.get_title()?.to_str()?.to_owned(),
+            status: capnp_status_str(summary.get_status()?).to_owned(),
+            urgency: capnp_urgency_str(summary.get_urgency()?).to_owned(),
             parent_ref: {
-                let p = summary.get_parent_ref()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?;
+                let p = summary.get_parent_ref()?.to_str()?;
                 (!p.is_empty()).then(|| p.to_owned())
             },
             reply_count: summary.get_reply_count(),
@@ -722,7 +708,7 @@ async fn submit_weight_proposal(
     write_seq(params.reborrow().init_based_on_seq(), Seq::new(based_on_seq));
     params.set_created_at(created_at);
     let resp = req.send().promise.await?;
-    Ok(resp.get()?.get_proposal()?.get_id()?.to_str().map_err(|e| Error::Ipc(e.to_string()))?.to_owned())
+    Ok(resp.get()?.get_proposal()?.get_id()?.to_str()?.to_owned())
 }
 
 const fn capnp_engagement_kind(kind: dc::EngagementKind) -> EngagementKind {

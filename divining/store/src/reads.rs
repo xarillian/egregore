@@ -7,7 +7,7 @@ use egregore_contracts::error::Result;
 use egregore_contracts::ids::ThreadId;
 use rusqlite::{Connection, params};
 
-use crate::{DiviningStore, db_err, to_u64};
+use crate::{DbResult, DiviningStore, to_u64};
 
 /// Records that the operator read `thread_id` at `at`, keeping the later time when one is already on record.
 pub(crate) fn mark_read(conn: &Connection, thread_id: &str, at: i64) -> Result<()> {
@@ -16,7 +16,7 @@ pub(crate) fn mark_read(conn: &Connection, thread_id: &str, at: i64) -> Result<(
          ON CONFLICT(thread_id) DO UPDATE SET read_at = MAX(read_at, excluded.read_at)",
         params![thread_id, at],
     )
-    .map_err(|e| db_err(&e))
+    .db()
     .map(drop)
 }
 
@@ -27,12 +27,12 @@ impl DiviningStore {
     ///
     /// Returns [`egregore_contracts::Error::Database`] on `SQLite` failure, or a validation error for a malformed row.
     pub fn operator_reads(&self) -> Result<BTreeMap<ThreadId, u64>> {
-        let mut stmt = self.conn.prepare("SELECT thread_id, read_at FROM operator_reads").map_err(|e| db_err(&e))?;
+        let mut stmt = self.conn.prepare("SELECT thread_id, read_at FROM operator_reads").db()?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-            .map_err(|e| db_err(&e))?
+            .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         rows.into_iter().map(|(thread, at)| Ok((ThreadId::parse(&thread)?, to_u64(at, "read_at")?))).collect()
     }
 }

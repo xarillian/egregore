@@ -3,7 +3,6 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -373,12 +372,7 @@ fn daemon_config(work: &TempRepo) -> egregore_factory_rules::error::Result<Daemo
 
 /// Herdr adapter driving the fake `hc` installed in `work`.
 fn fake_herdr(work: &TempRepo) -> HerdrAdapter {
-    HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder())
+    support::fake_hc_launcher(&work.path.join("fake_hc.sh"))
 }
 
 /// GitHub mock for `acme/app` with no open issues, where only branch `egregore/issue-32` has a pull request, merged.

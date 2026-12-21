@@ -19,6 +19,23 @@ pub(crate) fn capnp_err(err: &Error) -> capnp::Error {
     capnp::Error::failed(err.to_string())
 }
 
+/// Converts a domain failure into a Cap'n Proto RPC failure.
+pub(crate) trait RpcResult<T> {
+    fn rpc(self) -> capnp::Result<T>;
+}
+
+impl<T> RpcResult<T> for Result<T> {
+    fn rpc(self) -> capnp::Result<T> {
+        self.map_err(|err| capnp_err(&err))
+    }
+}
+
+/// Reads an optional board ID, where blank text means every board.
+pub(crate) fn read_board_scope(raw: capnp::text::Reader<'_>) -> Result<Option<BoardId>> {
+    let raw = text_str(raw)?;
+    (!raw.trim().is_empty()).then(|| BoardId::parse(raw)).transpose()
+}
+
 pub(crate) fn text_str(reader: capnp::text::Reader<'_>) -> Result<&str> {
     reader.to_str().map_err(|err| Error::Ipc(err.to_string()))
 }
@@ -274,13 +291,13 @@ pub(crate) fn write_summary(mut b: dc::thread_summary::Builder<'_>, s: &ThreadSu
     b.set_last_activity_at(s.last_activity_at);
     b.set_reply_count(s.reply_count);
     b.set_unresolved_attachments(s.unresolved_attachments);
-    write_tags(b.init_tags(list_len(&s.tags)), &s.tags);
+    write_texts(b.init_tags(list_len(&s.tags)), &s.tags);
 }
 
 pub(crate) fn read_summary(r: dc::thread_summary::Reader<'_>) -> Result<ThreadSummary> {
     let parent_raw = text_str(r.get_parent_ref()?)?;
     Ok(ThreadSummary {
-        tags: read_tags(r.get_tags()?)?,
+        tags: read_texts(r.get_tags()?)?,
         id: read_thread_id(r.get_id()?)?,
         board_id: read_board_id(r.get_board_id()?)?,
         author_id: text_str(r.get_author_id()?)?.to_owned(),
@@ -299,73 +316,59 @@ pub(crate) fn read_summary(r: dc::thread_summary::Reader<'_>) -> Result<ThreadSu
 }
 
 /// Returns the length of `items` as a Cap'n Proto list length.
-fn list_len<T>(items: &[T]) -> u32 {
+pub(crate) fn list_len<T>(items: &[T]) -> u32 {
     u32::try_from(items.len()).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn write_tags(mut list: capnp::text_list::Builder<'_>, tags: &[String]) {
-    for (index, tag) in (0..).zip(tags) {
-        list.set(index, tag);
+/// Writes each of `items` with `write` into `list`, which holds [`list_len`] of `items` slots.
+pub(crate) fn write_list<T: capnp::traits::OwnedStruct, I>(
+    mut list: capnp::struct_list::Builder<'_, T>,
+    items: &[I],
+    write: impl Fn(T::Builder<'_>, &I),
+) {
+    for (index, item) in (0..).zip(items) {
+        write(list.reborrow().get(index), item);
     }
 }
 
-pub(crate) fn read_tags(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>> {
-    list.iter().map(|tag| Ok(text_str(tag?)?.to_owned())).collect()
+pub(crate) fn write_texts(mut list: capnp::text_list::Builder<'_>, texts: &[String]) {
+    for (index, text) in (0..).zip(texts) {
+        list.set(index, text);
+    }
+}
+
+pub(crate) fn read_texts(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>> {
+    list.iter().map(|text| Ok(text_str(text?)?.to_owned())).collect()
 }
 
 pub(crate) fn write_detail(mut b: dc::thread_detail::Builder<'_>, d: &ThreadDetail) {
     write_summary(b.reborrow().init_summary(), &d.summary);
-    let msg_len = u32::try_from(d.messages.len()).unwrap_or(u32::MAX);
-    let mut msgs = b.reborrow().init_messages(msg_len);
-    for (idx, msg) in d.messages.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            write_message(msgs.reborrow().get(i), msg);
-        }
-    }
-    let att_len = u32::try_from(d.attachments.len()).unwrap_or(u32::MAX);
-    let mut atts = b.init_attachments(att_len);
-    for (idx, att) in d.attachments.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            write_attachment(atts.reborrow().get(i), att);
-        }
-    }
+    write_list(b.reborrow().init_messages(list_len(&d.messages)), &d.messages, write_message);
+    write_list(b.init_attachments(list_len(&d.attachments)), &d.attachments, write_attachment);
 }
 
 pub(crate) fn read_detail(r: dc::thread_detail::Reader<'_>) -> Result<ThreadDetail> {
-    let summary = read_summary(r.get_summary()?)?;
-    let mut messages = Vec::new();
-    for msg in r.get_messages()? {
-        messages.push(read_message(msg)?);
-    }
-    let mut attachments = Vec::new();
-    for att in r.get_attachments()? {
-        attachments.push(read_attachment(att)?);
-    }
-    Ok(ThreadDetail { summary, messages, attachments })
+    Ok(ThreadDetail {
+        summary: read_summary(r.get_summary()?)?,
+        messages: r.get_messages()?.iter().map(read_message).collect::<Result<_>>()?,
+        attachments: r.get_attachments()?.iter().map(read_attachment).collect::<Result<_>>()?,
+    })
 }
 
 pub(crate) fn write_ranked(mut b: dc::ranked_thread::Builder<'_>, r: &RankedThread) {
     write_summary(b.reborrow().init_summary(), &r.summary);
     b.set_score(r.score);
     b.set_read_at(r.read_at.unwrap_or(0));
-    let len = u32::try_from(r.reasons.len()).unwrap_or(u32::MAX);
-    let mut reasons = b.init_reasons(len);
-    for (idx, reason) in r.reasons.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            reasons.set(i, reason);
-        }
-    }
+    write_texts(b.init_reasons(list_len(&r.reasons)), &r.reasons);
 }
 
 pub(crate) fn read_ranked(r: dc::ranked_thread::Reader<'_>) -> Result<RankedThread> {
-    let summary = read_summary(r.get_summary()?)?;
-    let score = r.get_score();
-    let mut reasons = Vec::new();
-    for item in r.get_reasons()? {
-        reasons.push(text_str(item?)?.to_owned());
-    }
-    let read_at = Some(r.get_read_at()).filter(|at| *at > 0);
-    Ok(RankedThread { summary, score, reasons, read_at })
+    Ok(RankedThread {
+        summary: read_summary(r.get_summary()?)?,
+        score: r.get_score(),
+        reasons: read_texts(r.get_reasons()?)?,
+        read_at: Some(r.get_read_at()).filter(|at| *at > 0),
+    })
 }
 
 pub(crate) fn write_event(mut b: dc::thread_event::Builder<'_>, ev: &ThreadEvent) {
@@ -500,16 +503,13 @@ pub(crate) fn write_new_thread_request(mut b: dc::new_thread_request::Builder<'_
     b.set_urgency(to_capnp_urgency(req.urgency));
     b.set_parent_ref(req.parent_ref.as_deref().unwrap_or(""));
     b.set_created_at(req.created_at);
-    write_tags(b.reborrow().init_tags(list_len(&req.tags)), &req.tags);
-    let len = u32::try_from(req.attachments.len()).unwrap_or(u32::MAX);
-    let mut atts = b.init_attachments(len);
-    for (idx, att) in req.attachments.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            let mut slot = atts.reborrow().get(i);
-            slot.set_id(att.id.as_ref().map_or("", AttachmentId::as_str));
-            slot.set_kind(to_capnp_attachment_kind(att.kind()));
-            slot.set_payload_json(att.payload.to_json()?);
-        }
+    write_texts(b.reborrow().init_tags(list_len(&req.tags)), &req.tags);
+    let mut atts = b.init_attachments(list_len(&req.attachments));
+    for (index, att) in (0..).zip(&req.attachments) {
+        let mut slot = atts.reborrow().get(index);
+        slot.set_id(att.id.as_ref().map_or("", AttachmentId::as_str));
+        slot.set_kind(to_capnp_attachment_kind(att.kind()));
+        slot.set_payload_json(att.payload.to_json()?);
     }
     Ok(())
 }
@@ -528,7 +528,7 @@ pub(crate) fn read_new_thread_request(r: dc::new_thread_request::Reader<'_>) -> 
         });
     }
     Ok(NewThread {
-        tags: read_tags(r.get_tags()?)?,
+        tags: read_texts(r.get_tags()?)?,
         id: (!raw_id.is_empty()).then(|| ThreadId::parse(raw_id)).transpose()?,
         board_id: read_board_id(r.get_board_id()?)?,
         author_id: text_str(r.get_author_id()?)?.to_owned(),

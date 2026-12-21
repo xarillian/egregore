@@ -17,7 +17,7 @@ pub use client::{
     rpc_post_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_resolve_proposal, rpc_revise_spec,
     rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since,
 };
-pub use worker::StoreHandle;
+pub use worker::{StoreHandle, compute_ranked_feed};
 
 #[cfg(test)]
 mod tests {
@@ -30,8 +30,8 @@ mod tests {
 
     use capnp::capability::Rc;
     use egregore_contracts::divining_capnp as dc;
-    use egregore_contracts::ids::{BoardId, Cursor, Seq};
-    use egregore_contracts::wire::{read_cursor, read_seq, write_cursor, write_seq};
+    use egregore_contracts::ids::{BoardId, Cursor};
+    use egregore_contracts::wire::{read_seq, write_cursor, write_seq};
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RankWeights, RequestedFile,
         ThreadEvent, ThreadFilter, Urgency, VerdictKind,
@@ -556,8 +556,6 @@ mod tests {
                         .expect("w"),
                 );
 
-                let _cursor_unused = read_cursor;
-                let _seq_unused = Seq::new(0);
                 (events.len(), before.urgency_urgent, after.urgency_urgent, resolved.status)
             })
             .await;

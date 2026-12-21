@@ -1,7 +1,5 @@
 mod support;
 
-use std::time::Duration;
-
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
@@ -17,7 +15,6 @@ use egregore_factory_workflows::digest::send_digest;
 use egregore_factory_workflows::snags::report_snag;
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use egregore_swarm_runtime::email::ResendEmailAdapter;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -202,9 +199,7 @@ default_effort = "high"
     }];
 
     let wt_mgr = LocalWorktreeManager;
-    let launcher =
-        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
-            .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let log = daemon_log_in(&work_repo.path).expect("daemon log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();

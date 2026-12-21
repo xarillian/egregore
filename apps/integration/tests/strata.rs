@@ -28,7 +28,6 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::strata::StrataModel;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass_with_context};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TestDaemonLog as DaemonLogWriter;
@@ -409,12 +408,7 @@ fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResul
         serve = machine.path("serve.sh").display(),
         base_url = strata.base_url
     ))?;
-    let herdr = HerdrAdapter::with_bin(
-        machine.path("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(10),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let herdr = support::fake_hc_launcher(&machine.path("fake_hc.sh"));
     let launcher = StrataLauncher::new(&herdr, config.strata.clone(), machine.server(plenty_of_ram));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&machine.dir.path)?;

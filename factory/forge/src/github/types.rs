@@ -158,17 +158,6 @@ pub(super) fn parse_graphql_review_triage(commit: &GraphQlPrHeadCommit) -> Optio
     })
 }
 #[derive(Debug, Deserialize)]
-pub(super) struct GraphQlEnvelope<T> {
-    pub(super) data: Option<T>,
-    pub(super) errors: Option<Vec<GraphQlError>>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct GraphQlError {
-    pub(super) message: String,
-}
-
-#[derive(Debug, Deserialize)]
 pub(super) struct GraphQlIssueData {
     pub(super) repository: Option<GraphQlRepository>,
 }

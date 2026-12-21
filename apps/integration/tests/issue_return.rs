@@ -5,7 +5,6 @@
 mod support;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -15,7 +14,6 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, IssueReturn, Reconciler};
 use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, MirrorStore, ProjectMirrorState, RepoId};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -158,12 +156,7 @@ impl Factory {
             tracker,
             forge,
         }];
-        let launcher = HerdrAdapter::with_bin(
-            self.work.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"));
         let ledger = self.ledger()?;
         let log = daemon_log_in(&self.work.path)?;
         let deps = DaemonDeps {

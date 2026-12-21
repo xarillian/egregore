@@ -396,25 +396,18 @@ fn migrate_facts_to_notes(tx: &Connection) -> Result<()> {
 }
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {
-    let session_cols = table_columns(conn, "sessions")?;
-    if !session_cols.iter().any(|c| c == "title") {
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN title TEXT")?;
-    }
-    if !session_cols.iter().any(|c| c == "role") {
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN role TEXT")?;
-    }
-    if !session_cols.iter().any(|c| c == "parent_session_id") {
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT")?;
-    }
-    if !session_cols.iter().any(|c| c == "started_at") {
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN started_at TEXT")?;
-    }
-    if !session_cols.iter().any(|c| c == "ended_at") {
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN ended_at TEXT")?;
-    }
-    let note_cols = table_columns(conn, "notes")?;
-    if !note_cols.iter().any(|c| c == "superseded_by") {
-        conn.execute_batch("ALTER TABLE notes ADD COLUMN superseded_by INTEGER REFERENCES notes(id)")?;
+    let added_later = [
+        ("sessions", "title", "TEXT"),
+        ("sessions", "role", "TEXT"),
+        ("sessions", "parent_session_id", "TEXT"),
+        ("sessions", "started_at", "TEXT"),
+        ("sessions", "ended_at", "TEXT"),
+        ("notes", "superseded_by", "INTEGER REFERENCES notes(id)"),
+    ];
+    for (table, column, definition) in added_later {
+        if !table_columns(conn, table)?.iter().any(|c| c == column) {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
+        }
     }
     Ok(())
 }
@@ -423,11 +416,7 @@ pub(crate) fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String
     let pragma = format!("PRAGMA table_info({table})");
     let mut stmt = conn.prepare(&pragma)?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    let mut cols = Vec::new();
-    for col in rows {
-        cols.push(col?);
-    }
-    Ok(cols)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Returns a human-readable scope heading (`everywhere` or the basename of the project path).
@@ -478,11 +467,7 @@ pub fn note_of(conn: &Connection, id: i64) -> Result<Option<Note>> {
 pub fn sources_of(conn: &Connection, note_id: i64) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare("SELECT event_id FROM note_sources WHERE note_id = ?1 ORDER BY event_id")?;
     let rows = stmt.query_map([note_id], |r| r.get::<_, i64>(0))?;
-    let mut out = Vec::new();
-    for id in rows {
-        out.push(id?);
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Inserts an append-only note citing existing events, optionally superseding an older note.

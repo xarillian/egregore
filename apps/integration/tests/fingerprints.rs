@@ -5,7 +5,6 @@ mod support;
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
@@ -16,7 +15,6 @@ use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, WorktreeManager};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::pickup_fakes::{self, FakeIssue};
 use support::{
@@ -81,12 +79,7 @@ esac
             .with_pickup(manifest.pickup_filter(), manifest.tracker.effective_maintainer(&repo));
         let projects =
             [ProjectHandle { repo, path: self.work.path.clone(), config: manifest, tracker: &github, forge: &github }];
-        let launcher = HerdrAdapter::with_bin(
-            self.work.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        )
-        .with_command_builder(support::default_harness_builder());
+        let launcher = support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"));
         let ledger = self.ledger()?;
         let log = daemon_log_in(&self.work.path)?;
         let test_swarm = egregore_swarm_core::InMemorySwarmState::new();

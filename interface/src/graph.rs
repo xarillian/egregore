@@ -7,7 +7,8 @@ use ratatui::style::{Modifier, Style};
 use egregore_contracts::graph::{
     EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
 };
-use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, CONCRETE, Mode, WORKSHOP_GOLD};
+use egregore_style::palette::{BAUHAUS_BLUE, Mode, WORKSHOP_GOLD};
+use egregore_style::text::TextStyles;
 
 /// Width of one rendered issue box in terminal cells.
 const BOX_W: usize = 24;
@@ -19,6 +20,10 @@ const COL_GAP: usize = 5;
 const ROW_GAP: usize = 1;
 /// Top row reserved for stage numerals.
 const STAGE_BAND: usize = 2;
+/// Cells from one stage column's left edge to the next.
+const COL_STRIDE: usize = BOX_W + COL_GAP;
+/// Cells from one stacked box's top edge to the next.
+const ROW_STRIDE: usize = BOX_H + ROW_GAP;
 
 /// Direction for moving focus or panning inside `Panel::Graph`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,9 +50,8 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
     if rect.width == 0 || rect.height == 0 {
         return;
     }
-    let ink = Style::new().fg(state.mode.ink().color());
-    let bold = ink.add_modifier(Modifier::BOLD);
-    let quiet = Style::new().fg(CONCRETE.color());
+    let styles = TextStyles::of(state.mode);
+    let TextStyles { bold, quiet, .. } = styles;
     let Some(snapshot) = state.graphs.get(state.project_idx) else {
         buf.set_stringn(rect.x, rect.y, "No dependency graph snapshots loaded yet.", usize::from(rect.width), quiet);
         return;
@@ -80,12 +84,12 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
     // Draw stage numerals along the top band.
     if let Some(cols) = max_graph_col {
         for col in 0..=cols {
-            let x = col * (BOX_W + COL_GAP) + BOX_W / 2;
+            let x = col * COL_STRIDE + BOX_W / 2;
             put_cell_str(view, x, 0, &(col + 1).to_string(), quiet, buf);
         }
     }
 
-    let shelf_y = max_graph_row.map_or(STAGE_BAND, |r| STAGE_BAND + (r + 1) * (BOX_H + ROW_GAP) + 1);
+    let shelf_y = max_graph_row.map_or(STAGE_BAND, |r| STAGE_BAND + (r + 1) * ROW_STRIDE + 1);
     let has_loose = snapshot.nodes.iter().any(|n| n.placement == NodePlacement::Loose);
     if has_loose {
         let rule = "─── loose ───";
@@ -94,7 +98,7 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
 
     let origin = |node: &GraphNode| -> (usize, usize) {
         let base_y = if node.placement == NodePlacement::Loose { shelf_y } else { STAGE_BAND };
-        (node.column * (BOX_W + COL_GAP), base_y + node.row * (BOX_H + ROW_GAP))
+        (node.column * COL_STRIDE, base_y + node.row * ROW_STRIDE)
     };
 
     // Draw orthogonal edges beneath boxes.
@@ -107,7 +111,7 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
         }
         let (fx, fy) = origin(from);
         let (tx, ty) = origin(to);
-        let style = if edge.course == EdgeCourse::Cycle { Style::new().fg(BAUHAUS_RED.color()) } else { quiet };
+        let style = if edge.course == EdgeCourse::Cycle { styles.red } else { quiet };
         draw_edge(view, (fx + BOX_W, fy + 1), (tx, ty + 1), style, buf);
     }
 
@@ -115,7 +119,7 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
     for (idx, node) in snapshot.nodes.iter().enumerate() {
         let (x, y) = origin(node);
         let focus = if idx == state.selected { NodeFocus::Focused } else { NodeFocus::Plain };
-        draw_node(view, x, y, node, focus, state, buf);
+        draw_node(view, x, y, node, focus, styles, buf);
     }
 
     // Draw 2-line inspector footer for the focused node.
@@ -124,13 +128,11 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
     {
         let fy = rect.bottom().saturating_sub(2);
         let hold = hold_text(&node.hold);
-        let bn =
-            if node.holds_up.len() >= 3 { format!(" · bottleneck ({})", node.holds_up.len()) } else { String::new() };
+        let bn = if node.is_bottleneck() { format!(" · bottleneck ({})", node.holds_up.len()) } else { String::new() };
         let line1 = format!("{}  {}  [{} · {hold}{bn}]", node.key, node.title, node.status);
-        let line2 = node.url.as_deref().unwrap_or("");
         buf.set_stringn(rect.x, fy, &line1, usize::from(rect.width), bold);
-        if !line2.is_empty() {
-            buf.set_stringn(rect.x, fy + 1, line2, usize::from(rect.width), quiet);
+        if let Some(url) = &node.url {
+            buf.set_stringn(rect.x, fy + 1, url, usize::from(rect.width), quiet);
         }
     }
 }
@@ -185,30 +187,28 @@ fn draw_node(
     y: usize,
     node: &GraphNode,
     focus: NodeFocus,
-    state: GraphViewState<'_>,
+    styles: TextStyles,
     buf: &mut Buffer,
 ) {
-    let mode = state.mode;
     let focused = focus == NodeFocus::Focused;
-    let is_bottleneck = node.holds_up.len() >= 3;
     let is_cycle = matches!(node.hold, GraphHold::InCycle(_));
     let border_style = if focused {
         Style::new().fg(WORKSHOP_GOLD.color()).add_modifier(Modifier::BOLD)
-    } else if is_cycle || is_bottleneck {
-        Style::new().fg(BAUHAUS_RED.color())
+    } else if is_cycle || node.is_bottleneck() {
+        styles.red
     } else if node.progress == GraphProgress::Finished || node.membership == NodeMembership::Outside {
-        Style::new().fg(CONCRETE.color())
+        styles.quiet
     } else if node.progress == GraphProgress::Started {
         Style::new().fg(BAUHAUS_BLUE.color())
     } else {
-        Style::new().fg(mode.ink().color())
+        styles.ink
     };
     let text_style = if focused {
-        Style::new().fg(mode.ink().color()).add_modifier(Modifier::BOLD)
+        styles.bold
     } else if node.progress == GraphProgress::Finished {
-        Style::new().fg(CONCRETE.color())
+        styles.quiet
     } else {
-        Style::new().fg(mode.ink().color())
+        styles.ink
     };
 
     let (tl, tr, bl, br, h, v) =
@@ -234,8 +234,7 @@ fn put_cell_str(canvas: CanvasView, gx: usize, gy: usize, text: &str, style: Sty
         return;
     }
     let screen_y = canvas.area.y + u16::try_from(rel_y).unwrap_or(u16::MAX);
-    let chars: Vec<char> = text.chars().collect();
-    for (idx, ch) in chars.iter().enumerate() {
+    for (idx, ch) in text.chars().enumerate() {
         let cx = gx + idx;
         if cx < canvas.scroll_x {
             continue;
@@ -246,19 +245,17 @@ fn put_cell_str(canvas: CanvasView, gx: usize, gy: usize, text: &str, style: Sty
         }
         let screen_x = canvas.area.x + u16::try_from(rel_x).unwrap_or(u16::MAX);
         if let Some(cell) = buf.cell_mut((screen_x, screen_y)) {
-            cell.set_char(*ch).set_style(style);
+            cell.set_char(ch).set_style(style);
         }
     }
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let collected: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() && max_chars > 1 {
-        let head: String = collected.chars().take(max_chars - 1).collect();
+    if text.chars().count() > max_chars && max_chars > 1 {
+        let head: String = text.chars().take(max_chars - 1).collect();
         format!("{head}…")
     } else {
-        collected
+        text.chars().take(max_chars).collect()
     }
 }
 
@@ -270,6 +267,11 @@ fn hold_text(hold: &GraphHold) -> String {
         GraphHold::HeldOutside(keys) => format!("held outside by {}", keys.join(", ")),
         GraphHold::InCycle(keys) => format!("cycle with {}", keys.join(", ")),
     }
+}
+
+/// Returns the canvas scroll offsets that bring `node` into view, with a margin above and to its left.
+pub(crate) const fn scroll_to(node: &GraphNode) -> (usize, usize) {
+    ((node.column * COL_STRIDE).saturating_sub(12), (node.row * ROW_STRIDE).saturating_sub(4))
 }
 
 /// Chooses the next focused node index in `dir`, or returns `None` when none lies in that direction.

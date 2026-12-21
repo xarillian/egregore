@@ -37,12 +37,12 @@ pub fn publish_graph(
     drawing: &Path,
     registry: Option<&GraphRegistry>,
 ) -> Result<Publication> {
-    let graph =
-        DependencyGraph::from_relations(project.tracker.list_blocking_relations(project.config.graph.finished)?);
+    let issues = project.tracker.list_blocking_relations(project.config.graph.finished)?;
+    let graph = DependencyGraph::from_relations(&project.repo.to_string(), issues);
     if let Some(registry) = registry {
-        registry.update(graph.to_snapshot(&project.repo.to_string()));
+        registry.update(graph.to_snapshot());
     }
-    write_if_changed(drawing, &render_drawing(&graph, &project.repo.to_string())?)
+    write_if_changed(drawing, &render_drawing(&graph)?)
 }
 
 /// Writes `text` to `path` unless the file already holds it, replacing the file whole so a reader never sees half of

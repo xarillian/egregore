@@ -58,7 +58,7 @@ pub fn sync_labels(forge: &dyn CodeForge, tracker: TrackerKind, names: &LabelNam
 /// GitHub reads `.github/workflows`, Forgejo reads `.forgejo/workflows`, and GitLab runs its own pipeline, which Egregore
 /// does not generate.
 #[must_use]
-pub fn render_workflow_stubs(
+fn render_workflow_stubs(
     forge: ForgeKind,
     egregore_ref: &str,
     triage_environment: &str,

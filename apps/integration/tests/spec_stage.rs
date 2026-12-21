@@ -3,7 +3,6 @@ mod support;
 use std::error::Error;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -15,7 +14,6 @@ use egregore_factory_rules::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SpecStore as _};
 use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::spec_store::MemorySpecStore;
 use support::{
@@ -290,8 +288,7 @@ fn github_issue_node(number: u64, status: &str) -> serde_json::Value {
 }
 
 fn hc_runs(work: &TempRepo) -> std::io::Result<Vec<String>> {
-    let runs = std::fs::read_to_string(work.path.join("hc_runs"))?;
-    Ok(runs.split("end-of-run\n").filter(|run| !run.is_empty()).map(str::to_owned).collect())
+    support::recorded(&work.path.join("hc_runs"), "end-of-run\n")
 }
 
 fn daemon_messages(work: &TempRepo) -> std::io::Result<Vec<String>> {
@@ -381,12 +378,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger_path = work.path.join("egregore.db");
     let specs = MemorySpecStore::new();
     let log = daemon_log_in(&work.path)?;

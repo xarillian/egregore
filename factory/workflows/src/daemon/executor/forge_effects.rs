@@ -1,18 +1,18 @@
-//! Applies primitive effects emitted by pure reconcilers while isolating failures per `(reconciler, repo)`.
+//! Effects written to the forge, the tracker, and the ledger: merges, branch updates, stage moves, comments, and triage.
 
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::daemon::CiRepairCandidate;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, SkipReason, comment_key};
 use egregore_factory_rules::daemon::effect::{EffectKey, PriorApproval, PullRequestEvent, StageMove};
+use egregore_factory_rules::daemon::reconciler::VerdictNotice;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::{DaemonEvent, QueueStep};
-use egregore_factory_rules::ports::MergeBasis;
-use egregore_factory_rules::ports::{BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, RepoId, Stage};
+use egregore_factory_rules::ports::{
+    BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, MergeBasis, RepoId, Stage,
+};
 
-use super::PassSummary;
+use super::{Applied, Executor, Outcome, PassSummary, attempt};
 use crate::triage::issue::{IssueTriageOutcome, judge_issue, publish_judgement};
-
-use super::{Applied, Executor, Outcome, attempt};
 
 impl Executor<'_> {
     pub(super) fn merge_pull_request(
@@ -152,6 +152,16 @@ impl Executor<'_> {
             summary.held_messages.push(entry);
         }
         Ok(Applied::Done)
+    }
+
+    /// Records `notice`'s verdict as the last one handed over on its head, so neither a later pass nor a restarted daemon
+    /// hands it over again.
+    pub(super) fn record_handed_over_verdict(&self, notice: &VerdictNotice, terminal: &str) -> Outcome<()> {
+        let VerdictNotice { repo, pr_number, head_sha, status } = notice;
+        let recorded =
+            self.deps.ledger.record_handed_over_verdict(&repo.to_string(), *pr_number, head_sha, &status.verdict);
+        attempt("record handed-over verdict", recorded)?;
+        self.log(&DaemonEvent::VerdictHandedOver { repo, pr_number: *pr_number, terminal, verdict: &status.verdict })
     }
 
     pub(super) fn record_repair_attempt(&self, candidate: &CiRepairCandidate) -> Outcome<()> {

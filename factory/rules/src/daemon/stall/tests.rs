@@ -90,6 +90,7 @@ impl Scene {
             stacked_prs: Observed::Fresh(Vec::new()),
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
         };
         let terminal = TerminalInfo {
             address: "t-agent".to_owned(),
@@ -243,10 +244,10 @@ fn ci_failure() -> CiFailure {
     }
 }
 
-fn nudge(intents: &[Intent]) -> Option<(&str, &StallNotice)> {
+fn nudge(intents: &[Intent]) -> Option<(String, &StallNotice)> {
     match intents {
-        [Intent { effect: Effect::MessageAgent { message, purpose: MessagePurpose::Nudge(notice), .. }, .. }] => {
-            Some((message.as_str(), notice.as_ref()))
+        [Intent { effect: Effect::MessageAgent { purpose: purpose @ MessagePurpose::Nudge(notice), .. }, .. }] => {
+            Some((purpose.message(), notice.as_ref()))
         }
         _ => None,
     }
@@ -276,6 +277,7 @@ fn a_spec_agent_idle_past_its_window_with_no_spec_is_nudged_to_submit_one() {
     assert_eq!(notice.stall, Stall::NoSpec { episode: 0 });
     assert!(message.contains("`egregore spec submit 21 --file <path>`"), "{message}");
     assert!(message.contains("`egregore spec submit 21 --blocked \"<reason>\"`"), "{message}");
+    assert!(!message.contains("{{"), "{message}");
     let key = intents[0].key.as_ref().expect("keyed");
     assert_eq!(
         (key.kind, key.subject.as_str(), key.event.as_str()),
@@ -313,6 +315,7 @@ fn an_implementing_agent_idle_past_its_window_without_a_pull_request_is_nudged_t
     let (message, notice) = nudge(&intents).expect("one nudge");
     assert_eq!(notice.stall, Stall::NoPullRequest);
     assert!(message.contains("open the pull request"), "{message}");
+    assert!(!message.contains("{{"), "{message}");
     assert_eq!(
         notice.summary(),
         "Nudged implementing agent t-agent on acme/app#21: idle 31m with no open pull request."
@@ -359,6 +362,7 @@ fn a_repair_agent_idle_while_the_head_it_was_given_stays_red_is_nudged_to_push_a
     let (message, notice) = nudge(&intents).expect("one nudge");
     assert_eq!(notice.stall, Stall::RedCi { pr_number: 47, head_sha: "sha-47".to_owned() });
     assert!(message.contains(&format!("Push a fix to `{BRANCH}` for the CI failure at sha-47.")), "{message}");
+    assert!(!message.contains("{{"), "{message}");
     assert!(Scene::repair_agent("done").quiet_for(29).intents().is_empty());
 }
 
@@ -388,6 +392,7 @@ fn a_working_agent_stuck_on_one_status_and_command_is_nudged_to_change_approach_
         "{message}"
     );
     assert!(message.contains("If you are stuck, change approach. If this step really runs this long, carry on."));
+    assert!(!message.contains("{{"), "{message}");
     assert_eq!(
         intents[0].key.as_ref().map(|k| k.event.clone()),
         Some(format!("same status since {}", minutes_ago(31)))

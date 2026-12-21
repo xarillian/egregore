@@ -117,14 +117,21 @@ fn build_choice_questions<'a>(
         .collect()
 }
 
-/// Evaluates classifier probabilities for issue triage and returns one refusal line per failing check.
+/// One issue classifier that refused to start an issue, and the line saying why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueRefusal {
+    pub classifier: String,
+    pub reason: String,
+}
+
+/// Evaluates classifier probabilities for issue triage and returns one refusal per failing check.
 #[must_use]
 pub fn score_issue_answers(
     classifiers: &BTreeMap<String, IssueClassifier>,
     answers: &BTreeMap<String, ClassifierAnswer>,
     floor: ProbabilityFloor,
     backend_label: &str,
-) -> Vec<String> {
+) -> Vec<IssueRefusal> {
     let mut refusals = Vec::new();
 
     for (name, classifier) in classifiers {
@@ -146,7 +153,7 @@ pub fn score_issue_answers(
             let doubt_rounded = round_two_decimals(doubt.probability);
             line.push_str(&format!(" It put {doubt_rounded:.2} on {}: {}", doubt.choice, doubt.criteria));
         }
-        refusals.push(line);
+        refusals.push(IssueRefusal { classifier: name.clone(), reason: line });
     }
 
     refusals
@@ -488,9 +495,11 @@ mod tests {
         )]);
         let refusals = score_issue_answers(&issue_classifiers, &low_issue, floor, "Jev");
         assert_eq!(refusals.len(), 1);
-        assert!(refusals[0].contains("0.72"));
-        assert!(refusals[0].contains("unbounded"));
-        assert!(refusals[0].contains("Missing bounds."));
+        assert_eq!(refusals[0].classifier, "scope");
+        assert!(refusals[0].reason.starts_with("scope: "));
+        assert!(refusals[0].reason.contains("0.72"));
+        assert!(refusals[0].reason.contains("unbounded"));
+        assert!(refusals[0].reason.contains("Missing bounds."));
     }
 
     #[test]

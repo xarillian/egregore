@@ -27,6 +27,7 @@ use egregore_factory_rules::triage::classifiers::{
     LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
 };
 
+use crate::lint::LINTS_NEED_A_MODEL;
 use crate::merge_rule::check_merge_rule;
 
 /// Result of one diagnostic check.
@@ -189,11 +190,7 @@ fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFin
     match fs::read_to_string(&guardrails_path) {
         Ok(raw) => {
             let patterns = listed_patterns(&raw);
-            let status = if patterns.is_empty() {
-                DoctorFinding::fail("guardrails", ".agents/guardrails defines no patterns")
-            } else {
-                DoctorFinding::pass("guardrails", format!(".agents/guardrails defines {} patterns", patterns.len()))
-            };
+            let status = pattern_count("guardrails", ".agents/guardrails", patterns.len());
             vec![status, check_guardrail_coverage(&patterns, forge, repo_path)]
         }
         Err(err) => vec![DoctorFinding::fail("guardrails", format!("missing .agents/guardrails: {err}"))],
@@ -203,15 +200,17 @@ fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFin
 fn check_protected(repo_path: &Path) -> DoctorFinding {
     let protected_path = repo_path.join(".agents/protected");
     match fs::read_to_string(&protected_path) {
-        Ok(raw) => {
-            let count = listed_patterns(&raw).len();
-            if count == 0 {
-                DoctorFinding::fail("protected", ".agents/protected defines no patterns")
-            } else {
-                DoctorFinding::pass("protected", format!(".agents/protected defines {count} patterns"))
-            }
-        }
+        Ok(raw) => pattern_count("protected", ".agents/protected", listed_patterns(&raw).len()),
         Err(err) => DoctorFinding::fail("protected", format!("missing .agents/protected: {err}")),
+    }
+}
+
+/// Passes a pattern list at `file` that defines any patterns, and fails an empty one, which protects nothing.
+fn pattern_count(check: &str, file: &str, count: usize) -> DoctorFinding {
+    if count == 0 {
+        DoctorFinding::fail(check, format!("{file} defines no patterns"))
+    } else {
+        DoctorFinding::pass(check, format!("{file} defines {count} patterns"))
     }
 }
 
@@ -240,9 +239,7 @@ fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> Doct
         Ok(None) => {
             DoctorFinding::pass("lints", format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
         }
-        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => {
-            DoctorFinding::fail("lints", "lints need a decision model, but [classifier].backend is `none`")
-        }
+        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => DoctorFinding::fail("lints", LINTS_NEED_A_MODEL),
         Ok(Some(lints)) => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
         Err(err) => DoctorFinding::fail("lints", err.to_string()),
     }
@@ -642,52 +639,32 @@ fn check_forge_identity(
                 ),
             ),
             Ok(Some(detail)) => (CheckStatus::Pass, format!("GitHub uses App identity ({detail})")),
-            Ok(None) => match forge {
-                Ok(forge) => check_forge_actor(
-                    forge,
-                    config.tracker.effective_maintainer(forge.repo_id()),
-                    "GitHub",
-                    "configure [github_app] in ~/.config/egregore/config.toml",
-                ),
-                Err(reason) => (
-                    CheckStatus::Skip,
-                    format!(
-                        "cannot verify GitHub agent identity ({reason}); configure [github_app] in \
-                         ~/.config/egregore/config.toml"
-                    ),
-                ),
-            },
+            Ok(None) => {
+                verify_forge_actor(config, forge, "GitHub", "configure [github_app] in ~/.config/egregore/config.toml")
+            }
         },
-        ForgeKind::GitLab => match forge {
-            Ok(forge) => check_forge_actor(
-                forge,
-                config.tracker.effective_maintainer(forge.repo_id()),
-                "GitLab",
-                "set GITLAB_TOKEN to a project access token or a dedicated Developer bot user token",
-            ),
-            Err(reason) => (
-                CheckStatus::Skip,
-                format!(
-                    "cannot verify GitLab agent identity ({reason}); set GITLAB_TOKEN to a project access token or a \
-                     dedicated Developer bot user token"
-                ),
-            ),
-        },
-        ForgeKind::Forgejo => match forge {
-            Ok(forge) => check_forge_actor(
-                forge,
-                config.tracker.effective_maintainer(forge.repo_id()),
-                "Forgejo",
-                "set FORGEJO_TOKEN to a dedicated servitor user's token",
-            ),
-            Err(reason) => (
-                CheckStatus::Skip,
-                format!(
-                    "cannot verify Forgejo agent identity ({reason}); set FORGEJO_TOKEN to a dedicated servitor user's \
-                     token"
-                ),
-            ),
-        },
+        ForgeKind::GitLab => verify_forge_actor(
+            config,
+            forge,
+            "GitLab",
+            "set GITLAB_TOKEN to a project access token or a dedicated Developer bot user token",
+        ),
+        ForgeKind::Forgejo => {
+            verify_forge_actor(config, forge, "Forgejo", "set FORGEJO_TOKEN to a dedicated servitor user's token")
+        }
+    }
+}
+
+/// Checks the forge token's actor against the maintainer, skipping with `fix` when the forge cannot be read.
+fn verify_forge_actor(
+    config: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    forge_name: &str,
+    fix: &str,
+) -> (CheckStatus, String) {
+    match forge {
+        Ok(forge) => check_forge_actor(forge, config.tracker.effective_maintainer(forge.repo_id()), forge_name, fix),
+        Err(reason) => (CheckStatus::Skip, format!("cannot verify {forge_name} agent identity ({reason}); {fix}")),
     }
 }
 

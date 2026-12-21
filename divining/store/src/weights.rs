@@ -5,7 +5,7 @@ use egregore_contracts::ids::Seq;
 use egregore_divining_domain::{ActiveRankWeights, ProposalDecision, ProposalStatus, RankWeights, WeightProposal};
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use crate::{DiviningStore, db_err, to_i64, to_u64};
+use crate::{DbResult, DiviningStore, to_i64, to_u64};
 
 impl DiviningStore {
     /// Returns the single currently active [`ActiveRankWeights`] row.
@@ -22,7 +22,7 @@ impl DiviningStore {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let Some((id, json, source_proposal_id, activated_at)) = row else {
             return Err(Error::Database("no active rank_weights row found".to_owned()));
         };
@@ -50,10 +50,8 @@ impl DiviningStore {
             return Err(Error::Validation("proposer_id must not be empty".to_owned()));
         }
         weights.validate()?;
-        let next: i64 = self
-            .conn
-            .query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM weight_proposals", [], |r| r.get(0))
-            .map_err(|e| db_err(&e))?;
+        let next: i64 =
+            self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM weight_proposals", [], |r| r.get(0)).db()?;
         let id = format!("wp-{next}");
         let weights_json = serde_json::to_string(weights)
             .map_err(|err| Error::Database(format!("failed to encode rank weights: {err}")))?;
@@ -71,7 +69,7 @@ impl DiviningStore {
                     to_i64(created_at, "created_at")?,
                 ],
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         Ok(WeightProposal {
             id,
             proposer_id: proposer.to_owned(),
@@ -96,12 +94,8 @@ impl DiviningStore {
                 "SELECT id, proposer_id, weights_json, rationale, based_on_seq, status, created_at, resolved_at
                  FROM weight_proposals ORDER BY created_at DESC, id DESC",
             )
-            .map_err(|e| db_err(&e))?;
-        let rows = stmt
-            .query_map([], read_proposal_row)
-            .map_err(|e| db_err(&e))?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
+        let rows = stmt.query_map([], read_proposal_row).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
         rows.into_iter().map(decode_proposal_row).collect()
     }
 
@@ -118,7 +112,7 @@ impl DiviningStore {
         decision: ProposalDecision,
         resolved_at: u64,
     ) -> Result<WeightProposal> {
-        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        let tx = self.conn.unchecked_transaction().db()?;
         let row = tx
             .query_row(
                 "SELECT id, proposer_id, weights_json, rationale, based_on_seq, status, created_at, resolved_at
@@ -127,7 +121,7 @@ impl DiviningStore {
                 read_proposal_row,
             )
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let Some(raw) = row else {
             return Err(Error::Validation(format!("weight proposal `{proposal_id}` was not found")));
         };
@@ -145,20 +139,20 @@ impl DiviningStore {
             "UPDATE weight_proposals SET status = ?1, resolved_at = ?2 WHERE id = ?3",
             params![new_status.as_str(), resolved_i64, proposal_id],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
 
         if decision == ProposalDecision::Approve {
             let weights_json = serde_json::to_string(&proposal.weights)
                 .map_err(|err| Error::Database(format!("failed to encode rank weights: {err}")))?;
-            tx.execute("UPDATE rank_weights SET active = 0 WHERE active = 1", []).map_err(|e| db_err(&e))?;
+            tx.execute("UPDATE rank_weights SET active = 0 WHERE active = 1", []).db()?;
             tx.execute(
                 "INSERT INTO rank_weights (weights_json, active, source_proposal_id, activated_at)
                  VALUES (?1, 1, ?2, ?3)",
                 params![weights_json, proposal_id, resolved_i64],
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         }
-        tx.commit().map_err(|e| db_err(&e))?;
+        tx.commit().db()?;
         proposal.status = new_status;
         proposal.resolved_at = Some(resolved_at);
         Ok(proposal)

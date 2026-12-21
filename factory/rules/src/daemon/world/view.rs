@@ -10,7 +10,7 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, OpenPullRequest,
-    RepoId, TerminalActivity, TerminalInfo,
+    RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -49,6 +49,10 @@ pub struct LedgerSnapshot {
     pub spec_review_requested_at: BTreeMap<(RepoId, IssueId, u64), u64>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
+    /// `Review triage` verdict last handed to the agent on each open pull request's head.
+    pub handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
+    /// Open pull request heads a re-approval notice named, which came from updating an approved branch.
+    pub reapproval_heads: BTreeSet<(RepoId, u64, String)>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -74,6 +78,11 @@ pub struct PassOverlay {
 }
 
 impl PassOverlay {
+    /// Returns the `observed` terminals and the agents this pass launched, less the terminals it closed.
+    pub fn live_terminals<'a>(&'a self, observed: &'a [TerminalInfo]) -> impl Iterator<Item = &'a TerminalInfo> {
+        observed.iter().chain(&self.launched_agents).filter(|t| !self.killed_terminals.contains(&t.address))
+    }
+
     /// Marks a worktree and its occupied terminals as removed in this pass.
     pub fn remove_worktree(&mut self, repo: &RepoId, path: &Path, killed: &[ClosedTerminal]) {
         self.removed_worktrees.insert((repo.clone(), path.to_path_buf()));
@@ -183,11 +192,7 @@ pub struct WorldView<'a> {
 impl<'a> WorldView<'a> {
     /// Iterates over all live terminals, including agents launched earlier in this pass and excluding killed ones.
     pub fn active_terminals(&self) -> impl Iterator<Item = &'a TerminalInfo> {
-        self.snapshot
-            .terminals
-            .iter()
-            .chain(self.overlay.launched_agents.iter())
-            .filter(|t| !self.overlay.killed_terminals.contains(&t.address))
+        self.overlay.live_terminals(&self.snapshot.terminals)
     }
 
     /// Returns active terminals whose working directory equals or lies inside `root`.
@@ -240,13 +245,18 @@ impl<'a> WorldView<'a> {
         counts
     }
 
+    /// Returns `repo`'s project as this pass observed it.
+    #[must_use]
+    pub fn project(&self, repo: &RepoId) -> Option<&'a ProjectWorld> {
+        self.snapshot.projects.iter().find(|project| &project.repo == repo)
+    }
+
     /// Returns all live branch checkouts in `repo`, excluding worktrees removed earlier in this pass.
     ///
     /// Returns `None` when `repo` is unknown or its checkouts were not freshly read.
     #[must_use]
     pub fn active_checkouts(&self, repo: &RepoId) -> Option<Vec<&'a Checkout>> {
-        let project = self.snapshot.projects.iter().find(|p| &p.repo == repo)?;
-        let checkouts = project.checkouts.as_ref()?;
+        let checkouts = self.project(repo)?.checkouts.as_ref()?;
         Some(checkouts.iter().filter(|c| !self.is_worktree_removed(repo, &c.path)).collect())
     }
 
@@ -266,7 +276,7 @@ impl<'a> WorldView<'a> {
         let mut known = self.ledger.fingerprints.iter().chain(&self.overlay.minted);
         let stored =
             known.find(|((owner, _), stored)| owner == repo && **stored == fingerprint).map(|(_, stored)| stored)?;
-        let open_prs = self.snapshot.projects.iter().find(|project| project.repo == *repo)?.open_prs.as_ref()?;
+        let open_prs = self.project(repo)?.open_prs.as_ref()?;
         let shared = open_prs
             .iter()
             .any(|other| other.number != pr.number && Fingerprint::in_body(&other.body).as_ref() == Some(stored));
@@ -409,6 +419,23 @@ impl<'a> WorldView<'a> {
         self.ledger.pending_branch_updates.get(repo).map_or(&[], Vec::as_slice)
     }
 
+    /// Returns the `Review triage` verdict last handed to the agent on `pr`'s head.
+    #[must_use]
+    pub fn handed_over_verdict(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a StatusVerdict> {
+        self.ledger.handed_over_verdicts.get(&(repo.clone(), pr.number, pr.head_sha.clone()))
+    }
+
+    /// Returns whether `pr`'s head came from updating an approved branch, so it needs the maintainer's fresh approval:
+    /// an update still unheard by the agent moved the head, or an earlier pass posted a re-approval notice for it.
+    #[must_use]
+    pub fn awaits_reapproval(&self, repo: &RepoId, pr: &OpenPullRequest) -> bool {
+        let unheard_update = self
+            .pending_branch_updates(repo)
+            .iter()
+            .any(|update| update.pr_number == pr.number && update.was_approved && update.old_head_sha != pr.head_sha);
+        unheard_update || self.ledger.reapproval_heads.contains(&(repo.clone(), pr.number, pr.head_sha.clone()))
+    }
+
     /// Counts the closes of pull request `pr_number` in `repo` that returned its issue, or 0 for a pull request the
     /// mirror did not list as open.
     #[must_use]
@@ -419,17 +446,13 @@ impl<'a> WorldView<'a> {
     /// Returns whether `repo`'s manifest enables the `[spec]` stage.
     #[must_use]
     pub fn is_spec_enabled(&self, repo: &RepoId) -> bool {
-        self.snapshot.projects.iter().any(|project| &project.repo == repo && project.spec_enabled)
+        self.project(repo).is_some_and(|project| project.spec_enabled)
     }
 
     /// Returns how many minutes a spec hand-over in `repo` waits for the aeon's review.
     #[must_use]
     pub fn spec_review_minutes(&self, repo: &RepoId) -> u64 {
-        self.snapshot
-            .projects
-            .iter()
-            .find(|project| &project.repo == repo)
-            .map_or(crate::config::DEFAULT_SPEC_REVIEW_MINUTES, |project| project.spec_review_minutes)
+        self.project(repo).map_or(crate::config::DEFAULT_SPEC_REVIEW_MINUTES, |project| project.spec_review_minutes)
     }
 
     /// Returns the claim episode whose submitted spec still waits for an implementing agent on `(repo, issue_id)`.
@@ -454,8 +477,7 @@ impl<'a> WorldView<'a> {
     /// Returns when the earliest of `repo`'s snapshot comments that still waits for its agent was created.
     #[must_use]
     pub fn pending_comment_floor(&self, repo: &RepoId) -> Option<u64> {
-        let project = self.snapshot.projects.iter().find(|project| &project.repo == repo)?;
-        project
+        self.project(repo)?
             .comments
             .as_ref()?
             .iter()

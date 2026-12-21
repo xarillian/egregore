@@ -86,7 +86,7 @@ impl EgregoreHooks {
         let Value::Object(hooks) = hooks else {
             return Err(Error::Config("Claude Code settings hold `hooks` that are not an object".to_owned()));
         };
-        for hook in self.enabled(Self::claude()) {
+        for hook in self.enabled(HarnessKind::Claude, CLAUDE_EDIT_TOOLS) {
             let entries = hooks.entry(hook.on).or_insert_with(|| json!([]));
             let Value::Array(entries) = entries else {
                 return Err(Error::Config(format!("Claude Code settings hold `hooks.{}` that is not a list", hook.on)));
@@ -99,7 +99,7 @@ impl EgregoreHooks {
     /// Adds the hooks to agy's named `hooks`, replacing any copy of its own the user's hooks file holds.
     pub(super) fn join_antigravity_hooks(&self, hooks: &mut Map<String, Value>) {
         let mut named = Map::from_iter([("enabled".to_owned(), Value::Bool(true))]);
-        for hook in self.enabled(Self::antigravity()) {
+        for hook in self.enabled(HarnessKind::Antigravity, ANTIGRAVITY_EDIT_TOOLS) {
             let entries = named.entry(hook.on).or_insert_with(|| json!([]));
             if let Value::Array(entries) = entries {
                 entries.push(self.entry("antigravity", &hook));
@@ -123,28 +123,17 @@ impl EgregoreHooks {
         ]
     }
 
-    fn enabled(&self, hooks: Hooks) -> impl Iterator<Item = Hook> + '_ {
+    /// Returns the hooks of `events` for `harness`, whose file-writing tools `edit_tools` names. Claude Code and agy
+    /// share event names and matcher syntax, so only the tools differ.
+    fn enabled(&self, harness: HarnessKind, edit_tools: &'static str) -> impl Iterator<Item = Hook> + '_ {
+        let hooks: Hooks = [
+            Hook::new(HookEvent::Start, "SessionStart", None, TIMEOUT_SECS),
+            Hook::new(HookEvent::Guard, "PreToolUse", Some(edit_tools), TIMEOUT_SECS),
+            Hook::new(HookEvent::Secrets, "PreToolUse", Some("*"), TIMEOUT_SECS),
+            Hook::new(HookEvent::Filter, "PostToolUse", Some(harness.shell_tool()), TIMEOUT_SECS),
+            Hook::new(HookEvent::Stop, "Stop", None, STOP_TIMEOUT_SECS),
+        ];
         hooks.into_iter().filter(|hook| self.events.contains(&hook.event))
-    }
-
-    const fn claude() -> Hooks {
-        [
-            Hook::new(HookEvent::Start, "SessionStart", None, TIMEOUT_SECS),
-            Hook::new(HookEvent::Guard, "PreToolUse", Some(CLAUDE_EDIT_TOOLS), TIMEOUT_SECS),
-            Hook::new(HookEvent::Secrets, "PreToolUse", Some("*"), TIMEOUT_SECS),
-            Hook::new(HookEvent::Filter, "PostToolUse", Some(HarnessKind::Claude.shell_tool()), TIMEOUT_SECS),
-            Hook::new(HookEvent::Stop, "Stop", None, STOP_TIMEOUT_SECS),
-        ]
-    }
-
-    const fn antigravity() -> Hooks {
-        [
-            Hook::new(HookEvent::Start, "SessionStart", None, TIMEOUT_SECS),
-            Hook::new(HookEvent::Guard, "PreToolUse", Some(ANTIGRAVITY_EDIT_TOOLS), TIMEOUT_SECS),
-            Hook::new(HookEvent::Secrets, "PreToolUse", Some("*"), TIMEOUT_SECS),
-            Hook::new(HookEvent::Filter, "PostToolUse", Some(HarnessKind::Antigravity.shell_tool()), TIMEOUT_SECS),
-            Hook::new(HookEvent::Stop, "Stop", None, STOP_TIMEOUT_SECS),
-        ]
     }
 
     fn entry(&self, harness: &str, hook: &Hook) -> Value {

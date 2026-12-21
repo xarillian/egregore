@@ -4,8 +4,6 @@
 mod support;
 
 use std::fs;
-use std::path::Path;
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
@@ -13,10 +11,9 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::ports::RepoId;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
     write_standard_classifiers,
 };
 
@@ -88,11 +85,9 @@ impl Factory {
             tracker: &adapter,
             forge: &adapter,
         }];
-        let launcher =
-            HerdrAdapter::with_bin(self.script("fake_hc.sh"), Duration::from_secs(2), Duration::from_millis(20))
-                .with_command_builder(support::default_harness_builder())
-                .with_app_bin(self.script("fake_herdr_app.sh"))
-                .inside_terminal("t1");
+        let launcher = support::fake_hc_launcher(&self.work.path.join("fake_hc.sh"))
+            .with_app_bin(self.script("fake_herdr_app.sh"))
+            .inside_terminal("t1");
         let log = daemon_log_in(&self.work.path)?;
         let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
         let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -140,28 +135,19 @@ impl Factory {
     }
 
     fn hc_runs(&self) -> TestResult<Vec<String>> {
-        let runs = fs::read_to_string(self.work.path.join("hc_runs"))?;
-        Ok(runs.split("end-of-run\n").filter(|run| !run.is_empty()).map(str::to_owned).collect())
+        Ok(recorded(&self.work.path.join("hc_runs"), "end-of-run\n")?)
     }
 
     fn renames(&self) -> TestResult<Vec<String>> {
-        Ok(read_lines(&self.work.path.join("app_calls"))?
+        Ok(recorded(&self.work.path.join("app_calls"), "\n")?
             .into_iter()
             .filter(|call| call.starts_with("do tab.rename"))
             .collect())
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
-        let log_file = fs::read_to_string(self.work.path.join("state/egregore/daemon.log"))?;
-        Ok(stamped_lines(&log_file).into_iter().map(|(_, message)| message).collect())
+        Ok(logged_messages(&self.work.path)?)
     }
-}
-
-fn read_lines(path: &Path) -> TestResult<Vec<String>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    Ok(fs::read_to_string(path)?.lines().map(str::to_owned).collect())
 }
 
 /// Serves issue #11 "Fix bug" in Todo, ready for an implementing agent, whose servitor sigil is `fxbg`.
@@ -237,7 +223,7 @@ fn an_agent_launched_with_the_herdr_app_closed_gets_its_tab_named_by_a_later_pas
     let tab_id = label(run, "herdr.tab").ok_or("no herdr.tab label")?;
     assert!(tab_id.starts_with("tb-egregore-fxbg-"), "{tab_id}");
     assert!(run.contains("--name\n(#11) Fix bug\n"), "claude carries the heading: {run}");
-    let calls = read_lines(&factory.work.path.join("app_calls"))?;
+    let calls = recorded(&factory.work.path.join("app_calls"), "\n")?;
     assert_eq!(calls, [format!("do tab.rename --id {tab_id} --name fxbg")], "no agent had a tab to look up yet");
     let messages = factory.log_messages()?;
     assert!(

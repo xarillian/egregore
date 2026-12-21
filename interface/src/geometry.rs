@@ -5,7 +5,7 @@
 //! above it across the whole pane, and the bands run below it and stop past its last letter.
 
 /// Milli-pixels in a pixel.
-const MILLI: i64 = 1000;
+pub(crate) const MILLI: i64 = 1000;
 /// Parts per million in one, for the scale factor.
 pub(crate) const PPM: i64 = 1_000_000;
 /// Cosine of 45 degrees in parts per million.

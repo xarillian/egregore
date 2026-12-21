@@ -48,10 +48,10 @@ use crate::credentials::{missing_secret, secret, secrets_file, serve_credentials
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
-    with_live_daemon,
 };
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::{ProjectScope, ProjectScopeArgs};
+use crate::rpc::call_if_live;
 use crate::wiring::{
     LoadedProject, build_herdr_launcher, connect_projects, decision_model, digest_addresses, digest_delivery,
     load_daemon_config, load_runnable_projects, now_epoch_secs, open_ledger, reconnect_project, resolve_ledger_path,
@@ -134,19 +134,7 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
     if once {
         return run_foreground(config_path, &scope.scope()?, RunMode::Once, ledger_path.as_deref(), Face::Console);
     }
-    if paused.paused {
-        let ledger = open_ledger(ledger_path.as_deref())?;
-        ledger.set_daemon_polling_state(DaemonPollingState::Paused, now_epoch_secs())?;
-        return run_foreground(
-            config_path,
-            &scope.scope()?,
-            RunMode::Loop(interval_secs.map(Duration::from_secs)),
-            ledger_path.as_deref(),
-            Face::Console,
-        );
-    }
-
-    if !foreground.foreground && live_daemon_terminal() {
+    if !paused.paused && !foreground.foreground && live_daemon_terminal() {
         let previous = set_polling_state(DaemonPollingState::Polling, ledger_path.as_deref())?;
         let msg = match previous {
             DaemonPollingState::Paused => "Daemon polling started.",
@@ -156,8 +144,8 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let ledger = open_ledger(ledger_path.as_deref())?;
-    ledger.set_daemon_polling_state(DaemonPollingState::Polling, now_epoch_secs())?;
+    let state = if paused.paused { DaemonPollingState::Paused } else { DaemonPollingState::Polling };
+    open_ledger(ledger_path.as_deref())?.set_daemon_polling_state(state, now_epoch_secs())?;
     run_foreground(
         config_path,
         &scope.scope()?,
@@ -172,7 +160,7 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
 /// starts from. Returns the state before the change.
 fn set_polling_state(state: DaemonPollingState, ledger_path: Option<&Path>) -> Result<DaemonPollingState> {
     let swarm = runtime_socket_path("swarm")?;
-    let answered = with_live_daemon::<sc::swarm_service::Client, _, _, _>(&swarm, |service| async move {
+    let answered = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let previous = rpc_polling_state(&service).await?;
         rpc_set_polling_state(&service, state, now_epoch_secs()).await?;
         Ok(previous)
@@ -428,10 +416,7 @@ fn run_foreground(
             });
             let watched = startup.into_interface().map(|ui| {
                 let (paths, shutdown, op_sender) = (paths.clone(), &shutdown, sender.clone());
-                scope.spawn(move || {
-                    let operator = CliOperator::new(paths, op_sender);
-                    watch(ui, &started, &updates, Ok(operator), shutdown)
-                })
+                scope.spawn(move || watch(ui, &started, &updates, &CliOperator::new(paths, op_sender), shutdown))
             });
             let fed = watched.is_some().then(|| scope.spawn(|| feed(&paths, &sender, &shutdown)));
             let log_sub = watched
@@ -481,21 +466,16 @@ fn run_foreground(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Runs the interface until the operator stops it, then asks the daemon to stop too. The interface is dropped,
-/// handing the terminal back, before an operator that failed to open is reported.
+/// Runs the interface until the operator stops it, then asks the daemon to stop too.
 fn watch(
     mut ui: Box<Interface>,
     started: &str,
     updates: &Receiver<Update>,
-    operator: Result<CliOperator>,
+    operator: &CliOperator,
     shutdown: &ShutdownSignal,
 ) -> Result<()> {
-    let outcome = match operator {
-        Ok(operator) => ui.run(started, updates, &operator, &|| !shutdown.requested()).map_err(Error::Io),
-        Err(err) => Err(err),
-    };
+    let outcome = ui.run(started, updates, operator, &|| !shutdown.requested()).map_err(Error::Io);
     shutdown.request();
-    drop(ui);
     outcome
 }
 

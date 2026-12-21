@@ -131,13 +131,11 @@ fn hook_verdict(
     head_ref: &str,
 ) -> Result<HookVerdict> {
     let raw = match payload_arg {
-        Some(arg) if !(event == HookEvent::CommitMsg && Path::new(&arg).is_file()) => arg,
-        Some(path_str) if event == HookEvent::CommitMsg => {
-            let msg = fs::read_to_string(path_str)?;
-            return Ok(run_commit_msg(&msg));
+        Some(path) if event == HookEvent::CommitMsg && Path::new(&path).is_file() => {
+            return Ok(run_commit_msg(&fs::read_to_string(path)?));
         }
+        Some(arg) => arg,
         None => read_stdin()?,
-        Some(_) => String::new(),
     };
 
     let payload: serde_json::Value = if raw.trim().is_empty() {
@@ -148,8 +146,8 @@ fn hook_verdict(
 
     let directory = extract_hook_directory(harness, &payload);
     // Harnesses report the session's current directory, which follows a `cd`, so the project is found above it.
-    let project = project_root(&directory).unwrap_or(&directory);
-    let already_sent_back = extract_already_sent_back(harness, &payload);
+    let root = project_root(&directory);
+    let project = root.unwrap_or(&directory);
 
     let verdict = match event {
         HookEvent::Start => run_start(project)?,
@@ -157,45 +155,42 @@ fn hook_verdict(
             let target = file_arg.map(Path::to_path_buf).or_else(|| extract_hook_target(harness, &payload));
             match target {
                 Some(path) => {
-                    let config_path = project.join(".agents").join("egregore.toml");
                     let guard_cmd =
-                        if config_path.is_file() { ProjectConfig::load_from_repo(project)?.guard_cmd } else { None };
+                        root.map(ProjectConfig::load_from_repo).transpose()?.and_then(|config| config.guard_cmd);
                     run_guard(project, &directory.join(path), guard_cmd.as_deref())?
                 }
                 None => HookVerdict::Allow,
             }
         }
-        HookEvent::CommitMsg => {
-            let msg = match file_arg {
-                Some(path) => fs::read_to_string(path)?,
-                None => payload.get("message").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
-            };
-            run_commit_msg(&msg)
-        }
+        HookEvent::CommitMsg => run_commit_msg(&file_or_field(file_arg, &payload, "message")?),
         HookEvent::Preflight => {
-            let body = match file_arg {
-                Some(path) => fs::read_to_string(path)?,
-                None => payload.get("body").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
-            };
+            let body = file_or_field(file_arg, &payload, "body")?;
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
             let connect = decision_model(None, None);
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
             run_preflight(&directory, &body, branch, None, &lints)?
         }
-        HookEvent::Stop => {
-            if already_sent_back || !project.join(".agents").join("egregore.toml").is_file() {
-                HookVerdict::Allow
-            } else {
-                let config = ProjectConfig::load_from_repo(project)?;
-                run_stop(project, &config.verify_cmd, &config.default_branch)?
+        HookEvent::Stop => match root {
+            Some(root) if !extract_already_sent_back(harness, &payload) => {
+                let config = ProjectConfig::load_from_repo(root)?;
+                run_stop(root, &config.verify_cmd, &config.default_branch)?
             }
-        }
+            _ => HookVerdict::Allow,
+        },
         HookEvent::Secrets => secrets_verdict(harness, &payload),
         // `handle_hook` answers `filter` before asking for a verdict, and an allow keeps the command's output.
         HookEvent::Filter => HookVerdict::Allow,
     };
     Ok(verdict)
+}
+
+/// Returns the text of `file`, or else the payload's string field `key`.
+fn file_or_field(file: Option<&Path>, payload: &serde_json::Value, key: &str) -> Result<String> {
+    match file {
+        Some(path) => Ok(fs::read_to_string(path)?),
+        None => Ok(payload.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_owned()),
+    }
 }
 
 fn secrets_verdict(harness: HarnessKind, payload: &serde_json::Value) -> HookVerdict {
@@ -223,7 +218,7 @@ fn enclosing_project(dir: &Path) -> std::result::Result<Option<ProjectConfig>, S
 
 /// Returns the nearest directory at or above `dir` that holds `.agents/egregore.toml`.
 fn project_root(dir: &Path) -> Option<&Path> {
-    dir.ancestors().find(|ancestor| ancestor.join(".agents").join("egregore.toml").is_file())
+    dir.ancestors().find(|ancestor| ProjectConfig::manifest_path(ancestor).is_file())
 }
 
 fn read_lossily(path: &Path) -> std::io::Result<String> {

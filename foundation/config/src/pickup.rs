@@ -16,9 +16,10 @@ const NOBODY: &str = "@none";
 /// GitHub search qualifiers that would widen or contradict the repository's own listing.
 const GITHUB_RESERVED_QUALIFIERS: [&str; 4] = ["repo:", "org:", "user:", "is:"];
 
-/// GitLab issue query parameters the adapter sets itself for each listing.
+/// Forgejo issue query parameters the adapter sets itself for each listing.
 const FORGEJO_RESERVED_PARAMETERS: [&str; 7] = ["state", "labels", "type", "q", "page", "limit", "sort"];
 
+/// GitLab issue query parameters the adapter sets itself for each listing.
 const GITLAB_RESERVED_PARAMETERS: [&str; 9] = [
     "state",
     "labels",
@@ -311,8 +312,8 @@ fn check_for_tracker(filter: &PickupFilter, kind: TrackerKind) -> Result<()> {
     };
     match kind {
         TrackerKind::GitHub => check_github_raw(raw),
-        TrackerKind::GitLab => check_gitlab_raw(raw),
-        TrackerKind::Forgejo => check_forgejo_raw(raw),
+        TrackerKind::GitLab => check_query_raw(raw, "GitLab", &GITLAB_RESERVED_PARAMETERS),
+        TrackerKind::Forgejo => check_query_raw(raw, "Forgejo", &FORGEJO_RESERVED_PARAMETERS),
         TrackerKind::Linear => linear_raw_filter(raw).map(drop),
     }
 }
@@ -362,32 +363,16 @@ fn check_github_raw(raw: &str) -> Result<()> {
     }
 }
 
-fn check_forgejo_raw(raw: &str) -> Result<()> {
+/// Checks a raw filter written as URL query parameters, as GitLab and Forgejo take it.
+fn check_query_raw(raw: &str, tracker: &str, reserved: &[&str]) -> Result<()> {
     for pair in raw.split('&') {
-        let Some((key, _)) = pair.split_once('=').filter(|(key, value)| well_formed_gitlab_pair(key, value)) else {
+        let Some((key, _)) = pair.split_once('=').filter(|(key, value)| well_formed_query_pair(key, value)) else {
             return Err(Error::Config(format!(
-                "pickup.raw on Forgejo must be key=value pairs joined by &, with plain keys and URL-safe values, not \
+                "pickup.raw on {tracker} must be key=value pairs joined by &, with plain keys and URL-safe values, not \
                  `{raw}`"
             )));
         };
-        if FORGEJO_RESERVED_PARAMETERS.contains(&key.trim_end_matches("[]")) {
-            return Err(Error::Config(format!(
-                "pickup.raw may not set `{key}`, which egregore sets itself; use the named [pickup] settings instead"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn check_gitlab_raw(raw: &str) -> Result<()> {
-    for pair in raw.split('&') {
-        let Some((key, _)) = pair.split_once('=').filter(|(key, value)| well_formed_gitlab_pair(key, value)) else {
-            return Err(Error::Config(format!(
-                "pickup.raw on GitLab must be key=value pairs joined by &, with plain keys and URL-safe values, not \
-                 `{raw}`"
-            )));
-        };
-        if GITLAB_RESERVED_PARAMETERS.contains(&key.trim_end_matches("[]")) {
+        if reserved.contains(&key.trim_end_matches("[]")) {
             return Err(Error::Config(format!(
                 "pickup.raw may not set `{key}`, which egregore sets itself; use the named [pickup] settings instead"
             )));
@@ -398,7 +383,7 @@ fn check_gitlab_raw(raw: &str) -> Result<()> {
 
 /// Accepts a key of letters, digits, `_`, `[` and `]`, so an encoded key cannot slip past the reserved list, and a value
 /// that needs no encoding, since the pair goes into the URL as written.
-fn well_formed_gitlab_pair(key: &str, value: &str) -> bool {
+fn well_formed_query_pair(key: &str, value: &str) -> bool {
     !key.is_empty()
         && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '[' | ']'))
         && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~%,:[]".contains(c))

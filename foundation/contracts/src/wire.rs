@@ -16,7 +16,7 @@ pub fn write_board_id(mut builder: common_capnp::board_id::Builder<'_>, id: &Boa
 /// Returns [`Error::Ipc`] if the Cap'n Proto field is unreadable or invalid UTF-8, or
 /// [`Error::Validation`] if the value is not a valid board ID.
 pub fn read_board_id(reader: common_capnp::board_id::Reader<'_>) -> Result<BoardId> {
-    let text = reader.get_value()?.to_str().map_err(|err| Error::Ipc(err.to_string()))?;
+    let text = utf8(reader.get_value()?)?;
     BoardId::parse(text)
 }
 
@@ -32,7 +32,7 @@ pub fn write_thread_id(mut builder: common_capnp::thread_id::Builder<'_>, id: &T
 /// Returns [`Error::Ipc`] if the Cap'n Proto field is unreadable or invalid UTF-8, or
 /// [`Error::Validation`] if the value is not a valid thread ID.
 pub fn read_thread_id(reader: common_capnp::thread_id::Reader<'_>) -> Result<ThreadId> {
-    let text = reader.get_value()?.to_str().map_err(|err| Error::Ipc(err.to_string()))?;
+    let text = utf8(reader.get_value()?)?;
     ThreadId::parse(text)
 }
 
@@ -48,7 +48,7 @@ pub fn write_message_id(mut builder: common_capnp::message_id::Builder<'_>, id: 
 /// Returns [`Error::Ipc`] if the Cap'n Proto field is unreadable or invalid UTF-8, or
 /// [`Error::Validation`] if the value is not a valid message ID.
 pub fn read_message_id(reader: common_capnp::message_id::Reader<'_>) -> Result<MessageId> {
-    let text = reader.get_value()?.to_str().map_err(|err| Error::Ipc(err.to_string()))?;
+    let text = utf8(reader.get_value()?)?;
     MessageId::parse(text)
 }
 
@@ -64,7 +64,7 @@ pub fn write_agent_id(mut builder: common_capnp::agent_id::Builder<'_>, id: &Age
 /// Returns [`Error::Ipc`] if the Cap'n Proto field is unreadable or invalid UTF-8, or
 /// [`Error::Validation`] if the value is not a valid agent ID.
 pub fn read_agent_id(reader: common_capnp::agent_id::Reader<'_>) -> Result<AgentId> {
-    let text = reader.get_value()?.to_str().map_err(|err| Error::Ipc(err.to_string()))?;
+    let text = utf8(reader.get_value()?)?;
     AgentId::parse(text)
 }
 
@@ -117,7 +117,7 @@ pub fn write_error(mut builder: common_capnp::error::Builder<'_>, err: &Error) {
 ///
 /// Returns [`Error::Ipc`] if the Cap'n Proto fields cannot be decoded.
 pub fn read_error(reader: common_capnp::error::Reader<'_>) -> Result<Error> {
-    let message = reader.get_message()?.to_str().map_err(|err| Error::Ipc(err.to_string()))?.to_owned();
+    let message = utf8(reader.get_message()?)?.to_owned();
     let decoded = match reader.get_kind().map_err(|err| Error::Ipc(err.to_string()))? {
         common_capnp::ErrorKind::Io => Error::Io(std::io::Error::other(message)),
         common_capnp::ErrorKind::Config => Error::Config(message),
@@ -128,6 +128,11 @@ pub fn read_error(reader: common_capnp::error::Reader<'_>) -> Result<Error> {
         | common_capnp::ErrorKind::Internal => Error::Ipc(message),
     };
     Ok(decoded)
+}
+
+/// Reads a Cap'n Proto text field as UTF-8.
+fn utf8(reader: capnp::text::Reader<'_>) -> Result<&str> {
+    reader.to_str().map_err(|err| Error::Ipc(err.to_string()))
 }
 
 #[cfg(test)]

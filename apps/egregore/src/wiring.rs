@@ -55,9 +55,7 @@ pub(crate) fn could_not_run(err: &Error) -> ExitCode {
 /// Writes `report` to stderr and returns [`COULD_NOT_RUN`].
 pub(crate) fn report_could_not_run(report: &str) -> ExitCode {
     // The exit code already says the command could not run, so a closed stderr loses only the detail.
-    if writeln!(io::stderr().lock(), "{report}").is_err() {
-        return ExitCode::from(COULD_NOT_RUN);
-    }
+    drop(writeln!(io::stderr().lock(), "{report}"));
     ExitCode::from(COULD_NOT_RUN)
 }
 
@@ -66,11 +64,17 @@ pub(crate) fn now_epoch_secs() -> u64 {
 }
 
 pub(crate) fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonConfig> {
-    let cfg_path = match config_path {
-        Some(p) => p.to_path_buf(),
-        None => DaemonConfig::default_path()?,
-    };
-    DaemonConfig::load(&cfg_path)
+    DaemonConfig::load(&daemon_config_path(config_path)?)
+}
+
+/// Returns `path`, or else where the machine config lives by default.
+pub(crate) fn daemon_config_path(path: Option<&Path>) -> Result<PathBuf> {
+    path.map_or_else(DaemonConfig::default_path, |path| Ok(path.to_path_buf()))
+}
+
+/// Returns the machine config at the default path when it loads, for commands that run without one.
+pub(crate) fn readable_machine_config() -> Option<DaemonConfig> {
+    load_optional_daemon_config(None).ok().flatten()
 }
 
 pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
@@ -287,8 +291,7 @@ pub(crate) fn build_local_git(forge_kind: ForgeKind, config_path: Option<&Path>)
 }
 
 pub(crate) fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeForge>> {
-    let machine = load_optional_daemon_config(None).ok().flatten();
-    build_forge_with_machine(repo_id, config, machine.as_ref())
+    build_forge_with_machine(repo_id, config, readable_machine_config().as_ref())
 }
 
 pub(crate) fn build_forge_with_machine(
@@ -296,10 +299,7 @@ pub(crate) fn build_forge_with_machine(
     config: &ProjectConfig,
     machine: Option<&DaemonConfig>,
 ) -> Result<Box<dyn CodeForge>> {
-    match config.forge.kind {
-        ForgeKind::GitHub => Ok(Box::new(github_adapter(repo_id, machine)?.with_labels(config.labels.clone()))),
-        ForgeKind::GitLab | ForgeKind::Forgejo => build_forge_with_auth(repo_id, config, None, machine),
-    }
+    build_forge_with_auth(repo_id, config, None, machine)
 }
 
 fn build_forge_with_auth(
@@ -310,10 +310,7 @@ fn build_forge_with_auth(
 ) -> Result<Box<dyn CodeForge>> {
     match config.forge.kind {
         ForgeKind::GitHub => {
-            let auth = match github {
-                Some(auth) => auth.clone(),
-                None => github_auth(machine)?,
-            };
+            let auth = shared_or_own_github_auth(github, machine)?;
             Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth).with_labels(config.labels.clone())))
         }
         ForgeKind::GitLab => Ok(Box::new(
@@ -333,8 +330,7 @@ pub(crate) fn build_tracker(
     config: &ProjectConfig,
     ledger_path: Option<&Path>,
 ) -> Result<Box<dyn IssueTracker>> {
-    let machine = load_optional_daemon_config(None).ok().flatten();
-    build_tracker_with_auth(repo_id, config, None, machine.as_ref(), ledger_path)
+    build_tracker_with_auth(repo_id, config, None, readable_machine_config().as_ref(), ledger_path)
 }
 
 /// Opens the ledger's stage store, which a Forgejo tracker keeps its issue stages in.
@@ -362,10 +358,7 @@ fn build_tracker_with_auth(
 ) -> Result<Box<dyn IssueTracker>> {
     match config.tracker.kind {
         TrackerKind::GitHub => {
-            let auth = match github {
-                Some(auth) => auth.clone(),
-                None => github_auth(machine)?,
-            };
+            let auth = shared_or_own_github_auth(github, machine)?;
             Ok(Box::new(github_tracker(GitHubAdapter::with_auth(repo_id.clone(), auth), repo_id, config)))
         }
         TrackerKind::GitLab => {
@@ -373,11 +366,7 @@ fn build_tracker_with_auth(
                 .with_labels(config.labels.clone());
             Ok(Box::new(gitlab.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))))
         }
-        TrackerKind::Linear => Ok(Box::new(
-            linear_adapter(&config.tracker, machine)?
-                .with_labels(config.labels.clone())
-                .with_pickup(config.pickup_filter()),
-        )),
+        TrackerKind::Linear => Ok(Box::new(linear_tracker(config, machine)?)),
         TrackerKind::Forgejo => {
             let adapter = ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
                 .with_labels(config.labels.clone())
@@ -393,14 +382,18 @@ fn github_tracker(github: GitHubAdapter, repo_id: &RepoId, config: &ProjectConfi
         .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))
 }
 
+/// Returns the GitHub auth the caller already resolved, or else resolves `machine`'s.
+fn shared_or_own_github_auth(github: Option<&GitHubAuth>, machine: Option<&DaemonConfig>) -> Result<GitHubAuth> {
+    github.map_or_else(|| github_auth(machine), |auth| Ok(auth.clone()))
+}
+
 /// Builds the Linear tracker of `config`, acting as this machine's identity.
 pub(crate) fn build_linear_tracker(config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
-    let machine = load_optional_daemon_config(None).ok().flatten();
-    Ok(Box::new(
-        linear_adapter(&config.tracker, machine.as_ref())?
-            .with_labels(config.labels.clone())
-            .with_pickup(config.pickup_filter()),
-    ))
+    Ok(Box::new(linear_tracker(config, readable_machine_config().as_ref())?))
+}
+
+fn linear_tracker(config: &ProjectConfig, machine: Option<&DaemonConfig>) -> Result<LinearAdapter> {
+    Ok(linear_adapter(&config.tracker, machine)?.with_labels(config.labels.clone()).with_pickup(config.pickup_filter()))
 }
 
 /// Builds the Linear adapter for `tracker`, acting as `machine`'s identity.

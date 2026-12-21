@@ -115,10 +115,13 @@ mod tests {
 
     #[test]
     fn debug_output_names_the_model_and_hides_the_api_key() {
+        // Setup
         let jev = JevAdapter::new("sk-secret").with_model("jev-2.0.0");
 
+        // Execute
         let shown = format!("{jev:?}");
 
+        // Assert
         assert!(shown.contains("jev-2.0.0"), "{shown}");
         assert!(shown.contains("[REDACTED]"), "{shown}");
         assert!(!shown.contains("sk-secret"), "{shown}");

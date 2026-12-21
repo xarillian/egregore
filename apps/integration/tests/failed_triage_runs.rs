@@ -5,7 +5,6 @@ mod support;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
@@ -155,12 +154,7 @@ fn project<'a>(path: &Path, tracker: &'a dyn IssueTracker, forge: &'a dyn CodeFo
 }
 
 fn fake_launcher(dir: &Path) -> HerdrAdapter {
-    HerdrAdapter::with_bin(
-        dir.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder())
+    support::fake_hc_launcher(&dir.join("fake_hc.sh"))
 }
 
 fn write_fake_hc(dir: &Path) -> std::io::Result<()> {

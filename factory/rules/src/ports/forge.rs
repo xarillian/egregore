@@ -6,7 +6,6 @@ use serde::Deserialize;
 
 use crate::config::{ForgeKind, MergeMethod};
 use crate::error::{Error, Result};
-use crate::fingerprint::Fingerprint;
 use crate::labels::LabelSpec;
 use crate::triage::review_rules::{CheckConclusion, SignOff};
 
@@ -172,23 +171,6 @@ pub struct JobLog {
     pub tail: String,
 }
 
-/// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenPrCiStatus {
-    pub pr_number: u64,
-    pub title: String,
-    pub head_sha: String,
-    pub head_ref: String,
-    pub workflow_name: String,
-    pub run_url: String,
-    /// Forge ID for the failed run, or `None` on forges whose logs the daemon does not read.
-    pub run_id: Option<u64>,
-    pub failed_at_epoch_secs: u64,
-    pub has_newer_run: bool,
-    /// The fingerprint of the factory work the pull request belongs to.
-    pub fingerprint: Fingerprint,
-}
-
 /// Latest completed CI state for an open pull request's head commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadCi {
@@ -210,24 +192,37 @@ impl HeadCi {
         }
     }
 
-    /// Returns the state a [`Self::summary_key`] names, leaving out a failed run's URL.
+    /// Returns the state as the mirror keeps it between passes.
     #[must_use]
-    pub fn describe_key(key: &str) -> &str {
-        match key.split_once(':') {
-            Some(("other", conclusion)) => conclusion,
-            Some((kind, _)) => kind,
-            None => key,
+    pub fn summary(&self) -> CiSummary {
+        match self {
+            Self::Unfinished => CiSummary::Unfinished,
+            Self::Passed => CiSummary::Passed,
+            Self::Failed(failure) => CiSummary::Failed { run_url: failure.run_url.clone() },
+            Self::Other(conclusion) => CiSummary::Other(conclusion.clone()),
         }
     }
+}
 
-    /// Returns a stable string key identifying the CI state across passes.
+/// A head's CI state as the mirror keeps it between passes. A failure keeps only its run's URL, so a newer failed run
+/// reads as a change and the failure's other details do not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CiSummary {
+    Unfinished,
+    Passed,
+    Failed { run_url: String },
+    Other(String),
+}
+
+impl CiSummary {
+    /// Returns the state in words, leaving out a failed run's URL.
     #[must_use]
-    pub fn summary_key(&self) -> String {
+    pub fn describe(&self) -> &str {
         match self {
-            Self::Unfinished => "unfinished".to_owned(),
-            Self::Passed => "passed".to_owned(),
-            Self::Failed(failure) => format!("failed:{}", failure.run_url),
-            Self::Other(conclusion) => format!("other:{conclusion}"),
+            Self::Unfinished => "unfinished",
+            Self::Passed => "passed",
+            Self::Failed { .. } => "failed",
+            Self::Other(conclusion) => conclusion,
         }
     }
 }
@@ -412,7 +407,7 @@ pub struct ObservedPr {
     pub head_sha: String,
     pub head_ref: String,
     pub base_ref: String,
-    pub ci_key: String,
+    pub ci: CiSummary,
     pub review_triage: Option<StatusVerdict>,
 }
 
@@ -789,10 +784,10 @@ pub trait CodeForge: Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{CiFailure, HeadCi, StatusVerdict};
+    use super::{CiFailure, CiSummary, HeadCi, StatusVerdict};
 
     #[test]
-    fn a_ci_state_reads_as_words_and_its_summary_key_drops_a_failed_runs_url() {
+    fn a_ci_state_reads_as_words_and_its_summary_drops_a_failed_runs_url() {
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/runs/2".to_owned(),
@@ -803,10 +798,14 @@ mod tests {
         let states = [HeadCi::Unfinished, HeadCi::Passed, failed, HeadCi::Other("cancelled".to_owned())];
 
         let described: Vec<String> = states.iter().map(HeadCi::describe).collect();
-        let keyed: Vec<String> = states.iter().map(|ci| HeadCi::describe_key(&ci.summary_key()).to_owned()).collect();
+        let summaries: Vec<CiSummary> = states.iter().map(HeadCi::summary).collect();
 
         assert_eq!(described, ["unfinished", "passed", "failed in https://ci.example/runs/2", "cancelled"]);
-        assert_eq!(keyed, ["unfinished", "passed", "failed", "cancelled"]);
+        assert_eq!(
+            summaries.iter().map(CiSummary::describe).collect::<Vec<_>>(),
+            ["unfinished", "passed", "failed", "cancelled"]
+        );
+        assert_eq!(summaries[2], CiSummary::Failed { run_url: "https://ci.example/runs/2".to_owned() });
     }
 
     #[test]

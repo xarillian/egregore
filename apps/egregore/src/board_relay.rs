@@ -6,16 +6,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egregore_divining_domain::ThreadEvent;
-use egregore_divining_server::{
-    StoreHandle, ThreadScope, rpc_ack_events, rpc_subscribe_since, thread_subscription_client,
-};
+use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_server::{SendHook, TerminalLister};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 use crate::agent_sockets::live_agents;
 use crate::board_events::{Said, concerned, reason};
+use crate::board_follow::{follow_thread_events, list_terminals};
 
 /// The `subscription_checkpoints` consumer whose watermark records the last thread event handled.
 const CONSUMER: &str = "swarm";
@@ -50,25 +49,10 @@ impl BoardRelay {
 
     /// Relays events from the last checkpoint on, then live ones, until `stop` fires.
     pub(crate) async fn run(self, stop: oneshot::Receiver<()>) {
-        if let Err(err) = self.relay(stop).await {
+        if let Err(err) =
+            follow_thread_events(&self.store, CONSUMER, stop, async |event| self.deliver(event).await).await
+        {
             self.report("relay board replies to agents", &err);
-        }
-    }
-
-    async fn relay(&self, mut stop: oneshot::Receiver<()>) -> Result<()> {
-        let subscription = thread_subscription_client(self.store.clone(), ThreadScope::All);
-        let cursor = self.store.subscription_checkpoint(CONSUMER.to_owned()).await?;
-        let (events, mut received) = mpsc::unbounded_channel();
-        rpc_subscribe_since(&subscription, cursor, events).await?;
-        loop {
-            tokio::select! {
-                _ = &mut stop => return Ok(()),
-                event = received.recv() => {
-                    let Some(event) = event else { return Ok(()) };
-                    self.deliver(&event).await;
-                    rpc_ack_events(&subscription, CONSUMER, event.seq).await?;
-                }
-            }
         }
     }
 
@@ -123,10 +107,7 @@ impl BoardRelay {
     }
 
     async fn live_agents(&self) -> Result<BTreeMap<String, String>> {
-        let list = Arc::clone(&self.list_terminals);
-        let terminals =
-            tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))??;
-        Ok(live_agents(&terminals))
+        Ok(live_agents(&list_terminals(&self.list_terminals).await?))
     }
 
     fn report(&self, call: &str, error: &Error) {

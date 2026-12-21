@@ -17,14 +17,24 @@ fn mergeability(merge_status: &str, detailed_merge_status: &str) -> Mergeability
 
 #[test]
 fn a_merge_request_waiting_on_the_maintainer_reads_as_blocked() {
-    for status in ["not_approved", "draft_status", "blocked_status", "requested_changes"] {
-        assert_eq!(mergeability("can_be_merged", status), Mergeability::Blocked, "{status}");
-    }
+    // Setup
+    let statuses = ["not_approved", "draft_status", "blocked_status", "requested_changes"];
+
+    // Execute
+    let read: Vec<Mergeability> = statuses.iter().map(|status| mergeability("can_be_merged", status)).collect();
+
+    // Assert
+    assert!(read.iter().all(|merge| *merge == Mergeability::Blocked), "{read:?}");
 }
 
 #[test]
 fn a_merge_request_the_daemon_can_bring_up_to_date_reads_as_clean() {
-    for status in ["mergeable", "need_rebase", "ci_must_pass", "discussions_not_resolved"] {
-        assert_eq!(mergeability("can_be_merged", status), Mergeability::Clean, "{status}");
-    }
+    // Setup
+    let statuses = ["mergeable", "need_rebase", "ci_must_pass", "discussions_not_resolved"];
+
+    // Execute
+    let read: Vec<Mergeability> = statuses.iter().map(|status| mergeability("can_be_merged", status)).collect();
+
+    // Assert
+    assert!(read.iter().all(|merge| *merge == Mergeability::Clean), "{read:?}");
 }

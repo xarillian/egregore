@@ -7,14 +7,14 @@ use crate::error::{Error, Result};
 
 pub(super) const TRACKER_PROJECT: Removal = Removal {
     file: ConfigFile::Manifest,
-    found: |table| has_tracker_project(table).then(|| "tracker.project".to_owned()),
+    found: |table| has_nested(table, "tracker", "project").then(|| "tracker.project".to_owned()),
     replacement: "set [pickup] project instead, or on GitLab [pickup] labels or raw",
     rewrite: Rewrite::InPlace(move_tracker_project),
 };
 
 pub(super) const TRACKER_ASSIGNEE: Removal = Removal {
     file: ConfigFile::Manifest,
-    found: |table| has_tracker_assignee(table).then(|| "tracker.assignee".to_owned()),
+    found: |table| has_nested(table, "tracker", "assignee").then(|| "tracker.assignee".to_owned()),
     replacement: "set [pickup] assignee (\"@daemon\", \"@none\", or a user) instead",
     rewrite: Rewrite::InPlace(move_tracker_assignee),
 };
@@ -48,14 +48,6 @@ fn delete_spec_destination(document: &mut DocumentMut) -> Result<Vec<String>> {
         None => "Deleted [spec] destination because specs now live in the issue's worktree.".to_owned(),
     };
     Ok(vec![sentence])
-}
-
-fn has_tracker_project(table: &toml::Table) -> bool {
-    has_nested(table, "tracker", "project")
-}
-
-fn has_tracker_assignee(table: &toml::Table) -> bool {
-    has_nested(table, "tracker", "assignee")
 }
 
 /// Moves `[tracker] project` to `[pickup] project`. GitLab has no project filter, so its value has nowhere to go.

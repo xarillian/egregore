@@ -23,12 +23,9 @@ use egregore_factory_workflows::daemon::{
     wait_for_next_pass,
 };
 use egregore_factory_workflows::lint::LintDeps;
-use egregore_harness_env::environment::Machine;
 use egregore_swarm_runtime::git::LocalGit;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use std::sync::Arc;
 use support::{
     ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time,
     lint_deps_without_model, linted_repo_with_change, logged_messages, no_fallback, stamped_lines,
@@ -320,12 +317,10 @@ default_effort = "high"
         },
     ];
 
-    let launcher =
-        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
-            .with_command_builder(Arc::new(
-                support::TestHarnessBuilder::default()
-                    .with_machine(Machine::new(&work_green.path.join("home"), &work_green.path.join("xdg-state"))),
-            ));
+    let launcher = support::fake_hc_launcher_with(
+        &hc_bin,
+        support::TestHarnessBuilder::default().with_machine_under(&work_green.path),
+    );
     let ledger = SqliteLedger::open(&work_green.path.join("ledger.db")).expect("ledger");
     let log = daemon_log_in(&work_green.path).expect("daemon log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -649,12 +644,7 @@ fn linear_pass(
     .with_tracker(&config.tracker)
     .with_pickup(config.pickup_filter());
     let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &tracker, forge: &forge }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -812,12 +802,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         tracker: &forge,
         forge: &forge,
     }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("daemon log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();

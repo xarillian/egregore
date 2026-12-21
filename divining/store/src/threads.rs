@@ -1,6 +1,6 @@
 //! Board, thread, message, attachment, verdict, reaction, and subscription operations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
@@ -11,11 +11,11 @@ use egregore_divining_domain::{
     validate_resolver_for_kind, validate_verdict_for_kind,
 };
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
-use rusqlite::{OptionalExtension as _, Row, params};
+use rusqlite::{OptionalExtension as _, Row, params, params_from_iter};
 
 use crate::reads::mark_read;
 use crate::tags::{SetBy, insert_tags};
-use crate::{DiviningStore, db_err, to_i64, to_u32, to_u64};
+use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64};
 
 impl DiviningStore {
     /// Creates `slug` if absent and returns the resulting [`Board`].
@@ -33,25 +33,9 @@ impl DiviningStore {
                  ON CONFLICT(slug) DO NOTHING",
                 params![id, id, project_scope, description, to_i64(created_at, "created_at")?],
             )
-            .map_err(|e| db_err(&e))?;
-        self.conn
-            .query_row(
-                "SELECT id, slug, project_scope, description, created_at FROM boards WHERE slug = ?1",
-                params![id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?,
-                    ))
-                },
-            )
-            .map_err(|e| db_err(&e))
-            .and_then(|(id, slug, project_scope, description, created_at)| {
-                Ok(Board { id, slug, project_scope, description, created_at: to_u64(created_at, "created_at")? })
-            })
+            .db()?;
+        let row = self.conn.query_row(&format!("{BOARD_SELECT} WHERE slug = ?1"), params![id], read_board_row).db()?;
+        decode_board_row(row)
     }
 
     /// Lists all boards sorted by slug.
@@ -60,27 +44,9 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn list_boards(&self) -> Result<Vec<Board>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, slug, project_scope, description, created_at FROM boards ORDER BY slug ASC")
-            .map_err(|e| db_err(&e))?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            })
-            .map_err(|e| db_err(&e))?;
-        let mut boards = Vec::new();
-        for row in rows {
-            let (id, slug, project_scope, description, created_at) = row.map_err(|e| db_err(&e))?;
-            boards.push(Board { id, slug, project_scope, description, created_at: to_u64(created_at, "created_at")? });
-        }
-        Ok(boards)
+        let mut stmt = self.conn.prepare(&format!("{BOARD_SELECT} ORDER BY slug ASC")).db()?;
+        let rows = stmt.query_map([], read_board_row).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
+        rows.into_iter().map(decode_board_row).collect()
     }
 
     /// Creates a new thread and any initial structured attachments atomically inside a transaction.
@@ -119,14 +85,14 @@ impl DiviningStore {
         };
         let created_at = to_i64(request.created_at, "created_at")?;
 
-        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        let tx = self.conn.unchecked_transaction().db()?;
         tx.execute(
             "INSERT INTO boards (id, slug, project_scope, description, created_at)
              VALUES (?1, ?2, ?3, '', ?4)
              ON CONFLICT(id) DO NOTHING",
             params![request.board_id.as_str(), request.board_id.as_str(), request.board_id.as_str(), created_at],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
         tx.execute(
             "INSERT INTO threads
              (id, board_id, author_id, author_role, title, body, status, urgency, parent_ref,
@@ -144,7 +110,7 @@ impl DiviningStore {
                 created_at,
             ],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
 
         for (index, att) in request.attachments.iter().enumerate() {
             insert_attachment(&tx, &thread_id, None, att, index)?;
@@ -159,9 +125,9 @@ impl DiviningStore {
              VALUES (?1, 'thread_posted', NULL, NULL, ?2)",
             params![thread_id.as_str(), created_at],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
         let seq = Seq::new(to_u64(tx.last_insert_rowid(), "thread_events.seq")?);
-        tx.commit().map_err(|e| db_err(&e))?;
+        tx.commit().db()?;
         let thread = self
             .get_thread(&thread_id)?
             .ok_or_else(|| Error::Database(format!("thread `{thread_id}` missing after insert")))?;
@@ -178,7 +144,7 @@ impl DiviningStore {
             .conn
             .query_row("SELECT 1 FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         Ok(found.is_some())
     }
 
@@ -192,7 +158,7 @@ impl DiviningStore {
             .conn
             .query_row("SELECT board_id FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         raw.map(|s| BoardId::parse(&s)).transpose()
     }
 
@@ -206,8 +172,29 @@ impl DiviningStore {
             .conn
             .query_row("SELECT thread_id FROM attachments WHERE id = ?1", params![attachment_id.as_str()], |r| r.get(0))
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         raw.map(|s| ThreadId::parse(&s)).transpose()
+    }
+
+    /// Lists the `spec_draft` attachments about `repo`'s `issue` in `episode`, with their verdicts, from the most
+    /// recently active thread on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn spec_draft_attachments(&self, repo: &str, issue: &str, episode: u64) -> Result<Vec<Attachment>> {
+        self.query_attachments(
+            &format!(
+                "{ATTACHMENT_SELECT}
+                 JOIN threads t ON t.id = a.thread_id
+                 WHERE a.kind = 'spec_draft'
+                   AND json_extract(a.payload_json, '$.repo') = ?1
+                   AND json_extract(a.payload_json, '$.issue') = ?2
+                   AND json_extract(a.payload_json, '$.episode') = ?3
+                 ORDER BY t.last_activity_at DESC, t.id ASC, a.id ASC"
+            ),
+            params![repo, issue, to_i64(episode, "episode")?],
+        )
     }
 
     /// Fetches a single thread's summary metadata.
@@ -217,11 +204,7 @@ impl DiviningStore {
     /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
     pub fn get_thread_summary(&self, thread_id: &ThreadId) -> Result<Option<ThreadSummary>> {
         let sql = format!("{THREAD_SUMMARY_SELECT} WHERE t.id = ?1");
-        let row = self
-            .conn
-            .query_row(&sql, params![thread_id.as_str()], read_summary_row)
-            .optional()
-            .map_err(|e| db_err(&e))?;
+        let row = self.conn.query_row(&sql, params![thread_id.as_str()], read_summary_row).optional().db()?;
         row.map(decode_summary_row).transpose()
     }
 
@@ -254,17 +237,12 @@ impl DiviningStore {
         }
         let where_sql = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
         let sql = format!("{THREAD_SUMMARY_SELECT}{where_sql} ORDER BY t.last_activity_at DESC, t.id ASC");
-        let mut stmt = self.conn.prepare(&sql).map_err(|e| db_err(&e))?;
-        let raw_rows = match board_id {
-            Some(bid) => {
-                let mapped = stmt.query_map(params![bid.as_str()], read_summary_row).map_err(|e| db_err(&e))?;
-                mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| db_err(&e))?
-            }
-            None => {
-                let mapped = stmt.query_map([], read_summary_row).map_err(|e| db_err(&e))?;
-                mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| db_err(&e))?
-            }
-        };
+        let mut stmt = self.conn.prepare(&sql).db()?;
+        let raw_rows = stmt
+            .query_map(params_from_iter(board_id.map(BoardId::as_str)), read_summary_row)
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
         raw_rows.into_iter().map(decode_summary_row).collect()
     }
 
@@ -284,7 +262,7 @@ impl DiviningStore {
             None => self.next_message_id()?,
         };
         let created_at = to_i64(request.created_at, "created_at")?;
-        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        let tx = self.conn.unchecked_transaction().db()?;
         tx.execute(
             "INSERT INTO messages (id, thread_id, parent_message_id, author_id, author_role, body, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -298,12 +276,12 @@ impl DiviningStore {
                 created_at,
             ],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
         tx.execute(
             "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
             params![created_at, request.thread_id.as_str()],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
         if request.author_role == AuthorRole::Operator {
             mark_read(&tx, request.thread_id.as_str(), created_at)?;
         }
@@ -312,9 +290,9 @@ impl DiviningStore {
              VALUES (?1, 'reply_posted', ?2, NULL, ?3)",
             params![request.thread_id.as_str(), message_id.as_str(), created_at],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
         let seq = Seq::new(to_u64(tx.last_insert_rowid(), "thread_events.seq")?);
-        tx.commit().map_err(|e| db_err(&e))?;
+        tx.commit().db()?;
         let message = Message {
             id: message_id,
             thread_id: request.thread_id.clone(),
@@ -335,7 +313,7 @@ impl DiviningStore {
     /// Returns [`Error::Validation`] if the attachment does not exist, already has a verdict, or
     /// the verdict violates the attachment kind's contract.
     pub fn submit_verdict(&self, request: &NewVerdict) -> Result<AttachmentVerdict> {
-        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        let tx = self.conn.unchecked_transaction().db()?;
         let row: Option<(String, String)> = tx
             .query_row(
                 "SELECT thread_id, kind FROM attachments WHERE id = ?1",
@@ -343,7 +321,7 @@ impl DiviningStore {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let Some((raw_thread_id, raw_kind)) = row else {
             return Err(Error::Validation(format!("attachment `{}` was not found", request.attachment_id)));
         };
@@ -360,7 +338,7 @@ impl DiviningStore {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         if existing.is_some() {
             return Err(Error::Validation(format!("attachment `{}` already has a verdict", request.attachment_id)));
         }
@@ -376,7 +354,7 @@ impl DiviningStore {
                 resolved_at,
             ],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
         let seq_i64 = tx.last_insert_rowid();
         let seq = Seq::new(to_u64(seq_i64, "thread_events.seq")?);
         tx.execute(
@@ -395,7 +373,7 @@ impl DiviningStore {
                 resolved_at,
             ],
         )
-        .map_err(|e| db_err(&e))?;
+        .db()?;
         if request.actor_role == AuthorRole::Operator {
             mark_read(&tx, thread_id.as_str(), resolved_at)?;
         }
@@ -408,22 +386,22 @@ impl DiviningStore {
                 params![thread_id.as_str()],
                 |r| r.get(0),
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         if remaining == 0 {
             tx.execute(
                 "UPDATE threads SET status = 'resolved', updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1)
                  WHERE id = ?2 AND status = 'open'",
                 params![resolved_at, thread_id.as_str()],
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         } else {
             tx.execute(
                 "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
                 params![resolved_at, thread_id.as_str()],
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         }
-        tx.commit().map_err(|e| db_err(&e))?;
+        tx.commit().db()?;
 
         Ok(AttachmentVerdict {
             attachment_id: request.attachment_id.clone(),
@@ -444,7 +422,6 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
     pub fn events_since(&self, cursor: Cursor, limit: u32) -> Result<Vec<ThreadEvent>> {
-        let cap = if limit == 0 { i64::MAX } else { i64::from(limit) };
         let mut stmt = self
             .conn
             .prepare(
@@ -454,9 +431,9 @@ impl DiviningStore {
                  ORDER BY seq ASC
                  LIMIT ?2",
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let rows = stmt
-            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, cap], |r| {
+            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, sql_limit(limit)], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -466,9 +443,9 @@ impl DiviningStore {
                     r.get::<_, i64>(5)?,
                 ))
             })
-            .map_err(|e| db_err(&e))?
+            .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
 
         let mut events = Vec::new();
         for (raw_seq, raw_thread, kind, raw_msg, raw_att, raw_created) in rows {
@@ -505,29 +482,33 @@ impl DiviningStore {
         Ok(events)
     }
 
-    /// Reads verdicts with `seq > cursor` for durable subscriber catch-up.
+    /// Reads verdicts with `seq > cursor`, each with the thread its attachment belongs to, for durable subscriber
+    /// catch-up.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
-    pub fn verdicts_since(&self, cursor: Cursor, limit: u32) -> Result<Vec<AttachmentVerdict>> {
-        let cap = if limit == 0 { i64::MAX } else { i64::from(limit) };
+    pub fn verdicts_since(&self, cursor: Cursor, limit: u32) -> Result<Vec<(ThreadId, AttachmentVerdict)>> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT attachment_id, seq, actor_id, actor_role, verdict, choice, note, message_id, resolved_at
-                 FROM attachment_verdicts
-                 WHERE seq > ?1
-                 ORDER BY seq ASC
+                "SELECT v.attachment_id, v.seq, v.actor_id, v.actor_role, v.verdict, v.choice, v.note, v.message_id,
+                        v.resolved_at, a.thread_id
+                 FROM attachment_verdicts v
+                 JOIN attachments a ON a.id = v.attachment_id
+                 WHERE v.seq > ?1
+                 ORDER BY v.seq ASC
                  LIMIT ?2",
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let rows = stmt
-            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, cap], read_verdict_row)
-            .map_err(|e| db_err(&e))?
+            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, sql_limit(limit)], |r| {
+                Ok((r.get::<_, String>(9)?, read_verdict_row(r)?))
+            })
+            .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
-        rows.into_iter().map(decode_verdict_row).collect()
+            .db()?;
+        rows.into_iter().map(|(thread_id, row)| Ok((ThreadId::parse(&thread_id)?, decode_verdict_row(row)?))).collect()
     }
 
     /// Records the last verdict sequence number consumed by `consumer`.
@@ -545,7 +526,7 @@ impl DiviningStore {
                      updated_at = excluded.updated_at",
                 params![consumer, to_i64(seq.value(), "seq")?, to_i64(updated_at, "updated_at")?],
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         Ok(())
     }
 
@@ -563,7 +544,7 @@ impl DiviningStore {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         match raw {
             Some(seq) => Ok(Cursor::new(to_u64(seq, "last_verdict_seq")?)),
             None => Ok(Cursor::START),
@@ -599,7 +580,7 @@ impl DiviningStore {
                     to_i64(created_at, "created_at")?,
                 ],
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         Ok(Reaction {
             id: self.conn.last_insert_rowid(),
             target: target.clone(),
@@ -624,43 +605,51 @@ impl DiviningStore {
         let pinned = self.thread_ids_with_reaction(ReactionKind::Pin)?;
         let dismissed = self.thread_ids_with_reaction(ReactionKind::Dismiss)?;
         let snoozed = self.thread_ids_with_reaction(ReactionKind::Snooze)?;
-        let since = to_i64(recent_since_epoch_secs, "recent_since")?;
-
-        let mut snapshots = Vec::with_capacity(summaries.len());
-        for summary in summaries {
-            let recent_count: i64 = self
-                .conn
-                .query_row(
-                    "SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND created_at >= ?2",
-                    params![summary.id.as_str(), since],
-                    |r| r.get(0),
-                )
-                .map_err(|e| db_err(&e))?;
+        let recent_replies = self.recent_reply_counts(recent_since_epoch_secs)?;
+        let snapshots = summaries.into_iter().map(|summary| {
             let has_mention = summary.unresolved_attachments > 0
                 || summary.body.contains("@operator")
                 || summary.title.contains("@operator");
-            snapshots.push(ThreadSnapshot {
-                pinned: if pinned.contains(&summary.id) { FlagState::Present } else { FlagState::Absent },
-                dismissed: if dismissed.contains(&summary.id) { FlagState::Present } else { FlagState::Absent },
-                snoozed: if snoozed.contains(&summary.id) { FlagState::Present } else { FlagState::Absent },
-                unresolved_mention: if has_mention { FlagState::Present } else { FlagState::Absent },
-                recent_reply_count: to_u32(recent_count, "recent_reply_count")?,
+            ThreadSnapshot {
+                pinned: FlagState::from(pinned.contains(&summary.id)),
+                dismissed: FlagState::from(dismissed.contains(&summary.id)),
+                snoozed: FlagState::from(snoozed.contains(&summary.id)),
+                unresolved_mention: FlagState::from(has_mention),
+                recent_reply_count: recent_replies.get(&summary.id).copied().unwrap_or(0),
                 summary,
-            });
-        }
-        Ok(snapshots)
+            }
+        });
+        Ok(snapshots.collect())
+    }
+
+    /// Returns how many replies each thread received at or after `since_epoch_secs`, leaving out threads with none.
+    fn recent_reply_counts(&self, since_epoch_secs: u64) -> Result<BTreeMap<ThreadId, u32>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT thread_id, COUNT(*) FROM messages WHERE created_at >= ?1 GROUP BY thread_id")
+            .db()?;
+        let rows = stmt
+            .query_map(params![to_i64(since_epoch_secs, "recent_since")?], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        rows.into_iter()
+            .map(|(thread, count)| Ok((ThreadId::parse(&thread)?, to_u32(count, "recent_reply_count")?)))
+            .collect()
     }
 
     fn thread_ids_with_reaction(&self, kind: ReactionKind) -> Result<BTreeSet<ThreadId>> {
         let mut stmt = self
             .conn
             .prepare("SELECT DISTINCT thread_id FROM reactions WHERE target_kind = 'thread' AND kind = ?1")
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let rows = stmt
             .query_map(params![kind.as_str()], |r| r.get::<_, String>(0))
-            .map_err(|e| db_err(&e))?
+            .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let mut ids = BTreeSet::new();
         for raw in rows {
             ids.insert(ThreadId::parse(&raw)?);
@@ -675,12 +664,12 @@ impl DiviningStore {
                 "SELECT id, thread_id, parent_message_id, author_id, author_role, body, created_at
                  FROM messages WHERE thread_id = ?1 ORDER BY created_at ASC, id ASC",
             )
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         let rows = stmt
             .query_map(params![thread_id.as_str()], read_message_row)
-            .map_err(|e| db_err(&e))?
+            .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         rows.into_iter().map(decode_message_row).collect()
     }
 
@@ -694,17 +683,22 @@ impl DiviningStore {
                 read_message_row,
             )
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         row.map(decode_message_row).transpose()
     }
 
     fn list_attachments(&self, thread_id: &ThreadId) -> Result<Vec<Attachment>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, thread_id, message_id, kind, payload_json FROM attachments WHERE thread_id = ?1 ORDER BY id ASC")
-            .map_err(|e| db_err(&e))?;
+        self.query_attachments(
+            &format!("{ATTACHMENT_SELECT} WHERE a.thread_id = ?1 ORDER BY a.id ASC"),
+            params![thread_id.as_str()],
+        )
+    }
+
+    /// Runs `sql`, a query on [`ATTACHMENT_SELECT`], and returns its attachments with their verdicts.
+    fn query_attachments(&self, sql: &str, query: impl rusqlite::Params) -> Result<Vec<Attachment>> {
+        let mut stmt = self.conn.prepare(sql).db()?;
         let rows = stmt
-            .query_map(params![thread_id.as_str()], |r| {
+            .query_map(query, |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -713,9 +707,9 @@ impl DiviningStore {
                     r.get::<_, String>(4)?,
                 ))
             })
-            .map_err(|e| db_err(&e))?
+            .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
 
         let mut out = Vec::new();
         for (raw_id, raw_tid, raw_mid, raw_kind, payload_json) in rows {
@@ -743,23 +737,19 @@ impl DiviningStore {
                 read_verdict_row,
             )
             .optional()
-            .map_err(|e| db_err(&e))?;
+            .db()?;
         row.map(decode_verdict_row).transpose()
     }
 
     fn next_id(&self, prefix: &str) -> Result<ThreadId> {
-        let next: i64 = self
-            .conn
-            .query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM threads", [], |r| r.get(0))
-            .map_err(|e| db_err(&e))?;
+        let next: i64 =
+            self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM threads", [], |r| r.get(0)).db()?;
         ThreadId::parse(&format!("{prefix}-{next}"))
     }
 
     fn next_message_id(&self) -> Result<MessageId> {
-        let next: i64 = self
-            .conn
-            .query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM messages", [], |r| r.get(0))
-            .map_err(|e| db_err(&e))?;
+        let next: i64 =
+            self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM messages", [], |r| r.get(0)).db()?;
         MessageId::parse(&format!("msg-{next}"))
     }
 }
@@ -787,8 +777,20 @@ pub(crate) fn insert_attachment(
             payload_json,
         ],
     )
-    .map_err(|e| db_err(&e))?;
+    .db()?;
     Ok(att_id)
+}
+
+const BOARD_SELECT: &str = "SELECT id, slug, project_scope, description, created_at FROM boards";
+
+type RawBoardRow = (String, String, String, String, i64);
+
+fn read_board_row(r: &Row<'_>) -> rusqlite::Result<RawBoardRow> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+}
+
+fn decode_board_row((id, slug, project_scope, description, created_at): RawBoardRow) -> Result<Board> {
+    Ok(Board { id, slug, project_scope, description, created_at: to_u64(created_at, "created_at")? })
 }
 
 pub(crate) const THREAD_SUMMARY_SELECT: &str = "
@@ -895,6 +897,9 @@ fn decode_message_row(row: RawMessageRow) -> Result<Message> {
 }
 
 type RawVerdictRow = (String, i64, String, String, String, Option<String>, String, Option<String>, i64);
+
+/// Selects an attachment as `a`, in the column order `query_attachments` reads.
+const ATTACHMENT_SELECT: &str = "SELECT a.id, a.thread_id, a.message_id, a.kind, a.payload_json FROM attachments a";
 
 fn read_verdict_row(r: &Row<'_>) -> rusqlite::Result<RawVerdictRow> {
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))

@@ -39,6 +39,9 @@ pub enum GraphHold {
     InCycle(Vec<String>),
 }
 
+/// How many unfinished issues of the next stage an issue must block directly to be a bottleneck.
+pub const BOTTLENECK_FAN_OUT: usize = 3;
+
 /// A single issue node in a [`GraphSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphNode {
@@ -54,6 +57,14 @@ pub struct GraphNode {
     pub hold: GraphHold,
     pub holds_up: Vec<String>,
     pub url: Option<String>,
+}
+
+impl GraphNode {
+    /// Returns whether this issue holds up enough of the next stage that the work narrows to it alone.
+    #[must_use]
+    pub fn is_bottleneck(&self) -> bool {
+        self.holds_up.len() >= BOTTLENECK_FAN_OUT
+    }
 }
 
 /// A directed blocking edge between two indices in [`GraphSnapshot::nodes`].

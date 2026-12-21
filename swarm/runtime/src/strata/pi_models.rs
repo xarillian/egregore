@@ -103,10 +103,13 @@ mod tests {
 
     #[test]
     fn a_thinking_model_is_added_with_the_server_context_window() {
+        // Setup
         let path = scratch("new");
 
+        // Execute
         register(&path, &entry(), ServedModel { context_window: 262_144, reasoning: true }).expect("registered");
 
+        // Assert
         let model = &read(&path)["providers"]["llama.cpp"]["models"][0];
         assert_eq!(model["id"], "qwen");
         assert_eq!(model["baseUrl"], "http://127.0.0.1:8080/v1");
@@ -117,6 +120,7 @@ mod tests {
 
     #[test]
     fn registering_again_replaces_the_model_and_keeps_the_rest_of_the_file() {
+        // Setup
         let path = scratch("merge");
         fs::create_dir_all(path.parent().expect("dir")).expect("dir");
         let existing = json!({
@@ -127,8 +131,10 @@ mod tests {
         });
         fs::write(&path, existing.to_string()).expect("seed");
 
+        // Execute
         register(&path, &entry(), ServedModel { context_window: 262_144, reasoning: false }).expect("registered");
 
+        // Assert
         let config = read(&path);
         assert_eq!(config["providers"]["ollama"]["models"][0]["id"], "coder");
         let llama = config["providers"]["llama.cpp"]["models"].as_array().expect("models");
@@ -141,12 +147,15 @@ mod tests {
 
     #[test]
     fn a_file_of_the_wrong_shape_is_refused_untouched() {
+        // Setup
         let path = scratch("shape");
         fs::create_dir_all(path.parent().expect("dir")).expect("dir");
         fs::write(&path, r#"{"providers": []}"#).expect("seed");
 
+        // Execute
         let refused = register(&path, &entry(), ServedModel { context_window: 1, reasoning: false });
 
+        // Assert
         assert!(refused.is_err());
         assert_eq!(fs::read_to_string(&path).expect("kept"), r#"{"providers": []}"#);
     }

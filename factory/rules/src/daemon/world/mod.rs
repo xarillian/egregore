@@ -11,14 +11,14 @@ mod tests;
 pub use diff::*;
 pub use view::*;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
-    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, FailedTriageRun, ForgeComment, ManagedWorktree,
-    OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo, WatchedState,
+    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment,
+    ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo, WatchedState,
 };
 
 use crate::daemon::QueuedIssue;
@@ -40,6 +40,7 @@ pub enum Resource {
     StackedPrs,
     MergeState,
     FailedRuns,
+    TriageStatuses,
 }
 
 impl Resource {
@@ -55,6 +56,7 @@ impl Resource {
             Self::StackedPrs => 1 << 7,
             Self::MergeState => 1 << 8,
             Self::FailedRuns => 1 << 9,
+            Self::TriageStatuses => 1 << 10,
         }
     }
 }
@@ -75,7 +77,8 @@ impl ResourceSet {
             | Resource::Worktrees.bit()
             | Resource::StackedPrs.bit()
             | Resource::MergeState.bit()
-            | Resource::FailedRuns.bit(),
+            | Resource::FailedRuns.bit()
+            | Resource::TriageStatuses.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -187,6 +190,9 @@ pub struct ProjectWorld {
     pub merge_state: Observed<MergeState>,
     /// The Egregore workflow runs that finished as failed, newest first.
     pub failed_runs: Observed<Vec<FailedTriageRun>>,
+    /// `Review triage` statuses by pull request number, read after the ledger only on heads whose ready agent may not
+    /// have heard the verdict, and `Skipped` otherwise.
+    pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
 }
 
 impl ProjectWorld {

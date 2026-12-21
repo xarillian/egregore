@@ -9,6 +9,11 @@ use egregore_contracts::{
     TerminalInfo, UsageLimit,
 };
 
+/// Returns `len` as the length of a Cap'n Proto list, which counts in `u32`.
+pub(crate) fn list_len(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
 pub(crate) fn to_capnp_polling(state: DaemonPollingState) -> sc::PollingState {
     match state {
         DaemonPollingState::Polling => sc::PollingState::Polling,
@@ -60,11 +65,9 @@ pub(crate) fn write_log_record(mut builder: sc::log_record::Builder<'_>, rec: &L
     builder.set_timestamp(&rec.timestamp);
     builder.set_verb(&rec.verb);
     builder.set_text(&rec.text);
-    let mut sentences = builder.reborrow().init_sentences(u32::try_from(rec.sentences.len()).unwrap_or(u32::MAX));
-    for (idx, sentence) in rec.sentences.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            sentences.set(i, sentence);
-        }
+    let mut sentences = builder.reborrow().init_sentences(list_len(rec.sentences.len()));
+    for (i, sentence) in (0..).zip(&rec.sentences) {
+        sentences.set(i, sentence);
     }
     builder.set_tone(to_capnp_tone(rec.tone));
     builder.set_block(to_capnp_block(rec.block));
@@ -81,11 +84,7 @@ pub(crate) fn read_log_record(reader: sc::log_record::Reader<'_>) -> capnp::Resu
     let timestamp = reader.get_timestamp()?.to_string()?;
     let verb = reader.get_verb()?.to_string()?;
     let text = reader.get_text()?.to_string()?;
-    let raw_sentences = reader.get_sentences()?;
-    let mut sentences = Vec::with_capacity(usize::try_from(raw_sentences.len()).unwrap_or(0));
-    for item in raw_sentences {
-        sentences.push(item?.to_string()?);
-    }
+    let sentences = reader.get_sentences()?.iter().map(|item| Ok(item?.to_string()?)).collect::<capnp::Result<_>>()?;
     let tone = from_capnp_tone(reader.get_tone()?);
     let block = from_capnp_block(reader.get_block()?);
     let next_pass = if reader.get_has_next_pass() { Some(reader.get_next_pass()?.to_string()?) } else { None };
@@ -100,13 +99,11 @@ pub(crate) fn write_terminal(mut builder: sc::terminal_snapshot::Builder<'_>, t:
     }
     builder.set_cwd(t.cwd.to_string_lossy().as_ref());
     builder.set_status_state(&t.status_state);
-    let mut labels = builder.reborrow().init_labels(u32::try_from(t.labels.len()).unwrap_or(u32::MAX));
-    for (idx, (k, v)) in t.labels.iter().enumerate() {
-        if let Ok(i) = u32::try_from(idx) {
-            let mut kv = labels.reborrow().get(i);
-            kv.set_key(k);
-            kv.set_value(v);
-        }
+    let mut labels = builder.reborrow().init_labels(list_len(t.labels.len()));
+    for (i, (k, v)) in (0..).zip(&t.labels) {
+        let mut kv = labels.reborrow().get(i);
+        kv.set_key(k);
+        kv.set_value(v);
     }
     if let Some(started) = t.activity.started_at_epoch_secs {
         builder.set_has_started_at(true);
@@ -139,10 +136,11 @@ pub(crate) fn read_terminal(reader: sc::terminal_snapshot::Reader<'_>) -> capnp:
     let name = if reader.get_has_name() { Some(reader.get_name()?.to_string()?) } else { None };
     let cwd = PathBuf::from(reader.get_cwd()?.to_string()?);
     let status_state = reader.get_status_state()?.to_string()?;
-    let mut labels = BTreeMap::new();
-    for kv in reader.get_labels()? {
-        labels.insert(kv.get_key()?.to_string()?, kv.get_value()?.to_string()?);
-    }
+    let labels = reader
+        .get_labels()?
+        .iter()
+        .map(|kv| Ok((kv.get_key()?.to_string()?, kv.get_value()?.to_string()?)))
+        .collect::<capnp::Result<BTreeMap<_, _>>>()?;
     let started_at_epoch_secs = reader.get_has_started_at().then_some(reader.get_started_at());
     let status_since_epoch_secs = reader.get_has_status_since().then_some(reader.get_status_since());
     let status_message =

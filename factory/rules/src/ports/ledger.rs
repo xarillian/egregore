@@ -128,16 +128,6 @@ pub struct RunRecord {
     pub started_at: String,
 }
 
-/// Spec submitted by a spec agent, recorded against the claim episode it was written in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpecSubmission {
-    pub repo: RepoId,
-    pub issue: IssueId,
-    pub episode: u64,
-    /// Default-branch commit the spec was written against.
-    pub commit: String,
-}
-
 /// Issue an implementing agent closed as already solved, recorded against the claim episode and branch it ran on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {

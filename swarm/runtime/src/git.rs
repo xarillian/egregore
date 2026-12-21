@@ -35,9 +35,8 @@ impl GitInspector for LocalGit {
     fn fetch_pr_refs(&self, repo_path: &Path, base_ref: &str, pr_number: u64) -> Result<()> {
         let base_refspec = format!("+refs/heads/{base_ref}:refs/triage/base");
         let head_refspec = match self.forge {
-            ForgeKind::GitHub => format!("+refs/pull/{pr_number}/head:refs/triage/head"),
+            ForgeKind::GitHub | ForgeKind::Forgejo => format!("+refs/pull/{pr_number}/head:refs/triage/head"),
             ForgeKind::GitLab => format!("+refs/merge-requests/{pr_number}/head:refs/triage/head"),
-            ForgeKind::Forgejo => format!("+refs/pull/{pr_number}/head:refs/triage/head"),
         };
         let helper_arg =
             format!("credential.helper={}", self.credential_helper.as_deref().unwrap_or("!gh auth git-credential"));
@@ -58,8 +57,7 @@ impl GitInspector for LocalGit {
                 vec!["fetch", "--quiet", "--no-tags", "origin", &base_refspec, &head_refspec]
             }
         };
-        let _stdout = run_git(repo_path, &args)?;
-        Ok(())
+        run_git(repo_path, &args).map(drop)
     }
 
     fn merge_base(&self, repo_path: &Path, base_sha: &str, head_sha: &str) -> Result<String> {
@@ -202,7 +200,7 @@ pub fn checkout_root(path: &Path) -> Result<PathBuf> {
 ///
 /// Returns [`Error::Git`] if `path` is not inside a git checkout.
 pub fn main_checkout_root(path: &Path) -> Result<PathBuf> {
-    let common = PathBuf::from(run_git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim());
+    let common = common_dir(path)?;
     common
         .parent()
         .map(Path::to_path_buf)
@@ -236,7 +234,12 @@ pub fn commit_of(repo_path: &Path, rev: &str) -> Result<String> {
     Ok(run_git(repo_path, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])?.trim().to_owned())
 }
 
-fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
+/// Returns the git directory that every worktree of the repository containing `path` shares.
+pub(crate) fn common_dir(path: &Path) -> Result<PathBuf> {
+    Ok(PathBuf::from(run_git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim()))
+}
+
+pub(crate) fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(repo_path)

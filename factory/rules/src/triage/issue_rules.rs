@@ -15,29 +15,20 @@ pub enum IssueType {
 }
 
 impl IssueType {
+    /// Every type egregore names, as opposed to [`Self::Other`].
+    const KNOWN: [Self; 6] = [Self::Feature, Self::Enhancement, Self::Bug, Self::Decision, Self::Docs, Self::Research];
+
     /// Parses an issue type or label name case-insensitively.
     #[must_use]
     pub fn from_name(name: &str) -> Self {
-        if name.eq_ignore_ascii_case("feature") {
-            Self::Feature
-        } else if name.eq_ignore_ascii_case("enhancement") {
-            Self::Enhancement
-        } else if name.eq_ignore_ascii_case("bug") {
-            Self::Bug
-        } else if name.eq_ignore_ascii_case("decision") {
-            Self::Decision
-        } else if name.eq_ignore_ascii_case("docs") {
-            Self::Docs
-        } else if name.eq_ignore_ascii_case("research") {
-            Self::Research
-        } else {
-            Self::Other(name.to_owned())
-        }
+        Self::KNOWN
+            .into_iter()
+            .find(|known| known.as_str().eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| Self::Other(name.to_owned()))
     }
 
     /// Returns whether this issue type produces decisions or findings instead of implementation PRs.
-    #[must_use]
-    pub const fn is_non_code(&self) -> bool {
+    const fn is_non_code(&self) -> bool {
         matches!(self, Self::Decision | Self::Research)
     }
 
@@ -104,7 +95,9 @@ pub fn open_entries(body: &str) -> Vec<&str> {
     entries
 }
 
-fn parse_markdown_heading(trimmed_line: &str) -> Option<&str> {
+/// Returns the text of the ATX heading on `trimmed_line`, without its opening and closing `#` runs, or `None` when
+/// the line is no heading or an empty one.
+pub(crate) fn parse_markdown_heading(trimmed_line: &str) -> Option<&str> {
     let without_hashes = trimmed_line.trim_start_matches('#');
     let hash_count = trimmed_line.len().saturating_sub(without_hashes.len());
     if !(1..=6).contains(&hash_count) {

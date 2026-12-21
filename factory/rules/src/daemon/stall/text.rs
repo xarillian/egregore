@@ -2,6 +2,7 @@
 
 use super::{LabelledAgent, Observation, Stall, StallNotice, StallReport, Work};
 use crate::ports::{AgentStage, HeadCi, StatusVerdict};
+use crate::template::fill;
 
 /// Longest command or status, in characters, that a nudge, report, log line, or status line shows.
 const SHOWN_CHARS: usize = 80;
@@ -18,13 +19,17 @@ impl StallNotice {
     #[must_use]
     pub fn nudge_message(&self) -> String {
         let Self { observation, stall, window_minutes } = self;
-        NUDGE
-            .replace("{{role}}", role(observation.agent.stage))
-            .replace("{{work}}", &work_ref(&observation.agent))
-            .replace("{{window_minutes}}", &window_minutes.to_string())
-            .replace("{{next_step}}", &next_step(observation, stall))
-            .replace("{{stall}}", &stall.describe(observation))
-            .replace("{{last_seen}}", &last_seen(observation, stall))
+        fill(
+            NUDGE,
+            &[
+                ("role", role(observation.agent.stage)),
+                ("work", &work_ref(&observation.agent)),
+                ("window_minutes", &window_minutes.to_string()),
+                ("next_step", &next_step(observation, stall)),
+                ("stall", &stall.describe(observation)),
+                ("last_seen", &last_seen(observation, stall)),
+            ],
+        )
     }
 
     /// Returns the daemon log line for the nudge.
@@ -176,7 +181,7 @@ fn next_step(observation: &Observation, stall: &Stall) -> String {
                 Work::Issue(issue) => issue.trim_start_matches('#'),
                 Work::PullRequest(_) => "",
             };
-            NUDGE_NO_SPEC.replace("{{issue}}", issue)
+            fill(NUDGE_NO_SPEC, &[("issue", issue)])
         }
         Stall::NoPullRequest => NUDGE_NO_PULL_REQUEST.to_owned(),
         Stall::RedCi { head_sha, .. } => {
@@ -184,7 +189,7 @@ fn next_step(observation: &Observation, stall: &Stall) -> String {
                 .branch
                 .as_ref()
                 .map_or_else(|| "the pull request's branch".to_owned(), |b| format!("`{}`", b.name));
-            NUDGE_RED_CI.replace("{{head_sha}}", head_sha).replace("{{branch}}", &branch)
+            fill(NUDGE_RED_CI, &[("head_sha", head_sha), ("branch", &branch)])
         }
         Stall::SameStatus => NUDGE_SAME_STATUS.to_owned(),
     }

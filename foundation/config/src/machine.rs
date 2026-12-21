@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use egregore_contracts::ids::RepoId;
+use egregore_contracts::xdg::xdg_path;
 
 use crate::aeon::AeonConfig;
 use crate::decision::DecisionConfig;
@@ -37,7 +38,7 @@ pub struct ScheduleConfig {
 
 impl Default for ScheduleConfig {
     fn default() -> Self {
-        Self { daytime_start_hour: 8, daytime_end_hour: 22 }
+        Self { daytime_start_hour: default_daytime_start(), daytime_end_hour: default_daytime_end() }
     }
 }
 
@@ -365,15 +366,7 @@ impl DaemonConfig {
     ///
     /// Returns [`Error::Config`] if `XDG_CONFIG_HOME` and `HOME` are both unset.
     pub fn default_path() -> Result<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-            && !xdg.is_empty()
-        {
-            return Ok(PathBuf::from(xdg).join("egregore").join("config.toml"));
-        }
-        let home = std::env::var("HOME").map_err(|err| {
-            Error::Config(format!("neither XDG_CONFIG_HOME nor HOME is set for daemon config: {err}"))
-        })?;
-        Ok(PathBuf::from(home).join(".config").join("egregore").join("config.toml"))
+        xdg_path("XDG_CONFIG_HOME", &[".config"], "config.toml", "the daemon config")
     }
 }
 

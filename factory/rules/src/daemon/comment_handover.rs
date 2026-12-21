@@ -16,11 +16,10 @@ use crate::daemon::slots::{BranchHandover, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
+use crate::template::fill;
 
 /// Effect kind recording a comment handed to its agent or skipped.
 pub const COMMENT: &str = "comment";
-
-const ISSUE_BRANCH_PREFIX: &str = "egregore/issue-";
 
 /// Returns the ledger key recording that `comment` on `repo` was handed over or skipped.
 ///
@@ -28,12 +27,6 @@ const ISSUE_BRANCH_PREFIX: &str = "egregore/issue-";
 #[must_use]
 pub fn comment_key(repo: &RepoId, comment: &ForgeComment) -> EffectKey {
     EffectKey { kind: COMMENT, subject: format!("{repo} {}", comment.kind.as_str()), event: comment.id.to_string() }
-}
-
-/// Returns the branch the daemon opens for `issue` when the tracker suggests none.
-#[must_use]
-pub fn issue_branch(issue: &IssueId) -> String {
-    format!("egregore/{}", issue.worktree_slug())
 }
 
 /// Hidden HTML comment an agent ends each of its forge comments with.
@@ -150,23 +143,25 @@ pub enum SkipReason {
 pub fn watched_targets(open_prs: &[OpenPullRequest], checkouts: &[Checkout], tracker: TrackerKind) -> WatchedTargets {
     let checked_out = |branch: &str| checkouts.iter().any(|checkout| checkout.branch == branch);
     let pull_requests = open_prs.iter().filter(|pr| checked_out(&pr.head_ref)).map(|pr| pr.number).collect();
-    let issues = match tracker {
-        TrackerKind::GitHub | TrackerKind::GitLab | TrackerKind::Forgejo => {
-            checkouts.iter().filter_map(|checkout| issue_number_on(&checkout.branch)).collect()
-        }
-        TrackerKind::Linear => Vec::new(),
-    };
+    let issues = checkouts
+        .iter()
+        .filter_map(|checkout| IssueId::from_issue_branch(&checkout.branch, tracker)?.number())
+        .collect();
     WatchedTargets { pull_requests, issues }
 }
 
 /// Formats the message handing `batch` to its agent: one line on what to do, then one entry per comment.
 #[must_use]
 pub fn format_comment_message(batch: &CommentBatch) -> String {
-    COMMENT_MESSAGE
-        .replace("{{repo}}", &batch.repo.to_string())
-        .replace("{{work}}", &batch.work.describe())
-        .replace("{{agent_marker}}", &batch.work.marker().to_string())
-        .replace("{{comments}}", &format_comment_entries(&batch.comments))
+    fill(
+        COMMENT_MESSAGE,
+        &[
+            ("repo", &batch.repo.to_string()),
+            ("work", &batch.work.describe()),
+            ("agent_marker", &batch.work.marker().to_string()),
+            ("comments", &format_comment_entries(&batch.comments)),
+        ],
+    )
 }
 
 const COMMENT_MESSAGE: &str = include_str!("prompts/comment_message.md").trim_ascii_end();
@@ -304,11 +299,7 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> O
         return None;
     }
     Some(match slots.hand_over(world, &batch.repo, &batch.fingerprint, &batch.branch)? {
-        BranchHandover::Message(terminal) => Intent::message_comments(batch, terminal),
-        BranchHandover::Hold(terminal, reason) => {
-            let repo = batch.repo.clone();
-            Intent::hold_message(repo, &terminal, &MessagePurpose::Comments(Box::new(batch)), &reason)
-        }
+        BranchHandover::Deliver(terminal) => slots.deliver(world, terminal, MessagePurpose::Comments(Box::new(batch))),
         BranchHandover::Launch(checkout, entry) => Intent::launch_for_comments(batch, checkout, entry),
         BranchHandover::Wait(reason) => {
             let (repo, work) = (batch.repo.clone(), MessagePurpose::Comments(Box::new(batch)).describe());
@@ -337,8 +328,8 @@ fn route(
             (pr.head_ref.clone(), BranchWork::on_branch(&pr.head_ref, issues, tracker, number), Some(pr))
         }
         CommentTarget::Issue(number) => {
-            let issue = tracker_issue(tracker, number)?;
-            let branch = issue_branch(&issue);
+            let issue = IssueId::from_number(tracker, number)?;
+            let branch = issue.issue_branch();
             let pr = open_prs.iter().find(|pr| pr.head_ref == branch);
             let work = BranchWork::Issue { issue, pull_request: pr.map(|pr| pr.number) };
             (branch, work, pr)
@@ -360,20 +351,7 @@ pub(crate) fn branch_issue(branch: &str, issues: &[QueuedIssue], tracker: Tracke
         .iter()
         .find(|issue| issue.branch() == branch)
         .map(|issue| issue.issue_id.clone())
-        .or_else(|| tracker_issue(tracker, issue_number_on(branch)?))
-}
-
-fn issue_number_on(branch: &str) -> Option<u64> {
-    branch.strip_prefix(ISSUE_BRANCH_PREFIX)?.parse().ok()
-}
-
-const fn tracker_issue(tracker: TrackerKind, number: u64) -> Option<IssueId> {
-    match tracker {
-        TrackerKind::GitHub => Some(IssueId::GitHub(number)),
-        TrackerKind::GitLab => Some(IssueId::GitLab(number)),
-        TrackerKind::Forgejo => Some(IssueId::Forgejo(number)),
-        TrackerKind::Linear => None,
-    }
+        .or_else(|| IssueId::from_issue_branch(branch, tracker))
 }
 
 #[cfg(test)]
@@ -476,6 +454,7 @@ mod tests {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
             spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
@@ -557,10 +536,10 @@ mod tests {
         }
     }
 
-    fn messaged(intent: &Intent) -> Option<(&str, &str, &CommentBatch)> {
+    fn messaged(intent: &Intent) -> Option<(&str, String, &CommentBatch)> {
         match &intent.effect {
-            Effect::MessageAgent { terminal, message, purpose: MessagePurpose::Comments(batch) } => {
-                Some((terminal.as_str(), message.as_str(), batch))
+            Effect::MessageAgent { terminal, purpose: purpose @ MessagePurpose::Comments(batch) } => {
+                Some((terminal.as_str(), purpose.message(), batch))
             }
             Effect::MessageAgent { .. }
             | Effect::RemoveWorktree { .. }

@@ -4,20 +4,17 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_contracts::Slept;
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
-use egregore_factory_rules::daemon::slots::Slots;
 use egregore_factory_rules::daemon::world::{
     HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
 };
-use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, Stage, WaitingIssue};
+use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingIssue};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, PassTally};
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
@@ -29,7 +26,6 @@ use egregore_factory_rules::ports::{
 use crate::aeon::{AeonSite, ensure_aeon_running, prompt_aeon_watch};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
-use crate::prompts::{AeonPresence, KickoffContext, assemble_kickoff_prompt, assemble_spec_prompt};
 use crate::status::ProjectOutlook;
 
 mod controller;
@@ -38,9 +34,9 @@ mod failed_runs;
 pub mod mirror;
 mod observations;
 mod roster;
-mod verdict_handover;
 
 pub use controller::{ControllerOptions, FactoryController};
+use mirror::ObservedPass;
 pub use mirror::{InMemoryMirrorStore, ReadPolicy, observe_world};
 pub use roster::{ConnectProject, ManifestRoster, OwnedProject, ProjectRoster};
 
@@ -83,9 +79,37 @@ impl fmt::Debug for DaemonDeps<'_> {
 }
 
 impl DaemonDeps<'_> {
+    /// Hands back `result`, first logging a failure of `call` for `repo`.
     pub(crate) fn check<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
-        log_failure(self.log, repo, call, result)
+        result.or_else(|error| {
+            self.log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
+            Err(error)
+        })
     }
+
+    /// Hands back what `result` holds, or `None` after logging a failure of `call` for `repo`, for a read the pass
+    /// can go on without.
+    pub(crate) fn tolerate<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                self.log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// A failed port call inside a pass step that isolates failures, named for the line that reports it.
+struct Failure {
+    call: &'static str,
+    error: Error,
+}
+
+type Outcome<T> = std::result::Result<T, Failure>;
+
+fn attempt<T>(call: &'static str, result: Result<T>) -> Outcome<T> {
+    result.map_err(|error| Failure { call, error })
 }
 
 /// Summary of actions taken during one daemon pass.
@@ -266,42 +290,10 @@ pub fn run_pass_with_context(
         &mut initial_overlay,
         context.policy,
     )?;
-    let mut handover_skipped = BTreeSet::new();
-    let start_overlay = initial_overlay.clone();
-    let start_view = WorldView {
-        config,
-        snapshot: &observed.snapshot,
-        diff: &observed.diff,
-        ledger: &observed.ledger,
-        overlay: &start_overlay,
-    };
-    let aeon = start_view.active_aeon();
-    prompt_aeon_watch(config, deps, aeon, now_epoch_secs, &mut initial_overlay)?;
-    let mut slots = Slots::from_world(&start_view);
-    for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
-        if let (Observed::Fresh(open_prs), Observed::Fresh(_)) = (&world.open_prs, &world.checkouts) {
-            match verdict_handover::hand_over_review_verdicts(
-                deps,
-                project,
-                open_prs,
-                &start_view,
-                &mut slots,
-                context.policy,
-            )? {
-                verdict_handover::Handover::Done { messaged, held } => {
-                    for address in messaged {
-                        initial_overlay.message_terminal(address);
-                    }
-                    summary.held_messages.extend(held.into_iter().map(|message| (project.repo.clone(), message)));
-                }
-                verdict_handover::Handover::Skipped => {
-                    handover_skipped.insert(project.repo.clone());
-                }
-            }
-        }
-    }
+    let aeon = active_aeon(config, &observed, &initial_overlay);
+    prompt_aeon_watch(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
 
-    let (overlay, mut skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
+    let (overlay, skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
         context.reconcilers,
         &observed.snapshot,
         &observed.diff,
@@ -309,7 +301,6 @@ pub fn run_pass_with_context(
         initial_overlay,
         &mut summary,
     )?;
-    skipped_repos.extend(handover_skipped);
     keep_held_messages(deps, &observed.snapshot.projects, &summary.held_messages, now_epoch_secs)?;
     let view = WorldView {
         config,
@@ -321,22 +312,7 @@ pub fn run_pass_with_context(
     summary.note_paused_harnesses(&view);
     mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
     mirror::commit_activity(deps, &observed.ledger, &overlay)?;
-    for project in &observed.snapshot.projects {
-        if let Observed::Fresh(issues) = &project.issues {
-            for issue in issues
-                .iter()
-                .filter(|issue| issue.stage == Stage::Ready && !view.is_issue_reverted(&issue.repo, &issue.issue_id))
-            {
-                if let Some(marked_ready_by) = issue.untrusted_ready_marker(&project.maintainer) {
-                    deps.log.record(&DaemonEvent::IssueSkipped {
-                        repo: &issue.repo,
-                        issue_id: &issue.issue_id,
-                        marked_ready_by,
-                    })?;
-                }
-            }
-        }
-    }
+    log_untrusted_ready_markers(deps.log, &view)?;
     let forecast = forecast_dispatch(&view);
     summary.outlook = observed
         .snapshot
@@ -345,14 +321,7 @@ pub fn run_pass_with_context(
         .flat_map(|project| ProjectOutlook::new(project, view.active_terminals(), &view, &forecast).summary())
         .collect();
     summary.waiting = forecast.waiting;
-    for WaitingIssue { issue, reason } in &summary.waiting {
-        deps.log.record(&DaemonEvent::IssueWaiting {
-            repo: &issue.repo,
-            issue_id: &issue.issue_id,
-            title: &issue.title,
-            reason,
-        })?;
-    }
+    log_waiting(deps.log, &summary.waiting)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     if let Some(dir) = context.graph_dir {
         dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;
@@ -361,8 +330,12 @@ pub fn run_pass_with_context(
     Ok(summary)
 }
 
-/// Replaces each polled project's held messages in the ledger, an empty list included, so `egregore status` stops
-/// showing a message once it goes out.
+/// Returns the live aeon terminal, counting one this pass launched.
+fn active_aeon(config: &DaemonConfig, observed: &ObservedPass, overlay: &PassOverlay) -> Option<TerminalInfo> {
+    let ObservedPass { snapshot, diff, ledger, .. } = observed;
+    WorldView { config, snapshot, diff, ledger, overlay }.active_aeon().cloned()
+}
+
 /// Returns the environment the machine config and the manifest of the project holding `daemon_cwd` give the aeon,
 /// comparing resolved paths so a project listed through a symlink still holds it.
 fn aeon_environment(daemon_cwd: &Path, machine: &AgentsConfig, projects: &[ProjectHandle<'_>]) -> AgentEnvironment {
@@ -375,6 +348,8 @@ fn aeon_environment(daemon_cwd: &Path, machine: &AgentsConfig, projects: &[Proje
     )
 }
 
+/// Replaces each polled project's held messages in the ledger, an empty list included, so `egregore status` stops
+/// showing a message once it goes out.
 fn keep_held_messages(
     deps: &DaemonDeps<'_>,
     projects: &[ProjectWorld],
@@ -393,18 +368,48 @@ fn keep_held_messages(
     Ok(())
 }
 
+/// Logs each ready issue the pass skips because someone other than the maintainer marked it ready.
+fn log_untrusted_ready_markers(log: &dyn DaemonLog, view: &WorldView<'_>) -> Result<()> {
+    for project in &view.snapshot.projects {
+        let Observed::Fresh(issues) = &project.issues else {
+            continue;
+        };
+        let ready = issues
+            .iter()
+            .filter(|issue| issue.stage == Stage::Ready && !view.is_issue_reverted(&issue.repo, &issue.issue_id));
+        for issue in ready {
+            if let Some(marked_ready_by) = issue.untrusted_ready_marker(&project.maintainer) {
+                log.record(&DaemonEvent::IssueSkipped {
+                    repo: &issue.repo,
+                    issue_id: &issue.issue_id,
+                    marked_ready_by,
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn log_waiting(log: &dyn DaemonLog, waiting: &[WaitingIssue]) -> Result<()> {
+    for WaitingIssue { issue, reason } in waiting {
+        log.record(&DaemonEvent::IssueWaiting {
+            repo: &issue.repo,
+            issue_id: &issue.issue_id,
+            title: &issue.title,
+            reason,
+        })?;
+    }
+    Ok(())
+}
+
 /// Names the Herdr tabs that earlier launches left unnamed, logging each tab it names.
 fn name_pending_tabs(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<()> {
     // Log a failure and carry on, since a tab name is cosmetic and must never fail a pass or skip the digest.
-    match deps.launcher.name_pending_tabs(terminals) {
-        Ok(named) => {
-            for NamedTab { address, name } in &named {
-                deps.log.record(&DaemonEvent::TabNamed { address, name })?;
-            }
-            Ok(())
-        }
-        Err(error) => deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "name Herdr tabs", error: &error }),
+    let named = deps.tolerate(None, "name Herdr tabs", deps.launcher.name_pending_tabs(terminals))?;
+    for NamedTab { address, name } in named.iter().flatten() {
+        deps.log.record(&DaemonEvent::TabNamed { address, name })?;
     }
+    Ok(())
 }
 
 /// Writes the line that closes a pass, reporting its counts, duration, and the latest time the next pass starts.
@@ -426,25 +431,19 @@ pub fn record_pass_end(
     })
 }
 
-/// Writes the line that closes a failed pass, naming the next pass time in loop mode or `Stopping.` in `--once`.
-///
-/// # Errors
-///
-/// Returns an error if the log cannot be written.
-pub fn record_pass_failure(log: &dyn DaemonLog, took_secs: u64, next_pass_at: Option<u64>) -> Result<()> {
-    log.record(&DaemonEvent::PassFailed { took_secs, next_pass_at })
-}
-
-/// Hands back `result`, first logging a failure of `call` for `repo`.
-///
-/// # Errors
-///
-/// Returns the error `result` holds, or the log's own error if the failure cannot be written.
-pub fn log_failure<T>(log: &dyn DaemonLog, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
-    result.or_else(|error| {
-        log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
-        Err(error)
-    })
+/// Returns the line that closes a pass with `outcome`, naming the next pass time in loop mode or `Stopping.` in
+/// `--once`.
+pub(crate) fn pass_closing(
+    outcome: &Result<PassSummary>,
+    took_secs: u64,
+    next_pass_at: Option<u64>,
+) -> DaemonEvent<'_> {
+    match outcome {
+        Ok(summary) => {
+            DaemonEvent::PassFinished { tally: summary.tally(), took_secs, next_pass_at, outlook: &summary.outlook }
+        }
+        Err(_) => DaemonEvent::PassFailed { took_secs, next_pass_at },
+    }
 }
 
 pub use crate::time::regina_hour;
@@ -492,95 +491,19 @@ where
     let hour = regina_hour(started_at);
     let outcome = (|| -> Result<PassSummary> {
         let summary = run_pass_with_context(config, projects, deps, hour, started_at, context)?;
-        log_failure(deps.log, None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
-        let digest = send_due_digest(config, deps.ledger, hour, started_at, connect_digest);
-        log_failure(deps.log, None, "send digest", digest)?;
+        deps.check(None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
+        deps.check(None, "send digest", send_due_digest(config, deps.ledger, hour, started_at, connect_digest))?;
         Ok(summary)
     })();
-    let finished_at = now_epoch_secs();
-    let took_secs = finished_at.saturating_sub(started_at);
+    let took_secs = now_epoch_secs().saturating_sub(started_at);
+    let closed = deps.log.record(&pass_closing(&outcome, took_secs, None));
     match outcome {
-        Ok(summary) => {
-            record_pass_end(deps.log, &summary, took_secs, None)?;
-            Ok(summary)
-        }
+        Ok(summary) => closed.map(|()| summary),
         Err(err) => {
             // Preserve the primary failure if writing the closing PassFailed line also fails.
-            drop(record_pass_failure(deps.log, took_secs, None));
+            drop(closed);
             Err(err)
         }
-    }
-}
-
-struct PassLog<'a> {
-    inner: &'a dyn DaemonLog,
-    call_failed_logged: AtomicBool,
-    list_terminals_failed: AtomicBool,
-    write_failed: AtomicBool,
-}
-
-impl<'a> PassLog<'a> {
-    fn new(inner: &'a dyn DaemonLog) -> Self {
-        Self {
-            inner,
-            call_failed_logged: AtomicBool::new(false),
-            list_terminals_failed: AtomicBool::new(false),
-            write_failed: AtomicBool::new(false),
-        }
-    }
-}
-
-impl DaemonLog for PassLog<'_> {
-    fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-        if let DaemonEvent::CallFailed { repo: None, call: "list terminals", .. } = event {
-            self.list_terminals_failed.store(true, Ordering::Relaxed);
-        }
-        if matches!(event, DaemonEvent::CallFailed { .. }) {
-            self.call_failed_logged.store(true, Ordering::Relaxed);
-        }
-        let result = self.inner.record(event);
-        if result.is_err() {
-            self.write_failed.store(true, Ordering::Relaxed);
-        }
-        result
-    }
-
-    fn local_time(&self, epoch_secs: u64) -> String {
-        self.inner.local_time(epoch_secs)
-    }
-
-    fn path(&self) -> Option<&Path> {
-        self.inner.path()
-    }
-}
-
-fn reconcile_inhibitor_after_failure(
-    deps: &DaemonDeps<'_>,
-    inhibitor: &mut dyn SleepInhibitor,
-    stderr: &mut dyn Write,
-) -> usize {
-    match deps.launcher.list_terminals() {
-        Ok(terminals) => {
-            let active = count_active_runs(&terminals);
-            if let Err(err) = update_sleep_inhibitor(inhibitor, active) {
-                log_loop_failure(deps.log, stderr, "hold sleep inhibitor", &err);
-            }
-            active
-        }
-        Err(err) => {
-            log_loop_failure(deps.log, stderr, "list terminals", &err);
-            0
-        }
-    }
-}
-
-fn log_loop_failure(log: &dyn DaemonLog, stderr: &mut dyn Write, call: &str, error: &Error) {
-    record_or_stderr(log, stderr, &DaemonEvent::CallFailed { repo: None, call, error });
-}
-
-fn record_or_stderr(log: &dyn DaemonLog, stderr: &mut dyn Write, event: &DaemonEvent<'_>) {
-    if let Err(err) = log.record(event) {
-        drop(writeln!(stderr, "Daemon log write failed: {err}"));
     }
 }
 
@@ -740,336 +663,8 @@ pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: u
     if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
 }
 
-/// Issue and checkout an issue agent's kickoff prompt names.
-struct IssueKickoff<'a> {
-    issue: &'a QueuedIssue,
-    description: &'a str,
-    worktree: &'a Path,
-    branch: &'a str,
-    default_branch: &'a str,
-    aeon_live: bool,
-    review_passes: Vec<String>,
-    /// Relative directory inside the worktree (retained for prompt context compatibility).
-    spec_dir: &'a Path,
-    /// The issue's latest spec stored in `egregore.db`: `(reference, body)`.
-    spec_ref: Option<(String, String)>,
-}
-
-impl IssueKickoff<'_> {
-    fn implement_prompt(&self) -> String {
-        assemble_kickoff_prompt(&self.context())
-    }
-
-    fn spec_prompt(&self) -> String {
-        assemble_spec_prompt(&self.context())
-    }
-
-    fn context(&self) -> KickoffContext<'_> {
-        KickoffContext {
-            repo: &self.issue.repo,
-            issue_id: &self.issue.issue_id,
-            title: &self.issue.title,
-            description: self.description,
-            worktree: self.worktree,
-            branch: self.branch,
-            default_branch: self.default_branch,
-            aeon: if self.aeon_live { AeonPresence::Live } else { AeonPresence::Absent },
-            review_passes: &self.review_passes,
-            spec_dir: self.spec_dir,
-            spec_ref: self.spec_ref.as_ref().map(|(r, b)| (r.as_str(), b.as_str())),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use egregore_factory_rules::config::DEFAULT_SPEC_DIR;
-    use egregore_factory_rules::daemon::{QueuedIssue, Stage};
-    use egregore_factory_rules::labels::Priority;
-    use egregore_factory_rules::ports::{IssueId, RepoId};
-
-    use super::IssueKickoff;
-
-    fn issue() -> QueuedIssue {
-        QueuedIssue {
-            repo: RepoId::parse("acme/factory").expect("slug"),
-            issue_id: IssueId::GitHub(12),
-            stage: Stage::Ready,
-            title: "Add a flag".to_owned(),
-            priority: Priority::Unset,
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
-        }
-    }
-
-    fn kickoff<'a>(issue: &'a QueuedIssue, description: &'a str) -> IssueKickoff<'a> {
-        IssueKickoff {
-            issue,
-            description,
-            worktree: Path::new("/work/acme-12"),
-            branch: "egregore/12-flag",
-            default_branch: "trunk",
-            aeon_live: false,
-            review_passes: Vec::new(),
-            spec_dir: Path::new(DEFAULT_SPEC_DIR),
-            spec_ref: None,
-        }
-    }
-
-    #[test]
-    fn kickoff_prompt_opens_the_pull_request_without_waiting_on_lints() {
-        let issue = issue();
-
-        let prompt = kickoff(&issue, "").implement_prompt();
-
-        assert!(
-            prompt.contains(
-                "Open a single pull request (a merge request on GitLab) closing #12 with `egregore pr open`."
-            ),
-            "{prompt}"
-        );
-        assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
-        assert!(prompt.contains("review triage in CI judges them"), "{prompt}");
-        assert!(!prompt.contains("until every lint passes"), "{prompt}");
-        assert!(
-            prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-12 -->`."),
-            "{prompt}"
-        );
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_checks_the_default_branch_first_and_resolves_an_already_solved_issue() {
-        let issue = issue();
-
-        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
-
-        let check = prompt.find("## Check whether the issue is already solved").expect("check section");
-        let implement = prompt.find("Load and follow `implementation-flow`").expect("implementation steps");
-        assert!(check < implement, "the check comes before implementing: {prompt}");
-        assert!(prompt.contains("Run `git fetch origin trunk` and inspect `origin/trunk`"), "{prompt}");
-        assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
-        assert!(prompt.contains("evidence that satisfies it"), "{prompt}");
-        assert!(prompt.contains("`egregore issue resolve 12 --file <path>`"), "{prompt}");
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_spec_prompt_asks_for_a_described_file_tree_as_a_starting_point() {
-        // Setup
-        let issue = issue();
-
-        // Execute
-        let prompt = kickoff(&issue, "Add a flag.").spec_prompt();
-
-        // Assert
-        assert!(
-            prompt.contains(
-                "A file tree holding the files the change touches and any related files you judge important to it."
-            ),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains(
-                "Give each file a line that says why it is there and names the functions, types, or tests involved."
-            ),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains(
-                "The tree is a starting point, and the implementing agent reads beyond it when the work needs it."
-            ),
-            "{prompt}"
-        );
-        assert!(!prompt.contains("the modules to change"), "{prompt}");
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_treats_the_spec_file_tree_as_a_starting_point() {
-        // Setup
-        let issue = issue();
-
-        // Execute
-        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
-
-        // Assert
-        assert!(
-            prompt.contains("Treat its file tree as a starting point, and read beyond it when the work needs it."),
-            "{prompt}"
-        );
-        assert!(prompt.contains("The issue's acceptance criteria remain the source of truth for done."), "{prompt}");
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_loads_commit_and_pr_skills_when_needed() {
-        // Setup
-        let issue = issue();
-
-        // Execute
-        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
-
-        // Assert
-        let flow = prompt.find("Load and follow `implementation-flow` at the start.").expect("flow at start");
-        let commit = prompt.find("Load `commit-standards` before your first commit").expect("commit skill");
-        let pr = prompt.find("load `pr-authoring` before you open the pull request.").expect("pr skill");
-        assert!(flow < commit && commit < pr, "skills load in workflow order: {prompt}");
-        assert!(
-            !prompt.contains("Load and follow `implementation-flow`, `commit-standards`, and `pr-authoring`."),
-            "{prompt}"
-        );
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn kickoff_prompt_reserves_egregore_ask_for_functional_questions() {
-        let issue = issue();
-
-        let prompt = kickoff(&issue, "").implement_prompt();
-
-        let decide = prompt
-            .find("Make implementation, tooling, and verification choices yourself")
-            .expect("agent decides by default");
-        let ask = prompt.find("To ask a blocking question, run `egregore board post").expect("ask syntax");
-        assert!(decide < ask, "deciding comes before asking: {prompt}");
-        assert!(prompt.contains("Decisions are local to this issue and do not carry over across issues."), "{prompt}");
-        assert!(prompt.contains("rather than recording them in the ledger"), "{prompt}");
-        assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
-        assert!(prompt.contains("genuine product or behavioral ambiguity"), "{prompt}");
-        assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
-        assert!(prompt.contains("so review triage holds it for the maintainer"), "{prompt}");
-        assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
-        assert!(!prompt.contains("ask about every decision"), "{prompt}");
-        assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_keeps_the_fingerprint_marker_that_egregore_open_writes() {
-        let prompt = kickoff(&issue(), "").implement_prompt();
-
-        assert!(
-            prompt.contains("`egregore pr open` appends an `egregore:fingerprint` marker to the pull request body"),
-            "{prompt}"
-        );
-    }
-
-    #[test]
-    fn the_implementing_agent_leaves_its_pull_request_open_and_never_merges_it() {
-        let issue = issue();
-
-        let prompt = kickoff(&issue, "").implement_prompt();
-
-        assert!(prompt.contains("Leave the pull request open once created"), "{prompt}");
-        let prompt_lowercase = prompt.to_lowercase();
-        assert!(!prompt_lowercase.contains("may merge"), "{prompt}");
-        assert!(!prompt_lowercase.contains("merge it yourself"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_ends_its_turn_once_its_pull_request_is_open_so_it_gives_up_its_slot() {
-        let issue = issue();
-
-        let prompt = kickoff(&issue, "").implement_prompt();
-
-        assert!(
-            prompt.contains(
-                "end your turn immediately instead of watching CI or review triage. Egregore messages you when CI \
-                 fails, review triage changes its verdict, or someone comments."
-            ),
-            "{prompt}"
-        );
-    }
-
-    #[test]
-    fn kickoff_and_spec_prompts_carry_report_line_only_when_aeon_is_live_and_include_review_passes() {
-        let issue = issue();
-        let mut live = kickoff(&issue, "Add flag.");
-        live.aeon_live = true;
-        live.review_passes = vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()];
-
-        let impl_live = live.implement_prompt();
-        assert!(impl_live.contains("Mention `@aeon`"), "{impl_live}");
-        assert!(impl_live.contains("## Review passes"), "{impl_live}");
-
-        let spec_live = live.spec_prompt();
-        assert!(spec_live.contains("Mention `@aeon`"), "{spec_live}");
-
-        let quiet = kickoff(&issue, "Add flag.");
-        assert!(!quiet.implement_prompt().contains("Mention `@aeon`"));
-        assert!(!quiet.implement_prompt().contains("## Review passes"));
-        assert!(!quiet.spec_prompt().contains("Mention `@aeon`"));
-    }
-
-    #[test]
-    fn the_implementing_agent_runs_review_passes_before_it_opens_the_pull_request() {
-        let issue = issue();
-        let mut kickoff = kickoff(&issue, "Add flag.");
-        kickoff.review_passes = vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()];
-
-        let prompt = kickoff.implement_prompt();
-
-        let lead_in =
-            prompt.find("Before you open the pull request, run these review passes in order").expect("lead-in");
-        let simplify = prompt.find("- `/simplify`").expect("simplify pass");
-        let code_review = prompt.find("- `/code-review xhigh`").expect("code-review pass");
-        let reopen = prompt.find("then open the pull request.").expect("open after passes");
-        assert!(lead_in < simplify && simplify < code_review && code_review < reopen, "{prompt}");
-        assert!(prompt.contains("the whole change your branch makes against `trunk`"), "{prompt}");
-        assert!(prompt.contains("and fix what each one finds"), "{prompt}");
-        assert!(!prompt.contains("Once the pull request is open and CI is green"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_reads_the_issue_description_spec_section_included() {
-        let issue = issue();
-        let description =
-            "# Description\n\nAdd a flag.\n\n<details><summary>Spec</summary>\n\n1. Edit {{title}}.\n</details>";
-
-        let prompt = kickoff(&issue, description).implement_prompt();
-
-        assert!(prompt.ends_with(&format!("## Issue description\n\n{description}\n")), "{prompt}");
-        assert!(prompt.contains("1. Edit {{title}}."), "a description keeps its own braces: {prompt}");
-    }
-
-    #[test]
-    fn kickoff_and_spec_prompts_treat_review_size_limits_as_hold_reasons_never_targets() {
-        let issue = issue();
-        let kickoff = kickoff(&issue, "Add a flag.");
-
-        let prompts = [kickoff.implement_prompt(), kickoff.spec_prompt()];
-
-        for prompt in prompts {
-            assert!(
-                prompt.contains("route the pull request to the maintainer")
-                    || prompt.contains("hold reasons for the maintainer"),
-                "{prompt}"
-            );
-            assert!(prompt.contains("Never split, trim, compress"), "{prompt}");
-        }
-    }
-
-    #[test]
-    fn the_spec_agent_submits_its_spec_or_a_block_for_the_bare_issue_number() {
-        let issue = issue();
-
-        let prompt = kickoff(&issue, "Add a flag.").spec_prompt();
-
-        assert!(prompt.starts_with("# Spec #12 (acme/factory)"), "{prompt}");
-        assert!(prompt.contains("`egregore spec submit 12 --file <path>`"), "{prompt}");
-        assert!(prompt.contains("`egregore spec submit 12 --blocked \"<reason>\"`"), "{prompt}");
-        assert!(prompt.ends_with("## Issue description\n\nAdd a flag.\n"), "{prompt}");
-    }
-
     #[test]
     fn a_paused_then_resumed_factory_logs_both_and_runs_one_pass() {
         use std::cell::{Cell, RefCell};

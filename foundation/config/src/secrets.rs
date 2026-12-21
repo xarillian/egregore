@@ -58,8 +58,8 @@ impl Secret {
         match self {
             Self::GitHubToken => &["GITHUB_TOKEN"],
             Self::GitLabToken => &["GL_TOKEN"],
-            Self::ForgejoToken => &[],
-            Self::LinearApiKey
+            Self::ForgejoToken
+            | Self::LinearApiKey
             | Self::LinearClientId
             | Self::LinearClientSecret
             | Self::TypesafeApiKey

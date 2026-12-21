@@ -117,7 +117,8 @@ impl<W: Write> StructuredLog for StructuredLogWriter<W> {
 ///
 /// Returns [`Error::Validation`] when `text` is not an RFC 3339 time or falls before the epoch.
 pub fn parse_time(text: &str) -> Result<u64> {
-    crate::parse_rfc3339_epoch_secs(text).ok_or_else(|| {
+    let parsed = text.trim().parse::<Timestamp>().ok().and_then(|at| u64::try_from(at.as_second()).ok());
+    parsed.ok_or_else(|| {
         Error::Validation(format!("`{text}` is not an RFC 3339 time after 1970, such as 2026-12-09T19:53:48-06:00"))
     })
 }

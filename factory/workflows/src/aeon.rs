@@ -8,8 +8,9 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
-use egregore_factory_rules::error::Result;
+use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{AeonLaunchSpec, LaunchOutcome, TabNaming, TerminalInfo};
+use egregore_factory_rules::template::fill;
 
 use crate::daemon::{DaemonDeps, ReadPolicy};
 
@@ -33,7 +34,7 @@ pub struct AeonSite<'a> {
 
 /// Renders the aeon kickoff prompt from `config`, `aeon`, and `cli_help`.
 #[must_use]
-pub fn render_aeon_prompt(config: &DaemonConfig, aeon: &AeonConfig, cli_help: &str) -> String {
+fn render_aeon_prompt(config: &DaemonConfig, aeon: &AeonConfig, cli_help: &str) -> String {
     let projects = if config.projects.is_empty() {
         "- (no projects configured)".to_owned()
     } else {
@@ -44,10 +45,14 @@ pub fn render_aeon_prompt(config: &DaemonConfig, aeon: &AeonConfig, cli_help: &s
             .collect::<Vec<_>>()
             .join("\n")
     };
-    AEON_PROMPT_TEMPLATE
-        .replace("{{projects}}", &projects)
-        .replace("{{watch_minutes}}", &aeon.watch_minutes.to_string())
-        .replace("{{cli_help}}", cli_help.trim_end())
+    fill(
+        AEON_PROMPT_TEMPLATE,
+        &[
+            ("projects", &projects),
+            ("watch_minutes", &aeon.watch_minutes.to_string()),
+            ("cli_help", cli_help.trim_end()),
+        ],
+    )
 }
 
 /// Ensures a live `aeon` terminal exists when `[aeon]` is configured.
@@ -125,7 +130,7 @@ pub fn ensure_aeon_running(
                     deps.log.record(&DaemonEvent::CallFailed {
                         repo: None,
                         call: "name aeon Herdr tab",
-                        error: &egregore_factory_rules::error::Error::Config(reason),
+                        error: &Error::Config(reason),
                     })?;
                 }
                 record_aeon_launch(deps, &terminal_address, now_epoch_secs)?;
@@ -195,8 +200,8 @@ pub fn prompt_aeon_watch(
     }
     let since = previous_watch_at(deps, address, launched_at)?;
     let prompt = render_watch_prompt(&deps.log.local_time(since), deps.log.path());
-    if let Err(err) = deps.launcher.send(address, &prompt) {
-        return deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "send aeon watch prompt", error: &err });
+    if deps.tolerate(None, "send aeon watch prompt", deps.launcher.send(address, &prompt))?.is_none() {
+        return Ok(());
     }
     overlay.message_terminal(address);
     deps.check(None, "record aeon watch", deps.ledger.record_effect(&key, now_epoch_secs))?;
@@ -214,9 +219,9 @@ fn previous_watch_at(deps: &DaemonDeps<'_>, address: &str, launched_at: u64) -> 
 
 /// Renders the watch prompt naming the time of the previous watch, `since`, and the `daemon.log` to read from then on.
 #[must_use]
-pub fn render_watch_prompt(since: &str, daemon_log: Option<&Path>) -> String {
+fn render_watch_prompt(since: &str, daemon_log: Option<&Path>) -> String {
     let log = daemon_log.map_or_else(|| UNKNOWN_LOG_PATH.to_owned(), |path| path.display().to_string());
-    AEON_WATCH_PROMPT.replace("{{since}}", since).replace("{{daemon_log}}", &log)
+    fill(AEON_WATCH_PROMPT, &[("since", since), ("daemon_log", &log)])
 }
 
 /// Returns when the aeon at `address` last launched, or records first sight as its launch and returns `None`.
@@ -237,7 +242,9 @@ fn record_aeon_launch(deps: &DaemonDeps<'_>, address: &str, launched_at: u64) ->
 mod tests {
     use egregore_factory_rules::daemon::DaemonConfig;
 
-    use super::render_aeon_prompt;
+    use std::path::Path;
+
+    use super::{render_aeon_prompt, render_watch_prompt};
 
     fn rendered_prompt() -> String {
         let cfg = DaemonConfig::parse(
@@ -399,6 +406,16 @@ watch_minutes = 15
         assert!(prompt.contains("Egregore CLI help text"), "{prompt}");
         assert!(prompt.contains("Usage: egregore <COMMAND>"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_watch_prompt_names_the_previous_watch_and_the_log_or_a_stand_in_without_one() {
+        let logged = render_watch_prompt("14:05", Some(Path::new("/state/daemon.log")));
+        let unlogged = render_watch_prompt("14:05", None);
+
+        assert!(logged.contains("since your last watch at 14:05: the lines of `/state/daemon.log`"), "{logged}");
+        assert!(unlogged.contains("the lines of `daemon.log`"), "{unlogged}");
+        assert!(!logged.contains("{{") && !unlogged.contains("{{"), "{logged}\n{unlogged}");
     }
 
     #[test]

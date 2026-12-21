@@ -28,7 +28,6 @@ use egregore_factory_workflows::daemon::{
 use egregore_factory_workflows::digest::{DigestDelivery, send_due_digest};
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -381,7 +380,7 @@ fn agent_labels(fingerprint: &Fingerprint) -> serde_json::Value {
 }
 
 #[test]
-fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
+fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
     let (_bare_bad, work_bad) = setup_repo("resilience-bad").expect("bad repo");
     let (_bare_good, work_good) = setup_repo("resilience-good").expect("good repo");
     let wt_bad = std::fs::canonicalize(&work_bad.path).expect("canon").join(".agents/worktrees/pr-106");
@@ -517,12 +516,7 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     ];
 
     let wt_mgr = LocalWorktreeManager;
-    let launcher = HerdrAdapter::with_bin(
-        work_good.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    )
-    .with_command_builder(support::default_harness_builder());
+    let launcher = support::fake_hc_launcher(&work_good.path.join("fake_hc.sh"));
     let log = daemon_log_in(&work_good.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -544,9 +538,9 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     let messages = logged_messages(&work_good.path).expect("daemon log");
     let sends = std::fs::read_to_string(work_good.path.join("sends.log")).expect("sends log");
     assert!(sends.contains("t-good Review triage on acme/good pull request #200"), "{sends}");
+    assert!(!sends.contains("t-bad"), "{sends}");
     let runs = std::fs::read_to_string(work_good.path.join("runs.log")).expect("runs log");
     assert!(runs.contains("egregore.issue=#5"), "{runs}");
-    assert_eq!(test_mirrors.load_project_mirror(&bad_repo).expect("bad mirror").comments_cursor, None);
     assert!(test_mirrors.load_project_mirror(&good_repo).expect("good mirror").comments_cursor.is_some());
 
     assert!(
@@ -554,10 +548,7 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
         "{messages:?}"
     );
     assert!(
-        messages
-            .iter()
-            .any(|m| m
-                .starts_with("Skipping verdict handover for acme/bad this pass: read review triage status failed:")),
+        messages.iter().any(|m| m.starts_with("Skipping acme/bad (read review triage status) this pass:")),
         "{messages:?}"
     );
     assert!(messages.iter().any(|m| m.starts_with("Pass complete in ")), "{messages:?}");

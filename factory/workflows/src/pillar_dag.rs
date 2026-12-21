@@ -52,7 +52,7 @@ fn classify_package(workspace_root: &Path, manifest_path: &Path) -> Pillar {
 /// # Errors
 ///
 /// Returns [`Error::Validation`] if `metadata_json` is not valid `cargo metadata` JSON.
-pub fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
+fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
     let doc: Value = serde_json::from_str(metadata_json)
         .map_err(|err| Error::Validation(format!("invalid cargo metadata JSON: {err}")))?;
     let root_str = doc

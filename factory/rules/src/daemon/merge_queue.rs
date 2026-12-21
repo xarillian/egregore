@@ -12,6 +12,7 @@ use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
 use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
 use crate::ports::{BranchUpdate, HeadCi, MergeBasis, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
+use crate::template::fill;
 
 /// Effect kind recording that an agent heard of, or had no agent to hear of, a branch update.
 pub const BRANCH_UPDATE_NOTICE: &str = "branch-update-notice";
@@ -67,14 +68,18 @@ pub fn format_branch_update_message(notice: &BranchUpdateNotice) -> String {
         ForgeKind::GitHub | ForgeKind::Forgejo => "git pull --no-rebase",
         ForgeKind::GitLab => "git pull --rebase",
     };
-    BRANCH_UPDATE_MESSAGE
-        .replace("{{default_branch}}", default_branch)
-        .replace("{{head_ref}}", head_ref)
-        .replace("{{repo}}", &repo.to_string())
-        .replace("{{pr_number}}", &pr_number.to_string())
-        .replace("{{old_head_sha}}", old_head_sha)
-        .replace("{{new_head_sha}}", new_head_sha)
-        .replace("{{pull}}", pull)
+    fill(
+        BRANCH_UPDATE_MESSAGE,
+        &[
+            ("default_branch", default_branch),
+            ("head_ref", head_ref),
+            ("repo", &repo.to_string()),
+            ("pr_number", &pr_number.to_string()),
+            ("old_head_sha", old_head_sha),
+            ("new_head_sha", new_head_sha),
+            ("pull", pull),
+        ],
+    )
 }
 
 const BRANCH_UPDATE_MESSAGE: &str = include_str!("prompts/branch_update_message.md").trim_ascii_end();
@@ -183,13 +188,9 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
         }
         let notice = landed_notice(project, pr, update);
         match world.pr_agent(&project.repo, pr) {
-            ImplementingAgent::Ready(terminal) => intents.push(match slots.grant(world, terminal) {
-                Ok(()) => Intent::message_branch_updated(notice, terminal.address.clone()),
-                Err(reason) => {
-                    let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
-                    Intent::hold_message(project.repo.clone(), &terminal.address, &purpose, &reason)
-                }
-            }),
+            ImplementingAgent::Ready(terminal) => {
+                intents.push(slots.deliver(world, terminal, MessagePurpose::BranchUpdated(Box::new(notice))));
+            }
             ImplementingAgent::Absent => intents.push(Intent::conclude_branch_update(&notice)),
             // An agent stopped on an error still owns the branch, so it hears once the maintainer resumes it.
             ImplementingAgent::Busy | ImplementingAgent::Errored(_) => {}
@@ -314,6 +315,7 @@ mod tests {
                 current: current.iter().copied().collect(),
             }),
             failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
         }
     }
 
@@ -402,7 +404,7 @@ mod tests {
                 pr_number: 7,
                 head_sha: "sha-7".to_owned(),
                 default_tip: TIP.to_owned(),
-                was_approved: false,
+                prior_approval: PriorApproval::None,
             }
         );
         let key = intents[0].key.as_ref().expect("an update is keyed");
@@ -538,7 +540,7 @@ mod tests {
             landed,
             [
                 Intent::notify_reapproval_needed(repo(), 7, "sha-old".to_owned(), "sha-7".to_owned()),
-                Intent::message_branch_updated(notice(), "t7".to_owned()),
+                Intent::message_agent(MessagePurpose::BranchUpdated(Box::new(notice())), "t7".to_owned()),
             ]
         );
     }
@@ -626,7 +628,10 @@ mod tests {
     fn a_ready_agent_hears_once_the_updated_head_shows() {
         let intents = queue(awaiting_ci(vec![candidate(7)]), vec![agent(7, "idle")], &pending(7, "sha-old"));
 
-        assert_eq!(intents, [Intent::message_branch_updated(notice(), "t7".to_owned())]);
+        assert_eq!(
+            intents,
+            [Intent::message_agent(MessagePurpose::BranchUpdated(Box::new(notice())), "t7".to_owned())]
+        );
         assert_eq!(intents[0].key, Some(notice_key(&repo(), 7, "sha-old")));
     }
 
@@ -639,7 +644,7 @@ mod tests {
 
         let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
         let purpose = MessagePurpose::BranchUpdated(Box::new(notice()));
-        assert_eq!(intents, [Intent::hold_message(repo(), "t7", &purpose, &full)]);
+        assert_eq!(intents, [Intent::hold_message("t7", &purpose, &full)]);
         assert_eq!(intents[0].key, None, "a held notice records nothing, so the next pass tries again");
     }
 
@@ -656,7 +661,10 @@ mod tests {
         let resumed = queue(awaiting_ci(vec![candidate(7)]), vec![agent(7, "idle")], &pending(7, "sha-old"));
 
         assert_eq!(stopped, []);
-        assert_eq!(resumed, [Intent::message_branch_updated(notice(), "t7".to_owned())]);
+        assert_eq!(
+            resumed,
+            [Intent::message_agent(MessagePurpose::BranchUpdated(Box::new(notice())), "t7".to_owned())]
+        );
     }
 
     #[test]

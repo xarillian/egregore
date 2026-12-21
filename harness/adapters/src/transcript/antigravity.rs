@@ -9,8 +9,8 @@ use super::{str_at, text_event, tokens_at};
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
-    let session_id = payload.get("conversationId").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-    let raw_transcript = payload.get("transcriptPath").and_then(serde_json::Value::as_str).unwrap_or("");
+    let session_id = str_at(payload, "conversationId").to_owned();
+    let raw_transcript = str_at(payload, "transcriptPath");
     let transcript = expand_tilde(raw_transcript);
     let cwd = payload
         .get("cwd")
@@ -49,20 +49,20 @@ pub fn sources(transcript: &Path, session_id: &str, is_logged: &dyn Fn(&Path) ->
 
 #[must_use]
 pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
-    let source = record.get("source").and_then(serde_json::Value::as_str).unwrap_or("");
+    let source = str_at(record, "source");
     if source != "USER_EXPLICIT" && source != "MODEL" {
         return Vec::new();
     }
-    let at = record.get("created_at").and_then(serde_json::Value::as_str).unwrap_or("");
-    let rec_type = record.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
-    let content = record.get("content").and_then(serde_json::Value::as_str).unwrap_or("");
+    let at = str_at(record, "created_at");
+    let rec_type = str_at(record, "type");
+    let content = str_at(record, "content");
     let step_index = step_index(record);
 
     match rec_type {
         "USER_INPUT" => text_event("user", content, at),
         "PLANNER_RESPONSE" => {
             let mut out = Vec::new();
-            let thinking = record.get("thinking").and_then(serde_json::Value::as_str).unwrap_or("");
+            let thinking = str_at(record, "thinking");
             out.extend(text_event("thinking", thinking, at));
             out.extend(text_event("assistant", content, at));
             if let Some(calls) = record.get("tool_calls").and_then(serde_json::Value::as_array) {

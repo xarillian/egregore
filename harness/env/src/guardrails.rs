@@ -56,17 +56,10 @@ pub fn run_guard(repo_path: &Path, target_path: &Path, guard_cmd: Option<&[Strin
 
     if let Some(cmd) = guard_cmd
         && let Some((program, args)) = cmd.split_first()
+        && let Some(failure) =
+            rule_command_failure(Command::new(program).args(args).arg(relative), program, &resolved_root)?
     {
-        let output = Command::new(program)
-            .args(args)
-            .arg(relative)
-            .current_dir(&resolved_root)
-            .output()
-            .map_err(|err| Error::RuleCommand(format!("failed to execute `{program}`: {err}")))?;
-        if !output.status.success() {
-            let msg = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            return Ok(HookVerdict::Refuse(msg.trim().to_owned()));
-        }
+        return Ok(HookVerdict::Refuse(failure));
     }
 
     Ok(HookVerdict::Allow)
@@ -89,21 +82,12 @@ pub fn run_stop(repo_path: &Path, verify_cmd: &[String], default_branch: &str) -
     let git_dir = PathBuf::from(run_git(repo_path, &["rev-parse", "--absolute-git-dir"], None)?.trim());
     let state_record = git_dir.join("egregore-hooks-passed-state");
     let current_state = worktree_tree_hash(repo_path, &git_dir)?;
-    if state_record.is_file() && fs::read_to_string(&state_record).is_ok_and(|prev| prev.trim() == current_state) {
+    if fs::read_to_string(&state_record).is_ok_and(|prev| prev.trim() == current_state) {
         return Ok(HookVerdict::Allow);
     }
 
-    let output = Command::new(program)
-        .args(args)
-        .current_dir(repo_path)
-        .output()
-        .map_err(|err| Error::RuleCommand(format!("failed to execute `{program}`: {err}")))?;
-
-    if !output.status.success() {
-        let combined =
-            format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        let trimmed = combined.trim();
-        let shown = head_and_tail_chars(trimmed, OUTPUT_EDGE_CHARS);
+    if let Some(failure) = rule_command_failure(Command::new(program).args(args), program, repo_path)? {
+        let shown = head_and_tail_chars(&failure, OUTPUT_EDGE_CHARS);
         return Ok(HookVerdict::Refuse(format!(
             "Checks failed in {}. Fix the failures below before finishing:\n\n{shown}",
             repo_path.display()
@@ -112,6 +96,19 @@ pub fn run_stop(repo_path: &Path, verify_cmd: &[String], default_branch: &str) -
 
     fs::write(state_record, current_state)?;
     Ok(HookVerdict::Allow)
+}
+
+/// Runs `command` in `dir` and returns its trimmed stdout and stderr when it fails, or `None` when it succeeds.
+fn rule_command_failure(command: &mut Command, program: &str, dir: &Path) -> Result<Option<String>> {
+    let output = command
+        .current_dir(dir)
+        .output()
+        .map_err(|err| Error::RuleCommand(format!("failed to execute `{program}`: {err}")))?;
+    if output.status.success() {
+        return Ok(None);
+    }
+    let combined = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    Ok(Some(combined.trim().to_owned()))
 }
 
 fn maintainer_allows_guardrail_edit(relative_path: &Path) -> bool {
@@ -149,11 +146,7 @@ fn worktree_changed_against_default(repo_path: &Path, default_branch: &str) -> b
         return true;
     }
     let range = format!("origin/{default_branch}...HEAD");
-    Command::new("git")
-        .args(["diff", "--quiet", &range])
-        .current_dir(repo_path)
-        .status()
-        .map_or(true, |st| !st.success())
+    run_git(repo_path, &["diff", "--quiet", &range], None).is_err()
 }
 
 static NEXT_INDEX_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

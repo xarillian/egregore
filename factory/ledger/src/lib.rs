@@ -12,13 +12,13 @@ mod triage;
 #[cfg(test)]
 mod tests;
 
-use std::env;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+use egregore_contracts::xdg_path;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_factory_rules::error::{Error, Result};
@@ -53,7 +53,7 @@ impl SqliteLedger {
         {
             fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path).map_err(|err| Error::Database(err.to_string()))?;
+        let conn = Connection::open(path).db()?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -64,7 +64,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().map_err(|err| Error::Database(err.to_string()))?;
+        let conn = Connection::open_in_memory().db()?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -75,23 +75,27 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Config`] if `XDG_DATA_HOME` and `HOME` are both unset.
     pub fn default_path() -> Result<PathBuf> {
-        default_xdg_ledger_path()
+        xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "the ledger")
     }
 }
 
-fn default_xdg_ledger_path() -> Result<PathBuf> {
-    if let Ok(xdg) = env::var("XDG_DATA_HOME")
-        && !xdg.is_empty()
-    {
-        return Ok(PathBuf::from(xdg).join("egregore").join("egregore.db"));
+/// Converts a SQLite failure into [`Error::Database`].
+pub(crate) trait DbResult<T> {
+    fn db(self) -> Result<T>;
+}
+
+impl<T> DbResult<T> for rusqlite::Result<T> {
+    fn db(self) -> Result<T> {
+        self.map_err(|err| Error::Database(err.to_string()))
     }
-    let home = env::var("HOME")
-        .map_err(|err| Error::Config(format!("neither XDG_DATA_HOME nor HOME is set for ledger path: {err}")))?;
-    Ok(PathBuf::from(home).join(".local").join("share").join("egregore").join("egregore.db"))
 }
 
 pub(crate) fn pr_number_param(pr_number: u64) -> Result<i64> {
     i64::try_from(pr_number).map_err(|err| Error::Database(format!("PR number out of range: {err}")))
+}
+
+pub(crate) fn pr_number_from_sql(pr_number: i64) -> Result<u64> {
+    u64::try_from(pr_number).map_err(|err| Error::Database(format!("PR number out of range: {err}")))
 }
 
 pub(crate) fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {

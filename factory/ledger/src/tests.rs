@@ -31,6 +31,11 @@ fn fresh_schema_contains_only_durable_tables_and_drops_retired_ram_tables_on_upg
     init_schema(&legacy_conn).expect("upgrade legacy");
     let fresh_tables = table_names(&fresh.conn);
     let upgraded_tables = table_names(&legacy_conn);
+    let v2_migrations: i64 = legacy_conn
+        .query_row("SELECT COUNT(*) FROM schema_migrations WHERE component = 'ledger' AND version = 2", [], |r| {
+            r.get(0)
+        })
+        .expect("migration row");
 
     // Assert
     for table in RETIRED_RAM_TABLES {
@@ -40,16 +45,7 @@ fn fresh_schema_contains_only_durable_tables_and_drops_retired_ram_tables_on_upg
     assert!(fresh_tables.contains("runs"));
     assert!(fresh_tables.contains("daemon_state"));
     assert!(fresh_tables.contains("schema_migrations"));
-    let v2: i64 = if upgraded_tables.contains("schema_migrations") {
-        legacy_conn
-            .query_row("SELECT COUNT(*) FROM schema_migrations WHERE component = 'ledger' AND version = 2", [], |r| {
-                r.get(0)
-            })
-            .expect("migration row")
-    } else {
-        0
-    };
-    assert_eq!(v2, 1);
+    assert_eq!(v2_migrations, 1);
 }
 
 #[test]
@@ -213,11 +209,17 @@ fn classifier_override_stats_aggregate_holds_and_overrides() {
 fn daemon_polling_state_defaults_to_polling_and_persists_pauses() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let default = ledger.daemon_polling_state().expect("default");
 
-    // Execute & Assert
-    assert_eq!(ledger.daemon_polling_state().expect("default"), DaemonPollingState::Polling);
+    // Execute
     ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_700_000_000).expect("pause");
-    assert_eq!(ledger.daemon_polling_state().expect("paused"), DaemonPollingState::Paused);
+    let paused = ledger.daemon_polling_state().expect("paused");
     ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_700_000_010).expect("resume");
-    assert_eq!(ledger.daemon_polling_state().expect("resumed"), DaemonPollingState::Polling);
+    let resumed = ledger.daemon_polling_state().expect("resumed");
+
+    // Assert
+    assert_eq!(
+        (default, paused, resumed),
+        (DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Polling)
+    );
 }
