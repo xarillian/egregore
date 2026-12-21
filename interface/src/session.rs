@@ -18,8 +18,8 @@ use crate::board::{BoardLinkWidget, BoardStatus, Panel, SlotWidget};
 use crate::composition::{Composition, Shown};
 use crate::geometry::Cell;
 use crate::keys::{action, wheel};
-use crate::model::{Action, Command, Model, Phase, StepState, Update};
-use crate::view::{self, Look};
+use crate::model::{Action, Command, Model, Notice, Phase, StepState, Update};
+use crate::view::{self, Drawn, Look};
 use egregore_style::kitty;
 use egregore_style::palette::ModeChoice;
 use egregore_style::probe::{self, Images};
@@ -161,7 +161,9 @@ impl Interface {
         self.model.start_running(time);
         self.frame = Frame::Stale;
         while keep_running() {
-            self.take_updates(updates);
+            for asked in self.take_updates(updates) {
+                self.perform(&asked, operator)?;
+            }
             self.flush_engagement(operator, FlushMode::Due);
             if self.frame == Frame::Stale {
                 self.draw()?;
@@ -184,11 +186,14 @@ impl Interface {
         Ok(())
     }
 
-    fn take_updates(&mut self, updates: &Receiver<Update>) {
+    /// Applies every waiting update and returns the commands they ask for.
+    fn take_updates(&mut self, updates: &Receiver<Update>) -> Vec<Command> {
+        let mut asked = Vec::new();
         while let Ok(update) = updates.try_recv() {
-            self.model.update(update);
+            asked.extend(self.model.update(update));
             self.frame = Frame::Stale;
         }
+        asked
     }
 
     /// Applies one terminal event to the model and returns the command it asks for, if any.
@@ -233,7 +238,7 @@ impl Interface {
         if !events.is_empty()
             && let Err(message) = operator.perform(&Command::RecordEngagement(events))
         {
-            self.model.notice = Some(message);
+            self.model.notice = Some(Notice::warning(message));
             self.frame = Frame::Stale;
         }
     }
@@ -252,7 +257,7 @@ impl Interface {
             operator.perform(command)
         };
         if let Err(message) = outcome {
-            self.model.notice = Some(message);
+            self.model.notice = Some(Notice::warning(message));
             self.frame = Frame::Stale;
         }
         Ok(())
@@ -278,12 +283,14 @@ impl Interface {
         };
         let composition = self.composition();
         let (model, look, widget) = (&self.model, self.look, self.slot_widget.as_ref());
-        let mut shows = Shown::No;
-        let mut link_rect = None;
+        let mut drawn = Drawn::default();
         self.terminal.draw(|frame| {
-            (shows, link_rect) = view::draw(model, &look, &composition, widget, frame.area(), frame.buffer_mut());
+            drawn = view::draw(model, &look, &composition, widget, frame.area(), frame.buffer_mut());
         })?;
-        self.model.board_link_rect = link_rect;
+        let shows = drawn.shows;
+        self.model.board_link_rect = drawn.board_link;
+        self.model.thread_overflow = drawn.thread_overflow;
+        self.model.thread_back = self.model.thread_back.min(drawn.thread_overflow);
         self.frame = Frame::Current;
         if self.look.images == Images::Kitty {
             let wanted = (shows == Shown::Yes).then_some((composition, size.width, size.height));

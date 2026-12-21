@@ -130,7 +130,7 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
             Some(BoardAttachmentKind::SpecDraft { .. }) => {
                 vec![("y", "approve"), ("e", "revise"), ("t", "reply"), ("esc", "back")]
             }
-            _ => vec![("t", "reply"), ("d", "dismiss"), ("u", "up"), ("esc", "back")],
+            _ => vec![("t", "reply"), ("↑↓", "scroll"), ("d", "dismiss"), ("u", "up"), ("esc", "back")],
         },
         (Panel::Board, None) => {
             vec![("enter", "open"), ("d", "dismiss"), ("u", "up"), ("m", "back")]
@@ -285,6 +285,7 @@ mod tests {
             status: crate::board::BoardStatus::Open,
             urgency: crate::board::BoardUrgency::Normal,
             tags: Vec::new(),
+            last_activity_at: 0,
             messages: Vec::new(),
             attachments: Vec::new(),
         });

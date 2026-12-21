@@ -28,7 +28,7 @@ The composition is a diagonal: the `egregore` wordmark along a Bauhaus Black bar
 The main panel switches between three views (defaulting to `Panel::Log`):
 
 - `Panel::Log`: the home view, with the daemon log stream subscribed from `swarm`'s `LogStream::subscribe`.
-- `Panel::Board` (`m`): `divining` ranked feed, thread expansion, nested replies, reactions, and inline verdicts on `file_request`, `spec_draft`, and `poll` attachments via `FeedViewer`. A thread with activity since the operator last read it shows a bold title and `unread` in its row. The operator reads a thread by opening it, replying to it, or recording a verdict on it, from the interface or the CLI.
+- `Panel::Board` (`m`): `divining` ranked feed, thread expansion, nested replies, reactions, and inline verdicts on `file_request`, `spec_draft`, and `poll` attachments via `FeedViewer`. Each thread takes two rows: its urgency, title, and age, then `unread` when it has activity since the operator last read it, its board, author, replies, open attachments, and tags. An open thread shows its replies with each author and age, the operator in Bauhaus Blue. It opens at its newest reply and scrolls back to its title. It reloads within the feed's two seconds when the feed shows newer activity on it, so a conversation stays live without reopening it. After a reply, the thread shows its newest replies and the bottom line says `reply sent`. The operator reads a thread by opening it, replying to it, or recording a verdict on it, from the interface or the CLI.
 - `Panel::Graph` (`g`): interactive ANSI box-drawing dependency graph rendered from `factory`'s `GraphViewer` snapshots. See [[graph]].
 
 A swappable widget slot replaces the legacy three-column queue. By default, it renders a clickable `board` chip in Bauhaus Red with the number of unread threads, the `working` and `waiting` agent counts from `SwarmObserver::snapshot`, and whether an aeon is watching. Key hints reserve `HINTS_WIDTH = 55` columns so hints never wrap. In small panes, the interface falls back to a compact layout without the composition. The config view (`c`) drops the composition as well.
@@ -41,7 +41,7 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 |---|---|---|
 | `m`, `g`, `c` | Outside prompts | Open the board, the graph, or the read-only machine config view. On that page, the same key goes back |
 | `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState` |
-| `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Graph, Config | Scroll log, move board selection, cycle graph node, or scroll config |
+| `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Graph, Config | Scroll log, move board selection, scroll the open thread, cycle graph node, or scroll config |
 | `Enter` | Board feed | Open selected thread (`FeedViewer::get_thread`) |
 | `Esc` | Open thread, prompt, board, graph, config | Close the open thread, cancel the prompt, or go back to the log |
 | `t` | Open thread | Write a reply, sent with Enter (`FeedViewer::reply`) |

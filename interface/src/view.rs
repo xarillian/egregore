@@ -7,7 +7,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
 use crate::board::{
-    BoardAttachment, BoardAttachmentKind, BoardStatus, BoardThreadDetail, BoardUrgency, Panel, SlotContext, SlotWidget,
+    BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardMessage, BoardSpeaker, BoardStatus, BoardThreadDetail,
+    BoardUrgency, Panel, SlotContext, SlotWidget,
 };
 use crate::composition::{Composition, Shown};
 use crate::geometry::{Areas, Cell, Geometry, MILLI};
@@ -26,8 +27,27 @@ const IN_HAND: &str = "▌";
 const LOG_TEXT: u16 = 18;
 /// The most diff lines a file request shows under each file.
 const DIFF_ROWS: usize = 12;
+/// Rows each thread takes in the board's feed.
+const FEED_ROWS: u16 = 2;
 /// Height reserved for the compact default slot widget above the main panel.
 const SLOT_ROWS: u16 = 4;
+
+/// What a frame drew that the interface needs afterwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Drawn {
+    /// Whether the composition shows behind the text.
+    pub(crate) shows: Shown,
+    /// Where the slot widget's board link is, for clicks.
+    pub(crate) board_link: Option<Rect>,
+    /// Rows of the open thread above the top of the pane when it shows the oldest.
+    pub(crate) thread_overflow: usize,
+}
+
+impl Default for Drawn {
+    fn default() -> Self {
+        Self { shows: Shown::No, board_link: None, thread_overflow: 0 }
+    }
+}
 
 /// How the interface draws: its mode, whether the composition is an image behind the text, and the cell size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,21 +151,22 @@ pub(crate) fn draw(
     slot_widget: &dyn SlotWidget,
     area: Rect,
     buf: &mut Buffer,
-) -> (Shown, Option<Rect>) {
-    let mut canvas = Canvas { buf, area, look: *look, styles: TextStyles::of(look.mode) };
+) -> Drawn {
+    let mut canvas = Canvas { buf, area, look: *look, styles: TextStyles::of(look.mode), shift: 0 };
     canvas.fill(area, look.mode.ground());
     if model.screen == Screen::Config {
         let config = Rect::new(3, 1, area.width.saturating_sub(6), area.height.saturating_sub(3));
         canvas.config(config, model);
         canvas.keys(Rect::new(3, area.height.saturating_sub(1), config.width, 1), model);
-        return (Shown::No, None);
+        return Drawn::default();
     }
     let layout = Layout::of(look, area.width, area.height);
     if layout.fit == Fit::Composition && look.images == Images::TextOnly {
         canvas.composition_in_cells(composition);
     }
     canvas.head(model);
-    let link_rect = if model.phase == Phase::Running {
+    let mut thread_overflow = 0;
+    let board_link = if model.phase == Phase::Running {
         let ctx = SlotContext {
             unread_posts: model.unread(),
             working_agents: model.agents.working,
@@ -156,7 +177,7 @@ pub(crate) fn draw(
         let rect = slot_widget.render(layout.slot, &ctx, canvas.buf);
         match model.panel {
             Panel::Log => canvas.log(layout.main, model),
-            Panel::Board => canvas.board(layout.main, model),
+            Panel::Board => thread_overflow = canvas.board(layout.main, model),
             Panel::Graph => render_graph(
                 layout.main,
                 GraphViewState {
@@ -176,7 +197,8 @@ pub(crate) fn draw(
         None
     };
     canvas.keys(layout.keys, model);
-    (if layout.fit == Fit::Composition { Shown::Yes } else { Shown::No }, link_rect)
+    let shows = if layout.fit == Fit::Composition { Shown::Yes } else { Shown::No };
+    Drawn { shows, board_link, thread_overflow }
 }
 
 /// One screen row of the log: a line's first wrapped row with its time and verb, a continuation row, or a blank.
@@ -216,14 +238,20 @@ fn log_rows(model: &Model, text_width: usize, height: usize) -> Vec<LogRow<'_>> 
 
 struct Canvas<'a> {
     buf: &'a mut Buffer,
+    /// The cells drawing may touch.
     area: Rect,
     look: Look,
     styles: TextStyles,
+    /// Rows scrolled off the top: text put at row `y` lands at `y - shift`.
+    shift: u16,
 }
 
 impl Canvas<'_> {
     fn put(&mut self, x: u16, y: u16, text: &str, style: Style, width: u16) -> u16 {
-        if y >= self.area.bottom() || x >= self.area.right() || width == 0 {
+        let Some(y) = y.checked_sub(self.shift) else {
+            return x;
+        };
+        if y < self.area.y || y >= self.area.bottom() || x >= self.area.right() || width == 0 {
             return x;
         }
         let room = usize::from(width.min(self.area.right() - x));
@@ -314,58 +342,95 @@ impl Canvas<'_> {
         }
     }
 
-    fn board(&mut self, rect: Rect, model: &Model) {
+    /// Draws the board panel: the open thread, or else the ranked feed. Returns the open thread's rows above the pane
+    /// when it shows the oldest, or 0.
+    fn board(&mut self, rect: Rect, model: &Model) -> usize {
         if rect.height == 0 || rect.width == 0 {
-            return;
+            return 0;
         }
         if let Some(detail) = &model.open_thread {
-            self.board_thread(rect, detail);
-            return;
+            return self.thread_window(rect, detail, model);
         }
+        self.feed(rect, model);
+        0
+    }
+
+    fn feed(&mut self, rect: Rect, model: &Model) {
         self.put(rect.x, rect.y, "board", self.styles.bold, rect.width);
         let list_top = rect.y + 2;
         if model.feed.is_empty() {
             self.put(rect.x, list_top, "no posts", self.styles.quiet, rect.width);
             return;
         }
-        let visible = usize::from(rect.bottom().saturating_sub(list_top)).max(1);
-        let start = model.selected.saturating_sub(visible.saturating_sub(1));
+        let visible = usize::from(rect.bottom().saturating_sub(list_top) / FEED_ROWS).max(1);
+        let start = model.selected.saturating_sub(visible - 1);
         for (offset, item) in model.feed.iter().enumerate().skip(start).take(visible) {
-            let row = list_top + u16::try_from(offset - start).unwrap_or(0);
-            if offset == model.selected {
-                self.put(rect.x.saturating_sub(1), row, IN_HAND, Style::new().fg(WORKSHOP_GOLD.color()), 1);
-            }
-            let (badge, badge_color) = match item.urgency {
-                BoardUrgency::Urgent => ("!", BAUHAUS_RED),
-                BoardUrgency::Blocking => ("●", BAUHAUS_YELLOW),
-                BoardUrgency::Normal => ("·", CONCRETE),
-            };
-            let after_badge = self.put(rect.x, row, badge, Style::new().fg(badge_color.color()), 2);
-            let board_style = Style::new().fg(BAUHAUS_BLUE.color());
-            let after_board = self.put(after_badge + 1, row, &item.board_id, board_style, 16);
-            let status_tag = if item.status == BoardStatus::Resolved { " [resolved]" } else { "" };
-            let title = format!("{}{status_tag}", item.title);
+            let row = list_top + u16::try_from(offset - start).map_or(u16::MAX, |n| n.saturating_mul(FEED_ROWS));
             let title_style =
                 if offset == model.selected || item.is_unread() { self.styles.bold } else { self.styles.ink };
-            let unread = if item.is_unread() { "unread · " } else { "" };
-            let tags = hashtags(&item.tags);
-            let tags = if tags.is_empty() { tags } else { format!("{tags} · ") };
-            let meta = if item.unresolved_attachments > 0 {
-                format!("{tags}{unread}{}r · {} open", item.reply_count, item.unresolved_attachments)
-            } else {
-                format!("{tags}{unread}{}r", item.reply_count)
-            };
-            let meta_w = width_of(&meta);
-            let room = rect.right().saturating_sub(after_board + 2 + meta_w);
-            self.put(after_board + 1, row, &title, title_style, room);
-            self.put(rect.right().saturating_sub(meta_w), row, &meta, self.styles.quiet, meta_w);
+            if offset == model.selected {
+                let marker = Style::new().fg(WORKSHOP_GOLD.color());
+                self.put(rect.x.saturating_sub(1), row, IN_HAND, marker, 1);
+                self.put(rect.x.saturating_sub(1), row + 1, IN_HAND, marker, 1);
+            }
+            self.feed_item(rect, row, item, title_style, model.now);
         }
     }
 
-    fn board_thread(&mut self, rect: Rect, detail: &BoardThreadDetail) {
-        let mut y = rect.y;
-        self.put(rect.x, y, &detail.title, self.styles.bold, rect.width);
-        y += 1;
+    /// Draws one thread of the feed on two rows: its urgency, title, and age, then where it is and what it holds.
+    fn feed_item(&mut self, rect: Rect, row: u16, item: &BoardFeedItem, title_style: Style, now: u64) {
+        let (badge, badge_color) = match item.urgency {
+            BoardUrgency::Urgent => ("!", BAUHAUS_RED),
+            BoardUrgency::Blocking => ("●", BAUHAUS_YELLOW),
+            BoardUrgency::Normal => ("·", CONCRETE),
+        };
+        self.put(rect.x, row, badge, Style::new().fg(badge_color.color()), 1);
+        let age = ago(now, item.last_activity_at);
+        let age_x = rect.right().saturating_sub(width_of(&age));
+        let status = if item.status == BoardStatus::Resolved { " [resolved]" } else { "" };
+        let title = format!("{}{status}", item.title);
+        self.put(rect.x + 2, row, &title, title_style, age_x.saturating_sub(rect.x + 3));
+        self.put(age_x, row, &age, self.styles.quiet, width_of(&age));
+        let mut x = rect.x + 2;
+        if item.is_unread() {
+            x = self.put(x, row + 1, "unread · ", self.styles.red, rect.right().saturating_sub(x));
+        }
+        let board_style = Style::new().fg(BAUHAUS_BLUE.color());
+        x = self.put(x, row + 1, &item.board_id, board_style, rect.right().saturating_sub(x));
+        let mut about = vec![item.author_id.clone(), replies(item.reply_count)];
+        if item.unresolved_attachments > 0 {
+            about.push(format!("{} open", item.unresolved_attachments));
+        }
+        if !item.tags.is_empty() {
+            about.push(hashtags(&item.tags));
+        }
+        let about = format!(" · {}", about.join(" · "));
+        self.put(x, row + 1, &about, self.styles.quiet, rect.right().saturating_sub(x));
+    }
+
+    /// Draws the rows of the open thread that fit in `rect`: its newest replies, unless the operator scrolled up.
+    fn thread_window(&mut self, rect: Rect, detail: &BoardThreadDetail, model: &Model) -> usize {
+        let (look, styles) = (self.look, self.styles);
+        let mut measure = Canvas { buf: &mut *self.buf, area: Rect { height: 0, ..rect }, look, styles, shift: 0 };
+        let rows = measure.board_thread(rect, detail, model.now).saturating_sub(rect.y);
+        let overflow = rows.saturating_sub(rect.height);
+        let back = u16::try_from(model.thread_back).unwrap_or(u16::MAX).min(overflow);
+        let shift = overflow - back;
+        let area = rect.intersection(self.area);
+        let mut window = Canvas { buf: &mut *self.buf, area, look, styles, shift };
+        window.board_thread(rect, detail, model.now);
+        if shift > 0 {
+            self.put(rect.right().saturating_sub(7), rect.y, "↑ older", self.styles.quiet, 7);
+        }
+        if back > 0 {
+            self.put(rect.right().saturating_sub(7), rect.bottom().saturating_sub(1), "↓ newer", self.styles.quiet, 7);
+        }
+        usize::from(overflow)
+    }
+
+    /// Draws all of `detail` from `rect`'s top at its width, and returns the row after the last.
+    fn board_thread(&mut self, rect: Rect, detail: &BoardThreadDetail, now: u64) -> u16 {
+        let mut y = self.wrapped(rect.x, rect.y, &detail.title, self.styles.bold, rect.width);
         let meta = [detail.board_id.clone(), detail.author_id.clone(), hashtags(&detail.tags)]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -374,26 +439,43 @@ impl Canvas<'_> {
         self.put(rect.x, y, &meta, self.styles.quiet, rect.width);
         y += 2;
         if !detail.body.is_empty() {
-            y = self.wrapped(rect.x, y, &detail.body, self.styles.ink, rect.width, 4) + 1;
+            y = self.wrapped(rect.x, y, &detail.body, self.styles.ink, rect.width) + 1;
         }
         for att in &detail.attachments {
-            if y >= rect.bottom() {
-                break;
-            }
             y = self.board_attachment(rect, y, att) + 1;
         }
-        if !detail.messages.is_empty() && y < rect.bottom() {
-            self.put(rect.x, y, "replies", self.styles.bold, rect.width);
-            y += 1;
-            for msg in &detail.messages {
-                if y >= rect.bottom() {
-                    break;
-                }
-                let indent = if msg.parent_message_id.is_some() { 2 } else { 0 };
-                let line = format!("{}: {}", msg.author_id, msg.body);
-                y = self.wrapped(rect.x + indent, y, &line, self.styles.ink, rect.width.saturating_sub(indent), 2);
-            }
+        if detail.messages.is_empty() {
+            return y;
         }
+        let count = u32::try_from(detail.messages.len()).unwrap_or(u32::MAX);
+        self.put(rect.x, y, &replies(count), self.styles.quiet, rect.width);
+        y += 2;
+        for (index, msg) in detail.messages.iter().enumerate() {
+            if index > 0 {
+                y += 1;
+            }
+            y = self.board_message(rect, y, msg, now);
+        }
+        y
+    }
+
+    /// Draws a reply's author and age, then its text under them, and returns the row after it.
+    fn board_message(&mut self, rect: Rect, y: u16, msg: &BoardMessage, now: u64) -> u16 {
+        let x = rect.x + if msg.parent_message_id.is_some() { 2 } else { 0 };
+        let width = rect.right().saturating_sub(x);
+        let author_style = match msg.speaker {
+            BoardSpeaker::Operator => Style::new().fg(BAUHAUS_BLUE.color()).add_modifier(Modifier::BOLD),
+            BoardSpeaker::Agent => self.styles.bold,
+        };
+        let end = self.put(x, y, &msg.author_id, author_style, width);
+        self.put(
+            end,
+            y,
+            &format!(" · {}", ago(now, msg.created_at)),
+            self.styles.quiet,
+            rect.right().saturating_sub(end),
+        );
+        self.wrapped(x + 2, y + 1, &msg.body, self.styles.ink, width.saturating_sub(2))
     }
 
     fn board_attachment(&mut self, rect: Rect, y: u16, att: &BoardAttachment) -> u16 {
@@ -425,7 +507,7 @@ impl Canvas<'_> {
                 row += 1;
             }
             BoardAttachmentKind::Note { text, .. } => {
-                row = self.wrapped(rect.x, row, &format!("note: {text}"), self.styles.ink, rect.width, 3);
+                row = self.wrapped(rect.x, row, &format!("note: {text}"), self.styles.ink, rect.width);
             }
         }
         if let Some(verdict) = &att.verdict {
@@ -491,11 +573,12 @@ impl Canvas<'_> {
         row
     }
 
-    fn wrapped(&mut self, x: u16, y: u16, text: &str, style: Style, width: u16, lines: u16) -> u16 {
+    /// Draws `text` wrapped to `width`, keeping its own line breaks, and returns the row after it.
+    fn wrapped(&mut self, x: u16, y: u16, text: &str, style: Style, width: u16) -> u16 {
         let mut row = y;
-        for line in wrap(text, usize::from(width)).into_iter().take(usize::from(lines)) {
+        for line in text.lines().flat_map(|line| wrap(line, usize::from(width))) {
             self.put(x, row, &line, style, width);
-            row += 1;
+            row = row.saturating_add(1);
         }
         row
     }
@@ -514,7 +597,7 @@ impl Canvas<'_> {
             Prompt::None => {}
         }
         if let Some(notice) = &model.notice {
-            self.put(rect.x, rect.y, notice, self.styles.red, rect.width);
+            self.put(rect.x, rect.y, &notice.text, self.text_style(notice.tone), rect.width);
             return;
         }
         let mut x = rect.x;
@@ -522,6 +605,25 @@ impl Canvas<'_> {
             x = self.put(x, rect.y, key, self.styles.bold, rect.right().saturating_sub(x));
             x = self.put(x + 1, rect.y, what, self.styles.quiet, rect.right().saturating_sub(x + 1)) + 2;
         }
+    }
+}
+
+/// Returns how many replies `count` is, in words.
+fn replies(count: u32) -> String {
+    match count {
+        0 => "no replies".to_owned(),
+        1 => "1 reply".to_owned(),
+        _ => format!("{count} replies"),
+    }
+}
+
+/// Returns how long before `now` the time `then` was, as `now`, `5m`, `3h`, or `2d`.
+fn ago(now: u64, then: u64) -> String {
+    match now.saturating_sub(then) {
+        0..60 => "now".to_owned(),
+        secs @ 60..3_600 => format!("{}m", secs / 60),
+        secs @ 3_600..86_400 => format!("{}h", secs / 3_600),
+        secs => format!("{}d", secs / 86_400),
     }
 }
 
@@ -570,8 +672,8 @@ mod tests {
 
     use super::{LogRow, Look, draw, log_rows};
     use crate::board::{
-        BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardLinkWidget, BoardRequestedFile, BoardStatus,
-        BoardThreadDetail, BoardUrgency, Panel,
+        BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardLinkWidget, BoardMessage, BoardRequestedFile,
+        BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, Panel,
     };
     use crate::composition::{Composition, Shown};
     use crate::geometry::Cell;
@@ -673,11 +775,11 @@ mod tests {
         let composition = Composition { mode: Mode::Day, rule: Shown::Yes, band: Shown::Yes };
 
         // Execute
-        let (_shown, link_rect) = draw(&model, &look, &composition, &widget, area, &mut buf);
+        let drawn = draw(&model, &look, &composition, &widget, area, &mut buf);
         let shown = text(&buf);
 
         // Assert
-        let link = link_rect.expect("link");
+        let link = drawn.board_link.expect("link");
         let chip = &buf[(link.x + 1, link.y)];
         assert!(shown.contains(" board  1 unread"), "{shown}");
         assert_eq!((chip.symbol(), chip.bg), ("b", BAUHAUS_RED.color()));
@@ -726,12 +828,65 @@ mod tests {
         let shown = text(&buf);
 
         // Assert
+        let lines: Vec<&str> = shown.lines().collect();
         let marked: Vec<bool> = ["Approve Cargo.toml", "Already read"]
             .iter()
-            .map(|title| shown.lines().find(|line| line.contains(title)).is_some_and(|line| line.contains("unread ·")))
+            .map(|title| {
+                let row = lines.iter().position(|line| line.contains(title));
+                row.and_then(|row| lines.get(row + 1)).is_some_and(|under| under.contains("unread ·"))
+            })
             .collect();
         assert_eq!(marked, [true, false], "{shown}");
         assert!(shown.contains(" board  1 unread"), "{shown}");
+    }
+
+    #[test]
+    fn an_open_thread_shows_its_newest_replies_and_scrolls_back_to_its_oldest() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let messages = (1..=30)
+            .map(|n| BoardMessage {
+                id: format!("msg-{n}"),
+                parent_message_id: None,
+                author_id: "xarillian".to_owned(),
+                speaker: BoardSpeaker::Operator,
+                body: format!("reply number {n}"),
+                created_at: 0,
+            })
+            .collect();
+        model.open_thread = Some(BoardThreadDetail {
+            tags: Vec::new(),
+            id: "thr-1".to_owned(),
+            board_id: "general".to_owned(),
+            author_id: "aeon".to_owned(),
+            title: "Hello".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            last_activity_at: 0,
+            messages,
+            attachments: Vec::new(),
+        });
+        let area = Rect::new(0, 0, 100, 30);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+        let (mut newest, mut oldest) = (Buffer::empty(area), Buffer::empty(area));
+
+        // Execute
+        let drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut newest);
+        model.thread_back = drawn.thread_overflow;
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut oldest);
+
+        // Assert
+        let (newest, oldest) = (text(&newest), text(&oldest));
+        assert!(newest.contains("reply number 30") && !newest.contains("reply number 1 "), "{newest}");
+        assert!(newest.contains("↑ older"), "{newest}");
+        assert!(
+            oldest.contains("Hello") && oldest.contains("30 replies") && oldest.contains("reply number 1 "),
+            "{oldest}"
+        );
+        assert!(!oldest.contains("reply number 30"), "{oldest}");
     }
 
     #[test]
@@ -758,13 +913,14 @@ mod tests {
             body: String::new(),
             status: BoardStatus::Open,
             urgency: BoardUrgency::Normal,
+            last_activity_at: 0,
             messages: Vec::new(),
             attachments: Vec::new(),
         });
         let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut opened);
 
         // Assert
-        assert!(text(&feed).contains("#approval #ci · unread · 2r"), "{}", text(&feed));
+        assert!(text(&feed).contains("2 replies · 1 open · #approval #ci"), "{}", text(&feed));
         assert!(text(&opened).contains("acme-app · ldthmrgp · #approval #ci"), "{}", text(&opened));
     }
 
@@ -788,6 +944,7 @@ mod tests {
             body: String::new(),
             status: BoardStatus::Open,
             urgency: BoardUrgency::Normal,
+            last_activity_at: 0,
             messages: Vec::new(),
             attachments: vec![BoardAttachment {
                 id: "att-1".to_owned(),

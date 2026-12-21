@@ -70,12 +70,20 @@ impl BoardFeedItem {
     }
 }
 
+/// Who wrote a reply: the operator or an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardSpeaker {
+    Operator,
+    Agent,
+}
+
 /// Nested reply displayed inside an expanded thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardMessage {
     pub id: String,
     pub parent_message_id: Option<String>,
     pub author_id: String,
+    pub speaker: BoardSpeaker,
     pub body: String,
     pub created_at: u64,
 }
@@ -155,6 +163,8 @@ pub struct BoardThreadDetail {
     pub status: BoardStatus,
     pub urgency: BoardUrgency,
     pub tags: Vec<String>,
+    /// When anything last happened on the thread, so a newer feed row tells the interface to load it again.
+    pub last_activity_at: u64,
     pub messages: Vec<BoardMessage>,
     pub attachments: Vec<BoardAttachment>,
 }
