@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 capnp = { workspace = true }
 egregore-contracts-gen = { workspace = true }
+jiff = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

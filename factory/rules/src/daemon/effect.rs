@@ -13,8 +13,7 @@ use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause, stall_key}
 use crate::daemon::{CiRepairCandidate, DispatchPlan, WaitReason};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
-    Approval, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, MergeBasis, RepoId,
-    Stage,
+    Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId, Stage,
 };
 use crate::template::fill;
 
@@ -281,7 +280,7 @@ pub struct StageMove {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     RemoveWorktree {
-        worktree: ManagedWorktree,
+        worktree: Checkout,
         reason: CleanupReason,
         terminals: Vec<ClosedTerminal>,
     },
@@ -378,7 +377,7 @@ impl Intent {
     #[must_use]
     pub fn remove_worktree(
         repo: RepoId,
-        worktree: ManagedWorktree,
+        worktree: Checkout,
         reason: CleanupReason,
         terminals: Vec<ClosedTerminal>,
     ) -> Self {

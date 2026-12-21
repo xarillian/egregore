@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
+use egregore_contracts::time::rfc3339_utc;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
@@ -16,7 +17,6 @@ use egregore_factory_rules::ports::{
     AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome, SpecStore as _,
 };
 use egregore_factory_workflows::spec::{PendingSpecReview, SpecDesk, SpecReviewProject, pending_spec_reviews};
-use egregore_factory_workflows::time::epoch_secs_to_iso;
 use egregore_swarm_runtime::git::{commit_of, origin_url};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 
@@ -149,9 +149,9 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let agents = if reviews.is_empty() { Vec::new() } else { live_agents()? };
     let views = reviews
         .iter()
-        .map(|review| {
+        .map(|review| -> Result<SpecReviewView> {
             let stored = specs.latest_spec(&review.repo, &review.issue, Some(review.episode)).ok().flatten();
-            SpecReviewView {
+            Ok(SpecReviewView {
                 repo: review.repo.to_string(),
                 issue: review.issue.to_string(),
                 issue_url: None,
@@ -159,12 +159,12 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
                 revision: stored.map(|s| s.revision),
                 episode: review.episode,
                 agent: spec_agent(&agents, review),
-                requested_at: epoch_secs_to_iso(review.requested_at_epoch_secs),
-                closes_at: epoch_secs_to_iso(review.closes_at_epoch_secs),
+                requested_at: rfc3339_utc(review.requested_at_epoch_secs)?,
+                closes_at: rfc3339_utc(review.closes_at_epoch_secs)?,
                 seconds_left: review.closes_at_epoch_secs.saturating_sub(now),
-            }
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     print_pending(args.format, &ledger_path, &views)
 }
 

@@ -1,59 +1,27 @@
 //! Append-only attention and engagement event types.
 
-use egregore_contracts::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{BoardId, Seq, ThreadId};
+use crate::persisted::persisted_enum;
 
-/// Kind of operator interaction recorded in `attention_log`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EngagementKind {
-    FeedImpression,
-    ScrollSkip,
-    DwellSample,
-    ThreadOpened,
-    ReplySent,
-    ReactionSet,
-    ThreadDismissed,
-    ThreadSnoozed,
+persisted_enum! {
+    /// Kind of operator interaction recorded in `attention_log`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EngagementKind: "engagement kind" {
+        FeedImpression = "feed_impression",
+        ScrollSkip = "scroll_skip",
+        DwellSample = "dwell_sample",
+        ThreadOpened = "thread_opened",
+        ReplySent = "reply_sent",
+        ReactionSet = "reaction_set",
+        ThreadDismissed = "thread_dismissed",
+        ThreadSnoozed = "thread_snoozed",
+    }
 }
 
 impl EngagementKind {
-    /// Returns the persisted lowercase tag for this engagement event.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::FeedImpression => "feed_impression",
-            Self::ScrollSkip => "scroll_skip",
-            Self::DwellSample => "dwell_sample",
-            Self::ThreadOpened => "thread_opened",
-            Self::ReplySent => "reply_sent",
-            Self::ReactionSet => "reaction_set",
-            Self::ThreadDismissed => "thread_dismissed",
-            Self::ThreadSnoozed => "thread_snoozed",
-        }
-    }
-
-    /// Parses a persisted engagement event tag.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known engagement event.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "feed_impression" => Ok(Self::FeedImpression),
-            "scroll_skip" => Ok(Self::ScrollSkip),
-            "dwell_sample" => Ok(Self::DwellSample),
-            "thread_opened" => Ok(Self::ThreadOpened),
-            "reply_sent" => Ok(Self::ReplySent),
-            "reaction_set" => Ok(Self::ReactionSet),
-            "thread_dismissed" => Ok(Self::ThreadDismissed),
-            "thread_snoozed" => Ok(Self::ThreadSnoozed),
-            other => Err(Error::Validation(format!("unknown engagement kind `{other}`"))),
-        }
-    }
-
     /// Returns whether this event is high-frequency and eligible for batched writes and retention pruning.
     #[must_use]
     pub const fn is_high_frequency(self) -> bool {

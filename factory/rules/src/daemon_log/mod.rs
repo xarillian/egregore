@@ -381,6 +381,12 @@ pub enum DaemonEvent<'a> {
     StartupWarning {
         warning: &'a str,
     },
+    /// Herdr reported a terminal in a state egregore does not know, which counts as not busy. The daemon logs it once
+    /// per state and terminal, so an orchestrator can file an issue to teach egregore the state.
+    UnknownAgentState {
+        address: &'a str,
+        state: &'a str,
+    },
     /// A project's manifest changed between passes, and the daemon now runs the project by it.
     ManifestReloaded {
         repo: &'a RepoId,

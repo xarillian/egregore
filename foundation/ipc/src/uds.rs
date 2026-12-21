@@ -101,19 +101,11 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::net::UnixListener as StdUnixListener;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use egregore_contracts::error::Error;
+    use egregore_test_support::temp_socket_dir;
 
     use super::{PeerCredentials, PrivateUnixListener, verify_same_uid};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_socket_dir(label: &str) -> PathBuf {
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("eg-ipc-{label}-{}-{seq}", std::process::id()))
-    }
 
     #[test]
     fn verify_same_uid_accepts_matching_and_rejects_mismatched_uid() {
@@ -129,7 +121,7 @@ mod tests {
     #[tokio::test]
     async fn bind_sets_private_permissions_and_drop_removes_socket() {
         // Setup
-        let dir = temp_socket_dir("perms");
+        let dir = temp_socket_dir("ipc-perms");
         let sock = dir.join("test.sock");
 
         // Execute
@@ -155,7 +147,7 @@ mod tests {
     #[tokio::test]
     async fn bind_replaces_stale_socket_and_refuses_active_listener() {
         // Setup
-        let dir = temp_socket_dir("stale");
+        let dir = temp_socket_dir("ipc-stale");
         fs::create_dir_all(&dir).expect("create temp dir");
         let sock = dir.join("svc.sock");
         let active = StdUnixListener::bind(&sock).expect("bind active listener");

@@ -12,9 +12,8 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
+use support::TestResult;
 use support::{PlainBuilder, TempRepo, create_executable_script};
-
-type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// A checkout whose `.agents/guardrails` guards `.github/workflows/`, with a fake `hc` that logs every call.
 struct Lab {

@@ -24,6 +24,9 @@ use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::git::LocalGit;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 
+/// What an integration test returns, so its body can use `?` on any error.
+pub(crate) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 /// Test helper implementing [`egregore_factory_rules::daemon_log::DaemonLog`] over [`StructuredLogWriter`].
 pub(crate) type DaemonLogWriter<W> = TestDaemonLog<W>;
 

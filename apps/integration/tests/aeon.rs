@@ -383,7 +383,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
     let pre_ledger = SqliteLedger::open_in_memory().expect("pre ledger");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
-    test_swarm.set_model_cooldown("antigravity", "gemini-pro-orchestrator-neon", 50_000, "quota").expect("pre cool");
+    test_swarm.set_model_cooldown("antigravity", "gemini-pro-orchestrator-neon", 50_000).expect("pre cool");
     let pre_deps = DaemonDeps {
         worktrees: &LocalWorktreeManager,
         launcher: &pre_launcher,

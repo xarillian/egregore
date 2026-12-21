@@ -517,7 +517,7 @@ impl GitHubAdapter {
 /// Query naming comments updated at or after `since`, oldest first. GitHub filters `since` on update time, so callers
 /// still drop comments created earlier.
 fn created_since_query(since: u64) -> Result<String> {
-    let since = crate::http::encode_path_segment(&crate::http::format_rfc3339_utc(since)?);
+    let since = crate::http::encode_path_segment(&egregore_contracts::time::rfc3339_utc(since)?);
     Ok(format!("since={since}&sort=created&direction=asc"))
 }
 

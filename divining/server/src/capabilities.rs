@@ -18,10 +18,10 @@ use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 
 use crate::wire::{
-    RpcResult, capnp_err, from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, list_len,
-    read_board_scope, read_new_engagement, read_new_spec, read_new_thread_request, read_texts, read_weights, text_str,
-    write_board, write_detail, write_engagement, write_event, write_list, write_message, write_proposal, write_ranked,
-    write_spec, write_summary, write_verdict, write_weights,
+    from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, list_len, read_board_scope,
+    read_new_engagement, read_new_spec, read_new_thread_request, read_rank_weights, read_texts, text_str, write_board,
+    write_detail, write_engagement, write_event, write_list, write_message, write_proposal, write_rank_weights,
+    write_ranked, write_spec, write_summary, write_verdict,
 };
 use crate::worker::StoreHandle;
 
@@ -248,9 +248,9 @@ impl dc::divining_service::Server for DiviningServiceServer {
         mut results: dc::divining_service::BoardPosterResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let agent_raw = text_str(p.get_agent_id()?).rpc()?;
+        let agent_raw = text_str(p.get_agent_id()?)?;
         let pinned_agent = (!agent_raw.trim().is_empty()).then(|| agent_raw.trim().to_owned());
-        let board_scope = read_board_scope(p.get_board_scope()?).rpc()?;
+        let board_scope = read_board_scope(p.get_board_scope()?)?;
         let verdicts = if p.get_allow_verdicts() { VerdictPermission::Allowed } else { VerdictPermission::Denied };
         results.get().set_poster(board_poster_client(self.handle.clone(), pinned_agent, board_scope, verdicts));
         Ok(())
@@ -267,7 +267,7 @@ impl dc::divining_service::Server for DiviningServiceServer {
         } else {
             let mut set = BTreeSet::new();
             for item in allowed {
-                set.insert(ThreadId::parse(text_str(item?).rpc()?).rpc()?);
+                set.insert(ThreadId::parse(text_str(item?)?)?);
             }
             ThreadScope::Threads(set)
         };
@@ -317,11 +317,11 @@ impl dc::board_poster::Server for BoardPosterServer {
         params: dc::board_poster::PostThreadParams,
         mut results: dc::board_poster::PostThreadResults,
     ) -> capnp::Result<()> {
-        let mut req = read_new_thread_request(params.get()?.get_request()?).rpc()?;
+        let mut req = read_new_thread_request(params.get()?.get_request()?)?;
         if let Some(expected_board) = &self.board_scope
             && &req.board_id != expected_board
         {
-            return Err(capnp_err(&Error::Validation(format!(
+            return Err(capnp::Error::from(Error::Validation(format!(
                 "poster capability scoped to board `{expected_board}`, cannot post to `{}`",
                 req.board_id
             ))));
@@ -332,7 +332,7 @@ impl dc::board_poster::Server for BoardPosterServer {
         if let Some(role) = self.pinned_role {
             req.author_role = role;
         }
-        let detail = self.handle.post_thread(req).await.rpc()?;
+        let detail = self.handle.post_thread(req).await?;
         write_detail(results.get().init_thread(), &detail);
         Ok(())
     }
@@ -343,31 +343,30 @@ impl dc::board_poster::Server for BoardPosterServer {
         mut results: dc::board_poster::ReplyResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let thread_id = read_thread_id(p.get_thread_id()?).rpc()?;
+        let thread_id = read_thread_id(p.get_thread_id()?)?;
         if let Some(expected_board) = &self.board_scope {
-            let actual = self.handle.thread_board_id(thread_id.clone()).await.rpc()?;
+            let actual = self.handle.thread_board_id(thread_id.clone()).await?;
             if actual.as_ref() != Some(expected_board) {
-                return Err(capnp_err(&Error::Validation(format!(
+                return Err(capnp::Error::from(Error::Validation(format!(
                     "poster capability scoped to board `{expected_board}`, cannot reply on thread `{thread_id}`"
                 ))));
             }
         }
-        let parent_raw = text_str(p.get_parent_message_id()?).rpc()?;
-        let author_raw = text_str(p.get_author_id()?).rpc()?;
+        let parent_raw = text_str(p.get_parent_message_id()?)?;
+        let author_raw = text_str(p.get_author_id()?)?;
         let author_id = self.pinned_agent_id.clone().unwrap_or_else(|| author_raw.to_owned());
         let (msg, _seq) = self
             .handle
             .add_reply(NewReply {
                 id: None,
                 thread_id,
-                parent_message_id: (!parent_raw.is_empty()).then(|| MessageId::parse(parent_raw)).transpose().rpc()?,
+                parent_message_id: (!parent_raw.is_empty()).then(|| MessageId::parse(parent_raw)).transpose()?,
                 author_id,
                 author_role: self.pinned_role.unwrap_or(from_capnp_role(p.get_author_role()?)),
-                body: text_str(p.get_body()?).rpc()?.to_owned(),
+                body: text_str(p.get_body()?)?.to_owned(),
                 created_at: p.get_created_at(),
             })
-            .await
-            .rpc()?;
+            .await?;
         write_message(results.get().init_message(), &msg);
         Ok(())
     }
@@ -378,11 +377,11 @@ impl dc::board_poster::Server for BoardPosterServer {
         mut results: dc::board_poster::SetTagsResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let thread_id = read_thread_id(p.get_thread_id()?).rpc()?;
-        let actor_raw = text_str(p.get_actor_id()?).rpc()?;
+        let thread_id = read_thread_id(p.get_thread_id()?)?;
+        let actor_raw = text_str(p.get_actor_id()?)?;
         let actor_id = self.pinned_agent_id.clone().unwrap_or_else(|| actor_raw.to_owned());
-        let tags = read_texts(p.get_tags()?).rpc()?;
-        let summary = self.handle.set_tags(thread_id, actor_id, tags).await.rpc()?;
+        let tags = read_texts(p.get_tags()?)?;
+        let summary = self.handle.set_tags(thread_id, actor_id, tags).await?;
         write_summary(results.get().init_thread(), &summary);
         Ok(())
     }
@@ -393,26 +392,25 @@ impl dc::board_poster::Server for BoardPosterServer {
         mut results: dc::board_poster::SubmitVerdictResults,
     ) -> capnp::Result<()> {
         if self.verdicts == VerdictPermission::Denied {
-            return Err(capnp_err(&Error::Validation(
+            return Err(capnp::Error::from(Error::Validation(
                 "this BoardPoster capability is not permitted to submit verdicts".to_owned(),
             )));
         }
         let p = params.get()?;
-        let attachment_id = AttachmentId::parse(text_str(p.get_attachment_id()?).rpc()?).rpc()?;
+        let attachment_id = AttachmentId::parse(text_str(p.get_attachment_id()?)?)?;
         if let Some(expected_board) = &self.board_scope {
-            let tid =
-                self.handle.attachment_thread_id(attachment_id.clone()).await.rpc()?.ok_or_else(|| {
-                    capnp_err(&Error::Validation(format!("attachment `{attachment_id}` was not found")))
-                })?;
-            let actual = self.handle.thread_board_id(tid).await.rpc()?;
+            let tid = self.handle.attachment_thread_id(attachment_id.clone()).await?.ok_or_else(|| {
+                capnp::Error::from(Error::Validation(format!("attachment `{attachment_id}` was not found")))
+            })?;
+            let actual = self.handle.thread_board_id(tid).await?;
             if actual.as_ref() != Some(expected_board) {
-                return Err(capnp_err(&Error::Validation(format!(
+                return Err(capnp::Error::from(Error::Validation(format!(
                     "poster capability scoped to board `{expected_board}`, cannot resolve `{attachment_id}`"
                 ))));
             }
         }
-        let choice_raw = text_str(p.get_choice()?).rpc()?;
-        let actor_raw = text_str(p.get_actor_id()?).rpc()?;
+        let choice_raw = text_str(p.get_choice()?)?;
+        let actor_raw = text_str(p.get_actor_id()?)?;
         let resolved = self
             .handle
             .submit_verdict(NewVerdict {
@@ -421,12 +419,11 @@ impl dc::board_poster::Server for BoardPosterServer {
                 actor_role: self.pinned_role.unwrap_or(from_capnp_role(p.get_actor_role()?)),
                 verdict: from_capnp_verdict_kind(p.get_verdict()?),
                 choice: (!choice_raw.is_empty()).then(|| choice_raw.to_owned()),
-                note: text_str(p.get_note()?).rpc()?.to_owned(),
+                note: text_str(p.get_note()?)?.to_owned(),
                 message_id: None,
                 resolved_at: p.get_resolved_at(),
             })
-            .await
-            .rpc()?;
+            .await?;
         write_verdict(results.get().init_resolved(), &resolved);
         Ok(())
     }
@@ -436,11 +433,11 @@ impl dc::board_poster::Server for BoardPosterServer {
         params: dc::board_poster::SaveSpecParams,
         mut results: dc::board_poster::SaveSpecResults,
     ) -> capnp::Result<()> {
-        let mut req = read_new_spec(params.get()?.get_request()?).rpc()?;
+        let mut req = read_new_spec(params.get()?.get_request()?)?;
         if let Some(agent_id) = &self.pinned_agent_id {
             req.author_id.clone_from(agent_id);
         }
-        let saved = self.handle.save_spec(req).await.rpc()?;
+        let saved = self.handle.save_spec(req).await?;
         write_spec(results.get().init_spec(), &saved);
         Ok(())
     }
@@ -468,7 +465,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         _params: dc::board_reader::ListBoardsParams,
         mut results: dc::board_reader::ListBoardsResults,
     ) -> capnp::Result<()> {
-        let boards = self.handle.list_boards().await.rpc()?;
+        let boards = self.handle.list_boards().await?;
         write_list(results.get().init_boards(list_len(&boards)), &boards, write_board);
         Ok(())
     }
@@ -479,9 +476,9 @@ impl dc::board_reader::Server for BoardReaderServer {
         mut results: dc::board_reader::ListThreadsResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let board_id = read_board_scope(p.get_board_id()?).rpc()?;
+        let board_id = read_board_scope(p.get_board_id()?)?;
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
-        let threads = self.handle.list_threads(board_id, filter).await.rpc()?;
+        let threads = self.handle.list_threads(board_id, filter).await?;
         write_list(results.get().init_threads(list_len(&threads)), &threads, write_summary);
         Ok(())
     }
@@ -502,8 +499,8 @@ impl dc::board_reader::Server for BoardReaderServer {
         mut results: dc::board_reader::SearchThreadsResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let query = text_str(p.get_query()?).rpc()?.to_owned();
-        let threads = self.handle.search_threads(query, p.get_limit()).await.rpc()?;
+        let query = text_str(p.get_query()?)?.to_owned();
+        let threads = self.handle.search_threads(query, p.get_limit()).await?;
         write_list(results.get().init_threads(list_len(&threads)), &threads, write_summary);
         Ok(())
     }
@@ -513,8 +510,8 @@ impl dc::board_reader::Server for BoardReaderServer {
         params: dc::board_reader::GetSpecParams,
         mut results: dc::board_reader::GetSpecResults,
     ) -> capnp::Result<()> {
-        let spec_id = text_str(params.get()?.get_spec_id()?).rpc()?.to_owned();
-        let spec = self.handle.get_spec(spec_id).await.rpc()?;
+        let spec_id = text_str(params.get()?.get_spec_id()?)?.to_owned();
+        let spec = self.handle.get_spec(spec_id).await?;
         let mut res = results.get();
         res.set_found(spec.is_some());
         if let Some(spec) = &spec {
@@ -529,10 +526,10 @@ impl dc::board_reader::Server for BoardReaderServer {
         mut results: dc::board_reader::LatestSpecResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let repo = text_str(p.get_repo()?).rpc()?.to_owned();
-        let issue = text_str(p.get_issue()?).rpc()?.to_owned();
+        let repo = text_str(p.get_repo()?)?.to_owned();
+        let issue = text_str(p.get_issue()?)?.to_owned();
         let episode = p.get_has_episode().then_some(p.get_episode());
-        let spec = self.handle.latest_spec(repo, issue, episode).await.rpc()?;
+        let spec = self.handle.latest_spec(repo, issue, episode).await?;
         let mut res = results.get();
         res.set_found(spec.is_some());
         if let Some(spec) = &spec {
@@ -558,8 +555,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         let events: Vec<ThreadEvent> = self
             .handle
             .events_since(cursor, p.get_limit())
-            .await
-            .rpc()?
+            .await?
             .into_iter()
             .filter(|ev| self.scope.permits(&ev.thread_id))
             .collect();
@@ -578,7 +574,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
 
         // Subscribe before replaying so events committed during replay are not missed.
         let mut live_rx = self.handle.subscribe_events();
-        let replayed = self.handle.events_since(cursor, 0).await.rpc()?;
+        let replayed = self.handle.events_since(cursor, 0).await?;
         let mut last_seq = cursor.after_seq();
         for ev in replayed {
             if !self.scope.permits(&ev.thread_id) {
@@ -617,8 +613,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         let verdicts: Vec<AttachmentVerdict> = self
             .handle
             .verdicts_since(cursor, p.get_limit())
-            .await
-            .rpc()?
+            .await?
             .into_iter()
             .filter_map(|(thread_id, verdict)| self.scope.permits(&thread_id).then_some(verdict))
             .collect();
@@ -632,9 +627,9 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         _results: dc::thread_subscription::AckVerdictsResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let consumer = text_str(p.get_consumer()?).rpc()?.to_owned();
+        let consumer = text_str(p.get_consumer()?)?.to_owned();
         let seq = read_seq(p.get_seq()?);
-        self.handle.ack_verdicts(consumer, seq, 0).await.rpc()?;
+        self.handle.ack_verdicts(consumer, seq, 0).await?;
         Ok(())
     }
 }
@@ -672,21 +667,20 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         mut results: dc::feed_viewer::ReplyResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let thread_id = read_thread_id(p.get_thread_id()?).rpc()?;
-        let parent_raw = text_str(p.get_parent_message_id()?).rpc()?;
+        let thread_id = read_thread_id(p.get_thread_id()?)?;
+        let parent_raw = text_str(p.get_parent_message_id()?)?;
         let (msg, _seq) = self
             .handle
             .add_reply(NewReply {
                 id: None,
                 thread_id,
-                parent_message_id: (!parent_raw.is_empty()).then(|| MessageId::parse(parent_raw)).transpose().rpc()?,
-                author_id: text_str(p.get_author_id()?).rpc()?.to_owned(),
+                parent_message_id: (!parent_raw.is_empty()).then(|| MessageId::parse(parent_raw)).transpose()?,
+                author_id: text_str(p.get_author_id()?)?.to_owned(),
                 author_role: from_capnp_role(p.get_author_role()?),
-                body: text_str(p.get_body()?).rpc()?.to_owned(),
+                body: text_str(p.get_body()?)?.to_owned(),
                 created_at: p.get_created_at(),
             })
-            .await
-            .rpc()?;
+            .await?;
         write_message(results.get().init_message(), &msg);
         Ok(())
     }
@@ -697,21 +691,20 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         mut results: dc::feed_viewer::SubmitVerdictResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let choice_raw = text_str(p.get_choice()?).rpc()?;
+        let choice_raw = text_str(p.get_choice()?)?;
         let resolved = self
             .handle
             .submit_verdict(NewVerdict {
-                attachment_id: AttachmentId::parse(text_str(p.get_attachment_id()?).rpc()?).rpc()?,
-                actor_id: text_str(p.get_actor_id()?).rpc()?.to_owned(),
+                attachment_id: AttachmentId::parse(text_str(p.get_attachment_id()?)?)?,
+                actor_id: text_str(p.get_actor_id()?)?.to_owned(),
                 actor_role: from_capnp_role(p.get_actor_role()?),
                 verdict: from_capnp_verdict_kind(p.get_verdict()?),
                 choice: (!choice_raw.is_empty()).then(|| choice_raw.to_owned()),
-                note: text_str(p.get_note()?).rpc()?.to_owned(),
+                note: text_str(p.get_note()?)?.to_owned(),
                 message_id: None,
                 resolved_at: p.get_resolved_at(),
             })
-            .await
-            .rpc()?;
+            .await?;
         write_verdict(results.get().init_resolved(), &resolved);
         Ok(())
     }
@@ -722,13 +715,13 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         _results: dc::feed_viewer::SetReactionResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let tid_raw = text_str(p.get_thread_id()?).rpc()?;
-        let mid_raw = text_str(p.get_message_id()?).rpc()?;
+        let tid_raw = text_str(p.get_thread_id()?)?;
+        let mid_raw = text_str(p.get_message_id()?)?;
         let target = match (!tid_raw.is_empty(), !mid_raw.is_empty()) {
-            (true, false) => ReactionTarget::Thread(ThreadId::parse(tid_raw).rpc()?),
-            (false, true) => ReactionTarget::Message(MessageId::parse(mid_raw).rpc()?),
+            (true, false) => ReactionTarget::Thread(ThreadId::parse(tid_raw)?),
+            (false, true) => ReactionTarget::Message(MessageId::parse(mid_raw)?),
             _ => {
-                return Err(capnp_err(&Error::Validation(
+                return Err(capnp::Error::from(Error::Validation(
                     "reaction must target exactly one of threadId or messageId".to_owned(),
                 )));
             }
@@ -736,12 +729,11 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         self.handle
             .add_reaction(
                 target,
-                text_str(p.get_actor_id()?).rpc()?.to_owned(),
+                text_str(p.get_actor_id()?)?.to_owned(),
                 from_capnp_reaction_kind(p.get_kind()?),
                 p.get_created_at(),
             )
-            .await
-            .rpc()?;
+            .await?;
         Ok(())
     }
 
@@ -750,8 +742,8 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         params: dc::feed_viewer::RecordEngagementParams,
         mut results: dc::feed_viewer::RecordEngagementResults,
     ) -> capnp::Result<()> {
-        let events = params.get()?.get_events()?.iter().map(read_new_engagement).collect::<Result<_>>().rpc()?;
-        let last_seq = self.handle.record_engagement(events).await.rpc()?;
+        let events = params.get()?.get_events()?.iter().map(read_new_engagement).collect::<Result<_>>()?;
+        let last_seq = self.handle.record_engagement(events).await?;
         write_seq(results.get().init_last_seq(), last_seq);
         Ok(())
     }
@@ -761,7 +753,7 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         _params: dc::feed_viewer::ListProposalsParams,
         mut results: dc::feed_viewer::ListProposalsResults,
     ) -> capnp::Result<()> {
-        let proposals = self.handle.list_proposals().await.rpc()?;
+        let proposals = self.handle.list_proposals().await?;
         write_list(results.get().init_proposals(list_len(&proposals)), &proposals, write_proposal);
         Ok(())
     }
@@ -775,9 +767,8 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let decision = if p.get_approve() { ProposalDecision::Approve } else { ProposalDecision::Reject };
         let resolved = self
             .handle
-            .resolve_proposal(text_str(p.get_proposal_id()?).rpc()?.to_owned(), decision, p.get_resolved_at())
-            .await
-            .rpc()?;
+            .resolve_proposal(text_str(p.get_proposal_id()?)?.to_owned(), decision, p.get_resolved_at())
+            .await?;
         write_proposal(results.get().init_proposal(), &resolved);
         Ok(())
     }
@@ -787,8 +778,8 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         params: dc::feed_viewer::GetSpecParams,
         mut results: dc::feed_viewer::GetSpecResults,
     ) -> capnp::Result<()> {
-        let spec_id = text_str(params.get()?.get_spec_id()?).rpc()?.to_owned();
-        let spec = self.handle.get_spec(spec_id).await.rpc()?;
+        let spec_id = text_str(params.get()?.get_spec_id()?)?.to_owned();
+        let spec = self.handle.get_spec(spec_id).await?;
         let mut res = results.get();
         res.set_found(spec.is_some());
         if let Some(spec) = &spec {
@@ -803,16 +794,13 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         mut results: dc::feed_viewer::ReviseSpecResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let attachment_id = AttachmentId::parse(text_str(p.get_attachment_id()?).rpc()?).rpc()?;
-        let actor_id = text_str(p.get_actor_id()?).rpc()?.to_owned();
+        let attachment_id = AttachmentId::parse(text_str(p.get_attachment_id()?)?)?;
+        let actor_id = text_str(p.get_actor_id()?)?.to_owned();
         let actor_role = from_capnp_role(p.get_actor_role()?);
-        let body = text_str(p.get_body()?).rpc()?.to_owned();
-        let note = text_str(p.get_note()?).rpc()?.to_owned();
-        let (spec, resolved) = self
-            .handle
-            .revise_spec(attachment_id, actor_id, actor_role, body, note, p.get_resolved_at())
-            .await
-            .rpc()?;
+        let body = text_str(p.get_body()?)?.to_owned();
+        let note = text_str(p.get_note()?)?.to_owned();
+        let (spec, resolved) =
+            self.handle.revise_spec(attachment_id, actor_id, actor_role, body, note, p.get_resolved_at()).await?;
         let mut res = results.get();
         write_spec(res.reborrow().init_spec(), &spec);
         write_verdict(res.init_resolved(), &resolved);
@@ -832,7 +820,7 @@ impl dc::attention_log_reader::Server for AttentionLogReaderServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let cursor: Cursor = read_cursor(p.get_cursor()?);
-        let events = self.handle.read_attention_since(cursor, p.get_limit()).await.rpc()?;
+        let events = self.handle.read_attention_since(cursor, p.get_limit()).await?;
         write_list(results.get().init_events(list_len(&events)), &events, write_engagement);
         Ok(())
     }
@@ -843,9 +831,9 @@ impl dc::attention_log_reader::Server for AttentionLogReaderServer {
         _results: dc::attention_log_reader::AckCheckpointResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let consumer = text_str(p.get_consumer()?).rpc()?.to_owned();
+        let consumer = text_str(p.get_consumer()?)?.to_owned();
         let seq = read_seq(p.get_seq()?);
-        self.handle.ack_attention(consumer, seq, 0).await.rpc()?;
+        self.handle.ack_attention(consumer, seq, 0).await?;
         Ok(())
     }
 
@@ -854,13 +842,12 @@ impl dc::attention_log_reader::Server for AttentionLogReaderServer {
         params: dc::attention_log_reader::GetThreadMetadataParams,
         mut results: dc::attention_log_reader::GetThreadMetadataResults,
     ) -> capnp::Result<()> {
-        let tid = read_thread_id(params.get()?.get_thread_id()?).rpc()?;
+        let tid = read_thread_id(params.get()?.get_thread_id()?)?;
         let summary = self
             .handle
             .get_thread_summary(tid.clone())
-            .await
-            .rpc()?
-            .ok_or_else(|| capnp_err(&Error::Validation(format!("thread `{tid}` was not found"))))?;
+            .await?
+            .ok_or_else(|| capnp::Error::from(Error::Validation(format!("thread `{tid}` was not found"))))?;
         write_summary(results.get().init_summary(), &summary);
         Ok(())
     }
@@ -876,8 +863,8 @@ impl dc::rank_weight_proposer::Server for RankWeightProposerServer {
         _params: dc::rank_weight_proposer::ActiveWeightsParams,
         mut results: dc::rank_weight_proposer::ActiveWeightsResults,
     ) -> capnp::Result<()> {
-        let weights = self.handle.active_weights().await.rpc()?;
-        write_weights(results.get().init_weights(), &weights);
+        let weights = self.handle.active_weights().await?;
+        write_rank_weights(results.get().init_weights(), &weights);
         Ok(())
     }
 
@@ -890,14 +877,13 @@ impl dc::rank_weight_proposer::Server for RankWeightProposerServer {
         let proposal = self
             .handle
             .propose_weights(
-                text_str(p.get_proposer_id()?).rpc()?.to_owned(),
-                read_weights(p.get_weights()?),
-                text_str(p.get_rationale()?).rpc()?.to_owned(),
+                text_str(p.get_proposer_id()?)?.to_owned(),
+                read_rank_weights(p.get_weights()?),
+                text_str(p.get_rationale()?)?.to_owned(),
                 read_seq(p.get_based_on_seq()?),
                 p.get_created_at(),
             )
-            .await
-            .rpc()?;
+            .await?;
         write_proposal(results.get().init_proposal(), &proposal);
         Ok(())
     }
@@ -910,16 +896,15 @@ async fn ranked_feed(
     filter: ThreadFilter,
     now_epoch_secs: u64,
 ) -> capnp::Result<Vec<RankedThread>> {
-    let board_id = read_board_scope(board_raw).rpc()?;
-    handle.ranked_feed(board_id, filter, now_epoch_secs).await.rpc()
+    let board_id = read_board_scope(board_raw)?;
+    Ok(handle.ranked_feed(board_id, filter, now_epoch_secs).await?)
 }
 
 /// Returns the thread `raw` names, for `FeedViewer` and `BoardReader` alike, or fails when there is none.
 async fn find_thread(handle: &StoreHandle, raw: thread_id::Reader<'_>) -> capnp::Result<ThreadDetail> {
-    let tid = read_thread_id(raw).rpc()?;
+    let tid = read_thread_id(raw)?;
     handle
         .get_thread(tid.clone())
-        .await
-        .rpc()?
-        .ok_or_else(|| capnp_err(&Error::Validation(format!("thread `{tid}` was not found"))))
+        .await?
+        .ok_or_else(|| capnp::Error::from(Error::Validation(format!("thread `{tid}` was not found"))))
 }

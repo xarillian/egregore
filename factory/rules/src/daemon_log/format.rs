@@ -274,6 +274,10 @@ impl DaemonEvent<'_> {
             }
             Self::StartupStep { step, outcome } => format!("Startup {step}: {outcome}."),
             Self::StartupWarning { warning } => format!("Startup warning: {warning}"),
+            Self::UnknownAgentState { address, state } => format!(
+                "Herdr reports terminal {address} in state `{state}`, which egregore does not know, so it counts the \
+                 terminal as not busy."
+            ),
             Self::ManifestReloaded { repo, manifest } => {
                 format!("Reloaded the manifest of {repo} from {}.", manifest.display())
             }

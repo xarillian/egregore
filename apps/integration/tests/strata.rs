@@ -31,12 +31,11 @@ use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TestDaemonLog as DaemonLogWriter;
+use support::TestResult;
 use support::{MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 const MODEL: &str = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs";
 const SERVED_ID: &str = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
-
-type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// A scratch directory with a fake `serve` that counts its runs, a fake `pi` that lists a catalog file plus what its
 /// agent directory's `models.json` names, and a blind `pi` that lists only the catalog file.

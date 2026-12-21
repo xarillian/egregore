@@ -2,9 +2,11 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::declared_env::{existing_manifest_path, profile_skills};
 use egregore_factory_rules::BETTERLEAKS_MISSING;
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
@@ -14,9 +16,7 @@ use egregore_factory_rules::config::{
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
-use egregore_factory_rules::environment::{
-    AgentsConfig, RoleEnvironment, existing_manifest_path, missing_table_notice, role_skills,
-};
+use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, missing_table_notice};
 use egregore_factory_rules::guardrails::{covers, listed_patterns};
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::pickup::MISSING_PICKUP;
@@ -41,12 +41,33 @@ pub enum CheckStatus {
     Skip,
 }
 
+impl CheckStatus {
+    /// Returns the badge a doctor line opens with.
+    #[must_use]
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Warn => "WARN",
+            Self::Skip => "SKIP",
+            Self::Fail => "FAIL",
+        }
+    }
+}
+
 /// Single diagnostic finding produced by `egregore diagnose`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorFinding {
     pub check: String,
     pub status: CheckStatus,
     pub detail: String,
+}
+
+/// Writes the doctor line `[PASS] check                detail` that `egregore diagnose`, lints, and review triage
+/// all print, with the check name padded so the details line up.
+impl fmt::Display for DoctorFinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {:<20} {}", self.status.badge(), self.check, self.detail)
+    }
 }
 
 impl DoctorFinding {
@@ -135,11 +156,11 @@ fn check_agent_environment(repo_path: &Path, home: &Path, role: Role, declared: 
     }
     let mut problems: Vec<String> = declared
         .declared_paths()
-        .filter_map(|path| existing_manifest_path(path, role, Some(repo_path), home).err())
+        .filter_map(|path| existing_manifest_path(path, role.as_str(), Some(repo_path), home).err())
         .map(|err| err.to_string())
         .collect();
     if problems.is_empty()
-        && let Err(err) = role_skills(declared, role, Some(repo_path), home)
+        && let Err(err) = profile_skills(declared, role.as_str(), Some(repo_path), home)
     {
         problems.push(err.to_string());
     }

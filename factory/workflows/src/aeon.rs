@@ -143,7 +143,7 @@ pub fn ensure_aeon_running(
                 deps.check(
                     None,
                     "record aeon model cooldown",
-                    deps.runtime_state.set_model_cooldown(&spec.harness, &spec.model, cooldown_ends_at, &reason),
+                    deps.runtime_state.set_model_cooldown(&spec.harness, &spec.model, cooldown_ends_at),
                 )?;
                 deps.log.record(&DaemonEvent::AeonModelRateLimited {
                     harness: &spec.harness,

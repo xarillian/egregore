@@ -15,13 +15,12 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, WorktreeManager};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::pickup_fakes::{self, FakeIssue};
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, github_status_reply,
     write_standard_classifiers,
 };
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const ISSUE: u64 = 54;
 

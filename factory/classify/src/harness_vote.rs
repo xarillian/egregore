@@ -11,6 +11,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
 };
+use egregore_factory_rules::template::fill;
 
 /// Evaluates classifier rubrics using a local CLI agent (such as `claude -p`) with N-sample voting.
 #[derive(Debug, Clone)]
@@ -153,7 +154,7 @@ fn build_classification_prompt(request: &ClassificationRequest) -> Result<String
         }
     }
 
-    Ok(CLASSIFY_PROMPT_TEMPLATE.replace("{{questions}}", questions.trim_end()).replace("{{state_json}}", &state_json))
+    Ok(fill(CLASSIFY_PROMPT_TEMPLATE, &[("questions", questions.trim_end()), ("state_json", &state_json)]))
 }
 
 #[derive(Debug, Deserialize)]

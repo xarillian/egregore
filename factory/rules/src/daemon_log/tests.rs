@@ -1,7 +1,9 @@
 use crate::fingerprint::Fingerprint;
 use std::path::Path;
 
-use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep};
+use egregore_contracts::LogTone;
+
+use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep, verb_and_tone};
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
@@ -1130,4 +1132,18 @@ fn interface_lines_name_the_startup_step_and_the_warning() {
 
     // Assert
     assert_eq!(lines, ["Startup ledger: /l.db.", "Startup warning: no Discord token"]);
+}
+
+#[test]
+fn an_unknown_agent_state_names_the_terminal_and_the_state() {
+    let unknown = DaemonEvent::UnknownAgentState { address: "t7", state: "thinking" };
+
+    let line = describe(&unknown);
+
+    assert_eq!(
+        line,
+        "Herdr reports terminal t7 in state `thinking`, which egregore does not know, so it counts the terminal as not \
+         busy."
+    );
+    assert_eq!(verb_and_tone(&unknown), ("warning", LogTone::Warning));
 }

@@ -15,6 +15,7 @@ use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, IssueRetur
 use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, MirrorStore, ProjectMirrorState, RepoId};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
 };
@@ -45,8 +46,6 @@ const STATUSES: [(&str, &str); 5] = [
     ("S_review", "In review"),
     ("S_done", "Done"),
 ];
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Copy)]
 enum Forge {

@@ -18,6 +18,7 @@ use egregore_factory_rules::ports::{DaemonPollingState, HeldMessage, IssueId, Le
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_factory_workflows::status::collect_status;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
 };
@@ -27,8 +28,6 @@ const FAILED_AT: &str = "2026-12-04T11:40:00Z";
 const HEAD_SHA: &str = "sha-red-ci";
 const RUN_URL: &str = "https://github.com/acme/app/actions/runs/47";
 const REPAIR_BRANCH: &str = "egregore/issue-22";
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// acme/app with pull request #22 red past the repair delay and fingerprinted as factory work for issue #22, a fake
 /// forge listing `issues`, and a fake `hc` whose terminals a test sets.

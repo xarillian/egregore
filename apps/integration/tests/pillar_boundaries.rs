@@ -68,7 +68,7 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     let swarm_sock = dir.join("swarm.sock");
     let factory_sock = dir.join("factory.sock");
     let state = InMemorySwarmState::new();
-    state.set_harness_cooldown("claude", 500, "rate limit").expect("cooldown");
+    state.set_harness_cooldown("claude", 500).expect("cooldown");
     let hub = Arc::new(LogHub::new(32));
     hub.publish(LogRecord {
         seq: 0,

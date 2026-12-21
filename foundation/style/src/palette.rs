@@ -34,7 +34,7 @@ pub enum ModeChoice {
 impl ModeChoice {
     /// Resolves this choice to day or night using the terminal's reported background colour, defaulting to day.
     #[must_use]
-    pub fn resolve(self, background: Option<(u8, u8, u8)>) -> Mode {
+    pub fn resolve(self, background: Option<Rgb>) -> Mode {
         match self {
             Self::Day => Mode::Day,
             Self::Night => Mode::Night,
@@ -71,7 +71,7 @@ impl Mode {
 
     /// Picks the mode whose ground is closer to a terminal background of `rgb`.
     #[must_use]
-    pub fn closest_to(rgb: (u8, u8, u8)) -> Self {
+    pub fn closest_to(rgb: Rgb) -> Self {
         let luma = 299 * u32::from(rgb.0) + 587 * u32::from(rgb.1) + 114 * u32::from(rgb.2);
         if luma >= 128_000 { Self::Day } else { Self::Night }
     }
@@ -81,12 +81,12 @@ impl Mode {
 mod tests {
     use ratatui::style::Color;
 
-    use super::{BAUHAUS_RED, Mode, ModeChoice};
+    use super::{BAUHAUS_RED, Mode, ModeChoice, Rgb};
 
     #[test]
     fn a_light_background_picks_day_and_a_dark_one_picks_night() {
         // Setup
-        let (light, dark) = ((0xF5, 0xF2, 0xE8), (0x1A, 0x1A, 0x18));
+        let (light, dark) = (Rgb(0xF5, 0xF2, 0xE8), Rgb(0x1A, 0x1A, 0x18));
 
         // Execute
         let modes = (Mode::closest_to(light), Mode::closest_to(dark));
@@ -98,8 +98,8 @@ mod tests {
     #[test]
     fn mode_choice_resolves_explicit_modes_and_auto_with_or_without_background() {
         // Setup
-        let light = Some((0xF5, 0xF2, 0xE8));
-        let dark = Some((0x1A, 0x1A, 0x18));
+        let light = Some(Rgb(0xF5, 0xF2, 0xE8));
+        let dark = Some(Rgb(0x1A, 0x1A, 0x18));
 
         // Execute
         let resolved = (

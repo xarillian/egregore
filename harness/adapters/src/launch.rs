@@ -1,9 +1,9 @@
 //! Command lines that start each harness with its prompt or system context and its heading as the terminal title.
 
-use std::fs;
 use std::path::Path;
 
 use egregore_contracts::error::Result;
+use egregore_contracts::files::write_if_changed;
 use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
 use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind, shell_quote};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
@@ -128,20 +128,8 @@ fn push_flag_if_set(cmd: &mut Vec<String>, flag: &str, value: &str) {
 
 /// Writes the pi heading extension under `machine`'s state directory, unless the copy there already matches.
 fn install_pi_heading_extension(machine: &Machine) -> Result<&Path> {
-    write_if_changed(&machine.pi_heading_extension, PI_HEADING_EXTENSION)?;
+    write_if_changed(&machine.pi_heading_extension, PI_HEADING_EXTENSION, None)?;
     Ok(&machine.pi_heading_extension)
-}
-
-/// Writes `content` to `path`, creating its directory, unless the file there already holds it.
-fn write_if_changed(path: &Path, content: &str) -> Result<()> {
-    if fs::read_to_string(path).is_ok_and(|existing| existing == content) {
-        return Ok(());
-    }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(path, content)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -159,7 +147,7 @@ mod tests {
     use egregore_harness_env::identity::{AgentIdentityConfig, ServitorLaunch};
     use egregore_test_support::write_executable;
 
-    use super::{antigravity_command, build_command, claude_command, harness_command, pi_command, write_if_changed};
+    use super::{antigravity_command, build_command, claude_command, harness_command, pi_command};
     use crate::flag_value;
 
     fn bare() -> LaunchEnvironment {
@@ -330,21 +318,6 @@ mod tests {
 
         // Assert
         assert_eq!(String::from_utf8_lossy(&printed.expect("sh").stdout), heading);
-    }
-
-    #[test]
-    fn installing_the_pi_extension_creates_its_directory_and_replaces_a_stale_copy() {
-        // Setup
-        let dir = std::env::temp_dir().join(format!("egregore-pi-heading-{}", std::process::id()));
-        let path = dir.join("pi/heading.ts");
-
-        // Execute
-        write_if_changed(&path, "stale").expect("first install");
-        write_if_changed(&path, "current").expect("second install");
-
-        // Assert
-        assert_eq!(fs::read_to_string(&path).expect("installed"), "current");
-        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]

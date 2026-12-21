@@ -11,11 +11,10 @@ use egregore_factory_rules::error::Result as DomainResult;
 use egregore_factory_rules::ports::{IssueId, RepoId};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage, run_logged_issue_triage};
 use std::sync::Mutex;
+use support::TestResult;
 use support::{MockServer, RecordedRequest, TempRepo, github_status_moves, github_status_reply};
 
 const OPEN_QUESTION: &str = "## Description\n\nBounded work.\n\n## Open\n\n- Unsettled choice.";
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Collects the lines the daemon log would receive.
 #[derive(Default)]

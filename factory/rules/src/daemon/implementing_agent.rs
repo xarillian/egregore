@@ -33,13 +33,6 @@ pub(crate) fn classify_agents<'a>(
         .unwrap_or(ImplementingAgent::Absent)
 }
 
-/// Returns whether a terminal in `status_state` is actively working, as opposed to a plain shell, `idle`, `done`, or
-/// `error`.
-#[must_use]
-pub fn is_busy_status(status_state: &str) -> bool {
-    !matches!(status_state, "" | "idle" | "done" | "error")
-}
-
 /// Returns the checkout holding `cwd`. Linked worktrees under `.agents/worktrees/` sit inside the main checkout, so the
 /// deepest one wins.
 pub(crate) fn innermost_checkout<'a>(cwd: &Path, checkouts: &[&'a Checkout]) -> Option<&'a Checkout> {
@@ -51,7 +44,9 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{ImplementingAgent, classify_agents, is_busy_status};
+    use egregore_contracts::is_busy_status;
+
+    use super::{ImplementingAgent, classify_agents};
     use crate::ports::TerminalInfo;
 
     fn terminal(address: &str, status: &str) -> TerminalInfo {
@@ -95,15 +90,5 @@ mod tests {
     #[test]
     fn no_agent_is_absent() {
         assert_eq!(classify(&[]), ImplementingAgent::Absent);
-    }
-
-    #[test]
-    fn empty_idle_done_and_error_statuses_are_not_busy() {
-        for state in ["", "idle", "done", "error"] {
-            assert!(!is_busy_status(state), "expected `{state}` not to be busy");
-        }
-        for state in ["working", "thinking"] {
-            assert!(is_busy_status(state), "expected `{state}` to be busy");
-        }
     }
 }

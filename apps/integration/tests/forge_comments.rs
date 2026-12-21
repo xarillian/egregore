@@ -9,13 +9,12 @@ use egregore_factory_rules::ports::{
     CodeForge, CodeLocation, CommentKind, CommentTarget, ForgeComment, RepoId, WatchedTargets,
 };
 use support::MockServer;
+use support::TestResult;
 
 /// 2026-12-04T11:00:00Z.
 const SINCE: u64 = 1_796_382_000;
 const AFTER: &str = "2026-12-04T11:30:00Z";
 const BEFORE: &str = "2026-12-04T10:00:00Z";
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The fields a test reads off each comment: id, kind, target, author, write access, and location.
 type Seen = (u64, CommentKind, CommentTarget, String, bool, Option<CodeLocation>);

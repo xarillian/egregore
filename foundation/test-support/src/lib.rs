@@ -4,10 +4,21 @@
 
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
+
+/// Returns a directory path under the system temp directory that no other test in any running process gets, for a
+/// test to bind its Unix sockets in. Nothing is created. A Unix socket path holds about 100 bytes at most, so `label`
+/// should stay short.
+#[must_use]
+pub fn temp_socket_dir(label: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("eg-{label}-{}-{seq}", std::process::id()))
+}
 
 /// Writes `body` to `path` as an executable script, creating its directory.
 ///

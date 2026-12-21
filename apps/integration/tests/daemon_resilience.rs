@@ -304,14 +304,14 @@ impl SwarmRuntimeState for FaultySwarmState {
         }
         self.inner.is_harness_in_cooldown(harness, now_epoch_secs)
     }
-    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.inner.set_harness_cooldown(harness, until_epoch_secs, reason)
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
+        self.inner.set_harness_cooldown(harness, until_epoch_secs)
     }
     fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool> {
         self.inner.is_model_in_cooldown(harness, model, now_epoch_secs)
     }
-    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.inner.set_model_cooldown(harness, model, until_epoch_secs, reason)
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
+        self.inner.set_model_cooldown(harness, model, until_epoch_secs)
     }
 }
 
@@ -659,6 +659,50 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
 }
 
 #[test]
+fn an_unknown_herdr_state_is_warned_once_per_terminal_and_counts_as_not_busy() {
+    let cfg = DaemonConfig::parse("").expect("cfg");
+    let in_state = |address: &str, state: &str| TerminalInfo {
+        address: address.to_owned(),
+        status_state: state.to_owned(),
+        ..active_terminal()
+    };
+    let wt_mgr = LocalWorktreeManager;
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let launcher = FaultyLauncher::new(vec![Ok(vec![in_state("t-odd", "thinking"), in_state("t-new", "pondering")])]);
+    let log = RecordingLog::new();
+    let swarm = egregore_swarm_core::InMemorySwarmState::new();
+    let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        runtime_state: &swarm,
+        mirrors: &mirrors,
+        specs: support::spec_store::empty_specs(),
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let mut inhibitor = FakeInhibitor::held();
+
+    run_passes(&cfg, &[], &deps, &mut inhibitor, 3, |_| {}, || None);
+
+    let messages = log.messages();
+    let warnings: Vec<&String> = messages.iter().filter(|m| m.contains("which egregore does not know")).collect();
+    assert_eq!(
+        warnings,
+        [
+            "Herdr reports terminal t-odd in state `thinking`, which egregore does not know, so it counts the terminal \
+             as not busy.",
+            "Herdr reports terminal t-new in state `pondering`, which egregore does not know, so it counts the terminal \
+             as not busy.",
+        ],
+        "{messages:?}"
+    );
+    assert_eq!(messages.iter().filter(|m| m.starts_with("Pass complete in ")).count(), 3, "{messages:?}");
+    assert!(!inhibitor.is_active(), "agents in unknown states keep no machine awake");
+}
+
+#[test]
 fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
     let cfg = DaemonConfig::parse("[digest]\nenabled = true\nhour = 8\nto = \"dev@example.com\"\n").expect("cfg");
     let wt_mgr = LocalWorktreeManager;
@@ -878,7 +922,7 @@ fn wait_for_next_pass_counts_unreadable_cooldown_as_cooling_and_wakes_when_it_en
     let cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
     // Call 1 is the read before the wait; call 2, on the first poll, fails.
     let swarm = FaultySwarmState::new(Some(2));
-    swarm.set_harness_cooldown("claude", 1_045, "429").expect("set cooldown");
+    swarm.set_harness_cooldown("claude", 1_045).expect("set cooldown");
     let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let mut inhibitor = FakeInhibitor::idle();
     let now_secs = AtomicU64::new(1_000);

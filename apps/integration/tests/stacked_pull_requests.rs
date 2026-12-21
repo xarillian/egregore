@@ -20,6 +20,7 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
     written_field,
@@ -29,8 +30,6 @@ const NOW: u64 = 1_796_385_600;
 const MERGE_SHA: &str = "abc123";
 const STACKED_BRANCH: &str = "egregore/issue-105";
 const RECORDED_BASE: &str = "egregore/issue-87";
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// What the fake forge reports: whether #87 under #105 has merged, which branch #105 targets, the body of #105, and
 /// whether another pull request sits open on `egregore/issue-90`, a branch whose pull request lookup fails.

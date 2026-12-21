@@ -15,6 +15,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
 };
@@ -25,8 +26,6 @@ const TRIAGE_RUN: &str = "https://github.com/acme/app/actions/runs/9";
 
 /// Review triage status the fake forge reports on the pull request's head, shared with the mock server.
 type TriageStatus = Arc<Mutex<serde_json::Value>>;
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A project with open pull request #106 for issue 106, its worktree, a fake forge, and a fake `hc` whose terminals a
 /// test sets. The ledger holds issue 106's fingerprint and the pull request's body carries it.

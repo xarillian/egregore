@@ -134,10 +134,25 @@ impl AgentCounts {
     }
 }
 
-/// Returns whether a terminal status string indicates active work.
+/// Herdr's agent states in which the agent is mid-turn: `working`, or `blocked` on a permission, question, or sign-in
+/// prompt.
+const BUSY_STATES: [&str; 2] = ["working", "blocked"];
+
+/// Herdr's agent states in which the agent rests, plus `""` for a terminal whose program never reported a state, such
+/// as a plain shell.
+const RESTING_STATES: [&str; 4] = ["", "idle", "done", "error"];
+
+/// Returns whether a terminal in Herdr state `state` is mid-turn. A state Herdr does not document counts as resting.
 #[must_use]
 pub fn is_busy_status(state: &str) -> bool {
-    matches!(state, "working" | "running" | "busy")
+    BUSY_STATES.contains(&state)
+}
+
+/// Returns whether `state` is one of the agent states Herdr documents (`hc schema`), or the empty state of a terminal
+/// whose program never reported one.
+#[must_use]
+pub fn is_known_status(state: &str) -> bool {
+    BUSY_STATES.contains(&state) || RESTING_STATES.contains(&state)
 }
 
 /// Returns whether `terminal` is the long-lived aeon (or legacy `demiurge`) terminal.
@@ -363,9 +378,6 @@ pub struct Checkout {
     pub fingerprint: Option<Fingerprint>,
 }
 
-/// Alias kept for mirror and reconciler call sites that refer to a branch checkout as a managed worktree.
-pub type ManagedWorktree = Checkout;
-
 /// Git worktree lifecycle manager port.
 pub trait WorktreeManager: Sync {
     /// Lists worktrees currently checked out under `<repo_path>/.agents/worktrees/`.
@@ -529,12 +541,12 @@ pub trait SwarmRuntimeState: Sync {
     /// Returns an error if the backing store or RPC fails.
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool>;
 
-    /// Places `harness` into cooldown until `until_epoch_secs` with `reason`.
+    /// Places `harness` into cooldown until `until_epoch_secs`.
     ///
     /// # Errors
     ///
     /// Returns an error if the backing store or RPC fails.
-    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()>;
 
     /// Returns whether `(harness, model)` is currently in cooldown at `now_epoch_secs`.
     ///
@@ -543,10 +555,33 @@ pub trait SwarmRuntimeState: Sync {
     /// Returns an error if the backing store or RPC fails.
     fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool>;
 
-    /// Places `(harness, model)` into cooldown until `until_epoch_secs` with `reason`.
+    /// Places `(harness, model)` into cooldown until `until_epoch_secs`.
     ///
     /// # Errors
     ///
     /// Returns an error if the backing store or RPC fails.
-    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_busy_status, is_known_status};
+
+    #[test]
+    fn working_and_blocked_agents_are_busy_and_resting_ones_are_not() {
+        let busy = ["working", "blocked"].map(is_busy_status);
+        let resting = ["", "idle", "done", "error"].map(is_busy_status);
+
+        assert_eq!(busy, [true, true]);
+        assert_eq!(resting, [false; 4]);
+    }
+
+    #[test]
+    fn a_state_herdr_does_not_document_is_unknown_and_not_busy() {
+        let thinking = ("thinking", is_known_status("thinking"), is_busy_status("thinking"));
+        let blocked = ("blocked", is_known_status("blocked"), is_busy_status("blocked"));
+
+        assert_eq!(thinking, ("thinking", false, false));
+        assert_eq!(blocked, ("blocked", true, true));
+    }
 }

@@ -1,6 +1,7 @@
 //! The factory as a controller the swarm supervision loop hosts. A tick is one best-effort pass over the projects. A
 //! rest waits for the next pass and wakes early when a slot frees or a harness cooldown ends.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::Write;
 use std::path::Path;
@@ -15,8 +16,8 @@ use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor};
 
 use super::mirror::LIST_TERMINALS;
 use super::{
-    DaemonDeps, PassContext, ProjectRoster, ReadPolicy, WaitOptions, count_active_runs, pass_closing, regina_hour,
-    run_pass, update_sleep_inhibitor, wait_for_next_pass,
+    DaemonDeps, PassContext, ProjectRoster, ReadPolicy, UnknownAgentState, WaitOptions, count_active_runs,
+    pass_closing, regina_hour, run_pass, update_sleep_inhibitor, wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
 
@@ -41,6 +42,8 @@ pub struct FactoryController<'a, N, D, W> {
     options: ControllerOptions<N, D, W>,
     /// Agent runs active after the last pass. A rest wakes early when one of them ends.
     active_runs: usize,
+    /// Unknown Herdr states already logged, so each terminal's warning appears once rather than every pass.
+    warned_states: BTreeSet<UnknownAgentState>,
 }
 
 impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
@@ -70,7 +73,7 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
         context: &'a PassContext<'a>,
         options: ControllerOptions<N, D, W>,
     ) -> Self {
-        Self { config, projects, deps, context, options, active_runs: 0 }
+        Self { config, projects, deps, context, options, active_runs: 0, warned_states: BTreeSet::new() }
     }
 }
 
@@ -81,7 +84,7 @@ where
     W: Write,
 {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
-        let Self { config, projects, deps, context, options, .. } = self;
+        let Self { config, projects, deps, context, options, warned_states, .. } = self;
         projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
         let handles = projects.handles();
         let started_at = (options.now_epoch_secs)();
@@ -92,6 +95,11 @@ where
         let outcome = run_pass(config, &handles, &pass_deps, hour, started_at, &pass_context);
         let active_runs = match &outcome {
             Ok(summary) => {
+                for unknown in &summary.unknown_states {
+                    if warned_states.insert(unknown.clone()) {
+                        record_or_stderr(deps.log, &mut options.stderr, &unknown.event());
+                    }
+                }
                 if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {
                     log_loop_failure(deps.log, &mut options.stderr, "hold sleep inhibitor", &err);
                 }

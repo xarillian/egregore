@@ -30,6 +30,7 @@ use egregore_factory_rules::triage::summary::{ReviewClassifierSummary, ReviewJud
 use super::{classified_issue, record_verdict};
 
 use crate::change::{WorkingChange, working_change};
+use crate::diagnose::{CheckStatus, DoctorFinding};
 use crate::lint::{judge_lints, lints_need_a_model};
 use crate::merge_rule::REVIEW_TRIAGE;
 
@@ -203,8 +204,8 @@ const LINT_PREFIX: &str = "lint:";
 /// Renders a lint or review classifier's score as a doctor-style line showing its top choice and the probability mass
 /// on its passing (`merges_on`) choices.
 pub(crate) fn score_line(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
-    let status = if score.allowed { "PASS" } else { "FAIL" };
-    format!("[{status}] {:<20} {}", score.name, score_detail(score, floor))
+    let status = if score.allowed { CheckStatus::Pass } else { CheckStatus::Fail };
+    DoctorFinding { check: score.name.clone(), status, detail: score_detail(score, floor) }.to_string()
 }
 
 fn score_detail(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
@@ -214,7 +215,7 @@ fn score_detail(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
 
 fn hold_line(reason: &HoldReason) -> String {
     let findings = if reason.findings.is_empty() { String::new() } else { format!(": {}", reason.findings.join(", ")) };
-    format!("[FAIL] {FIXED_RULES:<20} {}{findings}", reason.reason)
+    DoctorFinding::fail(FIXED_RULES, format!("{}{findings}", reason.reason)).to_string()
 }
 
 /// Evaluates a pull request for maintainer sign-off, deterministic rules, review classifiers, and lints.

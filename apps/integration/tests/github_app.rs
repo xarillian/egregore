@@ -10,9 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use egregore_factory_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_factory_rules::daemon::GitHubAppConfig;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
+use support::TestResult;
 use support::{MockServer, RecordedRequest, TempRepo};
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const APP_ID: u64 = 6_126_230;
 const INSTALLATION_ID: u64 = 190_686_069;

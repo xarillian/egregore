@@ -11,6 +11,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SpecReviewOutcome, SpecStore as _};
 use egregore_factory_workflows::spec::SpecDesk;
+use support::TestResult;
 use support::spec_store::MemorySpecStore;
 use support::{MockServer, TempRepo, daemon_log_in, written_field};
 
@@ -18,8 +19,6 @@ const DESCRIPTION: &str = "# Description\n\nCount a text's characters.\n\n# Acce
 const LEGACY_SPEC_DESCRIPTION: &str = "# Description\n\nCount a text's characters.\n\n# Acceptance Criteria\n\n- AC1: it counts.\n\n<details><summary>Spec</summary>\n\n<!-- egregore:spec -->\n\nLegacy AC99 plan.\n\n<!-- /egregore:spec -->\n\n</details>\n";
 const DAY_ONE: u64 = 1_700_000_000; // 2023-11-14
 const DAY_TWO: u64 = DAY_ONE + 86_400;
-
-type TestResult = Result<(), Box<dyn Error>>;
 
 /// A project checkout with a linked worktree and a GitHub issue 21 served by a mock.
 struct Desk {

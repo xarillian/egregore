@@ -2,11 +2,10 @@
 
 use std::fmt;
 
+use egregore_contracts::time::rfc3339_utc;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{DigestEmail, DigestSnapshot, EmailSender, LedgerStore};
-
-use crate::time::epoch_secs_to_iso;
 
 /// Resolved email transport and addresses for sending a morning digest.
 pub struct DigestDelivery {
@@ -39,7 +38,7 @@ pub fn send_due_digest(
     if !config.digest.enabled || config.digest.hour != Some(regina_hour) {
         return Ok(None);
     }
-    let now_iso = epoch_secs_to_iso(now_epoch_secs);
+    let now_iso = rfc3339_utc(now_epoch_secs)?;
     let today = now_iso.get(..10).unwrap_or("");
     if ledger.last_digest_cursor()?.as_deref().and_then(|s| s.get(..10)) == Some(today) {
         return Ok(None);

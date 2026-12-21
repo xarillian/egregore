@@ -14,8 +14,8 @@ use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
 use crate::ports::{
     AgentLaunchSpec, AgentWork, Checkout, CiFailure, CiSummary, ClosedPullRequest, HeadCi, IssueId, LabelActor,
-    LabelChangeKind, ManagedWorktree, Mergeability, ObservedPr, OpenPullRequest, ProjectMirrorState,
-    PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
+    LabelChangeKind, Mergeability, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
+    StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
 };
 
 fn repo(slug: &str) -> RepoId {
@@ -471,7 +471,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             open_prs: Observed::Fresh(Vec::new()),
             closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(vec![WorktreeState {
-                worktree: ManagedWorktree {
+                worktree: Checkout {
                     path: wt_path.clone(),
                     branch: "egregore/1".to_owned(),
                     head: "abc".to_owned(),

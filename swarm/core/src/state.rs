@@ -12,8 +12,10 @@ struct Inner {
     polling: DaemonPollingState,
     activity: Vec<ActivityMark>,
     mailbox: Mailbox,
-    harness_cooldowns: BTreeMap<String, (u64, String)>,
-    model_cooldowns: BTreeMap<(String, String), (u64, String)>,
+    /// When each harness leaves cooldown, in epoch seconds.
+    harness_cooldowns: BTreeMap<String, u64>,
+    /// When each `(harness, model)` leaves cooldown, in epoch seconds.
+    model_cooldowns: BTreeMap<(String, String), u64>,
 }
 
 /// Thread-safe in-memory store holding ephemeral swarm state served over Cap'n Proto RPC.
@@ -75,11 +77,11 @@ impl SwarmRuntimeState for InMemorySwarmState {
     }
 
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
-        Ok(self.lock()?.harness_cooldowns.get(harness).is_some_and(|(until, _)| *until > now_epoch_secs))
+        Ok(self.lock()?.harness_cooldowns.get(harness).is_some_and(|until| *until > now_epoch_secs))
     }
 
-    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.lock()?.harness_cooldowns.insert(harness.to_owned(), (until_epoch_secs, reason.to_owned()));
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
+        self.lock()?.harness_cooldowns.insert(harness.to_owned(), until_epoch_secs);
         Ok(())
     }
 
@@ -88,13 +90,11 @@ impl SwarmRuntimeState for InMemorySwarmState {
             .lock()?
             .model_cooldowns
             .get(&(harness.to_owned(), model.to_owned()))
-            .is_some_and(|(until, _)| *until > now_epoch_secs))
+            .is_some_and(|until| *until > now_epoch_secs))
     }
 
-    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.lock()?
-            .model_cooldowns
-            .insert((harness.to_owned(), model.to_owned()), (until_epoch_secs, reason.to_owned()));
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
+        self.lock()?.model_cooldowns.insert((harness.to_owned(), model.to_owned()), until_epoch_secs);
         Ok(())
     }
 }
@@ -121,8 +121,8 @@ mod tests {
 
         // Execute
         state.save_agent_activity(std::slice::from_ref(&mark)).expect("save activity");
-        state.set_harness_cooldown("claude", 200, "429").expect("harness cooldown");
-        state.set_model_cooldown("pi", "local", 300, "limit").expect("model cooldown");
+        state.set_harness_cooldown("claude", 200).expect("harness cooldown");
+        state.set_model_cooldown("pi", "local", 300).expect("model cooldown");
         state.replace_held_messages(&repo, std::slice::from_ref(&held), 50).expect("hold");
         state.set_polling_state(DaemonPollingState::Paused).expect("pause");
 

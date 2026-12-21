@@ -125,22 +125,14 @@ where
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use capnp::capability::Rc;
     use egregore_contracts::ipc_capnp::{ping, scoped_ping};
+    use egregore_test_support::temp_socket_dir;
     use tokio::task::LocalSet;
 
     use super::{connect_duplex, connect_uds, spawn_uds_server};
     use crate::uds::PrivateUnixListener;
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_socket_dir(label: &str) -> PathBuf {
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("eg-rpc-{label}-{}-{seq}", std::process::id()))
-    }
 
     struct PingImpl;
 
@@ -209,7 +201,7 @@ mod tests {
     #[tokio::test]
     async fn uds_ping_and_capability_delegation_on_local_set() {
         // Setup
-        let dir = temp_socket_dir("uds");
+        let dir = temp_socket_dir("rpc-uds");
         let sock = dir.join("ping.sock");
         let local = LocalSet::new();
 

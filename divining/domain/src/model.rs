@@ -1,127 +1,47 @@
 //! Core board, thread, message, and mutation request types for `divining`.
 
-use egregore_contracts::error::{Error, Result};
 use egregore_contracts::operator_name;
 use serde::{Deserialize, Serialize};
 
 use crate::attachment::{AttachmentKind, AttachmentPayload, VerdictKind};
 use crate::ids::{AttachmentId, BoardId, MessageId, ThreadId};
+use crate::persisted::persisted_enum;
 
-/// Role of the actor posting a thread, reply, or verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthorRole {
-    Servitor,
-    Aeon,
-    Operator,
-    Swarm,
-    Factory,
-    Bridge,
-    System,
-}
-
-impl AuthorRole {
-    /// Returns the persisted lowercase name for this role.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Servitor => "servitor",
-            Self::Aeon => "aeon",
-            Self::Operator => "operator",
-            Self::Swarm => "swarm",
-            Self::Factory => "factory",
-            Self::Bridge => "bridge",
-            Self::System => "system",
-        }
-    }
-
-    /// Parses a persisted role name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known role.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "servitor" => Ok(Self::Servitor),
-            "aeon" => Ok(Self::Aeon),
-            "operator" => Ok(Self::Operator),
-            "swarm" => Ok(Self::Swarm),
-            "factory" => Ok(Self::Factory),
-            "bridge" => Ok(Self::Bridge),
-            "system" => Ok(Self::System),
-            other => Err(Error::Validation(format!("unknown author role `{other}`"))),
-        }
+persisted_enum! {
+    /// Role of the actor posting a thread, reply, or verdict.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AuthorRole: "author role" {
+        Servitor = "servitor",
+        Aeon = "aeon",
+        Operator = "operator",
+        Swarm = "swarm",
+        Factory = "factory",
+        Bridge = "bridge",
+        System = "system",
     }
 }
 
-/// Lifecycle state of a thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadStatus {
-    Open,
-    Resolved,
-    Archived,
-}
-
-impl ThreadStatus {
-    /// Returns the persisted lowercase name for this status.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Resolved => "resolved",
-            Self::Archived => "archived",
-        }
-    }
-
-    /// Parses a persisted thread status.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known status.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "open" => Ok(Self::Open),
-            "resolved" => Ok(Self::Resolved),
-            "archived" => Ok(Self::Archived),
-            other => Err(Error::Validation(format!("unknown thread status `{other}`"))),
-        }
+persisted_enum! {
+    /// Lifecycle state of a thread.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ThreadStatus: "thread status" {
+        Open = "open",
+        Resolved = "resolved",
+        Archived = "archived",
     }
 }
 
-/// Explicit urgency marker on a thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Urgency {
-    #[default]
-    Normal,
-    Blocking,
-    Urgent,
-}
-
-impl Urgency {
-    /// Returns the persisted lowercase name for this urgency level.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Normal => "normal",
-            Self::Blocking => "blocking",
-            Self::Urgent => "urgent",
-        }
-    }
-
-    /// Parses a persisted urgency level.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known urgency.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "normal" => Ok(Self::Normal),
-            "blocking" => Ok(Self::Blocking),
-            "urgent" => Ok(Self::Urgent),
-            other => Err(Error::Validation(format!("unknown urgency `{other}`"))),
-        }
+persisted_enum! {
+    /// Explicit urgency marker on a thread.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Urgency: "urgency" {
+        #[default]
+        Normal = "normal",
+        Blocking = "blocking",
+        Urgent = "urgent",
     }
 }
 

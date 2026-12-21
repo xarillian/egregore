@@ -1,51 +1,21 @@
 //! Thread and message reactions backed by mutually exclusive foreign keys in SQLite.
 
-use egregore_contracts::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{MessageId, ThreadId};
+use crate::persisted::persisted_enum;
 
-/// Kind of reaction an actor applies to a thread or message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReactionKind {
-    Upvote,
-    Downvote,
-    Pin,
-    Bookmark,
-    Dismiss,
-    Snooze,
-}
-
-impl ReactionKind {
-    /// Returns the persisted lowercase name for this reaction kind.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Upvote => "upvote",
-            Self::Downvote => "downvote",
-            Self::Pin => "pin",
-            Self::Bookmark => "bookmark",
-            Self::Dismiss => "dismiss",
-            Self::Snooze => "snooze",
-        }
-    }
-
-    /// Parses a persisted reaction kind.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known reaction kind.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "upvote" => Ok(Self::Upvote),
-            "downvote" => Ok(Self::Downvote),
-            "pin" => Ok(Self::Pin),
-            "bookmark" => Ok(Self::Bookmark),
-            "dismiss" => Ok(Self::Dismiss),
-            "snooze" => Ok(Self::Snooze),
-            other => Err(Error::Validation(format!("unknown reaction kind `{other}`"))),
-        }
+persisted_enum! {
+    /// Kind of reaction an actor applies to a thread or message.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ReactionKind: "reaction kind" {
+        Upvote = "upvote",
+        Downvote = "downvote",
+        Pin = "pin",
+        Bookmark = "bookmark",
+        Dismiss = "dismiss",
+        Snooze = "snooze",
     }
 }
 

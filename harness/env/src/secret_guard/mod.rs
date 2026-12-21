@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use egregore_betterleaks::ScanError;
 pub use egregore_contracts::{BETTERLEAKS_MISSING, HookVerdict, ScanFailure};
-use egregore_harness_core::HarnessKind;
+use egregore_harness_core::{HarnessKind, antigravity};
 
 const REFUSED: &str = "Refused by the secret guard";
 
@@ -121,13 +121,20 @@ impl ToolCall {
     /// Returns why the payload cannot be read: it names no tool, or a shell call carries no command.
     pub fn from_hook_payload(harness: HarnessKind, payload: &Value) -> Result<Self, String> {
         let (tool, input, command_key, cwd) = match harness {
-            HarnessKind::Claude | HarnessKind::Pi => {
-                (payload.get("tool_name"), payload.get("tool_input"), "command", payload.get("cwd"))
-            }
+            HarnessKind::Claude | HarnessKind::Pi => (
+                payload.get("tool_name"),
+                payload.get("tool_input"),
+                "command",
+                payload.get("cwd").and_then(Value::as_str).filter(|dir| !dir.is_empty()),
+            ),
             HarnessKind::Antigravity => {
                 let call = payload.get("toolCall");
-                let cwd = payload.get("cwd").or_else(|| payload.get("workspacePaths").and_then(|paths| paths.get(0)));
-                (call.and_then(|c| c.get("name")), call.and_then(|c| c.get("args")), "CommandLine", cwd)
+                (
+                    call.and_then(|c| c.get("name")),
+                    call.and_then(|c| c.get("args")),
+                    "CommandLine",
+                    antigravity::hook_cwd(payload),
+                )
             }
         };
         let tool = tool.and_then(Value::as_str).filter(|name| !name.is_empty()).ok_or("the payload names no tool")?;
@@ -138,7 +145,7 @@ impl ToolCall {
         } else {
             ToolInput::Text(string_leaves(input).join("\n"))
         };
-        let cwd = cwd.and_then(Value::as_str).filter(|dir| !dir.is_empty()).unwrap_or(".");
+        let cwd = cwd.unwrap_or(".");
         Ok(Self { tool: tool.to_owned(), input, cwd: PathBuf::from(cwd) })
     }
 

@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_harness_core::antigravity;
 use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
 
 use super::{str_at, text_event, tokens_at};
@@ -12,11 +13,7 @@ pub fn from_hook(payload: &serde_json::Value) -> HookSession {
     let session_id = str_at(payload, "conversationId").to_owned();
     let raw_transcript = str_at(payload, "transcriptPath");
     let transcript = expand_tilde(raw_transcript);
-    let cwd = payload
-        .get("cwd")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| payload.get("workspacePaths").and_then(|v| v.get(0)).and_then(serde_json::Value::as_str))
+    let cwd = antigravity::hook_cwd(payload)
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."));

@@ -22,6 +22,7 @@ use crate::recall::{
     record_event_read, supersedes,
 };
 use crate::time::{format_date, iso_days_ago, iso_offset_days, now_epoch_secs, now_iso};
+use egregore_contracts::time::rfc3339_utc;
 use egregore_harness_adapters::transcript::{self, antigravity};
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::transcript::ActiveEnvSession;
@@ -314,7 +315,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let masker = BetterleaksMasker::new();
             let scope = if everywhere { EVERYWHERE.to_owned() } else { current_project()? };
             let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
+            let iso = rfc3339_utc(epoch)?;
             let session = active_session();
             let written = write_note(
                 &mut conn,
@@ -424,7 +425,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Pin { id, expires } => {
             let conn = open_log(&db_path)?;
             let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
+            let iso = rfc3339_utc(epoch)?;
             let expires_at = expires.map(|days| iso_offset_days(epoch, days)).transpose()?;
             let entry = pin_note(&conn, id, &iso, expires_at.as_deref(), &iso)?;
             writeln!(out, "Pinned note {id} for {}.", scope_title(&entry.project))?;
@@ -444,7 +445,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Pinned => {
             let conn = open_log(&db_path)?;
             let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
+            let iso = rfc3339_utc(epoch)?;
             prune_expired_pins(&conn, &iso)?;
             let proj = current_project()?;
             for scope in shown_by_scope(&conn, &proj, epoch, &iso)? {
@@ -483,7 +484,7 @@ fn handle_hook(harness: HarnessKind, db_path: &Path, action: HookAction, out: &m
             start_session(&conn, harness, &session.session_id, &session.cwd, None)?;
             let proj = project_of(&session.cwd);
             let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
+            let iso = rfc3339_utc(epoch)?;
             prune_expired_pins(&conn, &iso)?;
             let ctx = session_context(&conn, proj.to_string_lossy().as_ref(), epoch, &iso)?;
             Ok(transcript::session_start_reply(harness, &ctx))

@@ -97,18 +97,9 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
 fn report(findings: &[DoctorFinding]) -> Result<ExitCode> {
     let mut out = io::stdout().lock();
     for finding in findings {
-        writeln!(out, "[{}] {:<20} {}", badge(finding.status), finding.check, finding.detail)?;
+        writeln!(out, "{finding}")?;
     }
     Ok(if diagnose_passes(findings) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
-}
-
-const fn badge(status: CheckStatus) -> &'static str {
-    match status {
-        CheckStatus::Pass => "PASS",
-        CheckStatus::Warn => "WARN",
-        CheckStatus::Skip => "SKIP",
-        CheckStatus::Fail => "FAIL",
-    }
 }
 
 pub(crate) fn diagnose_passes(findings: &[DoctorFinding]) -> bool {

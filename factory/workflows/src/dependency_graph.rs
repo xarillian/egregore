@@ -1,9 +1,10 @@
 //! Builds each project's dependency graph from its tracker and keeps its JSON drawing on disk matching the tracker,
 //! for the Herdr pane to draw.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use egregore_contracts::files::Publication;
+use egregore_contracts::files::write_if_changed;
 use egregore_factory_graph::{DependencyGraph, GraphRegistry, render_drawing};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
@@ -15,14 +16,6 @@ use crate::daemon::ProjectHandle;
 #[must_use]
 pub fn drawing_path(dir: &Path, repo: &RepoId) -> PathBuf {
     dir.join(format!("{repo}.json"))
-}
-
-/// Whether publishing a graph changed its drawing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Publication {
-    Written,
-    /// The drawing already held this graph.
-    Unchanged,
 }
 
 /// Reads `project`'s issues and blocking relations from its tracker and writes its drawing to `drawing`, leaving a
@@ -42,23 +35,7 @@ pub fn publish_graph(
     if let Some(registry) = registry {
         registry.update(graph.to_snapshot());
     }
-    write_if_changed(drawing, &render_drawing(&graph)?)
-}
-
-/// Writes `text` to `path` unless the file already holds it, replacing the file whole so a reader never sees half of
-/// it.
-fn write_if_changed(path: &Path, text: &str) -> Result<Publication> {
-    if fs::read(path).ok().as_deref() == Some(text.as_bytes()) {
-        return Ok(Publication::Unchanged);
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut draft = path.as_os_str().to_owned();
-    draft.push(".part");
-    fs::write(&draft, text)?;
-    fs::rename(&draft, path)?;
-    Ok(Publication::Written)
+    Ok(write_if_changed(drawing, &render_drawing(&graph)?, None)?)
 }
 
 /// Rebuilds each project's graph under `dir` and logs each one that changed. A project whose tracker cannot be read is

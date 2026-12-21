@@ -18,6 +18,7 @@ use egregore_factory_workflows::diagnose::{
     check_github_token, run_doctor,
 };
 use egregore_factory_workflows::sync::{sync_labels, write_workflow_stubs};
+use support::TestResult;
 use support::{
     COMMENTS_LINT, ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers,
 };
@@ -771,8 +772,6 @@ fn a_linear_project_on_a_personal_api_key_fails_agent_identity() -> Result<(), B
     assert_eq!(oauth.status, CheckStatus::Pass, "{}", oauth.detail);
     Ok(())
 }
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn machine_config_finding(machine: &str) -> TestResult<DoctorFinding> {
     let dir = TempRepo::new("machine-config")?;

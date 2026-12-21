@@ -12,6 +12,7 @@ use egregore_factory_rules::triage::classifiers::{LINTS_DIR, ReviewClassifier, l
 use egregore_factory_rules::triage::summary::ReviewClassifierSummary;
 
 use crate::change::{WorkingChange, working_change};
+use crate::diagnose::DoctorFinding;
 use crate::triage::review::{judge, score_line};
 
 /// Tells an agent whose lints cannot run locally that the pull request need not wait for them.
@@ -183,7 +184,7 @@ fn both_failed(cause: &Error, fallback: &Error) -> Error {
 }
 
 fn nothing_to_judge(reason: &str) -> String {
-    format!("[PASS] {:<20} {reason}, so there is nothing to judge", "lints")
+    DoctorFinding::pass("lints", format!("{reason}, so there is nothing to judge")).to_string()
 }
 
 #[cfg(test)]

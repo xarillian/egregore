@@ -91,8 +91,8 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
         self.fallback.is_harness_in_cooldown(harness, now_epoch_secs)
     }
 
-    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.fallback.set_harness_cooldown(harness, until_epoch_secs, reason)
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
+        self.fallback.set_harness_cooldown(harness, until_epoch_secs)
     }
 
     fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool> {
@@ -105,8 +105,8 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
         self.fallback.is_model_in_cooldown(harness, model, now_epoch_secs)
     }
 
-    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
-        self.fallback.set_model_cooldown(harness, model, until_epoch_secs, reason)
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
+        self.fallback.set_model_cooldown(harness, model, until_epoch_secs)
     }
 }
 

@@ -345,7 +345,7 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let cooldown_ends_at = self.config.default_cooldown_end(self.now_epoch_secs);
-        self.record_cooldown(harness, cooldown_ends_at, reason, overlay)?;
+        self.record_cooldown(harness, cooldown_ends_at, overlay)?;
         self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason })?;
         summary.note_rate_limited(harness);
         Ok(Applied::RateLimited)
@@ -358,19 +358,13 @@ impl Executor<'_> {
         let harness = &pause.agent.harness;
         let cooldown_ends_at =
             pause.limit.resets_at.unwrap_or_else(|| self.config.default_cooldown_end(self.now_epoch_secs));
-        self.record_cooldown(harness, cooldown_ends_at, &pause.limit.notice, overlay)?;
+        self.record_cooldown(harness, cooldown_ends_at, overlay)?;
         self.log(&DaemonEvent::AgentPausedAtUsageLimit { pause, cooldown_ends_at })?;
         Ok(Applied::Done)
     }
 
-    pub(super) fn record_cooldown(
-        &self,
-        harness: &str,
-        until: u64,
-        reason: &str,
-        overlay: &mut PassOverlay,
-    ) -> Outcome<()> {
-        attempt("record harness cooldown", self.deps.runtime_state.set_harness_cooldown(harness, until, reason))?;
+    pub(super) fn record_cooldown(&self, harness: &str, until: u64, overlay: &mut PassOverlay) -> Outcome<()> {
+        attempt("record harness cooldown", self.deps.runtime_state.set_harness_cooldown(harness, until))?;
         overlay.cool_down(harness);
         Ok(())
     }

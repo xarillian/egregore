@@ -18,14 +18,13 @@ use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
     BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment,
-    ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo, WatchedState,
+    OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo, WatchedState,
 };
 
 use crate::daemon::QueuedIssue;
-pub use crate::daemon::implementing_agent::is_busy_status;
 
 pub use crate::ports::{ISSUE_LABEL, PULL_REQUEST_LABEL};
-pub use egregore_contracts::{FINGERPRINT_LABEL, HARNESS_LABEL, MODEL_LABEL, REPO_LABEL, STAGE_LABEL};
+pub use egregore_contracts::{FINGERPRINT_LABEL, HARNESS_LABEL, MODEL_LABEL, REPO_LABEL, STAGE_LABEL, is_busy_status};
 
 /// Individual mirror slice refreshed by [`ResourceSet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +134,7 @@ impl<T> Observed<T> {
 /// Managed worktree with the pull request state of its branch and whether dirty files exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeState {
-    pub worktree: ManagedWorktree,
+    pub worktree: Checkout,
     pub pull_request: PullRequestBranchState,
     pub dirty: bool,
 }
@@ -246,7 +245,7 @@ pub fn is_agent_of(terminal: &TerminalInfo, repo: &RepoId) -> bool {
 
 /// Returns whether an agent reported a state it stopped working in: `idle`, `done`, or `error`.
 fn is_settled_status(status_state: &str) -> bool {
-    !status_state.is_empty() && !is_busy_status(status_state)
+    matches!(status_state, "idle" | "done" | "error")
 }
 
 fn agent_work(terminal: &TerminalInfo) -> Option<String> {

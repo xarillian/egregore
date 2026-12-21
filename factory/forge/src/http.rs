@@ -1,4 +1,5 @@
 //! Shared HTTP transport, response, pagination, timestamp, path-encoding, and private cache helpers for forge adapters.
+//! The transport and error-body helpers also serve the factory's other HTTP clients, such as the Jev classifier.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -14,18 +15,23 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::HeadGuarded;
 
 /// A forge's answer to one request.
-pub(crate) type Response = ureq::http::Response<ureq::Body>;
+pub type Response = ureq::http::Response<ureq::Body>;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Builds the blocking agent every adapter sends through. It hands back error statuses as responses, so each adapter
 /// reads the status itself.
-pub(crate) fn agent() -> ureq::Agent {
+pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build().into()
 }
 
 /// Converts a transport failure, one that left no response to read, into [`Error::Http`].
-pub(crate) trait TransportResult<T> {
+pub trait TransportResult<T> {
+    /// Returns the value, or the transport failure as [`Error::Http`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Http`] when the request left no response to read.
     fn transport(self) -> Result<T>;
 }
 
@@ -76,7 +82,7 @@ pub(crate) fn read_head_guarded(
 
 /// Reads the body of a failed response for an error message. A body that cannot be read leaves the message without
 /// it, since the status already says the request failed.
-pub(crate) fn error_body(response: &mut Response) -> String {
+pub fn error_body(response: &mut Response) -> String {
     response.body_mut().read_to_string().unwrap_or_else(|_| String::new())
 }
 
@@ -118,14 +124,6 @@ pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
 /// Returns [`Error::Forge`] naming `what` when the time is unreadable.
 pub(crate) fn forge_epoch_secs(what: &dyn std::fmt::Display, iso: &str) -> Result<u64> {
     parse_rfc3339_epoch_secs(iso).ok_or_else(|| Error::Forge(format!("{what} has an unreadable time {iso}")))
-}
-
-/// Formats `epoch_secs` (Unix epoch seconds) as an RFC 3339 UTC timestamp string.
-pub(crate) fn format_rfc3339_utc(epoch_secs: u64) -> Result<String> {
-    let secs = i64::try_from(epoch_secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;
-    let ts =
-        jiff::Timestamp::from_second(secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;
-    Ok(ts.to_string())
 }
 
 pub(crate) use egregore_contracts::xdg_path;
@@ -242,8 +240,8 @@ mod tests {
     use egregore_factory_rules::ports::HeadGuarded;
 
     use super::{
-        GraphQlEnvelope, Response, encode_path_segment, format_rfc3339_utc, open_or_newest, parse_rfc3339_epoch_secs,
-        read_all_pages, read_head_guarded, read_json_response,
+        GraphQlEnvelope, Response, encode_path_segment, open_or_newest, parse_rfc3339_epoch_secs, read_all_pages,
+        read_head_guarded, read_json_response,
     };
 
     fn response(status: u16, body: &str) -> Response {
@@ -270,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_and_formats_rfc3339_timestamps() {
+    fn parses_rfc3339_timestamps_with_utc_or_an_offset() {
         // Setup
         let utc = "2026-12-07T00:00:00Z";
         let offset = "2026-12-06T18:00:00-06:00";
@@ -278,12 +276,10 @@ mod tests {
         // Execute
         let parsed = (parse_rfc3339_epoch_secs(utc), parse_rfc3339_epoch_secs(offset));
         let unreadable = parse_rfc3339_epoch_secs("not-a-timestamp");
-        let formatted = format_rfc3339_utc(1_796_601_600).expect("format");
 
         // Assert
         assert_eq!(parsed, (Some(1_796_601_600), Some(1_796_601_600)));
         assert_eq!(unreadable, None);
-        assert_eq!(formatted, utc);
     }
 
     #[test]

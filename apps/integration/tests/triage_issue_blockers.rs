@@ -8,12 +8,11 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_rules::config::LinearStates;
 use egregore_factory_rules::ports::{IssueId, RepoId};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use support::TestResult;
 use support::{
     ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, github_status_moves, github_status_reply,
     write_standard_classifiers,
 };
-
-type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// What a passing triage run left behind: the tracker's requests and what the decision model was asked.
 struct TriageRun {

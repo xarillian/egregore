@@ -528,6 +528,7 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "egregore-contracts-gen",
+ "jiff",
  "proptest",
  "schemars",
  "serde",
@@ -582,6 +583,7 @@ dependencies = [
  "egregore-divining-rank",
  "egregore-divining-store",
  "egregore-ipc",
+ "egregore-test-support",
  "tokio",
 ]
 
@@ -602,6 +604,7 @@ name = "egregore-factory-classify"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
+ "egregore-factory-forge",
  "egregore-factory-rules",
  "serde",
  "serde_json",
@@ -692,6 +695,7 @@ name = "egregore-harness-core"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
+ "serde_json",
 ]
 
 [[package]]
@@ -758,6 +762,7 @@ dependencies = [
  "capnp",
  "capnp-rpc",
  "egregore-contracts",
+ "egregore-test-support",
  "futures-util",
  "tokio",
  "tokio-util",

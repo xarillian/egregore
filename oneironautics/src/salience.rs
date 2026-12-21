@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+pub use egregore_contracts::rank_weights::RankWeights;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
@@ -81,79 +82,6 @@ pub struct AttentionThread {
     pub reply_count: u32,
     pub unresolved_attachments: u32,
     pub last_activity_at: u64,
-}
-
-/// Mirror of `divining`'s 14 heuristic feed ranking weights.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RankWeights {
-    pub urgency_blocking: f64,
-    pub urgency_urgent: f64,
-    pub unresolved_attachment: f64,
-    pub author_affinity: f64,
-    pub board_affinity: f64,
-    pub reply_velocity: f64,
-    pub unresolved_mention: f64,
-    pub recency_weight: f64,
-    pub recency_half_life_secs: f64,
-    pub open_boost: f64,
-    pub skip_penalty: f64,
-    pub pin_boost: f64,
-    pub dismiss_penalty: f64,
-    pub snooze_penalty: f64,
-}
-
-impl Default for RankWeights {
-    fn default() -> Self {
-        Self {
-            urgency_blocking: 40.0,
-            urgency_urgent: 75.0,
-            unresolved_attachment: 25.0,
-            author_affinity: 4.0,
-            board_affinity: 3.0,
-            reply_velocity: 2.5,
-            unresolved_mention: 18.0,
-            recency_weight: 20.0,
-            recency_half_life_secs: 6.0 * 3600.0,
-            open_boost: 2.0,
-            skip_penalty: 1.5,
-            pin_boost: 100.0,
-            dismiss_penalty: 120.0,
-            snooze_penalty: 60.0,
-        }
-    }
-}
-
-impl RankWeights {
-    /// Checks that all weights are finite and `recency_half_life_secs` is strictly positive.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if any weight is non-finite or the half-life is non-positive.
-    pub fn validate(&self) -> Result<()> {
-        let values = [
-            self.urgency_blocking,
-            self.urgency_urgent,
-            self.unresolved_attachment,
-            self.author_affinity,
-            self.board_affinity,
-            self.reply_velocity,
-            self.unresolved_mention,
-            self.recency_weight,
-            self.recency_half_life_secs,
-            self.open_boost,
-            self.skip_penalty,
-            self.pin_boost,
-            self.dismiss_penalty,
-            self.snooze_penalty,
-        ];
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err(Error::Validation("rank weights must be finite numbers".to_owned()));
-        }
-        if self.recency_half_life_secs <= 0.0 {
-            return Err(Error::Validation("recency_half_life_secs must be greater than zero".to_owned()));
-        }
-        Ok(())
-    }
 }
 
 /// Aggregated engagement signal for a `(dimension, target)` pair.

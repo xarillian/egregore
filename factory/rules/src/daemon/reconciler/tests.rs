@@ -17,8 +17,7 @@ use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
     BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
-    HeldMessage, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity,
-    TerminalInfo,
+    HeldMessage, IssueId, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
 };
 
 use super::{
@@ -65,7 +64,7 @@ enum TreeState {
 
 fn worktree_state(name: &str, pull_request: PullRequestBranchState, tree: TreeState) -> WorktreeState {
     WorktreeState {
-        worktree: ManagedWorktree {
+        worktree: Checkout {
             path: PathBuf::from(format!("/wt/{name}")),
             branch: format!("egregore/{name}"),
             head: format!("head-{name}"),
@@ -146,7 +145,7 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
     assert_eq!(
         intents[0].effect,
         Effect::RemoveWorktree {
-            worktree: ManagedWorktree {
+            worktree: Checkout {
                 path: PathBuf::from("/wt/merged"),
                 branch: "egregore/merged".to_owned(),
                 head: "head-merged".to_owned(),
@@ -542,7 +541,7 @@ fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_an
     assert_eq!(
         removed,
         [&Effect::RemoveWorktree {
-            worktree: ManagedWorktree {
+            worktree: Checkout {
                 path: PathBuf::from("/wt/solved"),
                 branch: "egregore/solved".to_owned(),
                 head: "head-solved".to_owned(),
@@ -1407,7 +1406,7 @@ fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
 
 fn managed(path: &str, branch: &str) -> WorktreeState {
     WorktreeState {
-        worktree: ManagedWorktree {
+        worktree: Checkout {
             path: PathBuf::from(path),
             branch: branch.to_owned(),
             head: "h".to_owned(),

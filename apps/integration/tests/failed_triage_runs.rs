@@ -15,11 +15,10 @@ use egregore_factory_rules::ports::{CodeForge, IssueTracker, RepoId};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time, logged_messages,
 };
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const PR_HEAD: &str = "sha-151";
 const FORGE_ERROR: &str = "Error: Code forge error: GraphQL errors: Resource not accessible by integration";

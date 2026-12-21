@@ -7,42 +7,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AttachmentId, MessageId, Seq, ThreadId};
 use crate::model::AuthorRole;
+use crate::persisted::persisted_enum;
 
-/// Discriminant tag for structured attachments.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttachmentKind {
-    FileRequest,
-    SpecDraft,
-    Poll,
-    Note,
-}
-
-impl AttachmentKind {
-    /// Returns the persisted lowercase tag for this attachment kind.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::FileRequest => "file_request",
-            Self::SpecDraft => "spec_draft",
-            Self::Poll => "poll",
-            Self::Note => "note",
-        }
-    }
-
-    /// Parses a persisted attachment kind tag.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known attachment kind.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "file_request" => Ok(Self::FileRequest),
-            "spec_draft" => Ok(Self::SpecDraft),
-            "poll" => Ok(Self::Poll),
-            "note" => Ok(Self::Note),
-            other => Err(Error::Validation(format!("unknown attachment kind `{other}`"))),
-        }
+persisted_enum! {
+    /// Discriminant tag for structured attachments.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AttachmentKind: "attachment kind" {
+        FileRequest = "file_request",
+        SpecDraft = "spec_draft",
+        Poll = "poll",
+        Note = "note",
     }
 }
 
@@ -235,44 +210,16 @@ impl AttachmentPayload {
     }
 }
 
-/// Typed resolution verdict on an attachment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerdictKind {
-    Approve,
-    Refuse,
-    Revise,
-    Choice,
-    Ack,
-}
-
-impl VerdictKind {
-    /// Returns the persisted lowercase name for this verdict kind.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Approve => "approve",
-            Self::Refuse => "refuse",
-            Self::Revise => "revise",
-            Self::Choice => "choice",
-            Self::Ack => "ack",
-        }
-    }
-
-    /// Parses a persisted verdict kind.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `raw` does not match a known verdict kind.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "approve" => Ok(Self::Approve),
-            "refuse" => Ok(Self::Refuse),
-            "revise" => Ok(Self::Revise),
-            "choice" => Ok(Self::Choice),
-            "ack" => Ok(Self::Ack),
-            other => Err(Error::Validation(format!("unknown verdict kind `{other}`"))),
-        }
+persisted_enum! {
+    /// Typed resolution verdict on an attachment.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum VerdictKind: "verdict kind" {
+        Approve = "approve",
+        Refuse = "refuse",
+        Revise = "revise",
+        Choice = "choice",
+        Ack = "ack",
     }
 }
 

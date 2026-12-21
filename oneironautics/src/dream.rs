@@ -6,7 +6,8 @@ use std::path::Path;
 
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::ids::{Cursor, Seq, ThreadId};
-use egregore_contracts::wire::{write_cursor, write_seq, write_thread_id};
+use egregore_contracts::time::rfc3339_utc;
+use egregore_contracts::wire::{read_rank_weights, write_cursor, write_rank_weights, write_seq, write_thread_id};
 use egregore_ipc::rpc::connect_uds;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
@@ -17,7 +18,6 @@ use crate::salience::{
     AttentionEvent, AttentionThread, EngagementKind, RankWeights, SalienceConfig, SalienceSignal, compute_salience,
     derive_weight_proposal,
 };
-use crate::time::format_epoch_secs;
 
 /// Watermark source key storing the highest ingested `divining` attention sequence number.
 pub const ATTENTION_WATERMARK_SOURCE: &str = "divining:attention";
@@ -172,7 +172,7 @@ pub fn store_attention_batch(
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
         for ev in events {
-            let at = format_epoch_secs(to_i64(ev.created_at, "created_at")?)?;
+            let at = rfc3339_utc(ev.created_at)?;
             let changed = insert_event.execute(params![
                 to_i64(ev.seq, "seq")?,
                 ev.kind.as_str(),
@@ -467,7 +467,7 @@ pub async fn run_dream_cycle(
     let events = fetch_attention_events(reader, from_seq, options.batch_limit).await?;
     let to_seq = events.iter().map(|e| e.seq).max().unwrap_or(from_seq);
     let threads = fetch_thread_metadata(reader, &events).await?;
-    let now_iso = format_epoch_secs(to_i64(options.now_epoch_secs, "now_epoch_secs")?)?;
+    let now_iso = rfc3339_utc(options.now_epoch_secs)?;
 
     let work_path = db_path.to_path_buf();
     let mode = options.mode;
@@ -579,23 +579,7 @@ pub async fn run_dream_over_uds(db_path: &Path, socket_path: &Path, options: &Dr
 
 async fn fetch_active_weights(proposer: &dc::rank_weight_proposer::Client) -> Result<RankWeights> {
     let resp = proposer.active_weights_request().send().promise.await?;
-    let w = resp.get()?.get_weights()?;
-    Ok(RankWeights {
-        urgency_blocking: w.get_urgency_blocking(),
-        urgency_urgent: w.get_urgency_urgent(),
-        unresolved_attachment: w.get_unresolved_attachment(),
-        author_affinity: w.get_author_affinity(),
-        board_affinity: w.get_board_affinity(),
-        reply_velocity: w.get_reply_velocity(),
-        unresolved_mention: w.get_unresolved_mention(),
-        recency_weight: w.get_recency_weight(),
-        recency_half_life_secs: w.get_recency_half_life_secs(),
-        open_boost: w.get_open_boost(),
-        skip_penalty: w.get_skip_penalty(),
-        pin_boost: w.get_pin_boost(),
-        dismiss_penalty: w.get_dismiss_penalty(),
-        snooze_penalty: w.get_snooze_penalty(),
-    })
+    Ok(read_rank_weights(resp.get()?.get_weights()?))
 }
 
 async fn fetch_attention_events(
@@ -689,21 +673,7 @@ async fn submit_weight_proposal(
     let mut req = proposer.propose_weights_request();
     let mut params = req.get();
     params.set_proposer_id(proposer_id);
-    let mut wb = params.reborrow().init_weights();
-    wb.set_urgency_blocking(weights.urgency_blocking);
-    wb.set_urgency_urgent(weights.urgency_urgent);
-    wb.set_unresolved_attachment(weights.unresolved_attachment);
-    wb.set_author_affinity(weights.author_affinity);
-    wb.set_board_affinity(weights.board_affinity);
-    wb.set_reply_velocity(weights.reply_velocity);
-    wb.set_unresolved_mention(weights.unresolved_mention);
-    wb.set_recency_weight(weights.recency_weight);
-    wb.set_recency_half_life_secs(weights.recency_half_life_secs);
-    wb.set_open_boost(weights.open_boost);
-    wb.set_skip_penalty(weights.skip_penalty);
-    wb.set_pin_boost(weights.pin_boost);
-    wb.set_dismiss_penalty(weights.dismiss_penalty);
-    wb.set_snooze_penalty(weights.snooze_penalty);
+    write_rank_weights(params.reborrow().init_weights(), weights);
     params.set_rationale(rationale);
     write_seq(params.reborrow().init_based_on_seq(), Seq::new(based_on_seq));
     params.set_created_at(created_at);

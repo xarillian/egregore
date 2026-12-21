@@ -12,6 +12,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::ports::RepoId;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
     write_standard_classifiers,
@@ -45,8 +46,6 @@ case "$1" in
   do) echo '{"ok": true}' ;;
 esac
 "#;
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct Factory {
     _origin: TempRepo,

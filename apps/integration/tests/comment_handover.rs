@@ -19,6 +19,7 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
 };
@@ -29,8 +30,6 @@ const NOW: u64 = 1_796_385_600;
 const CURSOR: u64 = NOW - 3_600;
 const POSTED_AT: &str = "2026-12-04T11:30:00Z";
 const BRANCH: &str = "egregore/issue-30";
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Copy)]
 enum Forge {

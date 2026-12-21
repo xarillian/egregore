@@ -977,7 +977,7 @@ fn wait_for_next_pass_wakes_on_cooldown_expiry() {
     use egregore_contracts::SwarmRuntimeState;
     let daemon_cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 2\n").expect("cfg");
     let swarm = egregore_swarm_core::InMemorySwarmState::new();
-    swarm.set_harness_cooldown("claude", 1_045, "429").expect("set cooldown");
+    swarm.set_harness_cooldown("claude", 1_045).expect("set cooldown");
     let launcher = MockWaitLauncher::new(vec![Vec::new()]);
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
     let now_secs = AtomicU64::new(1_000);

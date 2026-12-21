@@ -6,5 +6,5 @@ mod feedback;
 pub mod forgejo;
 pub mod github;
 pub mod gitlab;
-mod http;
+pub mod http;
 pub mod linear;

@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use egregore_contracts::Slept;
+use egregore_contracts::{Slept, is_known_status};
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
@@ -135,6 +135,32 @@ pub struct PassSummary {
     pub active_runs: usize,
     /// Sentences naming each project's queue, agents, and factory pull requests once the pass ends.
     pub outlook: Vec<String>,
+    /// Terminals Herdr reported in a state egregore does not know, which count as not busy.
+    pub unknown_states: Vec<UnknownAgentState>,
+}
+
+/// A terminal Herdr reported in a state egregore does not know.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnknownAgentState {
+    pub address: String,
+    pub state: String,
+}
+
+impl UnknownAgentState {
+    /// Lists the terminals among `terminals` whose Herdr state egregore does not know.
+    fn among(terminals: &[TerminalInfo]) -> Vec<Self> {
+        terminals
+            .iter()
+            .filter(|terminal| !is_known_status(&terminal.status_state))
+            .map(|terminal| Self { address: terminal.address.clone(), state: terminal.status_state.clone() })
+            .collect()
+    }
+
+    /// Returns the daemon log line naming this terminal and its state.
+    #[must_use]
+    pub fn event(&self) -> DaemonEvent<'_> {
+        DaemonEvent::UnknownAgentState { address: &self.address, state: &self.state }
+    }
 }
 
 impl PassSummary {
@@ -288,6 +314,7 @@ pub fn run_pass(
         dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;
     }
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
+    summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)
 }
 
@@ -413,6 +440,9 @@ where
     let hour = regina_hour(started_at);
     let outcome = (|| -> Result<PassSummary> {
         let summary = run_pass(config, projects, deps, hour, started_at, context)?;
+        for unknown in &summary.unknown_states {
+            deps.log.record(&unknown.event())?;
+        }
         deps.check(None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
         deps.check(None, "send digest", send_due_digest(config, deps.ledger, hour, started_at, connect_digest))?;
         Ok(summary)
@@ -734,13 +764,13 @@ mod tests {
             fn is_harness_in_cooldown(&self, _: &str, _: u64) -> Result<bool> {
                 Ok(false)
             }
-            fn set_harness_cooldown(&self, _: &str, _: u64, _: &str) -> Result<()> {
+            fn set_harness_cooldown(&self, _: &str, _: u64) -> Result<()> {
                 Ok(())
             }
             fn is_model_in_cooldown(&self, _: &str, _: &str, _: u64) -> Result<bool> {
                 Ok(false)
             }
-            fn set_model_cooldown(&self, _: &str, _: &str, _: u64, _: &str) -> Result<()> {
+            fn set_model_cooldown(&self, _: &str, _: &str, _: u64) -> Result<()> {
                 Ok(())
             }
         }

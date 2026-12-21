@@ -9,6 +9,7 @@ pub mod events;
 pub mod ids;
 pub mod mentions;
 pub mod model;
+mod persisted;
 pub mod reaction;
 pub mod spec;
 pub mod tags;

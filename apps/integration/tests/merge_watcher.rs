@@ -20,6 +20,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
     written_field,
@@ -31,8 +32,6 @@ const HEAD: &str = "sha-head";
 const UPDATED_HEAD: &str = "sha-updated";
 const BRANCH: &str = "egregore/issue-7";
 const FAILED_MAIN_RUN: &str = "https://ci.example/main/9";
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// What holds of pull request #7 and `main` on the fake forge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

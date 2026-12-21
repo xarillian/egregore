@@ -70,7 +70,7 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         _params: sc::swarm_observer::SnapshotParams,
         mut results: sc::swarm_observer::SnapshotResults,
     ) -> capnp::Result<()> {
-        let polling = self.handle.state.polling_state().map_err(|err| capnp_err(&err))?;
+        let polling = self.handle.state.polling_state()?;
         let list = Arc::clone(&self.handle.list_terminals);
         let terminals = off_thread(move || list()).await?;
         let counts = AgentCounts::from_terminals(&terminals);
@@ -91,7 +91,7 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         _params: sc::swarm_observer::AgentActivityParams,
         mut results: sc::swarm_observer::AgentActivityResults,
     ) -> capnp::Result<()> {
-        let marks = self.handle.state.load_agent_activity().map_err(|err| capnp_err(&err))?;
+        let marks = self.handle.state.load_agent_activity()?;
         let mut out = results.get().init_marks(list_len(marks.len()));
         for (i, mark) in (0..).zip(&marks) {
             write_activity_mark(out.reborrow().get(i), mark);
@@ -104,8 +104,8 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         params: sc::swarm_observer::HeldMessagesParams,
         mut results: sc::swarm_observer::HeldMessagesResults,
     ) -> capnp::Result<()> {
-        let repo = RepoId::parse(params.get()?.get_repo()?.to_str()?).map_err(|err| capnp_err(&err))?;
-        let held = self.handle.state.held_messages(&repo).map_err(|err| capnp_err(&err))?;
+        let repo = RepoId::parse(params.get()?.get_repo()?.to_str()?)?;
+        let held = self.handle.state.held_messages(&repo)?;
         let mut out = results.get().init_messages(list_len(held.len()));
         for (i, (msg, held_at)) in (0..).zip(&held) {
             write_held_message(out.reborrow().get(i), msg, *held_at);
@@ -119,11 +119,7 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         mut results: sc::swarm_observer::IsHarnessInCooldownResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let cooling = self
-            .handle
-            .state
-            .is_harness_in_cooldown(p.get_harness()?.to_str()?, p.get_now_epoch_secs())
-            .map_err(|err| capnp_err(&err))?;
+        let cooling = self.handle.state.is_harness_in_cooldown(p.get_harness()?.to_str()?, p.get_now_epoch_secs())?;
         results.get().set_cooling(cooling);
         Ok(())
     }
@@ -134,11 +130,11 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         mut results: sc::swarm_observer::IsModelInCooldownResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let cooling = self
-            .handle
-            .state
-            .is_model_in_cooldown(p.get_harness()?.to_str()?, p.get_model()?.to_str()?, p.get_now_epoch_secs())
-            .map_err(|err| capnp_err(&err))?;
+        let cooling = self.handle.state.is_model_in_cooldown(
+            p.get_harness()?.to_str()?,
+            p.get_model()?.to_str()?,
+            p.get_now_epoch_secs(),
+        )?;
         results.get().set_cooling(cooling);
         Ok(())
     }
@@ -217,7 +213,7 @@ impl sc::daemon_control::Server for DaemonControlServer {
         _params: sc::daemon_control::PollingStateParams,
         mut results: sc::daemon_control::PollingStateResults,
     ) -> capnp::Result<()> {
-        let state = self.handle.state.polling_state().map_err(|err| capnp_err(&err))?;
+        let state = self.handle.state.polling_state()?;
         results.get().set_state(to_capnp_polling(state));
         Ok(())
     }
@@ -230,9 +226,9 @@ impl sc::daemon_control::Server for DaemonControlServer {
         let p = params.get()?;
         let state = from_capnp_polling(p.get_state()?);
         let updated_at = p.get_updated_at();
-        self.handle.state.set_polling_state(state).map_err(|err| capnp_err(&err))?;
+        self.handle.state.set_polling_state(state)?;
         if let Some(hook) = &self.handle.on_polling_change {
-            hook(state, updated_at).map_err(|err| capnp_err(&err))?;
+            hook(state, updated_at)?;
         }
         Ok(())
     }
@@ -327,9 +323,5 @@ async fn off_thread<T: Send + 'static>(hook: impl FnOnce() -> Result<T> + Send +
     tokio::task::spawn_blocking(hook)
         .await
         .map_err(|err| capnp::Error::failed(err.to_string()))?
-        .map_err(|err| capnp_err(&err))
-}
-
-fn capnp_err(err: &egregore_contracts::error::Error) -> capnp::Error {
-    capnp::Error::failed(err.to_string())
+        .map_err(capnp::Error::from)
 }

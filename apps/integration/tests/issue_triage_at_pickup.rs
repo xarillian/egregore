@@ -19,6 +19,7 @@ use egregore_factory_workflows::daemon::{
     DaemonDeps, DecisionModel, PassContext, PassSummary, ProjectHandle, run_pass,
 };
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, github_status_moves,
     github_status_reply, logged_messages,
@@ -33,8 +34,6 @@ const OPEN_BODY: &str = "# Description\n\nAdd the flag.\n\n## Open\n\n- Which na
 /// The stage labels GitHub no longer carries, since an issue's status holds its stage there.
 const RETIRED_LABELS: [&str; 4] =
     ["egregore:triage", "egregore:implementation", "egregore:in-progress", "egregore:awaiting-decision"];
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A checkout of acme/app whose GitHub double offers issue 53 in Todo with `body`.
 struct Factory {

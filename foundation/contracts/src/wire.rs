@@ -1,8 +1,9 @@
-//! Typed conversions between Rust contract types and generated `common_capnp` builders and readers.
+//! Typed conversions between Rust contract types and the generated Cap'n Proto builders and readers.
 
-use crate::common_capnp;
 use crate::error::{Error, Result};
 use crate::ids::{AgentId, BoardId, Cursor, MessageId, Seq, ThreadId};
+use crate::rank_weights::RankWeights;
+use crate::{common_capnp, divining_capnp};
 
 /// Writes `id` into a generated `common_capnp::board_id::Builder`.
 pub fn write_board_id(mut builder: common_capnp::board_id::Builder<'_>, id: &BoardId) {
@@ -130,6 +131,45 @@ pub fn read_error(reader: common_capnp::error::Reader<'_>) -> Result<Error> {
     Ok(decoded)
 }
 
+/// Writes `weights` into a generated `divining_capnp::rank_weights::Builder`.
+pub fn write_rank_weights(mut builder: divining_capnp::rank_weights::Builder<'_>, weights: &RankWeights) {
+    builder.set_urgency_blocking(weights.urgency_blocking);
+    builder.set_urgency_urgent(weights.urgency_urgent);
+    builder.set_unresolved_attachment(weights.unresolved_attachment);
+    builder.set_author_affinity(weights.author_affinity);
+    builder.set_board_affinity(weights.board_affinity);
+    builder.set_reply_velocity(weights.reply_velocity);
+    builder.set_unresolved_mention(weights.unresolved_mention);
+    builder.set_recency_weight(weights.recency_weight);
+    builder.set_recency_half_life_secs(weights.recency_half_life_secs);
+    builder.set_open_boost(weights.open_boost);
+    builder.set_skip_penalty(weights.skip_penalty);
+    builder.set_pin_boost(weights.pin_boost);
+    builder.set_dismiss_penalty(weights.dismiss_penalty);
+    builder.set_snooze_penalty(weights.snooze_penalty);
+}
+
+/// Reads [`RankWeights`] from `reader`.
+#[must_use]
+pub fn read_rank_weights(reader: divining_capnp::rank_weights::Reader<'_>) -> RankWeights {
+    RankWeights {
+        urgency_blocking: reader.get_urgency_blocking(),
+        urgency_urgent: reader.get_urgency_urgent(),
+        unresolved_attachment: reader.get_unresolved_attachment(),
+        author_affinity: reader.get_author_affinity(),
+        board_affinity: reader.get_board_affinity(),
+        reply_velocity: reader.get_reply_velocity(),
+        unresolved_mention: reader.get_unresolved_mention(),
+        recency_weight: reader.get_recency_weight(),
+        recency_half_life_secs: reader.get_recency_half_life_secs(),
+        open_boost: reader.get_open_boost(),
+        skip_penalty: reader.get_skip_penalty(),
+        pin_boost: reader.get_pin_boost(),
+        dismiss_penalty: reader.get_dismiss_penalty(),
+        snooze_penalty: reader.get_snooze_penalty(),
+    }
+}
+
 /// Reads a Cap'n Proto text field as UTF-8.
 fn utf8(reader: capnp::text::Reader<'_>) -> Result<&str> {
     reader.to_str().map_err(|err| Error::Ipc(err.to_string()))
@@ -140,12 +180,40 @@ mod tests {
     use capnp::message::Builder;
 
     use super::{
-        read_agent_id, read_board_id, read_cursor, read_error, read_message_id, read_seq, read_thread_id,
-        write_agent_id, write_board_id, write_cursor, write_error, write_message_id, write_seq, write_thread_id,
+        read_agent_id, read_board_id, read_cursor, read_error, read_message_id, read_rank_weights, read_seq,
+        read_thread_id, write_agent_id, write_board_id, write_cursor, write_error, write_message_id,
+        write_rank_weights, write_seq, write_thread_id,
     };
-    use crate::common_capnp;
     use crate::error::Error;
     use crate::ids::{AgentId, BoardId, Cursor, MessageId, Seq, ThreadId};
+    use crate::rank_weights::RankWeights;
+    use crate::{common_capnp, divining_capnp};
+
+    #[test]
+    fn round_trips_every_rank_weight_over_capnp() {
+        let weights = RankWeights {
+            urgency_blocking: 1.0,
+            urgency_urgent: 2.0,
+            unresolved_attachment: 3.0,
+            author_affinity: 4.0,
+            board_affinity: 5.0,
+            reply_velocity: 6.0,
+            unresolved_mention: 7.0,
+            recency_weight: 8.0,
+            recency_half_life_secs: 9.0,
+            open_boost: 10.0,
+            skip_penalty: 11.0,
+            pin_boost: 12.0,
+            dismiss_penalty: 13.0,
+            snooze_penalty: 14.0,
+        };
+
+        let mut msg = Builder::new_default();
+        write_rank_weights(msg.init_root::<divining_capnp::rank_weights::Builder<'_>>(), &weights);
+        let decoded = read_rank_weights(msg.get_root_as_reader().expect("weights reader"));
+
+        assert_eq!(decoded, weights);
+    }
 
     #[test]
     fn round_trips_ids_seq_and_cursor_over_capnp() {

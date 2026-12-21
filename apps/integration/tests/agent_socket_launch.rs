@@ -13,9 +13,8 @@ use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
+use support::TestResult;
 use support::{PlainBuilder, TempRepo, create_executable_script};
-
-type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn agent() -> TestResult<AgentLaunchSpec> {
     Ok(AgentLaunchSpec {

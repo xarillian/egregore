@@ -244,7 +244,7 @@ impl CodeForge for GitLabAdapter {
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
         let project = self.encoded_project();
-        let after = crate::http::encode_path_segment(&crate::http::format_rfc3339_utc(since)?);
+        let after = crate::http::encode_path_segment(&egregore_contracts::time::rfc3339_utc(since)?);
         let path = format!("/projects/{project}/merge_requests?state=all&updated_after={after}&per_page=50");
         let mrs: Vec<GitLabUpdatedMr> = self.rest_get(&path)?;
         let ended_at = |at: Option<&str>| at.and_then(crate::http::parse_rfc3339_epoch_secs).filter(|at| *at >= since);

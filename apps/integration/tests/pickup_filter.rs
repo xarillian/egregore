@@ -22,13 +22,12 @@ use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::pickup_fakes::{self, FakeIssue, LINEAR_VIEWER};
 use support::{
     ClassifierSet, GITHUB_LOGIN, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in,
     github_status_moves, github_status_reply, logged_messages, write_standard_classifiers,
 };
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Copy)]
 enum Tracker {

@@ -7,7 +7,7 @@ use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::{CleanupReason, ClosedTerminal, DaemonEvent};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{ManagedWorktree, RepoId};
+use egregore_factory_rules::ports::{Checkout, RepoId};
 
 use super::{Applied, Executor, Failure, Outcome, PassSummary, attempt};
 
@@ -15,7 +15,7 @@ impl Executor<'_> {
     pub(super) fn remove_worktree(
         &self,
         repo: &RepoId,
-        worktree: &ManagedWorktree,
+        worktree: &Checkout,
         reason: CleanupReason,
         terminals: &[ClosedTerminal],
         overlay: &mut PassOverlay,

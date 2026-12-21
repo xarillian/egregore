@@ -17,6 +17,7 @@ use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use support::TestResult;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
 };
@@ -25,8 +26,6 @@ const NOW: u64 = 1_796_385_600;
 const FAILED_AT: &str = "2026-12-04T11:40:00Z";
 const HEAD_SHA: &str = "sha-red-ci";
 const RUN_URL: &str = "https://github.com/acme/app/actions/runs/47";
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A live terminal the fake `hc` lists: its address, working directory, agent status, and the fingerprint it carries.
 type Terminal<'a> = (&'a str, &'a Path, &'a str, Option<&'a Fingerprint>);
