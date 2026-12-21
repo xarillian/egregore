@@ -17,7 +17,7 @@ use ratatui::layout::Position;
 use crate::board::{BoardLinkWidget, BoardStatus, Panel, SlotWidget};
 use crate::composition::{Composition, Shown};
 use crate::geometry::Cell;
-use crate::keys::action;
+use crate::keys::{action, wheel};
 use crate::model::{Action, Command, Model, Phase, StepState, Update};
 use crate::view::{self, Look};
 use egregore_style::kitty;
@@ -206,6 +206,11 @@ impl Interface {
                 }
                 self.frame = Frame::Stale;
                 self.model.apply(Action::SwitchPanel(Panel::Board))
+            }
+            Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) => {
+                let act = wheel(&self.model, mouse.kind)?;
+                self.frame = Frame::Stale;
+                self.model.apply(act)
             }
             Event::Resize(..) => {
                 self.frame = Frame::Stale;

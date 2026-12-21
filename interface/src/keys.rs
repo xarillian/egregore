@@ -1,7 +1,7 @@
 //! Reads the operator's keys as actions, which depend on what the interface shows.
 
 use egregore_contracts::DaemonPollingState;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 
 use crate::board::{BoardAttachmentKind, Panel};
 use crate::graph::GraphDir;
@@ -30,13 +30,17 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         return Some(Action::Scroll(way));
     }
     match (model.panel, model.open_thread.is_some(), key.code) {
-        (_, _, KeyCode::Char('l')) => Some(Action::SwitchPanel(Panel::Log)),
+        (Panel::Board, true, KeyCode::Esc) => Some(Action::CloseThread),
+        // A page's own key, or esc, goes back to the log, as `c` does on the config page.
+        (Panel::Board, _, KeyCode::Char('m') | KeyCode::Esc) | (Panel::Graph, _, KeyCode::Char('g') | KeyCode::Esc) => {
+            Some(Action::SwitchPanel(Panel::Log))
+        }
         (_, _, KeyCode::Char('m')) => Some(Action::SwitchPanel(Panel::Board)),
         (_, _, KeyCode::Char('g')) => Some(Action::SwitchPanel(Panel::Graph)),
         (_, _, KeyCode::Char('p')) => Some(Action::Pause),
         (_, _, KeyCode::Char('r')) => Some(Action::Resume),
         (_, _, KeyCode::Char('c')) => Some(Action::ShowConfig),
-        (_, _, KeyCode::Char('q')) => Some(Action::AskStop),
+        (Panel::Log, _, KeyCode::Char('q')) => Some(Action::AskStop),
         (Panel::Graph, _, KeyCode::Left) => Some(Action::GraphMove(GraphDir::Left)),
         (Panel::Graph, _, KeyCode::Right) => Some(Action::GraphMove(GraphDir::Right)),
         (Panel::Graph, _, KeyCode::Up) => Some(Action::GraphMove(GraphDir::Up)),
@@ -48,7 +52,6 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         (Panel::Board, _, KeyCode::Char('u')) => Some(Action::UpvoteThread),
         (Panel::Board, _, KeyCode::Char('s')) => Some(Action::SnoozeThread),
         (Panel::Board, false, KeyCode::Enter) => Some(Action::OpenSelectedThread),
-        (Panel::Board, true, KeyCode::Esc) => Some(Action::CloseThread),
         (Panel::Board, true, KeyCode::Char('t')) => Some(Action::WriteReply),
         (Panel::Board, true, KeyCode::Char('y')) => Some(Action::Approve),
         (Panel::Board, true, KeyCode::Char('n')) => Some(Action::Refuse),
@@ -60,11 +63,29 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
     }
 }
 
+/// Returns the scroll a turn of the mouse wheel stands for, outside prompts while the daemon runs. Mouse capture takes
+/// the wheel from the terminal, so the interface scrolls what the arrow keys scroll.
+pub(crate) fn wheel(model: &Model, kind: MouseEventKind) -> Option<Action> {
+    if model.phase != Phase::Running || model.prompt != Prompt::None {
+        return None;
+    }
+    match kind {
+        MouseEventKind::ScrollUp => Some(Action::Scroll(Scroll::Up)),
+        MouseEventKind::ScrollDown => Some(Action::Scroll(Scroll::Down)),
+        MouseEventKind::Down(_)
+        | MouseEventKind::Up(_)
+        | MouseEventKind::Drag(_)
+        | MouseEventKind::Moved
+        | MouseEventKind::ScrollLeft
+        | MouseEventKind::ScrollRight => None,
+    }
+}
+
 fn config_view(code: KeyCode) -> Option<Action> {
     if let Some(way) = scroll(code) {
         return Some(Action::Scroll(way));
     }
-    [KeyCode::Char('c'), KeyCode::Char('q'), KeyCode::Esc].contains(&code).then_some(Action::HideConfig)
+    [KeyCode::Char('c'), KeyCode::Esc].contains(&code).then_some(Action::HideConfig)
 }
 
 fn scroll(code: KeyCode) -> Option<Scroll> {
@@ -88,7 +109,7 @@ fn writing(code: KeyCode) -> Option<Action> {
 }
 
 /// Columns the widest line of key hints takes. Layouts keep this much room on one row, since hints never wrap.
-pub(crate) const HINTS_WIDTH: u16 = 54;
+pub(crate) const HINTS_WIDTH: u16 = 55;
 
 /// Returns the key hints for the bottom line: each key and what it does.
 pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
@@ -112,25 +133,25 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
             _ => vec![("t", "reply"), ("d", "dismiss"), ("u", "up"), ("esc", "back")],
         },
         (Panel::Board, None) => {
-            vec![("enter", "open"), ("d", "dismiss"), ("u", "up"), ("l", "log"), ("q", "quit")]
+            vec![("enter", "open"), ("d", "dismiss"), ("u", "up"), ("m", "back")]
         }
         (Panel::Graph, _) => {
-            vec![("←→↑↓", "focus"), ("j k", "node"), ("tab", "proj"), ("l", "log"), ("m", "board")]
+            vec![("←→↑↓", "focus"), ("j k", "node"), ("tab", "proj"), ("g", "back")]
         }
         (Panel::Log, _) => {
             let pause = if model.polling == DaemonPollingState::Polling { ("p", "pause") } else { ("r", "resume") };
-            vec![pause, ("m", "board"), ("g", "graph"), ("c", "config"), ("q", "quit")]
+            vec![pause, ("↑↓", "scroll"), ("m", "board"), ("g", "graph"), ("c", "config"), ("q", "quit")]
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 
     use egregore_contracts::DaemonPollingState;
 
-    use super::{HINTS_WIDTH, action, hints};
+    use super::{HINTS_WIDTH, action, hints, wheel};
     use crate::board::Panel;
     use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
 
@@ -171,21 +192,108 @@ mod tests {
     }
 
     #[test]
-    fn l_and_m_switch_between_log_and_board_outside_prompts() {
+    fn a_page_key_opens_its_page_and_goes_back_to_the_log_from_it() {
         // Setup
         let mut model = Model::new();
         model.phase = Phase::Running;
+        let to_board = action(&model, key(KeyCode::Char('m')));
+        model.panel = Panel::Board;
+        let back_from_board = [action(&model, key(KeyCode::Char('m'))), action(&model, key(KeyCode::Esc))];
+        model.panel = Panel::Graph;
+        let back_from_graph = [action(&model, key(KeyCode::Char('g'))), action(&model, key(KeyCode::Esc))];
+        model.prompt = Prompt::Writing(String::new());
 
         // Execute
-        let to_board = action(&model, key(KeyCode::Char('m')));
-        let to_log = action(&model, key(KeyCode::Char('l')));
-        model.prompt = Prompt::Writing(String::new());
-        let while_typing = action(&model, key(KeyCode::Char('m')));
+        let while_typing = action(&model, key(KeyCode::Char('g')));
 
         // Assert
+        let to_log = Some(Action::SwitchPanel(Panel::Log));
         assert_eq!(to_board, Some(Action::SwitchPanel(Panel::Board)));
-        assert_eq!(to_log, Some(Action::SwitchPanel(Panel::Log)));
-        assert_eq!(while_typing, Some(Action::Type('m')));
+        assert_eq!(back_from_board, [to_log, to_log]);
+        assert_eq!(back_from_graph, [to_log, to_log]);
+        assert_eq!(while_typing, Some(Action::Type('g')));
+    }
+
+    #[test]
+    fn the_mouse_wheel_scrolls_outside_prompts() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+        let up = wheel(&model, MouseEventKind::ScrollUp);
+        let down = wheel(&model, MouseEventKind::ScrollDown);
+        model.prompt = Prompt::Writing(String::new());
+
+        // Execute
+        let while_typing = wheel(&model, MouseEventKind::ScrollUp);
+
+        // Assert
+        assert_eq!([up, down], [Some(Action::Scroll(Scroll::Up)), Some(Action::Scroll(Scroll::Down))]);
+        assert_eq!(while_typing, None);
+    }
+
+    #[test]
+    fn q_quits_only_from_the_log() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+        let mut quits = Vec::new();
+
+        // Execute
+        for panel in [Panel::Log, Panel::Board, Panel::Graph] {
+            model.panel = panel;
+            quits.push(action(&model, key(KeyCode::Char('q'))));
+        }
+        model.screen = Screen::Config;
+        quits.push(action(&model, key(KeyCode::Char('q'))));
+
+        // Assert
+        assert_eq!(quits, [Some(Action::AskStop), None, None, None]);
+    }
+
+    #[test]
+    fn ctrl_c_asks_to_quit_from_every_page() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let mut asks = Vec::new();
+
+        // Execute
+        for panel in [Panel::Log, Panel::Board, Panel::Graph] {
+            model.panel = panel;
+            asks.push(action(&model, ctrl_c));
+        }
+        model.screen = Screen::Config;
+        asks.push(action(&model, ctrl_c));
+
+        // Assert
+        assert_eq!(asks, [Some(Action::AskStop); 4]);
+    }
+
+    #[test]
+    fn esc_closes_an_open_thread_before_it_leaves_the_board() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+        model.panel = Panel::Board;
+        model.open_thread = Some(crate::board::BoardThreadDetail {
+            id: "thr-1".to_owned(),
+            board_id: "general".to_owned(),
+            author_id: "aeon".to_owned(),
+            title: "A thread".to_owned(),
+            body: String::new(),
+            status: crate::board::BoardStatus::Open,
+            urgency: crate::board::BoardUrgency::Normal,
+            tags: Vec::new(),
+            messages: Vec::new(),
+            attachments: Vec::new(),
+        });
+
+        // Execute
+        let esc = action(&model, key(KeyCode::Esc));
+
+        // Assert
+        assert_eq!(esc, Some(Action::CloseThread));
     }
 
     #[test]
