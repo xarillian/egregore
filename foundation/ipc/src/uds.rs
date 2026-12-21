@@ -23,7 +23,7 @@ pub struct PeerCredentials {
 /// Returns [`Error::Ipc`] when the peer UID does not match `expected_uid`.
 pub fn verify_same_uid(peer: PeerCredentials, expected_uid: u32) -> Result<()> {
     if peer.uid != expected_uid {
-        return Err(Error::Ipc(format!("rejected peer UID {}; expected UID {expected_uid}", peer.uid)));
+        return Err(Error::Ipc(format!("rejected peer UID {}, because only UID {expected_uid} may connect", peer.uid)));
     }
     Ok(())
 }

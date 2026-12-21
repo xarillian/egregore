@@ -414,7 +414,7 @@ impl Canvas<'_> {
                 self.put(rect.x, row, "file_request:", label_style, rect.width);
                 row += 1;
                 for file in files {
-                    self.put(rect.x, row, &format!("  {} — {}", file.path, file.reason), self.styles.ink, rect.width);
+                    self.put(rect.x, row, &format!("  {}: {}", file.path, file.reason), self.styles.ink, rect.width);
                     row += 1;
                     row = self.file_diff(rect, row, file.diff.as_deref());
                 }

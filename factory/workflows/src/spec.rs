@@ -152,7 +152,7 @@ impl SpecDesk<'_> {
             .latest_spec(repo, issue, Some(episode))?
             .ok_or_else(|| {
                 Error::Validation(format!(
-                    "{repo} {issue} has no stored spec in episode {episode}; pass --revise <file>"
+                    "{repo} {issue} has no stored spec in episode {episode}. Pass --revise <file>"
                 ))
             })?
             .body;

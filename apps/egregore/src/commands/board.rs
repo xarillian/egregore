@@ -79,7 +79,7 @@ pub(crate) struct ProposalListArgs {
 
 #[derive(Args)]
 pub(crate) struct ProposalResolveArgs {
-    /// Weight proposal identifier (e.g., `wp-1`).
+    /// Weight proposal identifier (for example, `wp-1`).
     id: String,
     #[command(flatten)]
     target: CommonTarget,
@@ -178,7 +178,7 @@ pub(crate) struct PostArgs {
     /// Urgency level.
     #[arg(long, value_enum, default_value_t = CliUrgency::Normal)]
     urgency: CliUrgency,
-    /// Optional parent reference (e.g., `owner/repo#42`).
+    /// Optional parent reference (for example, `owner/repo#42`).
     #[arg(long)]
     parent_ref: Option<String>,
     /// Poll question.
@@ -319,7 +319,7 @@ pub(crate) struct RecordArgs {
     /// Optional context.
     #[arg(long, default_value = "")]
     context: String,
-    /// Optional parent reference (e.g., `owner/repo#42`).
+    /// Optional parent reference (for example, `owner/repo#42`).
     #[arg(long)]
     parent_ref: Option<String>,
     #[command(flatten)]

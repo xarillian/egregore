@@ -589,7 +589,9 @@ pub fn pin_note(
         return Err(Error::Validation(format!("no note {note_id}")));
     };
     if let Some(next_id) = note.superseded_by {
-        return Err(Error::Validation(format!("note {note_id} is superseded by note {next_id}; pin that one")));
+        return Err(Error::Validation(format!(
+            "note {note_id} is superseded by note {next_id}. Pin note {next_id} instead"
+        )));
     }
     prune_expired_pins(conn, now_iso)?;
     conn.execute(

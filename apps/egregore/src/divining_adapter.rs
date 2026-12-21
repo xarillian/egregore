@@ -68,7 +68,7 @@ impl SpecStore for DiviningSpecStore {
                 board_id: spec_board(&spec.repo.to_string())?,
                 author_id: spec.author_id.clone(),
                 author_role: AuthorRole::Servitor,
-                title: format!("Spec draft: {} {} — {}", spec.repo, spec.issue, title.trim()),
+                title: format!("Spec draft for {} {}: {}", spec.repo, spec.issue, title.trim()),
                 body: spec.body.clone(),
                 urgency: Urgency::Blocking,
                 parent_ref: Some(format!("{}{}", spec.repo, spec.issue)),
@@ -252,7 +252,7 @@ mod tests {
         // Assert
         assert_eq!(
             threads(&specs),
-            [("Spec draft: acme/widgets #42 — Add widgets".to_owned(), vec![Some(VerdictKind::Revise)])]
+            [("Spec draft for acme/widgets #42: Add widgets".to_owned(), vec![Some(VerdictKind::Revise)])]
         );
         assert!(specs.spec_reviewed(&widgets(), &issue, 2).expect("reviewed"));
         assert!(!specs.spec_reviewed(&widgets(), &issue, 1).expect("other episode"));

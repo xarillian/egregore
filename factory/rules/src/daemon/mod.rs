@@ -105,14 +105,14 @@ impl fmt::Display for WaitReason {
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
             Self::NoFreeSlot { role, skipped } => {
                 if skipped.is_empty() {
-                    return write!(f, "no free {role} slot: its pool has no entries");
+                    return write!(f, "no free {role} slot, because its pool has no entries");
                 }
                 let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
                 write!(f, "no free {role} slot: {}", skipped.join("; "))
             }
             Self::FingerprintLive { terminal } => write!(f, "agent {terminal} already carries its fingerprint"),
             Self::AgentErrored { terminal } => {
-                write!(f, "agent {terminal} carries its fingerprint and stopped on an error; close it to free the work")
+                write!(f, "agent {terminal} carries its fingerprint and stopped on an error. Close it to free the work")
             }
             Self::NoFingerprint => {
                 f.write_str("it has no fingerprint, since it was claimed before fingerprints existed")

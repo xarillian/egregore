@@ -109,7 +109,7 @@ fn has_legacy_role_slot(table: &toml::Table) -> bool {
 fn rename_table(document: &mut DocumentMut) -> Result<Vec<String>> {
     if document.contains_key("aeon") {
         return Err(Error::Config(
-            "both [demiurge] and [aeon] exist in the machine config; remove [demiurge] by hand".to_owned(),
+            "both [demiurge] and [aeon] exist in the machine config. Remove [demiurge] by hand".to_owned(),
         ));
     }
     let Some(table) = document.as_table_mut().get_mut("demiurge") else {
@@ -178,7 +178,7 @@ fn rename_agents_demiurge(document: &mut DocumentMut) -> Result<Vec<String>> {
     };
     if agents.contains_key("aeon") {
         return Err(Error::Config(
-            "both [agents.demiurge] and [agents.aeon] exist; remove [agents.demiurge] by hand".to_owned(),
+            "both [agents.demiurge] and [agents.aeon] exist. Remove [agents.demiurge] by hand".to_owned(),
         ));
     }
     if !agents.contains_key("demiurge") {

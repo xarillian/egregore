@@ -192,7 +192,7 @@ fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
 /// Reports whether the spec stage is on. Specs live in the `divining` board's `specs` table in `egregore.db`.
 fn check_spec(spec: &SpecConfig) -> DoctorFinding {
     let stage = if spec.enabled { "enabled" } else { "disabled" };
-    DoctorFinding::pass("spec", format!("{stage}; specs stored in egregore.db"))
+    DoctorFinding::pass("spec", format!("{stage}, with specs stored in egregore.db"))
 }
 
 /// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
@@ -554,20 +554,20 @@ pub fn check_secrets(
     daemon_serving: std::result::Result<bool, &str>,
 ) -> DoctorFinding {
     let daemon = match daemon_serving {
-        Ok(true) => "the daemon serves agents' credentials".to_owned(),
-        Ok(false) => "no daemon is serving credentials, so agent commands read secrets themselves".to_owned(),
-        Err(reason) => format!("the credential socket cannot be located ({reason})"),
+        Ok(true) => "The daemon serves agents' credentials".to_owned(),
+        Ok(false) => "No daemon is serving credentials, so agent commands read secrets themselves".to_owned(),
+        Err(reason) => format!("The credential socket cannot be located ({reason})"),
     };
     match file {
         Err(reason) => DoctorFinding::fail("secrets", reason),
         Ok(None) => DoctorFinding::pass(
             "secrets",
-            format!("no ~/.config/egregore/secrets.env, so secrets come from the environment and keyring; {daemon}"),
+            format!("no ~/.config/egregore/secrets.env, so secrets come from the environment and keyring. {daemon}"),
         ),
         Ok(Some(file)) => {
             let named: Vec<String> =
                 file.entries().map(|(secret, source)| format!("{secret} ({})", source.kind())).collect();
-            DoctorFinding::pass("secrets", format!("secrets.env names {}; {daemon}", named.join(", ")))
+            DoctorFinding::pass("secrets", format!("secrets.env names {}. {daemon}", named.join(", ")))
         }
     }
 }
@@ -685,7 +685,9 @@ fn verify_forge_actor(
 ) -> (CheckStatus, String) {
     match forge {
         Ok(forge) => check_forge_actor(forge, config.tracker.effective_maintainer(forge.repo_id()), forge_name, fix),
-        Err(reason) => (CheckStatus::Skip, format!("cannot verify {forge_name} agent identity ({reason}); {fix}")),
+        Err(reason) => {
+            (CheckStatus::Skip, format!("cannot verify {forge_name} agent identity ({reason}). To fix it, {fix}"))
+        }
     }
 }
 

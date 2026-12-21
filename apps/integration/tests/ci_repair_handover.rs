@@ -509,7 +509,7 @@ fn an_agent_that_stopped_on_an_error_keeps_its_work_so_no_second_agent_starts_be
     assert_eq!(factory.launches()?, Vec::<String>::new());
     let messages = factory.log_messages()?;
     let waiting = "Waiting: CI repair for pull request #32 on acme/app: agent t-err carries its fingerprint and stopped \
-                   on an error; close it to free the work.";
+                   on an error. Close it to free the work.";
     assert!(messages.iter().any(|m| m == waiting), "{messages:?}");
     Ok(())
 }

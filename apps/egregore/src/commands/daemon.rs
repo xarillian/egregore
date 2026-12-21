@@ -285,7 +285,7 @@ fn run_foreground(
     let specs = DiviningSpecStore::open(&db_path)?;
     let bot_token = match daemon_cfg.notify.as_ref().and_then(|notify| notify.discord.as_ref()) {
         Some(_) => secret(Secret::DiscordBotToken).or_else(|err| {
-            startup.warn(&format!("Discord notifications are off: the bot token cannot be read: {err}"))?;
+            startup.warn(&format!("Discord notifications are off, because the bot token cannot be read: {err}"))?;
             Ok::<_, Error>(None)
         })?,
         None => None,
@@ -327,7 +327,7 @@ fn run_foreground(
     if sandbox_host.bwrap.is_none() {
         startup.alarm(
             "sandbox",
-            "no servitor will start: servitors run only inside bubblewrap, and `bwrap` is not on PATH. Install bubblewrap and restart the daemon.",
+            "no servitor will start, because servitors run only inside bubblewrap and `bwrap` is not on PATH. Install bubblewrap and restart the daemon.",
         )?;
     }
     sandbox_host.locked.clone_from(&daemon_cfg.sandbox.read_only);

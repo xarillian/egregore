@@ -194,8 +194,14 @@ fn doctor_reports_where_the_spec_stage_puts_its_specs() {
     })
     .expect("spec finding");
 
-    assert_eq!((default.status, default.detail.as_str()), (CheckStatus::Pass, "disabled; specs stored in egregore.db"));
-    assert_eq!((custom.status, custom.detail.as_str()), (CheckStatus::Pass, "enabled; specs stored in egregore.db"));
+    assert_eq!(
+        (default.status, default.detail.as_str()),
+        (CheckStatus::Pass, "disabled, with specs stored in egregore.db")
+    );
+    assert_eq!(
+        (custom.status, custom.detail.as_str()),
+        (CheckStatus::Pass, "enabled, with specs stored in egregore.db")
+    );
 }
 
 #[test]
