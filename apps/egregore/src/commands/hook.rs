@@ -96,6 +96,7 @@ pub(crate) fn handle_hook(action: HookAction) -> Result<ExitCode> {
 
 fn list_hooks(repo_path: &Path) -> Result<ExitCode> {
     let mut blocks: Vec<String> = every_event().map(describe_event).collect();
+    blocks.extend(describe_memory_hooks());
     blocks.extend(git_hooks(repo_path)?.iter().map(|name| describe_git_hook(name)));
     writeln!(io::stdout().lock(), "{}", blocks.join("\n\n"))?;
     Ok(ExitCode::SUCCESS)
@@ -129,6 +130,35 @@ fn describe_event(event: HookEvent) -> String {
             ("CI", ci_repeat(summary.kind)),
         ],
     )
+}
+
+/// Describes the hooks the `memory` binary answers. The operator's harness config registers them, so they also run in
+/// sessions that Egregore did not launch.
+fn describe_memory_hooks() -> [String; 2] {
+    let describe = |name, when, purpose| {
+        entry(
+            name,
+            &[
+                ("Kind", kind_name(HookKind::Support)),
+                ("When", when),
+                ("Purpose", purpose),
+                ("Roles", "every session whose harness config registers it"),
+                ("CI", ci_repeat(HookKind::Support)),
+            ],
+        )
+    };
+    [
+        describe(
+            "memory context",
+            "A session starts",
+            "Gives the session the memory instructions and its pinned notes",
+        ),
+        describe(
+            "memory ingest",
+            "The agent finishes",
+            "Saves the session's transcript to `memory.db` with secrets masked",
+        ),
+    ]
 }
 
 fn describe_git_hook(name: &str) -> String {
@@ -440,6 +470,17 @@ mod tests {
         assert!(secrets.contains("  Kind:    safety\n"), "{secrets}");
         assert!(secrets.contains("  Roles:   spec, implementation, aeon\n"), "{secrets}");
         assert!(commit_msg.contains("  Roles:   none"), "{commit_msg}");
+    }
+
+    #[test]
+    fn the_memory_hooks_are_listed_for_sessions_egregore_did_not_launch() {
+        // Execute
+        let [context, ingest] = super::describe_memory_hooks();
+
+        // Assert
+        assert!(context.starts_with("memory context\n  Kind:    support\n  When:    A session starts\n"), "{context}");
+        assert!(ingest.starts_with("memory ingest\n  Kind:    support\n"), "{ingest}");
+        assert!(ingest.contains("  Roles:   every session whose harness config registers it\n"), "{ingest}");
     }
 
     #[test]
