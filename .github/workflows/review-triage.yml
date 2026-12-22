@@ -73,6 +73,9 @@ jobs:
         with:
           workspaces: egregore
 
+      - name: Install Cap'n Proto
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
       - name: Run review triage
         env:
           GH_TOKEN: ${{ github.token }}

@@ -618,11 +618,8 @@ pub(crate) fn feed(paths: &Paths, updates: &Sender<Update>, shutdown: &ShutdownS
     let mut last_failure = None;
     while !shutdown.requested() {
         match snapshot(paths, &clock) {
-            Ok((snap, aeon, graphs)) => {
+            Ok((snap, graphs)) => {
                 last_failure = None;
-                if !aeon.is_empty() {
-                    drop(updates.send(Update::Aeon(aeon)));
-                }
                 drop(updates.send(Update::Graphs(graphs)));
                 drop(updates.send(Update::Snapshot(snap)));
             }
@@ -640,7 +637,7 @@ pub(crate) fn feed(paths: &Paths, updates: &Sender<Update>, shutdown: &ShutdownS
 fn snapshot(
     paths: &Paths,
     clock: &StructuredLogWriter<io::Sink>,
-) -> std::result::Result<(Snapshot, String, Vec<egregore_contracts::graph::GraphSnapshot>), String> {
+) -> std::result::Result<(Snapshot, Vec<egregore_contracts::graph::GraphSnapshot>), String> {
     let now = now_epoch_secs();
     let ranked = paths
         .sockets
@@ -655,7 +652,7 @@ fn snapshot(
         now,
         time: clock.local_time(now),
     };
-    Ok((snap, swarm.agents.aeon, graphs))
+    Ok((snap, graphs))
 }
 
 /// Carries out the operator's commands from the interface strictly over `divining` and `swarm` Cap'n Proto RPC.
