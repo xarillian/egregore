@@ -8,7 +8,6 @@ const SPEC: &[Role] = &[Role::Spec];
 const IMPLEMENTATION: &[Role] = &[Role::Implementation];
 const AEON: &[Role] = &[Role::Aeon];
 
-/// Who reads a prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reader {
     /// The agents Egregore launches in these roles.
@@ -19,7 +18,6 @@ pub enum Reader {
     DecisionModel,
 }
 
-/// One prompt file and what it is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prompt {
     /// The file, relative to the repository root.
@@ -46,7 +44,6 @@ impl Prompt {
         PROMPTS.iter().find(|prompt| prompt.name().eq_ignore_ascii_case(name))
     }
 
-    /// Returns whether an agent launched as `role` reads the prompt.
     #[must_use]
     pub fn is_read_by(&self, role: Role) -> bool {
         matches!(self.reader, Reader::Roles(roles) if roles.contains(&role))
@@ -65,7 +62,6 @@ macro_rules! prompt {
     };
 }
 
-/// Every prompt, grouped by reader.
 pub const PROMPTS: &[Prompt] = &[
     prompt!(
         "factory/workflows/src/prompts/daemon_kickoff_prompt.md",

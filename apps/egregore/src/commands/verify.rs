@@ -10,7 +10,7 @@ use egregore_factory_rules::error::{Error, Result};
 
 #[derive(Args)]
 pub(crate) struct VerifyArgs {
-    /// Target repository checkout path.
+    /// Checkout whose `verify_cmd` to run.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
 }

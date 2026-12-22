@@ -103,13 +103,11 @@ impl HookEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HookSummary {
     pub kind: HookKind,
-    /// The moment the hook runs.
     pub when: &'static str,
     pub purpose: &'static str,
 }
 
 impl HookEvent {
-    /// Returns what the hook is for and when it runs.
     #[must_use]
     pub const fn summary(self) -> HookSummary {
         match self {
