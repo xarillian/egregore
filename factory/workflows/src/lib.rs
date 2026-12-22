@@ -5,6 +5,7 @@
 pub mod aeon;
 pub mod authoring;
 mod change;
+pub mod ci_parity;
 mod claim;
 pub mod daemon;
 pub mod dependency_graph;

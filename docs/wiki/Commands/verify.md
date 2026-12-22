@@ -1,0 +1,17 @@
+---
+summary: Runs the project's `verify_cmd` and passes its output through.
+tags: [egregore/commands]
+---
+# verify
+
+Usage: `egregore verify [--repo-path <path>]`
+
+`verify` runs the `verify_cmd` from `.agents/egregore.toml` in the repository and passes its output through. It exits with failure when the command fails. It also fails when the manifest sets no `verify_cmd`, so a CI step cannot pass without checking anything.
+
+The `stop` hook runs the same command when an agent finishes. Egregore's own CI runs `egregore verify`, so the hook and CI read one setting. Unlike `stop`, `verify` always runs the command, whether or not the worktree changed.
+
+## See also
+
+- [[hook]]
+- [[Project manifest]]
+- [[sync, diagnose, brief, tally]]

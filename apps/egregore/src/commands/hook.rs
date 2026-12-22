@@ -1,15 +1,18 @@
-//! `egregore hook`: lifecycle hook handler for Claude Code, Antigravity, and Pi.
+//! `egregore hook`: lists the hooks, and handles them for Claude Code, Antigravity, and Pi.
 
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 
+use egregore_contracts::{CiCheck, HookKind};
 use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::hooks::validate_commit_message;
+use egregore_factory_workflows::ci_parity::git_hooks;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_harness_adapters::hooks::{
@@ -18,14 +21,33 @@ use egregore_harness_adapters::hooks::{
 use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
 use egregore_harness_env::secret_guard::{BetterleaksScanner, ToolCall, ToolInput, run_secrets, unchecked_refusal};
+use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
+use super::listing::entry;
 use crate::wiring::{decision_model, lint_fallback};
+
+#[derive(Subcommand)]
+pub(crate) enum HookAction {
+    /// List every hook with its kind, when it runs, what it does, which roles run it, and where CI repeats it.
+    List {
+        /// Repository checkout whose git hooks to list.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+    },
+    /// Answer a Claude Code hook.
+    #[command(hide = true)]
+    Claude(HookArgs),
+    /// Answer an Antigravity hook.
+    #[command(hide = true)]
+    Antigravity(HookArgs),
+    /// Answer a call from Egregore's pi extension.
+    #[command(hide = true)]
+    Pi(HookArgs),
+}
 
 #[derive(Args)]
 pub(crate) struct HookArgs {
-    #[arg(value_enum)]
-    harness: CliHarness,
     #[arg(value_enum)]
     event: CliHookEvent,
     /// Optional JSON payload or commit-message file path (reads stdin if omitted).
@@ -36,23 +58,6 @@ pub(crate) struct HookArgs {
     /// Head branch name (for `preflight`).
     #[arg(long, default_value = "HEAD")]
     head_ref: String,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum CliHarness {
-    Claude,
-    Antigravity,
-    Pi,
-}
-
-impl From<CliHarness> for HarnessKind {
-    fn from(value: CliHarness) -> Self {
-        match value {
-            CliHarness::Claude => Self::Claude,
-            CliHarness::Antigravity => Self::Antigravity,
-            CliHarness::Pi => Self::Pi,
-        }
-    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -80,8 +85,89 @@ impl From<CliHookEvent> for HookEvent {
     }
 }
 
-pub(crate) fn handle_hook(args: HookArgs) -> Result<ExitCode> {
-    let harness: HarnessKind = args.harness.into();
+pub(crate) fn handle_hook(action: HookAction) -> Result<ExitCode> {
+    match action {
+        HookAction::List { repo_path } => list_hooks(&repo_path),
+        HookAction::Claude(args) => answer_hook(HarnessKind::Claude, args),
+        HookAction::Antigravity(args) => answer_hook(HarnessKind::Antigravity, args),
+        HookAction::Pi(args) => answer_hook(HarnessKind::Pi, args),
+    }
+}
+
+fn list_hooks(repo_path: &Path) -> Result<ExitCode> {
+    let mut blocks: Vec<String> = every_event().map(describe_event).collect();
+    blocks.extend(git_hooks(repo_path)?.iter().map(|name| describe_git_hook(name)));
+    writeln!(io::stdout().lock(), "{}", blocks.join("\n\n"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn every_event() -> impl Iterator<Item = HookEvent> {
+    CliHookEvent::value_variants().iter().map(|event| HookEvent::from(*event))
+}
+
+/// Returns every check CI must repeat: the git hooks, and each hook event that checks code quality.
+pub(crate) fn checks_ci_must_repeat() -> Vec<CiCheck> {
+    let from_events = every_event().filter_map(|event| match event.summary().kind {
+        HookKind::Quality(check) => Some(check),
+        HookKind::Safety | HookKind::Authoring | HookKind::Support => None,
+    });
+    from_events.chain([CiCheck::GitHook]).collect()
+}
+
+fn describe_event(event: HookEvent) -> String {
+    let summary = event.summary();
+    let roles: Vec<&str> =
+        Role::ALL.iter().map(|role| role.as_str()).filter(|role| hook_events(role).contains(&event)).collect();
+    let roles = if roles.is_empty() { "none, since no agent session runs it".to_owned() } else { roles.join(", ") };
+    entry(
+        event.name(),
+        &[
+            ("Kind", kind_name(summary.kind)),
+            ("When", summary.when),
+            ("Purpose", summary.purpose),
+            ("Roles", &roles),
+            ("CI", ci_repeat(summary.kind)),
+        ],
+    )
+}
+
+fn describe_git_hook(name: &str) -> String {
+    let kind = HookKind::Quality(CiCheck::GitHook);
+    let purpose = format!("Runs `.githooks/{name}`");
+    entry(
+        name,
+        &[
+            ("Kind", kind_name(kind)),
+            ("When", "Git runs it in any checkout whose `core.hooksPath` is `.githooks`"),
+            ("Purpose", &purpose),
+            ("Roles", "everyone who works in the checkout"),
+            ("CI", ci_repeat(kind)),
+        ],
+    )
+}
+
+const fn kind_name(kind: HookKind) -> &'static str {
+    match kind {
+        HookKind::Quality(_) => "quality",
+        HookKind::Safety => "safety",
+        HookKind::Authoring => "authoring",
+        HookKind::Support => "support",
+    }
+}
+
+const fn ci_repeat(kind: HookKind) -> &'static str {
+    match kind {
+        HookKind::Quality(CiCheck::GitHook) => "must run the same script",
+        HookKind::Quality(CiCheck::Verify) => "must run `egregore verify`, which runs the same `verify_cmd`",
+        HookKind::Quality(CiCheck::Guardrails) => {
+            "review triage must hold the pull request, and CI must run `guard_cmd`"
+        }
+        HookKind::Safety => "cannot repeat it, since the action has already happened",
+        HookKind::Authoring | HookKind::Support => "need not repeat it",
+    }
+}
+
+fn answer_hook(harness: HarnessKind, args: HookArgs) -> Result<ExitCode> {
     let event: HookEvent = args.event.into();
     if event == HookEvent::Filter {
         return filter_hook(harness, args.payload);
@@ -233,9 +319,10 @@ mod tests {
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use egregore_contracts::CiCheck;
     use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 
-    use super::{filter_reply, hook_verdict};
+    use super::{checks_ci_must_repeat, describe_event, describe_git_hook, filter_reply, hook_verdict};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -338,5 +425,39 @@ mod tests {
 
         // Assert
         assert_eq!(replies, [None, None, None]);
+    }
+
+    #[test]
+    fn a_listed_hook_names_the_roles_that_launch_with_it_and_where_ci_repeats_it() {
+        // Execute
+        let [guard, secrets, commit_msg] =
+            [HookEvent::Guard, HookEvent::Secrets, HookEvent::CommitMsg].map(describe_event);
+
+        // Assert
+        assert!(guard.starts_with("guard\n  Kind:    quality\n"), "{guard}");
+        assert!(guard.contains("  Roles:   spec, implementation\n"), "{guard}");
+        assert!(guard.contains("  CI:      review triage must hold"), "{guard}");
+        assert!(secrets.contains("  Kind:    safety\n"), "{secrets}");
+        assert!(secrets.contains("  Roles:   spec, implementation, aeon\n"), "{secrets}");
+        assert!(commit_msg.contains("  Roles:   none"), "{commit_msg}");
+    }
+
+    #[test]
+    fn a_listed_git_hook_names_its_script() {
+        // Execute
+        let block = describe_git_hook("pre-commit");
+
+        // Assert
+        assert!(block.starts_with("pre-commit\n  Kind:    quality\n"), "{block}");
+        assert!(block.contains("`.githooks/pre-commit`") && block.contains("must run the same script"), "{block}");
+    }
+
+    #[test]
+    fn ci_must_repeat_the_guard_the_stop_checks_and_the_git_hooks() {
+        // Execute
+        let checks = checks_ci_must_repeat();
+
+        // Assert
+        assert_eq!(checks, [CiCheck::Guardrails, CiCheck::Verify, CiCheck::GitHook]);
     }
 }

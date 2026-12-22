@@ -116,10 +116,15 @@ const fn edge_allowed(from: Pillar, to: Pillar) -> bool {
     }
 }
 
+/// Returns whether `repo_path` holds the egregore workspace, the only one these self-hosting checks describe.
+pub(crate) fn is_egregore_workspace(repo_path: &Path) -> bool {
+    repo_path.join("Cargo.toml").is_file() && repo_path.join("foundation").is_dir()
+}
+
 /// Runs the pillar DAG check against `repo_path` when it contains an egregore pillar workspace.
 #[must_use]
 pub fn check_pillar_dag(repo_path: &Path) -> Option<DoctorFinding> {
-    if !repo_path.join("Cargo.toml").is_file() || !repo_path.join("foundation").is_dir() {
+    if !is_egregore_workspace(repo_path) {
         return None;
     }
     let output = Command::new("cargo")

@@ -14,6 +14,7 @@ use egregore_factory_rules::environment::AgentsConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
+use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
     AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config, check_agent_identity,
     check_compose_networks, check_decision_models, check_github_token, check_issue_statuses, check_secret_scanner,
@@ -25,6 +26,7 @@ use egregore_swarm_runtime::docker::compose_projects;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 
+use super::hook::checks_ci_must_repeat;
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
 use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config};
@@ -90,6 +92,8 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
         findings.push(check_issue_statuses(statuses.as_deref().map_err(String::as_str)));
     }
     findings.extend(check_pillar_dag(&args.repo_path));
+    let guard_cmd = project_config.as_ref().and_then(|cfg| cfg.guard_cmd.as_deref());
+    findings.extend(check_ci_parity(&args.repo_path, &checks_ci_must_repeat(), guard_cmd));
     report(&findings)
 }
 
