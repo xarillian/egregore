@@ -58,10 +58,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
     match rec_type {
         "USER_INPUT" => text_event("user", content, at),
         "PLANNER_RESPONSE" => {
-            let mut out = Vec::new();
-            let thinking = str_at(record, "thinking");
-            out.extend(text_event("thinking", thinking, at));
-            out.extend(text_event("assistant", content, at));
+            let mut out = text_event("assistant", content, at);
             if let Some(calls) = record.get("tool_calls").and_then(serde_json::Value::as_array) {
                 for (index, call) in calls.iter().enumerate() {
                     let offset = i64::try_from(index).unwrap_or(0);
@@ -110,14 +107,6 @@ pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
 
 fn step_index(record: &serde_json::Value) -> i64 {
     record.get("step_index").and_then(serde_json::Value::as_i64).unwrap_or(0)
-}
-
-/// Returns the text inside the `<USER_REQUEST>` wrapper Antigravity puts around user input.
-#[must_use]
-pub fn user_request(text: &str) -> Option<&str> {
-    let (_, after_open) = text.split_once("<USER_REQUEST>")?;
-    let (inner, _) = after_open.split_once("</USER_REQUEST>")?;
-    Some(inner)
 }
 
 #[must_use]

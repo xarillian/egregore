@@ -116,10 +116,6 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                 let text = str_at(block, "text");
                 out.extend(spoken_text(role, origin, text, at));
             }
-            "thinking" => {
-                let thinking = str_at(block, "thinking");
-                out.extend(text_event("thinking", thinking, at));
-            }
             "tool_use" => {
                 let name = block.get("name").and_then(serde_json::Value::as_str).map(str::to_owned);
                 let id = block.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
