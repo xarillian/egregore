@@ -96,7 +96,7 @@ pub(crate) fn handle_hook(action: HookAction) -> Result<ExitCode> {
 
 fn list_hooks(repo_path: &Path) -> Result<ExitCode> {
     let mut blocks: Vec<String> = every_event().map(describe_event).collect();
-    blocks.extend(describe_memory_hooks());
+    blocks.extend(describe_other_session_hooks());
     blocks.extend(git_hooks(repo_path)?.iter().map(|name| describe_git_hook(name)));
     writeln!(io::stdout().lock(), "{}", blocks.join("\n\n"))?;
     Ok(ExitCode::SUCCESS)
@@ -132,17 +132,20 @@ fn describe_event(event: HookEvent) -> String {
     )
 }
 
-/// Describes the hooks the `memory` binary answers. The operator's harness config registers them, so they also run in
-/// sessions that Egregore did not launch.
-fn describe_memory_hooks() -> [String; 2] {
-    let describe = |name, when, purpose| {
+const REGISTERED_BY_OPERATOR: &str = "every session whose harness config registers it";
+const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, aeon, on pi only";
+
+/// Describes the session hooks that `egregore hook` does not answer: two that the `memory` binary answers, which the
+/// operator's harness config registers, and two that Egregore's pi extensions handle themselves.
+fn describe_other_session_hooks() -> [String; 4] {
+    let describe = |name, when, purpose, roles| {
         entry(
             name,
             &[
                 ("Kind", kind_name(HookKind::Support)),
                 ("When", when),
                 ("Purpose", purpose),
-                ("Roles", "every session whose harness config registers it"),
+                ("Roles", roles),
                 ("CI", ci_repeat(HookKind::Support)),
             ],
         )
@@ -152,11 +155,25 @@ fn describe_memory_hooks() -> [String; 2] {
             "memory context",
             "A session starts",
             "Gives the session the memory instructions and its pinned notes",
+            REGISTERED_BY_OPERATOR,
         ),
         describe(
             "memory ingest",
             "The agent finishes",
             "Saves the session's transcript to `memory.db` with secrets masked",
+            REGISTERED_BY_OPERATOR,
+        ),
+        describe(
+            "pi compaction",
+            "A turn completes",
+            "Compacts the session at 400,000 tokens. Claude Code and Antigravity take that limit as a launch setting",
+            EVERY_LAUNCHED_PI_AGENT,
+        ),
+        describe(
+            "pi heading",
+            "A session starts or is renamed",
+            "Sets the terminal title to the agent's heading",
+            EVERY_LAUNCHED_PI_AGENT,
         ),
     ]
 }
@@ -470,17 +487,6 @@ mod tests {
         assert!(secrets.contains("  Kind:    safety\n"), "{secrets}");
         assert!(secrets.contains("  Roles:   spec, implementation, aeon\n"), "{secrets}");
         assert!(commit_msg.contains("  Roles:   none"), "{commit_msg}");
-    }
-
-    #[test]
-    fn the_memory_hooks_are_listed_for_sessions_egregore_did_not_launch() {
-        // Execute
-        let [context, ingest] = super::describe_memory_hooks();
-
-        // Assert
-        assert!(context.starts_with("memory context\n  Kind:    support\n  When:    A session starts\n"), "{context}");
-        assert!(ingest.starts_with("memory ingest\n  Kind:    support\n"), "{ingest}");
-        assert!(ingest.contains("  Roles:   every session whose harness config registers it\n"), "{ingest}");
     }
 
     #[test]

@@ -80,9 +80,33 @@ fn harness_named(name: &str) -> Result<HarnessKind> {
 
 #[cfg(test)]
 mod tests {
+    use egregore_contracts::EnvironmentBundle;
+    use egregore_contracts::declared_env::DeclaredEnvironment;
     use egregore_harness_core::HookEvent;
+    use egregore_harness_core::environment::Subagents;
 
-    use super::hook_events;
+    use super::{hook_events, to_environment_spec};
+
+    #[test]
+    fn only_the_aeon_is_told_how_to_start_subagents_in_herdr() {
+        // Setup
+        let bundle = |profile: &str| EnvironmentBundle {
+            scope_label: "acme__app".to_owned(),
+            profile_label: profile.to_owned(),
+            repo_root: None,
+            declared: DeclaredEnvironment::default(),
+            baseline_skills: Vec::new(),
+            include_code_intelligence: false,
+            claude_disallowed_tools: Vec::new(),
+            pi_excluded_tools: Vec::new(),
+        };
+
+        // Execute
+        let subagents = ["aeon", "implementation"].map(|profile| to_environment_spec(&bundle(profile)).subagents);
+
+        // Assert
+        assert_eq!(subagents, [Subagents::Herdr, Subagents::Unavailable]);
+    }
 
     #[test]
     fn the_aeon_runs_none_of_the_task_branch_hooks_that_servitors_run() {
