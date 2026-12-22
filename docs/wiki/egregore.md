@@ -27,7 +27,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Specs before implementation | [[Spec stage]], [[Spec review gate]], [[spec submit]] |
 | Message board threads, polls, file requests, and bridges | [[divining]], [[Divining bridges]], [[board]], [[Daemon interface]] |
 | Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
-| How agents remember across sessions | [[oneironautics]], [[memory CLI]], [[Notes and pins]], [[Dreaming and salience]] |
+| How agents remember across sessions | [[oneironautics]], [[Searching the log]], [[memory CLI]], [[Dreams and notes]] |
 | The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
 | What a term means | [[Glossary]] |
 | Which model judges a classifier, and its docs | [[Jev]], [[Local decision models]] |
@@ -163,10 +163,10 @@ The standalone memory binary that gives agents recall across sessions.
 - [[Session ingestion]]: How hooks feed transcripts into the database incrementally, safely, and without ever failing the agent.
 - [[Harness transcripts]]: How shared `harness/adapters` parsers turn Claude Code, pi, and Antigravity transcripts into events.
 - [[Secret masking]]: The fail-closed scan that redacts secrets before anything is written to the database.
-- [[Search and recall]]: How `memory query` uses FTS5 and `websearch()` to search events and notes.
-- [[Notes and pins]]: How non-binding dated notes are saved, superseded, pinned, and ranked hot, and what a new session is told.
+- [[Searching the log]]: How agents search `memory.db` with read-only SQL, a word index, and an exact-string index.
+- [[Dreams and notes]]: How a dream covers past sessions and writes the only notes in `memory.db`.
 - [[Dreaming and salience]]: How `oneironautics` pulls `divining` attention logs over RPC, computes salience signals, and proposes rank weights.
-- [[memory CLI]]: Every `memory` subcommand with its flags, and the rules of the guarded `query` command.
+- [[memory CLI]]: Every `memory` subcommand, and examples of token usage queries.
 - [[Memory setup]]: Where `oneironautics` installs, which tools it needs, the environment it reads, and how it is tested.
 
 ### Ledger

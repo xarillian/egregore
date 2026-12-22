@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # Memory data model
 
-`memory.db` is one SQLite file in WAL mode with foreign keys on. `open_log` upgrades older databases (including legacy `facts` schemas) inside one `IMMEDIATE` transaction so concurrent first opens never race on missing tables.
+`memory.db` is one SQLite file in WAL mode with foreign keys on. `schema_migrations` records its version, now 4. The first writer to open an older log saves a copy beside it as `memory.db.before-v4` and then upgrades the log inside one `IMMEDIATE` transaction, so processes that open it together take turns. The upgrade to version 4 removed every existing note, the tables behind pins and reads, and all `thinking` events.
 
 ## Schema migrations and sessions
 
@@ -14,10 +14,11 @@ tags: [egregore/oneironautics]
 | `sessions` | One row per session: `id`, `harness` (`claude`, `pi`, or `antigravity`), `project`, `cwd`, `title`, `role`, `parent_session_id`, `started_at`, and `ended_at` |
 | `events` | One row per transcript event: `session_id`, `seq` (unique within session), `at`, `kind`, `tool`, `call_id`, and masked `content` |
 | `events_fts` | FTS5 index over `events.content`, tokenized with `porter unicode61`, updated by insert trigger |
+| `events_exact` | FTS5 trigram index over `events.content` for `LIKE '%...%'`, updated by insert trigger |
 | `requests` | One row per model request: `session_id`, `request_key` (unique within session), `at`, `model`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, and `output_tokens` |
 | `watermarks` | Byte offsets ingested per transcript file, plus `divining:attention` for dreaming |
 
-Event kinds are `user`, `assistant`, `thinking`, `tool_call`, `tool_result`, `skill`, and `harness`. See [[Harness transcripts]].
+Event kinds are `user`, `assistant`, `tool_call`, `tool_result`, `skill`, and `harness`. See [[Harness transcripts]].
 
 ## Token usage views
 
@@ -29,18 +30,18 @@ Event kinds are `user`, `assistant`, `thinking`, `tool_call`, `tool_result`, `sk
 | `usage_by_role` | `project`, `role`, `harness`, `model`, `requests`, and sums of `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, and `output_tokens` |
 | `session_context` | `session_id`, `project`, `role`, `harness`, `requests`, `first_context`, and `max_context` |
 
-## Notes and pins
+## Dreams and notes
 
 | Table | Holds |
 |---|---|
-| `notes` | Dated non-binding notes: `id`, `project` (or `everywhere`), `note`, `written_at`, and `superseded_by` |
+| `dreams` | One row per dream: `id`, `session_id` of the dreamer when the harness names it, `started_at`, and `ended_at` |
+| `dream_sessions` | The sessions each ended dream covered (`dream_id`, `session_id`) |
+| `notes` | Notes from dreams: `id`, `dream_id`, `note`, and `written_at` |
 | `note_sources` | Cited event IDs for each note (`note_id`, `event_id`) |
-| `notes_fts` | FTS5 index over `notes.note`, tokenized with `porter unicode61`, updated by insert, update, and delete triggers |
-| `pins` | Pinned notes with `pinned_at` and optional `expires_at` |
-| `accesses` | Which sessions looked up which note and when, driving hot notes |
-| `event_reads` | Which sessions read which event and when |
 
-## Attention and dreaming
+See [[Dreams and notes]].
+
+## Board attention
 
 | Table | Holds |
 |---|---|
@@ -52,13 +53,12 @@ Event kinds are `user`, `assistant`, `thinking`, `tool_call`, `tool_result`, `sk
 ## Schema rules
 
 - `events` and `requests` are append-only in practice: ingestion only inserts.
-- `notes` is append-only by convention. `memory query` may insert into `notes` and `note_sources` and update `notes.superseded_by`, and nothing else. See [[memory CLI]].
-- Deleting a note cascades to `note_sources`, `accesses`, and `pins`.
+- `memory query` writes nothing. Notes come only from `memory dream`.
 
 ## See also
 
 - [[oneironautics]]
 - [[Session ingestion]]
-- [[Notes and pins]]
+- [[Dreams and notes]]
 - [[Dreaming and salience]]
-- [[Search and recall]]
+- [[Searching the log]]

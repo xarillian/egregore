@@ -118,7 +118,7 @@ A repository's `.agents/egregore.toml`. See [[Project manifest]].
 
 ## Note
 
-A dated, non-binding statement saved by `memory note` in `memory.db` citing one or more source transcript events. Replaces the retired `facts` model. See [[Notes and pins]].
+A statement that a dream saves in `memory.db` with `memory dream note`, citing one or more transcript events. See [[Dreams and notes]].
 
 ## oneironautics
 
@@ -174,7 +174,7 @@ The result of review triage, posted as the `Review triage` commit status. See [[
 
 ## websearch
 
-The `egregore_fulltext::websearch` function (and SQL function in `memory query`) that converts web-search query syntax (`"phrase"`, `or`, `-word`, `word*`) into safe SQLite FTS5 `MATCH` expressions. See [[divining]] and [[Search and recall]].
+The `egregore_fulltext::websearch` function (and SQL function in `memory query`) that converts web-search query syntax (`"phrase"`, `or`, `-word`, `word*`) into safe SQLite FTS5 `MATCH` expressions. See [[divining]] and [[Searching the log]].
 
 ## Worktree
 

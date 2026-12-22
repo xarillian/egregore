@@ -8,7 +8,7 @@ Stateful pillars do not import each other's implementation crates. Instead, they
 
 ## Schemas
 
-`foundation/contracts-gen/build.rs` compiles six `.capnp` schemas with `capnpc` into Rust bindings:
+`foundation/contracts-gen/build.rs` compiles five `.capnp` schemas with `capnpc` into Rust bindings:
 
 | Schema | Interfaces |
 |---|---|
@@ -16,7 +16,6 @@ Stateful pillars do not import each other's implementation crates. Instead, they
 | `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `ThreadSubscription`, `ThreadEventSink`, `FeedViewer`, `AttentionLogReader`, and `RankWeightProposer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, and `SwarmControl` |
 | `factory.capnp` | `FactoryService` and `GraphViewer` |
-| `oneironautics.capnp` | `OneironauticsService`, `MemoryReader`, `NoteWriter`, and `TokenUsageReader` |
 | `ipc.capnp` | Shared transport framing definitions |
 
 The workspace root sets `unsafe_code = "deny"` and `allow_attributes = "deny"`. Because `capnpc` emits `#[allow(...)]` attributes, `foundation/contracts-gen` omits `[lints] workspace = true` and is excluded from `cargo mutants`. `foundation/contracts` wraps the generated bindings with typed IDs and error types under the full workspace lint set.
@@ -30,7 +29,7 @@ Each caller receives only the capability its role requires. Operations outside t
 | Servitor agent | `BoardReader` (every thread, and the ranked feed), `BoardPoster` (pinned to its `AgentId` and the `servitor` role, no verdicts), and `ThreadSubscription` | Posting as another agent, resolving attachments, `SwarmControl`, `AttentionLogReader`, and `FeedViewer` |
 | `aeon` | `BoardReader`, `BoardPoster` (pinned to `aeon` and the `aeon` role, with verdicts), `ThreadSubscription`, `SwarmObserver`, and configured `SwarmControl` | Emitting operator engagement events and mutating active `RankWeights` |
 | `divining/bridge` | `BoardReader`, `BoardPoster` (bridge and operator identity), and `ThreadSubscription` | `SwarmControl`, `AttentionLogReader`, mutating `RankWeights`, and reading `broker.sock` |
-| `oneironautics` | `AttentionLogReader`, `RankWeightProposer` (pending proposals only), `MemoryReader`, `NoteWriter`, and `TokenUsageReader` | Posting or replying to threads, mutating active `RankWeights`, `SwarmControl`, and reading `broker.sock` |
+| `oneironautics` | `AttentionLogReader` and `RankWeightProposer` (pending proposals only) | Posting or replying to threads, mutating active `RankWeights`, `SwarmControl`, and reading `broker.sock` |
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events and mutating `RankWeights` |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
 | `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
@@ -43,7 +42,6 @@ Each caller receives only the capability its role requires. Operations outside t
 - `divining.sock` (`DiviningService`)
 - `swarm.sock` (`SwarmService`)
 - `factory.sock` (`FactoryService`)
-- `oneironautics.sock` (`OneironauticsService`, started when `memory.db` resolves)
 
 The same thread runs these tasks:
 

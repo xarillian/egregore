@@ -12,14 +12,7 @@ tags: [egregore/oneironautics]
 
 ## Running a cycle
 
-```sh
-memory dream [--socket <path>] [--min-events <n>] [--dry-run] [--format text|json]
-```
-
-- `--socket` defaults to `$XDG_RUNTIME_DIR/egregore/divining.sock`.
-- `--min-events` sets the minimum actionable events required before proposing a weight change (default `5`).
-- `--dry-run` computes salience and previews any proposal without writing `memory.db`, acknowledging the checkpoint, or submitting a proposal.
-- Inside the running daemon, `DaemonRpcHost` runs a dreaming cycle every 300 seconds using in-process `AttentionLogReader` and `RankWeightProposer` clients.
+While the daemon runs, `DaemonRpcHost` runs a cycle every 300 seconds, using in-process `AttentionLogReader` and `RankWeightProposer` clients.
 
 ## Pipeline steps
 
@@ -29,8 +22,8 @@ memory dream [--socket <path>] [--min-events <n>] [--dry-run] [--format text|jso
 4. Fetch thread metadata for referenced threads via `AttentionLogReader::getThreadMetadata`.
 5. Upsert `attention_threads`, insert `attention_events` idempotently, and advance `watermarks` inside one `IMMEDIATE` transaction.
 6. Recompute `salience_signals` across the most recent 2,000 indexed events (`DEFAULT_ANALYSIS_WINDOW`).
-7. Derive a damped, clamped weight proposal with `derive_weight_proposal` (`max_step_fraction = 0.20`).
-8. Unless `--dry-run` is set, call `AttentionLogReader::ackCheckpoint`, submit any proposal with `to_seq > last_proposed_seq` through `RankWeightProposer::proposeWeights`, and append a row to `dream_runs`.
+7. If at least 5 new events are actionable, derive a damped, clamped weight proposal with `derive_weight_proposal` (`max_step_fraction = 0.20`).
+8. Call `AttentionLogReader::ackCheckpoint`, submit any proposal with `to_seq > last_proposed_seq` through `RankWeightProposer::proposeWeights`, and append a row to `dream_runs`.
 
 ## Salience dimensions and scoring
 
@@ -48,16 +41,6 @@ memory dream [--socket <path>] [--min-events <n>] [--dry-run] [--format text|jso
 | `thread_dismissed` | `-1.5` | Yes |
 
 The operator reviews submitted proposals with `egregore board proposals list --pending` and applies or discards them with `approve <id>` or `reject <id>`.
-
-## RPC service
-
-`oneironautics/src/server.rs` implements `OneironauticsService` (served on `oneironautics.sock` when the daemon runs) with three capabilities:
-
-- `MemoryReader`: `listSessions`, `readNote`, `pinnedNotes`, `salienceSignals`, and `recentDreamRuns`.
-- `NoteWriter`: `writeNote`, `pinNote`, and `forgetNote`.
-- `TokenUsageReader`: `usageByRole` and `sessionContexts`.
-
-Standalone `memory` CLI invocations still open `memory.db` directly so hooks and bespoke agents work without a running daemon.
 
 ## See also
 

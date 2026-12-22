@@ -11,7 +11,6 @@ Agents see tokens, keys, and credentials, and transcripts record them. `oneirona
 - Every event in a batch, as one scan.
 - Session titles.
 - The text of each saved note.
-- Any `memory query` statement that writes.
 
 ## How a finding is replaced
 
@@ -22,12 +21,12 @@ Agents see tokens, keys, and credentials, and transcripts record them. `oneirona
 
 ## Fail closed
 
-If `betterleaks` is missing, exits with an error, or returns output that is not JSON, masking fails and nothing is written. The hook reports the reason on stderr and the agent carries on. A machine without `betterleaks` therefore keeps no memory, which is the intent.
+If `betterleaks` is missing, exits with an error, stops before it has read all of the text, or returns output that is not JSON, masking fails and nothing is written. The hook records the reason in `memory-errors.log` and the agent carries on. A machine without `betterleaks` therefore keeps no memory, which is the intent.
 
 ## See also
 
 - [[Session ingestion]]
-- [[Notes and pins]]
+- [[Dreams and notes]]
 - [[memory CLI]]
 - [[Memory setup]]
 - [[Secret guard]]
