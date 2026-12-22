@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 capnp = { workspace = true }
-capnp-rpc = { workspace = true }
 clap = { workspace = true }
 egregore-betterleaks = { workspace = true }
 egregore-contracts = { workspace = true }

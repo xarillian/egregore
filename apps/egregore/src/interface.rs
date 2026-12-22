@@ -101,8 +101,8 @@ impl RpcSockets {
 /// A pillar's answer to the interface, or why it could not give one, as the interface shows it.
 type Answer<T> = std::result::Result<T, String>;
 
-/// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, `factory.sock`,
-/// and optionally `oneironautics.sock` plus the periodic dreaming loop.
+/// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, and `factory.sock`,
+/// plus the periodic dreaming loop when there is a memory log.
 pub(crate) struct DaemonRpcHost {
     sockets: RpcSockets,
     stop: Option<oneshot::Sender<()>>,
@@ -125,7 +125,6 @@ impl DaemonRpcHost {
         graphs: GraphRegistry,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
-        let memory = memory_db.map(MemoryService::at).transpose()?;
         let sockets = RpcSockets::in_runtime_dir()?;
         let divining = StoreHandle::spawn(DiviningStore::open(db_path)?);
         let bridge = bridge.map(|bridge| BridgeThread::start(bridge, divining.clone(), Arc::clone(log))).transpose()?;
@@ -135,7 +134,7 @@ impl DaemonRpcHost {
             divining,
             swarm,
             graphs,
-            memory,
+            memory_db: memory_db.map(Path::to_path_buf),
             mint_requests,
             log: Arc::clone(log),
         };
@@ -181,7 +180,7 @@ struct RpcThread {
     divining: StoreHandle,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
-    memory: Option<MemoryService>,
+    memory_db: Option<PathBuf>,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -198,10 +197,9 @@ impl RpcThread {
             }
         };
         LocalSet::new().block_on(&rt, async move {
-            let memory_db = self.memory.as_ref().map(|memory| memory.db.clone());
-            let workers = Workers::spawn(&self.divining, &self.swarm, self.mint_requests, &self.log, memory_db);
+            let workers = Workers::spawn(&self.divining, &self.swarm, self.mint_requests, &self.log, self.memory_db);
             let mut servers = Servers::default();
-            let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs, self.memory.as_ref());
+            let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
             if bound.is_ok() {
                 drop(ready.send(Ok(())));
                 drop(stop.await);
@@ -213,24 +211,6 @@ impl RpcThread {
                 drop(ready.send(Err(err)));
             }
         });
-    }
-}
-
-/// Where `oneironautics` keeps `memory.db` and serves it.
-struct MemoryService {
-    db: PathBuf,
-    socket: PathBuf,
-}
-
-impl MemoryService {
-    fn at(db: &Path) -> Result<Self> {
-        Ok(Self { db: db.to_path_buf(), socket: runtime_socket_path("oneironautics")? })
-    }
-
-    fn serve(&self) -> Result<UdsServerHandle> {
-        oneironautics::server::MemoryHandle::spawn(&self.db, Box::new(oneironautics::mask::BetterleaksMasker::new()))
-            .and_then(|handle| oneironautics::server::spawn_oneironautics_uds_server(&self.socket, handle))
-            .map_err(|err| Error::Config(format!("failed to start oneironautics: {err}")))
     }
 }
 
@@ -247,14 +227,10 @@ impl Servers {
         divining: StoreHandle,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
-        memory: Option<&MemoryService>,
     ) -> Result<()> {
         self.0.push(spawn_divining_uds_server(&sockets.divining, divining)?);
         self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm)?);
         self.0.push(spawn_factory_uds_server(&sockets.factory, graphs)?);
-        if let Some(memory) = memory {
-            self.0.push(memory.serve()?);
-        }
         Ok(())
     }
 

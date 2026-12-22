@@ -1,235 +1,253 @@
-//! Authorizer-guarded ad-hoc SQL queries over `memory.db` with schema hints on missing tables/columns.
+//! Read-only SQL over the memory log, with a default row limit, a time limit, and the schema in errors.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use egregore_fulltext::websearch;
-use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
+use rusqlite::{Connection, ErrorCode};
 
 use crate::error::{Error, Result};
 use crate::log::table_columns;
-use crate::mask::Masker;
+
+/// How many rows a statement without its own `LIMIT` returns.
+pub const DEFAULT_ROWS: usize = 10;
+/// How long a statement may run.
+const TIME_LIMIT: Duration = Duration::from_secs(10);
+/// How many SQLite virtual machine steps pass between two looks at the clock.
+const STEPS_PER_CLOCK_CHECK: i32 = 10_000;
 
 const READABLE_PRAGMAS: [&str; 5] = ["data_version", "table_info", "table_xinfo", "foreign_key_list", "index_list"];
-const CORE_TABLES: [&str; 14] = [
+/// The tables an error lists for an agent that guessed a name.
+const AGENT_TABLES: [&str; 11] = [
     "sessions",
     "events",
     "events_fts",
+    "events_exact",
     "requests",
+    "usage_by_role",
+    "session_context",
+    "dreams",
+    "dream_sessions",
     "notes",
-    "notes_fts",
     "note_sources",
-    "pins",
-    "accesses",
-    "event_reads",
-    "attention_events",
-    "attention_threads",
-    "salience_signals",
-    "dream_runs",
 ];
 
-/// Result returned by [`run_query`].
+/// The rows a statement returned, each a JSON object keyed by column name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryResult {
-    pub rows: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
-    pub changes: usize,
-    pub wrote: bool,
+    pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// Whether [`DEFAULT_ROWS`] cut the result short.
+    pub cut_short: bool,
 }
 
-/// Executes one authorizer-guarded SQL statement over `conn`.
+/// Runs one read-only SQL statement over `conn`.
 ///
-/// Permits read queries, inserts into `notes`/`note_sources`, and updates to `notes.superseded_by`
-/// (plus FTS5 shadow triggers). Secrets are masked inside write SQL before execution. Statements can call
-/// `websearch(text)`, which returns the FTS5 `MATCH` expression for a query in web-search syntax.
+/// A statement without a `LIMIT` returns at most [`DEFAULT_ROWS`] rows. Statements can call `websearch(text)`, which
+/// returns the FTS5 `MATCH` expression for a query in web-search syntax.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Sqlite`], [`Error::Validation`], or [`Error::Mask`] if preparation,
-/// authorization, secret masking, or execution fails.
-pub fn run_query(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Result<QueryResult> {
-    conn.execute_batch("PRAGMA foreign_keys = ON")?;
-    register_websearch(conn)?;
-    let res = run_guarded(conn, sql, masker);
-    let clear_res = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
-    clear_res?;
-    res
+/// Returns [`Error::Validation`] for an unknown table or column and for a statement that runs too long, and
+/// [`Error::Sqlite`] for any other failure, including an attempt to write.
+pub fn run_query(conn: &mut Connection, sql: &str) -> Result<QueryResult> {
+    run_query_within(conn, sql, TIME_LIMIT)
 }
 
-fn register_websearch(conn: &Connection) -> Result<()> {
+fn run_query_within(conn: &mut Connection, sql: &str, time_limit: Duration) -> Result<QueryResult> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
     conn.create_scalar_function("websearch", 1, flags, |ctx| Ok(websearch(&ctx.get::<String>(0)?)))?;
-    Ok(())
+
+    let started = Instant::now();
+    conn.progress_handler(STEPS_PER_CLOCK_CHECK, Some(move || started.elapsed() >= time_limit))?;
+    conn.authorizer(Some(|ctx: AuthContext<'_>| authorize(&ctx)))?;
+    let result = read_rows(conn, sql);
+    // The schema lookup below prepares statements of its own, so both guards come off first.
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+    conn.progress_handler(0, None::<fn() -> bool>)?;
+    result.map_err(|err| explain(conn, err, time_limit))
 }
 
-fn run_guarded(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Result<QueryResult> {
-    let writes_flag = install_authorizer(conn)?;
-    let mut effective_sql = sql.to_owned();
-    let mut stmt = match conn.prepare(&effective_sql) {
-        Ok(stmt) => stmt,
-        Err(err) => return Err(enrich_schema_error(conn, &err)),
-    };
-
-    if writes_flag.load(Ordering::Relaxed) {
-        let masked = masker.mask_secrets(&[effective_sql.clone()])?;
-        if let Some(m) = masked.into_iter().next()
-            && m != effective_sql
-        {
-            drop(stmt);
-            effective_sql = m;
-            writes_flag.store(false, Ordering::Relaxed);
-            stmt = match conn.prepare(&effective_sql) {
-                Ok(stmt) => stmt,
-                Err(err) => return Err(enrich_schema_error(conn, &err)),
-            };
+fn read_rows(conn: &Connection, sql: &str) -> rusqlite::Result<QueryResult> {
+    let row_limit = if sets_a_limit(sql) { usize::MAX } else { DEFAULT_ROWS };
+    let mut stmt = conn.prepare(sql)?;
+    let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+    let mut rows = stmt.query([])?;
+    let mut read = Vec::new();
+    while let Some(row) = rows.next()? {
+        if read.len() == row_limit {
+            return Ok(QueryResult { rows: read, cut_short: true });
         }
-    }
-
-    let wrote = writes_flag.load(Ordering::Relaxed);
-    let col_count = stmt.column_count();
-    if col_count > 0 {
-        let col_names: Vec<String> = (0..col_count).map(|i| stmt.column_name(i).unwrap_or("").to_owned()).collect();
-        let mut rows_out = Vec::new();
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let mut obj = serde_json::Map::new();
-            for (idx, name) in col_names.iter().enumerate() {
-                let val = value_ref_to_json(row.get_ref(idx)?);
-                obj.insert(name.clone(), val);
-            }
-            rows_out.push(obj);
+        let mut object = serde_json::Map::new();
+        for (index, name) in columns.iter().enumerate() {
+            object.insert(name.clone(), to_json(row.get_ref(index)?));
         }
-        return Ok(QueryResult { rows: Some(rows_out), changes: 0, wrote });
+        read.push(object);
     }
-
-    let changes = stmt.execute([])?;
-    Ok(QueryResult { rows: None, changes, wrote })
+    Ok(QueryResult { rows: read, cut_short: false })
 }
 
-fn enrich_schema_error(conn: &Connection, err: &rusqlite::Error) -> Error {
-    let msg = err.to_string();
-    if !msg.contains("no such column") && !msg.contains("no such table") {
-        return Error::Sqlite(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
-            Some(msg),
+/// Checks whether `sql` has a `LIMIT` outside its string literals.
+fn sets_a_limit(sql: &str) -> bool {
+    sql.split('\'')
+        .step_by(2)
+        .flat_map(|code| code.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .any(|word| word.eq_ignore_ascii_case("limit"))
+}
+
+/// Refuses what a read-only connection alone would let through, such as `VACUUM INTO` and `ATTACH`.
+fn authorize(ctx: &AuthContext<'_>) -> Authorization {
+    let reads = matches!(
+        ctx.action,
+        AuthAction::Select | AuthAction::Read { .. } | AuthAction::Function { .. } | AuthAction::Recursive
+    ) || matches!(ctx.action, AuthAction::Pragma { pragma_name, .. } if READABLE_PRAGMAS.contains(&pragma_name));
+    if reads { Authorization::Allow } else { Authorization::Deny }
+}
+
+fn explain(conn: &Connection, err: rusqlite::Error, time_limit: Duration) -> Error {
+    if err.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) {
+        return Error::Validation(format!(
+            "stopped after {} seconds. Search through events_fts or events_exact, or add conditions",
+            time_limit.as_secs()
         ));
     }
-    let mut lines = vec![msg, "Available tables and columns:".to_owned()];
-    for table in CORE_TABLES {
-        if let Ok(cols) = table_columns(conn, table)
-            && !cols.is_empty()
+    let message = err.to_string();
+    if !message.contains("no such column") && !message.contains("no such table") {
+        return Error::Sqlite(err);
+    }
+    let mut lines = vec![message, "Tables and columns:".to_owned()];
+    for table in AGENT_TABLES {
+        if let Ok(columns) = table_columns(conn, table)
+            && !columns.is_empty()
         {
-            lines.push(format!("  {table}({})", cols.join(", ")));
+            lines.push(format!("  {table}({})", columns.join(", ")));
         }
     }
-    lines.push("Run 'memory describe' for full DDL.".to_owned());
     Error::Validation(lines.join("\n"))
 }
 
-fn install_authorizer(conn: &mut Connection) -> Result<Arc<AtomicBool>> {
-    let writes = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&writes);
-    conn.authorizer(Some(move |ctx: AuthContext<'_>| authorize_action(&ctx, &flag)))?;
-    Ok(writes)
-}
-
-fn authorize_action(ctx: &AuthContext<'_>, writes: &AtomicBool) -> Authorization {
-    if matches!(
-        ctx.action,
-        AuthAction::Select | AuthAction::Read { .. } | AuthAction::Function { .. } | AuthAction::Recursive
-    ) {
-        return Authorization::Allow;
-    }
-    if let AuthAction::Pragma { pragma_name, .. } = ctx.action
-        && READABLE_PRAGMAS.contains(&pragma_name)
-    {
-        return Authorization::Allow;
-    }
-    if let AuthAction::Insert { table_name } = ctx.action
-        && matches!(table_name, "notes" | "note_sources")
-    {
-        writes.store(true, Ordering::Relaxed);
-        return Authorization::Allow;
-    }
-    if matches!(ctx.action, AuthAction::Update { table_name: "notes", column_name: "superseded_by" }) {
-        writes.store(true, Ordering::Relaxed);
-        return Authorization::Allow;
-    }
-    if writes.load(Ordering::Relaxed)
-        && let AuthAction::Insert { table_name }
-        | AuthAction::Update { table_name, .. }
-        | AuthAction::Delete { table_name } = ctx.action
-        && (table_name.starts_with("notes_fts_") || (table_name == "notes_fts" && ctx.accessor.is_some()))
-    {
-        return Authorization::Allow;
-    }
-    Authorization::Deny
-}
-
-fn value_ref_to_json(val: ValueRef<'_>) -> serde_json::Value {
-    match val {
+fn to_json(value: ValueRef<'_>) -> serde_json::Value {
+    match value {
         ValueRef::Null => serde_json::Value::Null,
-        ValueRef::Integer(i) => serde_json::Value::Number(i.into()),
-        ValueRef::Real(f) => serde_json::Number::from_f64(f)
-            .map_or_else(|| serde_json::Value::String(f.to_string()), serde_json::Value::Number),
-        ValueRef::Text(bytes) => serde_json::Value::String(String::from_utf8_lossy(bytes).into_owned()),
-        ValueRef::Blob(bytes) => {
-            serde_json::Value::Array(bytes.iter().map(|b| serde_json::Value::Number((*b).into())).collect())
-        }
+        ValueRef::Integer(number) => number.into(),
+        ValueRef::Real(number) => serde_json::Number::from_f64(number)
+            .map_or_else(|| serde_json::Value::String(number.to_string()), serde_json::Value::Number),
+        ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into(),
+        ValueRef::Blob(bytes) => format!("[{} bytes]", bytes.len()).into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::Duration;
 
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    use super::{DEFAULT_ROWS, run_query, run_query_within};
     use crate::log::open_log;
-    use crate::mask::Masker;
 
-    use super::run_query;
-
-    struct RedactSecretMasker;
-    impl Masker for RedactSecretMasker {
-        fn mask_secrets(&self, texts: &[String]) -> crate::error::Result<Vec<String>> {
-            Ok(texts.iter().map(|t| t.replace("TOPSECRET", "[masked: test]")).collect())
+    /// A log with `events` user messages that each hold their number.
+    fn log_with(events: usize) -> Connection {
+        let conn = open_log(Path::new(":memory:")).expect("open");
+        conn.execute("INSERT INTO sessions (id, harness, project, cwd) VALUES ('s', 'claude', '/p', '/p')", [])
+            .expect("session");
+        for seq in 0..events {
+            conn.execute(
+                "INSERT INTO events (session_id, seq, at, kind, content) VALUES ('s', ?1, '2026-12-01T00:00:00Z', 'user', 'message ' || ?1)",
+                [i64::try_from(seq).expect("small")],
+            )
+            .expect("event");
         }
+        conn
     }
 
     #[test]
-    fn run_query_allows_reads_websearch_masked_note_inserts_and_blocks_disallowed_writes() {
+    fn a_statement_without_a_limit_returns_the_first_rows_and_says_more_exist() {
         // Setup
-        let mut conn = open_log(Path::new(":memory:")).expect("open");
+        let mut conn = log_with(DEFAULT_ROWS + 1);
 
         // Execute
-        let inserted = run_query(
-            &mut conn,
-            "INSERT INTO notes (project, note, written_at) VALUES ('everywhere', 'token TOPSECRET here', '2026-12-19T00:00:00Z')",
-            &RedactSecretMasker,
-        )
-        .expect("insert");
-        let selected = run_query(
-            &mut conn,
-            "SELECT project, note, websearch('hello world') AS q, 1.5 AS r, NULL AS n, X'0102' AS b FROM notes",
-            &RedactSecretMasker,
-        )
-        .expect("select");
-        let missing_col = run_query(&mut conn, "SELECT nonexistent_col FROM notes", &RedactSecretMasker);
-        let blocked_delete = run_query(&mut conn, "DELETE FROM notes", &RedactSecretMasker);
+        let unlimited = run_query(&mut conn, "SELECT content FROM events WHERE content <> 'limit'").expect("no limit");
+        let limited = run_query(&mut conn, "SELECT content FROM events limit 11").expect("own limit");
+        let few = run_query(&mut conn, "SELECT content FROM events WHERE seq < 10").expect("exactly the default");
 
         // Assert
-        assert!(inserted.wrote);
-        assert_eq!(inserted.changes, 1);
-        assert!(!selected.wrote);
-        let rows = selected.rows.expect("rows");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].get("note").and_then(serde_json::Value::as_str), Some("token [masked: test] here"));
-        assert!(rows[0].get("q").and_then(serde_json::Value::as_str).is_some_and(|q| q.contains("hello")));
-        assert_eq!(rows[0].get("r").and_then(serde_json::Value::as_f64), Some(1.5));
-        assert_eq!(rows[0].get("n"), Some(&serde_json::Value::Null));
-        assert_eq!(rows[0].get("b"), Some(&serde_json::json!([1, 2])));
-        assert!(missing_col.expect_err("schema hint").to_string().contains("Available tables and columns:"));
-        assert!(blocked_delete.is_err());
+        assert_eq!((unlimited.rows.len(), unlimited.cut_short), (10, true));
+        assert_eq!((limited.rows.len(), limited.cut_short), (11, false));
+        assert_eq!((few.rows.len(), few.cut_short), (10, false));
+    }
+
+    #[test]
+    fn every_kind_of_write_is_refused() {
+        // Setup
+        let mut conn = log_with(1);
+        let copy = std::env::temp_dir().join(format!("oneironautics-copy-{}.db", std::process::id()));
+        let writes = [
+            "INSERT INTO notes (dream_id, note) VALUES (1, 'n')".to_owned(),
+            "UPDATE events SET content = ''".to_owned(),
+            "DELETE FROM events".to_owned(),
+            "DROP TABLE events".to_owned(),
+            "PRAGMA writable_schema = 1".to_owned(),
+            format!("ATTACH '{}' AS other", copy.display()),
+            format!("VACUUM INTO '{}'", copy.display()),
+        ];
+
+        // Execute
+        let allowed: Vec<&String> = writes.iter().filter(|sql| run_query(&mut conn, sql).is_ok()).collect();
+
+        // Assert
+        assert_eq!(allowed, Vec::<&String>::new());
+        assert!(!copy.exists());
+        assert_eq!(run_query(&mut conn, "SELECT content FROM events").expect("still there").rows.len(), 1);
+    }
+
+    #[test]
+    fn a_guessed_name_is_answered_with_the_schema() {
+        // Setup
+        let mut conn = log_with(0);
+
+        // Execute
+        let column = run_query(&mut conn, "SELECT text FROM events").expect_err("no such column").to_string();
+        let table = run_query(&mut conn, "SELECT * FROM messages").expect_err("no such table").to_string();
+        let syntax = run_query(&mut conn, "SELEC 1").expect_err("syntax").to_string();
+
+        // Assert
+        assert!(column.contains("events(id, session_id, seq, at, kind, tool, call_id, content)"), "{column}");
+        assert!(table.contains("sessions(id, harness"), "{table}");
+        assert!(!syntax.contains("Tables and columns"), "{syntax}");
+    }
+
+    #[test]
+    fn a_statement_that_runs_too_long_is_stopped() {
+        // Setup
+        let mut conn = log_with(0);
+        let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n";
+
+        // Execute
+        let stopped = run_query_within(&mut conn, endless, Duration::from_millis(20));
+        let after = run_query(&mut conn, "SELECT 1 AS one");
+
+        // Assert
+        assert!(stopped.expect_err("too long").to_string().contains("stopped after"));
+        assert_eq!(after.expect("the guard is gone").rows[0]["one"], json!(1));
+    }
+
+    #[test]
+    fn values_print_as_json_and_blobs_as_their_size() {
+        // Setup
+        let mut conn = log_with(0);
+
+        // Execute
+        let result =
+            run_query(&mut conn, "SELECT 1 AS i, 1.5 AS r, 'x' AS t, NULL AS n, X'0102' AS b").expect("select");
+
+        // Assert
+        assert_eq!(
+            serde_json::Value::from(result.rows[0].clone()),
+            json!({"i": 1, "r": 1.5, "t": "x", "n": null, "b": "[2 bytes]"})
+        );
     }
 }

@@ -1409,7 +1409,6 @@ name = "oneironautics"
 version = "0.1.0"
 dependencies = [
  "capnp",
- "capnp-rpc",
  "clap",
  "egregore-betterleaks",
  "egregore-contracts",
