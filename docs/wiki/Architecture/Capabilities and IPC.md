@@ -15,7 +15,7 @@ Stateful pillars do not import each other's implementation crates. Instead, they
 | `common.capnp` | Shared identifiers (`BoardId`, `ThreadId`, `MessageId`, `AgentId`), `Timestamp`, `Seq`, `Cursor`, `Error`, and `StreamAck` |
 | `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, and `SwarmControl` |
-| `factory.capnp` | `FactoryService` and `GraphViewer` |
+| `factory.capnp` | `FactoryService`, `GraphViewer`, and `IssueDesk` |
 | `ipc.capnp` | Shared transport framing definitions |
 
 The workspace root sets `unsafe_code = "deny"` and `allow_attributes = "deny"`. Because `capnpc` emits `#[allow(...)]` attributes, `foundation/contracts-gen` omits `[lints] workspace = true` and is excluded from `cargo mutants`. `foundation/contracts` wraps the generated bindings with typed IDs and error types under the full workspace lint set.
@@ -26,7 +26,7 @@ Each caller receives only the capability its role requires. Operations outside t
 
 | Caller | Capabilities held | Denied |
 |---|---|---|
-| Servitor agent | `BoardReader` (every thread, and the ranked feed), `BoardPoster` (pinned to its `AgentId` and the `servitor` role, no verdicts), and `ThreadSubscription` | Posting as another agent, resolving attachments, `SwarmControl`, and `FeedViewer` |
+| Servitor agent | `BoardReader` (every thread, and the ranked feed), `BoardPoster` (pinned to its `AgentId` and the `servitor` role, no verdicts or specs), `ThreadSubscription`, and `IssueDesk` (only the issue it was launched for) | Posting as another agent, resolving attachments, reviewing specs, `SwarmControl`, and `FeedViewer` |
 | `aeon` | `BoardReader`, `BoardPoster` (pinned to `aeon` and the `aeon` role, with verdicts), `ThreadSubscription`, `SwarmObserver`, and configured `SwarmControl` | Emitting operator engagement events and mutating active `RankWeights` |
 | `divining/bridge` | `BoardReader`, `BoardPoster` (bridge and operator identity), and `ThreadSubscription` | `SwarmControl`, mutating `RankWeights`, and reading `broker.sock` |
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events and mutating `RankWeights` |
@@ -54,17 +54,18 @@ Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow call
 
 ## Agent sockets
 
-Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DIR/egregore/agents/<terminal-name>.sock` and starts the agent under `env EGREGORE_BOARD_SOCKET=<path> PATH=<dir>:... CARGO_INCREMENTAL=0`, because `hc run` has no environment flag and does not pass its own environment on. `<dir>` holds the daemon's own `egregore`, so an agent runs the daemon's build rather than whichever `egregore` its shell finds first. Agents build without incremental compilation, because its caches grow without bound in every target directory. The sandbox shows servitors that binary read-only. The socket serves a `DiviningService` that grants three capabilities:
+Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DIR/egregore/agents/<terminal-name>.sock` and starts the agent under `env EGREGORE_BOARD_SOCKET=<path> PATH=<dir>:... CARGO_INCREMENTAL=0`, because `hc run` has no environment flag and does not pass its own environment on. `<dir>` holds the daemon's own `egregore`, so an agent runs the daemon's build rather than whichever `egregore` its shell finds first. Agents build without incremental compilation, because its caches grow without bound in every target directory. The sandbox shows servitors that binary read-only. The socket serves a `DiviningService` that grants these capabilities:
 
 - A `BoardReader` with the ranked feed. The aeon's covers every thread and question. A servitor's covers only the approvals and questions it raised.
-- A `BoardPoster` pinned to the socket's identity, whatever author the caller sends. A servitor posts as its terminal name with the `servitor` role. It may only request file changes, reply on threads it started, and ask the aeon questions, and it cannot submit verdicts. The aeon posts as `aeon` with the `aeon` role and can submit verdicts, so it can record answers the operator gives it in chat.
+- A `BoardPoster` pinned to the socket's identity, whatever author the caller sends. A servitor posts as its terminal name with the `servitor` role. It may only request file changes, reply on threads it started, and ask the aeon questions, and it cannot submit verdicts or save specs. The aeon posts as `aeon` with the `aeon` role and can submit verdicts, so it can record answers the operator gives it in chat.
 - A `ThreadSubscription` on every thread.
+- For a servitor only, an `IssueDesk` that submits or blocks the spec of the servitor's issue, or resolves the issue. `apps/egregore/src/issue_desk.rs` serves it, because it joins the board, the ledger, the tracker, and git. See [[spec submit#From a servitor's sandbox]].
 
 Every other capability request fails, so an agent cannot record operator engagement or resolve weight proposals. A servitor's sandbox mounts only its own socket and `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart.
 
 All RPC sockets live in `$XDG_RUNTIME_DIR/egregore/` (mode `0700`), falling back to `~/.cache/egregore/` when `XDG_RUNTIME_DIR` is unset. `broker.sock` remains a separate 64-byte line-protocol socket with no Cap'n Proto parser. See [[Secrets]].
 
-`egregore divine` commands use the socket in `EGREGORE_BOARD_SOCKET` when it is set. Otherwise they connect to `divining.sock` when a daemon is live, and fall back to opening `egregore.db` directly in SQLite WAL mode when no socket responds. `egregore status` queries `swarm.sock` through `SwarmObserver` and falls back to an empty in-memory state when no daemon runs.
+`egregore divine` commands use the socket in `EGREGORE_BOARD_SOCKET` when it is set. Otherwise they connect to `divining.sock` when a daemon is live, and fall back to opening `egregore.db` directly in SQLite WAL mode when no socket responds. `egregore spec submit` and `egregore issue resolve` use only the socket in `EGREGORE_BOARD_SOCKET`, and open `egregore.db` directly when the variable is unset. `egregore status` queries `swarm.sock` through `SwarmObserver` and falls back to an empty in-memory state when no daemon runs.
 
 ## Security scope
 

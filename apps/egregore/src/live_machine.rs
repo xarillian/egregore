@@ -212,6 +212,9 @@ pub(crate) struct LiveMachine {
     pub(crate) scope: ProjectScope,
     pub(crate) ledger_path: Option<PathBuf>,
     pub(crate) credentials: Live<LocalCredentials>,
+    /// The config servitors' issue commands act by. It is apart from `strata`'s machine, whose launcher needs the board
+    /// sockets that serve those commands.
+    pub(crate) issue_config: Live<DaemonConfig>,
     pub(crate) bridge: Live<Option<OperatorBridge>>,
     /// The config whose slots tell the interface when an agent can next start.
     pub(crate) slots: Live<DaemonConfig>,
@@ -240,6 +243,7 @@ impl LiveMachine {
         self.strata.set_outgoing(outgoing);
         self.strata.machine.replace(machine);
         self.credentials.replace(credentials);
+        self.issue_config.replace(config.clone());
         self.bridge.replace(OperatorBridge::from_config(config.notify.as_ref()));
         self.slots.replace(config.clone());
         if let Some(interface) = &self.interface {
@@ -321,6 +325,7 @@ mod tests {
                 ledger_path: None,
                 strata: LiveStrata::new(machine, server),
                 credentials: Live::new(LocalCredentials::for_machine(Some(&config)).expect("credentials")),
+                issue_config: Live::new(config.clone()),
                 bridge: Live::new(OperatorBridge::from_config(config.notify.as_ref())),
                 slots: Live::new(config),
                 interface: Some(interface),
@@ -400,6 +405,7 @@ mod tests {
         let machine = fixture.live.strata.machine.current();
         assert_eq!(machine.config, parsed(changed));
         assert_eq!(*fixture.live.slots.current(), parsed(changed));
+        assert_eq!(*fixture.live.issue_config.current(), parsed(changed));
         assert!(format!("{:?}", machine.herdr).contains("kept.lock"), "the sandbox follows [sandbox]");
         assert!(fixture.live.bridge.current().is_some());
         assert_eq!(fixture.updates.try_recv(), Ok(Update::Mode(ModeChoice::Night)));
@@ -423,6 +429,7 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&credentials, &fixture.live.credentials.current()));
         assert!(fixture.live.bridge.current().is_none());
         assert_eq!(*fixture.live.slots.current(), parsed(&strata("old", 1)));
+        assert_eq!(*fixture.live.issue_config.current(), parsed(&strata("old", 1)));
         assert_eq!(fixture.tended(), [entry("old", 1)]);
         assert!(fixture.updates.try_recv().is_err());
     }

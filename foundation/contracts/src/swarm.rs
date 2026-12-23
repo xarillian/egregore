@@ -168,13 +168,16 @@ pub fn is_known_status(state: &str) -> bool {
     BUSY_STATES.contains(&state) || RESTING_STATES.contains(&state)
 }
 
+/// Returns whether `name` is a terminal name the aeon runs under, legacy names included.
+#[must_use]
+pub fn is_aeon_name(name: &str) -> bool {
+    matches!(name, AEON_TERMINAL_NAME | LEGACY_AEON_TERMINAL_NAME | LEGACY_DEMIURGE_TERMINAL_NAME)
+}
+
 /// Returns whether `terminal` is the long-lived aeon (or legacy `demiurge`) terminal.
 #[must_use]
 pub fn is_aeon_terminal(terminal: &TerminalInfo) -> bool {
-    let by_name = matches!(
-        terminal.name.as_deref(),
-        Some(AEON_TERMINAL_NAME | LEGACY_AEON_TERMINAL_NAME | LEGACY_DEMIURGE_TERMINAL_NAME)
-    );
+    let by_name = terminal.name.as_deref().is_some_and(is_aeon_name);
     let by_label = matches!(
         terminal.labels.get(AEON_ROLE_LABEL).map(String::as_str),
         Some(AEON_ROLE_VALUE | LEGACY_DEMIURGE_ROLE_VALUE)
