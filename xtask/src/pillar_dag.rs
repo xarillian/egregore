@@ -1,12 +1,10 @@
-//! Pillar architecture DAG validator enforced by `egregore diagnose --pillar-dag`, pre-commit hook, and CI.
+//! Pillar architecture DAG validator enforced by `cargo xtask pillar-dag`, the pre-commit hook, and CI.
 
 use std::path::Path;
-use std::process::Command;
 
-use egregore_contracts::error::{Error, Result};
 use serde_json::Value;
 
-use crate::diagnose::DoctorFinding;
+use crate::runner::{Invocation, Result, Runner, read};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pillar {
@@ -19,6 +17,7 @@ enum Pillar {
     Factory,
     Interface,
     App,
+    Xtask,
     LegacyCrates,
     Unknown,
 }
@@ -39,6 +38,7 @@ fn classify_package(workspace_root: &Path, manifest_path: &Path) -> Pillar {
         "factory" => Pillar::Factory,
         "interface" => Pillar::Interface,
         "apps" => Pillar::App,
+        "xtask" => Pillar::Xtask,
         "crates" => Pillar::LegacyCrates,
         _ => Pillar::Unknown,
     }
@@ -51,19 +51,17 @@ fn classify_package(workspace_root: &Path, manifest_path: &Path) -> Pillar {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if `metadata_json` is not valid `cargo metadata` JSON.
+/// Returns a message if `metadata_json` is not valid `cargo metadata` JSON.
 fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
-    let doc: Value = serde_json::from_str(metadata_json)
-        .map_err(|err| Error::Validation(format!("invalid cargo metadata JSON: {err}")))?;
+    let doc: Value =
+        serde_json::from_str(metadata_json).map_err(|err| format!("invalid cargo metadata JSON: {err}"))?;
     let root_str = doc
         .get("workspace_root")
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::Validation("cargo metadata missing workspace_root".to_owned()))?;
+        .ok_or_else(|| "cargo metadata missing workspace_root".to_owned())?;
     let workspace_root = Path::new(root_str);
-    let packages = doc
-        .get("packages")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::Validation("cargo metadata missing packages".to_owned()))?;
+    let packages =
+        doc.get("packages").and_then(Value::as_array).ok_or_else(|| "cargo metadata missing packages".to_owned())?;
 
     let mut pkg_pillar = std::collections::BTreeMap::new();
     let mut violations = Vec::new();
@@ -83,13 +81,8 @@ fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
         let Some(deps) = pkg.get("dependencies").and_then(Value::as_array) else { continue };
         for dep in deps {
             let Some(to_name) = dep.get("name").and_then(Value::as_str) else { continue };
-            let kind = dep.get("kind").and_then(Value::as_str);
-            let is_dev = kind == Some("dev");
             if from_pillar == Pillar::Swarm && to_name == "rusqlite" {
                 violations.push(format!("{from_name} (swarm) must not depend on rusqlite (zero SQLite tables)"));
-                continue;
-            }
-            if is_dev && to_name == "egregore-test-support" {
                 continue;
             }
             let Some(&to_pillar) = pkg_pillar.get(to_name) else { continue };
@@ -104,7 +97,9 @@ fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
 
 const fn edge_allowed(from: Pillar, to: Pillar) -> bool {
     match from {
-        Pillar::App | Pillar::Unknown | Pillar::LegacyCrates => true,
+        Pillar::App | Pillar::Unknown | Pillar::LegacyCrates => !matches!(to, Pillar::Xtask),
+        // `cargo xtask setup` must compile on a machine without `capnp`, which `egregore-contracts` needs.
+        Pillar::Xtask => false,
         Pillar::Foundation => matches!(to, Pillar::Foundation),
         Pillar::FoundationStyle => matches!(to, Pillar::Foundation | Pillar::FoundationStyle),
         Pillar::Harness => matches!(to, Pillar::Foundation | Pillar::Harness),
@@ -116,42 +111,18 @@ const fn edge_allowed(from: Pillar, to: Pillar) -> bool {
     }
 }
 
-/// Returns whether `repo_path` holds the egregore workspace, the only one these self-hosting checks describe.
-pub(crate) fn is_egregore_workspace(repo_path: &Path) -> bool {
-    repo_path.join("Cargo.toml").is_file() && repo_path.join("foundation").is_dir()
-}
-
-/// Runs the pillar DAG check against `repo_path` when it contains an egregore pillar workspace.
-#[must_use]
-pub fn check_pillar_dag(repo_path: &Path) -> Option<DoctorFinding> {
-    if !is_egregore_workspace(repo_path) {
-        return None;
-    }
-    let output = Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"])
-        .arg(repo_path.join("Cargo.toml"))
-        .output();
-    let output = match output {
-        Ok(out) => out,
-        Err(err) => return Some(DoctorFinding::fail("pillar-dag", format!("failed to run cargo metadata: {err}"))),
-    };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Some(DoctorFinding::fail("pillar-dag", format!("cargo metadata failed: {}", stderr.trim())));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    match validate_pillar_dag(&stdout) {
-        Ok(violations) if violations.is_empty() => {
-            Some(DoctorFinding::pass("pillar-dag", "all workspace packages respect the pillar dependency DAG"))
-        }
-        Ok(violations) => Some(DoctorFinding::fail("pillar-dag", violations.join("; "))),
-        Err(err) => Some(DoctorFinding::fail("pillar-dag", err.to_string())),
-    }
+/// Checks the workspace against the pillar DAG. The error lists one violation on each line.
+pub(crate) fn check(runner: &dyn Runner) -> Result<()> {
+    let metadata = Invocation::new("cargo", ["metadata", "--format-version", "1", "--no-deps", "--locked"]);
+    let violations = validate_pillar_dag(&read(runner, &metadata)?)?;
+    if violations.is_empty() { Ok(()) } else { Err(violations.join("\n")) }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_pillar_dag;
+    use super::{check, validate_pillar_dag};
+    use crate::runner::SystemRunner;
+    use crate::runner::fake::FakeRunner;
 
     fn metadata(packages: &str) -> String {
         format!(r#"{{"workspace_root":"/repo","packages":[{packages}]}}"#)
@@ -242,5 +213,64 @@ mod tests {
             "{violations:?}"
         );
         assert!(violations.iter().any(|v| v.contains("legacy crates/*")), "{violations:?}");
+    }
+
+    #[test]
+    fn xtask_neither_depends_on_a_workspace_package_nor_is_depended_on() {
+        // Setup
+        let json = metadata(
+            &[
+                pkg("egregore-config", "foundation/config/Cargo.toml", ""),
+                pkg("egregore-test-support", "foundation/test-support/Cargo.toml", ""),
+                pkg("egregore", "apps/egregore/Cargo.toml", &dep("xtask")),
+                pkg(
+                    "xtask",
+                    "xtask/Cargo.toml",
+                    &[dep("clap"), dep("egregore-config"), dep("egregore"), dev_dep("egregore-test-support")].join(","),
+                ),
+            ]
+            .join(","),
+        );
+
+        // Execute
+        let violations = validate_pillar_dag(&json).expect("valid metadata");
+
+        // Assert
+        assert_eq!(
+            violations,
+            [
+                "egregore (App) -> xtask (Xtask) violates pillar DAG",
+                "xtask (Xtask) -> egregore-config (Foundation) violates pillar DAG",
+                "xtask (Xtask) -> egregore (App) violates pillar DAG",
+                "xtask (Xtask) -> egregore-test-support (Foundation) violates pillar DAG",
+            ]
+        );
+    }
+
+    #[test]
+    fn violations_and_unreadable_metadata_fail_the_check() {
+        // Setup
+        let legacy = metadata(&[pkg("a", "crates/a/Cargo.toml", ""), pkg("b", "crates/b/Cargo.toml", "")].join(","));
+        let violating = FakeRunner::default().answer("cargo metadata", 0, &legacy);
+        let broken = FakeRunner::default().answer("cargo metadata", 101, "");
+
+        // Execute
+        let [violations, unreadable] = [&violating, &broken].map(|runner| check(runner).expect_err("check fails"));
+
+        // Assert
+        assert_eq!(violations, "a: legacy crates/* package still exists\nb: legacy crates/* package still exists");
+        assert!(unreadable.contains("exited with 101: fake stderr"), "{unreadable}");
+    }
+
+    #[test]
+    fn the_live_workspace_respects_the_dag() {
+        // Setup
+        let runner = SystemRunner::new(crate::workspace_root().expect("workspace root"));
+
+        // Execute
+        let outcome = check(&runner);
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
     }
 }

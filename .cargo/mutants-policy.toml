@@ -14,6 +14,7 @@ pillars = [
     "swarm",
     "factory",
     "interface",
+    "xtask",
     "apps",
 ]
 
@@ -57,3 +58,4 @@ egregore-swarm-daemon = 80
 egregore-swarm-runtime = 80
 egregore-swarm-server = 80
 oneironautics = 80
+xtask = 80

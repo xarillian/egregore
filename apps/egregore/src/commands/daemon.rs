@@ -17,7 +17,7 @@ use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
-use egregore_factory_rules::config::ClassifierBackendKind;
+use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::DaemonLog as _;
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
@@ -25,8 +25,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::daemon::{
-    ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, ManifestRoster, PassContext,
-    ProjectRoster as _, run_once,
+    ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
+    PassContext, ProjectRoster as _, run_once,
 };
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
@@ -35,26 +35,27 @@ use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
 use egregore_swarm_runtime::herdr::{AeonPlace, HerdrAdapter};
-use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::secrets::broker::Startup;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
-use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer};
+use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataServer};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{SwarmHandle, rpc_polling_state, rpc_set_polling_state};
 
 use crate::commands::workspace::{focus_shown_pane, summon_aeon};
-use crate::credentials::{missing_secret, secret, secrets_file, serve_credentials};
+use crate::credentials::{LocalCredentials, missing_secret, secret, secrets_file, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
 };
+use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::wiring::{
-    LoadedProject, build_herdr_launcher, connect_projects, decision_model, digest_addresses, digest_delivery,
-    load_daemon_config, load_runnable_projects, now_epoch_secs, open_ledger, reconnect_project, resolve_ledger_path,
+    LoadedProject, connect_projects, daemon_config_path, digest_addresses, load_daemon_config, load_runnable_projects,
+    now_epoch_secs, open_ledger, resolve_ledger_path,
 };
 
 #[derive(Subcommand)]
@@ -256,7 +257,8 @@ fn run_foreground(
     };
     startup.finish("secrets", source)?;
     startup.begin("projects", "connecting projects")?;
-    let loaded = load_runnable_projects(&daemon_cfg, scope)?;
+    let scope = scope.settled()?;
+    let loaded = load_runnable_projects(&daemon_cfg, &scope)?;
     warnings.extend(unset_optional_secrets(&daemon_cfg, &loaded, secret));
     let names = loaded.iter().map(|project| project.repo.to_string()).collect::<Vec<_>>().join(", ");
     let owned = connect_projects(loaded, &daemon_cfg, ledger_path)?;
@@ -265,8 +267,9 @@ fn run_foreground(
         startup.warn(warning)?;
     }
     startup.begin("socket", "opening the credential socket")?;
+    let credentials = Live::new(LocalCredentials::for_machine(Some(&daemon_cfg))?);
     // Serve only once every project has connected, so `egregore` reads a live socket as a daemon that is ready.
-    let _serving = match serve_credentials(Some(&daemon_cfg), &Startup { warnings: &warnings, build: &build }) {
+    let _serving = match serve_credentials(credentials.clone(), &Startup { warnings: &warnings, build: &build }) {
         Ok(serving) => {
             startup.finish("socket", "agents can ask for credentials")?;
             Some(serving)
@@ -285,7 +288,7 @@ fn run_foreground(
     let mirrors = InMemoryMirrorStore::new();
     let graph_registry = GraphRegistry::new();
     let specs = DiviningSpecStore::open(&db_path)?;
-    let bridge = OperatorBridge::from_config(daemon_cfg.notify.as_ref());
+    let bridge = Live::new(OperatorBridge::from_config(daemon_cfg.notify.as_ref()));
     let db_for_polling = db_path.clone();
     let resting = shutdown.clone();
     let swarm_handle = SwarmHandle {
@@ -303,40 +306,51 @@ fn run_foreground(
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
-    let rpc_host =
-        DaemonRpcHost::start(&db_path, &daemon_cfg, bridge, swarm_handle, graph_registry.clone(), &shared_log)?;
+    let issue_config = Live::new(daemon_cfg.clone());
+    let rpc_host = DaemonRpcHost::start(
+        &db_path,
+        issue_config.clone(),
+        bridge.clone(),
+        swarm_handle,
+        graph_registry.clone(),
+        &shared_log,
+    )?;
     startup.finish("ledger", &db_path.display().to_string())?;
     let worktrees = LocalWorktreeManager;
     let aeon_place = match face {
         Face::Interface => AeonPlace::BesideDaemon,
         Face::Console => AeonPlace::OwnTab,
     };
-    let mut sandbox_host = SandboxHost::for_machine()?;
-    if sandbox_host.bwrap.is_none() {
-        startup.alarm(
-            "sandbox",
-            "no servitor will start, because servitors run only inside bubblewrap and `bwrap` is not on PATH. Install bubblewrap and restart the daemon.",
-        )?;
-    }
-    sandbox_host.locked.clone_from(&daemon_cfg.sandbox.read_only);
-    // Agents find this build first on their PATH. A build outside the home directories the sandbox shows, such as one
-    // under `target/`, has to be shown to servitors too.
     let own_egregore = env::current_exe()?;
-    sandbox_host.read_only.push(own_egregore.clone());
-    // Servitors keep the same memory as the daemon and every other session.
-    if let Some(memory_dir) = oneironautics::log::default_db_path().ok().as_deref().and_then(Path::parent) {
-        sandbox_host.writable.push(memory_dir.to_path_buf());
-    }
-    let herdr = build_herdr_launcher(&daemon_cfg, config_path)?
-        .with_aeon_place(aeon_place)
-        .with_board_sockets(rpc_host.board_sockets())
-        .with_sandbox(Sandbox::new(sandbox_host))
-        .with_egregore(&own_egregore)?;
-    let strata = StrataServer::for_machine()?;
-    let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
-    let reconnect =
-        |repo: &RepoId, path: &Path, config| reconnect_project(&daemon_cfg, repo, path, config, ledger_path);
-    let mut projects = ManifestRoster::new(owned, &reconnect);
+    let builder = MachineBuilder {
+        config_path: config_path.map(Path::to_path_buf),
+        sandbox: sandbox_host(&mut startup, &own_egregore)?,
+        aeon_place,
+        board_sockets: rpc_host.board_sockets(),
+        own_egregore,
+    };
+    let machine = Live::new(builder.build(&daemon_cfg)?);
+    let strata_server = StrataServer::for_machine()?;
+    let strata = LiveStrata::new(machine.clone(), strata_server.clone());
+    let launcher = LiveLauncher::new(strata.clone());
+    let live = LiveMachine {
+        builder,
+        scope,
+        ledger_path: ledger_path.map(Path::to_path_buf),
+        credentials,
+        issue_config,
+        bridge,
+        strata: strata.clone(),
+        interface: (face == Face::Interface).then(|| sender.clone()),
+    };
+    let reconnect = |repo: &RepoId, path: &Path, config| live.reconnect(repo, path, config);
+    let apply = |config: &DaemonConfig, running: &[&OwnedProject]| live.apply(config, running);
+    let mut projects = MachineRoster::new(
+        daemon_config_path(config_path)?,
+        daemon_cfg.clone(),
+        ManifestRoster::new(owned, &reconnect),
+        &apply,
+    );
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();
     let graph_dir = dependency_graph_dir()?;
@@ -348,11 +362,11 @@ fn run_foreground(
         ..PassContext::default()
     };
 
-    let keeper = StrataKeeper::new(&strata, &daemon_cfg.strata, &herdr, log);
+    let keeper = StrataKeeper::new(&strata_server, &strata, &launcher, log);
     startup.begin("strata", "looking for idle Strata servers")?;
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
-    let judge = decision_model(None, config_path);
+    let judge = |project: &ProjectConfig| live.decision_model(project);
     let deps = DaemonDeps {
         worktrees: &worktrees,
         launcher: &launcher,
@@ -365,17 +379,22 @@ fn run_foreground(
         decision_model: &judge,
     };
     startup.begin("aeon", "summoning aeon")?;
-    if face == Face::Interface {
-        match summon_aeon(&daemon_cfg, &deps, &herdr, &start_dir, &cli_help) {
-            Err(err) => startup.warn(&format!("the aeon did not start: {err}"))?,
-            Ok(()) => {
-                if let Err(err) = focus_shown_pane(&daemon_cfg, &herdr) {
-                    startup.warn(&format!("the shown pane could not be focused: {err}"))?;
+    // Release this machine before the loop, which may replace it.
+    {
+        let current = machine.current();
+        let herdr = &current.herdr;
+        if face == Face::Interface {
+            match summon_aeon(&daemon_cfg, &deps, herdr, &start_dir, &cli_help) {
+                Err(err) => startup.warn(&format!("the aeon did not start: {err}"))?,
+                Ok(()) => {
+                    if let Err(err) = focus_shown_pane(&daemon_cfg, herdr) {
+                        startup.warn(&format!("the shown pane could not be focused: {err}"))?;
+                    }
                 }
             }
         }
+        name_aeon(&mut startup, herdr)?;
     }
-    name_aeon(&mut startup, &herdr)?;
     let mut inhibitor = SystemSleepInhibitor::default();
     // A paused loop logs its own `paused` line, so the step names only a polling start.
     let started = match ledger.daemon_polling_state()? {
@@ -395,7 +414,7 @@ fn run_foreground(
             &deps,
             &mut inhibitor,
             now_epoch_secs,
-            || digest_delivery(&daemon_cfg),
+            || live.digest_delivery(),
             &context,
         )
         .map(drop),
@@ -419,15 +438,14 @@ fn run_foreground(
             } else {
                 LoopErrors::Console(io::stderr())
             };
-            let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
             let options = ControllerOptions {
-                interval,
+                interval_override,
                 poll_step: Duration::from_secs(30),
                 now_epoch_secs,
-                connect_digest: || digest_delivery(&daemon_cfg),
+                connect_digest: || live.digest_delivery(),
                 stderr,
             };
-            let mut factory = FactoryController::new(&daemon_cfg, &mut projects, &deps, &context, options);
+            let mut factory = FactoryController::new(&mut projects, &deps, &context, options);
             let supervised = run_supervision_loop(
                 &mut factory,
                 &runtime_state,
@@ -456,6 +474,25 @@ fn run_foreground(
     ran?;
     tended?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns what this machine offers every servitor's sandbox, warning when bubblewrap is not installed.
+fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path) -> Result<SandboxHost> {
+    let mut host = SandboxHost::for_machine()?;
+    if host.bwrap.is_none() {
+        startup.alarm(
+            "sandbox",
+            "no servitor will start, because servitors run only inside bubblewrap and `bwrap` is not on PATH. Install bubblewrap and restart the daemon.",
+        )?;
+    }
+    // Agents find this build first on their PATH. A build outside the home directories the sandbox shows, such as one
+    // under `target/`, has to be shown to servitors too.
+    host.read_only.push(own_egregore.to_path_buf());
+    // Servitors keep the same memory as the daemon and every other session.
+    if let Some(memory_dir) = oneironautics::log::default_db_path().ok().as_deref().and_then(Path::parent) {
+        host.writable.push(memory_dir.to_path_buf());
+    }
+    Ok(host)
 }
 
 /// Runs the interface on its own thread until the operator stops it, then asks the daemon to stop too. Returns the
@@ -500,7 +537,7 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 /// Returns a warning for each secret a configured feature needs but cannot get, naming what goes without it. These
 /// secrets are optional. The daemon runs without them, so the operator sets only the ones their machine uses.
-fn unset_optional_secrets(
+pub(crate) fn unset_optional_secrets(
     daemon_cfg: &DaemonConfig,
     projects: &[LoadedProject],
     look_up: impl Fn(Secret) -> Result<Option<String>>,

@@ -60,6 +60,8 @@ Without `identity`, a machine with `[github_app]` uses `"servitor"`, and any oth
 
 After every project connects, the daemon listens on `$XDG_RUNTIME_DIR/egregore/broker.sock`. Without `XDG_RUNTIME_DIR`, the socket is `~/.cache/egregore/broker.sock`. The socket's directory has mode 700, and the socket has mode 600.
 
+The socket answers for the `identity` and `[github_app]` in force when a client asks, so it follows a machine config that a looping daemon reloads (see [[run#Machine config changes]]). A change to `secrets.env` still needs a restart, because the daemon reads that file once.
+
 A client sends one line and reads one line back. The request is `github`, `linear`, `gitlab`, `ready`, `warnings`, or `build`. The answer is `ok <value>` or `err <reason>`. For `build`, the value is the modification time in Unix seconds and the path of the executable the daemon started from, as they were at startup, such as `1796600000 /home/me/.cargo/bin/egregore`. For `github`, `linear`, and `gitlab`, the value is the credential for the machine's identity: an App installation token or the operator's token, a Linear `Authorization` header value, or the GitLab token. The daemon never sends `TYPESAFE_API_KEY`, `RESEND_API_KEY`, the Linear client secret, or the App's private key.
 
 `egregore token` and every other Egregore command ask the socket first. When no daemon answers, the command reads the secrets it needs itself. `broker.sock` stays separate from the Cap'n Proto RPC sockets (`divining.sock`, `swarm.sock`, and `factory.sock`) so credential issuance has no Cap'n Proto parser in its code path. See [[Capabilities and IPC]].

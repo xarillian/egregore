@@ -197,6 +197,7 @@ mod tests {
     use super::{AgentServices, board_identity, live_agents, mint, tidy_sockets};
     use crate::interface::FaceLog;
     use crate::issue_desk::IssueDesks;
+    use crate::live_machine::Live;
 
     fn agent_terminal(name: &str) -> TerminalInfo {
         TerminalInfo {
@@ -212,7 +213,7 @@ mod tests {
     /// Returns services over an empty board, whose desks find no terminal.
     fn services() -> AgentServices {
         let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
-        let machine = DaemonConfig::parse("").expect("machine config");
+        let machine = Live::new(DaemonConfig::parse("").expect("machine config"));
         AgentServices {
             store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
             desks: Arc::new(IssueDesks::new(

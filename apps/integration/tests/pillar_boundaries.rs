@@ -2,7 +2,6 @@
 //! - Live `SwarmService` (`SwarmObserver`, `LogStream` replay + live push, `DaemonControl`) over UDS
 //! - Live `FactoryService` (`GraphViewer`) over UDS
 //! - `SqliteLedger` schema v2 drops all 7 retired pure-RAM tables
-//! - `check_pillar_dag` passes on the real workspace root
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,8 +24,6 @@ use egregore_factory_graph::{
 };
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
-use egregore_factory_workflows::diagnose::CheckStatus;
-use egregore_factory_workflows::pillar_dag::check_pillar_dag;
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::LogHub;
@@ -226,18 +223,6 @@ fn ledger_migration_v2_drops_all_seven_retired_ram_tables() {
     assert!(tables.contains("runs"));
     assert!(tables.contains("daemon_state"));
     drop(fs::remove_dir_all(&dir));
-}
-
-#[test]
-fn live_workspace_passes_pillar_dag_check() {
-    // Setup
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-
-    // Execute
-    let finding = check_pillar_dag(&root).expect("pillar workspace detected");
-
-    // Assert
-    assert_eq!(finding.status, CheckStatus::Pass, "{}", finding.detail);
 }
 
 #[test]

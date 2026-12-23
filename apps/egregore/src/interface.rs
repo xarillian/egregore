@@ -55,6 +55,7 @@ use crate::agent_sockets::{self, AgentServices, MintRequest, serve_agent_sockets
 use crate::approvals::ApprovalWriter;
 use crate::credentials::{hold_secrets, unlock_prompts};
 use crate::issue_desk::IssueDesks;
+use crate::live_machine::Live;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
 use crate::wiring::{daemon_config_path, now_epoch_secs};
@@ -106,7 +107,7 @@ pub(crate) struct DaemonRpcHost {
     stop: Option<oneshot::Sender<()>>,
     join: Option<thread::JoinHandle<()>>,
     board_sockets: BoardSockets,
-    _bridge: Option<BridgeThread>,
+    _bridge: BridgeThread,
 }
 
 impl DaemonRpcHost {
@@ -117,19 +118,19 @@ impl DaemonRpcHost {
     /// Returns database, config, or I/O errors if any store or socket cannot be started.
     pub(crate) fn start(
         db_path: &Path,
-        machine: &DaemonConfig,
-        bridge: Option<OperatorBridge>,
+        issue_config: Live<DaemonConfig>,
+        bridge: Live<Option<OperatorBridge>>,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
         let sockets = RpcSockets::in_runtime_dir()?;
         let divining = StoreHandle::spawn(DiviningStore::open(db_path)?);
-        let bridge = bridge.map(|bridge| BridgeThread::start(bridge, divining.clone(), Arc::clone(log))).transpose()?;
+        let bridge = BridgeThread::start(bridge, divining.clone(), Arc::clone(log))?;
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let desks = Arc::new(IssueDesks::new(
             db_path.to_path_buf(),
-            machine.clone(),
+            issue_config,
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
@@ -346,6 +347,15 @@ pub(crate) enum Face {
     Interface,
 }
 
+/// Returns the day or night choice `[aeon] interface_mode` makes.
+pub(crate) fn mode_choice(daemon_cfg: &DaemonConfig) -> ModeChoice {
+    match daemon_cfg.aeon.as_ref().map(|aeon| aeon.interface_mode).unwrap_or_default() {
+        InterfaceMode::Auto => ModeChoice::Auto,
+        InterfaceMode::Day => ModeChoice::Day,
+        InterfaceMode::Night => ModeChoice::Night,
+    }
+}
+
 /// Reports each startup step: in the interface and `daemon.log`, or only its warnings on the console.
 #[derive(Debug)]
 pub(crate) enum Steps<'a> {
@@ -363,12 +373,8 @@ impl<'a> Steps<'a> {
         let FaceLog::Interface(_) = log else {
             return Ok(Self::Console);
         };
-        let mode = match daemon_cfg.aeon.as_ref().map(|aeon| aeon.interface_mode).unwrap_or_default() {
-            InterfaceMode::Auto => ModeChoice::Auto,
-            InterfaceMode::Day => ModeChoice::Day,
-            InterfaceMode::Night => ModeChoice::Night,
-        };
-        Ok(Self::Interface(Box::new(Interface::enter(&Settings { mode })?), log))
+        let settings = Settings { mode: mode_choice(daemon_cfg) };
+        Ok(Self::Interface(Box::new(Interface::enter(&settings)?), log))
     }
 
     pub(crate) fn begin(&mut self, label: &str, doing: &str) -> Result<()> {

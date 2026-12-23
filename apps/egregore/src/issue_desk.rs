@@ -20,6 +20,7 @@ use egregore_swarm_server::TerminalLister;
 
 use crate::board_follow::{list_terminals, terminal_of};
 use crate::issue_command::{IssueCheckout, IssueCommand, IssueRequest};
+use crate::live_machine::Live;
 use crate::rpc::call_if_live;
 
 /// How long a command waits for the daemon, which calls git and the tracker before it answers.
@@ -28,7 +29,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 /// What every servitor's desk works with: the daemon's database, config, terminals, and log.
 pub(crate) struct IssueDesks {
     db_path: PathBuf,
-    machine: DaemonConfig,
+    machine: Live<DaemonConfig>,
     list_terminals: TerminalLister,
     log: Arc<dyn DaemonLog + Send + Sync>,
 }
@@ -36,7 +37,7 @@ pub(crate) struct IssueDesks {
 impl IssueDesks {
     pub(crate) fn new(
         db_path: PathBuf,
-        machine: DaemonConfig,
+        machine: Live<DaemonConfig>,
         list_terminals: TerminalLister,
         log: Arc<dyn DaemonLog + Send + Sync>,
     ) -> Self {
@@ -53,7 +54,7 @@ impl IssueDesks {
     fn run(&self, assignment: &Assignment, asked: &AskedIssue, request: &IssueRequest) -> Result<String> {
         let checkout = IssueCheckout::read(&assignment.worktree)?;
         let issue = assignment.authorize(&checkout, asked)?;
-        let command = checkout.connect(issue, Some(&self.machine), &self.db_path)?;
+        let command = checkout.connect(issue, Some(&self.machine.current()), &self.db_path)?;
         match request {
             IssueRequest::SubmitSpec(_) | IssueRequest::BlockSpec(_) => request.run(&command, &*self.log)?,
             IssueRequest::Resolve(comment) => command.resolve(&*self.log, &own_branch(&command)?, comment)?,
