@@ -10,6 +10,7 @@ use egregore_factory_rules::aeon_pause::AeonPause;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
 use egregore_factory_rules::daemon::reconciler::{join_letters, letter_key};
+use egregore_factory_rules::daemon::stall::RecordedPause;
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, PassOverlay};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
@@ -184,11 +185,18 @@ pub(crate) fn cool_down_limited_aeon(
     now_epoch_secs: u64,
     overlay: &mut PassOverlay,
 ) -> Result<()> {
-    let Some(pause) = aeon.and_then(|terminal| AeonPause::paused(config, terminal, now_epoch_secs)) else {
+    let Some(terminal) = aeon.filter(|terminal| terminal.activity.usage_limit.is_some()) else {
+        return Ok(());
+    };
+    let subject = AeonPause::subject(&terminal.address);
+    let applied = deps.ledger.applied_effects(EffectKind::UsageLimit, &subject);
+    let applied = deps.check(None, "read aeon usage limit", applied)?;
+    let recorded: Vec<_> = applied.iter().filter_map(|effect| RecordedPause::parse(&effect.event)).collect();
+    let Some(pause) = AeonPause::paused(config, terminal, &recorded, now_epoch_secs) else {
         return Ok(());
     };
     let key = pause.key();
-    let seen = deps.check(None, "read aeon usage limit", deps.ledger.is_effect_applied(&key))?;
+    let seen = applied.iter().any(|effect| effect.event == key.event);
     if seen && pause.limit.resets_at.is_none() {
         return Ok(());
     }
@@ -335,10 +343,10 @@ mod tests {
     use super::{cool_down_limited_aeon, render_aeon_prompt};
     use crate::daemon::fakes::{Fakes, locked};
 
-    /// Sees an aeon on claude at its usage limit in passes at 100 and 160. Returns the end of each cooldown the passes
+    /// Sees an aeon on claude at a usage limit in passes at 100 and 160, which show its reset as `resets`. Returns the end of each cooldown the passes
     /// set, the aeon's limit, and the number of lines logged.
-    fn limited_aeon(resets_at: Option<u64>) -> (Vec<u64>, Option<(String, u64)>, usize) {
-        let aeon = TerminalInfo {
+    fn limited_aeon(resets: [Option<u64>; 2]) -> (Vec<u64>, Option<(String, u64)>, usize) {
+        let aeon = |resets_at| TerminalInfo {
             address: "t-aeon".to_owned(),
             name: None,
             cwd: PathBuf::from("/tmp"),
@@ -352,9 +360,9 @@ mod tests {
         };
         let config = DaemonConfig::parse("").expect("config");
         let fakes = Fakes::default();
-        for now in [100, 160] {
+        for (now, resets_at) in [100, 160].into_iter().zip(resets) {
             let mut overlay = PassOverlay::default();
-            cool_down_limited_aeon(&config, &fakes.deps(), Some(&aeon), now, &mut overlay).expect("pass");
+            cool_down_limited_aeon(&config, &fakes.deps(), Some(&aeon(resets_at)), now, &mut overlay).expect("pass");
         }
         let ends = locked(&fakes.swarm.cooldowns).iter().map(|cooldown| cooldown.until).collect();
         let logged = fakes.log.lines.borrow().len();
@@ -367,12 +375,24 @@ mod tests {
         let default_end = 100 + 30 * 60;
 
         // Execute
-        let (with_reset, without_reset) = (limited_aeon(Some(5_000)), limited_aeon(None));
+        let (with_reset, without_reset) = (limited_aeon([Some(5_000); 2]), limited_aeon([None; 2]));
 
         // Assert
         let limit = |until| Some(("t-aeon".to_owned(), until));
         assert_eq!(with_reset, (vec![5_000, 5_000], limit(5_000), 1));
         assert_eq!(without_reset, (vec![default_end], limit(default_end), 1));
+    }
+
+    #[test]
+    fn an_aeon_that_still_shows_a_limit_after_its_recorded_reset_cools_nothing_down_again() {
+        // Setup
+        let resets = [Some(150), None];
+
+        // Execute
+        let seen = limited_aeon(resets);
+
+        // Assert
+        assert_eq!(seen, (vec![150], Some(("t-aeon".to_owned(), 150)), 1));
     }
 
     fn rendered_prompt() -> String {

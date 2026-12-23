@@ -1,53 +1,32 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{REFERENCE_END, REFERENCE_START, explain, file_stem, pretty, reference, undocumented_keys};
+use super::{REFERENCE_END, REFERENCE_START, explain, generated_files, reference, undocumented_keys};
 use crate::migration::ConfigFile;
 
 const FILES: [ConfigFile; 2] = [ConfigFile::Machine, ConfigFile::Manifest];
+const NOTES: [&str; 2] = ["docs/wiki/Configuration/Machine config.md", "docs/wiki/Configuration/Project manifest.md"];
 
-fn repository_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+/// A checkout holding only the two notes, removed when the test ends.
+struct Checkout(PathBuf);
 
-fn committed_schema(file: ConfigFile) -> PathBuf {
-    repository_root().join("schemas").join(format!("{}.schema.json", file_stem(file)))
-}
-
-fn reference_note(file: ConfigFile) -> PathBuf {
-    let note = match file {
-        ConfigFile::Machine => "Machine config.md",
-        ConfigFile::Manifest => "Project manifest.md",
-    };
-    repository_root().join("docs/wiki/Configuration").join(note)
-}
-
-/// Returns the note's text with its generated section replaced by `generated`.
-fn with_reference(note: &str, generated: &str) -> Option<String> {
-    let start = note.find(REFERENCE_START)? + REFERENCE_START.len();
-    let end = note.find(REFERENCE_END)?;
-    Some(format!("{}\n\n{generated}\n{}", note.get(..start)?, note.get(end..)?))
-}
-
-/// Rewrites the committed schemas and the generated reference sections when `EGREGORE_BLESS` is set, so a change to
-/// a config type regenerates its documentation in one run. Runs once per test binary, since tests run in parallel and
-/// one test's write would truncate a file another test is reading.
-fn bless() {
-    static BLESSED: Once = Once::new();
-    BLESSED.call_once(|| {
-        if std::env::var_os("EGREGORE_BLESS").is_some() {
-            write_blessed();
+impl Checkout {
+    fn with_notes(text: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("egregore-schema-{}-{id}", std::process::id()));
+        fs::create_dir_all(root.join("docs/wiki/Configuration")).expect("directory");
+        for note in NOTES {
+            fs::write(root.join(note), text).expect("note");
         }
-    });
+        Self(root)
+    }
 }
 
-fn write_blessed() {
-    for file in FILES {
-        fs::write(committed_schema(file), pretty(file).expect("schema")).expect("write schema");
-        let note = fs::read_to_string(reference_note(file)).expect("note");
-        let blessed = with_reference(&note, &reference(file)).expect("reference markers");
-        fs::write(reference_note(file), blessed).expect("write note");
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
     }
 }
 
@@ -64,44 +43,47 @@ fn every_key_in_both_files_has_a_description() {
 }
 
 #[test]
-fn the_committed_schemas_match_the_config_types() {
+fn the_committed_schemas_and_reference_match_the_config_types() {
     // Setup
-    bless();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
     // Execute
-    let committed: Vec<(ConfigFile, String)> = FILES
-        .into_iter()
-        .map(|file| (file, fs::read_to_string(committed_schema(file)).expect("schema file")))
-        .collect();
+    let generated = generated_files(&root).expect("generated files");
 
     // Assert
-    for (file, text) in committed {
-        assert!(
-            text == pretty(file).expect("schema"),
-            "schemas/{}.schema.json is stale. Run `EGREGORE_BLESS=1 cargo test -p egregore-domain schema`.",
-            file_stem(file)
-        );
+    for file in generated {
+        let committed = fs::read_to_string(&file.path).expect("committed file");
+        assert!(committed == file.content, "{} is stale. Run `cargo xtask schemas`.", file.path.display());
     }
 }
 
 #[test]
-fn the_generated_reference_sections_match_the_config_types() {
+fn generated_files_replace_only_the_text_between_the_markers() {
     // Setup
-    bless();
+    let checkout = Checkout::with_notes(&format!("before\n{REFERENCE_START}\nold\n{REFERENCE_END}\nafter\n"));
 
     // Execute
-    let notes: Vec<(ConfigFile, String)> =
-        FILES.into_iter().map(|file| (file, fs::read_to_string(reference_note(file)).expect("note"))).collect();
+    let files = generated_files(&checkout.0).expect("generated files");
 
     // Assert
-    for (file, note) in notes {
-        let expected = with_reference(&note, &reference(file)).expect("reference markers");
-        assert!(
-            note == expected,
-            "the reference in {} is stale. Run `EGREGORE_BLESS=1 cargo test -p egregore-domain schema`.",
-            reference_note(file).display()
-        );
-    }
+    let paths: Vec<&Path> = files.iter().filter_map(|file| file.path.strip_prefix(&checkout.0).ok()).collect();
+    let [machine_note, manifest_note] = NOTES.map(Path::new);
+    let schemas = ["schemas/machine.schema.json", "schemas/manifest.schema.json"].map(Path::new);
+    assert_eq!(paths, [schemas[0], machine_note, schemas[1], manifest_note]);
+    let table = reference(ConfigFile::Machine);
+    assert_eq!(files[1].content, format!("before\n{REFERENCE_START}\n\n{table}\n{REFERENCE_END}\nafter\n"));
+}
+
+#[test]
+fn a_note_without_a_marker_is_an_error_that_names_it() {
+    // Setup
+    let checkout = Checkout::with_notes(&format!("{REFERENCE_START}\nno end\n"));
+
+    // Execute
+    let refused = generated_files(&checkout.0).expect_err("no end marker").to_string();
+
+    // Assert
+    assert!(refused.contains("Machine config.md") && refused.contains(REFERENCE_END), "{refused}");
 }
 
 fn explained_keys(file: ConfigFile, dotted: &str) -> Vec<String> {

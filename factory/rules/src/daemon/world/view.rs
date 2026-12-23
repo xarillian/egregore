@@ -5,6 +5,7 @@ use crate::aeon::{AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
+use crate::daemon::stall::RecordedPause;
 use crate::daemon::{DaemonConfig, WaitReason};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
@@ -62,6 +63,8 @@ pub struct LedgerSnapshot {
     pub activity: BTreeMap<String, ActivityMark>,
     /// When the stall watch nudged an agent, by stall subject and event.
     pub nudges: BTreeMap<(String, String), u64>,
+    /// Usage-limit pauses recorded with a reset time, by stall subject.
+    pub usage_limit_pauses: BTreeMap<String, Vec<RecordedPause>>,
 
     /// Approvals and questions no one has answered, oldest first.
     pub open_requests: Vec<OpenRequest>,

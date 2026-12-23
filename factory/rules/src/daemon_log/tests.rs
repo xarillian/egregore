@@ -513,6 +513,32 @@ fn a_reloaded_or_refused_manifest_names_its_project_and_file() {
 }
 
 #[test]
+fn a_reloaded_or_refused_machine_config_names_its_file() {
+    // Setup
+    let config = Path::new("/home/me/.config/egregore/config.toml");
+    let error = Error::Config("TOML parse error at line 3".to_owned());
+    let reloaded = DaemonEvent::MachineConfigReloaded { config };
+    let refused = DaemonEvent::MachineConfigRefused { config, error: &error };
+    let warned = DaemonEvent::MachineConfigWarning { warning: "no Resend key" };
+
+    // Execute
+    let sentences = [line(&reloaded), line(&refused), line(&warned)];
+    let looks = [verb_and_tone(&reloaded), verb_and_tone(&refused), verb_and_tone(&warned)];
+
+    // Assert
+    assert_eq!(
+        sentences,
+        [
+            "Reloaded the machine config from /home/me/.config/egregore/config.toml.",
+            "Kept the last valid machine config, because /home/me/.config/egregore/config.toml cannot be applied: \
+             Configuration error: TOML parse error at line 3",
+            "The reloaded machine config needs attention: no Resend key"
+        ]
+    );
+    assert_eq!(looks, [("config", LogTone::Plain), ("config", LogTone::Warning), ("warning", LogTone::Warning)]);
+}
+
+#[test]
 fn a_failure_or_startup_warning_is_drawn_as_a_warning_and_a_change_is_not() {
     // Setup
     let app = app();

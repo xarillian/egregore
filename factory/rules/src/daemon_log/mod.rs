@@ -316,6 +316,20 @@ pub enum DaemonEvent<'a> {
         manifest: &'a Path,
         error: &'a Error,
     },
+    /// The machine config changed between passes, and the daemon now runs by it.
+    MachineConfigReloaded {
+        config: &'a Path,
+    },
+    /// A changed machine config is in force, but something it turns on cannot work.
+    MachineConfigWarning {
+        warning: &'a str,
+    },
+    /// The machine config changed to one that does not load or cannot be put in force, so the daemon keeps running by
+    /// the last valid one.
+    MachineConfigRefused {
+        config: &'a Path,
+        error: &'a Error,
+    },
     /// Daemon entered standby/paused mode and will not poll until resumed.
     DaemonPaused,
     /// Daemon resumed polling after being paused.

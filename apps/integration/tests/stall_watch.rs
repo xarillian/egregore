@@ -105,8 +105,22 @@ impl Factory {
             .write(&format!("read-{address}.json"), &serde_json::json!({ "complete": true, "text": text }).to_string())
     }
 
-    /// Shows one agent on issue #21 in its worktree, in `state` with `message` and `argv` in its foreground.
+    /// Shows one agent on issue #21 in its worktree, in `state` since an hour before `T0`, with `message` and `argv` in
+    /// its foreground.
     fn show_agent(&self, address: &str, stage: &str, state: &str, message: &str, argv: &[&str]) -> std::io::Result<()> {
+        self.show_agent_since(T0 - 3_600, address, stage, state, message, argv)
+    }
+
+    /// Shows the agent as [`Self::show_agent`] does, in `state` since `status_since` (Unix epoch seconds).
+    fn show_agent_since(
+        &self,
+        status_since: u64,
+        address: &str,
+        stage: &str,
+        state: &str,
+        message: &str,
+        argv: &[&str],
+    ) -> std::io::Result<()> {
         let listed = serde_json::json!({ "terminals": [{
             "address": address,
             "name": address,
@@ -124,7 +138,7 @@ impl Factory {
             "address": address,
             "parent": null,
             "created_ms": (T0 - 3_600) * 1_000,
-            "status_ms": (T0 - 3_600) * 1_000,
+            "status_ms": status_since * 1_000,
             "status": { "state": state, "msg": message },
             "labels": {},
             "foreground": { "argv": argv, "name": argv.first(), "pid": 7 }
@@ -621,6 +635,10 @@ const PAUSED_SCREEN: &str = "\
   ▰▱▱▱▱▱▱▱▱▱ 8%  $1.04  ◈ 91%  ◆ 99% 72%    ~/dev/app/.agents/worktrees/issue-21 · egregore/issue-21 · opus-5-5
 ";
 
+/// When the limit on [`PAUSED_SCREEN`] resets for an agent that rested an hour before `T0`: 19:00 at -06:00, where
+/// `T0` is 16:13.
+const RESET: u64 = T0 + 10_000;
+
 #[test]
 fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_down_until_the_reset() {
     let factory = Factory::new("stall-usage-limit", "default_branch = \"main\"\n").expect("factory");
@@ -654,11 +672,8 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     };
     let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass");
     let pause_lines = || -> usize {
-        let paused = "#21/t-impl watch: paused (claude usage limit, until ";
-        factory.daemon_messages().expect("daemon log").iter().filter(|m| m.starts_with(paused)).count()
+        factory.daemon_messages().expect("daemon log").iter().filter(|m| m.starts_with(PAUSE_LINE_PREFIX)).count()
     };
-    // T0 is 16:13 at -06:00, and the agent rested an hour before, so "at 7pm" is 19:00 that day.
-    let reset = T0 + 10_000;
     factory
         .show_agent("t-impl", "implement", "done", "Waiting", &["claude", "--permission-mode", "auto"])
         .expect("agent");
@@ -670,11 +685,11 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     assert_eq!(pause_lines(), 1, "{:?}", factory.daemon_messages());
     assert_eq!(first.rate_limited_harnesses, ["claude"]);
     assert!(
-        egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", reset - 1)
+        egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", RESET - 1)
             .expect("cooldown")
     );
     assert!(
-        !egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", reset).expect("cooldown")
+        !egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", RESET).expect("cooldown")
     );
 
     // Past its stall window with no pull request, the agent still waits out the limit, and the line is not repeated.
@@ -689,7 +704,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     assert!(line.contains("paused at usage limit"), "{line}");
 
     // Once the reset time passes and the agent still rests without a pull request, it is judged as stalled again.
-    let after_reset = pass(reset + MINUTE);
+    let after_reset = pass(RESET + MINUTE);
 
     assert_eq!(after_reset.nudged, ["t-impl"]);
     assert!(after_reset.rate_limited_harnesses.is_empty(), "{after_reset:?}");
@@ -790,6 +805,120 @@ fn an_aeon_on_an_unknown_harness_shows_its_limit_and_cools_nothing_down() {
     assert!(summary.rate_limited_harnesses.is_empty(), "{summary:?}");
     let lines = factory.aeon_pause_lines().expect("log");
     assert!(lines[0].ends_with("on an unknown harness, so none cools down)"), "{lines:?}");
+}
+
+const PAUSE_LINE_PREFIX: &str = "#21/t-impl watch: paused (claude usage limit, until ";
+
+/// A notice the parser reads as a usage limit without a reset time.
+const TIMELESS_NOTICE: &str = "⎿ You've hit your limit";
+
+/// A factory whose daemon recorded the pause on [`PAUSED_SCREEN`] in a pass at `T0`.
+struct PausedFactory<'a> {
+    factory: &'a Factory,
+    swarm: &'a egregore_swarm_core::InMemorySwarmState,
+    pass: &'a dyn Fn(u64) -> Result<PassSummary>,
+}
+
+impl PausedFactory<'_> {
+    fn show_agent(&self, state: &str, since: u64) -> std::io::Result<()> {
+        let argv = ["claude", "--permission-mode", "auto"];
+        self.factory.show_agent_since(since, "t-impl", "implement", state, "Waiting", &argv)
+    }
+
+    fn show_screen(&self, text: &str) -> std::io::Result<()> {
+        self.factory.show_screen("t-impl", text)
+    }
+
+    fn cools_down_at(&self, at: u64) -> Result<bool> {
+        egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(self.swarm, "claude", at)
+    }
+
+    /// Counts the daemon's lines on the agent's pauses, of which the pass at `T0` wrote the first.
+    fn pause_lines(&self) -> std::io::Result<usize> {
+        let messages = self.factory.daemon_messages()?;
+        Ok(messages.iter().filter(|m| m.starts_with(PAUSE_LINE_PREFIX)).count())
+    }
+}
+
+fn with_paused_factory(
+    prefix: &str,
+    test: impl FnOnce(&PausedFactory<'_>),
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let factory = Factory::new(prefix, "default_branch = \"main\"\n")?;
+    let server = github(&Issue::claimed(""))?;
+    let repo = RepoId::parse("acme/app")?;
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
+    let projects = [ProjectHandle {
+        repo,
+        path: factory.work.path.clone(),
+        config: ProjectConfig::load_from_repo(&factory.work.path)?,
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let (config, launcher) = (factory.daemon_config()?, factory.launcher());
+    let log = daemon_log_in(&factory.work.path)?;
+    let ledger = SqliteLedger::open_in_memory()?;
+    let swarm = egregore_swarm_core::InMemorySwarmState::new();
+    let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        runtime_state: &swarm,
+        mirrors: &mirrors,
+        specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default());
+    let paused = PausedFactory { factory: &factory, swarm: &swarm, pass: &pass };
+    paused.show_agent("done", T0 - 3_600)?;
+    paused.show_screen(PAUSED_SCREEN)?;
+    assert_eq!(pass(T0)?.rate_limited_harnesses, ["claude"]);
+    test(&paused);
+    Ok(())
+}
+
+#[test]
+fn a_harness_whose_limit_has_reset_does_not_cool_down_again_from_what_its_agent_still_shows() {
+    for (prefix, shown) in
+        [("stall-has-reset", "∷ Usage limit has reset · enter to continue"), ("stall-timeless-notice", TIMELESS_NOTICE)]
+    {
+        with_paused_factory(prefix, |paused| {
+            paused.show_screen(shown).expect("screen");
+
+            let after_reset = (paused.pass)(RESET + MINUTE).expect("pass");
+
+            assert_eq!(after_reset.nudged, ["t-impl"], "{shown}");
+            assert!(after_reset.rate_limited_harnesses.is_empty(), "{shown}: {after_reset:?}");
+            assert!(!paused.cools_down_at(RESET + MINUTE).expect("cooldown"), "{shown}");
+            assert_eq!(paused.pause_lines().expect("daemon log"), 1, "{shown}");
+        })
+        .expect("paused factory");
+    }
+}
+
+#[test]
+fn an_agent_that_works_after_the_reset_and_reaches_a_limit_without_a_time_cools_its_harness_down() {
+    with_paused_factory("stall-limited-again", |paused| {
+        paused.show_screen(TIMELESS_NOTICE).expect("screen");
+        (paused.pass)(RESET + MINUTE).expect("pass");
+        paused.show_agent("working", RESET + 2 * MINUTE).expect("agent");
+        (paused.pass)(RESET + 3 * MINUTE).expect("pass");
+        paused.show_agent("done", RESET + 4 * MINUTE).expect("agent");
+        let limited_again_at = RESET + 5 * MINUTE;
+
+        let limited_again = (paused.pass)(limited_again_at).expect("pass");
+
+        let cooldown_end = limited_again_at + 30 * MINUTE;
+        assert_eq!(limited_again.rate_limited_harnesses, ["claude"]);
+        assert!(paused.cools_down_at(cooldown_end - 1).expect("cooldown"));
+        assert!(!paused.cools_down_at(cooldown_end).expect("cooldown"));
+        assert_eq!(paused.pause_lines().expect("daemon log"), 2);
+    })
+    .expect("paused factory");
 }
 
 fn note_body(req: &RecordedRequest) -> Option<String> {

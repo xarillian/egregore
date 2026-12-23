@@ -26,7 +26,8 @@ use crate::digest::{DigestDelivery, send_due_digest};
 
 /// Timing, clock, digest, and stderr hooks for [`FactoryController`].
 pub struct ControllerOptions<N, D, W> {
-    pub interval: Duration,
+    /// Time between passes in place of the machine config's `poll_interval_secs`.
+    pub interval_override: Option<Duration>,
     pub poll_step: Duration,
     pub now_epoch_secs: N,
     pub connect_digest: D,
@@ -34,11 +35,16 @@ pub struct ControllerOptions<N, D, W> {
     pub stderr: W,
 }
 
-/// Runs best-effort factory passes over `projects`, bringing them up to date before each pass. A failed pass, sleep
-/// inhibitor, digest, or log write is logged, falling back to `stderr` when the log fails, and the next pass runs on
-/// schedule.
+impl<N, D, W> ControllerOptions<N, D, W> {
+    fn interval(&self, config: &DaemonConfig) -> Duration {
+        self.interval_override.unwrap_or_else(|| Duration::from_secs(config.poll_interval_secs))
+    }
+}
+
+/// Runs best-effort factory passes over `projects`, bringing them and their machine config up to date before each
+/// pass. A failed pass, sleep inhibitor, digest, or log write is logged, falling back to `stderr` when the log fails,
+/// and the next pass runs on schedule.
 pub struct FactoryController<'a, N, D, W> {
-    config: &'a DaemonConfig,
     projects: &'a mut dyn ProjectRoster,
     deps: &'a DaemonDeps<'a>,
     context: &'a PassContext<'a>,
@@ -57,7 +63,7 @@ pub struct FactoryController<'a, N, D, W> {
 impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ControllerOptions")
-            .field("interval", &self.interval)
+            .field("interval_override", &self.interval_override)
             .field("poll_step", &self.poll_step)
             .finish_non_exhaustive()
     }
@@ -76,14 +82,12 @@ impl<N, D, W> fmt::Debug for FactoryController<'_, N, D, W> {
 impl<'a, N, D, W> FactoryController<'a, N, D, W> {
     /// Builds a controller for `projects` that has not run a pass yet.
     pub fn new(
-        config: &'a DaemonConfig,
         projects: &'a mut dyn ProjectRoster,
         deps: &'a DaemonDeps<'a>,
         context: &'a PassContext<'a>,
         options: ControllerOptions<N, D, W>,
     ) -> Self {
         Self {
-            config,
             projects,
             deps,
             context,
@@ -112,7 +116,7 @@ where
     /// Returns when an agent can next start if none can at `now`, and records that time for the interface. A failed
     /// read is logged and counts as agents being able to start.
     fn find_stop(&mut self, now: u64) -> Option<u64> {
-        let stop = launch_stop(self.config, self.deps.runtime_state, now).unwrap_or_else(|err| {
+        let stop = launch_stop(self.projects.config(), self.deps.runtime_state, now).unwrap_or_else(|err| {
             self.log_failure("check harness cooldowns", &err);
             None
         });
@@ -189,11 +193,12 @@ where
 {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
         self.end_stop();
-        let Self { config, projects, deps, context, options, warned_states, last_pass_at, .. } = self;
+        let Self { projects, deps, context, options, warned_states, last_pass_at, .. } = self;
         let started_at = (options.now_epoch_secs)();
         let log = LedgerLog::new(deps.ledger, deps.log, started_at);
         let deps = &DaemonDeps { log: &log, ..**deps };
         projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
+        let config = projects.config();
         let handles = projects.handles();
         let hour = regina_hour(started_at);
         let pass_log = PassLog::new(deps.log);
@@ -234,9 +239,10 @@ where
             }
         };
         let finished_at = (options.now_epoch_secs)();
+        let interval = options.interval(config);
         self.active_runs = active_runs;
         let stop = self.find_stop(finished_at);
-        let next_pass_at = stop.unwrap_or_else(|| finished_at.saturating_add(self.options.interval.as_secs()));
+        let next_pass_at = stop.unwrap_or_else(|| finished_at.saturating_add(interval.as_secs()));
         let closing = pass_closing(&outcome, finished_at.saturating_sub(started_at), Some(next_pass_at));
         record_or_stderr(self.deps.log, &mut self.options.stderr, &closing);
         if let Some(until) = stop {
@@ -248,8 +254,10 @@ where
         if let Some(until) = self.held_until {
             return self.rest_held(until, inhibitor, sleep);
         }
-        let Self { config, deps, options, active_runs, .. } = self;
-        let ControllerOptions { interval, poll_step, now_epoch_secs, stderr, .. } = options;
+        let Self { projects, deps, options, active_runs, .. } = self;
+        let config = projects.config();
+        let interval = options.interval(config);
+        let ControllerOptions { poll_step, now_epoch_secs, stderr, .. } = options;
         let log = LedgerLog::new(deps.ledger, deps.log, now_epoch_secs());
         let woken = wait_for_next_pass(
             config,
@@ -258,7 +266,7 @@ where
             inhibitor,
             WaitOptions {
                 initial_active_runs: *active_runs,
-                interval: *interval,
+                interval,
                 poll_step: *poll_step,
                 now_epoch_secs,
                 sleep_fn: sleep,
@@ -371,6 +379,7 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::path::PathBuf;
     use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
     use egregore_contracts::{Controller, Rested, Slept};
     use egregore_factory_rules::daemon::DaemonConfig;
@@ -380,8 +389,8 @@ mod tests {
     };
 
     use super::super::fakes::{Fakes, NoopInhibitor, locked, options};
-    use super::super::{PassContext, ProjectHandle};
-    use super::FactoryController;
+    use super::super::{FixedRoster, PassContext};
+    use super::{ControllerOptions, FactoryController};
 
     /// 08:00 on 2026-12-07 in America/Regina, when the default daytime window opens.
     const EIGHT: u64 = 1_796_652_000;
@@ -412,12 +421,12 @@ mod tests {
     fn pass_and_rest(fakes: &Fakes, config: &str, start: u64, on_sleep: impl Fn(usize) -> Slept) -> Vec<u64> {
         let config = DaemonConfig::parse(config).expect("config");
         let deps = fakes.deps();
-        let mut projects: &[ProjectHandle<'_>] = &[];
+        let mut projects = FixedRoster { config: &config, projects: &[] };
         let context = PassContext::default();
         let clock = Cell::new(start);
-        let mut factory = FactoryController::new(&config, &mut projects, &deps, &context, options(|| clock.get()));
+        let mut factory = FactoryController::new(&mut projects, &deps, &context, options(|| clock.get()));
         let sleeps = RefCell::new(Vec::new());
-        let mut sleep = |nap: std::time::Duration| {
+        let mut sleep = |nap: Duration| {
             clock.set(clock.get() + nap.as_secs());
             sleeps.borrow_mut().push(nap.as_secs());
             on_sleep(sleeps.borrow().len())
@@ -536,5 +545,28 @@ mod tests {
         assert_eq!(sleeps.len(), 1);
         assert_eq!(stop_lines(&fakes).0, Vec::<String>::new());
         assert_eq!(*locked(&fakes.swarm.stop), Some(UNTIL));
+    }
+
+    #[test]
+    fn the_interval_follows_the_config_unless_the_flag_overrides_it() {
+        // Setup
+        let configs = ["poll_interval_secs = 60", "poll_interval_secs = 90"]
+            .map(|toml| DaemonConfig::parse(toml).expect("machine config"));
+        let options = |interval_override| ControllerOptions {
+            interval_override,
+            poll_step: Duration::ZERO,
+            now_epoch_secs: (),
+            connect_digest: (),
+            stderr: (),
+        };
+
+        // Execute
+        let followed = configs.each_ref().map(|config| options(None).interval(config).as_secs());
+        let overridden =
+            configs.each_ref().map(|config| options(Some(Duration::from_secs(5))).interval(config).as_secs());
+
+        // Assert
+        assert_eq!(followed, [60, 90]);
+        assert_eq!(overridden, [5, 5]);
     }
 }

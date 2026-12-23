@@ -3,6 +3,7 @@
 *.db-shm
 
 mutants.out*/
+__pycache__/
 
 .agents/handoff/
 .agents/specs/

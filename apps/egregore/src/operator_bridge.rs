@@ -14,6 +14,7 @@ use egregore_factory_rules::notify::{HerdrNotifyAction, NotifyConfig};
 use tokio::sync::oneshot;
 
 use crate::interface::FaceLog;
+use crate::live_machine::Live;
 use crate::wiring::now_epoch_secs;
 
 /// How often the bridge looks for new threads that wait on the operator.
@@ -58,6 +59,14 @@ fn waiting_since(threads: Vec<ThreadSummary>, since: u64) -> Vec<ThreadSummary> 
     threads.into_iter().filter(|thread| thread.unresolved_attachments > 0 && thread.created_at >= since).collect()
 }
 
+/// Runs one pass of the channel in force, or leaves the cursor where it is without one.
+async fn round(bridge: &Live<Option<OperatorBridge>>, store: &StoreHandle, now: u64) -> Result<()> {
+    match bridge.current().as_ref() {
+        Some(bridge) => bridge.pass(store, now).await,
+        None => Ok(()),
+    }
+}
+
 /// The bridge's own thread. `hc` and `herdr-app` block, so they stay off the RPC `LocalSet`.
 pub(crate) struct BridgeThread {
     stop: Option<oneshot::Sender<()>>,
@@ -65,12 +74,12 @@ pub(crate) struct BridgeThread {
 }
 
 impl BridgeThread {
-    /// Starts the bridge.
+    /// Starts the bridge, which works through the channel `bridge` holds at each round and rests while it holds none.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] if the thread cannot start.
-    pub(crate) fn start(bridge: OperatorBridge, store: StoreHandle, log: Arc<FaceLog>) -> Result<Self> {
+    pub(crate) fn start(bridge: Live<Option<OperatorBridge>>, store: StoreHandle, log: Arc<FaceLog>) -> Result<Self> {
         let (stop, mut stopped) = oneshot::channel::<()>();
         let join = thread::Builder::new()
             .name("operator-bridge".to_owned())
@@ -90,7 +99,7 @@ impl BridgeThread {
                         tokio::select! {
                             _ = &mut stopped => break,
                             _ = tick.tick() => {
-                                if let Err(err) = bridge.pass(&store, now_epoch_secs()).await {
+                                if let Err(err) = round(&bridge, &store, now_epoch_secs()).await {
                                     report("announce new board threads", &err);
                                 }
                             }
@@ -130,7 +139,8 @@ mod tests {
     use egregore_divining_store::DiviningStore;
     use egregore_test_support::write_executable;
 
-    use super::{OperatorBridge, waiting_since};
+    use super::{ANNOUNCED, OperatorBridge, round, waiting_since};
+    use crate::live_machine::Live;
 
     fn thread(id: &str, created_at: u64, unresolved_attachments: u32) -> ThreadSummary {
         ThreadSummary {
@@ -251,6 +261,30 @@ mod tests {
 
         // Assert
         assert!(!focused_on_first_pass);
+        assert_eq!(fs::read_to_string(&calls).expect("calls"), "do agent.focus --terminal t9\n");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_channel_turned_on_later_announces_from_the_cursor_that_stayed_put_without_one() {
+        // Setup
+        let dir = scratch_dir("turned-on");
+        let (bridge, calls) = recording_herdr(&dir, 0);
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let live = Live::new(None);
+        let cursor = || store.bridge_cursor(ANNOUNCED.0.to_owned(), ANNOUNCED.1.to_owned());
+
+        // Execute
+        round(&live, &store, 100).await.expect("round without a channel");
+        let without = cursor().await.expect("cursor");
+        live.replace(Some(bridge));
+        round(&live, &store, 160).await.expect("first round with one");
+        store.post_thread(file_request(180)).await.expect("post");
+        round(&live, &store, 220).await.expect("second round with one");
+
+        // Assert
+        assert_eq!(without, None);
+        assert_eq!(cursor().await.expect("cursor").as_deref(), Some("220"));
         assert_eq!(fs::read_to_string(&calls).expect("calls"), "do agent.focus --terminal t9\n");
         drop(fs::remove_dir_all(&dir));
     }

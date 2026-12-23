@@ -20,7 +20,6 @@ use egregore_factory_workflows::diagnose::{
     check_compose_networks, check_decision_models, check_github_token, check_issue_statuses, check_secret_scanner,
     check_secrets, check_strata, check_worktree_stacks, run_doctor,
 };
-use egregore_factory_workflows::pillar_dag::check_pillar_dag;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_runtime::docker::compose_projects;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
@@ -42,15 +41,9 @@ pub(crate) struct DiagnoseArgs {
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) whose local decision models to check.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Run only the workspace pillar dependency DAG validation.
-    #[arg(long)]
-    pillar_dag: bool,
 }
 
 pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
-    if args.pillar_dag {
-        return report(&Vec::from_iter(check_pillar_dag(&args.repo_path)));
-    }
     let project_config = ProjectConfig::load_from_repo(&args.repo_path).ok();
     let machine_cfg_res = load_optional_daemon_config(args.config.as_deref());
     let machine_cfg = machine_cfg_res.as_ref().ok().and_then(Option::as_ref);
@@ -91,7 +84,6 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
         let statuses = diagnose_issue_statuses(args.repo.as_deref(), machine_cfg);
         findings.push(check_issue_statuses(statuses.as_deref().map_err(String::as_str)));
     }
-    findings.extend(check_pillar_dag(&args.repo_path));
     let guard_cmd = project_config.as_ref().and_then(|cfg| cfg.guard_cmd.as_deref());
     findings.extend(check_ci_parity(&args.repo_path, &checks_ci_must_repeat(), guard_cmd));
     report(&findings)

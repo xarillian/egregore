@@ -65,7 +65,7 @@ impl Fakes {
 /// Returns the options of a loop that waits five minutes between passes and checks every 30 seconds.
 pub(crate) fn options<N>(now_epoch_secs: N) -> ControllerOptions<N, fn() -> Option<DigestDelivery>, io::Sink> {
     ControllerOptions {
-        interval: Duration::from_secs(300),
+        interval_override: Some(Duration::from_secs(300)),
         poll_step: Duration::from_secs(30),
         now_epoch_secs,
         connect_digest: || None,

@@ -37,7 +37,7 @@ A line names its subject, the field that changed, the old and new values, the re
 
 A pull request that opened or changed while the daemon was down gets its lines on the first pass after it starts, because the daemon compares what it sees with the stored state. Label changes made while it was down get no line.
 
-Some lines are about the daemon itself, and `egregore.db` does not hold them: startup steps and warnings, a manifest that was reloaded or refused, a role without a context table, an unknown Herdr state, pausing or resuming, and [[Daemon pass#When no agent can start|stopping while no agent can start]] and starting again.
+Some lines are about the daemon itself, and `egregore.db` does not hold them: startup steps and warnings, a machine config or manifest that was reloaded or refused (see [[run#Machine config changes]] and [[run#Manifest changes]]), a role without a context table, an unknown Herdr state, pausing or resuming, and [[Daemon pass#When no agent can start|stopping while no agent can start]] and starting again.
 
 The [[Daemon interface]] shows when the last pass ended, when the next one starts, and the queue, so no line repeats them.
 

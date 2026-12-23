@@ -13,6 +13,7 @@ use crate::board::{
 use crate::draft::{Caret, Draft};
 use crate::graph::{GraphDir, move_focus, scroll_to};
 use crate::log::{LogLine, Tone};
+use egregore_style::ModeChoice;
 
 /// Lines of log the interface keeps. `daemon.log` keeps them all.
 const LOG_LINES: usize = 500;
@@ -122,6 +123,8 @@ pub enum Update {
     Snapshot(Snapshot),
     Graphs(Vec<GraphSnapshot>),
     ThreadLoaded(BoardThreadDetail),
+    /// The machine config's day or night choice, which the session applies to how it draws.
+    Mode(ModeChoice),
     PassEnded(LastPass),
 }
 
@@ -370,6 +373,7 @@ impl Model {
     pub(crate) fn update(&mut self, update: Update) -> Option<Command> {
         match update {
             Update::Log(line) => self.push_log(line),
+            Update::Mode(_) => {}
             Update::PassEnded(pass) => self.last_pass = Some(pass),
             Update::Graphs(graphs) => {
                 self.graphs = graphs;

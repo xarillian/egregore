@@ -136,7 +136,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 
 `egregore config migrate --write` adds the line when it is missing. `egregore config explain <key>` prints one key's row below, and `egregore config schema manifest` prints the schema.
 
-<!-- Generated from the schema by `EGREGORE_BLESS=1 cargo test -p egregore-domain schema`. -->
+<!-- Generated from the schema by `cargo xtask schemas`. -->
 
 | Key | Type | Default | Description |
 |---|---|---|---|

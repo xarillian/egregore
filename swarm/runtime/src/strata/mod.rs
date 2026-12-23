@@ -17,7 +17,7 @@ use egregore_config::strata::{Readiness, StrataModel};
 use egregore_contracts::TerminalInfo;
 use egregore_contracts::error::{Error, Result};
 
-pub use keeper::{Occasion, StrataKeeper};
+pub use keeper::{Occasion, StrataEntries, StrataKeeper};
 pub use launcher::StrataLauncher;
 pub use meminfo::mem_available_gib;
 pub use probe::probe_models;
@@ -111,6 +111,21 @@ impl StrataServer {
     /// Returns [`Error::Io`] when the marker file cannot be read.
     pub fn started_by_egregore(&self, entry: &StrataModel) -> Result<bool> {
         Ok(last_used(&self.marker_path(entry))?.is_some())
+    }
+
+    /// Returns the `entries` whose servers egregore started and has not stopped since.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when a marker file cannot be read.
+    pub fn started_among(&self, entries: Vec<StrataModel>) -> Result<Vec<StrataModel>> {
+        let mut started = Vec::new();
+        for entry in entries {
+            if self.started_by_egregore(&entry)? {
+                started.push(entry);
+            }
+        }
+        Ok(started)
     }
 
     /// Stops `entry`'s server with its `stop` command when egregore started it and none of `terminals` runs on its

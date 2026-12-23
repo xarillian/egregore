@@ -9,6 +9,7 @@ members = [
     "interface",
     "oneironautics",
     "swarm/*",
+    "xtask",
 ]
 
 [workspace.package]

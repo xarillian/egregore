@@ -18,7 +18,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 
 ## Keys
 
-<!-- Generated from the schema by `EGREGORE_BLESS=1 cargo test -p egregore-domain schema`. -->
+<!-- Generated from the schema by `cargo xtask schemas`. -->
 
 | Key | Type | Default | Description |
 |---|---|---|---|
