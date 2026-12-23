@@ -69,6 +69,20 @@ pub fn output_when_free(command: &mut Command) -> io::Result<Output> {
     }
 }
 
+/// Returns the commit of the git checkout that holds `dir`, or `unknown` outside one.
+///
+/// # Errors
+///
+/// Returns the error from starting `git`.
+pub fn checkout_commit(dir: &Path) -> io::Result<String> {
+    let output = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(dir).output()?;
+    Ok(if output.status.success() {
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    } else {
+        "unknown".to_owned()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

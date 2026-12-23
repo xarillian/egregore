@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # memory CLI
 
-`~/.agents/bin/memory` links to the `oneironautics` binary. Every command accepts `--db <path>` to target another database file. Errors print as `memory: <reason>` with a non-zero exit code.
+`~/.agents/bin/memory` links to the `oneironautics` binary. Every command accepts `--db <path>` to target another database file. Errors print as `memory: <reason>` with a non-zero exit code. `memory --version` prints the commit the binary was built from.
 
 | Command | Does |
 |---|---|
