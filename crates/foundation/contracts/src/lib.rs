@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Shared contract types across Egregore pillars: error definitions, core identifiers, XDG path
-//! resolution, cross-pillar log/graph/swarm/git contracts, and typed wrappers over generated Cap'n
+//! Shared contract types across Egregore subsystems: error definitions, core identifiers, XDG path
+//! resolution, cross-subsystem log/graph/swarm/git contracts, and typed wrappers over generated Cap'n
 //! Proto schemas.
 
 pub mod declared_env;

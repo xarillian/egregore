@@ -1,4 +1,4 @@
-//! Typed operational and validation errors shared across Egregore pillars.
+//! Typed operational and validation errors shared across Egregore subsystems.
 
 use std::fmt;
 use std::io;

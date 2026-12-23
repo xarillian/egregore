@@ -1,4 +1,4 @@
-//! Core cross-pillar identifiers and stream cursor types.
+//! Core cross-subsystem identifiers and stream cursor types.
 
 use std::fmt;
 

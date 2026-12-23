@@ -1,4 +1,4 @@
-//! Identifiers used across the `divining` pillar.
+//! Identifiers used across the `divining` subsystem.
 
 use std::fmt;
 

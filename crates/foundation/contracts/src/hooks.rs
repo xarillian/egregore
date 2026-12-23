@@ -1,4 +1,4 @@
-//! Shared hook verdict and secret-scanner failure types across Egregore pillars.
+//! Shared hook verdict and secret-scanner failure types across Egregore subsystems.
 
 /// Result of evaluating a hook rule.
 #[derive(Debug, Clone, PartialEq, Eq)]

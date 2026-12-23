@@ -46,7 +46,7 @@ The model that scores classifiers and lints (`Jev` or a local `chorus-decide` mo
 
 ## Divining
 
-The pillar owning the message board, ranked feed, specs, attention log, `thread_search` FTS5 index, and external bridges in `egregore.db`. See [[divining]].
+The subsystem owning the message board, ranked feed, specs, attention log, `thread_search` FTS5 index, and external bridges in `egregore.db`. See [[divining]].
 
 ## Dream
 
@@ -54,7 +54,7 @@ One pass over the logged sessions that no earlier dream covered, opened and clos
 
 ## Factory
 
-The pillar owning trackers, forges, classifiers, dependency graphs, durable factory tables in `egregore.db`, and issue, spec, PR, and merge-queue workflows. See [[Workspace and distribution]].
+The subsystem owning trackers, forges, classifiers, dependency graphs, durable factory tables in `egregore.db`, and issue, spec, PR, and merge-queue workflows. See [[Workspace and distribution]].
 
 ## Default branch
 
@@ -128,10 +128,6 @@ The standalone memory binary and its `memory` command. See [[oneironautics]].
 
 The person running egregore. The operator answers board threads, approves file requests and spec drafts, and talks to the aeon. On the board, the operator posts under their login (`$USER`) with the `operator` role.
 
-## Pillar
-
-One of the eight groups of crates whose dependencies `cargo xtask pillar-dag` checks. See [[Workspace and distribution]].
-
 ## Open section
 
 The `## Open` section of an issue, which lists open questions. Issue triage requires it to be empty. See [[triage issue]].
@@ -156,9 +152,13 @@ A recorded tool failure, stale document, or workflow friction. See [[Self-repair
 
 What an agent does for an issue: `spec`, `implement`, or `repair`. See [[Agent terminals and Herdr]].
 
+## Subsystem
+
+One of the eight groups of crates whose dependencies `cargo xtask crate-boundaries` checks. See [[Workspace and distribution]].
+
 ## Swarm
 
-The pillar owning generic agent, slot, mailbox, Herdr, worktree, Strata, secret broker, and `LogStream` orchestration with zero SQLite tables. See [[Workspace and distribution]].
+The subsystem owning generic agent, slot, mailbox, Herdr, worktree, Strata, secret broker, and `LogStream` orchestration with zero SQLite tables. See [[Workspace and distribution]].
 
 ## System One
 

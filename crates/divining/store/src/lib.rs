@@ -27,7 +27,7 @@ use rusqlite::Connection;
 
 pub use migrate::{MigrationReport, migrate_from_connection, migrate_from_legacy_ledger};
 
-/// Persistent SQLite store backing the `divining` pillar in WAL mode.
+/// Persistent SQLite store backing the `divining` subsystem in WAL mode.
 pub struct DiviningStore {
     pub(crate) conn: Connection,
 }

@@ -9,7 +9,7 @@ Egregore uses a two-database layout:
 - `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds both the `divining` message board tables (including `specs`; see [[divining]]) and the `crates/factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger` and `divining`).
 - `~/.agents/insights/memory.db`: standalone database owned by [[oneironautics]]. See [[Memory data model]].
 
-The `swarm` pillar owns no SQLite tables. Its working state, such as activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`).
+The `swarm` subsystem owns no SQLite tables. Its working state, such as activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`).
 
 ## State tables
 

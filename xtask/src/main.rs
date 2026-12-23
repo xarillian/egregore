@@ -12,8 +12,8 @@ use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 
 mod checks;
+mod crate_boundaries;
 mod mutants;
-mod pillar_dag;
 mod runner;
 mod setup;
 
@@ -45,12 +45,12 @@ enum Command {
         #[arg(long, default_value = "origin/main")]
         base: String,
     },
-    /// Run the mutation tests of one pillar's packages, for the weekly workflow
-    MutantsPillar {
-        /// Top-level directory of the pillar, such as `foundation`
-        pillar: String,
+    /// Run the mutation tests of one subsystem's packages, for the weekly workflow
+    MutantsSubsystem {
+        /// Name of the subsystem in `.cargo/mutants-policy.toml`, such as `foundation`
+        subsystem: String,
     },
-    /// Score the mutation results of every pillar, for the weekly workflow
+    /// Score the mutation results of every subsystem, for the weekly workflow
     MutantsScore {
         /// Directory that holds the downloaded results
         #[arg(value_parser = absolute_path())]
@@ -92,7 +92,7 @@ fn dispatch(
         Command::Mutants { base } => {
             mutants::run_diff(runner, &base, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref(), stdout)
         }
-        Command::MutantsPillar { pillar } => mutants::run_pillar(runner, &pillar),
+        Command::MutantsSubsystem { subsystem } => mutants::run_subsystem(runner, &subsystem),
         Command::MutantsScore { results_dir } => {
             mutants::score_weekly(runner, &results_dir, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref())
         }
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(refused.kind(), ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
         assert_ne!(refused.exit_code(), 0);
         let help = refused.to_string();
-        assert!(help.contains("check") && help.contains("pillar-dag"), "{help}");
+        assert!(help.contains("check") && help.contains("crate-boundaries"), "{help}");
     }
 
     #[test]

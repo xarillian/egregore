@@ -1,4 +1,4 @@
-//! Runs one Cap'n Proto session against a pillar's Unix socket from synchronous CLI code.
+//! Runs one Cap'n Proto session against a subsystem's Unix socket from synchronous CLI code.
 
 use std::env;
 use std::future::Future;

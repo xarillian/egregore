@@ -100,7 +100,7 @@ impl RpcSockets {
     }
 }
 
-/// A pillar's answer to the interface, or why it could not give one, as the interface shows it.
+/// A subsystem's answer to the interface, or why it could not give one, as the interface shows it.
 type Answer<T> = std::result::Result<T, String>;
 
 /// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, and `factory.sock`,
@@ -114,7 +114,7 @@ pub(crate) struct DaemonRpcHost {
 }
 
 impl DaemonRpcHost {
-    /// Starts the pillar RPC servers and the daemon's board workers on one shared `LocalSet` thread.
+    /// Starts the subsystem RPC servers and the daemon's board workers on one shared `LocalSet` thread.
     ///
     /// # Errors
     ///
@@ -175,7 +175,7 @@ impl Drop for DaemonRpcHost {
     }
 }
 
-/// What the RPC thread hosts: the pillar sockets and the daemon's board workers.
+/// What the RPC thread hosts: the subsystem sockets and the daemon's board workers.
 struct RpcThread {
     sockets: RpcSockets,
     divining: StoreHandle,
@@ -216,12 +216,12 @@ impl RpcThread {
     }
 }
 
-/// The pillar sockets the RPC thread serves. They shut down in the reverse of the order they were bound.
+/// The subsystem sockets the RPC thread serves. They shut down in the reverse of the order they were bound.
 #[derive(Default)]
 struct Servers(Vec<UdsServerHandle>);
 
 impl Servers {
-    /// Binds each pillar's socket in turn, stopping at the first that fails. The ones bound before it stay held for
+    /// Binds each subsystem's socket in turn, stopping at the first that fails. The ones bound before it stay held for
     /// [`Servers::shutdown`].
     fn bind(
         &mut self,
@@ -243,7 +243,7 @@ impl Servers {
     }
 }
 
-/// The daemon's background work beside the pillar sockets.
+/// The daemon's background work beside the subsystem sockets.
 #[derive(Default)]
 struct Workers {
     /// Tasks told to stop, so they can finish the work in hand.

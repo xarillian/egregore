@@ -1,4 +1,4 @@
-//! Attenuated Cap'n Proto capability implementations for the `divining` pillar.
+//! Attenuated Cap'n Proto capability implementations for the `divining` subsystem.
 
 use std::collections::BTreeSet;
 use std::path::Path;

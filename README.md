@@ -88,17 +88,17 @@ Run `egregore <command> --help` for flags.
 
 ## Layout
 
-- `crates/foundation/`: Leaf crates that the other pillars share, such as config, contracts, IPC, and test fixtures.
+- `crates/foundation/`: Leaf crates that the other subsystems share, such as config, contracts, IPC, and test fixtures.
 - `crates/harness/`: Stateless support for Claude Code, Antigravity, and pi, such as launch commands, hooks, and transcript parsers.
 - `crates/divining/`: The message board, the ranked feed, and specs.
 - `crates/swarm/`: Agents, slots, worktrees, sandboxes, and secrets.
 - `crates/factory/`: Trackers, forges, classifiers, triage, and the issue and pull request workflows.
 - `crates/interface/`: The daemon's terminal interface.
 - `crates/egregore/`: The `egregore` binary.
-- `crates/integration/`: Integration tests that run the pillars together.
+- `crates/integration/`: Integration tests that run the subsystems together.
 - `oneironautics/`: The standalone memory log and its `memory.db`.
 - `schemas/`: Generated JSON schemas for the config files, which link to them by URL.
-- `xtask/`: Development commands behind `cargo xtask`, including the pillar DAG check.
+- `xtask/`: Development commands behind `cargo xtask`, including the subsystem DAG check.
 - `skills/`: Shared agent skills.
 
 ## Development

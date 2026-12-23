@@ -6,18 +6,18 @@ A design spec for one change lives in `.agents/specs/`, named `<YYYY-MM-DD>-<slu
 
 ## Crate boundaries
 
-The workspace follows the pillar DAG enforced by `egregore diagnose --pillar-dag`, `.githooks/pre-commit`, and CI:
+The workspace follows the subsystem DAG enforced by `cargo xtask crate-boundaries`, `.githooks/pre-commit`, and CI:
 
-- `crates/foundation/` holds shared leaf crates: `betterleaks`, `style` (UI crates only), `contracts-gen` (pure `capnpc` output), `contracts` (IDs, `Error`, XDG paths, cross-pillar contracts), `config` (composed TOML config, migrations, and JSON schemas), `ipc` (UDS Cap'n Proto transport), `fulltext` (`websearch()`), and `test-support`.
+- `crates/foundation/` holds shared leaf crates: `betterleaks`, `style` (UI crates only), `contracts-gen` (pure `capnpc` output), `contracts` (IDs, `Error`, XDG paths, cross-subsystem contracts), `config` (composed TOML config, migrations, and JSON schemas), `ipc` (UDS Cap'n Proto transport), `fulltext` (`websearch()`), and `test-support`.
 - `crates/harness/` (`core`, `adapters`, `env`) is a stateless leaf library tier depending only on `crates/foundation/` (never `style`).
 - `crates/divining/` (`domain`, `rank`, `store`, `server`, `bridge`) owns the message board, specs, and ranked feed in `egregore.db`. Depends only on `crates/foundation/`.
 - `oneironautics/` owns standalone `memory.db` and transcript/memory tooling. Depends only on `crates/foundation/` and `crates/harness/`.
 - `crates/swarm/` (`core`, `runtime`, `daemon`, `server`) owns generic agent/slot/Herdr/Strata/secrets orchestration and `tokio::signal` shutdown, with zero SQLite tables (live state in RAM served over Cap'n Proto RPC). Depends only on `crates/foundation/` and `crates/harness/`.
 - `crates/factory/` (`rules`, `graph`, `forge`, `classify`, `ledger`, `workflows`) owns trackers, forges, classifiers, dependency graphs, durable factory tables in `egregore.db`, and PR/issue workflows. Depends only on `crates/foundation/`.
 - `crates/interface/` draws the daemon's full-screen ratatui TUI (`l` log, `m` board, `g` graph). Depends only on `crates/foundation/` (including `crates/foundation/style`) and talks to `divining`, `swarm`, and `factory` strictly over Cap'n Proto RPC.
-- `crates/egregore/` is the thin CLI binary wiring pillars, RPC host, and daemon, and `crates/integration/` holds walking-skeleton integration tests.
+- `crates/egregore/` is the thin CLI binary wiring subsystems, RPC host, and daemon, and `crates/integration/` holds walking-skeleton integration tests.
 
-No stateful pillar may import another stateful pillar's implementation crate. Cross-pillar calls go through Cap'n Proto object capabilities.
+No stateful subsystem may import another stateful subsystem's implementation crate. Cross-subsystem calls go through Cap'n Proto object capabilities.
 
 # Engineering rules
 
@@ -61,7 +61,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace --all-targets
 cargo run --package egregore -- diagnose
-cargo run --package egregore -- diagnose --pillar-dag
+cargo xtask crate-boundaries
 ```
 
-Mutation testing runs against per-package floors in `.cargo/mutants-policy.toml` (90% or 95% for raw-logic crates, 80% for baseline crates) using crate-local tests (`test_workspace = false` in `.cargo/mutants.toml`). Pull requests run diff-scoped `cargo mutants --in-diff` in one job (`Mutation testing / Diff`) through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants score below their floor. Weekly scheduled runs test all eight pillars in parallel (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, and `Apps`) through `.github/workflows/mutants.yml`. Keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.
+Mutation testing runs against per-package floors in `.cargo/mutants-policy.toml` (90% or 95% for raw-logic crates, 80% for baseline crates) using crate-local tests (`test_workspace = false` in `.cargo/mutants.toml`). Pull requests run diff-scoped `cargo mutants --in-diff` in one job (`Mutation testing / Diff`) through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants score below their floor. Weekly scheduled runs test all eight subsystems in parallel (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, and `Egregore`) through `.github/workflows/mutants.yml`. Keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.

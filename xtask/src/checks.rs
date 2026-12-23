@@ -4,7 +4,7 @@ use std::io::Write;
 
 use clap::{Subcommand, ValueEnum};
 
-use crate::pillar_dag;
+use crate::crate_boundaries;
 use crate::runner::{Invocation, Result, Runner, report, run};
 
 /// One check, in the order `cargo xtask check` runs them. The variants are also the subcommands that run a check alone.
@@ -16,8 +16,8 @@ pub(crate) enum Check {
     Clippy,
     /// Build the rustdoc, and fail on warnings
     Doc,
-    /// Check that every crate respects the pillar dependency DAG
-    PillarDag,
+    /// Check that every crate respects the subsystem dependency DAG
+    CrateBoundaries,
     /// Run the workspace tests
     Test,
     /// Run the mutation scorer's Python tests
@@ -30,7 +30,7 @@ impl Check {
             Self::Fmt => "fmt",
             Self::Clippy => "clippy",
             Self::Doc => "doc",
-            Self::PillarDag => "pillar-dag",
+            Self::CrateBoundaries => "crate-boundaries",
             Self::Test => "test",
             Self::Scorer => "scorer",
         }
@@ -38,7 +38,7 @@ impl Check {
 
     pub(crate) fn run(self, runner: &dyn Runner) -> Result<()> {
         let invocation = match self {
-            Self::PillarDag => return pillar_dag::check(runner),
+            Self::CrateBoundaries => return crate_boundaries::check(runner),
             Self::Fmt => Invocation::new("cargo", ["fmt", "--all", "--", "--check"]),
             Self::Clippy => {
                 Invocation::new("cargo", ["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"])
@@ -122,7 +122,7 @@ mod tests {
         assert_eq!(outcome, Err("Failed: clippy, test. Rerun one with `cargo xtask <name>`.".to_owned()));
         let progress = String::from_utf8(progress).expect("utf-8");
         let headings: Vec<&str> = progress.lines().filter_map(|line| line.strip_prefix("==> ")).collect();
-        assert_eq!(headings, ["fmt", "clippy", "doc", "pillar-dag", "test", "scorer"]);
+        assert_eq!(headings, ["fmt", "clippy", "doc", "crate-boundaries", "test", "scorer"]);
     }
 
     #[test]

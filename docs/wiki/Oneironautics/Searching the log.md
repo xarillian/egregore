@@ -21,7 +21,7 @@ The `rowid` of both tables is `events.id`. `events_exact` is a trigram index, so
 - `"quoted words"` match as a phrase.
 - `or` matches either side.
 - A leading `-` excludes a word or phrase.
-- A trailing `*` matches a prefix (`pill*` matches `pillar`).
+- A trailing `*` matches a prefix (`work*` matches `worktree`).
 
 A query with no included term matches nothing.
 

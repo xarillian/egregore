@@ -1,4 +1,4 @@
-//! Walking-skeleton integration tests verifying Step 6 pillar boundaries:
+//! Walking-skeleton integration tests verifying Step 6 subsystem boundaries:
 //! - Live `SwarmService` (`SwarmObserver`, `LogStream` replay + live push, `DaemonControl`) over UDS
 //! - Live `FactoryService` (`GraphViewer`) over UDS
 //! - `SqliteLedger` schema v2 drops all 7 retired pure-RAM tables
@@ -258,11 +258,11 @@ fn mutants_policy_classifies_every_workspace_package_without_stale_entries() {
     let classified: BTreeSet<String> = excluded.union(&tracked).cloned().collect();
     let missing: BTreeSet<String> = workspace_pkgs.difference(&classified).cloned().collect();
     let stale: BTreeSet<String> = classified.difference(&workspace_pkgs).cloned().collect();
-    let pillar_dirs: BTreeSet<PathBuf> = policy["pillars"]
+    let subsystem_dirs: BTreeSet<PathBuf> = policy["subsystems"]
         .as_table()
-        .expect("pillars")
+        .expect("subsystems")
         .values()
-        .flat_map(|dirs| dirs.as_array().expect("pillar directories"))
+        .flat_map(|dirs| dirs.as_array().expect("subsystem directories"))
         .map(|dir| PathBuf::from(dir.as_str().expect("directory")))
         .collect();
     let workspace_root = Path::new(metadata["workspace_root"].as_str().expect("workspace_root"));
@@ -276,15 +276,18 @@ fn mutants_policy_classifies_every_workspace_package_without_stale_entries() {
             rel.parent().map(Path::to_path_buf)
         })
         .collect();
-    let outside_pillars: Vec<&PathBuf> =
-        package_dirs.iter().filter(|dir| !pillar_dirs.iter().any(|pillar| dir.starts_with(pillar))).collect();
-    let empty_pillar_dirs: Vec<&PathBuf> =
-        pillar_dirs.iter().filter(|pillar| !package_dirs.iter().any(|dir| dir.starts_with(pillar))).collect();
+    let outside_subsystems: Vec<&PathBuf> =
+        package_dirs.iter().filter(|dir| !subsystem_dirs.iter().any(|subsystem| dir.starts_with(subsystem))).collect();
+    let empty_subsystem_dirs: Vec<&PathBuf> =
+        subsystem_dirs.iter().filter(|subsystem| !package_dirs.iter().any(|dir| dir.starts_with(subsystem))).collect();
 
     // Assert
     assert!(overlap.is_empty(), "packages listed in both excluded and tracked: {overlap:?}");
     assert!(missing.is_empty(), "workspace packages missing from .cargo/mutants-policy.toml: {missing:?}");
     assert!(stale.is_empty(), "stale packages in .cargo/mutants-policy.toml: {stale:?}");
-    assert!(outside_pillars.is_empty(), "packages outside every policy pillar: {outside_pillars:?}");
-    assert!(empty_pillar_dirs.is_empty(), "policy pillar directories without a package: {empty_pillar_dirs:?}");
+    assert!(outside_subsystems.is_empty(), "packages outside every policy subsystem: {outside_subsystems:?}");
+    assert!(
+        empty_subsystem_dirs.is_empty(),
+        "policy subsystem directories without a package: {empty_subsystem_dirs:?}"
+    );
 }

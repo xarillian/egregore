@@ -50,7 +50,7 @@ class ScoreMutantsTests(unittest.TestCase):
         self.assertEqual(huge["shard_arg"], "0/3")
         self.assertIn("sampling shard 0/3", str(huge["capped_warning"]))
 
-    def test_packages_for_pillar_excludes_non_production_crates(self) -> None:
+    def test_packages_for_subsystem_excludes_non_production_crates(self) -> None:
         # Setup
         metadata = {
             "workspace_root": "/repo",
@@ -64,14 +64,14 @@ class ScoreMutantsTests(unittest.TestCase):
         }
 
         # Execute
-        foundation = sm.packages_for_pillar(self.policy, "Foundation", metadata)
-        apps = sm.packages_for_pillar(self.policy, "Apps", metadata)
+        foundation = sm.packages_for_subsystem(self.policy, "Foundation", metadata)
+        egregore = sm.packages_for_subsystem(self.policy, "Egregore", metadata)
 
         # Assert
         self.assertEqual(foundation, ["egregore-contracts"])
-        self.assertEqual(apps, ["egregore"])
+        self.assertEqual(egregore, ["egregore"])
 
-    def test_pillar_packages_rejects_pillars_without_tracked_packages(self) -> None:
+    def test_subsystem_packages_rejects_subsystems_without_tracked_packages(self) -> None:
         # Setup
         metadata = {
             "workspace_root": "/repo",
@@ -82,11 +82,11 @@ class ScoreMutantsTests(unittest.TestCase):
         # Execute
         with mock.patch.object(sm.subprocess, "check_output", return_value=json.dumps(metadata)):
             with contextlib.redirect_stderr(stderr):
-                status = sm.main(["pillar-packages", "--policy", str(REPO_POLICY), "--pillar", "Unknown"])
+                status = sm.main(["subsystem-packages", "--policy", str(REPO_POLICY), "--subsystem", "Unknown"])
 
         # Assert
         self.assertEqual(status, 1)
-        self.assertIn("no tracked packages found for pillar 'Unknown'", stderr.getvalue())
+        self.assertIn("no tracked packages found for subsystem 'Unknown'", stderr.getvalue())
 
     def test_pr_small_diff_is_advisory_even_below_floor(self) -> None:
         # Setup
@@ -142,30 +142,30 @@ class ScoreMutantsTests(unittest.TestCase):
             self.assertEqual(len(result.failures), 1)
             self.assertIn("egregore-factory-rules", result.failures[0])
 
-    def test_weekly_fails_when_any_pillar_is_missing(self) -> None:
+    def test_weekly_fails_when_any_subsystem_is_missing(self) -> None:
         # Setup
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            for pillar in list(self.policy.pillars)[:-1]:
-                write_results(root, f"mutants-pillar-{pillar}", [("egregore-contracts", "CaughtMutant")])
+            for subsystem in list(self.policy.subsystems)[:-1]:
+                write_results(root, f"mutants-subsystem-{subsystem}", [("egregore-contracts", "CaughtMutant")])
 
             # Execute
             result = sm.score_weekly(self.policy, root)
 
             # Assert
             self.assertFalse(result.passed)
-            self.assertIn("Missing outcomes from pillar jobs: apps", result.failures[0])
+            self.assertIn("Missing outcomes from subsystem jobs: egregore", result.failures[0])
 
     def test_weekly_fails_when_any_package_is_under_floor(self) -> None:
         # Setup
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            for pillar in self.policy.pillars:
+            for subsystem in self.policy.subsystems:
                 outcomes = [("egregore-contracts", "CaughtMutant")]
-                if pillar == "factory":
+                if subsystem == "factory":
                     outcomes.extend([("egregore-factory-forge", "CaughtMutant")] * 7)
                     outcomes.extend([("egregore-factory-forge", "MissedMutant")] * 3)
-                write_results(root, f"mutants-pillar-{pillar}", outcomes)
+                write_results(root, f"mutants-subsystem-{subsystem}", outcomes)
 
             # Execute
             result = sm.score_weekly(self.policy, root)

@@ -1,4 +1,4 @@
-//! XDG base-directory path resolution shared across Egregore pillars.
+//! XDG base-directory path resolution shared across Egregore subsystems.
 
 use std::path::PathBuf;
 

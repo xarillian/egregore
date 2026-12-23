@@ -14,13 +14,13 @@ env:
 
 jobs:
   mutate:
-    name: ${{ matrix.pillar }}
+    name: ${{ matrix.subsystem }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        pillar:
+        subsystem:
           - Foundation
           - Harness
           - Divining
@@ -29,7 +29,7 @@ jobs:
           - Factory
           - Interface
           - Xtask
-          - Apps
+          - Egregore
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,16 +48,16 @@ jobs:
           # Ubuntu 24.04 denies the unprivileged user namespaces that bubblewrap needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - name: Run pillar mutants
+      - name: Run subsystem mutants
         env:
-          PILLAR: ${{ matrix.pillar }}
-        run: cargo xtask mutants-pillar "$PILLAR"
+          SUBSYSTEM: ${{ matrix.subsystem }}
+        run: cargo xtask mutants-subsystem "$SUBSYSTEM"
 
-      - name: Upload pillar results
+      - name: Upload subsystem results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-pillar-${{ matrix.pillar }}
+          name: mutants-subsystem-${{ matrix.subsystem }}
           path: mutants.out
 
   score:
@@ -70,11 +70,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download pillar results
+      - name: Download subsystem results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mutants-pillar-*
-          path: pillars
+          pattern: mutants-subsystem-*
+          path: subsystems
 
       - name: Score workspace against policy
-        run: cargo xtask mutants-score pillars
+        run: cargo xtask mutants-score subsystems

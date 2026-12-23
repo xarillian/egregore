@@ -1,4 +1,4 @@
-//! End-to-end tests for the `divining` pillar: legacy ledger migration and live UDS RPC flows.
+//! End-to-end tests for the `divining` subsystem: legacy ledger migration and live UDS RPC flows.
 
 use std::fs;
 use std::path::PathBuf;

@@ -1,10 +1,10 @@
 ---
-summary: Cap'n Proto schemas, attenuated object capabilities, Unix domain sockets, and the same-UID boundary across pillars.
+summary: Cap'n Proto schemas, attenuated object capabilities, Unix domain sockets, and the same-UID boundary across subsystems.
 tags: [egregore/architecture]
 ---
 # Capabilities and IPC
 
-Stateful pillars do not import each other's implementation crates. Instead, they communicate through Cap'n Proto object capabilities defined in `crates/foundation/contracts/schema/`.
+Stateful subsystems do not import each other's implementation crates. Instead, they communicate through Cap'n Proto object capabilities defined in `crates/foundation/contracts/schema/`.
 
 ## Schemas
 

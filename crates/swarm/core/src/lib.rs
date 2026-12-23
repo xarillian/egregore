@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Core domain logic for the `swarm` pillar: servitor naming, generic terminal activity tracking,
+//! Core domain logic for the `swarm` subsystem: servitor naming, generic terminal activity tracking,
 //! slot accounting, in-memory held-message mailboxes, pure-RAM runtime state, and harness launch conversion.
 
 pub mod launch;

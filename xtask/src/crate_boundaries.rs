@@ -1,4 +1,4 @@
-//! Pillar architecture DAG validator enforced by `cargo xtask pillar-dag`, the pre-commit hook, and CI.
+//! Subsystem architecture DAG validator enforced by `cargo xtask crate-boundaries`, the pre-commit hook, and CI.
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::runner::{Invocation, Result, Runner, read};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pillar {
+enum Subsystem {
     Foundation,
     FoundationStyle,
     Harness,
@@ -16,38 +16,38 @@ enum Pillar {
     Divining,
     Factory,
     Interface,
-    App,
+    Egregore,
     Xtask,
     Unknown,
 }
 
-fn classify_package(workspace_root: &Path, manifest_path: &Path) -> Pillar {
+fn classify_package(workspace_root: &Path, manifest_path: &Path) -> Subsystem {
     let rel = manifest_path.strip_prefix(workspace_root).unwrap_or(manifest_path);
     let parts: Vec<&str> = rel.components().filter_map(|c| c.as_os_str().to_str()).collect();
     match parts.as_slice() {
-        ["crates", "foundation", "style", ..] => Pillar::FoundationStyle,
-        ["crates", "foundation", ..] => Pillar::Foundation,
-        ["crates", "harness", ..] => Pillar::Harness,
-        ["crates", "swarm", ..] => Pillar::Swarm,
-        ["crates", "divining", ..] => Pillar::Divining,
-        ["crates", "factory", ..] => Pillar::Factory,
-        ["crates", "interface", ..] => Pillar::Interface,
-        ["crates", "egregore" | "integration", ..] => Pillar::App,
-        ["oneironautics", ..] => Pillar::Oneironautics,
-        ["xtask", ..] => Pillar::Xtask,
-        _ => Pillar::Unknown,
+        ["crates", "foundation", "style", ..] => Subsystem::FoundationStyle,
+        ["crates", "foundation", ..] => Subsystem::Foundation,
+        ["crates", "harness", ..] => Subsystem::Harness,
+        ["crates", "swarm", ..] => Subsystem::Swarm,
+        ["crates", "divining", ..] => Subsystem::Divining,
+        ["crates", "factory", ..] => Subsystem::Factory,
+        ["crates", "interface", ..] => Subsystem::Interface,
+        ["crates", "egregore" | "integration", ..] => Subsystem::Egregore,
+        ["oneironautics", ..] => Subsystem::Oneironautics,
+        ["xtask", ..] => Subsystem::Xtask,
+        _ => Subsystem::Unknown,
     }
 }
 
-/// Validates the pillar dependency DAG against `cargo metadata --format-version 1 --no-deps` JSON.
+/// Validates the subsystem dependency DAG against `cargo metadata --format-version 1 --no-deps` JSON.
 ///
-/// Returns an empty vector when every workspace package respects the pillar boundary rules, or a list of
+/// Returns an empty vector when every workspace package respects the subsystem boundary rules, or a list of
 /// human-readable violation strings otherwise.
 ///
 /// # Errors
 ///
 /// Returns a message if `metadata_json` is not valid `cargo metadata` JSON.
-fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
+fn validate_crate_boundaries(metadata_json: &str) -> Result<Vec<String>> {
     let doc: Value =
         serde_json::from_str(metadata_json).map_err(|err| format!("invalid cargo metadata JSON: {err}"))?;
     let root_str = doc
@@ -58,64 +58,65 @@ fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
     let packages =
         doc.get("packages").and_then(Value::as_array).ok_or_else(|| "cargo metadata missing packages".to_owned())?;
 
-    let mut pkg_pillar = std::collections::BTreeMap::new();
+    let mut pkg_subsystem = std::collections::BTreeMap::new();
     let mut violations = Vec::new();
     for pkg in packages {
         let Some(name) = pkg.get("name").and_then(Value::as_str) else { continue };
         let Some(manifest) = pkg.get("manifest_path").and_then(Value::as_str) else { continue };
-        let pillar = classify_package(workspace_root, Path::new(manifest));
-        if pillar == Pillar::Unknown {
-            violations.push(format!("{name}: {manifest} is outside every pillar directory"));
+        let subsystem = classify_package(workspace_root, Path::new(manifest));
+        if subsystem == Subsystem::Unknown {
+            violations.push(format!("{name}: {manifest} is outside every subsystem directory"));
         }
-        pkg_pillar.insert(name.to_owned(), pillar);
+        pkg_subsystem.insert(name.to_owned(), subsystem);
     }
 
     for pkg in packages {
         let Some(from_name) = pkg.get("name").and_then(Value::as_str) else { continue };
-        let Some(&from_pillar) = pkg_pillar.get(from_name) else { continue };
+        let Some(&from_subsystem) = pkg_subsystem.get(from_name) else { continue };
         let Some(deps) = pkg.get("dependencies").and_then(Value::as_array) else { continue };
         for dep in deps {
             let Some(to_name) = dep.get("name").and_then(Value::as_str) else { continue };
-            if from_pillar == Pillar::Swarm && to_name == "rusqlite" {
+            if from_subsystem == Subsystem::Swarm && to_name == "rusqlite" {
                 violations.push(format!("{from_name} (swarm) must not depend on rusqlite (zero SQLite tables)"));
                 continue;
             }
-            let Some(&to_pillar) = pkg_pillar.get(to_name) else { continue };
-            if !edge_allowed(from_pillar, to_pillar) {
-                violations
-                    .push(format!("{from_name} ({from_pillar:?}) -> {to_name} ({to_pillar:?}) violates pillar DAG"));
+            let Some(&to_subsystem) = pkg_subsystem.get(to_name) else { continue };
+            if !edge_allowed(from_subsystem, to_subsystem) {
+                violations.push(format!(
+                    "{from_name} ({from_subsystem:?}) -> {to_name} ({to_subsystem:?}) violates subsystem DAG"
+                ));
             }
         }
     }
     Ok(violations)
 }
 
-const fn edge_allowed(from: Pillar, to: Pillar) -> bool {
+const fn edge_allowed(from: Subsystem, to: Subsystem) -> bool {
     match from {
-        Pillar::App | Pillar::Unknown => !matches!(to, Pillar::Xtask),
+        Subsystem::Egregore | Subsystem::Unknown => !matches!(to, Subsystem::Xtask),
         // `cargo xtask setup` must compile on a machine without `capnp`, which `egregore-contracts` needs.
-        Pillar::Xtask => false,
-        Pillar::Foundation => matches!(to, Pillar::Foundation),
-        Pillar::FoundationStyle => matches!(to, Pillar::Foundation | Pillar::FoundationStyle),
-        Pillar::Harness => matches!(to, Pillar::Foundation | Pillar::Harness),
-        Pillar::Oneironautics => matches!(to, Pillar::Foundation | Pillar::Harness | Pillar::Oneironautics),
-        Pillar::Swarm => matches!(to, Pillar::Foundation | Pillar::Harness | Pillar::Swarm),
-        Pillar::Divining => matches!(to, Pillar::Foundation | Pillar::Divining),
-        Pillar::Factory => matches!(to, Pillar::Foundation | Pillar::Factory),
-        Pillar::Interface => matches!(to, Pillar::Foundation | Pillar::FoundationStyle | Pillar::Interface),
+        Subsystem::Xtask => false,
+        Subsystem::Foundation => matches!(to, Subsystem::Foundation),
+        Subsystem::FoundationStyle => matches!(to, Subsystem::Foundation | Subsystem::FoundationStyle),
+        Subsystem::Harness => matches!(to, Subsystem::Foundation | Subsystem::Harness),
+        Subsystem::Oneironautics => matches!(to, Subsystem::Foundation | Subsystem::Harness | Subsystem::Oneironautics),
+        Subsystem::Swarm => matches!(to, Subsystem::Foundation | Subsystem::Harness | Subsystem::Swarm),
+        Subsystem::Divining => matches!(to, Subsystem::Foundation | Subsystem::Divining),
+        Subsystem::Factory => matches!(to, Subsystem::Foundation | Subsystem::Factory),
+        Subsystem::Interface => matches!(to, Subsystem::Foundation | Subsystem::FoundationStyle | Subsystem::Interface),
     }
 }
 
-/// Checks the workspace against the pillar DAG. The error lists one violation on each line.
+/// Checks the workspace against the subsystem DAG. The error lists one violation on each line.
 pub(crate) fn check(runner: &dyn Runner) -> Result<()> {
     let metadata = Invocation::new("cargo", ["metadata", "--format-version", "1", "--no-deps", "--locked"]);
-    let violations = validate_pillar_dag(&read(runner, &metadata)?)?;
+    let violations = validate_crate_boundaries(&read(runner, &metadata)?)?;
     if violations.is_empty() { Ok(()) } else { Err(violations.join("\n")) }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{check, validate_pillar_dag};
+    use super::{check, validate_crate_boundaries};
     use crate::runner::SystemRunner;
     use crate::runner::fake::FakeRunner;
 
@@ -136,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn valid_pillar_graph_passes_including_test_support_dev_dep() {
+    fn valid_subsystem_graph_passes_including_test_support_dev_dep() {
         // Setup
         let json = metadata(
             &[
@@ -158,14 +159,14 @@ mod tests {
         );
 
         // Execute
-        let violations = validate_pillar_dag(&json).expect("valid metadata");
+        let violations = validate_crate_boundaries(&json).expect("valid metadata");
 
         // Assert
         assert!(violations.is_empty(), "{violations:?}");
     }
 
     #[test]
-    fn forbidden_cross_pillar_edges_and_swarm_rusqlite_are_reported() {
+    fn forbidden_cross_subsystem_edges_and_swarm_rusqlite_are_reported() {
         // Setup
         let json = metadata(
             &[
@@ -185,7 +186,7 @@ mod tests {
         );
 
         // Execute
-        let violations = validate_pillar_dag(&json).expect("valid metadata");
+        let violations = validate_crate_boundaries(&json).expect("valid metadata");
 
         // Assert
         assert!(violations.iter().any(|v| v.contains("egregore-contracts")), "{violations:?}");
@@ -226,22 +227,22 @@ mod tests {
         );
 
         // Execute
-        let violations = validate_pillar_dag(&json).expect("valid metadata");
+        let violations = validate_crate_boundaries(&json).expect("valid metadata");
 
         // Assert
         assert_eq!(
             violations,
             [
-                "egregore (App) -> xtask (Xtask) violates pillar DAG",
-                "xtask (Xtask) -> egregore-config (Foundation) violates pillar DAG",
-                "xtask (Xtask) -> egregore (App) violates pillar DAG",
-                "xtask (Xtask) -> egregore-test-support (Foundation) violates pillar DAG",
+                "egregore (Egregore) -> xtask (Xtask) violates subsystem DAG",
+                "xtask (Xtask) -> egregore-config (Foundation) violates subsystem DAG",
+                "xtask (Xtask) -> egregore (Egregore) violates subsystem DAG",
+                "xtask (Xtask) -> egregore-test-support (Foundation) violates subsystem DAG",
             ]
         );
     }
 
     #[test]
-    fn a_crate_under_crates_without_a_pillar_and_a_pillar_directory_at_the_top_level_are_reported() {
+    fn a_crate_under_crates_without_a_subsystem_and_a_subsystem_directory_at_the_top_level_are_reported() {
         // Setup
         let json = metadata(
             &[
@@ -254,14 +255,14 @@ mod tests {
         );
 
         // Execute
-        let violations = validate_pillar_dag(&json).expect("valid metadata");
+        let violations = validate_crate_boundaries(&json).expect("valid metadata");
 
         // Assert
         assert_eq!(
             violations,
             [
-                "stray: /repo/crates/stray/Cargo.toml is outside every pillar directory",
-                "egregore-config: /repo/foundation/config/Cargo.toml is outside every pillar directory",
+                "stray: /repo/crates/stray/Cargo.toml is outside every subsystem directory",
+                "egregore-config: /repo/foundation/config/Cargo.toml is outside every subsystem directory",
             ]
         );
     }
@@ -279,8 +280,8 @@ mod tests {
         // Assert
         assert_eq!(
             violations,
-            "a: /repo/crates/a/Cargo.toml is outside every pillar directory\n\
-             b: /repo/crates/b/Cargo.toml is outside every pillar directory"
+            "a: /repo/crates/a/Cargo.toml is outside every subsystem directory\n\
+             b: /repo/crates/b/Cargo.toml is outside every subsystem directory"
         );
         assert!(unreadable.contains("exited with 101: fake stderr"), "{unreadable}");
     }
