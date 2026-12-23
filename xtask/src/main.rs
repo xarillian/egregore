@@ -18,7 +18,7 @@ mod runner;
 mod setup;
 
 use checks::Check;
-use runner::{Invocation, Result, Runner, SystemRunner, run};
+use runner::{Invocation, Result, Runner, SystemRunner, read, run};
 
 /// Development commands for the egregore workspace.
 #[derive(Debug, Parser)]
@@ -56,7 +56,7 @@ enum Command {
         #[arg(value_parser = absolute_path())]
         results_dir: PathBuf,
     },
-    /// Install the `egregore` binary from this checkout
+    /// Install `egregore` from this checkout, and `oneironautics` when it is already installed
     Install {
         /// Directory whose `bin/` receives the binary [default: cargo's install root]
         #[arg(long, value_parser = absolute_path())]
@@ -96,7 +96,7 @@ fn dispatch(
         Command::MutantsScore { results_dir } => {
             mutants::score_weekly(runner, &results_dir, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref())
         }
-        Command::Install { root } => run(runner, &install_invocation(root.as_deref())),
+        Command::Install { root } => install(runner, root.as_deref()),
         Command::Setup => setup::run_setup(runner, stdout),
     }
 }
@@ -129,11 +129,26 @@ fn schemas_invocation() -> Invocation {
         .args(["--", "."])
 }
 
-fn install_invocation(root: Option<&Path>) -> Invocation {
-    let install = Invocation::new("cargo", ["install", "--locked", "--path", "apps/egregore"]);
+/// Installs `egregore`, and `oneironautics` when cargo records it as installed in the same root.
+fn install(runner: &dyn Runner, root: Option<&Path>) -> Result<()> {
+    // Cargo resolves its default root here the way `cargo install` does, from its environment and config.
+    let installed = read(runner, &with_root(Invocation::new("cargo", ["install", "--list"]), root))?;
+    run(runner, &install_invocation("apps/egregore", root))?;
+    // A package line starts at the margin, and the binary names under it are indented.
+    if installed.lines().any(|line| line.starts_with("oneironautics v")) {
+        run(runner, &install_invocation("oneironautics", root))?;
+    }
+    Ok(())
+}
+
+fn install_invocation(package: &str, root: Option<&Path>) -> Invocation {
+    with_root(Invocation::new("cargo", ["install", "--locked", "--path", package]), root)
+}
+
+fn with_root(cargo: Invocation, root: Option<&Path>) -> Invocation {
     match root {
-        Some(root) => install.arg("--root").arg(root),
-        None => install,
+        Some(root) => cargo.arg("--root").arg(root),
+        None => cargo,
     }
 }
 
@@ -183,8 +198,6 @@ mod tests {
         let expected = [
             ("schemas", "cargo run --locked --package egregore-config --example generate_schemas -- ."),
             ("clippy", "cargo clippy --workspace --all-targets --locked -- -D warnings"),
-            ("install", "cargo install --locked --path apps/egregore"),
-            ("install --root /opt/tools", "cargo install --locked --path apps/egregore --root /opt/tools"),
         ];
 
         for (line, command) in expected {
@@ -198,6 +211,68 @@ mod tests {
     }
 
     #[test]
+    fn install_builds_oneironautics_only_when_cargo_lists_it_in_the_root() {
+        // Setup
+        let egregore_only = "egregore v0.1.0 (/src/apps/egregore):\n    egregore\n";
+        let both = "egregore v0.1.0 (/src/apps/egregore):\n    egregore\noneironautics v0.1.0 (/src/oneironautics):\n    \
+                    oneironautics\n";
+        let cases = [
+            ("install", egregore_only, vec!["cargo install --list", "cargo install --locked --path apps/egregore"]),
+            (
+                "install",
+                both,
+                vec![
+                    "cargo install --list",
+                    "cargo install --locked --path apps/egregore",
+                    "cargo install --locked --path oneironautics",
+                ],
+            ),
+            (
+                "install --root /opt/tools",
+                egregore_only,
+                vec![
+                    "cargo install --list --root /opt/tools",
+                    "cargo install --locked --path apps/egregore --root /opt/tools",
+                ],
+            ),
+            (
+                "install --root /opt/tools",
+                both,
+                vec![
+                    "cargo install --list --root /opt/tools",
+                    "cargo install --locked --path apps/egregore --root /opt/tools",
+                    "cargo install --locked --path oneironautics --root /opt/tools",
+                ],
+            ),
+        ];
+
+        for (line, listed, commands) in cases {
+            let runner = FakeRunner::default().answer("cargo install --list", 0, listed);
+
+            // Execute
+            xtask(&line.split(' ').collect::<Vec<_>>(), &runner).expect("install passes");
+
+            // Assert
+            assert_eq!(runner.lines(), commands);
+        }
+    }
+
+    #[test]
+    fn install_stops_when_egregore_does_not_build() {
+        // Setup
+        let runner = FakeRunner::default()
+            .answer("cargo install --list", 0, "oneironautics v0.1.0:\n    oneironautics\n")
+            .answer("cargo install --locked --path apps/egregore", 101, "");
+
+        // Execute
+        let failed = xtask(&["install"], &runner).expect_err("build fails");
+
+        // Assert
+        assert!(failed.contains("apps/egregore"), "{failed}");
+        assert_eq!(runner.lines().len(), 2);
+    }
+
+    #[test]
     fn install_resolves_a_relative_root_against_the_callers_directory() {
         // Setup
         let runner = FakeRunner::default();
@@ -207,7 +282,8 @@ mod tests {
         xtask(&["install", "--root", "tools"], &runner).expect("install passes");
 
         // Assert
-        assert_eq!(runner.lines(), [install_invocation(Some(&here.join("tools"))).to_string()]);
+        let root = here.join("tools");
+        assert_eq!(runner.lines()[1], install_invocation("apps/egregore", Some(&root)).to_string());
     }
 
     #[test]
