@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
 
-use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::ports::{LedgerStore, SnagInput, SnagKind};
+use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
+use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::daemon::Stage;
+use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SnagInput, SnagKind, StageStore};
 use egregore_factory_workflows::snags::snag_fingerprint;
 
 const SOURCE_REPO: &str = "acme/widgets";
@@ -78,32 +80,35 @@ impl Drop for ScratchProject {
     }
 }
 
-/// Answers the first HTTP request on a local port with `body` and returns what that request said.
-struct OneShotServer {
+/// Answers one HTTP request on a local port with each of its bodies in turn and returns what those requests said.
+struct ScriptedServer {
     base_url: String,
     handle: thread::JoinHandle<io::Result<String>>,
 }
 
-impl OneShotServer {
-    fn start(body: &'static str) -> io::Result<Self> {
+impl ScriptedServer {
+    fn start(bodies: &'static [&'static str]) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let base_url = format!("http://{}", listener.local_addr()?);
         let handle = thread::spawn(move || {
-            let (stream, _peer) = listener.accept()?;
-            let request = read_request(&stream)?;
-            let mut writer = stream;
-            write!(
-                writer,
-                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )?;
-            Ok(request)
+            let mut requests = String::new();
+            for body in bodies {
+                let (stream, _peer) = listener.accept()?;
+                requests.push_str(&read_request(&stream)?);
+                let mut writer = stream;
+                write!(
+                    writer,
+                    "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )?;
+            }
+            Ok(requests)
         });
         Ok(Self { base_url, handle })
     }
 
-    /// Returns the request the server saw, or an empty string when nothing called it.
-    fn request(self) -> String {
+    /// Returns the requests the server saw, or an empty string when nothing called it.
+    fn requests(self) -> String {
         // Connect once more so a server nobody called stops waiting.
         let _wake: io::Result<TcpStream> = TcpStream::connect(self.base_url.trim_start_matches("http://"));
         self.handle.join().ok().and_then(Result::ok).unwrap_or_default()
@@ -161,26 +166,52 @@ fn report_from_a_ledger_project_files_nothing() {
 
 #[test]
 fn report_files_on_the_projects_own_gitlab_tracker() {
-    let gitlab = OneShotServer::start(r#"{"iid": 5}"#).expect("gitlab");
+    // Setup
+    let gitlab = ScriptedServer::start(&[r#"{"iid": 5}"#]).expect("gitlab");
     let manifest =
         format!("[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n", gitlab.base_url);
     let project = ScratchProject::new("snag-gitlab", Some(&manifest)).expect("project");
     project.git(&["remote", "set-url", "origin", "git@gitlab.example.com:platform/billing.git"]).expect("origin");
 
+    // Execute
     let output = project
         .report(&project.path.join("src"), &[], &[("GITLAB_TOKEN", "token"), ("GH_TOKEN", "token")])
         .expect("run egregore");
 
+    // Assert
     assert!(output.status.success(), "{output:?}");
     assert!(stdout(&output).contains("filed platform/billing #5"), "{}", stdout(&output));
-    let request = gitlab.request();
+    let request = gitlab.requests();
     assert!(request.starts_with("POST /api/v4/projects/platform%2Fbilling/issues "), "{request}");
     assert!(request.contains("[self-repair] node is missing from PATH"), "{request}");
+    assert!(request.contains("snag:repair"), "{request}");
+    assert!(!request.contains("egregore:"), "no stage label queues the issue: {request}");
     let recorded = SqliteLedger::open(&project.ledger()).expect("ledger").list_recent_snags(1).expect("snags");
     assert_eq!(
         recorded.first().map(|snag| (snag.repo.as_str(), snag.github_issue_number)),
         Some(("platform/billing", Some(5)))
     );
+}
+
+#[test]
+fn report_on_a_forgejo_project_keeps_the_issues_stage_in_the_named_ledger() {
+    // Setup
+    let forgejo =
+        ScriptedServer::start(&[r#"[{"id":1,"name":"snag:repair"},{"id":2,"name":"p1"}]"#, r#"{"number":8}"#])
+            .expect("forgejo");
+    let manifest =
+        format!("[forge]\nkind = \"forgejo\"\nhost = \"{}\"\n\n[tracker]\nkind = \"forgejo\"\n", forgejo.base_url);
+    let project = ScratchProject::new("snag-forgejo", Some(&manifest)).expect("project");
+
+    // Execute
+    let output = project.report(&project.path, &[], &[("FORGEJO_TOKEN", "token")]).expect("run egregore");
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("filed acme/widgets #8"), "{}", stdout(&output));
+    let repo = RepoId::parse(SOURCE_REPO).expect("repo");
+    let stages = SqliteStageStore::open(&project.ledger()).expect("store").stages(&repo, TrackerKind::Forgejo);
+    assert_eq!(stages.expect("stages").get(&IssueId::Forgejo(8)), Some(&Stage::UnderSpecified));
 }
 
 #[test]

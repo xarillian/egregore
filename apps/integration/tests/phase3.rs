@@ -15,7 +15,6 @@ use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_factory_workflows::digest::send_digest;
 use egregore_factory_workflows::snags::report_snag;
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
@@ -256,59 +255,17 @@ fn factory_body(ledger: &SqliteLedger, number: u64) -> egregore_factory_rules::e
 }
 
 #[test]
-fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
-    let repo = TempRepo::new("snag-triage").expect("repo");
-    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
-    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[classifier]\nbackend = \"none\"\n")
-        .expect("cfg");
-
-    let created_payload = std::sync::Arc::new(std::sync::Mutex::new(Option::<serde_json::Value>::None));
-    let captured_ref = std::sync::Arc::clone(&created_payload);
-
-    let gh_server = MockServer::github(move |req| {
-        if let Some(reply) = support::github_status_reply(req) {
-            return reply;
-        }
-        match (req.method.as_str(), req.path.as_str()) {
+fn repeated_snag_reports_file_one_issue_and_leave_it_in_backlog() {
+    // Setup
+    let gh_server = MockServer::github(|req| {
+        support::github_status_reply(req).unwrap_or_else(|| match (req.method.as_str(), req.path.as_str()) {
             ("POST", "/repos/xarillian/egregore/issues") => {
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&req.body)
-                    && let Ok(mut guard) = captured_ref.lock()
-                {
-                    *guard = Some(parsed);
-                }
                 (201, serde_json::json!({ "number": 77, "node_id": "I_77" }).to_string())
             }
-            ("POST", "/graphql") => {
-                let captured = captured_ref.lock().ok().and_then(|g| g.clone()).expect("created issue json");
-                (
-                    200,
-                    serde_json::json!({
-                        "data": {
-                            "repository": {
-                                "issue": {
-                                    "number": 77,
-                                    "title": captured["title"],
-                                    "body": captured["body"],
-                                    "issueType": { "name": "Bug" },
-                                    "status": { "name": "Todo" },
-                                    "labels": { "nodes": [{ "name": "snag:repair" }] },
-                                    "blockedBy": { "nodes": [] },
-                                    "comments": { "nodes": [] }
-                                }
-                            }
-                        }
-                    })
-                    .to_string(),
-                )
-            }
-            ("DELETE", "/repos/xarillian/egregore/issues/77/labels/egregore%3Aunder-specified") => {
-                (204, "{}".to_owned())
-            }
             _ => (404, "{}".to_owned()),
-        }
+        })
     })
     .expect("gh mock");
-
     let tracker = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
         &gh_server.base_url,
@@ -316,7 +273,6 @@ fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
         "tok",
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-
     let snag = SnagInput {
         kind: SnagKind::Repair,
         repo: "xarillian/chorus-rust".into(),
@@ -325,29 +281,22 @@ fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
         hypothesis: Some("Canonicalize symlink parent before prefix stripping.".into()),
     };
 
+    // Execute
     let first = report_snag(&ledger, Some(&tracker), &snag).expect("first snag");
+    let second = report_snag(&ledger, Some(&tracker), &snag).expect("repeat snag");
+
+    // Assert
     assert_eq!(first.created_issue, Some(IssueId::GitHub(77)));
     assert_eq!(first.record.occurrences, 1);
-    assert_eq!(support::github_status_moves(&gh_server.requests()), [(77, "Todo".to_owned())], "filed in Todo");
-
-    // Repeating the same snag increments SQLite occurrences without filing a duplicate issue.
-    let second = report_snag(&ledger, Some(&tracker), &snag).expect("repeat snag");
     assert_eq!(second.created_issue, None);
     assert_eq!(second.record.occurrences, 2);
     assert_eq!(second.record.github_issue_number, Some(77));
-    assert_eq!(support::github_status_moves(&gh_server.requests()).len(), 1, "the repeat files nothing");
-
-    // Confirm generated snag issue passes issue triage readiness rules cleanly.
-    let triage_outcome = run_issue_triage(
-        &tracker,
-        None,
-        &RepoId::parse("xarillian/egregore").expect("repo"),
-        &IssueId::GitHub(77),
-        &repo.path,
-        Some(&ledger),
-    )
-    .expect("triage filed snag issue");
-    assert_eq!(triage_outcome, IssueTriageOutcome::Ready);
+    let requests = gh_server.requests();
+    let created =
+        requests.iter().filter(|r| r.method == "POST" && r.path == "/repos/xarillian/egregore/issues").count();
+    assert_eq!(created, 1, "the repeat files nothing");
+    // GitHub starts an issue in Backlog when nothing sets its status.
+    assert!(support::github_status_moves(&requests).is_empty(), "{requests:?}");
 }
 
 /// Answers Linear's project lookup with `project_ids`, its team lookup with one team, and creates `OPS-12`.
@@ -357,7 +306,9 @@ fn linear_snag_server(project_ids: &'static [&'static str]) -> std::io::Result<M
             let nodes: Vec<_> = project_ids.iter().map(|id| serde_json::json!({ "id": id })).collect();
             serde_json::json!({ "projects": { "nodes": nodes } })
         } else if req.body.contains("teams(filter") {
-            serde_json::json!({ "teams": { "nodes": [{ "id": "team-ops" }] } })
+            serde_json::json!({ "teams": { "nodes": [{ "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                { "id": "st-todo", "name": "Todo", "type": "unstarted" }
+            ] } }] } })
         } else if req.body.contains("issueCreate") {
             serde_json::json!({ "issueCreate": { "success": true, "issue": { "identifier": "OPS-12" } } })
         } else {
@@ -385,11 +336,14 @@ fn path_snag() -> SnagInput {
 
 #[test]
 fn snag_filed_on_a_linear_project_joins_that_project() {
+    // Setup
     let linear = linear_snag_server(&["proj-debt"]).expect("linear mock");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
+    // Execute
     let outcome = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect("snag");
 
+    // Assert
     assert_eq!(outcome.created_issue, Some(IssueId::Linear("OPS-12".to_owned())));
     let create = linear.requests().into_iter().find(|r| r.body.contains("issueCreate")).expect("issueCreate call");
     let variables = serde_json::from_str::<serde_json::Value>(&create.body).expect("json body")["variables"].clone();
@@ -399,11 +353,14 @@ fn snag_filed_on_a_linear_project_joins_that_project() {
 
 #[test]
 fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
+    // Setup
     let linear = linear_snag_server(&[]).expect("linear mock");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
+    // Execute
     let err = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect_err("unknown project");
 
+    // Assert
     assert!(err.to_string().contains("Linear project `Tech Debt` was not found"), "{err}");
     assert!(!linear.requests().iter().any(|r| r.body.contains("issueCreate")));
 }
