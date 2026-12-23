@@ -548,7 +548,7 @@ impl LinearAdapter {
             .map(|state| state.id.as_str())
             .ok_or_else(|| {
                 Error::Tracker(format!(
-                    "Linear team `{}` has no `{not_ready}` state and no spare backlog state to hold a new issue",
+                    "Linear team `{}` has no `{not_ready}` state and no spare backlog state to hold a new issue: set tracker.not_ready_state to a state it has",
                     team.key
                 ))
             })

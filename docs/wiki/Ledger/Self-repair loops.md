@@ -12,8 +12,8 @@ A new snag issue is not queued for triage. Where it starts depends on the tracke
 
 - **GitHub:** Backlog.
 - **GitLab:** no stage label.
-- **Forgejo:** under-specified.
-- **Linear:** the `not_ready_state` from `[tracker]`, or the first backlog state that no stage uses if the team has no state of that name. If the team has neither, `egregore` files no issue.
+- **Forgejo:** under-specified. The ledger holds this stage, and no command changes it. To queue the issue, close it, wait for the daemon to release it, and reopen it.
+- **Linear:** the `not_ready_state` from `[tracker]`, or the first backlog state that no stage uses if the team has no state of that name. If the team has neither, `egregore` files no issue. A team that `[snags]` names has no `not_ready_state` setting, so its snags go to the state named Backlog, or to another backlog state.
 
 The issue waits there until someone writes its acceptance criteria and queues it. Issue triage judges it then. Because `egregore` manages itself as a project, `Review triage` judges any self-modification PR before merge.
 

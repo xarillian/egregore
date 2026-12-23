@@ -443,6 +443,7 @@ fn a_snag_is_not_filed_on_a_team_with_nowhere_to_hold_it() {
 
     // Assert
     assert!(err.to_string().contains("Linear team `OPS` has no `Todo` state"), "{err}");
+    assert!(err.to_string().contains("tracker.not_ready_state"), "{err}");
     assert!(sent(&linear, "issueCreate").is_empty());
 }
 
