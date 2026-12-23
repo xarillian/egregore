@@ -5,6 +5,9 @@ mod relations;
 mod tracker;
 mod types;
 
+#[cfg(test)]
+mod tests;
+
 use types::*;
 
 use std::fmt;

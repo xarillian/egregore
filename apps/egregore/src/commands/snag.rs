@@ -228,6 +228,8 @@ fn write_outcome(outcome: &SnagReportOutcome, filing: &SnagFiling) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+    use egregore_factory_rules::config::TrackerKind;
+
     use super::snag_team_tracker;
 
     #[test]
@@ -239,6 +241,7 @@ mod tests {
         let tracker = snag_team_tracker(team_key);
 
         // Assert
+        assert_eq!(tracker.kind, TrackerKind::Linear);
         assert_eq!(tracker.team_key.as_deref(), Some("OPS"));
         assert_eq!(tracker.states.not_ready, "Backlog");
     }
