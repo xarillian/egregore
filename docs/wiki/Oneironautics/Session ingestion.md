@@ -15,7 +15,7 @@ Each reads one JSON payload from stdin, takes the session id, transcript path, a
 
 ## Session start
 
-`context` registers the session row, removes expired pins, and replies with the briefing described in [[Notes and pins]]. A session row records the project it started in, and a later ingest never changes it.
+`context` registers the session row and replies with the instructions described in [[Searching the log]]. A session gets the instructions even when the log cannot be opened. A session row records the project it started in, and a later ingest never changes it.
 
 ## Ingest
 
@@ -34,15 +34,11 @@ Ingestion is idempotent: running it twice over the same file adds nothing.
 
 ## Concurrency
 
-Hooks from several sessions run at once. The database uses WAL with a 5-second busy timeout. `open_log` upgrades older schemas inside one `IMMEDIATE` transaction so concurrent first opens never race. Masking runs before the ingest transaction opens, so the transaction re-reads the watermark and skips the write when another ingest has already passed it.
+Hooks from several sessions run at once. The database uses WAL with a 5-second busy timeout. `open_log` upgrades an older log inside one `IMMEDIATE` transaction so concurrent first opens never race. Upgrading a large log takes longer than the busy timeout, so a hook that runs meanwhile can fail. Its watermark has not moved, so the session's next hook logs the same lines. Masking runs before the ingest transaction opens, so the transaction re-reads the watermark and skips the write when another ingest has already passed it.
 
 ## Failure behaviour
 
-A hook never fails the agent. When ingestion or context building fails, including when masking cannot run, the hook prints `memory ingest: <reason>` or `memory context: <reason>` to stderr and sends the harness its normal quiet reply.
-
-## Ingest on demand
-
-When `memory` runs inside a Claude Code or pi session, the CLI first ingests that session's transcript. A search therefore sees the current session, and reads and records are credited to it. Antigravity sets no such environment variables, so only its hooks ingest. See [[Memory setup]].
+A hook never fails the agent. When ingestion or context building fails, including when masking cannot run, the hook appends the time, the hook, the harness, the session, and the reason to `memory-errors.log` beside `memory.db`, and sends the harness its normal reply. Harnesses hide what a successful hook prints, so the file is where to look when a session is missing from the log. If the file cannot be written, the report goes to stderr.
 
 ## Subagents and titles
 

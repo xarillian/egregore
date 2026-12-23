@@ -12,11 +12,12 @@ Each harness writes transcripts differently. The shared parsers live in `harness
 |---|---|
 | `user` | A message the person typed |
 | `assistant` | The agent's visible reply |
-| `thinking` | The agent's reasoning text, when the harness records it |
 | `tool_call` | A tool invocation. `tool` names it, `call_id` links it, and `content` is its arguments as JSON |
 | `tool_result` | A tool's output, with the `tool` and `call_id` of its call |
 | `skill` | A skill's text loaded into a Claude Code session; `tool` holds the skill name |
 | `harness` | Other messages the harness injected, such as reminders |
+
+No adapter keeps the agent's thinking.
 
 ## Claude Code
 
@@ -44,7 +45,7 @@ Claude Code writes one response on several lines that share a `message.id` and r
 | Usage | `message.usage` of an assistant `message` record: `input`, `cacheRead`, `cacheWrite`, `output`, with `message.model`. `cost` is not read |
 | Request key | The record `id`, or `message.responseId` when `id` is missing |
 
-The adapter reads `message` records. Assistant content blocks of type text, thinking, and tool call become `assistant`, `thinking`, and `tool_call` events.
+The adapter reads `message` records. Assistant content blocks of type text and tool call become `assistant` and `tool_call` events.
 
 ## Antigravity
 

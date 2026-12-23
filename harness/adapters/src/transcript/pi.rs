@@ -49,10 +49,6 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                         let text = str_at(block, "text");
                         out.extend(text_event("assistant", text, at));
                     }
-                    "thinking" => {
-                        let thinking = str_at(block, "thinking");
-                        out.extend(text_event("thinking", thinking, at));
-                    }
                     "toolCall" => {
                         let name = block.get("name").and_then(serde_json::Value::as_str).map(str::to_owned);
                         let id = block.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
@@ -140,6 +136,33 @@ mod tests {
             map.insert("id".to_owned(), serde_json::Value::from(id));
         }
         record
+    }
+
+    #[test]
+    fn a_reply_and_its_tool_call_are_events_and_the_thinking_is_not() {
+        // Setup
+        let record = serde_json::json!({
+            "type": "message",
+            "timestamp": "2026-12-17T10:00:00Z",
+            "message": { "role": "assistant", "content": [
+                { "type": "thinking", "thinking": "hmm" },
+                { "type": "text", "text": "on it" },
+                { "type": "toolCall", "id": "8", "name": "Bash", "arguments": { "command": "ls" } }
+            ] }
+        });
+
+        // Execute
+        let events = events(&record);
+
+        // Assert
+        let logged: Vec<(&str, Option<&str>, Option<&str>, &str)> = events
+            .iter()
+            .map(|e| (e.kind.as_str(), e.tool.as_deref(), e.call_id.as_deref(), e.content.as_str()))
+            .collect();
+        assert_eq!(
+            logged,
+            [("assistant", None, None, "on it"), ("tool_call", Some("Bash"), Some("8"), r#"{"command":"ls"}"#)]
+        );
     }
 
     #[test]

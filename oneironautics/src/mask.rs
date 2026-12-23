@@ -208,10 +208,10 @@ mod tests {
         let clean_bin = temp_bin("clean");
         let dirty_bin = temp_bin("dirty");
         let fail_bin = temp_bin("fail");
-        write_executable(&clean_bin, "#!/bin/sh\nprintf '[]'\n").expect("clean bin");
+        write_executable(&clean_bin, "#!/bin/sh\ncat > /dev/null\nprintf '[]'\n").expect("clean bin");
         write_executable(
             &dirty_bin,
-            "#!/bin/sh\nprintf '[{\"StartLine\":1,\"EndLine\":1,\"Match\":\"k=sec\",\"Secret\":\"sec\",\"RuleID\":\"r1\"}]'\n",
+            "#!/bin/sh\ncat > /dev/null\nprintf '[{\"StartLine\":1,\"EndLine\":1,\"Match\":\"k=sec\",\"Secret\":\"sec\",\"RuleID\":\"r1\"}]'\n",
         )
         .expect("dirty bin");
         write_executable(&fail_bin, "#!/bin/sh\nexit 2\n").expect("fail bin");

@@ -61,14 +61,14 @@ pub fn scan(program: Option<&str>, text: &str) -> Result<Vec<Finding>, ScanError
         .stderr(Stdio::null())
         .spawn()
         .map_err(|err| spawn_error(program, &err))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(text.as_bytes()).map_err(|err| ScanError::Failed(format!("failed writing stdin: {err}")))?;
-    }
+    let sent = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(text.as_bytes()));
     let output =
         child.wait_with_output().map_err(|err| ScanError::Failed(format!("failed running `{program}`: {err}")))?;
     if !output.status.success() {
         return Err(ScanError::Failed(format!("betterleaks exited with {}", output.status)));
     }
+    // A scanner that stopped reading early has not checked all of the text, whatever its report says.
+    sent.map_err(|err| ScanError::Failed(format!("betterleaks did not read all of the text: {err}")))?;
     parse_report(&String::from_utf8_lossy(&output.stdout))
 }
 
@@ -186,6 +186,27 @@ mod tests {
 
         // Assert
         assert_eq!(rendered, ["betterleaks is not installed", "exit code 2"]);
+    }
+
+    #[test]
+    fn a_scanner_that_stops_reading_early_is_never_trusted() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("eg-betterleaks-early-{}", std::process::id()));
+        let (crashes, claims_clean) = (dir.join("crashes"), dir.join("claims-clean"));
+        egregore_test_support::write_executable(&crashes, "#!/bin/sh\nexit 2\n").expect("crashing scanner");
+        egregore_test_support::write_executable(&claims_clean, "#!/bin/sh\necho '[]'\n").expect("careless scanner");
+        let more_than_a_pipe_holds = "x".repeat(1 << 20);
+
+        // Execute
+        let crashed = scan(Some(&crashes.to_string_lossy()), &more_than_a_pipe_holds);
+        let careless = scan(Some(&claims_clean.to_string_lossy()), &more_than_a_pipe_holds);
+
+        // Assert
+        let crashed = crashed.expect_err("crashed").to_string();
+        assert!(crashed.starts_with("betterleaks exited with"), "{crashed}");
+        let careless = careless.expect_err("careless").to_string();
+        assert!(careless.starts_with("betterleaks did not read all of the text"), "{careless}");
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[test]

@@ -154,7 +154,7 @@ fn describe_other_session_hooks() -> [String; 4] {
         describe(
             "memory context",
             "A session starts",
-            "Gives the session the memory instructions and its pinned notes",
+            "Gives the session the memory instructions",
             REGISTERED_BY_OPERATOR,
         ),
         describe(
