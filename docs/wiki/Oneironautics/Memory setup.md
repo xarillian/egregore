@@ -8,7 +8,7 @@ tags: [egregore/oneironautics]
 
 The crate builds with the workspace. From a checkout, `cargo install --locked --path oneironautics --root <root>` installs it, where `<root>` is the install root that holds `egregore`, such as `~/.local`.
 
-Both binaries open `memory.db`, so they should come from the same commit. When `oneironautics` is in the same `bin/` as `egregore`, [[update]] and `cargo xtask install` update it together with `egregore`. Neither installs it where it is missing. `oneironautics --version` prints the commit it was built from.
+Both binaries open `memory.db`, so they should come from the same commit. [[update]] updates it together with `egregore` when it is in the same `bin/`. `cargo xtask install` does so when cargo records it as installed in the root that receives `egregore`, so install it with `cargo install` rather than copying the binary there. Neither installs it where it is missing. `oneironautics --version` prints the commit it was built from.
 
 Each machine's `~/.agents` setup links `~/.agents/bin/memory` to it and registers the hooks in each harness's settings. That wiring is host-specific and stays outside this repository. See [[Workspace and distribution]].
 

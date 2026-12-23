@@ -38,7 +38,7 @@ That installs `egregore`. The memory log behind `~/.agents/bin/memory` is a seco
 cargo install --locked --path oneironautics --root ~/.local
 ```
 
-From then on `cargo xtask install` and `egregore update` update both, so they come from the same commit.
+From then on `cargo xtask install --root ~/.local` and `egregore update` update both, so they come from the same commit.
 
 Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
