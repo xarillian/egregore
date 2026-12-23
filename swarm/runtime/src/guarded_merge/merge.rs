@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 
-use super::{Class, Merge, contains, merge_under_way, unique_name};
+use super::{Class, Merge, TAKE_SUBJECT, contains, merge_under_way, unique_name};
 use crate::git::{commit_of, current_branch, git_failure, git_output, run_git};
 
 /// The merge driver that always fails, so git reports a conflict and leaves the worktree's file as it is.
@@ -23,6 +23,8 @@ pub enum MergeOutcome {
         unmerged: Vec<String>,
         /// The unmerged files that are guarded, whose merged content needs an approval.
         contested: Vec<String>,
+        /// What git printed, such as the refusal of a hook.
+        report: String,
     },
 }
 
@@ -35,7 +37,7 @@ pub enum MergeOutcome {
 /// under way, a guarded file was not brought, a tracked file has uncommitted changes, or git would have to replace a
 /// guarded file. Returns [`Error::Git`] when git fails, after removing the files the merge created.
 pub fn merge_default(worktree: &Path, default_branch: &str, commit: &str) -> Result<MergeOutcome> {
-    let commit = commit_of(worktree, commit)?;
+    let commit = fetched(worktree, default_branch, commit)?;
     if merge_under_way(worktree)? {
         return Err(Error::Validation("a merge is already under way. Commit it or abort it first".to_owned()));
     }
@@ -46,12 +48,23 @@ pub fn merge_default(worktree: &Path, default_branch: &str, commit: &str) -> Res
     let (brought, contested) = sort(&merge)?;
     refuse_uncommitted(worktree, &brought)?;
     let short = run_git(worktree, &["rev-parse", "--short", &commit])?.trim().to_owned();
-    take(worktree, &brought, &format!("chore: take guarded files from {default_branch} at {short}"))?;
+    take(worktree, &brought, &format!("{TAKE_SUBJECT}{default_branch} at {short}"))?;
     let contested_attributes = Attributes::write(&contested)?;
     let options = contested_attributes.options();
     rehearse(&merge, &options)?;
     let message = format!("Merge {default_branch} at {short} into {}", current_branch(worktree)?);
     run_merge(&merge, &options, &message, &contested)
+}
+
+/// Returns the full name of `commit`, fetching the default branch first when the repository does not hold it yet.
+fn fetched(worktree: &Path, default_branch: &str, commit: &str) -> Result<String> {
+    if let Ok(found) = commit_of(worktree, commit) {
+        return Ok(found);
+    }
+    run_git(worktree, &["fetch", "--quiet", "origin", default_branch])?;
+    commit_of(worktree, commit).map_err(|err| {
+        Error::Validation(format!("no commit {commit} in this repository, even after fetching {default_branch}: {err}"))
+    })
 }
 
 /// Returns the guarded files already brought and those that are contested, refusing any that still need bringing.
@@ -180,7 +193,9 @@ fn run_merge(merge: &Merge<'_>, options: &[String], message: &str, contested: &[
         let listed = run_git(merge.worktree, &["diff", "-z", "--name-only", "--diff-filter=U"])?;
         let unmerged: Vec<String> = listed.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
         let contested = unmerged.iter().filter(|path| contested.contains(path)).cloned().collect();
-        return Ok(MergeOutcome::Stopped { unmerged, contested });
+        let printed = [output.stdout, output.stderr].concat();
+        let report = String::from_utf8_lossy(&printed).trim().to_owned();
+        return Ok(MergeOutcome::Stopped { unmerged, contested, report });
     }
     created.remove(merge.worktree)?;
     Err(git_failure(&args, &output))

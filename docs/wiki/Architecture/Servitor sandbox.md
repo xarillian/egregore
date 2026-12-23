@@ -54,7 +54,7 @@ Review triage still holds every pull request that changes a guardrail path.
 
 Git cannot replace a file that is mounted read-only, so a plain `git merge` fails when the default branch changed a guarded file. The daemon and the servitor split the merge between them, and neither step needs an approval for content that the default branch already holds.
 
-A guarded file is one that `.agents/guardrails` covers, either in the worktree or at the commit being merged.
+A guarded file is one that `.agents/guardrails` covers, either in the worktree or at the commit being merged. The files of an earlier merge that stopped or was aborted stay committed on the branch, and they still count as the default branch's content, not as the servitor's change.
 
 ### The daemon brings the files
 
@@ -90,6 +90,8 @@ The daemon starts without `bwrap` on `PATH`, and its startup shows a `sandbox` l
 - A servitor can move refs in the shared `.git`, including the local default branch. The forge's merge rule and review triage judge what reaches the default branch on the forge.
 - A `git checkout` of a branch that changes guardrailed files applies only the files the servitor may write. Review triage holds the result.
 - When the default branch removes a guarded file that `.agents/guardrails` lists by name, a servitor can create a new file at that path, because no mount can cover a file that does not exist. A file removed from a guarded directory stays locked. Review triage holds a pull request that adds the file back.
+- When `.gitattributes` gives a guarded file its own `merge` attribute and both sides changed the file, that attribute wins over the failing driver. `egregore pr merge-default` refuses to start, and the operator has to help.
+- The daemon does not read a file over 16 MiB at a guarded path, and treats it as a change that needs an approval.
 - `git mv` cannot move a file into or out of a directory that has its own mount, and fails with `Invalid cross-device link`. Plain `mv` works.
 - A `git pull` of a branch that the merge queue updated on the forge still fails when the update changed a guarded file.
 - If something kills `egregore pr merge-default` while git writes files, the files that git had written stay in the worktree.

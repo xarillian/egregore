@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::GuardedFiles;
 use egregore_contracts::error::Result;
+use egregore_test_support::write_executable;
 
 use super::{
     Class, Entry, Found, MergeOutcome, Patterns, Sides, Version, bring_guarded_files, classify, merge_default,
@@ -31,7 +32,7 @@ impl Repo {
         for (key, value) in [("user.name", "test"), ("user.email", "test@localhost"), ("commit.gpgsign", "false")] {
             git(&checkout, &["config", key, value]);
         }
-        git(&checkout, &["remote", "add", "origin", "../origin.git"]);
+        git(&checkout, &["remote", "add", "origin", &dir.join("origin.git").display().to_string()]);
         let worktree = checkout.join(".agents/worktrees/issue-1");
         let repo = Self { dir, checkout, worktree };
         repo.advance(&[
@@ -304,7 +305,8 @@ fn a_file_both_sides_changed_waits_for_an_approved_content() {
     // Assert
     assert_eq!(written, brought(&[]));
     let both = vec!["config.toml".to_owned(), "new.toml".to_owned()];
-    assert_eq!(outcome, MergeOutcome::Stopped { unmerged: both.clone(), contested: both });
+    let MergeOutcome::Stopped { unmerged, contested, .. } = outcome else { panic!("not stopped: {outcome:?}") };
+    assert_eq!((unmerged, contested), (both.clone(), both));
     assert_eq!(left, (Some("mine\n".to_owned()), Some("mine\n".to_owned())));
     assert!(early_commit.is_err());
     assert_eq!(repo.status(), "");
@@ -393,4 +395,112 @@ fn a_merge_that_fails_partway_removes_only_what_it_created() {
     // Assert
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(repo.status(), "?? scratch.txt");
+}
+
+#[test]
+fn files_taken_by_an_aborted_merge_are_still_the_default_branchs() {
+    // Setup
+    let repo = Repo::new("aborted-take");
+    repo.commit_on_branch("plain.txt", "mine\n");
+    let first = repo.advance(&[("config.toml", Some("two\n")), ("plain.txt", Some("theirs\n"))]);
+    repo.bring(&first).expect("first");
+    repo.merge(&first).expect("stops on plain.txt");
+    git(&repo.worktree, &["merge", "--abort"]);
+    let second = repo.advance(&[("config.toml", Some("three\n")), ("plain.txt", Some("one\n"))]);
+
+    // Execute
+    let written = repo.bring(&second).expect("second");
+    let outcome = repo.merge(&second).expect("merge");
+
+    // Assert
+    assert_eq!(written, brought(&["config.toml"]));
+    assert_eq!(outcome, MergeOutcome::Merged);
+    assert_eq!(repo.read("config.toml").as_deref(), Some("three\n"));
+    assert_eq!(repo.status(), "");
+}
+
+#[test]
+fn a_file_the_default_branch_added_and_removed_again_leaves_the_branch() {
+    // Setup
+    let repo = Repo::new("added-removed");
+    repo.commit_on_branch("plain.txt", "mine\n");
+    let added = repo.advance(&[("ci/taken.yml", Some("new\n")), ("plain.txt", Some("theirs\n"))]);
+    repo.bring(&added).expect("added");
+    repo.merge(&added).expect("stops on plain.txt");
+    git(&repo.worktree, &["merge", "--abort"]);
+    repo.advance(&[("ci/held.yml", Some("new\n")), ("plain.txt", Some("one\n"))]);
+    let held = git(&repo.checkout, &["rev-parse", "HEAD"]);
+    repo.bring(&held).expect("held");
+    let tip = repo.advance(&[("ci/held.yml", None), ("ci/taken.yml", None)]);
+
+    // Execute
+    let written = repo.bring(&tip).expect("removed");
+    let outcome = repo.merge(&tip).expect("merge");
+
+    // Assert
+    assert_eq!(written, brought(&["ci/held.yml", "ci/taken.yml"]));
+    assert_eq!(outcome, MergeOutcome::Merged);
+    assert_eq!(repo.status(), "");
+    assert_eq!(git(&repo.worktree, &["diff", "--name-only", &tip, "HEAD"]), "branch.txt\nplain.txt");
+}
+
+#[test]
+fn a_guarded_file_git_converts_on_checkout_is_still_recognised() {
+    // Setup
+    let repo = Repo::new("crlf");
+    let attributed = repo.advance(&[(".gitattributes", Some("*.yml text eol=crlf\n"))]);
+    git(&repo.worktree, &["merge", "--quiet", "--no-edit", &attributed]);
+    fs::remove_file(repo.worktree.join("ci/changed.yml")).expect("remove");
+    git(&repo.worktree, &["checkout", "--", "ci/changed.yml"]);
+    let tip = repo.advance(&[("ci/changed.yml", Some("two\n"))]);
+
+    // Execute
+    let before = repo.read("ci/changed.yml");
+    let written = repo.bring(&tip).expect("bring");
+    let outcome = repo.merge(&tip).expect("merge");
+
+    // Assert
+    assert_eq!(before.as_deref(), Some("one\r\n"));
+    assert_eq!(written, brought(&["ci/changed.yml"]));
+    assert_eq!(outcome, MergeOutcome::Merged);
+    assert_eq!(repo.status(), "");
+}
+
+#[test]
+fn a_merge_fetches_a_commit_the_repository_does_not_hold() {
+    // Setup
+    let repo = Repo::new("fetch");
+    let elsewhere = repo.dir.join("elsewhere");
+    git(&repo.dir, &["clone", "--quiet", "origin.git", "elsewhere"]);
+    apply(&elsewhere, &[("plain.txt", Some("two\n"))]);
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
+    git(&elsewhere, &[identity.as_slice(), &["commit", "--quiet", "--all", "-m", "advance"]].concat());
+    git(&elsewhere, &["push", "--quiet", "origin", "main"]);
+    let tip = git(&elsewhere, &["rev-parse", "HEAD"]);
+
+    // Execute
+    let outcome = repo.merge(&tip);
+    let unknown = repo.merge("0123456789012345678901234567890123456789");
+
+    // Assert
+    assert_eq!(outcome.expect("merge"), MergeOutcome::Merged);
+    assert!(unknown.is_err_and(|err| err.to_string().contains("even after fetching main")));
+}
+
+#[test]
+fn a_hook_that_refuses_the_merge_commit_is_reported() {
+    // Setup
+    let repo = Repo::new("hook");
+    let tip = repo.advance(&[("plain.txt", Some("two\n"))]);
+    let hooks = repo.dir.join("hooks");
+    write_executable(&hooks.join("pre-merge-commit"), "#!/bin/sh\necho not today >&2\nexit 1\n").expect("hook");
+    git(&repo.checkout, &["config", "core.hooksPath", &hooks.display().to_string()]);
+
+    // Execute
+    let outcome = repo.merge(&tip).expect("stops");
+
+    // Assert
+    let MergeOutcome::Stopped { unmerged, report, .. } = outcome else { panic!("not stopped: {outcome:?}") };
+    assert_eq!(unmerged, Vec::<String>::new());
+    assert!(report.contains("not today"), "{report}");
 }

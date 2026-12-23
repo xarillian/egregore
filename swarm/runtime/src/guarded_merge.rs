@@ -24,6 +24,9 @@ mod tests;
 pub use bring::bring_guarded_files;
 pub use merge::{MergeOutcome, merge_default};
 
+/// How the subject of the commit that holds brought files starts. Such a commit changes nothing on the branch's behalf.
+const TAKE_SUBJECT: &str = "chore: take guarded files from ";
+
 /// A file as a tree records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
@@ -161,27 +164,51 @@ impl<'a> Merge<'a> {
         let base = tree(self.worktree, &self.base, &self.patterns)?;
         let head = tree(self.worktree, "HEAD", &self.patterns)?;
         let tip = tree(self.objects, self.tip, &self.patterns)?;
-        let paths: BTreeSet<&String> = base.keys().chain(head.keys()).chain(tip.keys()).collect();
+        let mut paths = self.written_since_base()?;
+        paths.extend(base.keys().chain(head.keys()).chain(tip.keys()).cloned());
         let mut guarded = BTreeMap::new();
         for path in paths {
-            let version = |tree: &BTreeMap<String, Entry>| tree.get(path).cloned();
-            let sides = Sides { base: version(&base), head: version(&head), tip: version(&tip) };
-            let held = read_beneath(self.worktree, path)?;
-            let found = self.found(&held)?;
-            if let Some(class) = classify(&sides, &found, || self.earlier(path))? {
-                guarded.insert(path.clone(), Guarded { class, held });
+            let version = |tree: &BTreeMap<String, Entry>| tree.get(&path).cloned();
+            let mut sides = Sides { base: version(&base), head: version(&head), tip: version(&tip) };
+            if sides.head != sides.base && self.taken(&path, &sides.head)? {
+                sides.base.clone_from(&sides.head);
+            }
+            let held = read_beneath(self.worktree, &path)?;
+            let found = self.found(&path, &held)?;
+            if let Some(class) = classify(&sides, &found, || self.earlier(&path))? {
+                guarded.insert(path, Guarded { class, held });
             }
         }
         Ok(guarded)
     }
 
-    /// Describes what the worktree holds the way a tree would.
-    fn found(&self, held: &Held) -> Result<Found> {
+    /// Returns each guarded path a commit since the merge base wrote. One the default branch added and removed again is
+    /// in no tree compared here, yet a worktree may still hold it from an earlier hand-over.
+    fn written_since_base(&self) -> Result<BTreeSet<String>> {
+        let range = format!("{}..{}", self.base, self.tip);
+        let args = ["log", "--no-renames", "--name-only", "-z", "-m", "--format=", &range];
+        let log = run_git(self.worktree, &args)?;
+        let paths = log.split('\0').map(|path| path.trim_start_matches('\n')).filter(|path| !path.is_empty());
+        Ok(paths.filter(|path| self.patterns.guard(Path::new(path))).map(str::to_owned).collect())
+    }
+
+    /// Returns whether the branch holds `head` only because an earlier merge took it from the default branch and then
+    /// stopped or was aborted.
+    fn taken(&self, path: &str, head: &Version) -> Result<bool> {
+        let range = format!("{}..HEAD", self.base);
+        let args = ["--literal-pathspecs", "log", "-1", "--format=%s", &range, "--", path];
+        let subject = run_git(self.worktree, &args)?;
+        Ok(subject.starts_with(TAKE_SUBJECT) && self.earlier(path)?.contains(head))
+    }
+
+    /// Describes what the worktree holds at `path` the way a tree would, through the filters git applies to the path.
+    fn found(&self, path: &str, held: &Held) -> Result<Found> {
         Ok(match held {
             Held::Absent => Found::Version(None),
             Held::Other => Found::Other,
             Held::File { content, mode } => {
-                let oid = run_git_with_input(self.worktree, &["hash-object", "--no-filters", "--stdin"], content)?;
+                let args = ["hash-object", "--stdin", &format!("--path={path}")];
+                let oid = run_git_with_input(self.worktree, &args, content)?;
                 Found::Version(Some(Entry::of_file(*mode, oid.trim())))
             }
         })

@@ -77,13 +77,13 @@ fn handle_merge_default(args: &MergeArgs) -> Result<ExitCode> {
 
 /// Says how the merge ended, and what is left to do when it stopped.
 fn describe(outcome: &MergeOutcome, commit: &str) -> String {
-    let (unmerged, contested) = match outcome {
+    let (unmerged, contested, report) = match outcome {
         MergeOutcome::AlreadyContained => return format!("The branch already holds {commit}. Nothing to merge."),
         MergeOutcome::Merged => return format!("Merged {commit} and committed the merge."),
-        MergeOutcome::Stopped { unmerged, contested } => (unmerged, contested),
+        MergeOutcome::Stopped { unmerged, contested, report } => (unmerged, contested, report),
     };
     if unmerged.is_empty() {
-        return "git stopped before committing the merge. Fix what it reported, then run `git commit`.".to_owned();
+        return format!("git stopped before committing the merge:\n{report}\nFix that, then run `git commit`.");
     }
     let mut lines = vec!["The merge stopped. Resolve these files, then run `git commit`:".to_owned()];
     lines.extend(unmerged.iter().map(|path| format!("  {path}")));
@@ -137,7 +137,8 @@ mod tests {
 
     fn stopped(unmerged: &[&str], contested: &[&str]) -> MergeOutcome {
         let owned = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect();
-        MergeOutcome::Stopped { unmerged: owned(unmerged), contested: owned(contested) }
+        let report = "hook refused".to_owned();
+        MergeOutcome::Stopped { unmerged: owned(unmerged), contested: owned(contested), report }
     }
 
     #[test]
@@ -170,5 +171,17 @@ mod tests {
         // Assert
         assert!(text.contains("  src/lib.rs") && text.contains("run `git merge --abort`"), "{text}");
         assert!(!text.contains("approval"), "{text}");
+    }
+
+    #[test]
+    fn a_stop_with_nothing_unmerged_shows_what_git_printed() {
+        // Setup
+        let outcome = stopped(&[], &[]);
+
+        // Execute
+        let text = describe(&outcome, "abc");
+
+        // Assert
+        assert!(text.contains("hook refused") && text.contains("run `git commit`"), "{text}");
     }
 }
