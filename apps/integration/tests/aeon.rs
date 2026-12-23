@@ -13,9 +13,11 @@ use egregore_factory_rules::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMIN
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
-use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SleepInhibitor, WorktreeManager as _};
+use egregore_factory_rules::ports::{
+    AnswerFrom, AskedQuestion, IssueId, LedgerStore, OpenRequest, RepoId, RequestKind, SleepInhibitor,
+    WorktreeManager as _,
+};
 use egregore_factory_workflows::daemon::{
     DaemonDeps, PassContext, ProjectHandle, count_active_runs, run_once, run_pass,
 };
@@ -100,10 +102,7 @@ fn launch_aeon_with_config(
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
     let config = ProjectConfig::load_from_repo(&work.path)?;
     let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &adapter, forge: &adapter }];
-    let launcher = support::fake_hc_launcher_with(
-        &work.path.join("fake_hc.sh"),
-        support::TestHarnessBuilder::default().with_machine_under(&work.path),
-    );
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -115,6 +114,7 @@ fn launch_aeon_with_config(
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -260,6 +260,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -329,10 +330,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
     .expect("fake hc");
 
     let cfg = DaemonConfig::parse("[aeon]\n").expect("default chain");
-    let launcher = support::fake_hc_launcher_with(
-        &temp.path.join("fake_hc.sh"),
-        support::TestHarnessBuilder::default().with_machine_under(&temp.path),
-    );
+    let launcher = support::fake_hc_launcher(&temp.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -344,6 +342,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -361,10 +360,10 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
     assert!(runs.contains("--model fable"), "{runs}");
     let msgs = logged_messages(&temp.path).expect("log");
     assert!(
-        msgs.iter().any(|m| m.contains("Rate-limited aeon model antigravity/gemini-pro-orchestrator-neon")),
+        msgs.iter().any(|m| m.starts_with("aeon antigravity/gemini-pro-orchestrator-neon rate limit: until ")),
         "{msgs:?}"
     );
-    assert!(msgs.iter().any(|m| m.contains("Launched aeon in terminal t-d2 with claude, model fable")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m == "aeon state: launched (claude fable)"), "{msgs:?}");
 
     // When candidate 1 is already in cooldown, aeon skips it and launches candidate 2 directly.
     let pre_cooled_runs = temp.path.join("pre_cooled_runs.log");
@@ -391,6 +390,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -413,7 +413,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         Duration::from_millis(60),
         Duration::from_millis(15),
     )
-    .with_command_builder(Arc::new(support::TestHarnessBuilder::default()));
+    .with_command_builder(Arc::new(support::TestHarnessBuilder::under(&slow_dir)));
     let slow_ledger = SqliteLedger::open_in_memory().expect("slow ledger");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -424,6 +424,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -454,10 +455,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
          [[role_slots]]\nrole = \"aeon\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
     )
     .expect("cfg");
-    let launcher = support::fake_hc_launcher_with(
-        &temp.path.join("fake_hc.sh"),
-        support::TestHarnessBuilder::default().with_machine_under(&temp.path),
-    );
+    let launcher = support::fake_hc_launcher(&temp.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -469,6 +467,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -484,7 +483,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
 }
 
 #[test]
-fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
+fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
     let (_bare, work) = setup_repo("aeon-spec-gate").expect("repo");
     let daemon_dir = work.path.parent().expect("parent").join("daemon-cwd");
     fs::create_dir_all(&daemon_dir).expect("daemon dir");
@@ -599,6 +598,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: &specs,
+        board: &specs,
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -619,63 +619,38 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &log };
     desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
-    // Pass 1: requests spec review from aeon and waits (no implementing agent launched).
-    run_pass(&cfg, &projects, &deps, 14, 1_000, &ctx).expect("pass 1");
-    assert!(!runs_log.exists(), "should wait for spec review");
-    let sends = fs::read_to_string(&sends_log).expect("sends");
-    assert!(sends.contains("t-aeon Spec submitted for acme/app #5"), "{sends}");
+    let sends = || fs::read_to_string(&sends_log).expect("sends");
+    const A_DAY: u64 = 24 * 60 * 60;
 
-    // Revise the spec before handover.
-    let res = desk.review_revise(&repo, &issue_id, "Revised spec covering AC1 thoroughly.", 1_100).expect("revise");
+    // The aeon is asked once, and the spec waits a day for its verdict.
+    run_pass(&cfg, &projects, &deps, 14, 1_000, &ctx).expect("review requested");
+    run_pass(&cfg, &projects, &deps, 14, 1_000 + A_DAY, &ctx).expect("a day later");
+    assert!(!runs_log.exists(), "no implementing agent starts without a verdict");
+    assert_eq!(sends().matches("t-aeon Spec submitted for acme/app #5").count(), 1, "{}", sends());
+
+    // A denial goes back to the agent that wrote the spec, once.
+    desk.review_deny(&repo, &issue_id, "AC1 has no test.", "aeon", 1_100 + A_DAY).expect("deny");
+    run_pass(&cfg, &projects, &deps, 14, 1_200 + A_DAY, &ctx).expect("denial sent");
+    run_pass(&cfg, &projects, &deps, 14, 1_300 + A_DAY, &ctx).expect("denial already sent");
+    assert_eq!(sends().matches("t-spec The spec you submitted for acme/app #5 was denied by aeon.").count(), 1);
+    assert!(sends().contains("AC1 has no test."), "{}", sends());
+    assert!(!runs_log.exists(), "a denied spec starts no implementing agent");
+
+    // The new revision waits for a verdict of its own.
+    desk.submit(&repo, &issue_id, "Second spec for AC1.", "deadbeef", 1_400 + A_DAY).expect("submit again");
+    run_pass(&cfg, &projects, &deps, 14, 1_500 + A_DAY, &ctx).expect("second review requested");
+    assert_eq!(sends().matches("t-aeon Spec submitted for acme/app #5").count(), 2, "{}", sends());
+
+    // The aeon's own revision is approved, so an implementing agent starts on it.
+    let revised = "Revised spec covering AC1 thoroughly.";
+    let res = desk.review_revise(&repo, &issue_id, revised, "aeon", 1_600 + A_DAY).expect("revise");
     assert!(res.check.missing_criteria.is_empty());
-
-    // Pass 2: now hands over with revised spec in the prompt AND p0 -> /code-review xhigh + aeon report line!
-    run_pass(&cfg, &projects, &deps, 14, 1_200, &ctx).expect("pass 2");
+    run_pass(&cfg, &projects, &deps, 14, 1_700 + A_DAY, &ctx).expect("hand-over");
     let runs = fs::read_to_string(&runs_log).expect("runs");
-    assert!(runs.contains("Revised spec covering AC1 thoroughly."), "{runs}");
+    assert!(runs.contains(revised), "{runs}");
     assert!(runs.contains("/code-review xhigh"), "{runs}");
-    assert!(runs.contains("Mention `@aeon`"), "{runs}");
     assert!(runs.contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{runs}");
     assert_eq!(server.requests().iter().filter(|r| r.method == "PATCH").count(), 0, "no issue body writes");
-
-    // Also verify timeout path (episode 1 not reviewed after spec_review_minutes -> hands over with log line).
-    let ledger_timeout = SqliteLedger::open_in_memory().expect("ledger");
-    let specs_timeout = MemorySpecStore::new();
-    let log_timeout = daemon_log_in(&work.path).expect("log");
-    let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
-    let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
-    let deps_timeout = DaemonDeps {
-        worktrees: &LocalWorktreeManager,
-        launcher: &launcher,
-        ledger: &ledger_timeout,
-        runtime_state: &test_swarm,
-        mirrors: &test_mirrors,
-        specs: &specs_timeout,
-        log: &log_timeout,
-        decision_model: &|_| Ok(None),
-    };
-    ledger_timeout
-        .record_effect(
-            &egregore_factory_rules::daemon::effect::Intent::claim_issue(repo.clone(), issue_id.clone(), 0)
-                .key
-                .expect("key"),
-            900,
-        )
-        .expect("claim");
-    ledger_timeout.record_fingerprint(&repo, &issue_id, &fingerprint).expect("fingerprint");
-    let desk_timeout =
-        SpecDesk { tracker: &adapter, ledger: &ledger_timeout, specs: &specs_timeout, log: &log_timeout };
-    desk_timeout.submit(&repo, &issue_id, "Timeout spec for AC1.", "deadbeef", 1_700_000_000).expect("submit timeout");
-    run_pass(&cfg, &projects, &deps_timeout, 14, 1_000, &ctx).expect("timeout pass 1 requests review");
-    run_pass(&cfg, &projects, &deps_timeout, 14, 1_900, &ctx).expect("timeout pass 2 hands over");
-    let timeout_msgs = logged_messages(&work.path).expect("log");
-    assert!(
-        timeout_msgs
-            .iter()
-            .any(|m| m
-                .contains("Handed over acme/app#5 without aeon spec review (spec review timed out after 15 minutes).")),
-        "{timeout_msgs:?}"
-    );
 }
 
 /// Whether the fake `hc` shows the aeon live before any pass launches it.
@@ -733,6 +708,7 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -749,20 +725,13 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
     pass(1_900);
     assert_eq!(watch_prompts_sent(&temp), 1, "the first watch falls due one interval after launch");
     let first = last_watch_prompt(&temp).expect("a watch prompt");
-    assert!(first.contains(&format!("since your last watch at {}", log.local_time(1_000))), "{first}");
-    assert!(first.contains(&log.path().expect("log path").display().to_string()), "{first}");
-    let msgs = logged_messages(&temp.path).expect("log");
-    assert!(msgs.iter().any(|m| m.contains("Sent aeon terminal t-aeon watch prompt 1.")), "{msgs:?}");
+    assert!(first.contains("`egregore state --new`"), "{first}");
 
     pass(1_960);
     assert_eq!(watch_prompts_sent(&temp), 1, "a watch is sent once");
 
     pass(4_600);
     assert_eq!(watch_prompts_sent(&temp), 2, "missed watches collapse into one prompt");
-    let second = last_watch_prompt(&temp).expect("a watch prompt");
-    assert!(second.contains(&format!("since your last watch at {}", log.local_time(1_900))), "{second}");
-    let msgs = logged_messages(&temp.path).expect("log");
-    assert!(msgs.iter().any(|m| m.contains("Sent aeon terminal t-aeon watch prompt 4.")), "{msgs:?}");
 }
 
 #[test]
@@ -780,6 +749,7 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -791,8 +761,62 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
 
     run_pass(&cfg, &[], &deps, 14, 50_900, &ctx).expect("one interval later");
     assert_eq!(watch_prompts_sent(&temp), 1);
-    let msgs = logged_messages(&temp.path).expect("log");
-    assert!(msgs.iter().any(|m| m.contains("Sent aeon terminal t-aeon watch prompt 1.")), "{msgs:?}");
+}
+
+#[test]
+fn a_question_reaches_each_aeon_once_and_the_board_never() {
+    // Setup
+    let temp = TempRepo::new("aeon-question").expect("temp");
+    let launcher = watch_hc(&temp, &AeonAtStart::Live).expect("fake hc");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = daemon_log_in(&temp.path).expect("log");
+    let swarm = egregore_swarm_core::InMemorySwarmState::new();
+    let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
+    let store = MemorySpecStore::new();
+    let question = OpenRequest {
+        id: "q-3".to_owned(),
+        agent: "42-ldthmrgp".to_owned(),
+        asked_at: 1_000,
+        kind: RequestKind::Question(AskedQuestion {
+            repo: "acme/app".to_owned(),
+            issue: "#42".to_owned(),
+            question: "Which pull requests count as external?".to_owned(),
+            why: "The criterion does not say.".to_owned(),
+            with: AnswerFrom::Aeon,
+        }),
+    };
+    store.set_open_requests(vec![question]).expect("question");
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        runtime_state: &swarm,
+        mirrors: &mirrors,
+        specs: &store,
+        board: &store,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 600\n").expect("cfg");
+    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+
+    // Execute
+    for now in [1_000, 1_060, 9_000] {
+        run_pass(&cfg, &[], &deps, 14, now, &ctx).expect("pass");
+    }
+    let sent = fs::read_to_string(temp.path.join("sends.log")).expect("sends");
+    let restarted =
+        fs::read_to_string(temp.path.join("terminals.json")).expect("terminals").replace("t-aeon", "t-next");
+    fs::write(temp.path.join("terminals.json"), restarted).expect("another aeon");
+    run_pass(&cfg, &[], &deps, 14, 9_060, &ctx).expect("pass");
+
+    // Assert
+    assert_eq!(sent.matches("Question q-3 from 42-ldthmrgp on acme/app #42").count(), 1, "{sent}");
+    let sent = fs::read_to_string(temp.path.join("sends.log")).expect("sends");
+    assert_eq!(sent.matches("Question q-3").count(), 2, "an aeon that starts later hears it too: {sent}");
+    let messages = logged_messages(&temp.path).expect("log");
+    let told = "q-3 told: aeon (a question from 42-ldthmrgp)";
+    assert!(messages.iter().any(|message| message == told), "{messages:?}");
 }
 
 #[test]
@@ -810,6 +834,7 @@ fn without_an_aeon_table_no_watch_prompt_is_sent() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -842,10 +867,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         ),
     )
     .expect("fake hc");
-    let launcher = support::fake_hc_launcher_with(
-        &temp.path.join("fake_hc.sh"),
-        support::TestHarnessBuilder::default().with_machine_under(&temp.path),
-    );
+    let launcher = support::fake_hc_launcher(&temp.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -857,6 +879,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };

@@ -18,29 +18,29 @@ pub mod ids;
 pub mod log;
 pub mod rank_weights;
 pub mod sigil;
+pub mod spec_review;
 pub mod swarm;
 pub mod time;
 pub mod usage_limit;
 pub mod wire;
 pub mod xdg;
 
-pub use egregore_contracts_gen::{
-    common_capnp, divining_capnp, factory_capnp, ipc_capnp, oneironautics_capnp, swarm_capnp,
-};
+pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, swarm_capnp};
 pub use email::{DigestEmail, EmailSender};
 pub use error::{Error, Result};
 pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure};
 pub use identity::operator_name;
 pub use ids::{AgentId, BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
 pub use log::{LogBlock, LogRecord, LogTone, StructuredLog};
+pub use spec_review::{SpecReview, SpecRuling, SpecVerdict};
 pub use swarm::{
     AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ActivityMark, AeonLaunchSpec, AgentCounts, AgentLaunchSpec,
     Checkout, Controller, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME, DaemonPollingState, EnvironmentBundle,
     FINGERPRINT_LABEL, HARNESS_LABEL, HarnessCommandBuilder, HarnessLauncher, HeldMessage, LEGACY_AEON_TERMINAL_NAME,
     LEGACY_DEMIURGE_ROLE_VALUE, LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager,
     REPO_LABEL, STAGE_LABEL, SleepInhibitor, Slept, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo,
-    WORKTREE_LABEL, WorkRef, WorktreeManager, advance_activity, is_aeon_terminal, is_busy_status, is_daemon_terminal,
-    is_known_status,
+    WORKTREE_LABEL, WorkRef, WorktreeManager, advance_activity, board_name, is_aeon_terminal, is_busy_status,
+    is_daemon_terminal, is_known_status,
 };
 pub use usage_limit::UsageLimit;
 pub use xdg::xdg_path;

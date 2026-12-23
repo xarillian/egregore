@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 
 use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::daemon_log::{LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, RepoId};
@@ -17,7 +18,7 @@ use egregore_factory_workflows::resolve::ResolveDesk;
 use egregore_swarm_runtime::git::current_branch;
 
 use crate::issue_command::IssueCommand;
-use crate::wiring::build_tracker;
+use crate::wiring::{build_tracker, now_epoch_secs};
 
 #[derive(Subcommand)]
 pub(crate) enum IssueAction {
@@ -111,8 +112,9 @@ fn handle_resolve(args: ResolveArgs) -> Result<ExitCode> {
     let IssueCommand { root, repo, issue, tracker, ledger, log, .. } =
         IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
     let branch = current_branch(&root)?;
-    let log_adapter = egregore_factory_rules::daemon_log::StructuredDaemonLog::new(&log);
-    let desk = ResolveDesk { tracker: tracker.as_ref(), ledger: &ledger, log: &log_adapter };
+    let file_log = StructuredDaemonLog::new(&log);
+    let ledger_log = LedgerLog::new(&ledger, &file_log, now_epoch_secs());
+    let desk = ResolveDesk { tracker: tracker.as_ref(), ledger: &ledger, log: &ledger_log };
 
     desk.resolve(&repo, &issue, &branch, &comment)?;
     writeln!(io::stdout().lock(), "Stop here: {issue} is closed as already solved.")?;

@@ -1,19 +1,19 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::{Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess};
 use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
-use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose};
+use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose, SpecDenial, SpecReturn};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
-    STAGE_LABEL, SourceFailure, WorldDiff, WorldSnapshot, WorldView,
+    STAGE_LABEL, SourceFailure, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
-    ActivityMark, Checkout, CiFailure, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
-    TerminalActivity, TerminalInfo, UsageLimit,
+    ActivityMark, Checkout, CiFailure, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest, OpenRequest, RepoId,
+    RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 const NOW: u64 = 1_000_000;
@@ -58,7 +58,6 @@ impl Scene {
         let project = ProjectWorld {
             repo: repo(),
             spec_enabled: true,
-            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
             ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Off,
@@ -124,6 +123,23 @@ impl Scene {
     fn spec_agent(state: &str) -> Self {
         let mut scene = Self::agent("spec", (ISSUE_LABEL, "#21"), state);
         scene.ledger.unspecced.insert((repo(), IssueId::GitHub(21)), 0);
+        scene
+    }
+
+    /// A spec agent told that revision 1 of its spec was denied.
+    fn denied_spec_agent(state: &str) -> Self {
+        let mut scene = Self::agent("spec", (ISSUE_LABEL, "#21"), state);
+        let ruling =
+            SpecRuling { verdict: SpecVerdict::Denied, by: "aeon".to_owned(), reason: "No tests.".to_owned(), at: 0 };
+        let denial =
+            SpecDenial { repo: repo(), issue_id: IssueId::GitHub(21), episode: 0, revision: 1, ruling: ruling.clone() };
+        let spec = SubmittedSpec {
+            episode: 0,
+            revision: 1,
+            review: SpecReview::Ruled(ruling),
+            delivered: BTreeSet::from([denial.key(SpecReturn::Message)]),
+        };
+        scene.ledger.awaiting_handover.insert((repo(), IssueId::GitHub(21)), spec);
         scene
     }
 
@@ -286,6 +302,27 @@ fn a_spec_agent_idle_past_its_window_with_no_spec_is_nudged_to_submit_one() {
 }
 
 #[test]
+fn a_spec_agent_that_rests_on_a_denied_spec_is_nudged_once_it_was_told() {
+    // Setup
+    let told = Scene::denied_spec_agent("idle");
+    let mut untold = Scene::denied_spec_agent("idle");
+    for spec in untold.ledger.awaiting_handover.values_mut() {
+        spec.delivered.clear();
+    }
+
+    // Execute
+    let intents = told.intents();
+    let before_the_denial_arrives = untold.intents();
+
+    // Assert
+    let (message, notice) = nudge(&intents).expect("one nudge");
+    assert_eq!(notice.stall, Stall::DeniedSpec { episode: 0, revision: 1 });
+    assert!(message.contains("with no new spec since revision 1 was denied"), "{message}");
+    assert!(message.contains("`egregore spec submit 21 --file <path>`"), "{message}");
+    assert!(before_the_denial_arrives.is_empty(), "{before_the_denial_arrives:?}");
+}
+
+#[test]
 fn a_spec_agent_a_minute_short_of_its_window_is_left_alone_and_one_at_its_window_is_nudged() {
     let short = Scene::spec_agent("idle").quiet_for(29);
     let at_window = Scene::spec_agent("idle").quiet_for(30);
@@ -316,10 +353,6 @@ fn an_implementing_agent_idle_past_its_window_without_a_pull_request_is_nudged_t
     assert_eq!(notice.stall, Stall::NoPullRequest);
     assert!(message.contains("open the pull request"), "{message}");
     assert!(!message.contains("{{"), "{message}");
-    assert_eq!(
-        notice.summary(),
-        "Nudged implementing agent t-agent on acme/app#21: idle 31m with no open pull request."
-    );
     assert!(Scene::implementing_agent("error").quiet_for(29).intents().is_empty());
 }
 
@@ -501,7 +534,6 @@ fn the_report_names_the_stall_its_session_the_nudge_the_branch_and_the_pull_requ
     let report = stop(&intents).expect("one stop");
 
     let comment = report.issue_comment();
-    let line = report.summary("<nudged>");
 
     assert!(comment.starts_with("Egregore stopped the implementing agent on this issue"), "{comment}");
     for part in [
@@ -516,27 +548,19 @@ fn the_report_names_the_stall_its_session_the_nudge_the_branch_and_the_pull_requ
     ] {
         assert!(comment.contains(part), "{part} in {comment}");
     }
-    assert_eq!(
-        line,
-        "Stopped implementing agent t-agent on acme/app#21 and released the issue: working 31m on the same status \
-         \"Running tests\" in claude --permission-mode auto, nudged at <nudged>; last commit abc1234 on \
-         egregore/issue-21; no pull request."
-    );
 }
 
 #[test]
-fn a_stopped_repair_agent_releases_no_issue_and_names_its_pull_request() {
+fn a_stopped_repair_agent_releases_no_issue() {
+    // Setup
     let scene = Scene::repair_agent("idle").nudged("red CI at sha-47", 40);
+
+    // Execute
     let intents = scene.intents();
+
+    // Assert
     let report = stop(&intents).expect("one stop");
-
-    let line = report.summary("<nudged>");
-
-    assert!(line.starts_with("Stopped CI repair agent t-agent on acme/app pull request #47: idle 31m"), "{line}");
-    assert!(
-        line.ends_with("pull request #47, CI failed in https://ci.example/runs/47, review triage not posted."),
-        "{line}"
-    );
+    assert_eq!(report.observation.claimed_issue(), None);
 }
 
 #[test]
@@ -587,4 +611,51 @@ fn an_agent_paused_with_no_rest_time_records_no_pause() {
     let intents = scene.intents();
 
     assert!(intents.iter().all(|intent| recorded_pause(intent).is_none()), "{intents:?}");
+}
+
+#[test]
+fn an_agent_that_waits_for_an_answer_or_has_yet_to_hear_it_is_never_stalled() {
+    // Setup
+    let request = |agent: &str| OpenRequest {
+        id: "thr-7".to_owned(),
+        agent: agent.to_owned(),
+        asked_at: minutes_ago(300),
+        kind: RequestKind::Approval { title: "Approve changes to 1 file".to_owned() },
+    };
+    let mut asking = Scene::implementing_agent("idle").quiet_for(300);
+    asking.ledger.open_requests = vec![request("another"), request("agent")];
+    let mut unheard = Scene::implementing_agent("idle").quiet_for(300);
+    let letter = Letter {
+        id: "thr-7 verdict".to_owned(),
+        subject: "thr-7".to_owned(),
+        about: "approved by xarillian".to_owned(),
+        text: "Go on.".to_owned(),
+    };
+    unheard.ledger.letters.insert("agent".to_owned(), vec![letter]);
+    let mut others_question = Scene::implementing_agent("idle").quiet_for(300);
+    others_question.ledger.open_requests = vec![request("another")];
+
+    // Execute
+    let verdicts = [&asking, &unheard, &others_question].map(Scene::verdict);
+
+    // Assert
+    assert_eq!(
+        verdicts,
+        [Some(Verdict::Waiting), Some(Verdict::Waiting), Some(Verdict::Stalled(Stall::NoPullRequest))]
+    );
+}
+
+#[test]
+fn a_spec_agent_told_about_an_earlier_revision_is_not_expected_to_act_on_the_latest() {
+    // Setup
+    let mut scene = Scene::denied_spec_agent("idle").quiet_for(300);
+    for spec in scene.ledger.awaiting_handover.values_mut() {
+        spec.revision = 2;
+    }
+
+    // Execute
+    let verdict = scene.verdict();
+
+    // Assert
+    assert_eq!(verdict, Some(Verdict::Waiting));
 }

@@ -11,18 +11,18 @@ tags: [egregore/divining]
 | Crate | Path | Responsibility |
 |---|---|---|
 | `egregore-divining-domain` | `divining/domain` | Boards, threads, messages, attachment payloads, verdicts, reactions, specs, engagement events, and `RankWeights` |
-| `egregore-divining-rank` | `divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights` |
+| `egregore-divining-rank` | `divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights`, and `learn_weights`, which derives new weights from engagement events |
 | `egregore-divining-store` | `divining/store` | SQLite WAL persistence in `egregore.db`, `thread_search` FTS5 index, checkpoints, and legacy migrator |
 | `egregore-divining-server` | `divining/server` | Cap'n Proto RPC server implementing `DiviningService` and attenuated capabilities |
 | `egregore-divining-bridge` | `divining/bridge` | Herdr focus or peek notifications. See [[Divining bridges]] |
 
 ## Database tables
 
-`divining/store` shares `$XDG_DATA_HOME/egregore/egregore.db` with `factory/ledger` using WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, and `foreign_keys = ON`. The `schema_migrations(component, version, applied_at)` table tracks component versions (`divining` version 1 for base tables, version 2 for `thread_search`).
+`divining/store` shares `$XDG_DATA_HOME/egregore/egregore.db` with `factory/ledger` using WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, and `foreign_keys = ON`. The `schema_migrations(component, version, applied_at)` table tracks component versions (component `divining`).
 
 | Table | Purpose |
 |---|---|
-| `specs` | Versioned factory issue specs indexed by `(repo, issue, episode, revision DESC)` |
+| `specs` | Versioned factory issue specs indexed by `(repo, issue, episode, revision DESC)`, each with its verdict, who gave it, why, and when |
 | `boards` | Named boards (for example per-project boards and `general`) |
 | `threads` | Top-level posts with `status` (`open`, `resolved`, `archived`) and `urgency` (`normal`, `blocking`, `urgent`) |
 | `messages` | Nested comment tree linked by `parent_message_id` |
@@ -31,13 +31,13 @@ tags: [egregore/divining]
 | `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history |
-| `weight_proposals` | Pending, approved, and rejected `RankWeights` proposals submitted through `RankWeightProposer` |
+| `weight_proposals` | Pending, approved, and rejected `RankWeights` proposals learned from `attention_log` |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, `dismiss`, and `snooze` on either a thread or a message, with foreign-key checks |
 | `bridge_cursors` | Where each bridge has read up to. The operator bridge keeps the creation time of the last thread it announced |
 | `attention_log` | Append-only engagement stream with monotonic `seq` and a `high_frequency` flag |
 | `operator_reads` | When the operator last opened, replied to, posted, or recorded a verdict on each thread. A thread is unread while its `last_activity_at` is later |
-| `attention_checkpoints` | Per-consumer `last_seq` watermark for safe retention pruning |
-| `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark for durable verdict delivery |
+| `questions` | Questions servitors asked the aeon, with the work, why they ask, the thread that carries the question to the operator, and the answer. See [[divine#Questions]] |
+| `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark. The approval writer keeps its place here |
 | `schema_migrations` | Shared per-component schema version table |
 
 ## Tags
@@ -51,11 +51,11 @@ The board sets `approval` itself on every thread that carries a `file_request`, 
 Structured attachments replace separate legacy queues:
 
 - `file_request`: requested file paths and reasons. Accepted verdicts are `approve` and `refuse`.
-- `spec_draft`: repository, issue, episode, `spec_id`, revision, and commit SHA pointing into `specs`. Accepted verdicts are `approve` and `revise`.
+- `spec_draft`: repository, issue, episode, `spec_id`, revision, and commit SHA pointing into `specs`. `approve` approves the revision, `refuse` denies it and needs a note, and `revise` records that the operator saved and approved an edited revision. See [[Spec review gate]].
 - `poll`: question, `why_now`, options, and recommendation. Accepted verdict is `choice` with the chosen option.
 - `note`: status update, snag context, or recorded conversational outcome. Accepted verdict is `ack`.
 
-`ThreadSubscription` supports cursor-based replay (`eventsSince`, `subscribeSince`, and `unresolvedVerdictsSince`) plus checkpoint acknowledgment (`ackVerdicts`), so `factory` and `swarm` do not miss replies or verdicts across pauses or restarts. `divining` never calls `hc` to wake an agent.
+`ThreadSubscription` supports cursor-based replay (`eventsSince`, `subscribeSince`, and `unresolvedVerdictsSince`) plus checkpoint acknowledgment (`ackVerdicts`). The approval writer follows it, so an approval is written even when the daemon was down when the operator gave it. Agents hear board news from the daemon's passes. See [[Divining bridges#News for agents]].
 
 ## Ranked feed
 
@@ -80,7 +80,7 @@ Default weights in `divining/domain/src/weights.rs`:
 | `dismiss_penalty` | `120.0` | Subtracted when dismissed |
 | `snooze_penalty` | `60.0` | Subtracted when snoozed |
 
-`oneironautics` reads the attention log through `AttentionLogReader` and submits damped updates through `RankWeightProposer`. Active weights change only when the operator approves a proposal through `egregore board proposals approve <id>` or `FeedViewer::resolveProposal`. See [[Dreaming and salience]].
+The daemon learns new weights from the attention log and proposes them. Active weights change only when the operator approves a proposal through `egregore divine proposals approve <id>` or `FeedViewer::resolveProposal`. See [[Learning from attention]].
 
 ## Attention log
 
@@ -89,7 +89,7 @@ Default weights in `divining/domain/src/weights.rs`:
 - High-frequency (buffered in `interface/` and flushed every 3 seconds, at 64 events, or on panel switch and exit): `feed_impression`, `scroll_skip`, and `dwell_sample`.
 - Immediate (sent right away): `thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, and `thread_snoozed`.
 
-`DiviningStore::prune_high_frequency_attention` deletes `high_frequency = 1` rows older than the cutoff only up to the minimum `last_seq` across all rows in `attention_checkpoints`. If no consumer checkpoint exists, it deletes nothing.
+`DiviningStore::prune_high_frequency_attention` deletes `high_frequency = 1` rows older than 30 days. The daemon runs it once a day.
 
 ## Full-text search and `websearch()`
 
@@ -120,8 +120,8 @@ FTS5 has no standalone negation. A side of an `or` that only excludes terms is d
 ## See also
 
 - [[Divining bridges]]
-- [[board]]
+- [[divine]]
 - [[Capabilities and IPC]]
 - [[Daemon interface]]
-- [[Dreaming and salience]]
+- [[Learning from attention]]
 - [[SQLite ledger]]

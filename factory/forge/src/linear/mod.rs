@@ -469,7 +469,7 @@ impl LinearAdapter {
                 return Err(Error::Tracker(format!("Linear GraphQL failed with HTTP {status}: {body}")));
             }
 
-            let envelope: crate::http::GraphQlEnvelope<Resp> = response
+            let envelope: crate::http::GraphQlEnvelope = response
                 .body_mut()
                 .read_json()
                 .map_err(|err| Error::Tracker(format!("invalid Linear GraphQL JSON: {err}")))?;

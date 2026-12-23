@@ -8,7 +8,7 @@ use egregore_factory_rules::daemon::reconciler::VerdictNotice;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::{DaemonEvent, QueueStep};
 use egregore_factory_rules::ports::{
-    Approval, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, MergeBasis, RepoId, Stage,
+    Approval, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, MergeBasis, RepoId, Stage, WaitObservation,
 };
 
 use super::{Applied, Executor, Outcome, PassSummary, attempt};
@@ -22,6 +22,7 @@ impl Executor<'_> {
         head_sha: &str,
         method: MergeMethod,
         basis: MergeBasis,
+        summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         match attempt("merge pull request", project.forge.merge_pull_request(pr_number, head_sha, method))? {
@@ -30,7 +31,7 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::PullRequestMerged { repo, pr_number, head_sha, method, basis, default_branch })?;
                 Ok(Applied::Done)
             }
-            HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::Merge),
+            HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::Merge, summary),
         }
     }
 
@@ -43,6 +44,7 @@ impl Executor<'_> {
         head_sha: &str,
         default_tip: &str,
         prior_approval: Approval,
+        summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         match attempt("update pull request branch", project.forge.update_pull_request_branch(pr_number, head_sha))? {
@@ -59,7 +61,7 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::BranchUpdated { repo, pr_number, head_sha, default_branch, default_tip })?;
                 Ok(Applied::Done)
             }
-            HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::BranchUpdate),
+            HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::BranchUpdate, summary),
         }
     }
 
@@ -97,8 +99,16 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
-    pub(super) fn defer(&self, repo: &RepoId, pr_number: u64, head_sha: &str, step: QueueStep) -> Outcome<Applied> {
-        self.log(&DaemonEvent::MergeDeferred { repo, pr_number, head_sha, step })?;
+    pub(super) fn defer(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        head_sha: &str,
+        step: QueueStep,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let reason = format!("its branch moved past {head_sha} before the {}", step.describe());
+        summary.other_waits.push((repo.clone(), WaitObservation { work: format!("PR {pr_number}"), reason }));
         Ok(Applied::Deferred)
     }
 
@@ -148,7 +158,8 @@ impl Executor<'_> {
     ) -> Outcome<Applied> {
         let entry = (repo.clone(), held.clone());
         if !summary.held_messages.contains(&entry) {
-            self.log(&DaemonEvent::MessageHeld { repo, held })?;
+            let wait = WaitObservation { work: held.about.clone(), reason: held.reason.clone() };
+            summary.other_waits.push((repo.clone(), wait));
             summary.held_messages.push(entry);
         }
         Ok(Applied::Done)
@@ -226,7 +237,7 @@ impl Executor<'_> {
     }
 
     /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and a failing one leaves the
-    /// queue, since triage moved it to Backlog.
+    /// queue and frees the slot planned for it.
     pub(super) fn triage_issue(
         &self,
         repo: &RepoId,
@@ -243,16 +254,22 @@ impl Executor<'_> {
         }
         let published = publish_judgement(project.tracker, &judgement, repo, Some(self.deps.ledger));
         let outcome = attempt("triage issue", published)?;
-        match outcome {
-            IssueTriageOutcome::Ready => overlay.pass_triage(repo, issue_id),
-            IssueTriageOutcome::NotReady(_) => overlay.send_back(repo, issue_id),
-        }
+        let applied = match outcome {
+            IssueTriageOutcome::Ready => {
+                overlay.pass_triage(repo, issue_id);
+                Applied::Done
+            }
+            IssueTriageOutcome::NotReady(_) => {
+                overlay.send_back(repo, issue_id);
+                Applied::SentBack
+            }
+        };
         self.log(&DaemonEvent::IssueTriaged {
             repo,
             issue_id,
             outcome: &outcome,
             on_fail: project.config.triage.on_fail,
         })?;
-        Ok(Applied::Done)
+        Ok(applied)
     }
 }

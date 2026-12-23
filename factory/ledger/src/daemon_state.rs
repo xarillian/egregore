@@ -1,6 +1,6 @@
 use rusqlite::{OptionalExtension as _, params};
 
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{Approval, BranchUpdate, DaemonPollingState, RepoId, StackedBase};
 
@@ -148,27 +148,6 @@ impl SqliteLedger {
         .collect()
     }
 
-    pub(crate) fn do_effects_of_kind(&self, kind: EffectKind) -> Result<Vec<RecordedEffect>> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT subject, event, applied_at FROM daemon_actions WHERE kind = ?1
-                 ORDER BY applied_at ASC, subject ASC, event ASC",
-            )
-            .db()?;
-        let rows = stmt
-            .query_map(params![effect_kind_label(kind)], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-            })
-            .db()?;
-        let mut effects = Vec::new();
-        for row in rows {
-            let (subject, event, applied_at) = row.db()?;
-            effects.push(RecordedEffect { subject, event, applied_at: sql_to_epoch(applied_at)? });
-        }
-        Ok(effects)
-    }
-
     pub(crate) fn load_daemon_polling_state(&self) -> Result<DaemonPollingState> {
         let polling: Option<i64> =
             self.conn.query_row("SELECT polling FROM daemon_state WHERE id = 1", [], |r| r.get(0)).optional().db()?;
@@ -201,6 +180,7 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
     match kind {
         EffectKind::AeonLaunch => "aeon-launch",
         EffectKind::AeonWatch => "aeon-watch",
+        EffectKind::BoardMail => "board-mail",
         EffectKind::BranchUpdateNotice => "branch-update-notice",
         EffectKind::Claim => "claim",
         EffectKind::Comment => "comment",
@@ -217,6 +197,7 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::Repair => "repair",
         EffectKind::Return => "return",
         EffectKind::SpecReviewRequest => "spec-review-request",
+        EffectKind::SpecReturn => "spec-return",
         EffectKind::Stack => "stack",
         EffectKind::Stop => "stop",
         EffectKind::TriageDispatch => "triage-dispatch",

@@ -31,39 +31,9 @@ impl StallNotice {
             ],
         )
     }
-
-    /// Returns the daemon log line for the nudge.
-    #[must_use]
-    pub fn summary(&self) -> String {
-        let Self { observation, stall, .. } = self;
-        format!(
-            "Nudged {} {} on {}: {}.",
-            role(observation.agent.stage),
-            observation.agent.terminal,
-            work_ref(&observation.agent),
-            stall.describe(observation)
-        )
-    }
 }
 
 impl StallReport {
-    /// Returns the daemon log line for the stop, naming the nudge time as `nudged_at` gives it.
-    #[must_use]
-    pub fn summary(&self, nudged_at: &str) -> String {
-        let Self { observation, stall, .. } = self;
-        let released = if observation.claimed_issue().is_some() { " and released the issue" } else { "" };
-        format!(
-            "Stopped {} {} on {}{released}: {}, nudged at {nudged_at}; {}; {}.",
-            role(observation.agent.stage),
-            observation.agent.terminal,
-            work_ref(&observation.agent),
-            stall.describe(observation),
-            branch_head(observation).map_or_else(|| "no checkout".to_owned(), |head| format!("last commit {head}")),
-            open_pull_request(observation)
-                .map_or_else(|| "no pull request".to_owned(), |pr| format!("pull request {pr}")),
-        )
-    }
-
     /// Returns the Markdown comment the daemon leaves on the issue it releases.
     #[must_use]
     pub fn issue_comment(&self) -> String {
@@ -100,6 +70,9 @@ impl Stall {
         let quiet = format_duration(observation.quiet_secs());
         match self {
             Self::NoSpec { episode } => format!("{state} {quiet} with no spec submitted for claim episode {episode}"),
+            Self::DeniedSpec { revision, .. } => {
+                format!("{state} {quiet} with no new spec since revision {revision} was denied")
+            }
             Self::NoPullRequest => format!("{state} {quiet} with no open pull request"),
             Self::RedCi { pr_number, head_sha } => {
                 format!("{state} {quiet} while CI still fails on pull request #{pr_number} at {head_sha}")
@@ -176,7 +149,7 @@ fn last_seen(observation: &Observation, stall: &Stall) -> String {
 
 fn next_step(observation: &Observation, stall: &Stall) -> String {
     match stall {
-        Stall::NoSpec { .. } => {
+        Stall::NoSpec { .. } | Stall::DeniedSpec { .. } => {
             let issue = match &observation.agent.work {
                 Work::Issue(issue) => issue.trim_start_matches('#'),
                 Work::PullRequest(_) => "",

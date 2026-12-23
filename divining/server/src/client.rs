@@ -7,17 +7,17 @@ use egregore_contracts::error::Result;
 use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
 use egregore_contracts::wire::{write_cursor, write_seq, write_thread_id};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, AuthorRole, Message, NewEngagementEvent, NewReply, NewSpec, NewThread, NewVerdict,
-    ProposalDecision, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadFilter,
-    ThreadSummary, WeightProposal,
+    Answer, AttachmentId, AttachmentVerdict, AuthorRole, Message, NewEngagementEvent, NewQuestion, NewReply, NewSpec,
+    NewThread, NewVerdict, ProposalDecision, Question, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail,
+    ThreadEvent, ThreadFilter, ThreadSummary, WeightProposal,
 };
 use egregore_divining_rank::RankedThread;
 use tokio::sync::mpsc;
 
 use crate::wire::{
-    list_len, read_detail, read_event, read_message, read_proposal, read_ranked, read_spec, read_summary, read_verdict,
-    to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_list, write_new_engagement, write_new_spec,
-    write_new_thread_request, write_texts,
+    list_len, read_detail, read_event, read_message, read_proposal, read_question, read_ranked, read_spec,
+    read_summary, read_verdict, to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_list,
+    write_new_engagement, write_new_spec, write_new_thread_request, write_texts,
 };
 
 /// Requests a `BoardPoster` capability and posts a new thread.
@@ -145,6 +145,54 @@ pub async fn rpc_reply(service: &dc::divining_service::Client, reply: &NewReply)
     req.get().set_created_at(reply.created_at);
     let resp = req.send().promise.await?;
     read_message(resp.get()?.get_message()?)
+}
+
+/// Asks the aeon a question about `issue` in `repo` through a servitor's own socket.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails, including on a socket that is not a servitor's.
+pub async fn rpc_ask(service: &dc::divining_service::Client, asked: &NewQuestion) -> Result<Question> {
+    let desk = service.question_desk_request().send().promise.await?.get()?.get_desk()?;
+    let mut req = desk.ask_request();
+    req.get().set_repo(&asked.repo);
+    req.get().set_issue(&asked.issue);
+    req.get().set_question(&asked.question);
+    req.get().set_why(&asked.why);
+    req.get().set_at(asked.at);
+    let resp = req.send().promise.await?;
+    read_question(resp.get()?.get_question()?)
+}
+
+/// Answers question `id` with `answer`. Through the aeon's socket the answer comes from the aeon, whoever it names.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails, including when the question has an answer already.
+pub async fn rpc_answer_question(
+    service: &dc::divining_service::Client,
+    id: &str,
+    answer: &Answer,
+) -> Result<Question> {
+    let desk = service.question_desk_request().send().promise.await?.get()?.get_desk()?;
+    let mut req = desk.answer_request();
+    req.get().set_id(id);
+    req.get().set_actor_id(&answer.by);
+    req.get().set_text(&answer.text);
+    req.get().set_at(answer.at);
+    let resp = req.send().promise.await?;
+    read_question(resp.get()?.get_question()?)
+}
+
+/// Lists the questions the socket may read, oldest first: a servitor's own, or every one.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] or [`egregore_contracts::Error::Validation`] if the RPC fails.
+pub async fn rpc_questions(service: &dc::divining_service::Client) -> Result<Vec<Question>> {
+    let desk = service.question_desk_request().send().promise.await?.get()?.get_desk()?;
+    let resp = desk.list_request().send().promise.await?;
+    resp.get()?.get_questions()?.iter().map(read_question).collect()
 }
 
 /// Requests a `BoardPoster` capability with verdict permission and submits a verdict.

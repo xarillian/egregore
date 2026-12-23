@@ -212,6 +212,7 @@ impl Factory {
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -405,9 +406,7 @@ fn red_pr_messages_the_done_agent_carrying_its_fingerprint_once_and_respects_att
 
     let messages = factory.log_messages()?;
     assert!(
-        messages
-            .iter()
-            .any(|m| m == &format!("Told terminal t22 that CI failed on acme/app pull request #22 in {RUN_URL}.")),
+        messages.iter().any(|m| m == &format!("PR 22 told: terminal t22 (CI failed in {RUN_URL}) [app]")),
         "{messages:?}"
     );
 
@@ -508,8 +507,8 @@ fn an_agent_that_stopped_on_an_error_keeps_its_work_so_no_second_agent_starts_be
     assert_eq!(factory.sends()?, Vec::<String>::new());
     assert_eq!(factory.launches()?, Vec::<String>::new());
     let messages = factory.log_messages()?;
-    let waiting = "Waiting: CI repair for pull request #32 on acme/app: agent t-err carries its fingerprint and stopped \
-                   on an error. Close it to free the work.";
+    let waiting = "CI repair for pull request #32 wait: agent t-err carries its fingerprint and stopped on an error. \
+                   Close it to free the work [app]";
     assert!(messages.iter().any(|m| m == waiting), "{messages:?}");
     Ok(())
 }
@@ -621,7 +620,7 @@ fn failed_job_log_fetch_falls_back_to_run_url_and_logs_one_line() -> TestResult 
     assert!(!prompt.contains("Failed job logs"), "{prompt}");
     assert!(!prompt.contains("{{failed_job_logs}}"), "{prompt}");
     let log_errors: Vec<_> =
-        factory.log_messages()?.into_iter().filter(|m| m.starts_with("read CI job logs failed for acme/app")).collect();
+        factory.log_messages()?.into_iter().filter(|m| m.starts_with("read CI job logs fault:")).collect();
     assert_eq!(log_errors.len(), 1, "{log_errors:?}");
     Ok(())
 }

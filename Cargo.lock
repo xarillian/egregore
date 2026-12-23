@@ -667,8 +667,10 @@ version = "0.1.0"
 dependencies = [
  "egregore-contracts",
  "egregore-factory-graph",
+ "egregore-factory-ledger",
  "egregore-factory-rules",
  "serde_json",
+ "serde_yaml_ng",
 ]
 
 [[package]]
@@ -739,7 +741,6 @@ dependencies = [
  "egregore-swarm-server",
  "egregore-test-support",
  "jiff",
- "oneironautics",
  "rusqlite",
  "serde_json",
  "serde_yaml_ng",
@@ -1408,20 +1409,15 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 name = "oneironautics"
 version = "0.1.0"
 dependencies = [
- "capnp",
- "capnp-rpc",
  "clap",
  "egregore-betterleaks",
  "egregore-contracts",
  "egregore-fulltext",
  "egregore-harness-adapters",
  "egregore-harness-core",
- "egregore-ipc",
  "egregore-test-support",
  "rusqlite",
- "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]

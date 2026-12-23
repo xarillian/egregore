@@ -117,3 +117,25 @@ fn a_fingerprint_written_into_a_worktree_reads_back_and_stays_out_of_its_files()
     assert_eq!(LocalWorktreeManager.read_fingerprint(&pushed.repo.path)?, None, "the main checkout carries none");
     Ok(())
 }
+
+#[test]
+fn a_worktree_whose_directory_was_deleted_is_not_listed_and_opens_again() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-deleted")?;
+    let issue = || LocalWorktreeManager.open_or_reuse(&pushed.repo.path, "main", "issue-9", "egregore/issue-9");
+    let deleted = [pushed.open()?, issue()?];
+    for worktree in &deleted {
+        std::fs::remove_dir_all(worktree)?;
+    }
+
+    // Execute
+    let listed = LocalWorktreeManager.list_managed(&pushed.repo.path)?;
+    let reopened = [pushed.open()?, issue()?];
+
+    // Assert
+    assert_eq!(listed, []);
+    assert_eq!(reopened, deleted);
+    assert_eq!(git_in(&reopened[0], &["rev-parse", "HEAD"])?, pushed.head);
+    assert_eq!(LocalWorktreeManager.list_managed(&pushed.repo.path)?.len(), 2);
+    Ok(())
+}

@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use clap::Args;
 
-use egregore_contracts::LogRecord;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::{LogBlock, LogRecord};
 use egregore_factory_rules::error::Result;
 use egregore_swarm_server::{rpc_recent_logs, rpc_request_shutdown};
 
@@ -57,7 +57,8 @@ pub(crate) fn handle_log(args: &DaemonLogArgs) -> Result<ExitCode> {
     let (limit, follow) = (args.limit, args.follow);
     let read = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let records = rpc_recent_logs(&service, 0, u32::MAX).await?;
-        print_records(records.iter().skip(records.len().saturating_sub(limit)))?;
+        let lines: Vec<&LogRecord> = records.iter().filter(|record| is_line(record)).collect();
+        print_records(lines.iter().skip(lines.len().saturating_sub(limit)).copied())?;
         if follow {
             follow_from(&service, newest_seq(&records, 0)).await?;
         }
@@ -78,9 +79,14 @@ async fn follow_from(service: &sc::swarm_service::Client, mut after: u64) -> io:
         let Ok(more) = rpc_recent_logs(service, after, u32::MAX).await else {
             return writeln!(io::stdout().lock(), "The daemon stopped.");
         };
-        print_records(more.iter())?;
+        print_records(more.iter().filter(|record| is_line(record)))?;
         after = newest_seq(&more, after);
     }
+}
+
+/// Returns whether `record` is a line of the log rather than the start or end of a pass.
+fn is_line(record: &LogRecord) -> bool {
+    record.block == LogBlock::None
 }
 
 /// Prints `records` one per line.

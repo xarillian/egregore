@@ -94,22 +94,16 @@ pub const PROMPTS: &[Prompt] = &[
         "Asks for a spec, submitted or sent back as blocked"
     ),
     prompt!(
+        "factory/workflows/src/prompts/denied_spec_section.md",
+        Reader::Roles(SPEC),
+        "In the spec prompt, when the spec was denied and its writer is gone",
+        "Hands over the denied spec, who denied it, and why"
+    ),
+    prompt!(
         "factory/workflows/src/prompts/spec_landing.md",
         Reader::Roles(SPEC),
         "In the spec prompt",
         "Says where a submitted spec is stored"
-    ),
-    prompt!(
-        "factory/workflows/src/prompts/reporting_section.md",
-        Reader::Roles(SERVITORS),
-        "In the kickoff and spec prompts, while an aeon is running",
-        "Adds the heading over the aeon report instruction"
-    ),
-    prompt!(
-        "factory/workflows/src/prompts/aeon_report_instruction.md",
-        Reader::Roles(SERVITORS),
-        "In launch prompts, while an aeon is running",
-        "Says when to mention the aeon"
     ),
     prompt!(
         "factory/workflows/src/prompts/ci_repair_prompt.md",
@@ -184,6 +178,12 @@ pub const PROMPTS: &[Prompt] = &[
         "Tells the agent that its base is gone"
     ),
     prompt!(
+        "factory/rules/src/daemon/prompts/spec_denied_message.md",
+        Reader::Roles(SPEC),
+        "A spec is denied while its spec agent still runs",
+        "Gives the reason and asks for a new revision"
+    ),
+    prompt!(
         "factory/rules/src/daemon/stall/prompts/nudge.md",
         Reader::Roles(SERVITORS),
         "The stall watch finds an agent that stopped making progress",
@@ -223,13 +223,19 @@ pub const PROMPTS: &[Prompt] = &[
         "factory/workflows/src/prompts/aeon_watch_prompt.md",
         Reader::Roles(AEON),
         "The daemon asks the aeon for a watch pass",
-        "Points the aeon at the log and board activity since its last watch"
+        "Points the aeon at what changed since its last watch"
     ),
     prompt!(
         "factory/rules/src/daemon/prompts/spec_review_request_message.md",
         Reader::Roles(AEON),
         "A spec agent submits a spec for review",
         "Asks the aeon to approve the spec or send it back"
+    ),
+    prompt!(
+        "factory/rules/src/daemon/prompts/question_message.md",
+        Reader::Roles(AEON),
+        "A servitor asks the aeon a question",
+        "Asks the aeon to answer it or to put it before the operator"
     ),
     prompt!(
         "harness/env/src/environment/prompts/herdr_instructions.md",
@@ -241,13 +247,7 @@ pub const PROMPTS: &[Prompt] = &[
         "oneironautics/src/prompts/MEMORY_INSTRUCTIONS.md",
         Reader::MemorySessions,
         "The `memory context` hook runs at session start",
-        "Explains how to query the memory log and save notes"
-    ),
-    prompt!(
-        "oneironautics/src/prompts/NOTES_PREAMBLE.md",
-        Reader::MemorySessions,
-        "After the memory instructions, when there are notes to show",
-        "Warns that earlier notes may be out of date"
+        "Explains how to search the memory log"
     ),
     prompt!(
         "factory/classify/src/prompts/classify_prompt.md",

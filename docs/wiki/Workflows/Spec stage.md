@@ -7,8 +7,9 @@ tags: [egregore/workflows]
 A project opts in with `[spec] enabled = true` in its manifest. Without the table, or with `enabled = false`, dispatch launches implementing agents directly.
 
 1. Dispatch claims a ready issue and launches a spec agent in the issue's worktree, labeled `egregore.stage=spec`. The spec agent reads the issue and the code, and writes no code.
-2. The spec agent runs `egregore spec submit <issue> --file <path>`. The command stores the spec body as a versioned row in the `divining` `specs` table inside `egregore.db` (keyed by repository, issue, claim episode, and revision), posts a `spec_draft` thread on the project's board, and leaves the issue description untouched.
-3. Once the spec agent goes idle or done, the spec handover reconciler closes its terminal and launches an implementing agent in the same worktree, labeled `egregore.stage=implement` and carrying the spec agent's [[Fingerprints|fingerprint]]. It waits while the issue has no stored fingerprint or another live agent carries it. The kickoff prompt includes the latest spec body from `egregore.db` in a `## Spec` section ahead of the issue description. The handover's effect key names the claim episode, so each episode hands over once across daemon restarts.
+2. The spec agent runs `egregore spec submit <issue> --file <path>`. The command stores the spec body as a versioned row in the `divining` `specs` table inside `egregore.db` (keyed by repository, issue, claim episode, and revision) and leaves the issue description untouched.
+3. The aeon or the operator approves or denies the spec. A denied spec goes back to its spec agent with the reason, for a new revision. See [[Spec review gate]].
+4. Once the spec is approved and the spec agent is idle or done, the spec handover reconciler closes its terminal and launches an implementing agent in the same worktree, labeled `egregore.stage=implement` and carrying the spec agent's [[Fingerprints|fingerprint]]. It waits while the issue has no stored fingerprint or another live agent carries it. The kickoff prompt includes the latest spec body from `egregore.db` in a `## Spec` section ahead of the issue description. The handover's effect key names the claim episode, so each episode hands over once across daemon restarts.
 
 ## What a spec holds
 
@@ -23,7 +24,9 @@ Both the spec prompt and the implementing agent's kickoff prompt state that the 
 
 ## Reviewing and revising specs
 
-When `[aeon]` is configured, spec hand-over gates on review before launching the implementing agent. The aeon runs `egregore spec review <issue> --approve` or `--revise <file>`, or the maintainer reviews the `spec_draft` attachment in `Panel::Board` inside the [[Daemon interface]]. Pressing `e` fetches the spec body over `FeedViewer::getSpec`, opens a temporary file in `$EDITOR`, and saves the updated revision back via `FeedViewer::reviseSpec`. See [[Spec review gate]].
+An implementing agent starts only on an approved spec, and a spec has no time limit. The aeon rules on it with `egregore spec review`, or sends it to the operator with `egregore divine post --spec`. Without an `[aeon]` table, every spec goes to the operator. See [[Spec review gate]].
+
+The operator rules on a spec from `Panel::Board` in the [[Daemon interface]]. Pressing `e` there fetches the spec body over `FeedViewer::getSpec`, opens a temporary file in `$EDITOR`, and saves the edited revision through `FeedViewer::reviseSpec`, which approves it.
 
 An agent that cannot write a spec runs `egregore spec submit --blocked` instead, which sends the issue back to the maintainer. A spec agent that stops without doing either is a stall. See [[Stall watch]].
 

@@ -239,6 +239,27 @@ struct NewSpecRequest {
   createdAt @6 :UInt64;
 }
 
+struct Question {
+  id @0 :Text;
+  at @1 :UInt64;
+  agent @2 :Text;
+  repo @3 :Text;
+  issue @4 :Text;
+  question @5 :Text;
+  why @6 :Text;
+  threadId @7 :Text; # empty until the aeon puts the question before the operator
+  answer :union {
+    none @8 :Void;
+    given @9 :Answer;
+  }
+}
+
+struct Answer {
+  text @0 :Text;
+  by @1 :Text;
+  at @2 :UInt64;
+}
+
 interface ThreadEventSink {
   onEvent @0 (event :ThreadEvent) -> (ack :Common.StreamAck);
 }
@@ -261,6 +282,12 @@ interface BoardReader {
   rankedFeed @6 (boardId :Text, includeResolved :Bool, nowEpochSecs :UInt64) -> (threads :List(RankedThread));
 }
 
+interface QuestionDesk {
+  ask @0 (repo :Text, issue :Text, question :Text, why :Text, at :UInt64) -> (question :Question);
+  answer @1 (id :Text, actorId :Text, text :Text, at :UInt64) -> (question :Question);
+  list @2 () -> (questions :List(Question));
+}
+
 interface ThreadSubscription {
   eventsSince @0 (cursor :Common.Cursor, limit :UInt32) -> (events :List(ThreadEvent));
   subscribeSince @1 (cursor :Common.Cursor, sink :ThreadEventSink) -> ();
@@ -281,22 +308,10 @@ interface FeedViewer {
   reviseSpec @9 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, body :Text, note :Text, resolvedAt :UInt64) -> (spec :SpecRecord, resolved :AttachmentVerdict);
 }
 
-interface AttentionLogReader {
-  readSince @0 (cursor :Common.Cursor, limit :UInt32) -> (events :List(EngagementEvent));
-  ackCheckpoint @1 (consumer :Text, seq :Common.Seq) -> ();
-  getThreadMetadata @2 (threadId :Common.ThreadId) -> (summary :ThreadSummary);
-}
-
-interface RankWeightProposer {
-  activeWeights @0 () -> (weights :RankWeights);
-  proposeWeights @1 (proposerId :Text, weights :RankWeights, rationale :Text, basedOnSeq :Common.Seq, createdAt :UInt64) -> (proposal :WeightProposal);
-}
-
 interface DiviningService {
   boardReader @0 () -> (reader :BoardReader);
   boardPoster @1 (agentId :Text, boardScope :Text, allowVerdicts :Bool) -> (poster :BoardPoster);
   threadSubscription @2 (allowedThreads :List(Text)) -> (subscription :ThreadSubscription);
   feedViewer @3 () -> (viewer :FeedViewer);
-  attentionLogReader @4 () -> (reader :AttentionLogReader);
-  rankWeightProposer @5 () -> (proposer :RankWeightProposer);
+  questionDesk @4 () -> (desk :QuestionDesk);
 }

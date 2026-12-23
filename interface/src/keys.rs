@@ -18,7 +18,7 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         Prompt::ConfirmStop if interrupt || key.code == KeyCode::Char('q') => return Some(Action::Stop),
         Prompt::ConfirmStop => return Some(Action::Cancel),
         _ if interrupt => return Some(Action::AskStop),
-        Prompt::Writing(_) => return writing(key.code),
+        Prompt::Writing(_) | Prompt::Denying(_) => return writing(key.code),
         Prompt::None => {}
     }
     if model.phase != Phase::Running {
@@ -140,7 +140,7 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
                 vec![("y", "approve"), ("n", "refuse"), ("t", "reply"), ("esc", "back")]
             }
             Some(BoardAttachmentKind::SpecDraft { .. }) => {
-                vec![("y", "approve"), ("e", "revise"), ("t", "reply"), ("esc", "back")]
+                vec![("y", "approve"), ("n", "deny"), ("e", "revise"), ("t", "reply"), ("esc", "back")]
             }
             _ => vec![("t", "reply"), ("↑↓", "scroll"), ("d", "dismiss"), ("u", "up"), ("esc", "back")],
         },
@@ -468,6 +468,7 @@ mod tests {
             body: String::new(),
         })));
         assert!(hints(&model).iter().any(|(k, _)| *k == "e"));
+        assert!(hints(&model).contains(&("n", "deny")));
 
         model.open_thread = Some(make_detail(None));
         assert!(hints(&model).iter().any(|(k, _)| *k == "u"));
