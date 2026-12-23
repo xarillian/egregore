@@ -69,7 +69,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
         &checkout.path,
         &PullRequestDraft {
             title: "Good PR".into(),
-            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         },
@@ -109,7 +109,7 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
         &checkout.path,
         &PullRequestDraft {
             title: "Good PR".into(),
-            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         },

@@ -39,7 +39,7 @@ Every subcommand except `migrate` selects its transport in this order:
 
 ## Questions
 
-A servitor asks when it cannot meet an acceptance criterion or a `Decided` item as written, or when two readings of the issue would build different things. It makes implementation, tooling, and verification choices itself, and documents the non-obvious ones in the pull request description. It lists any changed criterion under `## Differences from the issue`.
+A servitor asks when it cannot meet an acceptance criterion or a `Decided` item as written, or when two readings of the issue would build different things. It makes implementation, tooling, and verification choices itself, and documents the non-obvious ones in the pull request description. It lists any changed criterion under `## Divergences`.
 
 1. The servitor runs `egregore divine ask` and ends its turn. Its run reads `blocked` in [[state]], and the [[Stall watch]] leaves it alone.
 2. The daemon types the question into the aeon's session. It repeats the question each time the `stall_minutes` of the servitor's harness pass without an answer.

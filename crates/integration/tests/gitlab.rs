@@ -252,7 +252,7 @@ backend = "none"
         &repo.path,
         &PullRequestDraft {
             title: "Add GitLab sync".into(),
-            body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/issue-5".into(),
             base_branch: "main".into(),
         },

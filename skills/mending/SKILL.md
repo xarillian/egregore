@@ -15,10 +15,11 @@ Default to recording. Workarounds hide broken setups. Log first, work around sec
 - Repository docs (`AGENTS.md`, `CLAUDE.md`, project specs, or a skill) give a stale path, flag, or API signature.
 - The host environment shows an unexpected OS, shell, `PATH`, or sandbox quirk.
 - A tool the work needs is missing: `command not found`, not installed, or installed but not on `PATH`. Record it even when you can install it or work without it.
+- A command, subcommand, flag, or path you guessed does not exist, even when the error names the right one. The guess shows what the tool should accept or what the instructions should have said.
 - The user corrects an approach that contradicted written instructions, or you find a noticeably cleaner workflow for a recurring task.
 
 **Do not record:**
-- Typos in a filename or command you typed.
+- Misspellings of a command or filename you already knew.
 - Expected failures while developing a new feature or test.
 - Secrets, tokens, passwords, or private environment values. Redact them before recording.
 

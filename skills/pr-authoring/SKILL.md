@@ -7,13 +7,13 @@ description: Use when creating or editing a PR.
 
 ## First steps
 
-Before opening a pull request (a merge request on GitLab), run the project's verification command (for example `cargo xtask check` or `cargo test`) until every check passes. For changes with concurrency or timing sensitivity, run the test suite multiple times to catch flakes and run relevant benchmarks after tests pass. Fix regressions in tests, lints, and hooks, and note any benchmark regressions in the pull request description. Run a comment sweep to ensure comments follow `AGENTS.md`, `humanize`, and `humanize-technical`.
+Before opening a pull request (or a merge request on GitLab), run the project's verification command (for example `cargo xtask check`) until every check passes. For changes with concurrency or timing sensitivity, run the test suite multiple times to catch flakes and run relevant benchmarks after tests pass. Fix regressions in tests, lints, and hooks, and note any benchmark regressions in the pull request description. Run a comment sweep to ensure comments follow `AGENTS.md`, `humanize`, and `humanize-technical`. Then, run a sweep to ensure the code also follows these standards. Finally, run mutation testing on the diff to ensure that tests fail when the code is changed.
 
 ## Authoring
 
 - Derive the pull request title from the linked issue.
 - Link the issue in the pull request body using `Closes #<number>` (or `Closes <KEY-123>` for key-based trackers, or `Fixes ...`).
-- The tracked issue is authoritative. Review triage holds a pull request that departs from it in substance, whether or not `## Differences from the issue` declares the departure.
+- The tracked issue is authoritative. Review triage holds a pull request that departs from it in substance, whether or not `## Divergences` declares the departure.
 - Apply `humanize` and `humanize-technical` to the description.
 - Do not write pull requests in first person.
 - Review triage holds (`Requires maintainer review: Classifier held diff`, `max_diff_lines`, and decision-model context limits) route the pull request to the maintainer. Never split, trim, compress, restack, or revert in-scope work to clear a classifier or size hold. Fix code only when a verdict names a failing lint or fixed-rule failure.
@@ -21,19 +21,20 @@ Before opening a pull request (a merge request on GitLab), run the project's ver
 Template:
 
 ```markdown
-Closes #<number>
+Closes <<key>>
 
 # Description
-[Brief summary of the change and why it exists]
+<<A brief summary for human consumption. Target audience is a tired engineer who is working in an agentic way and may not have the full context or history of the change.>>
 
-## Differences from the issue
-[Behavior the change adds that no acceptance criterion asks for, and any criterion changed or dropped through `egregore divine ask`, each with why; "None." when there is none]
+## Divergences
+<<Behaviour the change adds that no acceptance criterion asked for.>>
+<<Include why any criteria was changed or dropped in this section.>>
 
 # Testing
 ## Suite
-[Notes on added tests and commands run]
+<<Notes on added tests and commands run>>
 ## Benchmarks
-[Notes on benchmarks run, or "Not applicable."]
+<<Notes on benchmarks run, or "Not applicable.">>
 
 # Reversion
 [Steps to revert the change, or confirm reverting the merge commit is sufficient]
@@ -41,13 +42,13 @@ Closes #<number>
 # Detail Log
 
 <details>
-  <summary>[Short tagline summarizing the change]</summary>
+  <summary><<Short tagline summarizing the change>></summary>
 
   # Detail
-  [Full technical description kept in sync with the summary above]
+  <<Full technical description of the change.>>
 
   # Changelog
-  [Detailed list of file and behavior changes]
+  <<Detailed list of file and behavior changes>>
 </details>
 ```
 

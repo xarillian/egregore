@@ -4,8 +4,8 @@ Decisions are local to this issue and do not carry over across issues. Make impl
 
 A change departs from an acceptance criterion when the operator, reading only the acceptance criteria and `## Decided`, would be surprised by what the software does. If only the code would surprise them, it does not depart.
 
-- **Ask first.** Changing or dropping an acceptance criterion or `## Decided` item (because it cannot be met as written or you would meet it another way), or resolving a genuine product or behavioral ambiguity where guessing wrong builds the wrong thing. Once answered, list any change under `## Differences from the issue` in the pull request description.
-- **Build and document without asking.** Unavoidable behavior beyond the acceptance criteria. Avoid adding scope. When the change requires it, build it and list it under `## Differences from the issue` so review triage holds it for the maintainer.
+- **Ask first.** Changing or dropping an acceptance criterion or `## Decided` item (because it cannot be met as written or you would meet it another way), or resolving a genuine product or behavioral ambiguity where guessing wrong builds the wrong thing. Once answered, list any change under `## Divergences` in the pull request description.
+- **Build and document without asking.** Unavoidable behavior beyond the acceptance criteria. Avoid adding scope. When the change requires it, build it and list it under `## Divergences` so review triage holds it for the maintainer.
 - **Decide yourself.** Names, file layout, helpers, a path other than the spec's, tests, wording, or refactors that preserve behavior.
 
 To ask a question, run `egregore divine ask "<question>" --why "<text>"`. Put the choices you see in the question. Set `--why` to the comment, diff hunk, or failure forcing the question now, and to what you cannot do without the answer. Never ask what the issue, `## Decided`, or spec already answer. The question goes to the aeon, which answers it or puts it before the operator. Finish any unrelated part of the work, then end your turn.
