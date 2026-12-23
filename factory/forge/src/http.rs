@@ -87,27 +87,48 @@ pub fn error_body(response: &mut Response) -> String {
 }
 
 /// The envelope a GraphQL API wraps every answer in.
+///
+/// `data` stays untyped until the errors are read, since an API answers a field it refuses with both an error and a null
+/// that `T` may not allow.
 #[derive(Debug, Deserialize)]
-pub(crate) struct GraphQlEnvelope<T> {
-    data: Option<T>,
+pub(crate) struct GraphQlEnvelope {
+    data: Option<serde_json::Value>,
     errors: Option<Vec<GraphQlError>>,
 }
 
 #[derive(Debug, Deserialize)]
 struct GraphQlError {
     message: String,
+    path: Option<Vec<serde_json::Value>>,
 }
 
-impl<T> GraphQlEnvelope<T> {
-    /// Returns the answer's data, or the errors `api` reported through `to_error`.
-    pub(crate) fn into_data(self, api: &str, to_error: fn(String) -> Error) -> Result<T> {
+impl GraphQlError {
+    fn field(&self) -> Option<String> {
+        let names: Vec<&str> = self.path.as_ref()?.iter().filter_map(serde_json::Value::as_str).collect();
+        (!names.is_empty()).then(|| names.join("."))
+    }
+}
+
+impl GraphQlEnvelope {
+    /// Returns the answer's data, or the errors `api` reported through `to_error`, each distinct one once.
+    pub(crate) fn into_data<T: DeserializeOwned>(self, api: &str, to_error: fn(String) -> Error) -> Result<T> {
         if let Some(errors) = self.errors
             && !errors.is_empty()
         {
-            let joined: Vec<String> = errors.into_iter().map(|e| e.message).collect();
-            return Err(to_error(format!("{api} errors: {}", joined.join("; "))));
+            let mut described: Vec<String> = Vec::new();
+            for error in errors {
+                let text = match error.field() {
+                    Some(field) => format!("{} (reading {field})", error.message),
+                    None => error.message,
+                };
+                if !described.contains(&text) {
+                    described.push(text);
+                }
+            }
+            return Err(to_error(format!("{api} errors: {}", described.join("; "))));
         }
-        self.data.ok_or_else(|| to_error(format!("{api} response had no `data` field")))
+        let data = self.data.ok_or_else(|| to_error(format!("{api} response had no `data` field")))?;
+        serde_json::from_value(data).map_err(|err| to_error(format!("{api} data has an unexpected shape: {err}")))
     }
 }
 
@@ -337,20 +358,43 @@ mod tests {
     #[test]
     fn graphql_errors_win_over_data_and_a_missing_data_field_is_an_error() {
         // Setup
-        let failed: GraphQlEnvelope<u8> =
+        let failed: GraphQlEnvelope =
             serde_json::from_str(r#"{"data": 1, "errors": [{"message": "a"}, {"message": "b"}]}"#).expect("failed");
-        let empty: GraphQlEnvelope<u8> = serde_json::from_str(r#"{"errors": []}"#).expect("empty");
-        let answered: GraphQlEnvelope<u8> = serde_json::from_str(r#"{"data": 1}"#).expect("answered");
+        let empty: GraphQlEnvelope = serde_json::from_str(r#"{"errors": []}"#).expect("empty");
+        let answered: GraphQlEnvelope = serde_json::from_str(r#"{"data": 1}"#).expect("answered");
 
         // Execute
-        let failed = failed.into_data("GraphQL", Error::Forge);
-        let empty = empty.into_data("GraphQL", Error::Forge);
-        let answered = answered.into_data("GraphQL", Error::Forge);
+        let failed = failed.into_data::<u8>("GraphQL", Error::Forge);
+        let empty = empty.into_data::<u8>("GraphQL", Error::Forge);
+        let answered = answered.into_data::<u8>("GraphQL", Error::Forge);
 
         // Assert
         assert!(matches!(failed, Err(Error::Forge(message)) if message == "GraphQL errors: a; b"));
         assert!(matches!(empty, Err(Error::Forge(message)) if message == "GraphQL response had no `data` field"));
         assert_eq!(answered.expect("data"), 1);
+    }
+
+    #[test]
+    fn a_refused_graphql_field_is_reported_once_by_name_instead_of_as_an_unexpected_null() {
+        // Setup
+        let refused: GraphQlEnvelope = serde_json::from_value(serde_json::json!({
+            "data": { "suites": [null, null] },
+            "errors": [
+                { "message": "Resource not accessible by integration", "path": ["commit", "suites", 0] },
+                { "message": "Resource not accessible by integration", "path": ["commit", "suites", 1] },
+            ],
+        }))
+        .expect("refused");
+
+        // Execute
+        let refused = refused.into_data::<std::collections::BTreeMap<String, Vec<u8>>>("GraphQL", Error::Forge);
+
+        // Assert
+        assert!(matches!(
+            refused,
+            Err(Error::Forge(message))
+                if message == "GraphQL errors: Resource not accessible by integration (reading commit.suites)"
+        ));
     }
 
     #[test]
