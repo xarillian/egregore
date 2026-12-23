@@ -216,6 +216,8 @@ pub(crate) struct LiveMachine {
     /// sockets that serve those commands.
     pub(crate) issue_config: Live<DaemonConfig>,
     pub(crate) bridge: Live<Option<OperatorBridge>>,
+    /// The config whose slots tell the interface when an agent can next start.
+    pub(crate) slots: Live<DaemonConfig>,
     pub(crate) strata: LiveStrata,
     /// The interface's update channel, when one runs.
     pub(crate) interface: Option<Sender<Update>>,
@@ -243,6 +245,7 @@ impl LiveMachine {
         self.credentials.replace(credentials);
         self.issue_config.replace(config.clone());
         self.bridge.replace(OperatorBridge::from_config(config.notify.as_ref()));
+        self.slots.replace(config.clone());
         if let Some(interface) = &self.interface {
             // An interface that already closed has nothing left to redraw.
             drop(interface.send(Update::Mode(mode_choice(config))));
@@ -324,6 +327,7 @@ mod tests {
                 credentials: Live::new(LocalCredentials::for_machine(Some(&config)).expect("credentials")),
                 issue_config: Live::new(config.clone()),
                 bridge: Live::new(OperatorBridge::from_config(config.notify.as_ref())),
+                slots: Live::new(config),
                 interface: Some(interface),
             };
             Self { dir, live, updates }
@@ -400,6 +404,7 @@ mod tests {
         // Assert
         let machine = fixture.live.strata.machine.current();
         assert_eq!(machine.config, parsed(changed));
+        assert_eq!(*fixture.live.slots.current(), parsed(changed));
         assert_eq!(*fixture.live.issue_config.current(), parsed(changed));
         assert!(format!("{:?}", machine.herdr).contains("kept.lock"), "the sandbox follows [sandbox]");
         assert!(fixture.live.bridge.current().is_some());
@@ -423,6 +428,7 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&machine, &fixture.live.strata.machine.current()));
         assert!(std::sync::Arc::ptr_eq(&credentials, &fixture.live.credentials.current()));
         assert!(fixture.live.bridge.current().is_none());
+        assert_eq!(*fixture.live.slots.current(), parsed(&strata("old", 1)));
         assert_eq!(*fixture.live.issue_config.current(), parsed(&strata("old", 1)));
         assert_eq!(fixture.tended(), [entry("old", 1)]);
         assert!(fixture.updates.try_recv().is_err());

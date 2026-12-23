@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::Args;
 
 use egregore_contracts::xdg::runtime_socket_path;
-use egregore_contracts::{ActivityMark, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
+use egregore_contracts::{ActivityMark, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::Result;
 use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, OwnedProject, ProjectHandle};
@@ -107,6 +107,22 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
 
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
         self.fallback.set_model_cooldown(harness, model, until_epoch_secs)
+    }
+
+    fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        self.fallback.cooldowns(now_epoch_secs)
+    }
+
+    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
+        self.fallback.set_aeon_limit(terminal, until_epoch_secs)
+    }
+
+    fn launch_stop(&self, now_epoch_secs: u64) -> Result<Option<u64>> {
+        self.fallback.launch_stop(now_epoch_secs)
+    }
+
+    fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()> {
+        self.fallback.set_launch_stop(until_epoch_secs)
     }
 }
 

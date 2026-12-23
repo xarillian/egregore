@@ -4,6 +4,7 @@ use std::path::Path;
 use egregore_contracts::{LogRecord, LogTone, StructuredLog};
 
 use super::{CleanupReason, DaemonEvent, DaemonLog as _, LedgerLog, StructuredDaemonLog};
+use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
@@ -358,6 +359,54 @@ fn a_failed_triage_run_names_its_error_its_link_and_the_status_it_left() {
         full,
         "PR 151 review triage run: failed (Error: too large. Split it., https://ci.example/5, though its status is \
          success: May merge) [app]"
+    );
+}
+
+#[test]
+fn an_aeon_pause_names_its_harness_when_known_and_when_it_ends() {
+    // Setup
+    let pause = |harness: Option<&str>| AeonPause {
+        terminal: "t-aeon".to_owned(),
+        harness: harness.map(str::to_owned),
+        limit: UsageLimit { notice: "Usage limit reached".to_owned(), resets_at: Some(1_800) },
+        rested_at: 100,
+    };
+
+    // Execute
+    let lines = [pause(Some("claude")), pause(None)]
+        .map(|pause| line(&DaemonEvent::AeonPausedAtUsageLimit { pause: &pause, cooldown_ends_at: 1_800 }));
+
+    // Assert
+    assert_eq!(
+        lines,
+        [
+            "aeon watch: paused (claude usage limit, until <1800>)",
+            "aeon watch: paused (usage limit, until <1800>, on an unknown harness, so none cools down)",
+        ]
+    );
+}
+
+#[test]
+fn a_polling_stop_names_when_agents_can_start_and_its_end_gets_its_own_line() {
+    // Setup
+    let events = [DaemonEvent::PollingStopped { until: 1_800 }, DaemonEvent::PollingRestarted];
+
+    // Execute
+    let lines = events.map(|event| (line(&event), verb_and_tone(&event)));
+
+    // Assert
+    let limit = ("limit", LogTone::Plain);
+    assert_eq!(
+        lines,
+        [
+            (
+                "Polling stopped, because every harness with slots is at its usage limit. No agents can start until \
+                 <1800>."
+                    .to_owned(),
+                limit
+            ),
+            ("Polling started again after a usage limit.".to_owned(), limit),
+        ]
     );
 }
 

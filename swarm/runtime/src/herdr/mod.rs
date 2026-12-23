@@ -17,9 +17,9 @@ use serde::de::DeserializeOwned;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
-    AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL, HarnessCommandBuilder,
-    HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming, TerminalActivity, TerminalInfo, UsageLimit,
-    WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
+    AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL,
+    HarnessCommandBuilder, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming, TerminalActivity,
+    TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -261,12 +261,13 @@ impl HerdrAdapter {
         self
     }
 
-    /// Returns the usage-limit notice on a resting agent's screen. Working agents and the aeon are not read,
-    /// which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
+    /// Returns the usage-limit notice on a resting agent's screen. Only agents and the aeon are read, and
+    /// only at rest, which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
     /// either: its reset time cannot be resolved, and the current time would move a passed reset to the next day.
     fn usage_limit_shown(&self, terminal: &TerminalInfo) -> Option<UsageLimit> {
         let builder = self.command_builder.as_deref()?;
-        if !terminal.labels.contains_key(HARNESS_LABEL) || is_busy_status(&terminal.status_state) {
+        let is_agent = terminal.labels.contains_key(HARNESS_LABEL) || is_aeon_terminal(terminal);
+        if !is_agent || is_busy_status(&terminal.status_state) {
             return None;
         }
         let rested_at = terminal.activity.status_since_epoch_secs?;
@@ -407,6 +408,8 @@ impl HarnessLauncher for HerdrAdapter {
         cmd.args([
             "--label",
             &format!("{AEON_ROLE_LABEL}={AEON_ROLE_VALUE}"),
+            "--label",
+            &format!("{AEON_HARNESS_LABEL}={}", spec.harness),
             "--label",
             &format!("egregore.title={}", spec.name),
         ]);

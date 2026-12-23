@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{
-    ActivityMark, AgentCounts, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone, TerminalActivity,
-    TerminalInfo, UsageLimit,
+    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone,
+    TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 /// Returns `len` as the length of a Cap'n Proto list, which counts in `u32`.
@@ -213,6 +213,20 @@ pub(crate) fn read_held_message(reader: sc::held_message_record::Reader<'_>) -> 
         },
         reader.get_held_at(),
     ))
+}
+
+pub(crate) fn write_cooldown(mut builder: sc::cooldown::Builder<'_>, cooldown: &Cooldown) {
+    builder.set_harness(&cooldown.harness);
+    if let Some(model) = &cooldown.model {
+        builder.set_has_model(true);
+        builder.set_model(model);
+    }
+    builder.set_until(cooldown.until);
+}
+
+pub(crate) fn read_cooldown(reader: sc::cooldown::Reader<'_>) -> capnp::Result<Cooldown> {
+    let model = if reader.get_has_model() { Some(reader.get_model()?.to_string()?) } else { None };
+    Ok(Cooldown { harness: reader.get_harness()?.to_string()?, model, until: reader.get_until() })
 }
 
 pub(crate) fn write_agent_counts(mut builder: sc::agent_counts::Builder<'_>, counts: &AgentCounts) {
