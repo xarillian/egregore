@@ -669,6 +669,7 @@ dependencies = [
  "egregore-factory-graph",
  "egregore-factory-rules",
  "serde_json",
+ "serde_yaml_ng",
 ]
 
 [[package]]
