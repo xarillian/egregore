@@ -959,3 +959,94 @@ fn next_comments_cursor(
     let advanced = previous.map_or(now, |cursor| cursor.max(now));
     Some(view.pending_comment_floor(&project.repo).map_or(advanced, |floor| advanced.min(floor)))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egregore_factory_rules::config::ProjectConfig;
+    use egregore_factory_rules::daemon::effect::RecordedEffect;
+    use egregore_factory_rules::daemon::world::{HARNESS_LABEL, ISSUE_LABEL, REPO_LABEL, STAGE_LABEL};
+    use egregore_factory_rules::ports::TerminalActivity;
+
+    use super::super::fakes::{CaptureLog, CountingLauncher, LoopLedger, NoopRuntime, NoopWorktrees, TestSpecStore};
+    use super::*;
+
+    const LABELS: [(&str, &str); 4] =
+        [(HARNESS_LABEL, "claude"), (REPO_LABEL, "acme/app"), (STAGE_LABEL, "implement"), (ISSUE_LABEL, "#21")];
+
+    fn terminal(labels: &[(&str, &str)]) -> TerminalInfo {
+        TerminalInfo {
+            address: "term-1".to_owned(),
+            name: None,
+            cwd: PathBuf::from("/wt"),
+            status_state: "idle".to_owned(),
+            labels: labels.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    fn agent_subject() -> String {
+        LabelledAgent::read(&terminal(&LABELS)).expect("labelled agent").stall_subject()
+    }
+
+    fn recorded(kind: EffectKind, subject: &str, event: &str, applied_at: u64) -> (EffectKind, RecordedEffect) {
+        (kind, RecordedEffect { subject: subject.to_owned(), event: event.to_owned(), applied_at })
+    }
+
+    /// Runs `load` against a ledger holding `effects`, for one labelled agent and one terminal without labels.
+    fn loaded<T>(
+        effects: Vec<(EffectKind, RecordedEffect)>,
+        load: impl FnOnce(&DaemonDeps<'_>, &[TerminalInfo]) -> Result<T>,
+    ) -> T {
+        let deps = DaemonDeps {
+            worktrees: &NoopWorktrees,
+            launcher: &CountingLauncher::default(),
+            ledger: &LoopLedger::with_effects(effects),
+            runtime_state: &NoopRuntime,
+            mirrors: &NoopRuntime,
+            specs: &TestSpecStore,
+            log: &CaptureLog::default(),
+            decision_model: &|_: &ProjectConfig| Ok(None),
+        };
+        load(&deps, &[terminal(&LABELS), terminal(&[])]).expect("load")
+    }
+
+    #[test]
+    fn nudges_load_with_their_time_under_the_agent_and_event() {
+        // Setup
+        let subject = agent_subject();
+        let effects = vec![
+            recorded(EffectKind::Nudge, &subject, "no pull request", 100),
+            recorded(EffectKind::Nudge, "another agent", "no pull request", 200),
+            recorded(EffectKind::UsageLimit, &subject, "until 500, resting since 400", 300),
+        ];
+
+        // Execute
+        let nudges = loaded(effects, load_nudges);
+
+        // Assert
+        assert_eq!(nudges, BTreeMap::from([((subject, "no pull request".to_owned()), 100)]));
+    }
+
+    #[test]
+    fn usage_limit_pauses_load_under_their_agent_without_events_that_lack_a_time() {
+        // Setup
+        let subject = agent_subject();
+        let effects = vec![
+            recorded(EffectKind::UsageLimit, &subject, "until 500, resting since 400", 410),
+            recorded(EffectKind::UsageLimit, &subject, "no reset time, resting since 600", 610),
+            recorded(EffectKind::UsageLimit, &subject, "until 900, resting since 800", 810),
+            recorded(EffectKind::UsageLimit, "another agent", "until 700, resting since 650", 660),
+            recorded(EffectKind::Nudge, &subject, "until 300, resting since 200", 210),
+        ];
+
+        // Execute
+        let pauses = loaded(effects, load_usage_limit_pauses);
+
+        // Assert
+        let expected =
+            vec![RecordedPause { resets_at: 500, rested_at: 400 }, RecordedPause { resets_at: 900, rested_at: 800 }];
+        assert_eq!(pauses, BTreeMap::from([(subject, expected)]));
+    }
+}
