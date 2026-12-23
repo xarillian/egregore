@@ -348,3 +348,33 @@ fn read_disk_cache(path: &Path) -> Option<CachedInstallationToken> {
     let raw = fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::AppInfoResponse;
+
+    #[test]
+    fn the_settings_page_follows_the_kind_of_owner() -> serde_json::Result<()> {
+        // Setup
+        let app = |owner: Value| serde_json::from_value::<AppInfoResponse>(json!({ "slug": "bot", "owner": owner }));
+        let organization = app(json!({ "login": "coven", "type": "Organization" }))?;
+        let user = app(json!({ "login": "ada", "type": "User" }))?;
+        let enterprise = app(json!({ "slug": "megacorp" }))?;
+
+        // Execute
+        let pages = [organization.settings_page(), user.settings_page(), enterprise.settings_page()];
+
+        // Assert
+        assert_eq!(
+            pages,
+            [
+                "https://github.com/organizations/coven/settings/apps/bot/permissions",
+                "https://github.com/settings/apps/bot/permissions",
+                "Developer settings > GitHub Apps > bot > Permissions & events",
+            ]
+        );
+        Ok(())
+    }
+}
