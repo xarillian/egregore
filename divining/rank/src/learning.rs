@@ -448,4 +448,84 @@ mod tests {
         assert!(!steady.contains("recency"), "{steady}");
         assert!(slow.contains("recency_half_life_secs") && !slow.contains("recency_weight"), "{slow}");
     }
+
+    #[test]
+    fn a_habit_counts_only_once_it_passes_its_share() {
+        // Setup
+        let threads = BTreeMap::from([thread("t", "alice", Urgency::Normal)]);
+        let shares = [
+            (EngagementKind::ScrollSkip, 9, 11, "skip_penalty"),
+            (EngagementKind::ThreadOpened, 3, 2, "open_boost"),
+            (EngagementKind::ThreadDismissed, 2, 6, "dismiss_penalty"),
+            (EngagementKind::ThreadSnoozed, 1, 4, "snooze_penalty"),
+        ];
+        let habit = |kind, times, others| {
+            let mut events = engage("t", 7_200, &vec![kind; times]);
+            events.extend(engage("t", 7_200, &vec![EngagementKind::ReactionSet; others]));
+            changes(&RankWeights::default(), &events, &threads)
+        };
+
+        // Execute
+        let learned = shares
+            .map(|(kind, times, others, weight)| (weight, habit(kind, times, others), habit(kind, times + 1, others)));
+
+        // Assert
+        for (weight, at_its_share, past_it) in learned {
+            assert_eq!(at_its_share, None, "{weight}");
+            assert!(past_it.is_some_and(|rationale| rationale.contains(weight)), "{weight}");
+        }
+    }
+
+    #[test]
+    fn every_way_of_turning_away_from_urgent_threads_lowers_their_weight() {
+        // Setup
+        let threads = BTreeMap::from([thread("t", "alice", Urgency::Urgent)]);
+        let turning_away = [EngagementKind::ScrollSkip, EngagementKind::ThreadDismissed, EngagementKind::ThreadSnoozed];
+
+        // Execute
+        let learned = turning_away
+            .map(|kind| changes(&RankWeights::default(), &engage("t", 60, &[kind; 5]), &threads).expect("a proposal"));
+
+        // Assert
+        for rationale in learned {
+            assert!(rationale.contains("urgency_urgent 75.00->67.50"), "{rationale}");
+        }
+    }
+
+    #[test]
+    fn an_urgency_moves_only_when_the_operator_clearly_leans_one_way() {
+        // Setup
+        let threads = BTreeMap::from([thread("t", "alice", Urgency::Urgent)]);
+        let mix = |welcomed, skipped, dismissed, snoozed| {
+            let mut events = engage("t", 60, &vec![EngagementKind::ReactionSet; welcomed]);
+            events.extend(engage("t", 60, &vec![EngagementKind::ScrollSkip; skipped]));
+            events.extend(engage("t", 60, &vec![EngagementKind::ThreadDismissed; dismissed]));
+            events.extend(engage("t", 60, &vec![EngagementKind::ThreadSnoozed; snoozed]));
+            changes(&RankWeights::default(), &events, &threads)
+        };
+
+        // Execute
+        let welcomed_65_percent = mix(13, 7, 0, 0);
+        let welcomed_35_percent = mix(7, 4, 5, 4);
+
+        // Assert
+        assert_eq!(welcomed_65_percent, None);
+        assert_eq!(welcomed_35_percent, None);
+    }
+
+    #[test]
+    fn the_usual_answer_delay_is_the_middle_one() {
+        // Setup
+        let threads = BTreeMap::from([thread("t", "alice", Urgency::Normal)]);
+        let events: Vec<EngagementEvent> = [20, 20_000, 10, 20_000, 20_000]
+            .into_iter()
+            .flat_map(|delay| engage("t", delay, &[EngagementKind::ReplySent]))
+            .collect();
+
+        // Execute
+        let learned = changes(&RankWeights::default(), &events, &threads).expect("a proposal");
+
+        // Assert
+        assert!(learned.contains("recency_half_life_secs 21600.00->23760.00"), "{learned}");
+    }
 }

@@ -174,6 +174,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reply_and_its_tool_call_are_events_and_the_thinking_is_not() {
+        // Setup
+        let record = serde_json::json!({
+            "step_index": 7,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-17T10:00:00Z",
+            "thinking": "hmm",
+            "content": "on it",
+            "tool_calls": [{ "name": "Bash", "args": { "command": "ls" } }]
+        });
+
+        // Execute
+        let events = events(&record);
+
+        // Assert
+        let logged: Vec<(&str, Option<&str>, Option<&str>, &str)> = events
+            .iter()
+            .map(|e| (e.kind.as_str(), e.tool.as_deref(), e.call_id.as_deref(), e.content.as_str()))
+            .collect();
+        assert_eq!(
+            logged,
+            [("assistant", None, None, "on it"), ("tool_call", Some("Bash"), Some("8"), r#"{"command":"ls"}"#)]
+        );
+    }
+
+    #[test]
     fn usage_reads_planner_step_with_no_cache_write() {
         // Setup
         let record = serde_json::json!({

@@ -225,12 +225,15 @@ mod tests {
         // Setup
         let mut conn = log_with(0);
         let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n";
+        let long = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000) SELECT COUNT(*) AS n FROM n";
 
         // Execute
+        let in_time = run_query(&mut conn, long);
         let stopped = run_query_within(&mut conn, endless, Duration::from_millis(20));
         let after = run_query(&mut conn, "SELECT 1 AS one");
 
         // Assert
+        assert_eq!(in_time.expect("well within the limit").rows[0]["n"], json!(50_000));
         assert!(stopped.expect_err("too long").to_string().contains("stopped after"));
         assert_eq!(after.expect("the guard is gone").rows[0]["one"], json!(1));
     }

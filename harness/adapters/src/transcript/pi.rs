@@ -139,6 +139,33 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_and_its_tool_call_are_events_and_the_thinking_is_not() {
+        // Setup
+        let record = serde_json::json!({
+            "type": "message",
+            "timestamp": "2026-12-17T10:00:00Z",
+            "message": { "role": "assistant", "content": [
+                { "type": "thinking", "thinking": "hmm" },
+                { "type": "text", "text": "on it" },
+                { "type": "toolCall", "id": "8", "name": "Bash", "arguments": { "command": "ls" } }
+            ] }
+        });
+
+        // Execute
+        let events = events(&record);
+
+        // Assert
+        let logged: Vec<(&str, Option<&str>, Option<&str>, &str)> = events
+            .iter()
+            .map(|e| (e.kind.as_str(), e.tool.as_deref(), e.call_id.as_deref(), e.content.as_str()))
+            .collect();
+        assert_eq!(
+            logged,
+            [("assistant", None, None, "on it"), ("tool_call", Some("Bash"), Some("8"), r#"{"command":"ls"}"#)]
+        );
+    }
+
+    #[test]
     fn usage_maps_pi_cache_fields() {
         // Setup
         let record = assistant_message(Some("c1ace1f6"));
