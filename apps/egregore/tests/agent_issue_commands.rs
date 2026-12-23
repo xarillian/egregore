@@ -5,12 +5,10 @@ mod isolated;
 
 use std::error::Error;
 use std::fs;
-use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::io;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +21,7 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::ports::{IssueId, LedgerStore as _, RepoId, Resolution};
 use egregore_ipc::rpc::connect_uds;
+use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use egregore_test_support::{temp_socket_dir, write_executable};
 use tokio::task::LocalSet;
 
@@ -31,49 +30,18 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const AGENT: &str = "ldthmrgp";
 const BRANCH: &str = "egregore/issue-7";
 
-/// A request the tracker got: its method, path, and body.
-type Requests = Arc<Mutex<Vec<(String, String, String)>>>;
-
-/// Serves GitLab issue 7, with no notes or links, and accepts every write. Returns its base URL.
-fn serve_gitlab(requests: Requests) -> io::Result<String> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let base_url = format!("http://{}", listener.local_addr()?);
-    thread::spawn(move || {
-        for stream in listener.incoming().filter_map(Result::ok) {
-            drop(answer(stream, &requests));
-        }
-    });
-    Ok(base_url)
-}
-
-fn answer(mut stream: TcpStream, requests: &Requests) -> TestResult {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-    let mut words = line.split_whitespace().map(str::to_owned);
-    let (method, path) = (words.next().ok_or("no method")?, words.next().ok_or("no path")?);
-    let mut length = 0;
-    loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 || header == "\r\n" {
-            break;
-        }
-        if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
-            length = value.trim().parse()?;
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
-    let reply = match method.as_str() {
-        "GET" if path.ends_with("/issues/7") => {
-            r##"{"iid":7,"title":"Add a flag","description":"","labels":[],"issue_type":"issue","created_at":"2026-01-01T00:00:00Z"}"##
-        }
-        "GET" => "[]",
-        _ => "{}",
-    };
-    requests.lock().map_err(|err| err.to_string())?.push((method, path, String::from_utf8(body)?));
-    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len())?;
-    Ok(())
+/// Serves GitLab issue 7, with no notes or links, and accepts every write.
+fn serve_gitlab() -> io::Result<MockHttpServer> {
+    MockHttpServer::with_handler(|request| {
+        let body = match request.method.as_str() {
+            "GET" if request.path.ends_with("/issues/7") => {
+                r##"{"iid":7,"title":"Add a flag","description":"","labels":[],"issue_type":"issue","created_at":"2026-01-01T00:00:00Z"}"##
+            }
+            "GET" => "[]",
+            _ => "{}",
+        };
+        MockResponse::json(200, body)
+    })
 }
 
 fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
@@ -88,17 +56,16 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
 struct Factory {
     root: PathBuf,
     daemon: Child,
-    requests: Requests,
+    gitlab: MockHttpServer,
 }
 
 impl Factory {
     fn start(label: &str) -> TestResult<Self> {
         let root = temp_socket_dir(label);
         fs::create_dir_all(root.join("sandbox"))?;
-        let requests = Requests::default();
-        let host = serve_gitlab(Arc::clone(&requests))?;
+        let gitlab = serve_gitlab()?;
         for name in ["app", "other"] {
-            add_checkout(&root.join(name), name, &host)?;
+            add_checkout(&root.join(name), name, &gitlab.base_url())?;
         }
         git(&root.join("app"), &["worktree", "add", "--quiet", "-b", BRANCH, "../wt"])?;
         git(&root.join("wt"), &["commit", "--quiet", "--allow-empty", "-m", "ahead of origin"])?;
@@ -118,7 +85,7 @@ impl Factory {
             .stdout(Stdio::null())
             .stderr(fs::File::create(root.join("daemon.err"))?)
             .spawn()?;
-        let factory = Self { root, daemon, requests };
+        let factory = Self { root, daemon, gitlab };
         let until = Instant::now() + Duration::from_secs(30);
         while !factory.socket().exists() {
             let said = fs::read_to_string(factory.root.join("daemon.err"))?;
@@ -149,13 +116,8 @@ impl Factory {
     }
 
     /// Returns the tracker writes so far.
-    fn writes(&self) -> TestResult<Vec<(String, String, String)>> {
-        let requests = self.requests.lock().map_err(|err| err.to_string())?;
-        Ok(requests.iter().filter(|(method, ..)| method != "GET").cloned().collect())
-    }
-
-    fn request_count(&self) -> TestResult<usize> {
-        Ok(self.requests.lock().map_err(|err| err.to_string())?.len())
+    fn writes(&self) -> Vec<RecordedRequest> {
+        self.gitlab.requests().into_iter().filter(|request| request.method != "GET").collect()
     }
 
     fn latest_spec(&self, issue: &str) -> TestResult<Option<SpecRecord>> {
@@ -282,12 +244,12 @@ fn a_blocked_spec_sends_the_issue_back_with_the_signed_reason() -> TestResult {
     // Assert
     assert!(blocked.status.success(), "{}", text(&blocked));
     assert_eq!(text(&blocked), "Stop here: #7 waits for the operator.\n");
-    let writes = factory.writes()?;
+    let writes = factory.writes();
     assert_eq!(writes.len(), 2, "{writes:?}");
-    assert!(writes[0].2.contains("egregore:under-specified"), "{writes:?}");
-    assert!(writes[1].1.ends_with("/issues/7/notes"), "{writes:?}");
-    assert!(writes[1].2.contains("The flag has no name."), "{writes:?}");
-    assert!(writes[1].2.contains("<!-- egregore:agent issue-7 -->"), "{writes:?}");
+    assert!(writes[0].body.contains("egregore:under-specified"), "{writes:?}");
+    assert!(writes[1].path.ends_with("/issues/7/notes"), "{writes:?}");
+    assert!(writes[1].body.contains("The flag has no name."), "{writes:?}");
+    assert!(writes[1].body.contains("<!-- egregore:agent issue-7 -->"), "{writes:?}");
     assert!(factory.latest_spec("#7")?.is_none());
     Ok(())
 }
@@ -303,10 +265,10 @@ fn a_resolved_issue_is_closed_and_recorded_with_the_worktrees_branch() -> TestRe
     // Assert
     assert!(resolved.status.success(), "{}", text(&resolved));
     assert_eq!(text(&resolved), "Stop here: #7 is closed as already solved.\n");
-    let writes = factory.writes()?;
+    let writes = factory.writes();
     assert_eq!(writes.len(), 2, "{writes:?}");
-    assert!(writes[0].2.contains("1. Add `--flag`."), "{writes:?}");
-    assert!(writes[1].2.contains("\"close\""), "{writes:?}");
+    assert!(writes[0].body.contains("1. Add `--flag`."), "{writes:?}");
+    assert!(writes[1].body.contains("\"close\""), "{writes:?}");
     let resolution = factory.resolution()?.ok_or("no resolution recorded")?;
     assert_eq!((resolution.issue, resolution.episode), (IssueId::GitLab(7), 0));
     Ok(())
@@ -339,7 +301,7 @@ fn another_issue_and_a_chosen_ledger_are_refused_and_change_nothing() -> TestRes
         }
     }
     assert!(!factory.root.join("wt/own.db").exists());
-    assert_eq!(factory.request_count()?, 0, "the tracker heard nothing");
+    assert_eq!(factory.gitlab.requests(), [], "the tracker heard nothing");
     assert!(factory.latest_spec("#7")?.is_none() && factory.latest_spec("#8")?.is_none());
     assert!(factory.resolution()?.is_none());
     Ok(())

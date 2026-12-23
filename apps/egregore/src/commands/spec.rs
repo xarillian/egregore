@@ -16,7 +16,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome, SpecStore as _,
 };
-use egregore_factory_workflows::spec::{PendingSpecReview, SpecDesk, SpecReviewProject, pending_spec_reviews};
+use egregore_factory_workflows::spec::{PendingSpecReview, SpecReviewProject, pending_spec_reviews};
 use egregore_swarm_runtime::git::origin_url;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 
@@ -261,17 +261,13 @@ fn submit(args: SubmitArgs) -> Result<ExitCode> {
 fn review(args: ReviewArgs) -> Result<ExitCode> {
     let ReviewArgs { issue, approve, revise, repo_path, ledger } = args;
     let now = now_epoch_secs();
-    let (repo, issue, result) = at_desk(&repo_path, &issue, ledger.as_deref(), |desk, command| {
-        let (repo, issue) = (command.repo(), command.issue());
-        let result = match (approve, revise) {
-            (true, None) => desk.review_approve(repo, issue, now)?,
-            (false, Some(path)) => {
-                let revised = fs::read_to_string(&path)?;
-                desk.review_revise(repo, issue, &revised, now)?
-            }
-            _ => return Err(Error::Validation("pass --approve or --revise <file>".to_owned())),
-        };
-        Ok((repo.clone(), issue.clone(), result))
+    let command = IssueCommand::open(&repo_path, &issue, &resolve_ledger_path(ledger.as_deref())?)?;
+    let (repo, issue) = (command.repo(), command.issue());
+    let log = command_log()?;
+    let result = command.at_spec_desk(&StructuredDaemonLog::new(&log), |desk| match (approve, revise) {
+        (true, None) => desk.review_approve(repo, issue, now),
+        (false, Some(path)) => desk.review_revise(repo, issue, &fs::read_to_string(&path)?, now),
+        _ => Err(Error::Validation("pass --approve or --revise <file>".to_owned())),
     })?;
     let mut out = io::stdout().lock();
     let verb = match result.outcome {
@@ -291,17 +287,4 @@ fn review(args: ReviewArgs) -> Result<ExitCode> {
         writeln!(out, "Warning: spec does not mention: {}", result.check.missing_criteria.join(", "))?;
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// Opens `issue` in the checkout at `repo_path` and runs `work` at the spec desk over it, with the ledger at `ledger`
-/// or its default path.
-fn at_desk<T>(
-    repo_path: &Path,
-    issue: &str,
-    ledger: Option<&Path>,
-    work: impl FnOnce(&SpecDesk<'_>, &IssueCommand) -> Result<T>,
-) -> Result<T> {
-    let command = IssueCommand::open(repo_path, issue, &resolve_ledger_path(ledger)?)?;
-    let log = command_log()?;
-    command.at_spec_desk(&StructuredDaemonLog::new(&log), |desk| work(desk, &command))
 }

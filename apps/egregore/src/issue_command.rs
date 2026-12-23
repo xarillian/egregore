@@ -93,7 +93,7 @@ impl IssueCommand {
     }
 
     /// Submits `spec` at `desk`, written against the default branch as the checkout last fetched it.
-    fn submit_spec(&self, desk: &SpecDesk<'_>, spec: &str) -> Result<()> {
+    pub(crate) fn submit_spec(&self, desk: &SpecDesk<'_>, spec: &str) -> Result<()> {
         let commit = commit_of(&self.checkout.root, &format!("origin/{}", self.checkout.config.default_branch))?;
         desk.submit(self.repo(), &self.issue, spec, &commit, now_epoch_secs())?;
         Ok(())

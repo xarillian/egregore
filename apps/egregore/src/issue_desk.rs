@@ -17,7 +17,7 @@ use egregore_factory_rules::ports::{IssueId, RepoId};
 use egregore_swarm_runtime::git::origin_url;
 use egregore_swarm_server::TerminalLister;
 
-use crate::board_follow::list_terminals;
+use crate::board_follow::{list_terminals, terminal_of};
 use crate::issue_command::{IssueCheckout, IssueRequest};
 use crate::rpc::call_if_live;
 
@@ -53,10 +53,13 @@ impl IssueDesks {
         let checkout = IssueCheckout::read(&assignment.worktree)?;
         let issue = assignment.authorize(&checkout, asked)?;
         let command = checkout.connect(issue, Some(&self.machine), &self.db_path)?;
-        if matches!(request, IssueRequest::SubmitSpec(_)) {
-            command.at_spec_desk(&*self.log, |desk| desk.require_unreviewed(command.repo(), command.issue()))?;
+        match request {
+            IssueRequest::SubmitSpec(spec) => command.at_spec_desk(&*self.log, |desk| {
+                desk.require_unreviewed(command.repo(), command.issue())?;
+                command.submit_spec(desk, spec)
+            })?,
+            IssueRequest::BlockSpec(_) | IssueRequest::Resolve(_) => request.run(&command, &*self.log)?,
         }
-        request.run(&command, &*self.log)?;
         Ok(command.issue().to_string())
     }
 }
@@ -85,10 +88,7 @@ struct Assignment {
 impl Assignment {
     /// Finds the assignment of the servitor in terminal `agent`.
     fn find(agent: &str, terminals: &[TerminalInfo]) -> Result<Self> {
-        let terminal = terminals
-            .iter()
-            .find(|terminal| terminal.name.as_deref() == Some(agent))
-            .ok_or_else(|| Error::Config(format!("{agent} is no longer running")))?;
+        let terminal = terminal_of(terminals, agent)?;
         let labelled = LabelledAgent::read(terminal);
         let (Some(LabelledAgent { repo, work, .. }), Some(worktree)) = (labelled, terminal.labels.get(WORKTREE_LABEL))
         else {

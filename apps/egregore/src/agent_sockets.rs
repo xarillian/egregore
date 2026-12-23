@@ -9,10 +9,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use egregore_contracts::xdg::agent_socket_path;
-use egregore_contracts::{
-    AEON_TERMINAL_NAME, HARNESS_LABEL, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_TERMINAL_NAME, TerminalInfo,
-    is_aeon_terminal,
-};
+use egregore_contracts::{AEON_TERMINAL_NAME, HARNESS_LABEL, TerminalInfo, is_aeon_name, is_aeon_terminal};
 use egregore_divining_server::{BoardIdentity, StoreHandle, spawn_agent_uds_server};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
@@ -173,10 +170,6 @@ fn board_identity(name: &str) -> BoardIdentity {
     } else {
         BoardIdentity::servitor(name.to_owned())
     }
-}
-
-fn is_aeon_name(name: &str) -> bool {
-    [AEON_TERMINAL_NAME, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_TERMINAL_NAME].contains(&name)
 }
 
 #[cfg(test)]

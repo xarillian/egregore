@@ -33,6 +33,13 @@ pub enum VerdictPermission {
     Denied,
 }
 
+/// Controls whether a `BoardPoster` capability may save specs straight to the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpecPermission {
+    Allowed,
+    Denied,
+}
+
 /// Scope restricting a `BoardPoster` or `ThreadSubscription` capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadScope {
@@ -64,7 +71,14 @@ pub fn board_poster_client(
     board_scope: Option<BoardId>,
     verdicts: VerdictPermission,
 ) -> dc::board_poster::Client {
-    capnp_rpc::new_client(BoardPosterServer { handle, pinned_agent_id, pinned_role: None, board_scope, verdicts })
+    capnp_rpc::new_client(BoardPosterServer {
+        handle,
+        pinned_agent_id,
+        pinned_role: None,
+        board_scope,
+        verdicts,
+        specs: SpecPermission::Allowed,
+    })
 }
 
 /// Builds the `BoardPoster` behind an agent's socket: every post and reply carries `identity`'s name and role. A
@@ -76,6 +90,7 @@ fn identity_poster_client(handle: StoreHandle, identity: &BoardIdentity) -> dc::
         pinned_role: Some(identity.role),
         board_scope: None,
         verdicts: identity.verdicts,
+        specs: identity.specs,
     })
 }
 
@@ -137,19 +152,21 @@ pub struct BoardIdentity {
     name: String,
     role: AuthorRole,
     verdicts: VerdictPermission,
+    specs: SpecPermission,
 }
 
 impl BoardIdentity {
-    /// Returns a servitor's identity, which can post and reply but not resolve attachments.
+    /// Returns a servitor's identity, which can post and reply but not resolve attachments or save specs. Its spec goes
+    /// through `IssueDesk`, which checks the issue it was launched for.
     #[must_use]
     pub const fn servitor(name: String) -> Self {
-        Self { name, role: AuthorRole::Servitor, verdicts: VerdictPermission::Denied }
+        Self { name, role: AuthorRole::Servitor, verdicts: VerdictPermission::Denied, specs: SpecPermission::Denied }
     }
 
     /// Returns the aeon's identity, which can also record verdicts the operator gives it in chat.
     #[must_use]
     pub const fn aeon(name: String) -> Self {
-        Self { name, role: AuthorRole::Aeon, verdicts: VerdictPermission::Allowed }
+        Self { name, role: AuthorRole::Aeon, verdicts: VerdictPermission::Allowed, specs: SpecPermission::Allowed }
     }
 }
 
@@ -284,6 +301,7 @@ struct BoardPosterServer {
     pinned_role: Option<AuthorRole>,
     board_scope: Option<BoardId>,
     verdicts: VerdictPermission,
+    specs: SpecPermission,
 }
 
 impl dc::board_poster::Server for BoardPosterServer {
@@ -408,10 +426,9 @@ impl dc::board_poster::Server for BoardPosterServer {
         params: dc::board_poster::SaveSpecParams,
         mut results: dc::board_poster::SaveSpecResults,
     ) -> capnp::Result<()> {
-        // A servitor's spec goes through `IssueDesk`, which checks the issue it was launched for.
-        if self.pinned_role == Some(AuthorRole::Servitor) {
+        if self.specs == SpecPermission::Denied {
             return Err(capnp::Error::from(Error::Validation(
-                "a servitor submits its spec with `egregore spec submit`, not through BoardPoster".to_owned(),
+                "this BoardPoster capability is not permitted to save specs; use `egregore spec submit`".to_owned(),
             )));
         }
         let mut req = read_new_spec(params.get()?.get_request()?)?;

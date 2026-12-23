@@ -9,7 +9,7 @@ use egregore_contracts::{HARNESS_LABEL, REPO_LABEL, STAGE_LABEL, TerminalActivit
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::stall::Work;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{IssueId, RepoId};
+use egregore_factory_rules::ports::{ISSUE_LABEL, IssueId, RepoId};
 use egregore_test_support::temp_socket_dir;
 
 use super::{AskedIssue, Assignment, ask_daemon, ask_within};
@@ -30,7 +30,7 @@ const SPEC_AGENT: [(&str, &str); 5] = [
     (HARNESS_LABEL, "claude"),
     (REPO_LABEL, "acme/app"),
     (STAGE_LABEL, "spec"),
-    ("egregore.issue", "#7"),
+    (ISSUE_LABEL, "#7"),
     (WORKTREE_LABEL, "/wt/issue-7"),
 ];
 
