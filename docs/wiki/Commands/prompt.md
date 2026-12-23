@@ -8,7 +8,7 @@ Usage: `egregore prompt list` and `egregore prompt show <name>`
 
 `list` prints each prompt's name, who reads it, when it is sent, what it does, and its file. `show` prints one template with its `{{placeholders}}` unfilled. A prompt's name is its file name without `.md`, and `show` accepts it in any letter case.
 
-The list is `PROMPTS` in `foundation/config/src/prompts.rs`. A unit test fails when a Markdown file under `factory/`, `harness/`, or `oneironautics/` source directories is missing from it. The test that matches each role's baseline skills to its prompts reads the same list. See [[Agent environments]].
+The list is `PROMPTS` in `crates/foundation/config/src/prompts.rs`. A unit test fails when a Markdown file under `crates/factory/`, `crates/harness/`, or `oneironautics/` source directories is missing from it. The test that matches each role's baseline skills to its prompts reads the same list. See [[Agent environments]].
 
 Skills, slash commands, classifiers, and lints are not in the list. They live in `skills/`, `commands/`, `.agents/classifiers/`, and `.agents/lints/`.
 

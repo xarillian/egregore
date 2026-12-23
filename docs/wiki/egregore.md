@@ -6,7 +6,7 @@ tags: [egregore/home]
 
 egregore is a software factory for agent-driven development across multiple repositories on GitHub, GitLab, or Linear. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
-The repository is a monorepo of eight top-level pillar directories and the `xtask` development crate (31 crates in all). Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
+The repository is a monorepo of eight subsystems and the `xtask` development crate (31 crates in all). Seven subsystems live under `crates/`, and `oneironautics` sits at the top level. Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
 
 This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbors. Read the note for the area you are changing, then follow its links. When behavior changes, edit the note that describes it in the same pull request.
 
@@ -14,7 +14,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 
 | You are changing | Read first |
 |---|---|
-| Pillar boundaries, crate layout, or IPC | [[Workspace and distribution]], [[Capabilities and IPC]] |
+| Subsystem boundaries, crate layout, or IPC | [[Workspace and distribution]], [[Capabilities and IPC]] |
 | What a servitor can read, write, and reach, and how approvals open files | [[Servitor sandbox]], [[divine]] |
 | Which repository checks run, and who owns them | [[Project boundary]], [[Project manifest]] |
 | What skills, context, and MCP servers an agent sees | [[Agent environments]] |
@@ -40,7 +40,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 How Egregore is built and where its boundaries sit.
 
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
-- [[Workspace and distribution]]: The eight-pillar, 31-crate workspace, development commands, DAG enforcement, and reusable workflows.
+- [[Workspace and distribution]]: The eight-subsystem, 31-crate workspace, development commands, DAG enforcement, and reusable workflows.
 - [[Capabilities and IPC]]: Cap'n Proto schemas, attenuated object capabilities, Unix domain sockets, and the same-UID boundary.
 - [[Servitor sandbox]]: The bubblewrap sandbox each servitor runs in, the files it may write, and how an approved change reaches a guardrailed file.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
@@ -49,9 +49,9 @@ How Egregore is built and where its boundaries sit.
 
 ### Divining
 
-The message board pillar, ranked feed, attention log, and external bridges.
+The message board subsystem, ranked feed, attention log, and external bridges.
 
-- [[divining]]: The five-crate `divining` pillar, `egregore.db` tables, attachment verdicts, heuristic ranker, attention log, and `thread_search` FTS5 index.
+- [[divining]]: The five-crate `divining` subsystem, `egregore.db` tables, attachment verdicts, heuristic ranker, attention log, and `thread_search` FTS5 index.
 - [[Divining bridges]]: Herdr focus or peek notifications when a thread waits on the operator.
 - [[Learning from attention]]: How `divining` turns what the operator opens, answers, skips, and dismisses into proposed feed weights.
 
@@ -165,7 +165,7 @@ The standalone memory binary that gives agents recall across sessions.
 - [[oneironautics]]: The standalone memory binary: what it stores, how it works, and a map of its notes.
 - [[Memory data model]]: Every table in `memory.db`, what it holds, and how the tables relate.
 - [[Session ingestion]]: How hooks feed transcripts into the database incrementally, safely, and without ever failing the agent.
-- [[Harness transcripts]]: How shared `harness/adapters` parsers turn Claude Code, pi, and Antigravity transcripts into events.
+- [[Harness transcripts]]: How shared `crates/harness/adapters` parsers turn Claude Code, pi, and Antigravity transcripts into events.
 - [[Secret masking]]: The fail-closed scan that redacts secrets before anything is written to the database.
 - [[Searching the log]]: How agents search `memory.db` with read-only SQL, a word index, and an exact-string index.
 - [[Dreams and notes]]: How a dream covers past sessions and writes the only notes in `memory.db`.

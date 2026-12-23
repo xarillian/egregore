@@ -1,14 +1,15 @@
 [workspace]
 resolver = "3"
 members = [
-    "apps/*",
-    "divining/*",
-    "factory/*",
-    "foundation/*",
-    "harness/*",
-    "interface",
+    "crates/divining/*",
+    "crates/egregore",
+    "crates/factory/*",
+    "crates/foundation/*",
+    "crates/harness/*",
+    "crates/integration",
+    "crates/interface",
+    "crates/swarm/*",
     "oneironautics",
-    "swarm/*",
     "xtask",
 ]
 
@@ -19,33 +20,33 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-egregore-betterleaks = { path = "foundation/betterleaks" }
-egregore-config = { path = "foundation/config" }
-egregore-contracts = { path = "foundation/contracts" }
-egregore-contracts-gen = { path = "foundation/contracts-gen" }
-egregore-divining-bridge = { path = "divining/bridge" }
-egregore-divining-domain = { path = "divining/domain" }
-egregore-divining-rank = { path = "divining/rank" }
-egregore-divining-server = { path = "divining/server" }
-egregore-divining-store = { path = "divining/store" }
-egregore-factory-classify = { path = "factory/classify" }
-egregore-factory-forge = { path = "factory/forge" }
-egregore-factory-graph = { path = "factory/graph" }
-egregore-factory-ledger = { path = "factory/ledger" }
-egregore-factory-rules = { path = "factory/rules" }
-egregore-factory-workflows = { path = "factory/workflows" }
-egregore-fulltext = { path = "foundation/fulltext" }
-egregore-harness-adapters = { path = "harness/adapters" }
-egregore-harness-core = { path = "harness/core" }
-egregore-harness-env = { path = "harness/env" }
-egregore-interface = { path = "interface" }
-egregore-ipc = { path = "foundation/ipc" }
-egregore-style = { path = "foundation/style" }
-egregore-swarm-core = { path = "swarm/core" }
-egregore-swarm-daemon = { path = "swarm/daemon" }
-egregore-swarm-runtime = { path = "swarm/runtime" }
-egregore-swarm-server = { path = "swarm/server" }
-egregore-test-support = { path = "foundation/test-support" }
+egregore-betterleaks = { path = "crates/foundation/betterleaks" }
+egregore-config = { path = "crates/foundation/config" }
+egregore-contracts = { path = "crates/foundation/contracts" }
+egregore-contracts-gen = { path = "crates/foundation/contracts-gen" }
+egregore-divining-bridge = { path = "crates/divining/bridge" }
+egregore-divining-domain = { path = "crates/divining/domain" }
+egregore-divining-rank = { path = "crates/divining/rank" }
+egregore-divining-server = { path = "crates/divining/server" }
+egregore-divining-store = { path = "crates/divining/store" }
+egregore-factory-classify = { path = "crates/factory/classify" }
+egregore-factory-forge = { path = "crates/factory/forge" }
+egregore-factory-graph = { path = "crates/factory/graph" }
+egregore-factory-ledger = { path = "crates/factory/ledger" }
+egregore-factory-rules = { path = "crates/factory/rules" }
+egregore-factory-workflows = { path = "crates/factory/workflows" }
+egregore-fulltext = { path = "crates/foundation/fulltext" }
+egregore-harness-adapters = { path = "crates/harness/adapters" }
+egregore-harness-core = { path = "crates/harness/core" }
+egregore-harness-env = { path = "crates/harness/env" }
+egregore-interface = { path = "crates/interface" }
+egregore-ipc = { path = "crates/foundation/ipc" }
+egregore-style = { path = "crates/foundation/style" }
+egregore-swarm-core = { path = "crates/swarm/core" }
+egregore-swarm-daemon = { path = "crates/swarm/daemon" }
+egregore-swarm-runtime = { path = "crates/swarm/runtime" }
+egregore-swarm-server = { path = "crates/swarm/server" }
+egregore-test-support = { path = "crates/foundation/test-support" }
 oneironautics = { path = "oneironautics" }
 
 base64 = "0.23"

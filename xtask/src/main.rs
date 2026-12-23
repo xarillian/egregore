@@ -12,8 +12,8 @@ use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 
 mod checks;
+mod crate_boundaries;
 mod mutants;
-mod pillar_dag;
 mod runner;
 mod setup;
 
@@ -45,12 +45,12 @@ enum Command {
         #[arg(long, default_value = "origin/main")]
         base: String,
     },
-    /// Run the mutation tests of one pillar's packages, for the weekly workflow
-    MutantsPillar {
-        /// Top-level directory of the pillar, such as `foundation`
-        pillar: String,
+    /// Run the mutation tests of one subsystem's packages, for the weekly workflow
+    MutantsSubsystem {
+        /// Name of the subsystem in `.cargo/mutants-policy.toml`, such as `foundation`
+        subsystem: String,
     },
-    /// Score the mutation results of every pillar, for the weekly workflow
+    /// Score the mutation results of every subsystem, for the weekly workflow
     MutantsScore {
         /// Directory that holds the downloaded results
         #[arg(value_parser = absolute_path())]
@@ -92,7 +92,7 @@ fn dispatch(
         Command::Mutants { base } => {
             mutants::run_diff(runner, &base, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref(), stdout)
         }
-        Command::MutantsPillar { pillar } => mutants::run_pillar(runner, &pillar),
+        Command::MutantsSubsystem { subsystem } => mutants::run_subsystem(runner, &subsystem),
         Command::MutantsScore { results_dir } => {
             mutants::score_weekly(runner, &results_dir, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref())
         }
@@ -133,7 +133,7 @@ fn schemas_invocation() -> Invocation {
 fn install(runner: &dyn Runner, root: Option<&Path>) -> Result<()> {
     // Cargo resolves its default root here the way `cargo install` does, from its environment and config.
     let installed = read(runner, &with_root(Invocation::new("cargo", ["install", "--list"]), root))?;
-    run(runner, &install_invocation("apps/egregore", root))?;
+    run(runner, &install_invocation("crates/egregore", root))?;
     // A package line starts at the margin, and the binary names under it are indented.
     if installed.lines().any(|line| line.starts_with("oneironautics v")) {
         run(runner, &install_invocation("oneironautics", root))?;
@@ -213,17 +213,17 @@ mod tests {
     #[test]
     fn install_builds_oneironautics_only_when_cargo_lists_it_in_the_root() {
         // Setup
-        let egregore_only = "egregore v0.1.0 (/src/apps/egregore):\n    egregore\n";
-        let both = "egregore v0.1.0 (/src/apps/egregore):\n    egregore\noneironautics v0.1.0 (/src/oneironautics):\n    \
+        let egregore_only = "egregore v0.1.0 (/src/crates/egregore):\n    egregore\n";
+        let both = "egregore v0.1.0 (/src/crates/egregore):\n    egregore\noneironautics v0.1.0 (/src/oneironautics):\n    \
                     oneironautics\n";
         let cases = [
-            ("install", egregore_only, vec!["cargo install --list", "cargo install --locked --path apps/egregore"]),
+            ("install", egregore_only, vec!["cargo install --list", "cargo install --locked --path crates/egregore"]),
             (
                 "install",
                 both,
                 vec![
                     "cargo install --list",
-                    "cargo install --locked --path apps/egregore",
+                    "cargo install --locked --path crates/egregore",
                     "cargo install --locked --path oneironautics",
                 ],
             ),
@@ -232,7 +232,7 @@ mod tests {
                 egregore_only,
                 vec![
                     "cargo install --list --root /opt/tools",
-                    "cargo install --locked --path apps/egregore --root /opt/tools",
+                    "cargo install --locked --path crates/egregore --root /opt/tools",
                 ],
             ),
             (
@@ -240,7 +240,7 @@ mod tests {
                 both,
                 vec![
                     "cargo install --list --root /opt/tools",
-                    "cargo install --locked --path apps/egregore --root /opt/tools",
+                    "cargo install --locked --path crates/egregore --root /opt/tools",
                     "cargo install --locked --path oneironautics --root /opt/tools",
                 ],
             ),
@@ -262,13 +262,13 @@ mod tests {
         // Setup
         let runner = FakeRunner::default()
             .answer("cargo install --list", 0, "oneironautics v0.1.0:\n    oneironautics\n")
-            .answer("cargo install --locked --path apps/egregore", 101, "");
+            .answer("cargo install --locked --path crates/egregore", 101, "");
 
         // Execute
         let failed = xtask(&["install"], &runner).expect_err("build fails");
 
         // Assert
-        assert!(failed.contains("apps/egregore"), "{failed}");
+        assert!(failed.contains("crates/egregore"), "{failed}");
         assert_eq!(runner.lines().len(), 2);
     }
 
@@ -283,7 +283,7 @@ mod tests {
 
         // Assert
         let root = here.join("tools");
-        assert_eq!(runner.lines()[1], install_invocation("apps/egregore", Some(&root)).to_string());
+        assert_eq!(runner.lines()[1], install_invocation("crates/egregore", Some(&root)).to_string());
     }
 
     #[test]
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(refused.kind(), ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
         assert_ne!(refused.exit_code(), 0);
         let help = refused.to_string();
-        assert!(help.contains("check") && help.contains("pillar-dag"), "{help}");
+        assert!(help.contains("check") && help.contains("crate-boundaries"), "{help}");
     }
 
     #[test]

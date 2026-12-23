@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Daemon interface
 
-Bare `egregore` runs the paused daemon in the terminal it starts in and labels that terminal `egregore.role=daemon` until it stops. The `aeon` startup step launches `egregore-aeon` beside the interface in the same tab (right of a pane at least twice as many columns wide as it is rows tall, and below any other). An aeon restarted later takes the same place. The `egregore-interface` crate draws the interface with ratatui using the palette and Kitty graphics helpers from `foundation/style`.
+Bare `egregore` runs the paused daemon in the terminal it starts in and labels that terminal `egregore.role=daemon` until it stops. The `aeon` startup step launches `egregore-aeon` beside the interface in the same tab (right of a pane at least twice as many columns wide as it is rows tall, and below any other). An aeon restarted later takes the same place. The `egregore-interface` crate draws the interface with ratatui using the palette and Kitty graphics helpers from `crates/foundation/style`.
 
 ## Startup
 

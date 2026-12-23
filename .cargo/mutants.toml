@@ -4,9 +4,9 @@ additional_cargo_test_args = ["--profile=mutants"]
 minimum_test_timeout = 60
 gitignore = true
 exclude_globs = [
-    "apps/egregore/src/interface.rs",
-    "apps/integration/**",
-    "foundation/contracts-gen/**",
-    "foundation/test-support/**",
-    "interface/src/session.rs",
+    "crates/egregore/src/interface.rs",
+    "crates/integration/**",
+    "crates/foundation/contracts-gen/**",
+    "crates/foundation/test-support/**",
+    "crates/interface/src/session.rs",
 ]

@@ -3,4 +3,4 @@ set -eu
 
 cargo xtask fmt
 cargo xtask clippy
-cargo xtask pillar-dag
+cargo xtask crate-boundaries

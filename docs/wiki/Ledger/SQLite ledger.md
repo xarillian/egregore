@@ -6,10 +6,10 @@ tags: [egregore/ledger]
 
 Egregore uses a two-database layout:
 
-- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds both the `divining` message board tables (including `specs`; see [[divining]]) and the `factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger` and `divining`).
+- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds both the `divining` message board tables (including `specs`; see [[divining]]) and the `crates/factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger` and `divining`).
 - `~/.agents/insights/memory.db`: standalone database owned by [[oneironautics]]. See [[Memory data model]].
 
-The `swarm` pillar owns no SQLite tables. Its working state, such as activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`).
+The `swarm` subsystem owns no SQLite tables. Its working state, such as activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`).
 
 ## State tables
 
@@ -47,7 +47,7 @@ The daemon writes a state row and its `changes` row in one transaction, then pri
 ## Retired tables
 
 - **Moved to `divining`:** `decisions`, `decision_notifications`, `notification_cursors`, `spec_reviews`, and `spec_submissions` are replaced by `divining` tables in `egregore.db`. `egregore divine migrate` copies historical rows from older databases.
-- **Dropped in `ledger` schema v2:** `agent_activity`, `observed_prs`, `observed_watch`, `mirror_cursors`, `held_messages`, `harness_state`, and `model_cooldowns`. The state tables above, added in v3, hold what the daemon observes of agents and pull requests. The rest lives in `InMemorySwarmState` (`swarm/core`) and `InMemoryMirrorStore` (`factory/workflows`).
+- **Dropped in `ledger` schema v2:** `agent_activity`, `observed_prs`, `observed_watch`, `mirror_cursors`, `held_messages`, `harness_state`, and `model_cooldowns`. The state tables above, added in v3, hold what the daemon observes of agents and pull requests. The rest lives in `InMemorySwarmState` (`crates/swarm/core`) and `InMemoryMirrorStore` (`crates/factory/workflows`).
 - **Runs from before v3** have the outcome `unknown`, because earlier releases never recorded how a run ended.
 
 ## Metrics

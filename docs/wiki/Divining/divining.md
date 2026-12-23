@@ -1,24 +1,24 @@
 ---
-summary: The divining message board pillar, its egregore.db tables, ranked feed, attention log, and full-text search.
+summary: The divining message board subsystem, its egregore.db tables, ranked feed, attention log, and full-text search.
 tags: [egregore/divining]
 ---
 # divining
 
-`divining` is the pillar that replaces legacy approval, spec-review, and decision queues with a message board and ranked feed stored in `egregore.db`. Agents and the operator exchange polls, file requests, spec drafts, and notes as threads with nested replies and structured attachments.
+`divining` is the subsystem that replaces legacy approval, spec-review, and decision queues with a message board and ranked feed stored in `egregore.db`. Agents and the operator exchange polls, file requests, spec drafts, and notes as threads with nested replies and structured attachments.
 
 ## Crates
 
 | Crate | Path | Responsibility |
 |---|---|---|
-| `egregore-divining-domain` | `divining/domain` | Boards, threads, messages, attachment payloads, verdicts, reactions, specs, engagement events, and `RankWeights` |
-| `egregore-divining-rank` | `divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights`, and `learn_weights`, which derives new weights from engagement events |
-| `egregore-divining-store` | `divining/store` | SQLite WAL persistence in `egregore.db`, `thread_search` FTS5 index, checkpoints, and legacy migrator |
-| `egregore-divining-server` | `divining/server` | Cap'n Proto RPC server implementing `DiviningService` and attenuated capabilities |
-| `egregore-divining-bridge` | `divining/bridge` | Herdr focus or peek notifications. See [[Divining bridges]] |
+| `egregore-divining-domain` | `crates/divining/domain` | Boards, threads, messages, attachment payloads, verdicts, reactions, specs, engagement events, and `RankWeights` |
+| `egregore-divining-rank` | `crates/divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights`, and `learn_weights`, which derives new weights from engagement events |
+| `egregore-divining-store` | `crates/divining/store` | SQLite WAL persistence in `egregore.db`, `thread_search` FTS5 index, checkpoints, and legacy migrator |
+| `egregore-divining-server` | `crates/divining/server` | Cap'n Proto RPC server implementing `DiviningService` and attenuated capabilities |
+| `egregore-divining-bridge` | `crates/divining/bridge` | Herdr focus or peek notifications. See [[Divining bridges]] |
 
 ## Database tables
 
-`divining/store` shares `$XDG_DATA_HOME/egregore/egregore.db` with `factory/ledger` using WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, and `foreign_keys = ON`. The `schema_migrations(component, version, applied_at)` table tracks component versions (component `divining`).
+`crates/divining/store` shares `$XDG_DATA_HOME/egregore/egregore.db` with `crates/factory/ledger` using WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, and `foreign_keys = ON`. The `schema_migrations(component, version, applied_at)` table tracks component versions (component `divining`).
 
 | Table | Purpose |
 |---|---|
@@ -61,7 +61,7 @@ Structured attachments replace separate legacy queues:
 
 `egregore-divining-rank::rank(threads, attention, weights, now_epoch_secs)` is a pure function that returns `RankedThread` entries sorted by score descending, then `last_activity_at` descending, then ascending thread ID.
 
-Default weights in `divining/domain/src/weights.rs`:
+Default weights in `crates/divining/domain/src/weights.rs`:
 
 | Weight | Default | Role |
 |---|---|---|
@@ -86,7 +86,7 @@ The daemon learns new weights from the attention log and proposes them. Active w
 
 `attention_log` records two groups of events:
 
-- High-frequency (buffered in `interface/` and flushed every 3 seconds, at 64 events, or on panel switch and exit): `feed_impression`, `scroll_skip`, and `dwell_sample`.
+- High-frequency (buffered in `crates/interface/` and flushed every 3 seconds, at 64 events, or on panel switch and exit): `feed_impression`, `scroll_skip`, and `dwell_sample`.
 - Immediate (sent right away): `thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, and `thread_snoozed`.
 
 `DiviningStore::prune_high_frequency_attention` deletes `high_frequency = 1` rows older than 30 days. The daemon runs it once a day.
@@ -107,13 +107,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS thread_search USING fts5(
 
 The `thread_search_documents` view populates each row's `discussion` column from replies in `messages`, string values (not JSON keys) extracted via `json_tree` from `attachments.payload_json`, `note` and `choice` fields from `attachment_verdicts`, and the thread's tags. Version 4 adds the tags and indexes every thread again. Six triggers keep the index current: `thread_search_on_post`, `thread_search_on_reply`, `thread_search_on_attachment`, `thread_search_on_verdict`, `thread_search_on_tag`, and `thread_search_on_untag`.
 
-`DiviningStore::search_threads` translates input through `egregore_fulltext::websearch` (`foundation/fulltext`), which quotes every term so punctuation such as `issue-352` or `egregore.db` never causes an FTS5 syntax error:
+`DiviningStore::search_threads` translates input through `egregore_fulltext::websearch` (`crates/foundation/fulltext`), which quotes every term so punctuation such as `issue-352` or `egregore.db` never causes an FTS5 syntax error:
 
 - Plain words must all match somewhere across the thread's title, body, and discussion.
 - `"quoted words"` match as a phrase.
 - `or` matches either side.
 - A leading `-` excludes a word or phrase.
-- A trailing `*` matches a prefix (`pill*` matches `pillar`).
+- A trailing `*` matches a prefix (`work*` matches `worktree`).
 
 FTS5 has no standalone negation. A side of an `or` that only excludes terms is dropped, and a blank or exclusion-only query matches nothing (`""`). Results are ranked by `bm25(thread_search, 0.0, 4.0, 2.0, 1.0)` (title 4.0, body 2.0, discussion 1.0), with ties broken by `last_activity_at DESC`, then `id ASC`.
 

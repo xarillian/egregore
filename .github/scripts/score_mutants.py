@@ -20,7 +20,7 @@ class Policy:
     baseline_floor: float
     pr_min_viable: int
     pr_max_mutants: int
-    pillars: tuple[str, ...]
+    subsystems: dict[str, tuple[str, ...]]
     excluded_packages: frozenset[str]
     packages: dict[str, float]
 
@@ -69,15 +69,15 @@ def load_policy(path: pathlib.Path) -> Policy:
         baseline_floor=float(defaults["baseline_floor"]),
         pr_min_viable=int(defaults["pr_min_viable"]),
         pr_max_mutants=int(defaults["pr_max_mutants"]),
-        pillars=tuple(defaults.get("pillars", [])),
+        subsystems={name: tuple(dirs) for name, dirs in raw.get("subsystems", {}).items()},
         excluded_packages=frozenset(defaults.get("excluded_packages", [])),
         packages=packages,
     )
 
 
-def packages_for_pillar(policy: Policy, pillar: str, metadata: dict[str, object]) -> list[str]:
+def packages_for_subsystem(policy: Policy, subsystem: str, metadata: dict[str, object]) -> list[str]:
     workspace_root = pathlib.Path(str(metadata["workspace_root"]))
-    target = pillar.lower()
+    directories = policy.subsystems.get(subsystem.lower(), ())
     matched: list[str] = []
     for pkg in metadata.get("packages", []):
         if not isinstance(pkg, dict):
@@ -90,15 +90,15 @@ def packages_for_pillar(policy: Policy, pillar: str, metadata: dict[str, object]
             rel = manifest.relative_to(workspace_root)
         except ValueError:
             continue
-        if rel.parts and rel.parts[0].lower() == target:
+        if any(rel.is_relative_to(directory) for directory in directories):
             matched.append(name)
     return sorted(matched)
 
 
-def pillar_package_args(policy: Policy, pillar: str, metadata: dict[str, object]) -> list[str]:
-    packages = packages_for_pillar(policy, pillar, metadata)
+def subsystem_package_args(policy: Policy, subsystem: str, metadata: dict[str, object]) -> list[str]:
+    packages = packages_for_subsystem(policy, subsystem, metadata)
     if not packages:
-        raise ValueError(f"no tracked packages found for pillar {pillar!r}")
+        raise ValueError(f"no tracked packages found for subsystem {subsystem!r}")
     return [item for package in packages for item in ("-p", package)]
 
 
@@ -132,11 +132,11 @@ def plan_pr_run(policy: Policy, mutant_count: int) -> dict[str, object]:
 
 def collect_outcomes(results_dir: pathlib.Path) -> tuple[list[pathlib.Path], list[str], list[str]]:
     outcome_files = sorted(results_dir.glob("**/outcomes.json"))
-    pillars_found: list[str] = []
+    subsystems_found: list[str] = []
     for path in outcome_files:
         name = path.parent.name.lower()
-        if name.startswith("mutants-pillar-"):
-            pillars_found.append(name.removeprefix("mutants-pillar-"))
+        if name.startswith("mutants-subsystem-"):
+            subsystems_found.append(name.removeprefix("mutants-subsystem-"))
     missed_lines: list[str] = []
     for missed_file in sorted(results_dir.glob("**/missed.txt")):
         for line in missed_file.read_text(encoding="utf-8").splitlines():
@@ -144,7 +144,7 @@ def collect_outcomes(results_dir: pathlib.Path) -> tuple[list[pathlib.Path], lis
             if stripped:
                 missed_lines.append(stripped)
     missed_lines.sort()
-    return outcome_files, sorted(set(pillars_found)), missed_lines
+    return outcome_files, sorted(set(subsystems_found)), missed_lines
 
 
 def aggregate_by_package(outcome_files: list[pathlib.Path]) -> dict[str, Counts]:
@@ -205,18 +205,18 @@ def render_missed(missed_lines: list[str]) -> list[str]:
 
 
 def score_weekly(policy: Policy, results_dir: pathlib.Path) -> ScoreResult:
-    outcome_files, pillars_found, missed_lines = collect_outcomes(results_dir)
+    outcome_files, subsystems_found, missed_lines = collect_outcomes(results_dir)
     per_package = aggregate_by_package(outcome_files)
     failures: list[str] = []
     warnings: list[str] = []
 
-    expected_pillars = [p.lower() for p in policy.pillars]
-    if expected_pillars:
-        missing = [p for p in expected_pillars if p not in pillars_found]
+    expected_subsystems = list(policy.subsystems)
+    if expected_subsystems:
+        missing = [p for p in expected_subsystems if p not in subsystems_found]
         if missing:
             failures.append(
-                f"Missing outcomes from pillar jobs: {', '.join(missing)} "
-                f"({len(pillars_found)} of {len(expected_pillars)} completed)."
+                f"Missing outcomes from subsystem jobs: {', '.join(missing)} "
+                f"({len(subsystems_found)} of {len(expected_subsystems)} completed)."
             )
 
     rows: list[tuple[str, float, Counts, str]] = []
@@ -241,10 +241,10 @@ def score_weekly(policy: Policy, results_dir: pathlib.Path) -> ScoreResult:
             failures.append(f"`{pkg}` scored {counts.score:.2f}% (floor {floor:.0f}%).")
         rows.append((pkg, floor, counts, status))
 
-    reported = len(pillars_found) if expected_pillars else len(outcome_files)
-    total_groups = len(expected_pillars) if expected_pillars else len(outcome_files)
+    reported = len(subsystems_found) if expected_subsystems else len(outcome_files)
+    total_groups = len(expected_subsystems) if expected_subsystems else len(outcome_files)
     md: list[str] = [
-        f"## Weekly mutation score: {total.score:.2f}% ({reported}/{total_groups} pillars)",
+        f"## Weekly mutation score: {total.score:.2f}% ({reported}/{total_groups} subsystems)",
         "",
     ]
     if warnings:
@@ -362,10 +362,10 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd.add_argument("--mutant-count", type=int, required=True)
     plan_cmd.add_argument("--github-output", type=pathlib.Path)
 
-    pillar_cmd = subparsers.add_parser("pillar-packages", help="List tracked Cargo packages in one pillar.")
-    pillar_cmd.add_argument("--policy", type=pathlib.Path, required=True)
-    pillar_cmd.add_argument("--pillar", required=True)
-    pillar_cmd.add_argument("--manifest-path", type=pathlib.Path, default=pathlib.Path("Cargo.toml"))
+    subsystem_cmd = subparsers.add_parser("subsystem-packages", help="List tracked Cargo packages in one subsystem.")
+    subsystem_cmd.add_argument("--policy", type=pathlib.Path, required=True)
+    subsystem_cmd.add_argument("--subsystem", required=True)
+    subsystem_cmd.add_argument("--manifest-path", type=pathlib.Path, default=pathlib.Path("Cargo.toml"))
 
     score_cmd = subparsers.add_parser("score", help="Score uploaded cargo-mutants results.")
     score_cmd.add_argument("--mode", choices=("weekly", "pr"), required=True)
@@ -384,13 +384,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(plan))
         return 0
 
-    if args.command == "pillar-packages":
+    if args.command == "subsystem-packages":
         raw = subprocess.check_output(
             ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", str(args.manifest_path)],
             text=True,
         )
         try:
-            package_args = pillar_package_args(policy, args.pillar, json.loads(raw))
+            package_args = subsystem_package_args(policy, args.subsystem, json.loads(raw))
         except ValueError as err:
             print(f"ERROR: {err}", file=sys.stderr)
             return 1

@@ -30,13 +30,13 @@ pub(crate) fn run_diff(runner: &dyn Runner, base: &str, summary: Option<&Path>, 
     run(runner, &with_summary(score, summary))
 }
 
-/// Runs the mutants of every tracked package in `pillar`.
-pub(crate) fn run_pillar(runner: &dyn Runner, pillar: &str) -> Result<()> {
-    let packages = read(runner, &scorer("pillar-packages").args(["--pillar", pillar]))?;
+/// Runs the mutants of every tracked package in `subsystem`.
+pub(crate) fn run_subsystem(runner: &dyn Runner, subsystem: &str) -> Result<()> {
+    let packages = read(runner, &scorer("subsystem-packages").args(["--subsystem", subsystem]))?;
     run_mutants(runner, &cargo_mutants().args(packages.split_whitespace()))
 }
 
-/// Scores the weekly results under `results_dir`, which holds one directory for each pillar.
+/// Scores the weekly results under `results_dir`, which holds one directory for each subsystem.
 pub(crate) fn score_weekly(runner: &dyn Runner, results_dir: &Path, summary: Option<&Path>) -> Result<()> {
     let score = scorer("score").args(["--mode", "weekly", "--results-dir"]).arg(results_dir);
     run(runner, &with_summary(score, summary))
@@ -140,7 +140,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{DiffFile, NOTHING_TO_MUTATE, run_diff, run_pillar, score_weekly};
+    use super::{DiffFile, NOTHING_TO_MUTATE, run_diff, run_subsystem, score_weekly};
     use crate::runner::Result;
     use crate::runner::fake::FakeRunner;
 
@@ -290,22 +290,22 @@ mod tests {
     }
 
     #[test]
-    fn a_pillar_runs_the_packages_the_policy_tracks() {
+    fn a_subsystem_runs_the_packages_the_policy_tracks() {
         // Setup
         let runner = FakeRunner::default()
-            .answer("python3 .github/scripts/score_mutants.py pillar-packages", 0, "-p one -p two\n")
+            .answer("python3 .github/scripts/score_mutants.py subsystem-packages", 0, "-p one -p two\n")
             .answer(RUN, 2, "");
 
         // Execute
-        let outcome = run_pillar(&runner, "Apps");
+        let outcome = run_subsystem(&runner, "Egregore");
 
         // Assert
         assert_eq!(outcome, Ok(()));
         assert_eq!(
             runner.lines(),
             [
-                "python3 .github/scripts/score_mutants.py pillar-packages --policy .cargo/mutants-policy.toml \
-                 --pillar Apps"
+                "python3 .github/scripts/score_mutants.py subsystem-packages --policy .cargo/mutants-policy.toml \
+                 --subsystem Egregore"
                     .to_owned(),
                 format!("{RUN} -p one -p two"),
             ]
@@ -318,14 +318,14 @@ mod tests {
         let runner = FakeRunner::default();
 
         // Execute
-        let outcome = score_weekly(&runner, Path::new("/pillars"), Some(Path::new("/summary.md")));
+        let outcome = score_weekly(&runner, Path::new("/subsystems"), Some(Path::new("/summary.md")));
 
         // Assert
         assert_eq!(outcome, Ok(()));
         assert_eq!(
             runner.lines(),
             [format!(
-                "{SCORE} --policy .cargo/mutants-policy.toml --mode weekly --results-dir /pillars \
+                "{SCORE} --policy .cargo/mutants-policy.toml --mode weekly --results-dir /subsystems \
                  --summary-file /summary.md"
             )]
         );

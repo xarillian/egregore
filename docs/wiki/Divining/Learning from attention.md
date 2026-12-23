@@ -14,7 +14,7 @@ One pass reads the newest 2,000 events from the last 30 days. Skips and dwell sa
 
 ## What it learns
 
-`learn_weights` (`divining/rank/src/learning.rs`) needs at least 5 telling events. Every event is telling except `feed_impression` and a `dwell_sample` of zero length. Each rule moves a weight by a tenth, within limits:
+`learn_weights` (`crates/divining/rank/src/learning.rs`) needs at least 5 telling events. Every event is telling except `feed_impression` and a `dwell_sample` of zero length. Each rule moves a weight by a tenth, within limits:
 
 | The operator | Weight |
 |---|---|
