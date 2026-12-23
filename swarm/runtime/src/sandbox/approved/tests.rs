@@ -201,3 +201,18 @@ fn a_file_too_large_for_the_daemon_to_hold_is_not_read() {
     assert_eq!(held, Held::Other);
     drop(fs::remove_dir_all(&dir));
 }
+
+#[test]
+fn a_file_of_exactly_the_largest_size_is_still_read() {
+    // Setup
+    let dir = scratch("largest");
+    let length = 16 * 1024 * 1024;
+    fs::File::create(dir.join("wt/largest")).expect("create").set_len(length).expect("sparse");
+
+    // Execute
+    let held = read_beneath(&dir.join("wt"), "largest").expect("read");
+
+    // Assert
+    assert!(matches!(held, Held::File { content, .. } if u64::try_from(content.len()) == Ok(length)));
+    drop(fs::remove_dir_all(&dir));
+}

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_config::sandbox::SandboxConfig;
 
-use super::{AgentRoom, Sandbox, SandboxHost};
+use super::{AgentRoom, Sandbox, SandboxHost, paths_after};
 
 fn scratch(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("egregore-sandbox-{label}-{}", std::process::id()));
@@ -126,5 +126,21 @@ fn a_symlinked_directory_above_a_guardrail_gets_no_writable_mount_of_its_own() {
     for below in ["linked", "linked/nested"] {
         assert_eq!(mount(&args, "--bind", &worktree.join(below)), None, "{below}");
     }
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn the_mounts_after_a_merge_count_the_files_it_adds_and_drop_the_ones_it_removes() {
+    // Setup
+    let dir = scratch("paths-after");
+    write(&dir.join("hook.sh"), "");
+    write(&dir.join("ci/kept.yml"), "");
+    let patterns = ["hook.sh", "new.toml", "ci/"];
+
+    // Execute
+    let mounted = paths_after(&dir, &patterns, &["new.toml", "plain.txt"], &["hook.sh"]).expect("paths");
+
+    // Assert
+    assert_eq!(mounted, [dir.join("ci"), dir.join("new.toml")]);
     drop(fs::remove_dir_all(&dir));
 }

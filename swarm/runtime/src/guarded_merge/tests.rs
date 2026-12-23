@@ -504,3 +504,34 @@ fn a_hook_that_refuses_the_merge_commit_is_reported() {
     assert_eq!(unmerged, Vec::<String>::new());
     assert!(report.contains("not today"), "{report}");
 }
+
+#[test]
+fn a_branch_change_under_the_take_subject_still_needs_an_approval() {
+    // Setup
+    let repo = Repo::new("forged-take");
+    apply(&repo.worktree, &[("config.toml", Some("mine\n"))]);
+    let subject = "chore: take guarded files from main at 0000000";
+    git(&repo.worktree, &["commit", "--quiet", "--all", "-m", subject]);
+    let tip = repo.advance(&[("config.toml", Some("two\n"))]);
+
+    // Execute
+    let written = repo.bring(&tip).expect("bring");
+
+    // Assert
+    assert_eq!(written, brought(&[]));
+    assert_eq!(repo.read("config.toml").as_deref(), Some("mine\n"));
+}
+
+#[test]
+fn a_guardrail_only_the_worktree_lists_still_guards_its_file() {
+    // Setup
+    let repo = Repo::new("own-guardrail");
+    repo.commit_on_branch(".agents/guardrails", &format!("{GUARDED}plain.txt\n"));
+    let tip = repo.advance(&[("plain.txt", Some("two\n"))]);
+
+    // Execute
+    let written = repo.bring(&tip).expect("bring");
+
+    // Assert
+    assert_eq!(written, brought(&["plain.txt"]));
+}
