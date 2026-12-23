@@ -14,8 +14,8 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
 use crate::wire::{
-    from_capnp_polling, list_len, to_capnp_polling, write_activity_mark, write_agent_counts, write_held_message,
-    write_log_record, write_terminal,
+    from_capnp_polling, list_len, to_capnp_polling, write_activity_mark, write_agent_counts, write_cooldown,
+    write_held_message, write_log_record, write_terminal,
 };
 
 struct SwarmServiceServer {
@@ -75,12 +75,27 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         let terminals = off_thread(move || list()).await?;
         let counts = AgentCounts::from_terminals(&terminals);
         let now = (self.handle.now_epoch_secs)();
+        let cooldowns = self.handle.state.cooldowns(now)?;
+        let no_agents_until = (self.handle.launch_stop)(now)?;
+        let aeon_limit_until = self.handle.state.aeon_limit(&counts.aeon, now)?;
         let mut snap = results.get().init_snapshot();
         snap.set_polling(to_capnp_polling(polling));
         write_agent_counts(snap.reborrow().init_agents(), &counts);
         let mut out = snap.reborrow().init_terminals(list_len(terminals.len()));
         for (i, term) in (0..).zip(&terminals) {
             write_terminal(out.reborrow().get(i), term);
+        }
+        let mut out = snap.reborrow().init_cooldowns(list_len(cooldowns.len()));
+        for (i, cooldown) in (0..).zip(&cooldowns) {
+            write_cooldown(out.reborrow().get(i), cooldown);
+        }
+        if let Some(until) = no_agents_until {
+            snap.set_has_no_agents_until(true);
+            snap.set_no_agents_until(until);
+        }
+        if let Some(until) = aeon_limit_until {
+            snap.set_has_aeon_limit_until(true);
+            snap.set_aeon_limit_until(until);
         }
         snap.set_now_epoch_secs(now);
         Ok(())

@@ -56,7 +56,8 @@ impl LogLine {
 }
 
 /// Keeps `HH:MM` from an RFC 3339 time, or the text itself when it is already short.
-pub(crate) fn clock(time: &str) -> &str {
+#[must_use]
+pub fn clock(time: &str) -> &str {
     time.get(11..16).filter(|hhmm| hhmm.as_bytes().get(2) == Some(&b':')).unwrap_or(time)
 }
 

@@ -2,11 +2,13 @@
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::{ActivityMark, AgentCounts, DaemonPollingState, HeldMessage, LogRecord, TerminalInfo};
+use egregore_contracts::{
+    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogRecord, TerminalInfo,
+};
 
 use crate::wire::{
-    from_capnp_polling, read_activity_mark, read_agent_counts, read_held_message, read_log_record, read_terminal,
-    to_capnp_polling,
+    from_capnp_polling, read_activity_mark, read_agent_counts, read_cooldown, read_held_message, read_log_record,
+    read_terminal, to_capnp_polling,
 };
 
 /// Decoded snapshot returned by [`rpc_swarm_snapshot`].
@@ -16,6 +18,12 @@ pub struct SwarmSnapshot {
     pub agents: AgentCounts,
     pub terminals: Vec<TerminalInfo>,
     pub now_epoch_secs: u64,
+    /// Harnesses and models cooling down, whole harnesses first.
+    pub cooldowns: Vec<Cooldown>,
+    /// When an agent can next start, or `None` while one can start now.
+    pub no_agents_until: Option<u64>,
+    /// When the live aeon's usage limit ends.
+    pub aeon_limit_until: Option<u64>,
 }
 
 /// Reads a live [`SwarmSnapshot`] from `service`.
@@ -30,7 +38,16 @@ pub async fn rpc_swarm_snapshot(service: &sc::swarm_service::Client) -> Result<S
     let polling = from_capnp_polling(snap.get_polling()?);
     let agents = read_agent_counts(snap.get_agents()?)?;
     let terminals = snap.get_terminals()?.iter().map(read_terminal).collect::<capnp::Result<_>>()?;
-    Ok(SwarmSnapshot { polling, agents, terminals, now_epoch_secs: snap.get_now_epoch_secs() })
+    let cooldowns = snap.get_cooldowns()?.iter().map(read_cooldown).collect::<capnp::Result<_>>()?;
+    Ok(SwarmSnapshot {
+        polling,
+        agents,
+        terminals,
+        now_epoch_secs: snap.get_now_epoch_secs(),
+        cooldowns,
+        no_agents_until: snap.get_has_no_agents_until().then_some(snap.get_no_agents_until()),
+        aeon_limit_until: snap.get_has_aeon_limit_until().then_some(snap.get_aeon_limit_until()),
+    })
 }
 
 /// Reads recent log records strictly after `after_seq`.

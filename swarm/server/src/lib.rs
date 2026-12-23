@@ -16,7 +16,7 @@ pub use client::{
     rpc_is_model_in_cooldown, rpc_polling_state, rpc_recent_logs, rpc_request_shutdown, rpc_set_polling_state,
     rpc_subscribe_logs, rpc_swarm_snapshot,
 };
-pub use handle::{Clock, KillHook, PollingHook, SendHook, SwarmHandle, TerminalLister};
+pub use handle::{Clock, KillHook, LaunchStopHook, PollingHook, SendHook, SwarmHandle, TerminalLister};
 
 #[cfg(test)]
 mod tests {
@@ -31,8 +31,8 @@ mod tests {
     use capnp::capability::Rc;
     use egregore_contracts::swarm_capnp as sc;
     use egregore_contracts::{
-        DaemonPollingState, HARNESS_LABEL, LogBlock, LogRecord, LogTone, SwarmRuntimeState as _, TerminalActivity,
-        TerminalInfo,
+        AEON_TERMINAL_NAME, Cooldown, DaemonPollingState, HARNESS_LABEL, LogBlock, LogRecord, LogTone,
+        SwarmRuntimeState as _, TerminalActivity, TerminalInfo,
     };
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::InMemorySwarmState;
@@ -72,6 +72,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_snapshot_carries_each_usage_limit_until_the_clock_reaches_its_end() {
+        // Setup
+        let (dir, sock) = temp_sock("limits");
+        let state = InMemorySwarmState::new();
+        state.set_harness_cooldown("claude", 200).expect("harness");
+        state.set_model_cooldown("claude", "fable", 210).expect("model");
+        state.set_aeon_limit("t-aeon", 200).expect("aeon");
+        let aeon = TerminalInfo {
+            address: "t-aeon".to_owned(),
+            name: Some(AEON_TERMINAL_NAME.to_owned()),
+            cwd: PathBuf::from("/"),
+            status_state: "done".to_owned(),
+            labels: BTreeMap::new(),
+            activity: TerminalActivity::default(),
+        };
+        let clock = Arc::new(AtomicU64::new(199));
+        let read = Arc::clone(&clock);
+        let handle = SwarmHandle {
+            state,
+            log_hub: Arc::new(LogHub::new(1)),
+            shutdown: ShutdownSignal::detached(),
+            list_terminals: Arc::new(move || Ok(vec![aeon.clone()])),
+            on_polling_change: None,
+            send_terminal: None,
+            kill_terminal: None,
+            launch_stop: Arc::new(|now| Ok((now < 200).then_some(200))),
+            now_epoch_secs: Arc::new(move || read.load(Ordering::Relaxed)),
+        };
+
+        // Execute
+        let (before, after) = LocalSet::new()
+            .run_until(async {
+                let server = spawn_swarm_uds_server(&sock, handle).expect("server");
+                let (service, task) = connect_uds::<sc::swarm_service::Client>(&sock).await.expect("connect");
+                let before = rpc_swarm_snapshot(&service).await.expect("before");
+                clock.store(200, Ordering::Relaxed);
+                let after = rpc_swarm_snapshot(&service).await.expect("after");
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (before, after)
+            })
+            .await;
+
+        // Assert
+        let claude = Cooldown { harness: "claude".to_owned(), model: None, until: 200 };
+        let fable = Cooldown { harness: "claude".to_owned(), model: Some("fable".to_owned()), until: 210 };
+        assert_eq!(before.cooldowns, [claude, fable.clone()]);
+        assert_eq!((before.no_agents_until, before.aeon_limit_until), (Some(200), Some(200)));
+        assert_eq!(after.cooldowns, [fable]);
+        assert_eq!((after.no_agents_until, after.aeon_limit_until), (None, None));
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
     async fn swarm_uds_serves_snapshot_log_stream_and_daemon_control() {
         // Setup
         let (dir, sock) = temp_sock("all");
@@ -105,6 +161,7 @@ mod tests {
             on_polling_change: None,
             send_terminal: None,
             kill_terminal: None,
+            launch_stop: Arc::new(|_| Ok(None)),
             now_epoch_secs: Arc::new(|| 150),
         };
         let received = StdRc::new(RefCell::new(Vec::new()));

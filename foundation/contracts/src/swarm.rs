@@ -44,6 +44,10 @@ pub const LEGACY_DEMIURGE_ROLE_VALUE: &str = "demiurge";
 /// Value of [`AEON_ROLE_LABEL`] that bare `egregore` puts on the terminal its daemon runs in.
 pub const DAEMON_ROLE_VALUE: &str = "daemon";
 
+/// Terminal label naming the harness the aeon runs on. It is not [`HARNESS_LABEL`], because that label claims a harness
+/// slot and the aeon holds none.
+pub const AEON_HARNESS_LABEL: &str = "egregore.aeon-harness";
+
 /// Whether the daemon is actively polling or paused in standby.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DaemonPollingState {
@@ -89,6 +93,15 @@ pub struct ActivityMark {
     pub status_message: Option<String>,
     pub foreground: Option<String>,
     pub since: u64,
+}
+
+/// A harness, or one model on it, that takes no new agent until `until` (Unix epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cooldown {
+    pub harness: String,
+    /// The model that cools down, or `None` when the whole harness does.
+    pub model: Option<String>,
+    pub until: u64,
 }
 
 /// Terminal handle reported by [`HarnessLauncher`].
@@ -522,6 +535,15 @@ pub enum Slept {
     Interrupted,
 }
 
+/// Whether a pass may follow a call to [`Controller::rest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rested {
+    /// The next pass is due.
+    Due,
+    /// No pass may run yet, so the loop calls [`Controller::rest`] again unless it was asked to stop.
+    Held,
+}
+
 /// Work the swarm supervision loop hosts, such as the factory. The loop decides when the controller may work. The
 /// controller decides what one pass does and how long to rest after it.
 pub trait Controller {
@@ -529,8 +551,12 @@ pub trait Controller {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor);
 
     /// Waits until the next pass is due through `sleep`, returning early when new work can start sooner or when
-    /// `sleep` reports [`Slept::Interrupted`].
-    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(std::time::Duration) -> Slept);
+    /// `sleep` reports [`Slept::Interrupted`]. Returns [`Rested::Held`] after one short sleep while no pass may run.
+    fn rest(
+        &mut self,
+        inhibitor: &mut dyn SleepInhibitor,
+        sleep: &mut dyn FnMut(std::time::Duration) -> Slept,
+    ) -> Rested;
 
     /// Reacts to the maintainer pausing or resuming polling. A paused controller should let the machine sleep.
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor);
@@ -593,6 +619,35 @@ pub trait SwarmRuntimeState: Sync {
     ///
     /// Returns an error if the backing store or RPC fails.
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()>;
+
+    /// Returns the cooldowns still running at `now_epoch_secs`: whole harnesses first, then models, each in name order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>>;
+
+    /// Records that the aeon in `terminal` rests at its usage limit until `until_epoch_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()>;
+
+    /// Returns when the recorded polling stop ends, or `None` when none is recorded or it has ended by
+    /// `now_epoch_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn launch_stop(&self, now_epoch_secs: u64) -> Result<Option<u64>>;
+
+    /// Records when polling starts again after every harness reached its usage limit, or clears the record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()>;
 }
 
 #[cfg(test)]

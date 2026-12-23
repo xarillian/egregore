@@ -7,8 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use egregore_contracts::{Slept, is_known_status};
+use egregore_contracts::{Slept, is_aeon_terminal, is_known_status};
 
+use egregore_factory_rules::aeon_pause::aeon_harness;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_factory_rules::daemon::world::{
@@ -23,7 +24,7 @@ use egregore_factory_rules::ports::{
     MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
 };
 
-use crate::aeon::{AeonSite, deliver_aeon_mail, ensure_aeon_running, prompt_aeon_watch};
+use crate::aeon::{AeonSite, cool_down_limited_aeon, deliver_aeon_mail, ensure_aeon_running, prompt_aeon_watch};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
@@ -31,11 +32,15 @@ use crate::status::ProjectOutlook;
 mod controller;
 mod executor;
 mod failed_runs;
+#[cfg(test)]
+pub(crate) mod fakes;
+mod launch_stop;
 pub mod mirror;
 mod observations;
 mod roster;
 
 pub use controller::{ControllerOptions, FactoryController};
+pub use launch_stop::launch_stop;
 pub use mirror::{InMemoryMirrorStore, ObservedPass, ReadPolicy, observe_world};
 pub use roster::{
     Applied, ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster,
@@ -175,12 +180,16 @@ impl PassSummary {
         }
     }
 
-    /// Counts the harness of each agent paused at a usage limit, in every pass it stays paused and its harness cools.
+    /// Counts the harness of each agent paused at a usage limit, the aeon included, in every pass it stays paused and
+    /// its harness cools.
     fn note_paused_harnesses(&mut self, view: &WorldView<'_>) {
         let paused = view.active_terminals().filter(|terminal| terminal.activity.usage_limit.is_some());
-        let harnesses = paused.filter_map(|terminal| terminal.labels.get(HARNESS_LABEL));
+        let harnesses = paused.filter_map(|terminal| {
+            let label = terminal.labels.get(HARNESS_LABEL).cloned();
+            label.or_else(|| is_aeon_terminal(terminal).then(|| aeon_harness(view.config, terminal)).flatten())
+        });
         for harness in harnesses.filter(|harness| view.is_harness_cooling(harness)) {
-            self.note_rate_limited(harness);
+            self.note_rate_limited(&harness);
         }
     }
 }
@@ -288,6 +297,7 @@ fn run_recorded_pass(
     // An aeon launched this pass is still starting, so it hears nothing until the next one.
     deliver_aeon_mail(config, deps, &observed, &mut initial_overlay)?;
     let aeon = active_aeon(config, &observed, &initial_overlay);
+    cool_down_limited_aeon(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
     prompt_aeon_watch(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
 
     let (overlay, skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
@@ -529,13 +539,14 @@ where
             };
         }
 
-        let step = if options.poll_step.is_zero() { remaining } else { remaining.min(options.poll_step) };
+        let step = next_step(remaining, options.poll_step);
         if (options.sleep_fn)(step) == Slept::Interrupted {
             return WakeReason::Interrupted;
         }
         remaining = remaining.saturating_sub(step);
 
-        match poll_active_runs(launcher, inhibitor, &mut options.on_step_failure) {
+        let polled = poll_terminals(launcher, inhibitor, &mut options.on_step_failure);
+        match polled.map(|terminals| count_active_runs(&terminals)) {
             Some(current_active) if current_active < tracked_active => return WakeReason::SlotFreed,
             Some(current_active) => tracked_active = current_active,
             None => {}
@@ -550,6 +561,11 @@ where
     }
 
     WakeReason::IntervalElapsed
+}
+
+/// Returns how long to sleep before the next check of a wait with `remaining` left. A zero `poll_step` sleeps it all.
+fn next_step(remaining: Duration, poll_step: Duration) -> Duration {
+    if poll_step.is_zero() { remaining } else { remaining.min(poll_step) }
 }
 
 /// Returns the configured harnesses cooling down at `now`, leaving out any whose cooldown cannot be read.
@@ -587,18 +603,18 @@ fn is_cooling_down(
     runtime_state.is_harness_in_cooldown(harness, now).map_err(|err| on_step_failure(READ_COOLDOWN_STEP, &err)).ok()
 }
 
-/// Counts active runs and updates the sleep inhibitor to match, returning `None` when the terminals cannot be listed.
-fn poll_active_runs(
+/// Lists the live terminals and updates the sleep inhibitor to the runs active in them, returning `None` when they cannot
+/// be listed.
+fn poll_terminals(
     launcher: &dyn HarnessLauncher,
     inhibitor: &mut dyn SleepInhibitor,
     on_step_failure: &mut dyn FnMut(&'static str, &Error),
-) -> Option<usize> {
+) -> Option<Vec<TerminalInfo>> {
     let terminals = launcher.list_terminals().map_err(|err| on_step_failure(LIST_TERMINALS_STEP, &err)).ok()?;
-    let active = count_active_runs(&terminals);
-    if let Err(err) = update_sleep_inhibitor(inhibitor, active) {
+    if let Err(err) = update_sleep_inhibitor(inhibitor, count_active_runs(&terminals)) {
         on_step_failure(HOLD_INHIBITOR_STEP, &err);
     }
-    Some(active)
+    Some(terminals)
 }
 
 /// Keeps OS sleep inhibited while `active_runs > 0` and releases it once zero runs remain active.

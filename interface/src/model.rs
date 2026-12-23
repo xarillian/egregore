@@ -86,12 +86,30 @@ impl Agents {
     }
 }
 
+/// A harness, model, or aeon at its usage limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLimit {
+    /// The harness, `harness/model`, or `aeon`.
+    pub name: String,
+    /// The local time the limit ends, as the interface shows it.
+    pub until: String,
+}
+
+/// The usage limits that keep agents from starting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageLimits {
+    /// The local time an agent can next start, or `None` while one can start now.
+    pub no_agents_until: Option<String>,
+    pub reached: Vec<UsageLimit>,
+}
+
 /// What the daemon's feed reports every few seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub feed: Vec<BoardFeedItem>,
     pub agents: Agents,
     pub polling: DaemonPollingState,
+    pub limits: UsageLimits,
     /// Unix seconds when the snapshot was taken.
     pub now: u64,
     /// The same moment as local RFC 3339, for the log.
@@ -245,6 +263,7 @@ pub(crate) struct Model {
     pub(crate) panel: Panel,
     pub(crate) agents: Agents,
     pub(crate) polling: DaemonPollingState,
+    pub(crate) limits: UsageLimits,
     pub(crate) last_pass: Option<LastPass>,
     pub(crate) prompt: Prompt,
     pub(crate) notice: Option<Notice>,
@@ -282,6 +301,7 @@ impl Model {
             panel: Panel::Log,
             agents: Agents::default(),
             polling: DaemonPollingState::Paused,
+            limits: UsageLimits::default(),
             last_pass: None,
             prompt: Prompt::None,
             notice: None,
@@ -367,6 +387,7 @@ impl Model {
                 self.selected = self.selected.min(self.feed.len().saturating_sub(1));
                 self.agents = snapshot.agents;
                 self.polling = snapshot.polling;
+                self.limits = snapshot.limits;
                 self.now = snapshot.now;
                 let reload = self.reload_stale_thread();
                 self.read_open_thread();
@@ -1003,6 +1024,7 @@ mod tests {
             feed,
             agents: super::Agents::default(),
             polling: DaemonPollingState::Paused,
+            limits: super::UsageLimits::default(),
             now: 60,
             time: "2026-12-13T16:42:00-06:00".to_owned(),
         })

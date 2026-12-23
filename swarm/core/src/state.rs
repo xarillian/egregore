@@ -3,22 +3,40 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use egregore_contracts::{ActivityMark, DaemonPollingState, Error, HeldMessage, RepoId, Result, SwarmRuntimeState};
+use egregore_contracts::{
+    ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, Result, SwarmRuntimeState,
+};
 
 use crate::mailbox::Mailbox;
 
+/// The polling state and how often polling was resumed, so a resume while already polling still reads as a change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PollingMark {
+    pub state: DaemonPollingState,
+    pub resumes: u64,
+}
+
+/// The aeon's usage limit as a pass last saw it.
+#[derive(Debug)]
+struct AeonLimit {
+    terminal: String,
+    until: u64,
+}
+
 #[derive(Debug, Default)]
 struct Inner {
-    polling: DaemonPollingState,
+    polling: PollingMark,
     /// Whether something asked for a pass that has not started yet.
     pass_requested: bool,
-
     activity: Vec<ActivityMark>,
     mailbox: Mailbox,
     /// When each harness leaves cooldown, in epoch seconds.
     harness_cooldowns: BTreeMap<String, u64>,
     /// When each `(harness, model)` leaves cooldown, in epoch seconds.
     model_cooldowns: BTreeMap<(String, String), u64>,
+    aeon_limit: Option<AeonLimit>,
+    /// When polling starts again after every harness reached its usage limit, in epoch seconds.
+    launch_stop: Option<u64>,
 }
 
 /// Thread-safe in-memory store holding ephemeral swarm state served over Cap'n Proto RPC.
@@ -44,17 +62,42 @@ impl InMemorySwarmState {
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
     pub fn polling_state(&self) -> Result<DaemonPollingState> {
+        Ok(self.polling_mark()?.state)
+    }
+
+    /// Returns the current polling state with the count of resumes so far.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn polling_mark(&self) -> Result<PollingMark> {
         Ok(self.lock()?.polling)
     }
 
-    /// Updates the current polling state.
+    /// Updates the current polling state, counting each resume.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
     pub fn set_polling_state(&self, state: DaemonPollingState) -> Result<()> {
-        self.lock()?.polling = state;
+        let mut inner = self.lock()?;
+        inner.polling.state = state;
+        if state == DaemonPollingState::Polling {
+            inner.polling.resumes += 1;
+        }
         Ok(())
+    }
+
+    /// Returns when the usage limit of the aeon in `terminal` ends, or `None` when it shows none at `now_epoch_secs`.
+    /// A limit recorded for another terminal belongs to an aeon that is gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn aeon_limit(&self, terminal: &str, now_epoch_secs: u64) -> Result<Option<u64>> {
+        let inner = self.lock()?;
+        let limit = inner.aeon_limit.as_ref().filter(|limit| limit.terminal == terminal);
+        Ok(limit.map(|limit| limit.until).filter(|until| *until > now_epoch_secs))
     }
 
     /// Asks for a pass as soon as the loop can start one.
@@ -113,7 +156,9 @@ impl SwarmRuntimeState for InMemorySwarmState {
     }
 
     fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
-        self.lock()?.harness_cooldowns.insert(harness.to_owned(), until_epoch_secs);
+        let mut inner = self.lock()?;
+        let end = inner.harness_cooldowns.entry(harness.to_owned()).or_default();
+        *end = until_epoch_secs.max(*end);
         Ok(())
     }
 
@@ -129,13 +174,125 @@ impl SwarmRuntimeState for InMemorySwarmState {
         self.lock()?.model_cooldowns.insert((harness.to_owned(), model.to_owned()), until_epoch_secs);
         Ok(())
     }
+
+    fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        let inner = self.lock()?;
+        let harnesses = inner.harness_cooldowns.iter().map(|(harness, until)| Cooldown {
+            harness: harness.clone(),
+            model: None,
+            until: *until,
+        });
+        let models = inner.model_cooldowns.iter().map(|((harness, model), until)| Cooldown {
+            harness: harness.clone(),
+            model: Some(model.clone()),
+            until: *until,
+        });
+        Ok(harnesses.chain(models).filter(|cooldown| cooldown.until > now_epoch_secs).collect())
+    }
+
+    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
+        self.lock()?.aeon_limit = Some(AeonLimit { terminal: terminal.to_owned(), until: until_epoch_secs });
+        Ok(())
+    }
+
+    fn launch_stop(&self, now_epoch_secs: u64) -> Result<Option<u64>> {
+        Ok(self.lock()?.launch_stop.filter(|until| *until > now_epoch_secs))
+    }
+
+    fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()> {
+        self.lock()?.launch_stop = until_epoch_secs;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use egregore_contracts::{ActivityMark, DaemonPollingState, HeldMessage, RepoId, SwarmRuntimeState};
+    use egregore_contracts::{ActivityMark, Cooldown, DaemonPollingState, HeldMessage, RepoId, SwarmRuntimeState};
 
-    use super::InMemorySwarmState;
+    use super::{InMemorySwarmState, PollingMark};
+
+    #[test]
+    fn running_cooldowns_list_harnesses_before_models_and_leave_out_ended_ones() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_harness_cooldown("pi", 300).expect("pi");
+        state.set_harness_cooldown("claude", 200).expect("claude");
+        state.set_model_cooldown("claude", "fable", 250).expect("fable");
+        let cooldown = |harness: &str, model: Option<&str>, until| Cooldown {
+            harness: harness.to_owned(),
+            model: model.map(str::to_owned),
+            until,
+        };
+
+        // Execute
+        let before = state.cooldowns(199).expect("before");
+        let at_the_end = state.cooldowns(200).expect("at the end");
+
+        // Assert
+        let (pi, fable) = (cooldown("pi", None, 300), cooldown("claude", Some("fable"), 250));
+        assert_eq!(before, [cooldown("claude", None, 200), pi.clone(), fable.clone()]);
+        assert_eq!(at_the_end, [pi, fable]);
+    }
+
+    #[test]
+    fn a_harness_cooldown_keeps_its_later_end() {
+        // Setup
+        let state = InMemorySwarmState::new();
+
+        // Execute
+        let ends = [200, 100, 300].map(|until| {
+            state.set_harness_cooldown("claude", until).expect("set");
+            state.cooldowns(0).expect("read")[0].until
+        });
+
+        // Assert
+        assert_eq!(ends, [200, 200, 300]);
+    }
+
+    #[test]
+    fn the_aeons_limit_holds_for_its_own_terminal_until_it_ends() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_aeon_limit("t-aeon", 200).expect("limit");
+
+        // Execute
+        let limits = [("t-aeon", 199), ("t-aeon", 200), ("t-other", 199)]
+            .map(|(terminal, now)| state.aeon_limit(terminal, now).expect("read"));
+
+        // Assert
+        assert_eq!(limits, [Some(200), None, None]);
+    }
+
+    #[test]
+    fn a_recorded_launch_stop_reads_as_none_once_it_ends_or_is_cleared() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_launch_stop(Some(200)).expect("record");
+
+        // Execute
+        let (running, ended) = (state.launch_stop(199).expect("running"), state.launch_stop(200).expect("ended"));
+        state.set_launch_stop(None).expect("clear");
+        let cleared = state.launch_stop(199).expect("cleared");
+
+        // Assert
+        assert_eq!((running, ended, cleared), (Some(200), None, None));
+    }
+
+    #[test]
+    fn a_resume_while_already_polling_changes_the_polling_mark() {
+        // Setup
+        let state = InMemorySwarmState::new();
+
+        // Execute
+        let marks = [DaemonPollingState::Polling, DaemonPollingState::Paused].map(|set| {
+            state.set_polling_state(set).expect("set");
+            state.polling_mark().expect("mark")
+        });
+
+        // Assert
+        assert_eq!(marks[0], PollingMark { state: DaemonPollingState::Polling, resumes: 1 });
+        assert_eq!(marks[1], PollingMark { state: DaemonPollingState::Paused, resumes: 1 });
+    }
 
     #[test]
     fn tracks_activity_cooldowns_polling_and_held_messages_in_memory() {
