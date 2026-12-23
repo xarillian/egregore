@@ -36,6 +36,8 @@ impl WorktreeManager for LocalWorktreeManager {
     fn list_checkouts(&self, repo_path: &Path) -> Result<Vec<Checkout>> {
         let output = run_git(repo_path, &["worktree", "list", "--porcelain"])?;
         let mut checkouts = parse_worktree_list(&output);
+        // Git keeps listing a worktree after its directory is deleted, and nothing can be read from it.
+        checkouts.retain(|checkout| checkout.path.is_dir());
         for checkout in &mut checkouts {
             // An unreadable fingerprint lists as none; the launch reads it again and fails loudly there.
             checkout.fingerprint = self.read_fingerprint(&checkout.path).ok().flatten();
@@ -50,6 +52,7 @@ impl WorktreeManager for LocalWorktreeManager {
             return Ok(worktree);
         }
 
+        forget_deleted(&root, &worktree)?;
         let _fetch = run_git(&root, &["fetch", "--quiet", "origin", default_branch])?;
         let wt_str = worktree.to_string_lossy().into_owned();
         if has_local_branch(&root, branch)? {
@@ -69,6 +72,7 @@ impl WorktreeManager for LocalWorktreeManager {
             return Ok(worktree);
         }
 
+        forget_deleted(&root, &worktree)?;
         let remote_ref = format!("origin/{head_ref}");
         let refspec = format!("+refs/heads/{head_ref}:refs/remotes/{remote_ref}");
         let _fetch = run_git(&root, &["fetch", "--quiet", "origin", &refspec])?;
@@ -150,6 +154,15 @@ impl WorktreeManager for LocalWorktreeManager {
     fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
         main_checkout_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()).join(".agents").join("target")
     }
+}
+
+/// Drops git's record of `worktree` when its directory was deleted, since `git worktree add` refuses a recorded path.
+fn forget_deleted(root: &Path, worktree: &Path) -> Result<()> {
+    let recorded = parse_worktree_list(&run_git(root, &["worktree", "list", "--porcelain"])?);
+    if recorded.iter().any(|checkout| checkout.path == worktree) {
+        let _out = run_git(root, &["worktree", "remove", &worktree.to_string_lossy()])?;
+    }
+    Ok(())
 }
 
 /// Returns where the teardown of `worktree` writes its output: a file in the repository's shared git directory, which
