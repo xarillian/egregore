@@ -11,7 +11,7 @@ use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::roles::Role;
-use crate::daemon::slots::{HoldReason, SkippedEntry};
+use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
 use crate::daemon::world::{
     AgentStatusChange, CiBaseline, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened,
@@ -977,6 +977,7 @@ fn a_release_names_the_labels_it_removed_and_a_wait_names_its_reason() {
 
 #[test]
 fn a_wait_for_a_role_slot_names_each_skipped_entry_and_why() {
+    // Setup
     let reason = WaitReason::NoFreeSlot {
         role: Role::Implementation,
         skipped: vec![
@@ -985,8 +986,7 @@ fn a_wait_for_a_role_slot_names_each_skipped_entry_and_why() {
                 reason: HoldReason::RoleFull {
                     role: Role::Implementation,
                     entry: "pi/qwen".to_owned(),
-                    held: 1,
-                    limit: 1,
+                    slots: SlotUse { held: 0, planned: 1, limit: 1 },
                 },
             },
             SkippedEntry {
@@ -997,6 +997,7 @@ fn a_wait_for_a_role_slot_names_each_skipped_entry_and_why() {
     };
     let green = repo("acme/green");
 
+    // Execute
     let issue = describe(&DaemonEvent::IssueWaiting {
         repo: &green,
         issue_id: &IssueId::GitHub(6),
@@ -1006,8 +1007,9 @@ fn a_wait_for_a_role_slot_names_each_skipped_entry_and_why() {
     let launch =
         describe(&DaemonEvent::LaunchWaiting { repo: &green, work: "CI repair for pull request #9", reason: &reason });
 
-    let skipped = "no free implementation slot: pi/qwen (1 of 1 held); claude/sonnet (claude is cooling down after \
-                   a rate limit)";
+    // Assert
+    let skipped = "no free implementation slot: pi/qwen (0 of 1 held, 1 planned for another issue); claude/sonnet \
+                   (claude is cooling down after a rate limit)";
     assert_eq!(issue, format!("Waiting: acme/green#6 \"Add a flag\": {skipped}."));
     assert_eq!(launch, format!("Waiting: CI repair for pull request #9 on acme/green: {skipped}."));
 }

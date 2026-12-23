@@ -11,7 +11,7 @@ pub use egregore_config::machine::{
 pub use egregore_config::roles;
 pub use egregore_config::stage::Stage;
 
-use crate::daemon::slots::{HoldReason, SkippedEntry, Slots};
+use crate::daemon::slots::{HoldReason, SkippedEntry, SlotCount, Slots};
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
 use crate::ports::{IssueId, LabelActor, RepoId};
@@ -71,7 +71,7 @@ impl QueuedIssue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveHarnessState {
     pub name: String,
-    pub busy_slots: usize,
+    pub slots: SlotCount,
     pub cooldown_active: bool,
 }
 
@@ -243,12 +243,10 @@ pub(crate) fn harness_hold(
 ) -> Option<HoldReason> {
     let limit = pool.slot_limit(config.schedule, current_hour);
     let state = active_harnesses.iter().find(|s| s.name == pool.name);
-    let (held, cooling) = state.map_or((0, false), |s| (s.busy_slots, s.cooldown_active));
+    let (slots, cooling) = state.map_or((SlotCount::default(), false), |s| (s.slots, s.cooldown_active));
     if cooling {
         Some(HoldReason::HarnessCooling { harness: pool.name.clone() })
-    } else if held >= limit {
-        Some(HoldReason::HarnessFull { harness: pool.name.clone(), held, limit })
     } else {
-        None
+        slots.full(limit).map(|slots| HoldReason::HarnessFull { harness: pool.name.clone(), slots })
     }
 }
