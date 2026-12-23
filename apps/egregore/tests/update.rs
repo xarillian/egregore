@@ -244,6 +244,7 @@ fn update_builds_both_packages_before_it_installs_either() {
         ran.iter().filter_map(|call| call.split("--target-dir ").nth(1)?.split(' ').next()).collect();
     assert_eq!(target_dirs.len(), ran.len(), "{ran:?}");
     assert!(target_dirs.iter().all(|dir| *dir == target_dirs[0]), "{ran:?}");
+    assert!(Path::new(target_dirs[0]).starts_with(install.temp_dir()), "{ran:?}");
     assert_eq!(fs::read_dir(install.temp_dir()).expect("temp dir").count(), 0, "scratch left behind");
     let stderr = text(&output.stderr);
     assert!(!stderr.contains(&format!("add {}", install.temp_dir().display())), "{stderr}");
@@ -270,6 +271,22 @@ fn update_replaces_only_a_stale_oneironautics() {
         let expected = calls([("oneironautics", Target::Scratch), ("oneironautics", Target::Installed)]);
         assert_eq!(install.cargo_targets().expect("cargo log"), expected, "{name}");
     }
+}
+
+#[test]
+fn update_replaces_an_oneironautics_whose_version_check_fails() {
+    // Setup
+    let install = Install::new("broken", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
+    let broken = format!("#!/bin/sh\necho 'oneironautics 0.1.0 ({HEAD_OF_MAIN})'\nexit 1\n");
+    write_executable(&install.oneironautics(), &broken).expect("oneironautics");
+
+    // Execute
+    let output = install.update().expect("run egregore");
+
+    // Assert
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let ran = install.cargo_targets().expect("cargo log");
+    assert!(ran.contains(&("oneironautics".to_owned(), Target::Installed)), "{ran:?}");
 }
 
 #[test]
