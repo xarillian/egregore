@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use egregore_factory_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_factory_rules::daemon::GitHubAppConfig;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
+use serde_json::{Value, json};
 use support::TestResult;
 use support::{MockServer, RecordedRequest, TempRepo};
 
@@ -57,6 +58,30 @@ fn fake_github() -> std::io::Result<MockServer> {
         }
         _ => (404, "{}".to_owned()),
     })
+}
+
+/// Answers the token exchange with `ghs_1`, `ghs_2`, ... and `granted` as the permissions, and `GET /app` with `owner`
+/// and a requested permission that the installation was never granted.
+fn fake_app(granted: Option<Value>, owner: Value) -> std::io::Result<MockServer> {
+    let minted = AtomicU32::new(0);
+    MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", TOKEN_PATH) => {
+            let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut body = json!({ "token": format!("ghs_{n}"), "expires_at": "2030-01-01T00:00:00Z" });
+            if let Some(granted) = &granted {
+                body["permissions"] = granted.clone();
+            }
+            (201, body.to_string())
+        }
+        ("GET", "/app") => {
+            (200, json!({ "slug": "servitor", "owner": owner, "permissions": { "checks": "read" } }).to_string())
+        }
+        _ => (404, "{}".to_owned()),
+    })
+}
+
+fn user_owner() -> Value {
+    json!({ "login": "xarillian", "type": "User" })
 }
 
 fn provider(server: &MockServer, key: &Path, cache: &Path) -> TestResult<GitHubAppTokenProvider> {
@@ -112,13 +137,16 @@ fn base64url_decode(text: &str) -> TestResult<Vec<u8>> {
 
 #[test]
 fn the_first_token_is_minted_with_a_signed_jwt_naming_the_app() -> TestResult {
+    // Setup
     let dir = TempRepo::new("app-mint")?;
     let (key, public) = generate_app_key(&dir.path)?;
     let server = fake_github()?;
     let now = EXPIRES_AT - 3_600;
 
+    // Execute
     let token = provider(&server, &key, &dir.path.join("cache.json"))?.token_at(now)?;
 
+    // Assert
     assert_eq!(token, "ghs_1");
     let exchanges = token_exchanges(&server);
     assert_eq!(exchanges.len(), 1);
@@ -132,6 +160,7 @@ fn the_first_token_is_minted_with_a_signed_jwt_naming_the_app() -> TestResult {
 
 #[test]
 fn a_cached_token_is_reused_across_providers_until_five_minutes_before_it_expires() -> TestResult {
+    // Setup
     let dir = TempRepo::new("app-cache")?;
     let (key, _public) = generate_app_key(&dir.path)?;
     let server = fake_github()?;
@@ -139,9 +168,11 @@ fn a_cached_token_is_reused_across_providers_until_five_minutes_before_it_expire
     let first = provider(&server, &key, &cache)?;
     assert_eq!(first.token_at(EXPIRES_AT - 3_600)?, "ghs_1");
 
+    // Execute
     let from_disk = provider(&server, &key, &cache)?.token_at(EXPIRES_AT - 301)?;
     let refreshed = first.token_at(EXPIRES_AT - 300)?;
 
+    // Assert
     assert_eq!(from_disk, "ghs_1");
     assert_eq!(refreshed, "ghs_2");
     assert_eq!(token_exchanges(&server).len(), 2);
@@ -150,6 +181,7 @@ fn a_cached_token_is_reused_across_providers_until_five_minutes_before_it_expire
 
 #[test]
 fn a_rejected_token_is_dropped_and_the_call_retried_once_with_a_fresh_one() -> TestResult {
+    // Setup
     let dir = TempRepo::new("app-401")?;
     let (key, _public) = generate_app_key(&dir.path)?;
     let server = fake_github()?;
@@ -161,8 +193,10 @@ fn a_rejected_token_is_dropped_and_the_call_retried_once_with_a_fresh_one() -> T
         auth,
     );
 
+    // Execute
     let events = forge.list_issue_events(7)?;
 
+    // Assert
     assert!(events.is_empty());
     let used: Vec<Option<String>> =
         server.requests().into_iter().filter(|r| r.method == "GET").map(|r| r.authorization).collect();
@@ -193,5 +227,88 @@ fn an_installation_token_from_the_daemon_is_a_bot_and_never_asks_for_the_user() 
     // Assert
     assert_eq!((actor.login.as_str(), actor.is_bot), ("egregore-servitor[bot]", true));
     assert!(server.requests().iter().all(|request| request.path != "/user"));
+    Ok(())
+}
+
+#[test]
+fn the_grant_is_what_the_installation_holds_and_not_what_the_app_requests() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("app-grant")?;
+    let (key, _public) = generate_app_key(&dir.path)?;
+    let server = fake_app(Some(json!({ "contents": "write", "metadata": "read" })), user_owner())?;
+
+    // Execute
+    let grant = provider(&server, &key, &dir.path.join("cache.json"))?.grant()?;
+
+    // Assert
+    let granted: Vec<(&str, &str)> = grant.permissions.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(granted, [("contents", "write"), ("metadata", "read")]);
+    Ok(())
+}
+
+#[test]
+fn reading_the_grant_asks_for_a_new_token_and_leaves_the_cached_one_alone() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("app-grant-cache")?;
+    let (key, _public) = generate_app_key(&dir.path)?;
+    let server = fake_app(Some(json!({})), user_owner())?;
+    let cache = dir.path.join("cache.json");
+    let app = provider(&server, &key, &cache)?;
+    let now = EXPIRES_AT - 3_600;
+    app.token_at(now)?;
+    let cached = std::fs::read_to_string(&cache)?;
+
+    // Execute
+    app.grant()?;
+
+    // Assert
+    assert_eq!(token_exchanges(&server).len(), 2);
+    assert_eq!(std::fs::read_to_string(&cache)?, cached);
+    assert_eq!(app.token_at(now)?, "ghs_1");
+    Ok(())
+}
+
+#[test]
+fn the_settings_page_follows_the_kind_of_account_that_owns_the_app() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("app-settings-page")?;
+    let (key, _public) = generate_app_key(&dir.path)?;
+    let cache = dir.path.join("cache.json");
+    let owners = [user_owner(), json!({ "login": "acme", "type": "Organization" }), json!({ "slug": "big-corp" })];
+
+    // Execute
+    let pages = owners
+        .into_iter()
+        .map(|owner| Ok(provider(&fake_app(Some(json!({})), owner)?, &key, &cache)?.grant()?.settings_page))
+        .collect::<TestResult<Vec<String>>>()?;
+
+    // Assert
+    assert_eq!(
+        pages,
+        [
+            "https://github.com/settings/apps/servitor/permissions",
+            "https://github.com/organizations/acme/settings/apps/servitor/permissions",
+            "Developer settings > GitHub Apps > servitor > Permissions & events",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_exchange_that_lists_no_permissions_fails_the_grant_but_still_gives_a_token() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("app-no-permissions")?;
+    let (key, _public) = generate_app_key(&dir.path)?;
+    let server = fake_app(None, user_owner())?;
+    let app = provider(&server, &key, &dir.path.join("cache.json"))?;
+
+    // Execute
+    let grant = app.grant();
+    let token = app.token_at(EXPIRES_AT - 3_600)?;
+
+    // Assert
+    let reason = grant.err().ok_or("the grant was read without permissions")?.to_string();
+    assert!(reason.contains("did not list the installation's permissions"), "{reason}");
+    assert_eq!(token, "ghs_2");
     Ok(())
 }
