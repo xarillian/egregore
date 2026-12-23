@@ -18,7 +18,9 @@ use crate::keys::{HINTS_WIDTH, hints};
 use crate::log::{LogLine, Tone, clock};
 use crate::model::{LastPass, Model, Phase, Prompt, Screen, StepState};
 use egregore_contracts::DaemonPollingState;
-use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, Rgb, WORKSHOP_GOLD};
+use egregore_style::palette::{
+    BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, ModeChoice, Rgb, WORKSHOP_GOLD,
+};
 use egregore_style::probe::Images;
 use egregore_style::text::TextStyles;
 
@@ -60,6 +62,13 @@ pub(crate) struct Look {
     pub(crate) mode: Mode,
     pub(crate) images: Images,
     pub(crate) cell: Cell,
+}
+
+impl Look {
+    /// Returns this look drawn in the mode `choice` picks on a terminal with `background`.
+    pub(crate) fn in_mode(self, choice: ModeChoice, background: Option<Rgb>) -> Self {
+        Self { mode: choice.resolve(background), ..self }
+    }
 }
 
 /// Whether the text areas sit around the composition, or the pane is too small and the text covers it.
@@ -743,7 +752,9 @@ mod tests {
     use crate::log::{LogLine, Tone};
     use crate::model::{Agents, LastPass, Model, Snapshot, Update};
     use egregore_contracts::{AgentCounts, DaemonPollingState};
-    use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, WORKSHOP_GOLD};
+    use egregore_style::palette::{
+        BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, ModeChoice, Rgb, WORKSHOP_GOLD,
+    };
     use egregore_style::probe::Images;
     use ratatui::style::Modifier;
 
@@ -872,6 +883,20 @@ mod tests {
         assert_eq!(queued, alone / 3);
         assert_eq!(rows_of(&rows, "line "), alone - queued - 1);
         assert!(rows.iter().any(|row| row.contains("line 59.")), "the newest line stays in view: {rows:#?}");
+    }
+
+    #[test]
+    fn a_look_takes_the_chosen_mode_and_auto_follows_the_background() {
+        // Setup
+        let look = Look { mode: Mode::Day, images: Images::Kitty, cell: Cell::ASSUMED };
+        let dark = Some(Rgb(0x10, 0x10, 0x10));
+
+        // Execute
+        let modes = [ModeChoice::Night, ModeChoice::Day, ModeChoice::Auto].map(|choice| look.in_mode(choice, dark));
+
+        // Assert
+        assert_eq!(modes, [Look { mode: Mode::Night, ..look }, look, Look { mode: Mode::Night, ..look }]);
+        assert_eq!(look.in_mode(ModeChoice::Auto, None), look);
     }
 
     #[test]

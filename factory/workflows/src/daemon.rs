@@ -37,7 +37,9 @@ mod roster;
 
 pub use controller::{ControllerOptions, FactoryController};
 pub use mirror::{InMemoryMirrorStore, ObservedPass, ReadPolicy, observe_world};
-pub use roster::{ConnectProject, ManifestRoster, OwnedProject, ProjectRoster};
+pub use roster::{
+    Applied, ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster,
+};
 
 /// Managed repository handle passed into [`run_pass`].
 #[derive(Clone)]

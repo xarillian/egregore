@@ -666,9 +666,11 @@ name = "egregore-factory-workflows"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
+ "egregore-factory-forge",
  "egregore-factory-graph",
  "egregore-factory-ledger",
  "egregore-factory-rules",
+ "egregore-test-support",
  "serde_json",
  "serde_yaml_ng",
 ]

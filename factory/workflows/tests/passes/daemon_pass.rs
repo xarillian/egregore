@@ -214,6 +214,52 @@ fn an_agent_at_rest_on_nothing_keeps_the_time_its_rest_began() -> TestResult {
 }
 
 #[test]
+fn a_limit_shown_without_its_time_after_the_recorded_reset_cools_nothing_down_until_the_agent_worked() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+
+    // Execute
+    factory.herdr.rest_at_limit(&agent, 1_050, Some(1_100));
+    factory.pass(1_060)?;
+    let paused = factory.runtime.cooldowns();
+    factory.herdr.rest_at_limit(&agent, 1_050, None);
+    factory.pass(1_120)?;
+    let after_reset = factory.runtime.cooldowns();
+    factory.herdr.rest_at_limit(&agent, 1_170, None);
+    factory.pass(1_180)?;
+    let after_work = factory.runtime.cooldowns();
+
+    // Assert
+    assert_eq!(paused, [1_100]);
+    assert_eq!(after_reset, paused);
+    assert_eq!(after_work.len(), 2, "{after_work:?}");
+    Ok(())
+}
+
+#[test]
+fn an_agent_stuck_on_one_status_is_nudged_once_and_stopped_a_window_later() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    factory.pass(1_060)?;
+
+    // Execute
+    factory.pass(1_060 + 31 * 60)?;
+    let nudged = factory.herdr.take_sent(&agent);
+    factory.pass(1_060 + 32 * 60)?;
+    let repeated = factory.herdr.take_sent(&agent);
+    let still_open = factory.herdr.agent("implement");
+    factory.pass(1_060 + 62 * 60)?;
+    let stopped = factory.changes()?;
+
+    // Assert
+    assert!(nudged.len() == 1 && nudged[0].contains("stall watch"), "{nudged:?}");
+    assert!(repeated.is_empty(), "{repeated:?}");
+    assert_eq!(still_open, Some(agent.clone()));
+    assert!(stopped.iter().any(|change| change.starts_with(&format!("#42/{agent} outcome"))), "{stopped:?}");
+    Ok(())
+}
+
+#[test]
 fn the_aeon_hears_a_question_once_and_again_only_while_its_agent_still_waits() -> TestResult {
     // Setup
     let (factory, agent) = implementing("[aeon]\nwatch_minutes = 600\n")?;

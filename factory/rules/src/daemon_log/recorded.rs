@@ -171,6 +171,18 @@ impl DaemonEvent<'_> {
                 let line = format!("Kept the last valid manifest of {repo}, because {manifest} is not valid: {error}");
                 notice("config", LogTone::Warning, line)
             }
+            Self::MachineConfigReloaded { config } => {
+                notice("config", LogTone::Plain, format!("Reloaded the machine config from {}.", config.display()))
+            }
+            Self::MachineConfigRefused { config, error } => {
+                let config = config.display();
+                let line = format!("Kept the last valid machine config, because {config} cannot be applied: {error}");
+                notice("config", LogTone::Warning, line)
+            }
+            Self::MachineConfigWarning { warning } => {
+                let line = format!("The reloaded machine config needs attention: {warning}");
+                notice("warning", LogTone::Warning, line)
+            }
             Self::TriageRunsUnsupported { repo } => {
                 let line = format!("{repo} is on GitLab, where the daemon does not report failed triage runs.");
                 notice("triage", LogTone::Quiet, line)
