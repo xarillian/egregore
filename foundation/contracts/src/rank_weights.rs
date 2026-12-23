@@ -1,5 +1,4 @@
-//! Feed ranking weights, shared by divining, which ranks the board with them, and oneironautics, which proposes changes
-//! to them.
+//! The weights that `divining` ranks the board with, here so the Cap'n Proto converters in [`crate::wire`] can carry them.
 
 use serde::{Deserialize, Serialize};
 

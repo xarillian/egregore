@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
-use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SpecReviewOutcome, SpecStore as _};
+use egregore_factory_rules::ports::{
+    IssueId, LedgerStore, RepoId, SpecReview, SpecReviewOutcome, SpecStore as _, SpecVerdict,
+};
 use egregore_factory_workflows::spec::SpecDesk;
 use support::TestResult;
 use support::spec_store::MemorySpecStore;
@@ -145,25 +147,45 @@ fn submit_saves_revisions_in_spec_store_and_leaves_main_and_issue_untouched() ->
 }
 
 #[test]
-fn review_revise_saves_a_new_revision_and_approve_reads_it() -> TestResult {
+fn a_revision_by_the_reviewer_is_approved_as_saved() -> TestResult {
     // Setup
     let desk = Desk::new(DESCRIPTION)?;
     desk.submit("1. Count bytes.", DAY_ONE)?;
 
     // Execute
-    let revised =
-        desk.with_desk(|d| Ok(d.review_revise(&desk.repo, &desk.issue, "1. Count `chars()`, per AC1.", DAY_TWO)?))?;
-    let approved = desk.with_desk(|d| Ok(d.review_approve(&desk.repo, &desk.issue, DAY_TWO)?))?;
+    let revised = desk.with_desk(|d| {
+        Ok(d.review_revise(&desk.repo, &desk.issue, "1. Count `chars()`, per AC1.", "aeon", DAY_TWO)?)
+    })?;
 
     // Assert
     assert_eq!(revised.outcome, SpecReviewOutcome::Revised);
     assert!(revised.check.missing_criteria.is_empty(), "the revision mentions AC1: {:?}", revised.check);
-    assert_eq!(approved.outcome, SpecReviewOutcome::Approved);
-    assert_eq!(approved.check.acceptance_criteria, ["AC1"]);
     let latest = desk.specs.latest_spec(&desk.repo, &desk.issue, Some(0))?.expect("revised spec");
     assert_eq!(latest.revision, 2);
     assert_eq!(latest.body, "1. Count `chars()`, per AC1.");
+    let SpecReview::Ruled(ruling) = desk.specs.spec_review(&latest)? else { return Err("no ruling".into()) };
+    assert_eq!((ruling.verdict, ruling.by.as_str()), (SpecVerdict::Approved, "aeon"));
     assert_eq!(desk.issue_writes(), 0, "revisions never reach the issue");
+    Ok(())
+}
+
+#[test]
+fn an_approved_spec_takes_no_new_revision_and_a_denied_one_does() -> TestResult {
+    // Setup
+    let desk = Desk::new(DESCRIPTION)?;
+    desk.submit("1. Count bytes.", DAY_ONE)?;
+
+    // Execute
+    desk.with_desk(|d| Ok(d.review_deny(&desk.repo, &desk.issue, "AC1 counts characters.", "aeon", DAY_ONE)?))?;
+    desk.submit("1. Count `chars()`, per AC1.", DAY_TWO)?;
+    let approved = desk.with_desk(|d| Ok(d.review_approve(&desk.repo, &desk.issue, "aeon", DAY_TWO)?))?;
+    let after_approval = desk.submit("1. Count words.", DAY_TWO).expect_err("the spec is settled").to_string();
+
+    // Assert
+    assert_eq!(approved.outcome, SpecReviewOutcome::Approved);
+    assert_eq!(approved.check.acceptance_criteria, ["AC1"]);
+    assert!(after_approval.contains("aeon already approved the spec for acme/app #21"), "{after_approval}");
+    assert_eq!(desk.specs.latest_spec(&desk.repo, &desk.issue, Some(0))?.map(|spec| spec.revision), Some(2));
     Ok(())
 }
 
@@ -173,14 +195,15 @@ fn legacy_spec_in_issue_description_is_never_read_by_review_approve_and_stays_un
     let desk = Desk::new(LEGACY_SPEC_DESCRIPTION)?;
 
     // Execute / Assert: without a stored spec, review_approve refuses rather than reading the issue body.
-    let missing =
-        desk.with_desk(|d| Ok(d.review_approve(&desk.repo, &desk.issue, DAY_ONE)))?.expect_err("no stored spec");
+    let missing = desk
+        .with_desk(|d| Ok(d.review_approve(&desk.repo, &desk.issue, "aeon", DAY_ONE)))?
+        .expect_err("no stored spec");
     assert!(missing.to_string().contains("has no submitted spec"), "{missing}");
 
     // Saving and revising a spec leaves the legacy description block untouched.
     desk.submit("1. Stored AC1 plan.", DAY_ONE)?;
     let revised =
-        desk.with_desk(|d| Ok(d.review_revise(&desk.repo, &desk.issue, "1. Revised AC1 plan.", DAY_TWO)?))?;
+        desk.with_desk(|d| Ok(d.review_revise(&desk.repo, &desk.issue, "1. Revised AC1 plan.", "aeon", DAY_TWO)?))?;
     assert_eq!(revised.check.acceptance_criteria, ["AC1"], "legacy AC99 must be ignored");
     assert_eq!(desk.issue_writes(), 0);
     assert_eq!(desk.description(), LEGACY_SPEC_DESCRIPTION);

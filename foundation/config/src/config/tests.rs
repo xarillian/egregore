@@ -533,10 +533,9 @@ fn linear_states_accept_nested_table_and_reject_duplicate_flat_and_nested_keys()
 }
 
 #[test]
-fn review_passes_spec_review_minutes_and_ci_repair_take_defaults_and_manifest_values() {
+fn review_passes_and_ci_repair_take_defaults_and_manifest_values() {
     // Setup
     let set = "[review]\npasses = [\"/simplify\"]\nthorough_priorities = [\"p1\"]\n\
-               [spec]\nreview_minutes = 30\n\
                [ci]\nrepair_delay_minutes = 5\nmax_repair_attempts = 4\n";
 
     // Execute
@@ -546,21 +545,10 @@ fn review_passes_spec_review_minutes_and_ci_repair_take_defaults_and_manifest_va
     // Assert
     assert_eq!(defaults.review.passes, ["/simplify", "/code-review medium"]);
     assert_eq!(defaults.review.thorough_priorities, ["p0"]);
-    assert_eq!(defaults.spec.review_minutes, 15);
     assert_eq!(defaults.ci, CiConfig { repair_delay_minutes: 10, max_repair_attempts: 2 });
     assert_eq!(configured.review.passes, ["/simplify"]);
     assert_eq!(configured.review.thorough_priorities, ["p1"]);
-    assert_eq!(configured.spec.review_minutes, 30);
     assert_eq!(configured.ci, CiConfig { repair_delay_minutes: 5, max_repair_attempts: 4 });
-}
-
-#[test]
-fn a_zero_spec_review_wait_is_refused() {
-    // Execute
-    let refused = ProjectConfig::parse("[spec]\nreview_minutes = 0\n").expect_err("zero").to_string();
-
-    // Assert
-    assert!(refused.contains("spec.review_minutes"), "{refused}");
 }
 
 #[test]

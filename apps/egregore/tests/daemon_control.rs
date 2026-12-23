@@ -3,7 +3,7 @@
 mod isolated;
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -183,6 +183,37 @@ fn without_a_daemon_stop_succeeds_and_log_fails() -> io::Result<()> {
     assert_eq!(String::from_utf8_lossy(&stopped.stdout), "No daemon is running.\n");
     assert!(!logged.status.success());
     assert_eq!(String::from_utf8_lossy(&logged.stderr), "No daemon is running.\n");
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn following_the_log_prints_new_lines_without_pass_boundaries_until_the_daemon_stops() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("follow")?;
+    let daemon = Daemon::new();
+    let hub = Arc::clone(&daemon.log_hub);
+    hub.publish(LogRecord { block: LogBlock::PassEnd, ..record("Pass complete.") });
+    hub.publish(record("PR 7 opened."));
+    let (stop, join) = serve_swarm(&home, daemon)?;
+    let mut following =
+        isolated::egregore(&home).args(["daemon", "log", "--follow"]).stdout(std::process::Stdio::piped()).spawn()?;
+    let mut lines = BufReader::new(following.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?).lines();
+    let held = lines.next().transpose()?;
+
+    // Execute
+    hub.publish(LogRecord { block: LogBlock::PassStart, ..record("Pass started.") });
+    hub.publish(record("PR 7 merged."));
+    let published = lines.next().transpose()?;
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    let last = lines.next().transpose()?;
+
+    // Assert
+    assert!(held.is_some_and(|line| line.ends_with("PR 7 opened.")));
+    assert!(published.is_some_and(|line| line.ends_with("PR 7 merged.")));
+    assert_eq!(last.as_deref(), Some("The daemon stopped."));
+    assert!(following.wait()?.success());
     drop(fs::remove_dir_all(&home));
     Ok(())
 }

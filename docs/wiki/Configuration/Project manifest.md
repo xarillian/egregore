@@ -83,8 +83,6 @@ shared_target_dir = true
 enabled = false
 # Optional. Retained for backwards compatibility with older configs; specs now live in egregore.db.
 dir = ".agents/specs"
-# Optional. Minutes the spec hand-over waits for the aeon's review before it proceeds without one.
-review_minutes = 15
 
 [ci]
 # Optional. Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
@@ -250,7 +248,6 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `spec` | table |  | The spec stage that runs before an implementing agent starts. |
 | `spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
 | `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
-| `spec.review_minutes` | integer | `15` | Minutes the spec hand-over waits for the aeon's review before it proceeds without one. |
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |
 | `tracker.claimed_state` | string |  | Linear state of an issue an agent works on. For Linear, defaults to `In Progress`. |
 | `tracker.closed_state` | string |  | Linear state of a completed or closed issue. For Linear, defaults to `Done`. |

@@ -23,5 +23,5 @@ pub use board::{
 };
 pub use egregore_style::ModeChoice;
 pub use log::{LogLine, Tone};
-pub use model::{Agents, Command, Snapshot, Update};
+pub use model::{Agents, Command, LastPass, Snapshot, Update};
 pub use session::{Interface, Operator, Settings};

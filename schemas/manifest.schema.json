@@ -984,16 +984,6 @@
             "boolean",
             "null"
           ]
-        },
-        "review_minutes": {
-          "default": 15,
-          "description": "Minutes the spec hand-over waits for the aeon's review before it proceeds without one.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "type": [

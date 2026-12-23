@@ -268,6 +268,7 @@ fn servitor_launch(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Res
         egregore_bin: env::current_exe()?,
         config_path: config_path.map(Path::to_path_buf),
         tool_dir: default_tool_dir()?,
+        search_path: env::var_os("PATH"),
         gh_config_dir: default_gh_config_dir()?,
         unset_env_vars: Secret::variable_names().map(str::to_owned).collect(),
         preflight,

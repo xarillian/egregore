@@ -64,10 +64,6 @@ impl<W: Write> egregore_factory_rules::daemon_log::DaemonLog for TestDaemonLog<W
     fn local_time(&self, epoch_secs: u64) -> String {
         egregore_contracts::StructuredLog::local_time(&self.0, epoch_secs)
     }
-
-    fn path(&self) -> Option<&Path> {
-        egregore_contracts::StructuredLog::path(&self.0)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -403,10 +399,15 @@ pub(crate) fn daemon_log_in(dir: &Path) -> Result<DaemonLogWriter<fs::File>> {
     DaemonLogWriter::new(console, dir.join("state/egregore/daemon.log"))
 }
 
-/// Returns the message after the local time on each line of the `daemon.log` that [`daemon_log_in`] writes under `dir`.
+/// Returns the message after the local time on each line of the `daemon.log` that [`daemon_log_in`] writes under `dir`,
+/// with the padding after its subject collapsed. A daemon that logged nothing wrote no file.
 pub(crate) fn logged_messages(dir: &Path) -> std::io::Result<Vec<String>> {
-    let text = fs::read_to_string(dir.join("state/egregore/daemon.log"))?;
-    Ok(stamped_lines(&text).into_iter().map(|(_, message)| message).collect())
+    let text = match fs::read_to_string(dir.join("state/egregore/daemon.log")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read?,
+    };
+    let one_spaced = |message: String| message.split_whitespace().collect::<Vec<_>>().join(" ");
+    Ok(stamped_lines(&text).into_iter().map(|(_, message)| one_spaced(message)).collect())
 }
 
 /// Splits each line of `text` into its leading local time and the message after it.
@@ -517,30 +518,22 @@ pub(crate) fn linted_repo_with_change(prefix: &str) -> io::Result<TempRepo> {
 /// Test implementation of [`egregore_factory_rules::ports::HarnessCommandBuilder`] backed by `harness/*`.
 #[derive(Debug, Clone)]
 pub(crate) struct TestHarnessBuilder {
-    machine: Option<egregore_harness_env::environment::Machine>,
+    machine: egregore_harness_env::environment::Machine,
     zone: jiff::tz::TimeZone,
-}
-
-impl Default for TestHarnessBuilder {
-    fn default() -> Self {
-        Self { machine: None, zone: jiff::tz::TimeZone::system() }
-    }
 }
 
 impl TestHarnessBuilder {
     /// Builds commands for a machine whose home is `dir/home` and whose XDG state is `dir/xdg-state`.
-    pub(crate) fn with_machine_under(mut self, dir: &Path) -> Self {
-        self.machine = Some(egregore_harness_env::environment::Machine::new(&dir.join("home"), &dir.join("xdg-state")));
-        self
+    pub(crate) fn under(dir: &Path) -> Self {
+        Self {
+            machine: egregore_harness_env::environment::Machine::new(&dir.join("home"), &dir.join("xdg-state")),
+            zone: jiff::tz::TimeZone::system(),
+        }
     }
 
     pub(crate) fn in_time_zone(mut self, zone: jiff::tz::TimeZone) -> Self {
         self.zone = zone;
         self
-    }
-
-    fn machine(&self) -> Result<egregore_harness_env::environment::Machine> {
-        self.machine.clone().map_or_else(egregore_harness_env::environment::Machine::from_env, Ok)
     }
 }
 
@@ -554,7 +547,7 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for TestHarnessBuilder
         egregore_harness_adapters::launch::build_command(
             &egregore_swarm_core::launch::agent_to_launch_spec(spec)?,
             &identity,
-            &self.machine()?,
+            &self.machine,
         )
     }
 
@@ -563,7 +556,7 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for TestHarnessBuilder
         egregore_harness_adapters::launch::build_command(
             &egregore_swarm_core::launch::aeon_to_launch_spec(spec)?,
             &identity,
-            &self.machine()?,
+            &self.machine,
         )
     }
 
@@ -576,9 +569,10 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for TestHarnessBuilder
     }
 }
 
-/// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands from process defaults.
+/// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands for a machine under the
+/// directory that holds `bin`, which must be a test's temporary directory.
 pub(crate) fn fake_hc_launcher(bin: &Path) -> HerdrAdapter {
-    fake_hc_launcher_with(bin, TestHarnessBuilder::default())
+    fake_hc_launcher_with(bin, TestHarnessBuilder::under(bin.parent().unwrap_or(bin)))
 }
 
 /// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands with `builder`.

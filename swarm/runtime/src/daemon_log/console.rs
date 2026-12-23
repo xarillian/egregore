@@ -1,45 +1,18 @@
-//! Console layout of the structured daemon log: each pass is a block of indented lines under a stamped header.
-
-use egregore_contracts::LogBlock;
+//! Console layout of the structured daemon log: one stamped line for each record, wrapped to the width.
 
 const WIDTH: usize = 100;
-const BODY_INDENT: &str = "  ";
 const CONTINUATION_INDENT: &str = "    ";
 
-/// Lays out structured log records for the console, remembering whether a pass block is open.
-#[derive(Debug, Default)]
-pub(super) struct ConsoleLayout {
-    in_pass: bool,
+/// Returns the console text for a record stamped at `stamp`.
+pub(super) fn render(stamp: &str, sentences: &[String]) -> String {
+    let mut text = wrap(&format!("{stamp} {}", sentences.join(" "))).join("\n");
+    text.push('\n');
+    text
 }
 
-impl ConsoleLayout {
-    /// Returns the console text for a record stamped at `stamp` with `block` boundary and `sentences`.
-    pub(super) fn render(&mut self, stamp: &str, block: LogBlock, sentences: &[String]) -> String {
-        let opens = block == LogBlock::PassStart;
-        let closes = block == LogBlock::PassEnd;
-        let lines = if self.in_pass && !opens { body(sentences) } else { header(stamp, sentences) };
-        self.in_pass = opens || (self.in_pass && !closes);
-
-        let mut text = lines.join("\n");
-        text.push('\n');
-        if closes {
-            text.push('\n');
-        }
-        text
-    }
-}
-
-fn header(stamp: &str, sentences: &[String]) -> Vec<String> {
-    wrap(&format!("{stamp} {}", sentences.join(" ")), "")
-}
-
-fn body(sentences: &[String]) -> Vec<String> {
-    sentences.iter().flat_map(|sentence| wrap(sentence, BODY_INDENT)).collect()
-}
-
-fn wrap(text: &str, indent: &str) -> Vec<String> {
+fn wrap(text: &str) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut line = indent.to_owned();
+    let mut line = String::new();
     let mut has_word = false;
     for word in text.split_whitespace() {
         if has_word && columns(&line) + 1 + columns(word) > WIDTH {
@@ -58,4 +31,26 @@ fn wrap(text: &str, indent: &str) -> Vec<String> {
 
 fn columns(text: &str) -> usize {
     text.chars().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WIDTH, columns, render};
+
+    #[test]
+    fn a_record_wider_than_the_console_goes_on_in_indented_lines_and_loses_no_word() {
+        // Setup
+        let sentences = [vec!["word"; 60].join(" "), "end.".to_owned()];
+
+        // Execute
+        let text = render("12:00", &sentences);
+
+        // Assert
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        assert!(lines[0].starts_with("12:00 word ") && text.ends_with("word end.\n"), "{text}");
+        assert!(lines[1..].iter().all(|line| line.starts_with("    word")), "{text}");
+        assert!(lines[..3].iter().all(|line| columns(line) <= WIDTH && columns(line) + 5 > WIDTH), "{text}");
+        assert_eq!(text.split_whitespace().count(), 62);
+    }
 }

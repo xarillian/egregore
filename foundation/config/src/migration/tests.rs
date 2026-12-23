@@ -565,7 +565,7 @@ fn a_file_that_cannot_migrate_names_itself() {
 fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_default() {
     // Setup
     let machine = "max_ci_repair_attempts = 2\nci_repair_delay_minutes = 20\n\n\
-                   [demiurge]\nreview_passes = [\"/simplify\"]\nspec_review_minutes = 15\n";
+                                      [demiurge]\nreview_passes = [\"/simplify\"]\n";
     let overrides = "[ci]\nrepair_delay_minutes = 5\n";
     let files = [
         ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
@@ -586,7 +586,7 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
     assert_eq!(red.ci.repair_delay_minutes, 5, "a manifest's own value wins");
     assert_eq!(red.review.passes, ["/simplify"]);
     assert!(!migrations[1].text.contains("max_repair_attempts"), "a default needs no manifest entry");
-    assert!(!migrations[1].text.contains("review_minutes"), "a default needs no manifest entry");
+
     assert!(
         migrations[0].changes.contains(&"Deleted max_ci_repair_attempts, which set its default.".to_owned()),
         "{:?}",
@@ -599,6 +599,25 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
         ),
         "{:?}",
         migrations[2].changes
+    );
+}
+
+#[test]
+fn the_spec_review_timeout_is_deleted_from_a_manifest() {
+    // Setup
+    let old = "[spec]\nenabled = true\nreview_minutes = 10\n";
+    let refused = ProjectConfig::parse(old).expect_err("removed key").to_string();
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
+
+    // Assert
+    assert!(refused.contains("egregore config migrate"), "{refused}");
+    assert!(ProjectConfig::parse(&migration.text).expect("manifest").spec.enabled);
+    assert!(!migration.text.contains("review_minutes"), "{}", migration.text);
+    assert_eq!(
+        migration.changes[0],
+        "Deleted [spec] review_minutes, because a spec waits until it is approved or denied."
     );
 }
 

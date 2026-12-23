@@ -3,7 +3,6 @@
 use egregore_config::stage::AgentStage;
 use egregore_contracts::STAGE_LABEL;
 use egregore_contracts::WorkRef;
-use egregore_contracts::error::{Error, Result};
 
 use super::IssueId;
 
@@ -56,33 +55,23 @@ impl AgentWork {
     }
 }
 
-/// Outcome recorded when the aeon reviews a submitted spec.
+/// What a review did with a submitted spec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpecReviewOutcome {
     Approved,
+    /// The reviewer approved their own edited version.
     Revised,
+    Denied,
 }
 
 impl SpecReviewOutcome {
-    /// Returns the persisted string representation of this review outcome.
+    /// Returns the word the daemon log uses for this outcome.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Approved => "approved",
             Self::Revised => "revised",
-        }
-    }
-
-    /// Parses a persisted spec review outcome.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] if `raw` is not a known outcome.
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "approved" => Ok(Self::Approved),
-            "revised" => Ok(Self::Revised),
-            other => Err(Error::Database(format!("unknown spec review outcome `{other}`"))),
+            Self::Denied => "denied",
         }
     }
 }

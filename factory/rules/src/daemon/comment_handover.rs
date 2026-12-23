@@ -369,17 +369,17 @@ mod tests {
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
     use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff, WorldSnapshot,
-        WorldView,
+        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldDiff,
+        WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
     use crate::fingerprint::Fingerprint;
     use crate::labels::Priority;
-    use crate::ports::Mergeability;
     use crate::ports::{
         Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadCi, HeldMessage, IssueId,
         OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
     };
+    use crate::ports::{Mergeability, SpecReview};
 
     const ISSUE_86: &str = "egregore/issue-86";
     const ISSUE_86_PATH: &str = "/repo/.agents/worktrees/issue-86";
@@ -458,7 +458,6 @@ mod tests {
             triage_statuses: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
-            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
             ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             forge: crate::config::ForgeKind::GitHub,
@@ -555,6 +554,7 @@ mod tests {
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }
             | Effect::ConcludeHandover
+            | Effect::SendSpecToOperator { .. }
             | Effect::MergePullRequest { .. }
             | Effect::UpdatePullRequestBranch { .. }
             | Effect::NotifyReapprovalNeeded { .. }
@@ -951,7 +951,10 @@ mod tests {
             ),
             vec![agent("t86", ISSUE_86_PATH, "done")],
         );
-        world.ledger.awaiting_handover.insert((repo(), IssueId::GitHub(86)), 1);
+        world.ledger.awaiting_handover.insert(
+            (repo(), IssueId::GitHub(86)),
+            SubmittedSpec { episode: 1, revision: 1, review: SpecReview::WithAeon, delivered: BTreeSet::new() },
+        );
 
         let intents = world.hand_over();
 

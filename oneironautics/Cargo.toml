@@ -5,19 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-capnp = { workspace = true }
-capnp-rpc = { workspace = true }
 clap = { workspace = true }
 egregore-betterleaks = { workspace = true }
 egregore-contracts = { workspace = true }
 egregore-fulltext = { workspace = true }
 egregore-harness-adapters = { workspace = true }
 egregore-harness-core = { workspace = true }
-egregore-ipc = { workspace = true }
 rusqlite = { workspace = true, features = ["functions"] }
-serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
 
 [dev-dependencies]
 egregore-test-support = { workspace = true }

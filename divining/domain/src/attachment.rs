@@ -232,7 +232,7 @@ persisted_enum! {
 pub fn validate_verdict_for_kind(kind: AttachmentKind, verdict: VerdictKind, choice: Option<&str>) -> Result<()> {
     match (kind, verdict) {
         (AttachmentKind::FileRequest, VerdictKind::Approve | VerdictKind::Refuse)
-        | (AttachmentKind::SpecDraft, VerdictKind::Approve | VerdictKind::Revise)
+        | (AttachmentKind::SpecDraft, VerdictKind::Approve | VerdictKind::Refuse | VerdictKind::Revise)
         | (AttachmentKind::Poll, VerdictKind::Ack)
         | (AttachmentKind::Note, VerdictKind::Ack) => Ok(()),
         (AttachmentKind::Poll, VerdictKind::Choice) => {
@@ -245,7 +245,7 @@ pub fn validate_verdict_for_kind(kind: AttachmentKind, verdict: VerdictKind, cho
             Err(Error::Validation("file_request accepts only `approve` or `refuse` verdicts".to_owned()))
         }
         (AttachmentKind::SpecDraft, _) => {
-            Err(Error::Validation("spec_draft accepts only `approve` or `revise` verdicts".to_owned()))
+            Err(Error::Validation("spec_draft accepts only `approve`, `refuse`, or `revise` verdicts".to_owned()))
         }
         (AttachmentKind::Poll, _) => Err(Error::Validation("poll accepts only `choice` or `ack` verdicts".to_owned())),
         (AttachmentKind::Note, _) => Err(Error::Validation("note accepts only `ack` verdicts".to_owned())),
@@ -349,7 +349,8 @@ mod tests {
 
         assert!(validate_verdict_for_kind(AttachmentKind::SpecDraft, VerdictKind::Approve, None).is_ok());
         assert!(validate_verdict_for_kind(AttachmentKind::SpecDraft, VerdictKind::Revise, None).is_ok());
-        assert!(validate_verdict_for_kind(AttachmentKind::SpecDraft, VerdictKind::Refuse, None).is_err());
+        assert!(validate_verdict_for_kind(AttachmentKind::SpecDraft, VerdictKind::Refuse, None).is_ok());
+        assert!(validate_verdict_for_kind(AttachmentKind::SpecDraft, VerdictKind::Ack, None).is_err());
 
         assert!(validate_verdict_for_kind(AttachmentKind::Poll, VerdictKind::Choice, Some("UDS")).is_ok());
         assert!(validate_verdict_for_kind(AttachmentKind::Poll, VerdictKind::Choice, Some("  ")).is_err());

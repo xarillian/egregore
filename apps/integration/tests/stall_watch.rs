@@ -13,13 +13,16 @@ use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subjec
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, WorktreeManager};
+use egregore_factory_rules::ports::{
+    IssueId, IssueTracker, LedgerStore, Letter, OpenRequest, RepoId, RequestKind, SleepInhibitor, WorktreeManager,
+};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_factory_workflows::status::collect_status;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use jiff::tz::{self, TimeZone};
+use support::spec_store::MemorySpecStore;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     recorded, write_standard_classifiers,
@@ -90,7 +93,7 @@ impl Factory {
     fn launcher(&self) -> HerdrAdapter {
         support::fake_hc_launcher_with(
             &self.work.path.join("fake_hc.sh"),
-            support::TestHarnessBuilder::default().in_time_zone(TimeZone::fixed(tz::offset(-6))),
+            support::TestHarnessBuilder::under(&self.work.path).in_time_zone(TimeZone::fixed(tz::offset(-6))),
         )
     }
 
@@ -308,6 +311,7 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: &specs,
+            board: &specs,
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -326,15 +330,15 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
     assert!(nudge.starts_with("t-spec\nEgregore stall watch: you are the spec agent for acme/app#21"), "{nudge}");
     assert!(nudge.contains("`egregore spec submit 21 --file <path>`"), "{nudge}");
     let messages = factory.daemon_messages().expect("daemon log");
-    let nudge_line = "Nudged spec agent t-spec on acme/app#21: idle 31m with no spec submitted for claim episode 0.";
+    let nudge_line = "#21/t-spec watch: nudged (idle 31m with no spec submitted for claim episode 0) [app]";
     assert!(messages.iter().any(|m| m == nudge_line), "{messages:?}");
 
     // The nudge works: the agent submits its spec and rests again.
     let cli_logs = TempRepo::new("stall-spec-cli").expect("cli log dir");
     let cli_log = daemon_log_in(&cli_logs.path).expect("cli log");
-    SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log }
-        .submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000)
-        .expect("submit");
+    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log };
+    desk.submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000).expect("submit");
+    desk.review_approve(&repo, &IssueId::GitHub(21), "aeon", 1_700_000_000).expect("approve");
     factory.show_agent("t-spec", "spec", "idle", "Submitted the spec", &spec_argv).expect("agent");
 
     let handed = pass(T0 + 62 * MINUTE);
@@ -391,6 +395,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -412,6 +417,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -473,7 +479,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
         assert!(comment.contains(part), "{part} in {comment}");
     }
     let messages = factory.daemon_messages().expect("daemon log");
-    let stop_line = "Stopped implementing agent t-impl on acme/app#21 and released the issue: working 1h2m";
+    let stop_line = "#21/t-impl watch: stopped (working 1h2m on the same status ";
     assert!(messages.iter().any(|m| m.starts_with(stop_line)), "{messages:?}");
 
     // The released issue sits in Backlog, and comment handover reads the report as the stopped agent's own, so nothing
@@ -482,6 +488,79 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
 
     assert!(after.launched.is_empty(), "{after:?}");
     assert!(factory.runs().expect("runs").is_empty());
+}
+
+#[test]
+fn an_agent_waiting_for_an_answer_is_left_alone_until_the_answer_wakes_it() {
+    // Setup
+    let factory = Factory::new("blocked", "default_branch = \"main\"\n").expect("factory");
+    let issue = Issue::claimed("");
+    let server = github(&issue).expect("github mock");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
+    let projects = [ProjectHandle {
+        repo,
+        path: factory.work.path.clone(),
+        config: ProjectConfig::load_from_repo(&factory.work.path).expect("manifest"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let (config, launcher) = (factory.daemon_config().expect("daemon config"), factory.launcher());
+    let log = daemon_log_in(&factory.work.path).expect("daemon log");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let store = MemorySpecStore::new();
+    let swarm = egregore_swarm_core::InMemorySwarmState::new();
+    let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        runtime_state: &swarm,
+        mirrors: &mirrors,
+        specs: &store,
+        board: &store,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass");
+    factory.show_agent("t-impl", "implement", "idle", "", &["claude"]).expect("agent");
+    let approval = OpenRequest {
+        id: "thr-7".to_owned(),
+        agent: "t-impl".to_owned(),
+        asked_at: T0,
+        kind: RequestKind::Approval { title: "Bump the lockfile".to_owned() },
+    };
+    store.set_open_requests(vec![approval]).expect("request");
+
+    // Execute
+    let asked = pass(T0);
+    let hours_later = [31, 62, 93, 300].map(|minutes| pass(T0 + minutes * MINUTE));
+    store.set_open_requests(Vec::new()).expect("answered");
+    let verdict = Letter {
+        id: "event 9".to_owned(),
+        subject: "thr-7".to_owned(),
+        about: "a decline verdict from operator".to_owned(),
+        text: "operator answered thread thr-7 with decline.".to_owned(),
+    };
+    store.send_letter("t-impl", verdict).expect("verdict");
+    pass(T0 + 301 * MINUTE);
+    pass(T0 + 302 * MINUTE);
+
+    // Assert
+    assert_eq!(asked.active_runs, 0, "a waiting agent holds no slot");
+    for later in hours_later {
+        assert!(later.nudged.is_empty() && later.stopped.is_empty(), "{later:?}");
+    }
+    let sends = factory.sends().expect("sends");
+    let [woken] = sends.as_slice() else { panic!("one message: {sends:?}") };
+    assert!(woken.contains("operator answered thread thr-7 with decline."), "{woken}");
+    let messages = factory.daemon_messages().expect("daemon log");
+    for line in
+        ["#21/t-impl implement: blocked [app]", "thr-7 told: #21/t-impl (a decline verdict from operator) [app]"]
+    {
+        assert!(messages.iter().any(|message| message == line), "{line} in {messages:?}");
+    }
 }
 
 /// The screen of implementing agent t14j on #171, waiting out Claude's usage limit.
@@ -523,12 +602,13 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
     let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass");
     let pause_lines = || -> usize {
-        let paused = "Agent in terminal t-impl (implement, #21) is paused at claude's usage limit until ";
+        let paused = "#21/t-impl watch: paused (claude usage limit, until ";
         factory.daemon_messages().expect("daemon log").iter().filter(|m| m.starts_with(paused)).count()
     };
     // T0 is 16:13 at -06:00, and the agent rested an hour before, so "at 7pm" is 19:00 that day.
@@ -541,7 +621,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     // The daemon first sees the agent paused: one log line, and its harness cools down until the reset.
     let first = pass(T0);
 
-    assert_eq!(pause_lines(), 1);
+    assert_eq!(pause_lines(), 1, "{:?}", factory.daemon_messages());
     assert_eq!(first.rate_limited_harnesses, ["claude"]);
     assert!(
         egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", reset - 1)

@@ -14,7 +14,7 @@ From its first frame, the interface shows the Bauhaus composition and `[egregore
 2. `secrets` reads `secrets.env`. When a password manager prompts for a password, the interface hands the terminal back for this step.
 3. `projects` connects each configured project and names them.
 4. `socket` opens the credential socket (`broker.sock`).
-5. `ledger` opens `egregore.db`, initializes the in-memory `swarm` state and mirror store, and starts `DaemonRpcHost` serving `divining.sock`, `swarm.sock`, `factory.sock`, and `oneironautics.sock`. See [[Capabilities and IPC]].
+5. `ledger` opens `egregore.db`, initializes the in-memory `swarm` state and mirror store, and starts `DaemonRpcHost` serving `divining.sock`, `swarm.sock`, and `factory.sock`. See [[Capabilities and IPC]].
 6. `strata` stops idle Strata servers started by egregore that no agent has used for `idle_stop_minutes`.
 7. `aeon` launches `egregore-aeon` beside the interface (after `strata`, since a local-model aeon needs its server).
 8. `daemon` starts the loop, paused.
@@ -27,7 +27,7 @@ The composition is a diagonal: the `egregore` wordmark along a Bauhaus Black bar
 
 The main panel switches between three views (defaulting to `Panel::Log`):
 
-- `Panel::Log`: the home view, with the daemon log stream subscribed from `swarm`'s `LogStream::subscribe`.
+- `Panel::Log`: the home view, with the queue the last pass left above the daemon log stream subscribed from `swarm`'s `LogStream::subscribe`. The status line shows when the last pass ended and when the next one starts.
 - `Panel::Board` (`m`): `divining` ranked feed, thread expansion, nested replies, reactions, and inline verdicts on `file_request`, `spec_draft`, and `poll` attachments via `FeedViewer`. Each thread takes two rows: its urgency, title, and age, then `unread` when it has activity since the operator last read it, its board, author, replies, open attachments, and tags. An open thread shows its replies with each author and age, the operator in Bauhaus Blue. It opens at its newest reply and scrolls back to its title. It reloads within the feed's two seconds when the feed shows newer activity on it, so a conversation stays live without reopening it. A reply being written sits under a "reply" rule, wraps upward between words, up to six rows, and pushes the thread up above it so the whole conversation stays in view. The arrow keys, Home, and End move its cursor, up and down by wrapped row, and Delete removes the character under it. After a reply, the thread shows its newest replies and the bottom line says `reply sent` for three seconds before the key hints return. An error stays until the next key. The operator reads a thread by opening it, replying to it, or recording a verdict on it, from the interface or the CLI.
 - `Panel::Graph` (`g`): interactive ANSI box-drawing dependency graph rendered from `factory`'s `GraphViewer` snapshots. See [[graph]].
 
@@ -46,8 +46,8 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 | `Esc` | Open thread, prompt, board, graph, config | Close the open thread, cancel the prompt, or go back to the log |
 | `t` | Open thread | Write a reply, sent with Enter (`FeedViewer::reply`) |
 | `1` to `9` | Open thread with `poll` | Submit chosen option (`FeedViewer::submit_verdict`) |
-| `y`, `n` | Open thread with `file_request` or `spec_draft` | Approve (`y`) or refuse (`n`) the attachment |
-| `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save via `FeedViewer::reviseSpec` |
+| `y`, `n` | Open thread with `file_request` or `spec_draft` | Approve (`y`) or refuse (`n`) the attachment. For a spec, `n` asks for the reason first and sends the spec back with it |
+| `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save and approve it via `FeedViewer::reviseSpec` |
 | `d`, `u`, `s` | Board feed or open thread | Dismiss, upvote, or snooze the thread (`FeedViewer::set_reaction`) |
 | `←`, `→`, `↑`, `↓`, `Tab`, `Shift+Tab`, `0`, `Home` | Graph panel | Move focus or pan, switch projects, reset view |
 | `q` | Log | Ask to quit. A second `q` calls `DaemonControl::requestShutdown` |
@@ -66,12 +66,12 @@ In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `g
 
 ## Log
 
-Every event the interface shows also appends to `daemon.log`, as [[Daemon log and console]] describes. When paused, the status line reads `paused`, and the log shows `hit r to begin polling`.
+Every log line the interface shows also appends to `daemon.log`, as [[Daemon log and console]] describes. The queue and the pass times are live status and never reach the file. When paused, the status line reads `paused`, and the log shows `hit r to begin polling`.
 
 ## See also
 
 - [[divining]]
-- [[board]]
+- [[divine]]
 - [[graph]]
 - [[Capabilities and IPC]]
 - [[Aeon]]
