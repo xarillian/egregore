@@ -72,6 +72,11 @@ impl Install {
         write_executable(&self.oneironautics(), &format!("#!/bin/sh\necho '{version}'\n"))
     }
 
+    /// Installs an `oneironautics` built from `commit`.
+    fn add_oneironautics_at(&self, commit: &str) -> io::Result<()> {
+        self.add_oneironautics(&format!("oneironautics 0.1.0 ({commit})"))
+    }
+
     /// Returns the bytes of `egregore` and `oneironautics`.
     fn binaries(&self) -> io::Result<[Vec<u8>; 2]> {
         Ok([fs::read(self.egregore())?, fs::read(self.oneironautics())?])
@@ -218,7 +223,7 @@ fn update_without_oneironautics_does_not_install_it() {
 fn update_builds_both_packages_before_it_installs_either() {
     // Setup
     let install = Install::new("both", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
-    install.add_oneironautics(&format!("oneironautics 0.1.0 ({OLD_COMMIT})")).expect("oneironautics");
+    install.add_oneironautics_at(OLD_COMMIT).expect("oneironautics");
 
     // Execute
     let output = install.update().expect("run egregore");
@@ -268,7 +273,7 @@ fn update_replaces_only_a_stale_oneironautics() {
 fn update_leaves_an_oneironautics_at_the_head_of_main_alone() {
     // Setup
     let install = Install::new("behind", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
-    install.add_oneironautics(&format!("oneironautics 0.1.0 ({HEAD_OF_MAIN})")).expect("oneironautics");
+    install.add_oneironautics_at(HEAD_OF_MAIN).expect("oneironautics");
 
     // Execute
     let output = install.update().expect("run egregore");
@@ -284,7 +289,7 @@ fn update_at_the_head_of_main_builds_nothing() {
     // Setup
     let commit = built_commit().expect("commit");
     let install = Install::new("current", &commit, CARGO_INSTALLS).expect("install root");
-    install.add_oneironautics(&format!("oneironautics 0.1.0 ({commit})")).expect("oneironautics");
+    install.add_oneironautics_at(&commit).expect("oneironautics");
 
     // Execute
     let output = install.update().expect("run egregore");
@@ -304,7 +309,7 @@ fn a_failed_build_of_either_package_changes_no_binary_and_names_it() {
         // Setup
         let cargo = cargo_failing_on(&format!("*\" {package}\""));
         let install = Install::new(&format!("fails-{package}"), HEAD_OF_MAIN, &cargo).expect("install root");
-        install.add_oneironautics(&format!("oneironautics 0.1.0 ({OLD_COMMIT})")).expect("oneironautics");
+        install.add_oneironautics_at(OLD_COMMIT).expect("oneironautics");
         let before = install.binaries().expect("binaries");
 
         // Execute
@@ -324,7 +329,7 @@ fn a_failed_build_of_either_package_changes_no_binary_and_names_it() {
 fn a_failed_install_names_the_package_and_exits_non_zero() {
     // Setup
     let install = Install::new("uninstallable", HEAD_OF_MAIN, CARGO_INSTALLS).expect("install root");
-    install.add_oneironautics(&format!("oneironautics 0.1.0 ({OLD_COMMIT})")).expect("oneironautics");
+    install.add_oneironautics_at(OLD_COMMIT).expect("oneironautics");
     let cargo = cargo_failing_on(&format!("*\"--root {} \"*\" oneironautics\"", install.root.display()));
     install.fake("cargo", &cargo).expect("cargo");
 

@@ -30,16 +30,7 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
     let root = install_root(&binary)?;
     let head = head_of_main()?;
     let mut out = io::stdout().lock();
-    let mut outdated = Vec::new();
-    for package in installed_packages(&binary) {
-        let Package { name, commit } = &package;
-        if *commit == head {
-            writeln!(out, "{name} {commit} is already at the head of main.")?;
-        } else {
-            writeln!(out, "Updating {name} from {commit} to {head}.")?;
-            outdated.push(package);
-        }
-    }
+    let outdated = outdated_packages(&mut out, &binary, &head)?;
     if outdated.is_empty() {
         writeln!(out, "Nothing to build.")?;
         return Ok(ExitCode::SUCCESS);
@@ -63,6 +54,21 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
         writeln!(out, "Replaced {commit} with {head} at {}.", binary.with_file_name(name).display())?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns the installed packages whose commit is not `head`, and says on `out` where each installed package stands.
+fn outdated_packages(out: &mut impl io::Write, binary: &Path, head: &str) -> Result<Vec<Package>> {
+    let mut outdated = Vec::new();
+    for package in installed_packages(binary) {
+        let Package { name, commit } = &package;
+        if commit == head {
+            writeln!(out, "{name} {commit} is already at the head of main.")?;
+        } else {
+            writeln!(out, "Updating {name} from {commit} to {head}.")?;
+            outdated.push(package);
+        }
+    }
+    Ok(outdated)
 }
 
 /// Returns `egregore`, and `oneironautics` when its binary is beside `binary`.
