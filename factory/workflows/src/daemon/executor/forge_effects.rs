@@ -226,7 +226,7 @@ impl Executor<'_> {
     }
 
     /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and a failing one leaves the
-    /// queue, since triage moved it to Backlog.
+    /// queue and frees the slot planned for it.
     pub(super) fn triage_issue(
         &self,
         repo: &RepoId,
@@ -243,16 +243,22 @@ impl Executor<'_> {
         }
         let published = publish_judgement(project.tracker, &judgement, repo, Some(self.deps.ledger));
         let outcome = attempt("triage issue", published)?;
-        match outcome {
-            IssueTriageOutcome::Ready => overlay.pass_triage(repo, issue_id),
-            IssueTriageOutcome::NotReady(_) => overlay.send_back(repo, issue_id),
-        }
+        let applied = match outcome {
+            IssueTriageOutcome::Ready => {
+                overlay.pass_triage(repo, issue_id);
+                Applied::Done
+            }
+            IssueTriageOutcome::NotReady(_) => {
+                overlay.send_back(repo, issue_id);
+                Applied::SentBack
+            }
+        };
         self.log(&DaemonEvent::IssueTriaged {
             repo,
             issue_id,
             outcome: &outcome,
             on_fail: project.config.triage.on_fail,
         })?;
-        Ok(Applied::Done)
+        Ok(applied)
     }
 }

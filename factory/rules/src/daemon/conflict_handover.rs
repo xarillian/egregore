@@ -119,7 +119,7 @@ mod tests {
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
-    use crate::daemon::slots::HoldReason;
+    use crate::daemon::slots::{HoldReason, SlotUse};
     use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorktreeState,
@@ -314,11 +314,15 @@ default_effort = \"high\"
 
     #[test]
     fn an_idle_agent_whose_harness_has_no_free_slot_gets_the_conflict_on_a_later_pass() {
+        // Setup
         let elsewhere = TerminalInfo { address: "t9".to_owned(), cwd: PathBuf::from("/elsewhere"), ..agent("working") };
 
+        // Execute
         let intents = hand_over(project(conflicting()), vec![agent("idle"), elsewhere], &LedgerSnapshot::default());
 
-        let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
+        // Assert
+        let full =
+            HoldReason::HarnessFull { harness: "claude".to_owned(), slots: SlotUse { held: 1, planned: 0, limit: 1 } };
         let purpose = MessagePurpose::Conflict(Box::new(repair(1)));
         assert_eq!(intents, [Intent::hold_message("t7", &purpose, &full)]);
         assert_eq!(intents[0].key, None, "a held hand-over records nothing, so the next pass tries again");
