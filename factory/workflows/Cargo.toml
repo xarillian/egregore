@@ -9,6 +9,7 @@ egregore-contracts = { workspace = true }
 egregore-factory-graph = { workspace = true }
 egregore-factory-rules = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml_ng = { workspace = true }
 
 [lints]
 workspace = true
