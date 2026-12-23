@@ -161,21 +161,26 @@ fn report_from_a_ledger_project_files_nothing() {
 
 #[test]
 fn report_files_on_the_projects_own_gitlab_tracker() {
+    // Setup
     let gitlab = OneShotServer::start(r#"{"iid": 5}"#).expect("gitlab");
     let manifest =
         format!("[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n", gitlab.base_url);
     let project = ScratchProject::new("snag-gitlab", Some(&manifest)).expect("project");
     project.git(&["remote", "set-url", "origin", "git@gitlab.example.com:platform/billing.git"]).expect("origin");
 
+    // Execute
     let output = project
         .report(&project.path.join("src"), &[], &[("GITLAB_TOKEN", "token"), ("GH_TOKEN", "token")])
         .expect("run egregore");
 
+    // Assert
     assert!(output.status.success(), "{output:?}");
     assert!(stdout(&output).contains("filed platform/billing #5"), "{}", stdout(&output));
     let request = gitlab.request();
     assert!(request.starts_with("POST /api/v4/projects/platform%2Fbilling/issues "), "{request}");
     assert!(request.contains("[self-repair] node is missing from PATH"), "{request}");
+    assert!(request.contains("snag:repair"), "{request}");
+    assert!(!request.contains("egregore:"), "no stage label queues the issue: {request}");
     let recorded = SqliteLedger::open(&project.ledger()).expect("ledger").list_recent_snags(1).expect("snags");
     assert_eq!(
         recorded.first().map(|snag| (snag.repo.as_str(), snag.github_issue_number)),

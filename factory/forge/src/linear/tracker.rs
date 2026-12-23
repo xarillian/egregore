@@ -262,24 +262,25 @@ impl IssueTracker for LinearAdapter {
             .ok_or_else(|| Error::Tracker("tracker.team_key is required to create Linear issues".to_owned()))?;
         let team_query = r"
             query($key: String!) {
-              teams(filter: {key: {eq: $key}}) { nodes { id } }
+              teams(filter: {key: {eq: $key}}) { nodes { id states { nodes { id name type } } } }
             }
         ";
         let team_data: TeamLookupData = self.graphql(team_query, &serde_json::json!({ "key": team_key }))?;
-        let team_id = team_data
+        let team = team_data
             .teams
             .nodes
             .into_iter()
             .next()
-            .map(|t| t.id)
             .ok_or_else(|| Error::Tracker(format!("Linear team `{team_key}` was not found")))?;
 
+        let state_id =
+            if draft.ready_for_triage { None } else { Some(self.unqueued_state_id(team_key, &team.states.nodes)?) };
         let project_id = self.project.as_deref().map(|name| self.project_id(name)).transpose()?;
         // Linear's 0 means no priority.
         let priority = pickup::linear_priority(draft.priority).unwrap_or(0);
         let mutation = r"
-            mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!, $projectId: String) {
-              issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority, projectId: $projectId}) {
+            mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!, $projectId: String, $stateId: String) {
+              issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority, projectId: $projectId, stateId: $stateId}) {
                 success
                 issue { identifier }
               }
@@ -288,11 +289,12 @@ impl IssueTracker for LinearAdapter {
         let data: IssueCreateData = self.graphql(
             mutation,
             &serde_json::json!({
-                "teamId": team_id,
+                "teamId": team.id,
                 "title": draft.title,
                 "description": draft.body,
                 "priority": priority,
                 "projectId": project_id,
+                "stateId": state_id,
             }),
         )?;
         if !data.issue_create.success {
