@@ -7,8 +7,10 @@ use capnp::capability::Rc;
 use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::factory_capnp::issue_desk;
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
+use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, NewQuestion, NewReply, NewThread, NewVerdict,
     ProposalDecision, ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
@@ -28,6 +30,13 @@ use crate::worker::StoreHandle;
 /// Controls whether a `BoardPoster` capability may submit verdicts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerdictPermission {
+    Allowed,
+    Denied,
+}
+
+/// Controls whether a `BoardPoster` capability may save specs straight to the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpecPermission {
     Allowed,
     Denied,
 }
@@ -63,10 +72,18 @@ pub fn board_poster_client(
     board_scope: Option<BoardId>,
     verdicts: VerdictPermission,
 ) -> dc::board_poster::Client {
-    capnp_rpc::new_client(BoardPosterServer { handle, pinned_agent_id, pinned_role: None, board_scope, verdicts })
+    capnp_rpc::new_client(BoardPosterServer {
+        handle,
+        pinned_agent_id,
+        pinned_role: None,
+        board_scope,
+        verdicts,
+        specs: SpecPermission::Allowed,
+    })
 }
 
-/// Builds the `BoardPoster` an agent holds: every post, reply, and spec carries `identity`'s name and role.
+/// Builds the `BoardPoster` behind an agent's socket: every post and reply carries `identity`'s name and role. A
+/// servitor's can neither submit verdicts nor save specs.
 fn identity_poster_client(handle: StoreHandle, identity: &BoardIdentity) -> dc::board_poster::Client {
     capnp_rpc::new_client(BoardPosterServer {
         handle,
@@ -74,6 +91,7 @@ fn identity_poster_client(handle: StoreHandle, identity: &BoardIdentity) -> dc::
         pinned_role: Some(identity.role),
         board_scope: None,
         verdicts: identity.verdicts,
+        specs: identity.specs,
     })
 }
 
@@ -105,8 +123,8 @@ pub fn spawn_divining_uds_server(socket_path: &Path, handle: StoreHandle) -> Res
     Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
 }
 
-/// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` that `identity` may use. Every
-/// capability it does not hold is refused.
+/// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` that `identity` may use, with
+/// `issue_desk` when the agent has one. Every capability it does not hold is refused.
 ///
 /// # Errors
 ///
@@ -115,11 +133,15 @@ pub fn spawn_agent_uds_server(
     socket_path: &Path,
     handle: StoreHandle,
     identity: BoardIdentity,
+    issue_desk: Option<issue_desk::Client>,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
     Ok(spawn_uds_server(listener, move |_peer| {
-        let service: dc::divining_service::Client =
-            capnp_rpc::new_client(AgentServiceServer { handle: handle.clone(), identity: identity.clone() });
+        let service: dc::divining_service::Client = capnp_rpc::new_client(AgentServiceServer {
+            handle: handle.clone(),
+            identity: identity.clone(),
+            issue_desk: issue_desk.clone(),
+        });
         service.client
     }))
 }
@@ -130,20 +152,22 @@ pub struct BoardIdentity {
     name: String,
     role: AuthorRole,
     verdicts: VerdictPermission,
+    specs: SpecPermission,
 }
 
 impl BoardIdentity {
-    /// Returns a servitor's identity, which can ask for approvals, question the aeon, and see only what it started.
+    /// Returns a servitor's identity, which can ask for approvals, question the aeon, and see only what it started. Its
+    /// spec goes through `IssueDesk`, which checks the issue it was launched for.
     #[must_use]
     pub const fn servitor(name: String) -> Self {
-        Self { name, role: AuthorRole::Servitor, verdicts: VerdictPermission::Denied }
+        Self { name, role: AuthorRole::Servitor, verdicts: VerdictPermission::Denied, specs: SpecPermission::Denied }
     }
 
     /// Returns the aeon's identity, which can post anything, answer questions, and record verdicts the operator gives it
     /// in chat.
     #[must_use]
     pub const fn aeon(name: String) -> Self {
-        Self { name, role: AuthorRole::Aeon, verdicts: VerdictPermission::Allowed }
+        Self { name, role: AuthorRole::Aeon, verdicts: VerdictPermission::Allowed, specs: SpecPermission::Allowed }
     }
 
     /// Returns the author whose threads and questions are the only ones this agent may read, or `None` for all.
@@ -158,6 +182,7 @@ impl BoardIdentity {
 struct AgentServiceServer {
     handle: StoreHandle,
     identity: BoardIdentity,
+    issue_desk: Option<issue_desk::Client>,
 }
 
 impl AgentServiceServer {
@@ -214,6 +239,21 @@ impl dc::divining_service::Server for AgentServiceServer {
         _results: dc::divining_service::FeedViewerResults,
     ) -> capnp::Result<()> {
         Err(Self::refuse("FeedViewer"))
+    }
+
+    async fn issue_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::IssueDeskParams,
+        mut results: dc::divining_service::IssueDeskResults,
+    ) -> capnp::Result<()> {
+        let desk = self.issue_desk.clone().ok_or_else(|| {
+            capnp::Error::failed(format!(
+                "only a servitor's socket grants IssueDesk, for the issue the servitor was launched for. Outside the \
+                 sandbox, run the command without the socket: `env -u {BOARD_SOCKET_ENV} egregore ...`"
+            ))
+        })?;
+        results.get().set_desk(desk);
+        Ok(())
     }
 }
 
@@ -290,6 +330,7 @@ struct BoardPosterServer {
     pinned_role: Option<AuthorRole>,
     board_scope: Option<BoardId>,
     verdicts: VerdictPermission,
+    specs: SpecPermission,
 }
 
 impl BoardPosterServer {
@@ -444,6 +485,11 @@ impl dc::board_poster::Server for BoardPosterServer {
         params: dc::board_poster::SaveSpecParams,
         mut results: dc::board_poster::SaveSpecResults,
     ) -> capnp::Result<()> {
+        if self.specs == SpecPermission::Denied {
+            return Err(capnp::Error::from(Error::Validation(
+                "this BoardPoster capability is not permitted to save specs; use `egregore spec submit`".to_owned(),
+            )));
+        }
         let mut req = read_new_spec(params.get()?.get_request()?)?;
         if let Some(agent_id) = &self.pinned_agent_id {
             req.author_id.clone_from(agent_id);

@@ -35,11 +35,15 @@ fn serve_agent(db: &Path, socket: &Path, agent_id: &str) -> io::Result<(oneshot:
             Err(err) => return drop(ready.send(Err(err.to_string()))),
         };
         LocalSet::new().block_on(&runtime, async move {
-            let server =
-                match spawn_agent_uds_server(&socket, StoreHandle::spawn(store), BoardIdentity::servitor(agent_id)) {
-                    Ok(server) => server,
-                    Err(err) => return drop(ready.send(Err(err.to_string()))),
-                };
+            let server = match spawn_agent_uds_server(
+                &socket,
+                StoreHandle::spawn(store),
+                BoardIdentity::servitor(agent_id),
+                None,
+            ) {
+                Ok(server) => server,
+                Err(err) => return drop(ready.send(Err(err.to_string()))),
+            };
             drop(ready.send(Ok(())));
             drop(stopped.await);
             server.shutdown().await;
