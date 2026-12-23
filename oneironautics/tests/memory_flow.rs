@@ -7,7 +7,7 @@ use std::sync::Barrier;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{env, fs, iter};
 
-use egregore_test_support::write_executable;
+use egregore_test_support::{checkout_commit, write_executable};
 use oneironautics::log::open_log;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -122,6 +122,18 @@ fn write_older_log(path: &Path) -> rusqlite::Result<()> {
     let older = Connection::open(path)?;
     older.execute_batch("PRAGMA journal_mode = WAL;")?;
     older.execute_batch(OLDER_LOG_SQL)
+}
+
+#[test]
+fn version_names_the_commit_it_was_built_from() {
+    // Setup
+    let commit = checkout_commit(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("run git");
+
+    // Execute
+    let output = Command::new(env!("CARGO_BIN_EXE_oneironautics")).arg("--version").output().expect("run");
+
+    // Assert
+    assert_eq!(String::from_utf8_lossy(&output.stdout), format!("oneironautics 0.1.0 ({commit})\n"));
 }
 
 #[test]

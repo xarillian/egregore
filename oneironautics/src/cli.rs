@@ -24,9 +24,10 @@ use crate::time::now_iso;
 const QUERY_CHARS: usize = 40_000;
 /// The file beside `memory.db` that lists what the hooks could not do.
 const HOOK_ERRORS: &str = "memory-errors.log";
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
 
 #[derive(Debug, Parser)]
-#[command(name = "oneironautics", version, about = "The log of every past agent session, queried with SQL")]
+#[command(name = "oneironautics", version = VERSION, about = "The log of every past agent session, queried with SQL")]
 struct Cli {
     /// Path to SQLite memory database (defaults to `$ONEIRONAUTICS_DB` or `~/.agents/insights/memory.db`).
     #[arg(long, global = true)]

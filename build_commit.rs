@@ -1,4 +1,5 @@
-//! Embeds the commit the binary is built from, so `egregore --version` and `egregore update` can name it.
+//! Embeds the commit a binary is built from, so `egregore` and `oneironautics` can name it in `--version` and
+//! `egregore update` can compare it with the head of `main`.
 
 use std::io::{self, Write as _};
 use std::process::Command;
