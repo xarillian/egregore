@@ -577,6 +577,7 @@ mod tests {
             egregore_bin: fake_bin.clone(),
             config_path: None,
             tool_dir: dir.join("wrappers"),
+            search_path: None,
             gh_config_dir: gh_dir.clone(),
             unset_env_vars: vec!["GH_TOKEN".to_owned(), "GITHUB_TOKEN".to_owned(), "LINEAR_API_KEY".to_owned()],
             preflight: None,

@@ -24,11 +24,65 @@ pub struct Slots {
     pub(crate) repo_counts: BTreeMap<RepoId, usize>,
 }
 
+/// Slots of one harness or role pool entry in use, by what uses them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SlotCount {
+    /// Slots that working or messaged agents hold.
+    held: usize,
+    /// Slots the dispatch forecast set aside for issues no agent runs yet.
+    planned: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotClaim {
+    Held,
+    Planned,
+}
+
+impl SlotCount {
+    const fn held(held: usize) -> Self {
+        Self { held, planned: 0 }
+    }
+
+    const fn add(&mut self, claim: SlotClaim) {
+        match claim {
+            SlotClaim::Held => self.held += 1,
+            SlotClaim::Planned => self.planned += 1,
+        }
+    }
+
+    /// Returns the use of a pool with `limit` slots when none is free.
+    pub(crate) fn full(self, limit: usize) -> Option<SlotUse> {
+        let Self { held, planned } = self;
+        (held + planned >= limit).then_some(SlotUse { held, planned, limit })
+    }
+}
+
+/// Slot use of a pool that has no free slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotUse {
+    pub held: usize,
+    pub planned: usize,
+    pub limit: usize,
+}
+
+impl fmt::Display for SlotUse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { held, planned, limit } = self;
+        write!(f, "{held} of {limit} held")?;
+        match planned {
+            0 => Ok(()),
+            1 => f.write_str(", 1 planned for another issue"),
+            _ => write!(f, ", {planned} planned for other issues"),
+        }
+    }
+}
+
 /// Live use of one role pool entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EntryUse {
     entry: PoolEntry,
-    busy: usize,
+    slots: SlotCount,
     model_cooling: bool,
 }
 
@@ -42,7 +96,7 @@ impl Slots {
             .iter()
             .map(|pool| ActiveHarnessState {
                 name: pool.name.clone(),
-                busy_slots: holders(world, &pool.name).count(),
+                slots: SlotCount::held(holders(world, &pool.name).count()),
                 cooldown_active: world.is_harness_cooling(&pool.name),
             })
             .collect();
@@ -50,7 +104,7 @@ impl Slots {
             .into_iter()
             .flat_map(|role| world.config.role_pool(role))
             .map(|entry| EntryUse {
-                busy: entry_holders(world, &entry).count(),
+                slots: SlotCount::held(entry_holders(world, &entry).count()),
                 model_cooling: world.is_model_cooling(&entry.harness, &entry.model),
                 entry,
             })
@@ -100,7 +154,7 @@ impl Slots {
         {
             return Err(reason);
         }
-        self.hold(&pool.name, entry, repo.as_ref());
+        self.hold(SlotClaim::Held, &pool.name, entry, repo.as_ref());
         Ok(())
     }
 
@@ -145,7 +199,7 @@ impl Slots {
         }
         let index = self.pick_index(world.config, role, world.snapshot.current_hour)?;
         let entry = self.entries[index].entry.clone();
-        self.hold(&entry.harness, Some(index), Some(repo));
+        self.hold(SlotClaim::Held, &entry.harness, Some(index), Some(repo));
         Ok(entry)
     }
 
@@ -158,10 +212,10 @@ impl Slots {
         self.pick_index(config, role, hour).map(|index| self.entries[index].entry.clone())
     }
 
-    /// Holds a slot on `entry`, its harness, and a run in `repo` for an agent this pass plans to launch.
+    /// Sets aside a slot on `entry`, its harness, and a run in `repo` for an issue the dispatch forecast plans to launch.
     pub(crate) fn occupy(&mut self, entry: &PoolEntry, repo: &RepoId) {
         let index = self.entries.iter().position(|used| &used.entry == entry);
-        self.hold(&entry.harness, index, Some(repo));
+        self.hold(SlotClaim::Planned, &entry.harness, index, Some(repo));
     }
 
     fn pick_index(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<usize, WaitReason> {
@@ -182,13 +236,13 @@ impl Slots {
             .or_else(|| used.hold(config, hour))
     }
 
-    /// Counts one more agent on `harness`, on the entry at `entry`, and in `repo`.
-    fn hold(&mut self, harness: &str, entry: Option<usize>, repo: Option<&RepoId>) {
+    /// Counts one more slot under `claim` on `harness` and on the entry at `entry`, and one more run in `repo`.
+    fn hold(&mut self, claim: SlotClaim, harness: &str, entry: Option<usize>, repo: Option<&RepoId>) {
         if let Some(state) = self.harnesses.iter_mut().find(|state| state.name == harness) {
-            state.busy_slots += 1;
+            state.slots.add(claim);
         }
         if let Some(used) = entry.and_then(|index| self.entries.get_mut(index)) {
-            used.busy += 1;
+            used.slots.add(claim);
         }
         if let Some(repo) = repo {
             *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
@@ -197,16 +251,14 @@ impl Slots {
 }
 
 impl EntryUse {
-    /// Returns why this entry takes no more work at `hour`: its model cools down, or its slots are all held.
+    /// Returns why this entry takes no more work at `hour`: its model cools down, or its slots are all held or planned.
     fn hold(&self, config: &DaemonConfig, hour: u8) -> Option<HoldReason> {
         let entry = &self.entry;
         let limit = entry.slot_limit(config.schedule, hour);
         if self.model_cooling {
             Some(HoldReason::ModelCooling { harness: entry.harness.clone(), model: entry.model.clone() })
-        } else if self.busy >= limit {
-            Some(HoldReason::RoleFull { role: entry.role, entry: entry.label(), held: self.busy, limit })
         } else {
-            None
+            self.slots.full(limit).map(|slots| HoldReason::RoleFull { role: entry.role, entry: entry.label(), slots })
         }
     }
 }
@@ -224,9 +276,9 @@ pub(crate) enum BranchHandover<'a> {
 /// Why a message to an idle agent, or a launch on one role pool entry, waits for a later pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldReason {
-    HarnessFull { harness: String, held: usize, limit: usize },
+    HarnessFull { harness: String, slots: SlotUse },
     HarnessCooling { harness: String },
-    RoleFull { role: Role, entry: String, held: usize, limit: usize },
+    RoleFull { role: Role, entry: String, slots: SlotUse },
     ModelCooling { harness: String, model: String },
     ProjectFull { limit: usize },
 }
@@ -234,11 +286,9 @@ pub enum HoldReason {
 impl fmt::Display for HoldReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::HarnessFull { harness, held, limit } => write!(f, "no free {harness} slot ({held} of {limit} held)"),
+            Self::HarnessFull { harness, slots } => write!(f, "no free {harness} slot ({slots})"),
             Self::HarnessCooling { harness } => write!(f, "{harness} is cooling down after a rate limit"),
-            Self::RoleFull { role, entry, held, limit } => {
-                write!(f, "no free {role} slot on {entry} ({held} of {limit} held)")
-            }
+            Self::RoleFull { role, entry, slots } => write!(f, "no free {role} slot on {entry} ({slots})"),
             Self::ModelCooling { harness, model } => write!(f, "{harness}/{model} is cooling down after a rate limit"),
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
         }
@@ -256,7 +306,7 @@ pub struct SkippedEntry {
 impl fmt::Display for SkippedEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.reason {
-            HoldReason::RoleFull { held, limit, .. } => write!(f, "{} ({held} of {limit} held)", self.entry),
+            HoldReason::RoleFull { slots, .. } => write!(f, "{} ({slots})", self.entry),
             reason @ (HoldReason::HarnessFull { .. }
             | HoldReason::HarnessCooling { .. }
             | HoldReason::ModelCooling { .. }
@@ -405,7 +455,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        HarnessSlots, HoldReason, RoleSlots, SkippedEntry, Slots, WaitingOn, harness_slots, role_slots, waiting_on,
+        HarnessSlots, HoldReason, RoleSlots, SkippedEntry, SlotUse, Slots, WaitingOn, harness_slots, role_slots,
+        waiting_on,
     };
     use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE};
     use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
@@ -415,7 +466,7 @@ mod tests {
         HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
         WorldDiff, WorldSnapshot, WorldView,
     };
-    use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, WaitReason};
+    use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, WaitReason, WaitingIssue};
     use crate::labels::Priority;
     use crate::ports::Mergeability;
     use crate::ports::{
@@ -563,6 +614,7 @@ mod tests {
 
     #[test]
     fn a_grant_takes_the_last_free_slot_and_the_next_one_is_held() {
+        // Setup
         let world = World::new(
             config(2),
             Vec::new(),
@@ -570,11 +622,19 @@ mod tests {
         );
         let mut slots = Slots::from_world(&world.view());
 
+        // Execute
         let last = slots.grant(&world.view(), world.terminal("t2"));
         let over = slots.grant(&world.view(), world.terminal("t3"));
 
+        // Assert
         assert_eq!(last, Ok(()));
-        assert_eq!(over, Err(HoldReason::HarnessFull { harness: "claude".to_owned(), held: 2, limit: 2 }));
+        assert_eq!(
+            over,
+            Err(HoldReason::HarnessFull {
+                harness: "claude".to_owned(),
+                slots: SlotUse { held: 2, planned: 0, limit: 2 }
+            })
+        );
     }
 
     #[test]
@@ -625,13 +685,68 @@ mod tests {
 
     #[test]
     fn hold_reasons_read_as_why_the_message_waits() {
-        let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 2, limit: 2 };
+        // Setup
+        let full =
+            HoldReason::HarnessFull { harness: "claude".to_owned(), slots: SlotUse { held: 2, planned: 0, limit: 2 } };
         let cooling = HoldReason::HarnessCooling { harness: "claude".to_owned() };
         let project = HoldReason::ProjectFull { limit: 1 };
 
-        assert_eq!(full.to_string(), "no free claude slot (2 of 2 held)");
-        assert_eq!(cooling.to_string(), "claude is cooling down after a rate limit");
-        assert_eq!(project.to_string(), "project already runs its max_concurrent of 1");
+        // Execute
+        let read = [full, cooling, project].map(|reason| reason.to_string());
+
+        // Assert
+        assert_eq!(
+            read,
+            [
+                "no free claude slot (2 of 2 held)",
+                "claude is cooling down after a rate limit",
+                "project already runs its max_concurrent of 1",
+            ]
+        );
+    }
+
+    #[test]
+    fn slot_use_counts_planned_slots_apart_from_held_ones() {
+        // Setup
+        let uses = [(2, 0), (1, 1), (0, 2)].map(|(held, planned)| SlotUse { held, planned, limit: 2 });
+
+        // Execute
+        let read = uses.map(|slots| slots.to_string());
+
+        // Assert
+        assert_eq!(
+            read,
+            ["2 of 2 held", "1 of 2 held, 1 planned for another issue", "0 of 2 held, 2 planned for other issues",]
+        );
+    }
+
+    #[test]
+    fn an_issue_behind_a_working_agent_and_a_planned_issue_waits_with_one_slot_held_and_one_planned() {
+        // Setup
+        let two_slots = |toml: &str| {
+            let mut world =
+                World::new(pools(toml), Vec::new(), vec![on_entry("t1", "implement", "pi", "qwen", "working")]);
+            world.snapshot.projects[0].issues = Observed::Fresh(vec![ready(8), ready(9)]);
+            world
+        };
+        let full_harness = two_slots(&PI_ONLY.replace("daytime_slots = 1", "daytime_slots = 2"));
+        let full_role = two_slots(&PI_ONLY.replace("daytime_slots = 1", "daytime_slots = 3"));
+
+        // Execute
+        let waits = [full_harness, full_role].map(|world| world.forecast().waiting);
+
+        // Assert
+        let slots = SlotUse { held: 1, planned: 1, limit: 2 };
+        let harness = HoldReason::HarnessFull { harness: "pi".to_owned(), slots };
+        let role = HoldReason::RoleFull { role: Role::Implementation, entry: "pi/qwen".to_owned(), slots };
+        let expected = [harness, role].map(|reason| {
+            let skipped = vec![skipped("pi/qwen", reason)];
+            vec![WaitingIssue {
+                issue: ready(9),
+                reason: WaitReason::NoFreeSlot { role: Role::Implementation, skipped },
+            }]
+        });
+        assert_eq!(waits, expected);
     }
 
     #[test]
@@ -836,11 +951,11 @@ nighttime_slots = 1
     }
 
     fn role_full(role: Role, entry: &str, held: usize, limit: usize) -> HoldReason {
-        HoldReason::RoleFull { role, entry: entry.to_owned(), held, limit }
+        HoldReason::RoleFull { role, entry: entry.to_owned(), slots: SlotUse { held, planned: 0, limit } }
     }
 
     fn pi_full() -> HoldReason {
-        HoldReason::HarnessFull { harness: "pi".to_owned(), held: 1, limit: 1 }
+        HoldReason::HarnessFull { harness: "pi".to_owned(), slots: SlotUse { held: 1, planned: 0, limit: 1 } }
     }
 
     #[test]
