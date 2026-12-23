@@ -620,13 +620,13 @@ pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: u
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_paused_then_resumed_factory_logs_both_and_runs_one_pass() {
+    fn a_paused_then_resumed_factory_logs_both_runs_one_pass_and_rests_until_the_next() {
         use std::cell::{Cell, RefCell};
         use std::path::{Path, PathBuf};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
 
-        use egregore_contracts::Controller;
+        use egregore_contracts::{Controller, Slept};
 
         use super::{ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext};
         use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
@@ -982,6 +982,11 @@ mod tests {
         controller.polling_changed(DaemonPollingState::Paused, &mut inhibitor);
         controller.polling_changed(DaemonPollingState::Polling, &mut inhibitor);
         controller.tick(&mut inhibitor);
+        let mut slept = Vec::new();
+        controller.rest(&mut inhibitor, &mut |duration| {
+            slept.push(duration);
+            Slept::Through
+        });
 
         // Assert
         let lines = log.lines.borrow();
@@ -990,5 +995,6 @@ mod tests {
         assert_eq!(launcher.list_calls.load(Ordering::Relaxed), 1, "only the one active pass polled terminals");
         assert!(lines.iter().any(|l| l.contains("Daemon paused (not polling)")), "{lines:?}");
         assert!(lines.iter().any(|l| l == "Daemon polling resumed."), "{lines:?}");
+        assert_eq!(slept, [Duration::from_secs(60)], "an idle factory sleeps its whole interval at once");
     }
 }

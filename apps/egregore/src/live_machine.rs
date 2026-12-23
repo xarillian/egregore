@@ -279,13 +279,13 @@ mod tests {
     };
     use egregore_factory_rules::strata::StrataModel;
     use egregore_interface::{ModeChoice, Update};
-    use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets};
+    use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
     use egregore_swarm_runtime::sandbox::SandboxHost;
     use egregore_swarm_runtime::strata::{StrataEntries as _, StrataServer};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
-    use egregore_test_support::temp_socket_dir;
+    use egregore_test_support::{temp_socket_dir, write_executable};
 
-    use super::{Live, LiveMachine, LiveStrata, MachineBuilder};
+    use super::{Live, LiveLauncher, LiveMachine, LiveStrata, Machine, MachineBuilder};
     use crate::credentials::LocalCredentials;
     use crate::operator_bridge::OperatorBridge;
     use crate::projects::ProjectScope;
@@ -616,5 +616,40 @@ mod tests {
         // Assert
         assert!(cleared.is_ok(), "{cleared:?}");
         assert_eq!(fixture.tended(), [("local/old".to_owned(), server.base_url())]);
+    }
+
+    #[test]
+    fn a_message_and_a_kill_go_through_the_herdr_adapter_in_force() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let launcher = LiveLauncher::new(fixture.live.strata.clone());
+        let (hc, calls) = (fixture.dir.join("hc"), fixture.dir.join("hc.calls"));
+        write_executable(&hc, &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display())).expect("fake hc");
+        let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::ZERO, Duration::ZERO);
+        fixture.live.strata.machine.replace(Machine { config: parsed(""), herdr });
+
+        // Execute
+        let sent = launcher.send("t7", "hello");
+        let killed = launcher.kill_and_remove("t7");
+
+        // Assert
+        assert!(sent.is_ok() && killed.is_ok(), "{sent:?} {killed:?}");
+        assert_eq!(fs::read_to_string(&calls).expect("calls"), "send t7 hello\nkill t7\nrm t7\n");
+    }
+
+    #[test]
+    fn a_project_is_judged_by_the_backend_its_manifest_names() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let judged = ["harness", "none"].map(|backend| {
+            ProjectConfig::parse(&format!("default_branch = \"main\"\n[classifier]\nbackend = \"{backend}\"\n"))
+                .expect("manifest")
+        });
+
+        // Execute
+        let models = judged.map(|project| fixture.live.decision_model(&project).expect("decision model").is_some());
+
+        // Assert
+        assert_eq!(models, [true, false]);
     }
 }

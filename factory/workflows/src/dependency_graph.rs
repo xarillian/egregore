@@ -72,3 +72,66 @@ pub(crate) fn refresh_graphs(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    use egregore_factory_forge::github::GitHubAdapter;
+    use egregore_factory_graph::{DependencyGraph, GraphRegistry};
+    use egregore_factory_rules::config::ProjectConfig;
+    use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+    use egregore_factory_rules::error::Result;
+    use egregore_factory_rules::ports::RepoId;
+
+    use super::refresh_graphs;
+    use crate::daemon::ProjectHandle;
+
+    #[derive(Default)]
+    struct Lines(RefCell<Vec<String>>);
+
+    impl DaemonLog for Lines {
+        fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
+            self.0.borrow_mut().push(event.describe(&|secs| secs.to_string()));
+            Ok(())
+        }
+
+        fn local_time(&self, epoch_secs: u64) -> String {
+            epoch_secs.to_string()
+        }
+
+        fn path(&self) -> Option<&Path> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_refresh_drops_departed_projects_and_logs_a_tracker_it_cannot_read() {
+        // Setup
+        let registry = GraphRegistry::new();
+        for project in ["acme/app", "acme/gone"] {
+            registry.update(DependencyGraph::from_relations(project, Vec::new()).to_snapshot());
+        }
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let unreachable = GitHubAdapter::with_urls(repo.clone(), "http://127.0.0.1:9", "http://127.0.0.1:9", "tok");
+        let project = ProjectHandle {
+            repo,
+            path: PathBuf::from("/nonexistent"),
+            config: ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest"),
+            tracker: &unreachable,
+            forge: &unreachable,
+        };
+        let log = Lines::default();
+
+        // Execute
+        let refreshed = refresh_graphs(&[project], Path::new("/nonexistent"), Some(&registry), &log);
+
+        // Assert
+        assert!(refreshed.is_ok(), "{refreshed:?}");
+        assert_eq!(registry.projects(), ["acme/app"]);
+        let lines = log.0.borrow();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("rebuild the dependency graph"), "{lines:?}");
+    }
+}
