@@ -64,8 +64,8 @@ fn fake_github() -> std::io::Result<MockServer> {
 }
 
 /// Answers the token exchange with `ghs_1`, `ghs_2`, ... and `granted` as the permissions, and `GET /app` with `owner`
-/// and a requested permission that the installation was never granted.
-fn fake_app(granted: Option<Value>, owner: Value) -> std::io::Result<MockServer> {
+/// and a requested permission that the installation was never granted. `GET /app` fails when `owner` is `None`.
+fn fake_app(granted: Option<Value>, owner: Option<Value>) -> std::io::Result<MockServer> {
     let minted = AtomicU32::new(0);
     MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("POST", TOKEN_PATH) => {
@@ -75,9 +75,12 @@ fn fake_app(granted: Option<Value>, owner: Value) -> std::io::Result<MockServer>
             }
             (201, body.to_string())
         }
-        ("GET", "/app") => {
-            (200, json!({ "slug": "servitor", "owner": owner, "permissions": { "checks": "read" } }).to_string())
-        }
+        ("GET", "/app") => match &owner {
+            Some(owner) => {
+                (200, json!({ "slug": "servitor", "owner": owner, "permissions": { "checks": "read" } }).to_string())
+            }
+            None => (502, "{}".to_owned()),
+        },
         _ => (404, "{}".to_owned()),
     })
 }
@@ -237,7 +240,7 @@ fn the_grant_is_what_the_installation_holds_and_not_what_the_app_requests() -> T
     // Setup
     let dir = TempRepo::new("app-grant")?;
     let (key, _public) = generate_app_key(&dir.path)?;
-    let server = fake_app(Some(json!({ "contents": "write", "metadata": "read" })), user_owner())?;
+    let server = fake_app(Some(json!({ "contents": "write", "metadata": "read" })), Some(user_owner()))?;
 
     // Execute
     let grant = provider(&server, &key, &dir.path.join("cache.json"))?.grant()?;
@@ -253,7 +256,7 @@ fn reading_the_grant_asks_for_a_new_token_and_leaves_the_cached_one_alone() -> T
     // Setup
     let dir = TempRepo::new("app-grant-cache")?;
     let (key, _public) = generate_app_key(&dir.path)?;
-    let server = fake_app(Some(json!({})), user_owner())?;
+    let server = fake_app(Some(json!({})), Some(user_owner()))?;
     let cache = dir.path.join("cache.json");
     let app = provider(&server, &key, &cache)?;
     let now = EXPIRES_AT - 3_600;
@@ -281,7 +284,7 @@ fn the_settings_page_follows_the_kind_of_account_that_owns_the_app() -> TestResu
     // Execute
     let pages = owners
         .into_iter()
-        .map(|owner| Ok(provider(&fake_app(Some(json!({})), owner)?, &key, &cache)?.grant()?.settings_page))
+        .map(|owner| Ok(provider(&fake_app(Some(json!({})), Some(owner))?, &key, &cache)?.grant()?.settings_page))
         .collect::<TestResult<Vec<String>>>()?;
 
     // Assert
@@ -301,7 +304,7 @@ fn an_exchange_that_lists_no_permissions_fails_the_grant_but_still_gives_a_token
     // Setup
     let dir = TempRepo::new("app-no-permissions")?;
     let (key, _public) = generate_app_key(&dir.path)?;
-    let server = fake_app(None, user_owner())?;
+    let server = fake_app(None, Some(user_owner()))?;
     let app = provider(&server, &key, &dir.path.join("cache.json"))?;
 
     // Execute
@@ -312,5 +315,21 @@ fn an_exchange_that_lists_no_permissions_fails_the_grant_but_still_gives_a_token
     let reason = grant.err().ok_or("the grant was read without permissions")?.to_string();
     assert!(reason.contains("did not list the installation's permissions"), "{reason}");
     assert_eq!(token, "ghs_2");
+    Ok(())
+}
+
+#[test]
+fn the_grant_survives_a_failed_lookup_of_the_app() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("app-lookup-fails")?;
+    let (key, _public) = generate_app_key(&dir.path)?;
+    let server = fake_app(Some(json!({ "contents": "read" })), None)?;
+
+    // Execute
+    let grant = provider(&server, &key, &dir.path.join("cache.json"))?.grant()?;
+
+    // Assert
+    assert_eq!(grant.permissions.get("contents").map(String::as_str), Some("read"));
+    assert_eq!(grant.settings_page, "Developer settings > GitHub Apps > Permissions & events");
     Ok(())
 }

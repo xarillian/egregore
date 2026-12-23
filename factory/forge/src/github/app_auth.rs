@@ -221,17 +221,22 @@ impl GitHubAppTokenProvider {
     /// Returns the permissions GitHub granted this installation, and where to change them.
     ///
     /// Always exchanges a new token, because a cached one may predate a change to the grant. Leaves the cached token
-    /// alone and drops the new one.
+    /// alone and drops the new one. When `GET /app` fails, `settings_page` is the menu path without the App's name, so
+    /// the permissions already read still reach the caller.
     ///
     /// # Errors
     ///
-    /// Returns an error if signing the JWT or calling GitHub fails, or if GitHub's answer lists no permissions.
+    /// Returns an error if signing the JWT or exchanging it fails, or if GitHub's answer lists no permissions.
     pub fn grant(&self) -> Result<AppGrant> {
         let permissions = self
             .request_installation_token(now_epoch_secs()?)?
             .permissions
             .ok_or_else(|| Error::Forge("GitHub did not list the installation's permissions".to_owned()))?;
-        Ok(AppGrant { permissions, settings_page: self.app_info()?.settings_page() })
+        let settings_page = self.app_info().map_or_else(
+            |_| "Developer settings > GitHub Apps > Permissions & events".to_owned(),
+            |info| info.settings_page(),
+        );
+        Ok(AppGrant { permissions, settings_page })
     }
 
     fn app_info(&self) -> Result<AppInfoResponse> {
