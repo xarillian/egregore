@@ -5,6 +5,7 @@
 pub mod aeon_keys;
 pub mod aeon_mail;
 pub mod aeon_pause;
+pub mod app_permissions;
 pub mod attribution;
 pub mod daemon;
 pub mod daemon_log;

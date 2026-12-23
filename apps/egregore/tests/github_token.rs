@@ -101,6 +101,39 @@ fn diagnose_names_gh_auth_token_when_no_variable_is_set() {
     assert_eq!(scratch.gh_calls().as_deref(), Some("auth token --hostname github.com\n"));
 }
 
+#[test]
+fn diagnose_skips_the_app_permissions_without_a_github_app() {
+    // Setup
+    let scratch = Scratch::new("no-app").expect("scratch");
+
+    // Execute
+    let output = scratch.diagnose(PRINTS_TOKEN, &[]).expect("run egregore");
+
+    // Assert
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("[SKIP] app-permissions      the machine config has no [github_app] table"), "{stdout}");
+}
+
+#[test]
+fn diagnose_reads_the_github_app_for_its_permissions_even_as_the_operator() {
+    // Setup
+    let scratch = Scratch::new("app-as-operator").expect("scratch");
+    let key = scratch.arg("missing.pem");
+    let config = format!(
+        "identity = \"operator\"\n\n[github_app]\napp_id = 1\ninstallation_id = 2\nprivate_key_path = \"{key}\"\n"
+    );
+    fs::write(scratch.path.join("config.toml"), config).expect("machine config");
+
+    // Execute
+    let output = scratch.diagnose(PRINTS_TOKEN, &[]).expect("run egregore");
+
+    // Assert
+    let stdout = text(&output.stdout);
+    let line = stdout.lines().find(|line| line.contains("app-permissions")).unwrap_or_default();
+    assert!(line.starts_with("[SKIP] app-permissions"), "{stdout}");
+    assert!(line.contains(&key), "{stdout}");
+}
+
 fn assert_variable_wins_over_gh(var: &str) -> io::Result<()> {
     // Setup
     let scratch = Scratch::new(&format!("wins-{var}"))?;
