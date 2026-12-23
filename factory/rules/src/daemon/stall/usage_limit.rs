@@ -17,7 +17,6 @@ pub struct UsageLimitPause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordedPause {
     pub resets_at: u64,
-    /// When the agent went to rest.
     pub rested_at: u64,
 }
 

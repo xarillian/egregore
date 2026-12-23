@@ -626,7 +626,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     };
     let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass");
     let pause_lines = || -> usize {
-        factory.daemon_messages().expect("daemon log").iter().filter(|m| m.starts_with(PAUSED_LINE)).count()
+        factory.daemon_messages().expect("daemon log").iter().filter(|m| m.starts_with(PAUSE_LINE_PREFIX)).count()
     };
     factory
         .show_agent("t-impl", "implement", "done", "Waiting", &["claude", "--permission-mode", "auto"])
@@ -667,8 +667,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     assert!(nudge.contains("with no open pull request"), "{nudge}");
 }
 
-/// How the daemon log's line on the agent's pause opens.
-const PAUSED_LINE: &str = "#21/t-impl watch: paused (claude usage limit, until ";
+const PAUSE_LINE_PREFIX: &str = "#21/t-impl watch: paused (claude usage limit, until ";
 
 /// A notice the parser reads as a usage limit without a reset time.
 const TIMELESS_NOTICE: &str = "⎿ You've hit your limit";
@@ -697,7 +696,7 @@ impl PausedFactory<'_> {
     /// Counts the daemon's lines on the agent's pauses, of which the pass at `T0` wrote the first.
     fn pause_lines(&self) -> std::io::Result<usize> {
         let messages = self.factory.daemon_messages()?;
-        Ok(messages.iter().filter(|m| m.starts_with(PAUSED_LINE)).count())
+        Ok(messages.iter().filter(|m| m.starts_with(PAUSE_LINE_PREFIX)).count())
     }
 }
 
