@@ -59,7 +59,7 @@ impl IssueCheckout {
 
 /// An issue in its checkout, with the tracker and database a command on it works through.
 pub(crate) struct IssueCommand {
-    checkout: IssueCheckout,
+    pub(crate) checkout: IssueCheckout,
     issue: IssueId,
     tracker: Box<dyn IssueTracker>,
     ledger: SqliteLedger,
@@ -92,18 +92,20 @@ impl IssueCommand {
         work(&SpecDesk { tracker: self.tracker.as_ref(), ledger: &self.ledger, specs: &specs, log })
     }
 
-    /// Submits `spec` at `desk`, written against the default branch as the checkout last fetched it.
-    pub(crate) fn submit_spec(&self, desk: &SpecDesk<'_>, spec: &str) -> Result<()> {
-        let commit = commit_of(&self.checkout.root, &format!("origin/{}", self.checkout.config.default_branch))?;
-        desk.submit(self.repo(), &self.issue, spec, &commit, now_epoch_secs())?;
-        Ok(())
+    /// Returns the commit a spec is written against: the default branch as the checkout last fetched it.
+    pub(crate) fn spec_commit(&self) -> Result<String> {
+        commit_of(&self.checkout.root, &format!("origin/{}", self.checkout.config.default_branch))
     }
 
-    /// Closes the issue as already solved with `comment`, recording the checkout's branch.
-    fn resolve(&self, log: &dyn DaemonLog, comment: &str) -> Result<()> {
-        let branch = current_branch(&self.checkout.root)?;
+    /// Returns the branch the checkout is on.
+    pub(crate) fn branch(&self) -> Result<String> {
+        current_branch(&self.checkout.root)
+    }
+
+    /// Closes the issue as already solved with `comment`, recording that it was solved on `branch`.
+    pub(crate) fn resolve(&self, log: &dyn DaemonLog, branch: &str, comment: &str) -> Result<()> {
         let desk = ResolveDesk { tracker: self.tracker.as_ref(), ledger: &self.ledger, log };
-        desk.resolve(self.repo(), &self.issue, &branch, comment)?;
+        desk.resolve(self.repo(), &self.issue, branch, comment)?;
         Ok(())
     }
 }
@@ -123,11 +125,16 @@ impl IssueRequest {
     /// Runs the request on `command`'s issue, logging to `log`.
     pub(crate) fn run(&self, command: &IssueCommand, log: &dyn DaemonLog) -> Result<()> {
         match self {
-            Self::SubmitSpec(spec) => command.at_spec_desk(log, |desk| command.submit_spec(desk, spec)),
+            Self::SubmitSpec(spec) => {
+                let commit = command.spec_commit()?;
+                command.at_spec_desk(log, |desk| {
+                    desk.submit(command.repo(), command.issue(), spec, &commit, now_epoch_secs()).map(drop)
+                })
+            }
             Self::BlockSpec(reason) => {
                 command.at_spec_desk(log, |desk| desk.block(command.repo(), command.issue(), reason))
             }
-            Self::Resolve(comment) => command.resolve(log, comment),
+            Self::Resolve(comment) => command.resolve(log, &command.branch()?, comment),
         }
     }
 

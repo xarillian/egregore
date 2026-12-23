@@ -275,6 +275,30 @@ fn a_resolved_issue_is_closed_and_recorded_with_the_worktrees_branch() -> TestRe
 }
 
 #[test]
+fn a_worktree_on_a_branch_of_other_work_resolves_nothing() -> TestResult {
+    // Setup
+    let factory = Factory::start("branch")?;
+    let app = factory.root.join("app");
+    git(&app, &["branch", "egregore/issue-8"])?;
+    git(&app, &["worktree", "add", "--quiet", "-b", "someone/else", "../wt-else"])?;
+
+    // Execute
+    let mut outputs = Vec::new();
+    for branch in ["egregore/issue-8", "someone/else"] {
+        git(&factory.root.join("wt"), &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
+        outputs.push((branch, factory.servitor("wt", &RESOLVE)?));
+    }
+
+    // Assert
+    for (branch, output) in outputs {
+        let said = text(&output);
+        assert!(!output.status.success() && said.contains(&format!("on `{branch}`, which belongs to")), "{said}");
+    }
+    assert_eq!(factory.gitlab.requests(), []);
+    Ok(())
+}
+
+#[test]
 fn another_issue_and_a_chosen_ledger_are_refused_and_change_nothing() -> TestResult {
     // Setup
     let factory = Factory::start("refuse")?;

@@ -80,6 +80,13 @@ pub struct SpecReviewResult {
     pub check: SpecCheckReport,
 }
 
+/// What a submission does when the claim episode's spec already has a review verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reviewed {
+    Replace,
+    Refuse,
+}
+
 /// Ports a spec submission writes through.
 pub struct SpecDesk<'a> {
     pub tracker: &'a dyn IssueTracker,
@@ -103,11 +110,47 @@ impl SpecDesk<'_> {
     /// Returns [`Error::Validation`] for an empty spec or an issue the daemon never claimed, and any tracker,
     /// ledger, spec store, or log failure.
     pub fn submit(&self, repo: &RepoId, issue: &IssueId, spec: &str, commit: &str, now_epoch_secs: u64) -> Result<u64> {
+        self.store(repo, issue, spec, commit, now_epoch_secs, Reviewed::Replace)
+    }
+
+    /// Submits `spec` as [`SpecDesk::submit`] does, unless the claim episode's spec already has a review verdict, so a
+    /// new submission cannot replace the text a reviewer approved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] for a reviewed spec, and every error [`SpecDesk::submit`] returns.
+    pub fn submit_unreviewed(
+        &self,
+        repo: &RepoId,
+        issue: &IssueId,
+        spec: &str,
+        commit: &str,
+        now_epoch_secs: u64,
+    ) -> Result<u64> {
+        self.store(repo, issue, spec, commit, now_epoch_secs, Reviewed::Refuse)
+    }
+
+    fn store(
+        &self,
+        repo: &RepoId,
+        issue: &IssueId,
+        spec: &str,
+        commit: &str,
+        now_epoch_secs: u64,
+        reviewed: Reviewed,
+    ) -> Result<u64> {
         if spec.trim().is_empty() {
             return Err(Error::Validation("the spec is empty".to_owned()));
         }
         let episode = current_episode(self.ledger, repo, issue)?;
         let title = self.tracker.get_issue(issue)?.title;
+        // Check after the slow tracker call, so a verdict given meanwhile still counts.
+        if reviewed == Reviewed::Refuse && self.specs.spec_reviewed(repo, issue, episode)? {
+            return Err(Error::Validation(format!(
+                "the spec for {repo} {issue} was already reviewed in claim episode {episode}, so it takes no new \
+                 submission"
+            )));
+        }
         let saved = self.specs.save_spec(&NewStoredSpec {
             repo: repo.clone(),
             issue: issue.clone(),
@@ -120,24 +163,6 @@ impl SpecDesk<'_> {
         self.specs.post_spec_draft(&saved, &title)?;
         self.log.record(&DaemonEvent::SpecSubmitted { repo, issue_id: issue, episode, commit })?;
         Ok(episode)
-    }
-
-    /// Checks that the spec of the issue's current claim episode has no review verdict yet, so that a new submission
-    /// cannot replace the text a reviewer approved.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] for a reviewed spec or an issue the daemon never claimed, and any ledger or spec
-    /// store failure.
-    pub fn require_unreviewed(&self, repo: &RepoId, issue: &IssueId) -> Result<()> {
-        let episode = current_episode(self.ledger, repo, issue)?;
-        if self.specs.spec_reviewed(repo, issue, episode)? {
-            return Err(Error::Validation(format!(
-                "the spec for {repo} {issue} was already reviewed in claim episode {episode}, so it takes no new \
-                 submission"
-            )));
-        }
-        Ok(())
     }
 
     /// Sends the issue back to under-specified with `reason` as the comment, writing no spec.

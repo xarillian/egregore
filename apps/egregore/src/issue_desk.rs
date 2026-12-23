@@ -13,13 +13,15 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{IssueId, RepoId};
+use egregore_factory_rules::ports::{IssueId, RepoId, WorktreeManager as _};
 use egregore_swarm_runtime::git::origin_url;
+use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::TerminalLister;
 
 use crate::board_follow::{list_terminals, terminal_of};
-use crate::issue_command::{IssueCheckout, IssueRequest};
+use crate::issue_command::{IssueCheckout, IssueCommand, IssueRequest};
 use crate::rpc::call_if_live;
+use crate::wiring::now_epoch_secs;
 
 /// How long a command waits for the daemon, which calls git and the tracker before it answers.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
@@ -54,14 +56,35 @@ impl IssueDesks {
         let issue = assignment.authorize(&checkout, asked)?;
         let command = checkout.connect(issue, Some(&self.machine), &self.db_path)?;
         match request {
-            IssueRequest::SubmitSpec(spec) => command.at_spec_desk(&*self.log, |desk| {
-                desk.require_unreviewed(command.repo(), command.issue())?;
-                command.submit_spec(desk, spec)
-            })?,
-            IssueRequest::BlockSpec(_) | IssueRequest::Resolve(_) => request.run(&command, &*self.log)?,
+            IssueRequest::SubmitSpec(spec) => {
+                let commit = command.spec_commit()?;
+                command.at_spec_desk(&*self.log, |desk| {
+                    desk.submit_unreviewed(command.repo(), command.issue(), spec, &commit, now_epoch_secs())
+                })?;
+            }
+            IssueRequest::BlockSpec(_) => request.run(&command, &*self.log)?,
+            IssueRequest::Resolve(comment) => command.resolve(&*self.log, &own_branch(&command)?, comment)?,
         }
         Ok(command.issue().to_string())
     }
+}
+
+/// Returns the branch of `command`'s worktree, unless it belongs to other work. A servitor can point its worktree's HEAD
+/// at any branch, and the daemon removes the worktree on the branch a resolution names.
+fn own_branch(command: &IssueCommand) -> Result<String> {
+    let IssueCheckout { root, config, .. } = &command.checkout;
+    let branch = command.branch()?;
+    let names_other =
+        IssueId::from_issue_branch(&branch, config.tracker.kind).is_some_and(|named| named != *command.issue());
+    let checkouts = LocalWorktreeManager.list_checkouts(root)?;
+    if names_other || checkouts.iter().any(|checkout| checkout.path != *root && checkout.branch == branch) {
+        return Err(Error::Validation(format!(
+            "this worktree is on `{branch}`, which belongs to other work than {} {}. Check out its own branch first",
+            command.repo(),
+            command.issue()
+        )));
+    }
+    Ok(branch)
 }
 
 /// The issue a servitor names, as it sent it.
