@@ -337,7 +337,6 @@ fn run_foreground(
         builder,
         scope,
         ledger_path: ledger_path.map(Path::to_path_buf),
-        machine: machine.clone(),
         credentials,
         bridge,
         strata: strata.clone(),
@@ -378,18 +377,22 @@ fn run_foreground(
         decision_model: &judge,
     };
     startup.begin("aeon", "summoning aeon")?;
-    let herdr = &machine.current().herdr;
-    if face == Face::Interface {
-        match summon_aeon(&daemon_cfg, &deps, herdr, &start_dir, &cli_help) {
-            Err(err) => startup.warn(&format!("the aeon did not start: {err}"))?,
-            Ok(()) => {
-                if let Err(err) = focus_shown_pane(&daemon_cfg, herdr) {
-                    startup.warn(&format!("the shown pane could not be focused: {err}"))?;
+    // Release this machine before the loop, which may replace it.
+    {
+        let current = machine.current();
+        let herdr = &current.herdr;
+        if face == Face::Interface {
+            match summon_aeon(&daemon_cfg, &deps, herdr, &start_dir, &cli_help) {
+                Err(err) => startup.warn(&format!("the aeon did not start: {err}"))?,
+                Ok(()) => {
+                    if let Err(err) = focus_shown_pane(&daemon_cfg, herdr) {
+                        startup.warn(&format!("the shown pane could not be focused: {err}"))?;
+                    }
                 }
             }
         }
+        name_aeon(&mut startup, herdr)?;
     }
-    name_aeon(&mut startup, herdr)?;
     let mut inhibitor = SystemSleepInhibitor::default();
     // A paused loop logs its own `paused` line, so the step names only a polling start.
     let started = match ledger.daemon_polling_state()? {

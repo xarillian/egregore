@@ -2,8 +2,14 @@
 //! the adapter builds wrongly lists the wrong issues.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
+use egregore_factory_forge::github::GitHubAdapter;
+use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::error;
+use egregore_factory_rules::ports::{RepoId, SleepInhibitor};
+use egregore_factory_workflows::daemon::OwnedProject;
 use serde_json::{Value, json};
 
 use super::{GITHUB_LOGIN, MockServer, RecordedRequest, github_status_reply};
@@ -440,4 +446,38 @@ fn labels_clause(labels: &[&str], clause: &Value) -> Result<bool, String> {
 
 fn graphql_variables(req: &RecordedRequest) -> Value {
     serde_json::from_str::<Value>(&req.body).map(|body| body["variables"].clone()).unwrap_or(Value::Null)
+}
+
+/// Builds a project's adapters against the fake GitHub, its tracker listing by the `[pickup]` of `config`.
+pub(crate) fn connect(
+    server: &MockServer,
+    repo: &RepoId,
+    path: &Path,
+    config: ProjectConfig,
+) -> error::Result<OwnedProject> {
+    let base = &server.base_url;
+    let github = || GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok");
+    let tracker = github().with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo));
+    Ok(OwnedProject {
+        repo: repo.clone(),
+        path: path.to_path_buf(),
+        config,
+        tracker: Box::new(tracker),
+        forge: Box::new(github()),
+    })
+}
+
+/// Sleep inhibitor that does nothing.
+pub(crate) struct NoInhibitor;
+
+impl SleepInhibitor for NoInhibitor {
+    fn acquire(&mut self, _: &str) -> error::Result<()> {
+        Ok(())
+    }
+    fn release(&mut self) -> error::Result<()> {
+        Ok(())
+    }
+    fn is_active(&self) -> bool {
+        false
+    }
 }

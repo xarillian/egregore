@@ -310,7 +310,6 @@ mod tests {
         assert_eq!(chosen, config.projects);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_settled_scope_keeps_its_project_when_the_manifest_goes_missing() {
         // Setup
@@ -340,6 +339,7 @@ mod tests {
         assert_eq!(chosen_projects(&config, &settled).expect("chosen"), config.projects);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_listed_path_through_a_symlink_still_matches_its_checkout() {
         // Setup

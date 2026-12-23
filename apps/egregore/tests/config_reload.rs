@@ -2,17 +2,18 @@
 //! built from the config at startup.
 
 mod isolated;
+mod processes;
 
 use std::fs;
-use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
-use std::net::TcpListener;
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::{Child, Stdio};
+use std::time::Duration;
 
+use egregore_factory_rules::secrets::Credential;
+use egregore_swarm_runtime::secrets::broker;
 use egregore_test_support::{temp_socket_dir, write_executable};
+use processes::{serving_strata, signal, wait_for_exit, wait_until};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -70,33 +71,15 @@ impl Daemon {
     }
 
     fn wait_for_lines(&self, text: &str, count: usize) -> io::Result<()> {
-        let appeared = wait_until(|| self.lines(text) >= count);
+        let appeared = wait_until(PATIENCE, || self.lines(text) >= count);
         appeared.then_some(()).ok_or_else(|| io::Error::other(format!("daemon.log has no {count} lines with `{text}`")))
-    }
-
-    /// Asks the credential socket for `credential` and returns its one-line answer.
-    fn ask(&self, credential: &str) -> io::Result<String> {
-        let mut stream = UnixStream::connect(self.home.join(".run/egregore/broker.sock"))?;
-        writeln!(stream, "{credential}")?;
-        let mut answer = String::new();
-        BufReader::new(stream).read_line(&mut answer)?;
-        Ok(answer.trim_end().to_owned())
     }
 
     /// Asks the daemon to stop and returns whether it exited cleanly.
     fn terminate(&mut self) -> io::Result<bool> {
         let mut process = self.process.take().ok_or_else(|| io::Error::other("no daemon runs"))?;
-        Command::new("kill").arg("-TERM").arg(process.id().to_string()).status()?;
-        let until = Instant::now() + PATIENCE;
-        while Instant::now() < until {
-            if let Some(status) = process.try_wait()? {
-                return Ok(status.success());
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        process.kill()?;
-        process.wait()?;
-        Ok(false)
+        signal(&process, "TERM")?;
+        Ok(wait_for_exit(&mut process, PATIENCE)?.is_some_and(|status| status.success()))
     }
 }
 
@@ -108,33 +91,6 @@ impl Drop for Daemon {
         }
         drop(fs::remove_dir_all(&self.home));
     }
-}
-
-fn wait_until(done: impl Fn() -> bool) -> bool {
-    let until = Instant::now() + PATIENCE;
-    while !done() && Instant::now() < until {
-        thread::sleep(Duration::from_millis(50));
-    }
-    done()
-}
-
-/// Answers every request with a `/v1/models` listing that serves `qwen`, as a running Strata server does.
-fn serving_strata() -> io::Result<String> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let base_url = format!("http://{}", listener.local_addr()?);
-    thread::spawn(move || {
-        for mut stream in listener.incoming().filter_map(Result::ok) {
-            let mut request = [0_u8; 4096];
-            drop(stream.read(&mut request));
-            let body = r#"{"data":[{"id":"qwen"}]}"#;
-            drop(write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            ));
-        }
-    });
-    Ok(base_url)
 }
 
 fn write_gitlab_project(path: &Path) -> io::Result<()> {
@@ -174,17 +130,18 @@ fn a_running_daemon_applies_an_edited_config_and_refuses_a_broken_one_once() -> 
 fn the_credential_socket_answers_for_an_edited_identity() -> io::Result<()> {
     // Setup
     let mut daemon = Daemon::new()?;
+    let socket = daemon.home.join(".run/egregore/broker.sock");
     daemon.start("identity = \"operator\"\n")?;
-    let as_operator = daemon.ask("linear")?;
+    let as_operator = broker::request(&socket, Credential::Linear);
 
     // Execute
     daemon.write("identity = \"servitor\"\n")?;
     daemon.wait_for_lines("Reloaded the machine config from ", 1)?;
-    let as_servitor = daemon.ask("linear")?;
+    let as_servitor = broker::request(&socket, Credential::Linear);
 
     // Assert
-    assert_eq!(as_operator, "ok lin_operator");
-    assert!(as_servitor.starts_with("err ") && as_servitor.contains("LINEAR_CLIENT_ID"), "{as_servitor}");
+    assert!(matches!(as_operator, Ok(Some(ref key)) if key == "lin_operator"), "{as_operator:?}");
+    assert!(as_servitor.is_err_and(|err| err.to_string().contains("LINEAR_CLIENT_ID")));
     Ok(())
 }
 
@@ -192,6 +149,7 @@ fn the_credential_socket_answers_for_an_edited_identity() -> io::Result<()> {
 fn a_strata_server_whose_entry_left_the_config_is_stopped_as_the_daemon_stops() -> io::Result<()> {
     // Setup
     let mut daemon = Daemon::new()?;
+    let strata = serving_strata()?;
     let stopped = daemon.home.join("stop.calls");
     let stop = daemon.home.join("bin/stop.sh");
     write_executable(&stop, &format!("#!/bin/sh\necho stop >> '{}'\n", stopped.display()))?;
@@ -201,7 +159,7 @@ fn a_strata_server_whose_entry_left_the_config_is_stopped_as_the_daemon_stops() 
     daemon.start(&format!(
         "[strata.\"local/qwen\"]\nserve = [\"true\"]\nstop = [\"{}\"]\nbase_url = \"{}\"\n",
         stop.display(),
-        serving_strata()?
+        strata.base_url()
     ))?;
 
     // Execute

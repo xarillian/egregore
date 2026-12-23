@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
@@ -18,8 +17,8 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, REPO_LABEL};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, HarnessLauncher, LaunchOutcome, NamedTab, RepoId,
-    SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TabNaming,
+    TerminalActivity, TerminalInfo,
 };
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
@@ -76,20 +75,6 @@ impl HarnessLauncher for FakeHerdr {
     }
 }
 
-struct NoInhibitor;
-
-impl SleepInhibitor for NoInhibitor {
-    fn acquire(&mut self, _: &str) -> Result<()> {
-        Ok(())
-    }
-    fn release(&mut self) -> Result<()> {
-        Ok(())
-    }
-    fn is_active(&self) -> bool {
-        false
-    }
-}
-
 /// A daemon over acme/app, whose tracker holds one ready issue that stays ready however often it is claimed.
 struct Daemon {
     work: TempRepo,
@@ -136,22 +121,14 @@ impl Daemon {
         fs::write(self.config_path(), text)
     }
 
-    fn connect(&self, repo: &RepoId, path: &Path, config: ProjectConfig) -> Result<OwnedProject> {
-        let base = &self.server.base_url;
-        let github = || GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok");
-        let tracker = github().with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo));
-        Ok(OwnedProject {
-            repo: repo.clone(),
-            path: path.to_path_buf(),
-            config,
-            tracker: Box::new(tracker),
-            forge: Box::new(github()),
-        })
-    }
-
     fn projects(&self, config: &DaemonConfig) -> Result<Vec<OwnedProject>> {
         let connect = |entry: &egregore_factory_rules::daemon::ProjectEntry| {
-            self.connect(&RepoId::parse(&entry.repo)?, &entry.path, ProjectConfig::load_from_repo(&entry.path)?)
+            pickup_fakes::connect(
+                &self.server,
+                &RepoId::parse(&entry.repo)?,
+                &entry.path,
+                ProjectConfig::load_from_repo(&entry.path)?,
+            )
         };
         config.projects.iter().map(connect).collect()
     }
@@ -161,7 +138,7 @@ impl Daemon {
     fn run(&self, edits: &[&dyn Fn()]) -> TestResult {
         let config = DaemonConfig::load(&self.config_path())?;
         let started = self.projects(&config)?;
-        let connect = |repo: &RepoId, path: &Path, manifest| self.connect(repo, path, manifest);
+        let connect = |repo: &RepoId, path: &Path, manifest| pickup_fakes::connect(&self.server, repo, path, manifest);
         let apply = |changed: &DaemonConfig, _: &[&OwnedProject]| self.projects(changed);
         let mut roster = MachineRoster::new(self.config_path(), config, ManifestRoster::new(started, &connect), &apply);
         let ledger = SqliteLedger::open_in_memory()?;
@@ -195,7 +172,7 @@ impl Daemon {
         run_supervision_loop(
             &mut factory,
             &self.state,
-            &mut NoInhibitor,
+            &mut pickup_fakes::NoInhibitor,
             Duration::ZERO,
             |_| match remaining.borrow_mut().next() {
                 Some(edit) => edit(),

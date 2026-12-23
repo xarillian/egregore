@@ -124,8 +124,8 @@ impl ManifestRoster<'_> {
         self.projects = projects
             .into_iter()
             .map(|project| {
-                let same = earlier.iter().position(|watched| watched.project.is_at(&project.repo, &project.path));
-                let refusal = same.map(|index| earlier.swap_remove(index).refusal).unwrap_or_default();
+                let same = earlier.iter_mut().find(|watched| watched.project.is_at(&project.repo, &project.path));
+                let refusal = same.map(|watched| std::mem::take(&mut watched.refusal)).unwrap_or_default();
                 Watched { project, refusal }
             })
             .collect();
@@ -164,19 +164,12 @@ impl<'a> MachineRoster<'a> {
     }
 
     fn reload_machine(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
-        match self.reread() {
-            Ok(None) => self.refusal.clear(),
-            Ok(Some((config, projects))) => {
-                self.config = config;
-                self.projects.replace(projects);
-                self.refusal.clear();
-                record(&DaemonEvent::MachineConfigReloaded { config: &self.path });
-            }
-            Err(error) => {
-                if self.refusal.is_news(&error) {
-                    record(&DaemonEvent::MachineConfigRefused { config: &self.path, error: &error });
-                }
-            }
+        let reread = self.reread();
+        let refused = |error: &Error| record(&DaemonEvent::MachineConfigRefused { config: &self.path, error });
+        if let Some((config, projects)) = self.refusal.settle(reread, refused) {
+            self.config = config;
+            self.projects.replace(projects);
+            record(&DaemonEvent::MachineConfigReloaded { config: &self.path });
         }
     }
 
@@ -212,16 +205,23 @@ impl ProjectRoster for MachineRoster<'_> {
 struct Refusal(Option<String>);
 
 impl Refusal {
-    fn clear(&mut self) {
-        self.0 = None;
-    }
-
-    /// Notes `error` and returns whether it differs from the standing refusal.
-    fn is_news(&mut self, error: &Error) -> bool {
-        let reason = error.to_string();
-        let news = self.0.as_ref() != Some(&reason);
-        self.0 = Some(reason);
-        news
+    /// Returns what changed in a file just read, or calls `refused` when its error differs from the standing one. A
+    /// file that reads as valid ends the standing refusal.
+    fn settle<T>(&mut self, reread: Result<Option<T>>, refused: impl FnOnce(&Error)) -> Option<T> {
+        match reread {
+            Ok(changed) => {
+                self.0 = None;
+                changed
+            }
+            Err(error) => {
+                let reason = Some(error.to_string());
+                if self.0 != reason {
+                    refused(&error);
+                }
+                self.0 = reason;
+                None
+            }
+        }
     }
 }
 
@@ -238,22 +238,12 @@ impl Watched {
 
     fn reload(&mut self, connect: ConnectProject<'_>, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
         let manifest = ProjectConfig::manifest_path(&self.project.path);
-        match self.reread(connect) {
-            Ok(None) => self.refusal.clear(),
-            Ok(Some(project)) => {
-                self.project = project;
-                self.refusal.clear();
-                record(&DaemonEvent::ManifestReloaded { repo: &self.project.repo, manifest: &manifest });
-            }
-            Err(error) => {
-                if self.refusal.is_news(&error) {
-                    record(&DaemonEvent::ManifestRefused {
-                        repo: &self.project.repo,
-                        manifest: &manifest,
-                        error: &error,
-                    });
-                }
-            }
+        let reread = self.reread(connect);
+        let repo = &self.project.repo;
+        let refused = |error: &Error| record(&DaemonEvent::ManifestRefused { repo, manifest: &manifest, error });
+        if let Some(project) = self.refusal.settle(reread, refused) {
+            self.project = project;
+            record(&DaemonEvent::ManifestReloaded { repo: &self.project.repo, manifest: &manifest });
         }
     }
 

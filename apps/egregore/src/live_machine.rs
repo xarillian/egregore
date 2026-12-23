@@ -178,7 +178,6 @@ pub(crate) struct LiveMachine {
     /// Where the daemon started, already settled so a later change to the checkout cannot widen it.
     pub(crate) scope: ProjectScope,
     pub(crate) ledger_path: Option<PathBuf>,
-    pub(crate) machine: Live<Machine>,
     pub(crate) credentials: Live<LocalCredentials>,
     pub(crate) bridge: Live<Option<OperatorBridge>>,
     pub(crate) strata: LiveStrata,
@@ -203,7 +202,7 @@ impl LiveMachine {
         // Replace only from here on, where nothing can fail. Set the outgoing servers before the config that drops
         // them, so the keeper never misses one.
         self.strata.set_outgoing(outgoing);
-        self.machine.replace(machine);
+        self.strata.machine.replace(machine);
         self.credentials.replace(credentials);
         self.bridge.replace(OperatorBridge::from_config(config.notify.as_ref()));
         if let Some(interface) = &self.interface {
@@ -215,17 +214,17 @@ impl LiveMachine {
 
     /// Rebuilds a project whose manifest changed.
     pub(crate) fn reconnect(&self, repo: &RepoId, path: &Path, config: ProjectConfig) -> Result<OwnedProject> {
-        reconnect_project(&self.machine.current().config, repo, path, config, self.ledger_path.as_deref())
+        reconnect_project(&self.strata.machine.current().config, repo, path, config, self.ledger_path.as_deref())
     }
 
     /// Builds the decision model that judges a project's triage.
     pub(crate) fn decision_model(&self, project: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
-        let machine = self.machine.current();
+        let machine = self.strata.machine.current();
         build_classifier(&choose_decision_model(None, &project.classifier, machine.config.decision.as_ref())?)
     }
 
     pub(crate) fn digest_delivery(&self) -> Option<DigestDelivery> {
-        digest_delivery(&self.machine.current().config)
+        digest_delivery(&self.strata.machine.current().config)
     }
 }
 
@@ -276,8 +275,7 @@ mod tests {
                 builder,
                 scope: ProjectScope::All,
                 ledger_path: None,
-                strata: LiveStrata::new(machine.clone(), server),
-                machine,
+                strata: LiveStrata::new(machine, server),
                 credentials: Live::new(LocalCredentials::for_machine(Some(&config)).expect("credentials")),
                 bridge: Live::new(OperatorBridge::from_config(config.notify.as_ref())),
                 interface: Some(interface),
@@ -350,7 +348,7 @@ mod tests {
         fixture.apply(changed);
 
         // Assert
-        let machine = fixture.live.machine.current();
+        let machine = fixture.live.strata.machine.current();
         assert_eq!(machine.config, parsed(changed));
         assert!(format!("{:?}", machine.herdr).contains("kept.lock"), "the sandbox follows [sandbox]");
         assert!(fixture.live.bridge.current().is_some());
@@ -362,7 +360,7 @@ mod tests {
         // Setup
         let fixture = Fixture::started_on(&strata("old", 1));
         fixture.mark_started("old");
-        let (machine, credentials) = (fixture.live.machine.current(), fixture.live.credentials.current());
+        let (machine, credentials) = (fixture.live.strata.machine.current(), fixture.live.credentials.current());
         let unreadable_key = "[notify.herdr]\n[github_app]\napp_id = 1\ninstallation_id = 2\n\
                               private_key_path = \"/nonexistent/app.pem\"\n";
 
@@ -371,7 +369,7 @@ mod tests {
 
         // Assert
         assert!(refused.is_err());
-        assert!(std::sync::Arc::ptr_eq(&machine, &fixture.live.machine.current()));
+        assert!(std::sync::Arc::ptr_eq(&machine, &fixture.live.strata.machine.current()));
         assert!(std::sync::Arc::ptr_eq(&credentials, &fixture.live.credentials.current()));
         assert!(fixture.live.bridge.current().is_none());
         assert_eq!(fixture.tended(), [entry("old", 1)]);
@@ -392,7 +390,7 @@ mod tests {
         // Assert
         let message = refused.expect_err("no [pickup]").to_string();
         assert!(message.contains("lacks [pickup]"), "{message}");
-        assert!(fixture.live.machine.current().config.projects.is_empty());
+        assert!(fixture.live.strata.machine.current().config.projects.is_empty());
     }
 
     #[test]

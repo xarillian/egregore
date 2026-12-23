@@ -15,7 +15,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Error;
-use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, SleepInhibitor};
+use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, MachineRoster, ManifestRoster, OwnedProject, PassContext,
     PassSummary, run_pass,
@@ -392,7 +392,12 @@ esac
     fn once(&self) -> Result<PassSummary, Box<dyn std::error::Error>> {
         let config = self.machine()?;
         let repo = RepoId::parse("acme/app")?;
-        let project = self.connect(&repo, &self.work.path, ProjectConfig::load_from_repo(&self.work.path)?)?;
+        let project = pickup_fakes::connect(
+            &self.server,
+            &repo,
+            &self.work.path,
+            ProjectConfig::load_from_repo(&self.work.path)?,
+        )?;
         let launcher = self.launcher();
         let ledger = SqliteLedger::open_in_memory()?;
         let log = daemon_log_in(&self.work.path)?;
@@ -415,8 +420,13 @@ esac
     fn looping(&self, passes: usize, mut between: impl FnMut(&TempRepo)) -> TestResult {
         let config = self.machine()?;
         let repo = RepoId::parse("acme/app")?;
-        let started = self.connect(&repo, &self.work.path, ProjectConfig::load_from_repo(&self.work.path)?)?;
-        let connect = |repo: &RepoId, path: &Path, config| self.connect(repo, path, config);
+        let started = pickup_fakes::connect(
+            &self.server,
+            &repo,
+            &self.work.path,
+            ProjectConfig::load_from_repo(&self.work.path)?,
+        )?;
+        let connect = |repo: &RepoId, path: &Path, config| pickup_fakes::connect(&self.server, repo, path, config);
         let unchanged =
             |_: &DaemonConfig, _: &[&OwnedProject]| Err(Error::Config("the machine config is fixed".to_owned()));
         let machine_path = self.work.path.join("machine.toml");
@@ -453,7 +463,7 @@ esac
         run_supervision_loop(
             &mut factory,
             &InMemorySwarmState::new(),
-            &mut NoInhibitor,
+            &mut pickup_fakes::NoInhibitor,
             Duration::from_millis(50),
             |_| between(&self.work),
             || {
@@ -475,25 +485,6 @@ esac
              daytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
             self.work.path.display()
         )
-    }
-
-    /// Builds acme/app's adapters against the fake, its tracker listing by the `[pickup]` of `config`.
-    fn connect(
-        &self,
-        repo: &RepoId,
-        path: &Path,
-        config: ProjectConfig,
-    ) -> egregore_factory_rules::error::Result<OwnedProject> {
-        let base = &self.server.base_url;
-        let github = || GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok");
-        let tracker = github().with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo));
-        Ok(OwnedProject {
-            repo: repo.clone(),
-            path: path.to_path_buf(),
-            config,
-            tracker: Box::new(tracker),
-            forge: Box::new(github()),
-        })
     }
 
     fn launcher(&self) -> HerdrAdapter {
@@ -542,20 +533,6 @@ fn a_pass_leaves_alone_an_issue_assigned_to_a_colleague_and_launches_an_unassign
 }
 
 // A looping daemon re-reads the manifest before each pass, so an edited filter applies without a restart.
-
-struct NoInhibitor;
-
-impl SleepInhibitor for NoInhibitor {
-    fn acquire(&mut self, _: &str) -> egregore_factory_rules::error::Result<()> {
-        Ok(())
-    }
-    fn release(&mut self) -> egregore_factory_rules::error::Result<()> {
-        Ok(())
-    }
-    fn is_active(&self) -> bool {
-        false
-    }
-}
 
 fn picks_up(label: &str) -> String {
     format!("default_branch = \"main\"\n\n[pickup]\nlabels = [\"{label}\"]\n")
