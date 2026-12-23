@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::{Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess};
+use super::{RecordedPause, Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess};
 use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
 use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
@@ -171,6 +171,18 @@ impl Scene {
     fn paused_until(mut self, resets_at: Option<u64>) -> Self {
         let notice = "∷ Usage limit reached · set to continue automatically at 7pm".to_owned();
         self.terminal.activity.usage_limit = Some(UsageLimit { notice, resets_at });
+        self
+    }
+
+    /// Puts a pause of the agent in the ledger.
+    fn with_recorded_pause(self, resets_at: u64, rested_at: u64) -> Self {
+        let subject = format!("acme/app {} t-agent", self.subject_work());
+        self.with_recorded_pause_of(&subject, resets_at, rested_at)
+    }
+
+    fn with_recorded_pause_of(mut self, subject: &str, resets_at: u64, rested_at: u64) -> Self {
+        let pause = RecordedPause { resets_at, rested_at };
+        self.ledger.usage_limit_pauses.entry(subject.to_owned()).or_default().push(pause);
         self
     }
 
@@ -548,7 +560,7 @@ fn an_agent_paused_at_its_usage_limit_waits_for_the_reset_without_a_nudge_or_sto
     assert_eq!(scene.verdict(), Some(Verdict::Waiting));
     let [paused] = intents.as_slice() else { panic!("only the pause is recorded: {intents:?}") };
     let (key, pause) = recorded_pause(paused).expect("a recorded pause");
-    let until = format!("until {}", NOW + 3600);
+    let until = format!("until {}, resting since {}", NOW + 3600, minutes_ago(300));
     assert_eq!(
         (key.kind, key.subject.as_str(), key.event.as_str()),
         (EffectKind::UsageLimit, "acme/app implement #21 t-agent", until.as_str())
@@ -587,4 +599,62 @@ fn an_agent_paused_with_no_rest_time_records_no_pause() {
     let intents = scene.intents();
 
     assert!(intents.iter().all(|intent| recorded_pause(intent).is_none()), "{intents:?}");
+}
+
+#[test]
+fn a_notice_without_a_reset_time_records_no_pause_once_the_recorded_reset_of_the_same_rest_passed() {
+    for resets_at in [minutes_ago(54), NOW] {
+        let scene =
+            Scene::implementing_agent("done").paused_until(None).with_recorded_pause(resets_at, minutes_ago(300));
+
+        let intents = scene.intents();
+
+        let (_, notice) = nudge(&intents).expect("only a nudge");
+        assert_eq!(notice.stall, Stall::NoPullRequest);
+    }
+}
+
+#[test]
+fn an_agent_that_worked_since_its_recorded_pause_records_a_new_one_without_a_reset_time() {
+    let scene =
+        Scene::implementing_agent("done").paused_until(None).with_recorded_pause(minutes_ago(320), minutes_ago(400));
+
+    let intents = scene.intents();
+
+    let (key, pause) = intents.first().and_then(recorded_pause).expect("a recorded pause first");
+    assert_eq!(key.event, format!("no reset time, resting since {}", minutes_ago(300)));
+    assert_eq!(pause.limit.resets_at, None);
+}
+
+#[test]
+fn a_recorded_pause_still_ahead_of_its_reset_or_of_another_agent_does_not_hide_a_notice_without_a_time() {
+    let rested_at = minutes_ago(300);
+    let still_ahead = Scene::implementing_agent("done").paused_until(None).with_recorded_pause(NOW + 1, rested_at);
+    let another_agent = Scene::implementing_agent("done").paused_until(None).with_recorded_pause_of(
+        "acme/app implement #21 t-other",
+        minutes_ago(54),
+        rested_at,
+    );
+
+    let recorded =
+        [still_ahead, another_agent].map(|scene| scene.intents().iter().any(|i| recorded_pause(i).is_some()));
+
+    assert_eq!(recorded, [true, true]);
+}
+
+#[test]
+fn a_recorded_pause_reads_back_its_own_event_and_no_other_form() {
+    let pause = RecordedPause { resets_at: 123, rested_at: 45 };
+    let others = [
+        "until 123",
+        "no reset time, resting since 5",
+        "until soon, resting since 45",
+        "until 123, resting since lunch",
+    ];
+
+    let read_back = RecordedPause::parse(&pause.event());
+    let unread = others.map(RecordedPause::parse);
+
+    assert_eq!(read_back, Some(pause));
+    assert_eq!(unread, [None; 4]);
 }

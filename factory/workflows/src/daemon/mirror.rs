@@ -7,12 +7,13 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    EffectKey, EffectKind, conflict_subject, episode_key, handover_key, issue_subject, pr_subject, reapproval_new_head,
+    AppliedEffect, EffectKey, EffectKind, conflict_subject, episode_key, handover_key, issue_subject, pr_subject,
+    reapproval_new_head,
 };
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_factory_rules::daemon::roles::Role;
-use egregore_factory_rules::daemon::stall::{LabelledAgent, advance_activity};
+use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
     StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
@@ -578,6 +579,7 @@ fn load_ledger_snapshot(
         unspecced: issues.spec_stage.unspecced,
         activity: load_activity(deps, snapshot)?,
         nudges: load_nudges(deps, &snapshot.terminals)?,
+        usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
         spec_reviewed: issues.spec_stage.reviewed,
         spec_review_requested_at: issues.spec_stage.review_requested_at,
         fingerprints: load_fingerprints(deps, snapshot)?,
@@ -855,16 +857,37 @@ fn load_activity(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<BTre
 }
 
 fn load_nudges(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<BTreeMap<(String, String), u64>> {
-    let mut nudges = BTreeMap::new();
-    for agent in terminals.iter().filter_map(LabelledAgent::read) {
-        let subject = agent.stall_subject();
-        let applied =
-            deps.check(Some(&agent.repo), "read nudges", deps.ledger.applied_effects(EffectKind::Nudge, &subject))?;
-        for effect in applied {
-            nudges.insert((subject.clone(), effect.event), effect.applied_at);
+    let applied = agent_effects(deps, terminals, EffectKind::Nudge, "read nudges")?;
+    Ok(applied.into_iter().map(|(subject, effect)| ((subject, effect.event), effect.applied_at)).collect())
+}
+
+fn load_usage_limit_pauses(
+    deps: &DaemonDeps<'_>,
+    terminals: &[TerminalInfo],
+) -> Result<BTreeMap<String, Vec<RecordedPause>>> {
+    let mut pauses: BTreeMap<String, Vec<RecordedPause>> = BTreeMap::new();
+    for (subject, effect) in agent_effects(deps, terminals, EffectKind::UsageLimit, "read usage-limit pauses")? {
+        if let Some(pause) = RecordedPause::parse(&effect.event) {
+            pauses.entry(subject).or_default().push(pause);
         }
     }
-    Ok(nudges)
+    Ok(pauses)
+}
+
+/// Reads the applied effects of `kind` for each labelled agent, paired with the agent's stall subject.
+fn agent_effects(
+    deps: &DaemonDeps<'_>,
+    terminals: &[TerminalInfo],
+    kind: EffectKind,
+    call: &'static str,
+) -> Result<Vec<(String, AppliedEffect)>> {
+    let mut effects = Vec::new();
+    for agent in terminals.iter().filter_map(LabelledAgent::read) {
+        let subject = agent.stall_subject();
+        let applied = deps.check(Some(&agent.repo), call, deps.ledger.applied_effects(kind, &subject))?;
+        effects.extend(applied.into_iter().map(|effect| (subject.clone(), effect)));
+    }
+    Ok(effects)
 }
 
 /// Saves the activity marks of the agent terminals still open after a pass.

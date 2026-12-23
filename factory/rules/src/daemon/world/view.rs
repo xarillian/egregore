@@ -5,6 +5,7 @@ use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::EffectKey;
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
+use crate::daemon::stall::RecordedPause;
 use crate::daemon::{DaemonConfig, WaitReason};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
@@ -43,6 +44,8 @@ pub struct LedgerSnapshot {
     pub activity: BTreeMap<String, ActivityMark>,
     /// When the stall watch nudged an agent, by stall subject and event.
     pub nudges: BTreeMap<(String, String), u64>,
+    /// Usage-limit pauses recorded with a reset time, by stall subject.
+    pub usage_limit_pauses: BTreeMap<String, Vec<RecordedPause>>,
     /// Claim episodes whose submitted spec has been reviewed (`approved` or `revised`) by the aeon.
     pub spec_reviewed: BTreeSet<(RepoId, IssueId, u64)>,
     /// When the daemon asked the aeon to review `(repo, issue, episode)` (Unix epoch seconds).

@@ -20,7 +20,7 @@ mod usage_limit;
 
 pub use egregore_contracts::advance_activity;
 pub use text::{format_duration, pull_request_state, shorten};
-pub use usage_limit::UsageLimitPause;
+pub use usage_limit::{RecordedPause, UsageLimitPause};
 
 /// Nudges each stalled agent once per stall and stops one still stalled a stall window after its nudge.
 #[derive(Debug, Clone, Copy, Default)]
@@ -136,8 +136,7 @@ impl Reconciler for StallWatch {
         world
             .active_terminals()
             .flat_map(|terminal| {
-                let pause =
-                    UsageLimitPause::paused(terminal, world.snapshot.now_epoch_secs).map(Intent::record_usage_limit);
+                let pause = UsageLimitPause::paused(world, terminal).map(Intent::record_usage_limit);
                 pause.into_iter().chain(intervene(world, &mut slots, terminal))
             })
             .collect()
@@ -281,7 +280,7 @@ impl LabelledAgent {
         })
     }
 
-    /// Returns the ledger subject of this agent's nudges and stops.
+    /// Returns the ledger subject of this agent's nudges, stops, and usage-limit pauses.
     #[must_use]
     pub fn stall_subject(&self) -> String {
         let work = match &self.work {
