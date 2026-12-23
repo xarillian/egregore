@@ -1,5 +1,5 @@
 //! On GitHub the daemon triages a Todo issue when it picks the issue up. An issue that passes is claimed and launched in
-//! the same pass; one that fails goes back to Backlog with feedback, and no agent starts.
+//! the same pass; one that fails goes back to Backlog with feedback, and its slot goes to the next Todo issue.
 
 mod support;
 
@@ -35,7 +35,7 @@ const OPEN_BODY: &str = "# Description\n\nAdd the flag.\n\n## Open\n\n- Which na
 const RETIRED_LABELS: [&str; 4] =
     ["egregore:triage", "egregore:implementation", "egregore:in-progress", "egregore:awaiting-decision"];
 
-/// A checkout of acme/app whose GitHub double offers issue 53 in Todo with `body`.
+/// A checkout of acme/app whose GitHub double offers issues in Todo, oldest first.
 struct Factory {
     work: TempRepo,
     _origin: TempRepo,
@@ -44,7 +44,12 @@ struct Factory {
 
 impl Factory {
     fn new(prefix: &str, body: &'static str) -> TestResult<Self> {
-        let server = MockServer::github(move |req| github(req, body))?;
+        Self::offering(prefix, vec![(53, body)])
+    }
+
+    /// Offers `issues`, each a number and a body, in that order.
+    fn offering(prefix: &str, issues: Vec<(u64, &'static str)>) -> TestResult<Self> {
+        let server = MockServer::github(move |req| github(req, &issues))?;
         let (origin, work) = setup_repo(prefix)?;
         Ok(Self { work, _origin: origin, server })
     }
@@ -148,20 +153,34 @@ esac
     Ok((origin, work))
 }
 
-fn github(req: &RecordedRequest, body: &str) -> (u16, String) {
-    if let Some(reply) = github_status_reply(req) {
-        return reply;
-    }
-    let issue = serde_json::json!({
-        "number": 53,
+/// Returns the GraphQL node of issue `number`, created `position` minutes after the first issue.
+fn issue_node(position: usize, number: u64, body: &str) -> serde_json::Value {
+    serde_json::json!({
+        "number": number,
         "title": "Add the flag",
         "body": body,
-        "createdAt": "2026-12-02T00:00:00Z",
+        "createdAt": format!("2026-12-02T00:{position:02}:00Z"),
         "status": { "name": "Todo" },
         "labels": { "nodes": [] },
         "blockedBy": { "nodes": [] },
         "comments": { "nodes": [] }
-    });
+    })
+}
+
+/// Returns the number of the issue a GraphQL request asks for.
+fn requested_issue(req: &RecordedRequest) -> Option<u64> {
+    serde_json::from_str::<serde_json::Value>(&req.body).ok()?["variables"]["number"].as_u64()
+}
+
+fn github(req: &RecordedRequest, issues: &[(u64, &str)]) -> (u16, String) {
+    if let Some(reply) = github_status_reply(req) {
+        return reply;
+    }
+    let nodes: Vec<_> =
+        issues.iter().enumerate().map(|(position, (number, body))| issue_node(position, *number, body)).collect();
+    let posts_to = |resource: &str| {
+        issues.iter().any(|(number, _)| req.path == format!("/repos/acme/app/issues/{number}/{resource}"))
+    };
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,
@@ -172,16 +191,17 @@ fn github(req: &RecordedRequest, body: &str) -> (u16, String) {
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("search(") => {
-            (200, serde_json::json!({ "data": { "search": { "nodes": [issue] } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("issue(number:") => {
+            let issue = nodes.iter().find(|node| node["number"].as_u64() == requested_issue(req));
             (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
         }
-        ("POST", "/repos/acme/app/issues/53/labels") => (200, "[]".to_owned()),
-        ("POST", "/repos/acme/app/issues/53/comments") => (201, "{}".to_owned()),
+        ("POST", _) if posts_to("labels") => (200, "[]".to_owned()),
+        ("POST", _) if posts_to("comments") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     }
 }
@@ -236,6 +256,47 @@ fn todo_issue_with_an_open_question_goes_back_to_backlog_and_launches_nothing() 
     let messages = factory.log_messages()?;
     let sent_back = "Issue triage sent acme/app#53 back to the maintainer: has 1 entry under Open.";
     assert!(messages.contains(&sent_back.to_owned()), "{messages:?}");
+    Ok(())
+}
+
+#[test]
+fn a_slot_goes_to_the_next_issue_until_one_passes_and_launches() -> TestResult {
+    // Setup
+    let issues = vec![(1, OPEN_BODY), (2, OPEN_BODY), (3, OPEN_BODY), (4, CLEAR_BODY)];
+    let factory = Factory::offering("pickup-next", issues)?;
+
+    // Execute
+    let summary = factory.pass()?;
+
+    // Assert
+    assert_eq!(launched(&summary), [IssueId::GitHub(4)]);
+    assert_eq!(
+        github_status_moves(&factory.requests()),
+        [moved(1, "Backlog"), moved(2, "Backlog"), moved(3, "Backlog"), moved(4, "In progress")]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pass_stops_after_triaging_ten_issues_and_logs_the_slots_it_only_planned() -> TestResult {
+    // Setup
+    let factory = Factory::offering("pickup-cap", (1..=13).map(|number| (number, OPEN_BODY)).collect())?;
+
+    // Execute
+    let summary = factory.pass()?;
+
+    // Assert
+    assert_eq!(launched(&summary), []);
+    let requests = factory.requests();
+    let sent_back: Vec<_> = (1..=10).map(|number| moved(number, "Backlog")).collect();
+    assert_eq!(github_status_moves(&requests), sent_back);
+    let untouched = |r: &&RecordedRequest| (11..=13).any(|n| r.path.contains(&format!("/issues/{n}/")));
+    assert_eq!(requests.iter().filter(untouched).count(), 0, "{requests:?}");
+    let messages = factory.log_messages()?;
+    assert_eq!(messages.iter().filter(|m| m.starts_with("Issue triage sent")).count(), 10, "{messages:?}");
+    let waiting: Vec<_> = messages.iter().filter(|m| m.starts_with("Waiting: acme/app#13 ")).collect();
+    assert_eq!(waiting.len(), 1, "{messages:?}");
+    assert!(waiting[0].contains("no free claude slot (0 of 2 held, 2 planned for other issues)"), "{waiting:?}");
     Ok(())
 }
 

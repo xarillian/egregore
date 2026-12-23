@@ -28,7 +28,10 @@ pub(super) struct Executor<'p> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Round {
     Settled,
+    /// A launch hit a rate limit, so its harness cools down and the reconciler plans again without it.
     Replan,
+    /// Issue triage sent an issue back, so the reconciler plans again to offer its slot to the next one.
+    SlotFreed,
     /// The maintainer paused the daemon, so the pass applies nothing more.
     Paused,
 }
@@ -38,6 +41,8 @@ enum Applied {
     Done,
     Duplicate,
     RateLimited,
+    /// Issue triage sent the issue back, which frees the slot planned for it.
+    SentBack,
     /// The forge refused a write because the branch moved, so the effect's key stays unrecorded for a later pass.
     Deferred,
     /// The daemon was paused while the effect ran, so its result was dropped before anything was written.
@@ -60,8 +65,8 @@ impl Executor<'_> {
         let mut skipped_scopes = BTreeSet::new();
 
         'reconcilers: for reconciler in reconcilers {
-            let max_attempts = self.config.harnesses.len();
-            for _ in 0..=max_attempts {
+            let mut replans_left = self.config.harnesses.len();
+            loop {
                 let view = WorldView { config: self.config, snapshot, diff, ledger, overlay: &overlay };
                 let intents = reconciler.reconcile(&view);
                 match self.apply_reconciler(
@@ -73,7 +78,10 @@ impl Executor<'_> {
                     summary,
                 )? {
                     Round::Settled => break,
-                    Round::Replan => {}
+                    Round::Replan if replans_left == 0 => break,
+                    Round::Replan => replans_left -= 1,
+                    // Each issue sent back leaves the forecast and counts toward the triage cap, so this ends.
+                    Round::SlotFreed => {}
                     Round::Paused => break 'reconcilers,
                 }
             }
@@ -102,6 +110,9 @@ impl Executor<'_> {
             }
             match self.apply_intent(intent, snapshot, overlay, summary) {
                 Ok(Applied::RateLimited) => return Ok(Round::Replan),
+                // Drop the round's remaining intents: triage runs in dispatch order, so planning again here keeps the
+                // slots of issues that already passed.
+                Ok(Applied::SentBack) => return Ok(Round::SlotFreed),
                 Ok(Applied::Paused) => return Ok(Round::Paused),
                 Ok(Applied::Done | Applied::Duplicate | Applied::Deferred) => {}
                 Err(failure) => {
