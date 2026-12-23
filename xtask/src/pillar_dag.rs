@@ -81,13 +81,8 @@ fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
         let Some(deps) = pkg.get("dependencies").and_then(Value::as_array) else { continue };
         for dep in deps {
             let Some(to_name) = dep.get("name").and_then(Value::as_str) else { continue };
-            let kind = dep.get("kind").and_then(Value::as_str);
-            let is_dev = kind == Some("dev");
             if from_pillar == Pillar::Swarm && to_name == "rusqlite" {
                 violations.push(format!("{from_name} (swarm) must not depend on rusqlite (zero SQLite tables)"));
-                continue;
-            }
-            if is_dev && to_name == "egregore-test-support" && from_pillar != Pillar::Xtask {
                 continue;
             }
             let Some(&to_pillar) = pkg_pillar.get(to_name) else { continue };

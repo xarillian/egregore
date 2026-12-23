@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use crate::runner::{Invocation, Result, Runner, run};
+use crate::runner::{Invocation, Result, Runner, report, run};
 
 const HOOKS_DIR: &str = ".githooks";
 
@@ -68,10 +68,6 @@ fn set_hooks_path(runner: &dyn Runner) -> Result<()> {
 /// Runs the tool, because rustup puts a `rust-analyzer` on `PATH` that fails when the component is absent.
 fn works(runner: &dyn Runner, tool: &Tool) -> bool {
     runner.capture(&Invocation::new(tool.program, []).args(tool.args)).is_ok_and(|captured| captured.code == 0)
-}
-
-fn report(out: &mut dyn Write, line: &str) -> Result<()> {
-    writeln!(out, "{line}").map_err(|err| format!("cannot print the report: {err}"))
 }
 
 #[cfg(test)]

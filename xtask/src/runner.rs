@@ -2,6 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
@@ -87,6 +88,11 @@ pub(crate) fn read(runner: &dyn Runner, invocation: &Invocation) -> Result<Strin
         return Ok(captured.stdout);
     }
     Err(format!("`{invocation}` exited with {}: {}", captured.code, captured.stderr.trim()))
+}
+
+/// Prints `line` on `out`.
+pub(crate) fn report(out: &mut dyn Write, line: &str) -> Result<()> {
+    writeln!(out, "{line}").map_err(|err| format!("cannot print: {err}"))
 }
 
 /// Runs programs for real.
@@ -217,7 +223,7 @@ mod tests {
     fn programs_do_not_inherit_the_variables_that_describe_xtask() {
         // Setup
         let runner = SystemRunner::new(PathBuf::from("/"));
-        let script = Invocation::new("sh", ["-c", "echo \"[$CARGO_MANIFEST_DIR$CARGO_PKG_NAME]\"; test -n \"$PATH\""]);
+        let script = Invocation::new("sh", ["-c", "echo \"[$CARGO_MANIFEST_DIR$CARGO_PKG_NAME]\"; test -n \"$CARGO\""]);
 
         // Execute
         let captured = runner.capture(&script).expect("sh starts");

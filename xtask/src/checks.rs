@@ -2,13 +2,13 @@
 
 use std::io::Write;
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 
 use crate::pillar_dag;
-use crate::runner::{Invocation, Result, Runner, run};
+use crate::runner::{Invocation, Result, Runner, report, run};
 
-/// One check. The variants are also the subcommands that run a check alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+/// One check, in the order `cargo xtask` runs them. The variants are also the subcommands that run a check alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand, ValueEnum)]
 pub(crate) enum Check {
     /// Check that the code is formatted
     Fmt,
@@ -25,9 +25,6 @@ pub(crate) enum Check {
 }
 
 impl Check {
-    /// Every check, in the order `cargo xtask` runs them.
-    pub(crate) const ALL: [Self; 6] = [Self::Fmt, Self::Clippy, Self::Doc, Self::PillarDag, Self::Test, Self::Scorer];
-
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Fmt => "fmt",
@@ -63,7 +60,7 @@ impl Check {
 /// The error is the last thing the caller prints, because the `stop` hook cuts the middle out of long output.
 pub(crate) fn run_checks(runner: &dyn Runner, progress: &mut dyn Write) -> Result<()> {
     let mut failed = Vec::new();
-    for check in Check::ALL {
+    for check in Check::value_variants() {
         report(progress, &format!("==> {}", check.name()))?;
         if let Err(message) = check.run(runner) {
             report(progress, &message)?;
@@ -76,12 +73,10 @@ pub(crate) fn run_checks(runner: &dyn Runner, progress: &mut dyn Write) -> Resul
     Err(format!("Failed: {}. Rerun one with `cargo xtask <name>`.", failed.join(", ")))
 }
 
-fn report(progress: &mut dyn Write, line: &str) -> Result<()> {
-    writeln!(progress, "{line}").map_err(|err| format!("cannot print progress: {err}"))
-}
-
 #[cfg(test)]
 mod tests {
+    use clap::ValueEnum as _;
+
     use super::{Check, run_checks};
     use crate::runner::fake::FakeRunner;
 
@@ -101,7 +96,7 @@ mod tests {
 
     #[test]
     fn each_check_runs_its_one_command() {
-        for (check, command) in Check::ALL.into_iter().zip(COMMANDS) {
+        for (check, command) in Check::value_variants().iter().zip(COMMANDS) {
             // Setup
             let runner = passing();
 
@@ -127,7 +122,7 @@ mod tests {
         assert_eq!(outcome, Err("Failed: clippy, test. Rerun one with `cargo xtask <name>`.".to_owned()));
         let progress = String::from_utf8(progress).expect("utf-8");
         let headings: Vec<&str> = progress.lines().filter_map(|line| line.strip_prefix("==> ")).collect();
-        assert_eq!(headings, Check::ALL.map(Check::name));
+        assert_eq!(headings, ["fmt", "clippy", "doc", "pillar-dag", "test", "scorer"]);
     }
 
     #[test]

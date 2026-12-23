@@ -3,10 +3,12 @@
 //! `cargo xtask`: the commands for developing egregore itself.
 
 use std::env;
+use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 
 mod checks;
@@ -49,12 +51,13 @@ enum Command {
     /// Score the mutation results of every pillar, for the weekly workflow
     MutantsScore {
         /// Directory that holds the downloaded results
+        #[arg(value_parser = absolute_path())]
         results_dir: PathBuf,
     },
     /// Install the `egregore` binary from this checkout
     Install {
         /// Directory whose `bin/` receives the binary [default: cargo's install root]
-        #[arg(long)]
+        #[arg(long, value_parser = absolute_path())]
         root: Option<PathBuf>,
     },
     /// Turn on the git hooks and report missing development tools
@@ -63,7 +66,9 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match workspace_root().and_then(|root| dispatch(cli.command, &SystemRunner::new(root))) {
+    match workspace_root()
+        .and_then(|root| dispatch(cli.command, &SystemRunner::new(root), &mut io::stdout(), &mut io::stderr()))
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             drop(writeln!(io::stderr().lock(), "{message}"));
@@ -72,22 +77,27 @@ fn main() -> ExitCode {
     }
 }
 
-fn dispatch(command: Option<Command>, runner: &dyn Runner) -> Result<()> {
+fn dispatch(
+    command: Option<Command>,
+    runner: &dyn Runner,
+    stdout: &mut dyn io::Write,
+    stderr: &mut dyn io::Write,
+) -> Result<()> {
     let Some(command) = command else {
-        return checks::run_checks(runner, &mut io::stderr());
+        return checks::run_checks(runner, stderr);
     };
     match command {
         Command::Check(check) => check.run(runner),
         Command::Schemas => run(runner, &schemas_invocation()),
-        Command::Mutants { base } => mutants::run_diff(runner, &base, step_summary().as_deref(), &mut io::stdout()),
+        Command::Mutants { base } => {
+            mutants::run_diff(runner, &base, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref(), stdout)
+        }
         Command::MutantsPillar { pillar } => mutants::run_pillar(runner, &pillar),
         Command::MutantsScore { results_dir } => {
-            mutants::score_weekly(runner, &absolute(&results_dir)?, step_summary().as_deref())
+            mutants::score_weekly(runner, &results_dir, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref())
         }
-        Command::Install { root } => {
-            run(runner, &install_invocation(root.as_deref().map(absolute).transpose()?.as_deref()))
-        }
-        Command::Setup => setup::run_setup(runner, &mut io::stdout()),
+        Command::Install { root } => run(runner, &install_invocation(root.as_deref())),
+        Command::Setup => setup::run_setup(runner, stdout),
     }
 }
 
@@ -103,14 +113,14 @@ fn workspace_root() -> Result<PathBuf> {
         .ok_or_else(|| "CARGO_MANIFEST_DIR has no parent directory".to_owned())
 }
 
-/// Resolves `path` against the caller's directory, since every command runs from the workspace root.
-fn absolute(path: &Path) -> Result<PathBuf> {
-    std::path::absolute(path).map_err(|err| format!("cannot resolve {}: {err}", path.display()))
+/// Resolves a path argument against the caller's directory, since every command runs from the workspace root.
+fn absolute_path() -> impl TypedValueParser<Value = PathBuf> {
+    PathBufValueParser::new().try_map(std::path::absolute)
 }
 
-/// Returns the file GitHub Actions shows as the job summary, when a workflow runs this command.
-fn step_summary() -> Option<PathBuf> {
-    env::var_os("GITHUB_STEP_SUMMARY").filter(|path| !path.is_empty()).map(PathBuf::from)
+/// Returns the file that `$GITHUB_STEP_SUMMARY` names. GitHub Actions shows it as the job summary.
+fn step_summary(variable: Option<OsString>) -> Option<PathBuf> {
+    variable.filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
 fn schemas_invocation() -> Invocation {
@@ -128,13 +138,17 @@ fn install_invocation(root: Option<&Path>) -> Invocation {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use clap::{CommandFactory as _, Parser as _, ValueEnum as _};
 
-    use clap::{CommandFactory as _, Parser as _};
-
-    use super::{Cli, dispatch, install_invocation};
+    use super::{Cli, dispatch, install_invocation, step_summary};
     use crate::checks::Check;
+    use crate::runner::Result;
     use crate::runner::fake::FakeRunner;
+
+    fn xtask(args: &[&str], runner: &FakeRunner) -> Result<()> {
+        let cli = Cli::parse_from(std::iter::once(&"xtask").chain(args));
+        dispatch(cli.command, runner, &mut Vec::new(), &mut Vec::new())
+    }
 
     #[test]
     fn help_describes_every_command_in_one_line() {
@@ -152,11 +166,11 @@ mod tests {
             .collect();
 
         // Assert
-        assert!(abouts.len() > Check::ALL.len(), "{abouts:?}");
+        assert!(abouts.len() > Check::value_variants().len(), "{abouts:?}");
         for (name, about) in &abouts {
             assert!(!about.is_empty() && !about.contains('\n'), "{name}: {about:?}");
         }
-        for check in Check::ALL {
+        for check in Check::value_variants() {
             assert!(abouts.iter().any(|(name, _)| name == check.name()), "{} in {abouts:?}", check.name());
         }
     }
@@ -174,8 +188,7 @@ mod tests {
         for (line, command) in expected {
             // Execute
             let runner = FakeRunner::default();
-            let cli = Cli::parse_from(std::iter::once("xtask").chain(line.split(' ')));
-            dispatch(cli.command, &runner).expect("command passes");
+            xtask(&line.split(' ').collect::<Vec<_>>(), &runner).expect("command passes");
 
             // Assert
             assert_eq!(runner.lines(), [command]);
@@ -189,7 +202,7 @@ mod tests {
         let here = std::env::current_dir().expect("current directory");
 
         // Execute
-        dispatch(Cli::parse_from(["xtask", "install", "--root", "tools"]).command, &runner).expect("install passes");
+        xtask(&["install", "--root", "tools"], &runner).expect("install passes");
 
         // Assert
         assert_eq!(runner.lines(), [install_invocation(Some(&here.join("tools"))).to_string()]);
@@ -201,11 +214,23 @@ mod tests {
         let runner = FakeRunner::default().answer("cargo fmt", 1, "");
 
         // Execute
-        let outcome = dispatch(Cli::parse_from(["xtask"]).command, &runner);
+        let outcome = xtask(&[], &runner);
 
         // Assert
         assert!(outcome.expect_err("fmt fails").contains("fmt"));
-        assert_eq!(runner.lines().len(), Check::ALL.len());
+        assert_eq!(runner.lines().len(), Check::value_variants().len());
+    }
+
+    #[test]
+    fn the_step_summary_needs_a_variable_that_is_set_and_not_empty() {
+        // Setup
+        let variables = [None, Some("".into()), Some("/summary.md".into())];
+
+        // Execute
+        let files = variables.map(step_summary);
+
+        // Assert
+        assert_eq!(files, [None, None, Some("/summary.md".into())]);
     }
 
     #[test]
@@ -214,6 +239,6 @@ mod tests {
         let root = super::workspace_root().expect("workspace root");
 
         // Assert
-        assert!(root.join(Path::new("xtask/Cargo.toml")).is_file(), "{}", root.display());
+        assert!(root.join("xtask/Cargo.toml").is_file(), "{}", root.display());
     }
 }
