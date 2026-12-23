@@ -302,7 +302,8 @@ fn checkout_without_lints_exits_zero_saying_so() {
 
 const CI_JUDGES: &str = "Review triage in CI will judge the lints, so the pull request need not wait";
 
-const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n";
+const VALID_PR: &str =
+    "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert the merge commit.\n";
 
 #[test]
 fn jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built() {

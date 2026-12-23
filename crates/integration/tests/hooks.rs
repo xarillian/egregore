@@ -42,7 +42,7 @@ Closes #19
 # Description
 Add commit message validation to the hooks command.
 
-## Differences from the issue
+## Divergences
 None.
 
 # Reversion
@@ -62,7 +62,8 @@ Revert the merge commit.
     ));
 }
 
-const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n";
+const VALID_PR: &str =
+    "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert the merge commit.\n";
 
 /// Runs `preflight` on `body` in `repo` with `model` judging its lints.
 fn preflight_judged_by(repo: &TempRepo, model: &FixedModel, body: &str) -> Result<HookVerdict> {
