@@ -11,14 +11,15 @@ use std::time::Duration;
 
 use egregore_contracts::{Controller, Rested, Slept};
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon::stall::advance_activity;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor};
+use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor, TerminalInfo};
 
 use super::mirror::LIST_TERMINALS;
 use super::{
     DaemonDeps, PassContext, ProjectRoster, ReadPolicy, UnknownAgentState, WaitOptions, WakeReason, count_active_runs,
-    launch_stop, next_step, pass_closing, poll_active_runs, regina_hour, run_pass, update_sleep_inhibitor,
+    launch_stop, next_step, pass_closing, poll_terminals, regina_hour, run_pass, update_sleep_inhibitor,
     wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
@@ -137,26 +138,36 @@ where
 
     /// Sleeps one step of a polling stop that ends at `until`. It compares the wall clock at each step, since a single
     /// long sleep would not count the time the machine was suspended. A slot that frees does not end the stop.
+    ///
+    /// Agents can resume by themselves meanwhile, so each step updates the sleep inhibitor and the activity marks that
+    /// the next pass measures quiet time from.
     fn rest_held(
         &mut self,
         until: u64,
         inhibitor: &mut dyn SleepInhibitor,
         sleep: &mut dyn FnMut(Duration) -> Slept,
     ) -> Rested {
-        let Self { deps, options, active_runs, .. } = self;
+        let Self { deps, options, .. } = self;
         let remaining = Duration::from_secs(until.saturating_sub((options.now_epoch_secs)()));
         if remaining.is_zero() || sleep(next_step(remaining, options.poll_step)) == Slept::Interrupted {
             return Rested::Due;
         }
-        if *active_runs > 0 {
-            let stderr = &mut options.stderr;
-            let polled = poll_active_runs(deps.launcher, inhibitor, &mut |call, err| {
-                log_loop_failure(deps.log, stderr, call, err);
-            });
-            *active_runs = polled.unwrap_or(*active_runs);
+        let now = (options.now_epoch_secs)();
+        let stderr = &mut options.stderr;
+        let polled = poll_terminals(deps.launcher, inhibitor, &mut |call, err| {
+            log_loop_failure(deps.log, stderr, call, err);
+        });
+        if let Some(Err(err)) = polled.map(|terminals| sample_activity(deps, &terminals, now)) {
+            log_loop_failure(deps.log, stderr, "sample agent activity", &err);
         }
-        if (options.now_epoch_secs)() < until { Rested::Held } else { Rested::Due }
+        if now < until { Rested::Held } else { Rested::Due }
     }
+}
+
+/// Advances the saved activity marks to what `terminals` show at `now`.
+fn sample_activity(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo], now: u64) -> Result<()> {
+    let stored = deps.runtime_state.load_agent_activity()?;
+    deps.runtime_state.save_agent_activity(&advance_activity(&stored, terminals, now))
 }
 
 impl<N, D, W> Controller for FactoryController<'_, N, D, W>
@@ -426,7 +437,6 @@ mod tests {
         assert_eq!((sleeps.len(), sleeps.iter().sum::<u64>(), sleeps.last()), (34, 1_000, Some(&10)));
         assert_eq!(stop_lines(&fakes), (vec![stopped_until(UNTIL), RESTARTED.to_owned()], 2));
         assert_eq!(*locked(&fakes.swarm.stop), None);
-        assert_eq!(fakes.launcher.list_calls.load(Ordering::Relaxed), 2, "a rest without agents lists no terminals");
     }
 
     #[test]
@@ -445,17 +455,22 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_lists_terminals_only_until_the_last_agent_finishes() {
+    fn a_stop_keeps_sampling_an_agent_that_resumes_during_it() {
         // Setup
         let fakes = cooling();
-        *locked(&fakes.launcher.terminals) = VecDeque::from([vec![working_agent()], vec![working_agent()], Vec::new()]);
+        let resting = TerminalInfo { status_state: "done".to_owned(), ..working_agent() };
+        let mut listings = VecDeque::from([vec![resting.clone()], vec![resting]]);
+        listings.extend(std::iter::repeat_n(vec![working_agent()], 33));
+        *locked(&fakes.launcher.terminals) = listings;
 
         // Execute
         let sleeps = pass_and_rest(&fakes, CLAUDE_BY_DAY, EIGHT, |_| Slept::Through);
 
         // Assert
-        assert_eq!(sleeps.len(), 34, "a freed slot does not end the stop");
-        assert_eq!(fakes.launcher.list_calls.load(Ordering::Relaxed), 4, "two passes and two steps");
+        assert_eq!(sleeps.len(), 34);
+        assert_eq!(fakes.launcher.list_calls.load(Ordering::Relaxed), 36, "two passes and every step list terminals");
+        let resumed = locked(&fakes.swarm.sampled).iter().find(|mark| mark.state == "working").map(|mark| mark.since);
+        assert_eq!(resumed, Some(EIGHT + 60), "its quiet time runs from the step that first saw it work");
     }
 
     #[test]

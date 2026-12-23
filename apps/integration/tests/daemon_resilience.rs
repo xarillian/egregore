@@ -1283,7 +1283,21 @@ fn a_slot_that_frees_during_a_stop_releases_the_inhibitor_without_a_pass() {
     // Assert
     assert_eq!(daemon.polling_lines().iter().filter(|line| *line == "Pass started").count(), 1);
     assert!(!daemon.inhibitor.is_active());
-    assert_eq!(daemon.launcher.list_calls.load(Ordering::Relaxed), 3, "no listing follows the last agent's end");
+}
+
+#[test]
+fn an_agent_that_resumes_during_a_stop_holds_the_inhibitor_again() {
+    // Setup
+    let until = EIGHT + 1_000;
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+    daemon.launcher = FaultyLauncher::new(vec![Ok(Vec::new()), Ok(Vec::new()), Ok(vec![active_terminal()])]);
+
+    // Execute
+    daemon.run(EIGHT, EIGHT + 60, |_, _, _| {}).expect("run");
+
+    // Assert
+    assert!(daemon.inhibitor.is_active());
+    assert_eq!(daemon.polling_lines().iter().filter(|line| *line == "Pass started").count(), 1);
 }
 
 #[test]

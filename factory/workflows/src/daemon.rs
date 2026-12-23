@@ -550,7 +550,8 @@ where
         }
         remaining = remaining.saturating_sub(step);
 
-        match poll_active_runs(launcher, inhibitor, &mut options.on_step_failure) {
+        let polled = poll_terminals(launcher, inhibitor, &mut options.on_step_failure);
+        match polled.map(|terminals| count_active_runs(&terminals)) {
             Some(current_active) if current_active < tracked_active => return WakeReason::SlotFreed,
             Some(current_active) => tracked_active = current_active,
             None => {}
@@ -607,18 +608,18 @@ fn is_cooling_down(
     runtime_state.is_harness_in_cooldown(harness, now).map_err(|err| on_step_failure(READ_COOLDOWN_STEP, &err)).ok()
 }
 
-/// Counts active runs and updates the sleep inhibitor to match, returning `None` when the terminals cannot be listed.
-fn poll_active_runs(
+/// Lists the live terminals and updates the sleep inhibitor to the runs active in them, returning `None` when they cannot
+/// be listed.
+fn poll_terminals(
     launcher: &dyn HarnessLauncher,
     inhibitor: &mut dyn SleepInhibitor,
     on_step_failure: &mut dyn FnMut(&'static str, &Error),
-) -> Option<usize> {
+) -> Option<Vec<TerminalInfo>> {
     let terminals = launcher.list_terminals().map_err(|err| on_step_failure(LIST_TERMINALS_STEP, &err)).ok()?;
-    let active = count_active_runs(&terminals);
-    if let Err(err) = update_sleep_inhibitor(inhibitor, active) {
+    if let Err(err) = update_sleep_inhibitor(inhibitor, count_active_runs(&terminals)) {
         on_step_failure(HOLD_INHIBITOR_STEP, &err);
     }
-    Some(active)
+    Some(terminals)
 }
 
 /// Keeps OS sleep inhibited while `active_runs > 0` and releases it once zero runs remain active.

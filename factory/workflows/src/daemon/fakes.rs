@@ -172,13 +172,18 @@ pub(crate) struct FakeSwarm {
     pub(crate) cooldowns: Mutex<Vec<Cooldown>>,
     pub(crate) aeon_limit: Mutex<Option<(String, u64)>>,
     pub(crate) stop: Mutex<Option<u64>>,
+    /// Every activity mark saved, in order. The last save is what loads.
+    pub(crate) sampled: Mutex<Vec<ActivityMark>>,
+    activity: Mutex<Vec<ActivityMark>>,
 }
 
 impl SwarmRuntimeState for FakeSwarm {
     fn load_agent_activity(&self) -> Result<Vec<ActivityMark>> {
-        Ok(Vec::new())
+        Ok(locked(&self.activity).clone())
     }
-    fn save_agent_activity(&self, _: &[ActivityMark]) -> Result<()> {
+    fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()> {
+        locked(&self.sampled).extend_from_slice(marks);
+        *locked(&self.activity) = marks.to_vec();
         Ok(())
     }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
