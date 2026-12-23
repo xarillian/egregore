@@ -21,6 +21,7 @@ mod usage_limit;
 pub use egregore_contracts::advance_activity;
 pub use text::{format_duration, pull_request_state, shorten};
 pub use usage_limit::UsageLimitPause;
+pub(crate) use usage_limit::{pause_event, running_limit};
 
 /// Nudges each stalled agent once per stall and stops one still stalled a stall window after its nudge.
 #[derive(Debug, Clone, Copy, Default)]

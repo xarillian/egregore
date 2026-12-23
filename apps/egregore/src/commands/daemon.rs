@@ -26,7 +26,7 @@ use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, Le
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, ManifestRoster, PassContext,
-    ProjectRoster as _, run_once,
+    ProjectRoster as _, launch_stop, run_once,
 };
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
@@ -138,7 +138,7 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
         let previous = set_polling_state(DaemonPollingState::Polling, ledger_path.as_deref())?;
         let msg = match previous {
             DaemonPollingState::Paused => "Daemon polling started.",
-            DaemonPollingState::Polling => "Daemon is already polling.",
+            DaemonPollingState::Polling => "Daemon is already polling, so it runs a pass now.",
         };
         writeln!(io::stdout().lock(), "{msg}")?;
         return Ok(ExitCode::SUCCESS);
@@ -288,6 +288,7 @@ fn run_foreground(
     let bridge = OperatorBridge::from_config(daemon_cfg.notify.as_ref());
     let db_for_polling = db_path.clone();
     let resting = shutdown.clone();
+    let (stop_config, stop_state) = (daemon_cfg.clone(), runtime_state.clone());
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub: Arc::clone(&log_hub),
@@ -301,6 +302,7 @@ fn run_foreground(
         })),
         send_terminal: Some(Arc::new(|terminal, text| HerdrAdapter::default().send(terminal, text))),
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
+        launch_stop: Arc::new(move |now| launch_stop(&stop_config, &stop_state, now)),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
     let rpc_host = DaemonRpcHost::start(&db_path, bridge, swarm_handle, graph_registry.clone(), &shared_log)?;

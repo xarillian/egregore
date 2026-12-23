@@ -10,6 +10,7 @@ mod tests;
 
 use std::path::Path;
 
+use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
@@ -342,6 +343,11 @@ pub enum DaemonEvent<'a> {
         cooldown_ends_at: u64,
         reason: &'a str,
     },
+    AeonPausedAtUsageLimit {
+        pause: &'a AeonPause,
+        /// When the aeon's harness can start agents again: the reset time, or the default cooldown without one.
+        cooldown_ends_at: u64,
+    },
     AeonUnavailable {
         reason: &'a str,
     },
@@ -402,6 +408,12 @@ pub enum DaemonEvent<'a> {
     DaemonPaused,
     /// Daemon resumed polling after being paused.
     DaemonResumed,
+    /// Every harness with slots is cooling down, so the daemon runs no pass until one can start an agent.
+    PollingStopped {
+        until: u64,
+    },
+    /// Daemon polls again after [`DaemonEvent::PollingStopped`].
+    PollingRestarted,
 }
 
 /// Counts of what one pass did, closing the pass in the log.

@@ -7,8 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use egregore_contracts::{Slept, is_known_status};
+use egregore_contracts::{Slept, is_aeon_terminal, is_known_status};
 
+use egregore_factory_rules::aeon_pause::aeon_harness;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_factory_rules::daemon::world::{
@@ -23,7 +24,7 @@ use egregore_factory_rules::ports::{
     NamedTab, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
-use crate::aeon::{AeonSite, ensure_aeon_running, prompt_aeon_watch};
+use crate::aeon::{AeonSite, cool_down_limited_aeon, ensure_aeon_running, prompt_aeon_watch};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
@@ -31,11 +32,13 @@ use crate::status::ProjectOutlook;
 mod controller;
 mod executor;
 mod failed_runs;
+mod launch_stop;
 pub mod mirror;
 mod observations;
 mod roster;
 
 pub use controller::{ControllerOptions, FactoryController};
+pub use launch_stop::launch_stop;
 use mirror::ObservedPass;
 pub use mirror::{InMemoryMirrorStore, ReadPolicy, observe_world};
 pub use roster::{ConnectProject, ManifestRoster, OwnedProject, ProjectRoster};
@@ -181,12 +184,16 @@ impl PassSummary {
         }
     }
 
-    /// Counts the harness of each agent paused at a usage limit, in every pass it stays paused and its harness cools.
+    /// Counts the harness of each agent paused at a usage limit, the aeon included, in every pass it stays paused and
+    /// its harness cools.
     fn note_paused_harnesses(&mut self, view: &WorldView<'_>) {
         let paused = view.active_terminals().filter(|terminal| terminal.activity.usage_limit.is_some());
-        let harnesses = paused.filter_map(|terminal| terminal.labels.get(HARNESS_LABEL));
+        let harnesses = paused.filter_map(|terminal| {
+            let label = terminal.labels.get(HARNESS_LABEL).cloned();
+            label.or_else(|| is_aeon_terminal(terminal).then(|| aeon_harness(view.config, terminal)).flatten())
+        });
         for harness in harnesses.filter(|harness| view.is_harness_cooling(harness)) {
-            self.note_rate_limited(harness);
+            self.note_rate_limited(&harness);
         }
     }
 }
@@ -278,6 +285,7 @@ pub fn run_pass(
         context.policy,
     )?;
     let aeon = active_aeon(config, &observed, &initial_overlay);
+    cool_down_limited_aeon(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
     prompt_aeon_watch(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
 
     let (overlay, skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
@@ -534,7 +542,7 @@ where
             };
         }
 
-        let step = if options.poll_step.is_zero() { remaining } else { remaining.min(options.poll_step) };
+        let step = next_step(remaining, options.poll_step);
         if (options.sleep_fn)(step) == Slept::Interrupted {
             return WakeReason::PollingChanged;
         }
@@ -555,6 +563,11 @@ where
     }
 
     WakeReason::IntervalElapsed
+}
+
+/// Returns how long to sleep before the next check of a wait with `remaining` left. A zero `poll_step` sleeps it all.
+fn next_step(remaining: Duration, poll_step: Duration) -> Duration {
+    if poll_step.is_zero() { remaining } else { remaining.min(poll_step) }
 }
 
 /// Returns the configured harnesses cooling down at `now`, leaving out any whose cooldown cannot be read.
@@ -635,8 +648,8 @@ mod tests {
         use egregore_factory_rules::error::Result;
         use egregore_factory_rules::fingerprint::Fingerprint;
         use egregore_factory_rules::ports::{
-            ActivityMark, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, HarnessLauncher,
-            HeldMessage, IssueId, LaunchOutcome, LedgerStore, MirrorStore, NamedTab, OverrideRecord,
+            ActivityMark, BranchUpdate, ClassifierOverrideStat, Cooldown, DaemonPollingState, DigestSnapshot,
+            HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, MirrorStore, NamedTab, OverrideRecord,
             ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, StackedBase,
             StatusVerdict, SwarmRuntimeState, TerminalInfo, TriageVerdictRecord, WorktreeManager,
         };
@@ -771,6 +784,18 @@ mod tests {
                 Ok(false)
             }
             fn set_model_cooldown(&self, _: &str, _: &str, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
+                Ok(Vec::new())
+            }
+            fn set_aeon_limit(&self, _: &str, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn launch_stop(&self, _: u64) -> Result<Option<u64>> {
+                Ok(None)
+            }
+            fn set_launch_stop(&self, _: Option<u64>) -> Result<()> {
                 Ok(())
             }
         }

@@ -18,8 +18,9 @@ use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, DigestEmail, EmailSender, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
-    MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
+    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, DigestEmail, EmailSender, HarnessLauncher, IssueId,
+    LaunchOutcome, LedgerStore, MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity,
+    TerminalInfo, WorktreeManager,
 };
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, PassContext, ProjectHandle, WaitOptions, WakeReason, regina_hour,
@@ -312,6 +313,18 @@ impl SwarmRuntimeState for FaultySwarmState {
     }
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
         self.inner.set_model_cooldown(harness, model, until_epoch_secs)
+    }
+    fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<egregore_contracts::Cooldown>> {
+        self.inner.cooldowns(now_epoch_secs)
+    }
+    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
+        self.inner.set_aeon_limit(terminal, until_epoch_secs)
+    }
+    fn launch_stop(&self, now_epoch_secs: u64) -> Result<Option<u64>> {
+        self.inner.launch_stop(now_epoch_secs)
+    }
+    fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()> {
+        self.inner.set_launch_stop(until_epoch_secs)
     }
 }
 
@@ -1110,4 +1123,225 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
     let digest_msgs = log_digest.messages();
     assert!(digest_msgs.iter().any(|m| m.starts_with("send digest failed:")), "{digest_msgs:?}");
     assert!(digest_msgs.iter().any(|m| m == "Pass failed in 0s. Stopping."), "{digest_msgs:?}");
+}
+
+/// 08:00 on 2026-12-07 in America/Regina, when the default daytime window opens.
+const EIGHT: u64 = 1_796_652_000;
+/// When the default daytime window closes.
+const TWENTY_TWO: u64 = EIGHT + 14 * 3_600;
+
+const CLAUDE_ALWAYS: &str = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+/// A looping daemon over no projects, on a clock that only its sleeps advance.
+struct ClockedLoop {
+    config: DaemonConfig,
+    launcher: FaultyLauncher,
+    ledger: SqliteLedger,
+    log: RecordingLog,
+    swarm: InMemorySwarmState,
+    inhibitor: FakeInhibitor,
+    sleeps: Vec<u64>,
+}
+
+impl ClockedLoop {
+    /// Builds a loop on `config` whose `claude` harness cools down until `claude_until`.
+    fn new(config: &str, claude_until: u64) -> Result<Self> {
+        let swarm = InMemorySwarmState::new();
+        swarm.set_harness_cooldown("claude", claude_until)?;
+        Ok(Self {
+            config: DaemonConfig::parse(config)?,
+            launcher: FaultyLauncher::new(vec![Ok(Vec::new())]),
+            ledger: SqliteLedger::open_in_memory()?,
+            log: RecordingLog::new(),
+            swarm,
+            inhibitor: FakeInhibitor::idle(),
+            sleeps: Vec::new(),
+        })
+    }
+
+    /// Runs the loop from `start` until the clock reaches `end`, calling `on_sleep` with the number of each sleep.
+    fn run(
+        &mut self,
+        start: u64,
+        end: u64,
+        mut on_sleep: impl FnMut(&InMemorySwarmState, &SqliteLedger, usize),
+    ) -> Result<()> {
+        let Self { config, launcher, ledger, log, swarm, inhibitor, sleeps } = self;
+        let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &*launcher,
+            ledger: &*ledger,
+            runtime_state: &*swarm,
+            mirrors: &mirrors,
+            specs: support::spec_store::empty_specs(),
+            log: &*log,
+            decision_model: &|_| Ok(None),
+        };
+        let clock = Cell::new(start);
+        let mut roster: &[ProjectHandle<'_>] = &[];
+        let context = PassContext::default();
+        let options = ControllerOptions {
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || clock.get(),
+            connect_digest: || None,
+            stderr: std::io::sink(),
+        };
+        let mut factory = FactoryController::new(config, &mut roster, &deps, &context, options);
+        run_supervision_loop(
+            &mut factory,
+            swarm,
+            inhibitor,
+            Duration::from_secs(2),
+            |nap| {
+                clock.set(clock.get() + nap.as_secs());
+                sleeps.push(nap.as_secs());
+                on_sleep(swarm, ledger, sleeps.len());
+            },
+            || clock.get() < end,
+        )
+    }
+
+    /// Returns the log's lines on passes, polling stops, and the operator's pause, with each pass end cut to its last
+    /// sentence.
+    fn polling_lines(&self) -> Vec<String> {
+        let lines = self.log.messages().into_iter();
+        lines
+            .filter_map(|line| {
+                if line.starts_with("Pass started") {
+                    return Some("Pass started".to_owned());
+                }
+                if line.starts_with("Pass complete") {
+                    return line.rsplit_once("Next pass by").map(|(_, at)| format!("Next pass by{at}"));
+                }
+                (line.starts_with("Polling ") || line.starts_with("Daemon p")).then_some(line)
+            })
+            .collect()
+    }
+}
+
+fn stopped_until(until: u64) -> String {
+    format!(
+        "Polling stopped, because every harness with slots is at its usage limit. No agents can start until <{until}>."
+    )
+}
+
+const RESTARTED: &str = "Polling started again after a usage limit.";
+
+#[test]
+fn polling_stops_while_every_harness_cools_down_and_starts_again_by_itself() {
+    // Setup
+    let until = EIGHT + 1_000;
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+    let mut recorded = Vec::new();
+
+    // Execute
+    daemon
+        .run(EIGHT, until + 1, |swarm, ledger, _| {
+            recorded.push((swarm.launch_stop(EIGHT).expect("stop"), ledger.daemon_polling_state().expect("polling")));
+        })
+        .expect("run");
+
+    // Assert
+    let after = format!("Next pass by <{}>.", until + 300);
+    let before = format!("Next pass by <{until}>.");
+    let stopped = stopped_until(until);
+    assert_eq!(daemon.polling_lines(), ["Pass started", &before, &stopped, RESTARTED, "Pass started", &after]);
+    let (last, stop) = daemon.sleeps.split_last().expect("sleeps");
+    assert_eq!((stop.len(), stop.iter().sum::<u64>(), *last), (34, 1_000, 300));
+    let (last, stop) = recorded.split_last().expect("records");
+    assert!(stop.iter().all(|seen| *seen == (Some(until), DaemonPollingState::Polling)), "{stop:?}");
+    assert_eq!(*last, (None, DaemonPollingState::Polling));
+}
+
+#[test]
+fn a_window_that_closes_during_an_ordinary_wait_starts_a_stop() {
+    // Setup
+    let config = format!("{CLAUDE_ALWAYS}[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 0\n");
+    let (start, until) = (TWENTY_TWO - 120, TWENTY_TWO + 3_600);
+    let mut daemon = ClockedLoop::new(&config, until).expect("loop");
+
+    // Execute
+    daemon.run(start, until, |_, _, _| {}).expect("run");
+
+    // Assert
+    let ordinary = format!("Next pass by <{}>.", start + 300);
+    assert_eq!(daemon.polling_lines(), ["Pass started", &ordinary, &stopped_until(until)]);
+}
+
+#[test]
+fn a_slot_that_frees_during_a_stop_releases_the_inhibitor_without_a_pass() {
+    // Setup
+    let until = EIGHT + 1_000;
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+    let working = || Ok(vec![active_terminal()]);
+    daemon.launcher = FaultyLauncher::new(vec![working(), working(), Ok(Vec::new())]);
+
+    // Execute
+    daemon.run(EIGHT, until, |_, _, _| {}).expect("run");
+
+    // Assert
+    assert_eq!(daemon.polling_lines().iter().filter(|line| *line == "Pass started").count(), 1);
+    assert!(!daemon.inhibitor.is_active());
+    assert_eq!(daemon.launcher.list_calls.load(Ordering::Relaxed), 3, "no listing follows the last agent's end");
+}
+
+#[test]
+fn a_resume_during_a_stop_runs_one_pass_and_stops_again() {
+    // Setup
+    let until = EIGHT + 1_000;
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+
+    // Execute
+    daemon
+        .run(EIGHT, until, |swarm, _, sleep| {
+            if sleep == 2 {
+                swarm.set_polling_state(DaemonPollingState::Polling).expect("resume");
+            }
+        })
+        .expect("run");
+
+    // Assert
+    let next = format!("Next pass by <{until}>.");
+    let stopped = stopped_until(until);
+    assert_eq!(daemon.polling_lines(), ["Pass started", &next, &stopped, RESTARTED, "Pass started", &next, &stopped]);
+}
+
+#[test]
+fn an_operators_pause_during_a_stop_outlasts_the_usage_limit() {
+    // Setup
+    let until = EIGHT + 1_000;
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+
+    // Execute
+    daemon
+        .run(EIGHT, until + 600, |swarm, ledger, sleep| {
+            if sleep == 2 {
+                swarm.set_polling_state(DaemonPollingState::Paused).expect("pause");
+                ledger.set_daemon_polling_state(DaemonPollingState::Paused, EIGHT).expect("record pause");
+            }
+        })
+        .expect("run");
+
+    // Assert
+    let next = format!("Next pass by <{until}>.");
+    let paused = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
+    assert_eq!(daemon.polling_lines(), ["Pass started", &next, &stopped_until(until), paused]);
+    assert_eq!(daemon.ledger.daemon_polling_state().expect("polling"), DaemonPollingState::Paused);
+}
+
+#[test]
+fn a_pause_during_the_pass_records_the_stop_for_the_interface_without_logging_one() {
+    // Setup
+    let until = EIGHT + 1_000;
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+    daemon.ledger.set_daemon_polling_state(DaemonPollingState::Paused, EIGHT).expect("pause");
+
+    // Execute
+    daemon.run(EIGHT, EIGHT + 1, |_, _, _| {}).expect("run");
+
+    // Assert
+    assert_eq!(daemon.polling_lines(), ["Pass started", &format!("Next pass by <{until}>.")]);
+    assert_eq!(daemon.swarm.launch_stop(EIGHT).expect("stop"), Some(until));
 }

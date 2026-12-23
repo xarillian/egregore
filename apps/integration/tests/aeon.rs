@@ -286,6 +286,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     assert!(runs_content.contains("--name aeon"), "{runs_content}");
     assert!(runs_content.contains(&format!("--cwd {}", daemon_dir.display())), "{runs_content}");
     assert!(runs_content.contains("egregore.role=aeon"), "{runs_content}");
+    assert!(runs_content.contains("--label egregore.aeon-harness="), "{runs_content}");
     assert!(!runs_content.contains(HARNESS_LABEL), "{runs_content}");
     assert!(runs_content.contains("gemini-pro-orchestrator-neon"), "{runs_content}");
 

@@ -97,6 +97,7 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
         on_polling_change: None,
         send_terminal: None,
         kill_terminal: None,
+        launch_stop: Arc::new(|_| Ok(None)),
         now_epoch_secs: Arc::new(|| 200),
     };
     let graph_snap = DependencyGraph::from_relations(

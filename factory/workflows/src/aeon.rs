@@ -4,6 +4,7 @@ use std::path::Path;
 
 use egregore_factory_rules::aeon::{AEON_TERMINAL_NAME, AeonConfig, due_watch, is_aeon_terminal};
 use egregore_factory_rules::aeon_keys::{launch_key, watch_key};
+use egregore_factory_rules::aeon_pause::AeonPause;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::EffectKind;
 use egregore_factory_rules::daemon::world::PassOverlay;
@@ -168,6 +169,56 @@ pub fn ensure_aeon_running(
         "no aeon model could start"
     };
     deps.log.record(&DaemonEvent::AeonUnavailable { reason })
+}
+
+/// Cools down the harness of an aeon resting at its usage limit, and records the limit for the interface.
+///
+/// A limit with a reset time is recorded on every pass, so the cooldown comes back after a daemon restart. One without a
+/// reset time is recorded once, since each pass would otherwise put off the end of its default cooldown. The first
+/// pass to see a pause logs it.
+///
+/// # Errors
+///
+/// Returns an error if a ledger or swarm state read or write fails, or if writing `daemon.log` fails.
+pub(crate) fn cool_down_limited_aeon(
+    config: &DaemonConfig,
+    deps: &DaemonDeps<'_>,
+    aeon: Option<&TerminalInfo>,
+    now_epoch_secs: u64,
+    overlay: &mut PassOverlay,
+) -> Result<()> {
+    let Some(pause) = aeon.and_then(|terminal| AeonPause::paused(config, terminal, now_epoch_secs)) else {
+        return Ok(());
+    };
+    let key = pause.key();
+    let seen = deps.check(None, "read aeon usage limit", deps.ledger.is_effect_applied(&key))?;
+    if seen && pause.limit.resets_at.is_none() {
+        return Ok(());
+    }
+    let ends_at = pause.limit.resets_at.unwrap_or_else(|| config.default_cooldown_end(now_epoch_secs));
+    let recorded = deps.runtime_state.set_aeon_limit(&pause.terminal, ends_at);
+    deps.check(None, "record aeon usage limit", recorded)?;
+    if let Some(harness) = &pause.harness {
+        cool_down_until(deps, harness, ends_at, now_epoch_secs)?;
+        overlay.cool_down(harness);
+    }
+    if seen {
+        return Ok(());
+    }
+    deps.log.record(&DaemonEvent::AeonPausedAtUsageLimit { pause: &pause, cooldown_ends_at: ends_at })?;
+    deps.check(None, "record aeon pause", deps.ledger.record_effect(&key, now_epoch_secs))
+}
+
+/// Cools `harness` down until `ends_at`, unless it already cools down for longer.
+fn cool_down_until(deps: &DaemonDeps<'_>, harness: &str, ends_at: u64, now_epoch_secs: u64) -> Result<()> {
+    let cooldowns = deps.check(None, "read harness cooldowns", deps.runtime_state.cooldowns(now_epoch_secs))?;
+    let cools_longer = cooldowns
+        .iter()
+        .any(|cooldown| cooldown.harness == harness && cooldown.model.is_none() && cooldown.until >= ends_at);
+    if cools_longer {
+        return Ok(());
+    }
+    deps.check(None, "record harness cooldown", deps.runtime_state.set_harness_cooldown(harness, ends_at))
 }
 
 /// Sends the live aeon a watch prompt once each `[aeon].watch_minutes` boundary after its launch has passed.

@@ -4,6 +4,7 @@ use std::path::Path;
 use egregore_contracts::LogTone;
 
 use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep, verb_and_tone};
+use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
@@ -840,6 +841,69 @@ fn a_pause_names_the_failed_run_and_a_rate_limit_names_when_its_cooldown_ends() 
          https://ci.example/runs/8."
     );
     assert_eq!(limited, "Rate-limited claude until <1800>: 429 Too Many Requests retry later");
+}
+
+#[test]
+fn an_aeon_pause_names_its_harness_when_known_and_the_reset_or_the_cooldown() {
+    // Setup
+    let pause = |harness: Option<&str>, resets_at| AeonPause {
+        terminal: "t-aeon".to_owned(),
+        harness: harness.map(str::to_owned),
+        limit: UsageLimit { notice: "Usage limit reached".to_owned(), resets_at },
+        rested_at: 100,
+    };
+    let pauses = [pause(Some("claude"), Some(1_800)), pause(Some("claude"), None), pause(None, Some(1_800))];
+
+    // Execute
+    let lines = pauses.map(|pause| {
+        let event = DaemonEvent::AeonPausedAtUsageLimit { pause: &pause, cooldown_ends_at: 1_800 };
+        (describe(&event), verb_and_tone(&event))
+    });
+
+    // Assert
+    let limit = ("limit", LogTone::Plain);
+    assert_eq!(
+        lines,
+        [
+            ("Aeon in terminal t-aeon is paused at claude's usage limit until <1800>.".to_owned(), limit),
+            (
+                "Aeon in terminal t-aeon is paused at claude's usage limit and shows no reset time, so claude cools \
+                 down until <1800>."
+                    .to_owned(),
+                limit
+            ),
+            (
+                "Aeon in terminal t-aeon is paused at its usage limit until <1800>. Its harness is unknown, so none \
+                 cools down."
+                    .to_owned(),
+                limit
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_polling_stop_names_when_agents_can_start_and_its_end_gets_its_own_line() {
+    // Setup
+    let events = [DaemonEvent::PollingStopped { until: 1_800 }, DaemonEvent::PollingRestarted];
+
+    // Execute
+    let lines = events.map(|event| (describe(&event), verb_and_tone(&event)));
+
+    // Assert
+    let limit = ("limit", LogTone::Plain);
+    assert_eq!(
+        lines,
+        [
+            (
+                "Polling stopped, because every harness with slots is at its usage limit. No agents can start until \
+                 <1800>."
+                    .to_owned(),
+                limit
+            ),
+            ("Polling started again after a usage limit.".to_owned(), limit),
+        ]
+    );
 }
 
 #[test]

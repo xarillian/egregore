@@ -3,6 +3,7 @@ mod support;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use egregore_contracts::{Cooldown, SwarmRuntimeState as _};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
@@ -17,6 +18,7 @@ use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, 
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_factory_workflows::status::collect_status;
+use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use jiff::tz::{self, TimeZone};
@@ -126,6 +128,45 @@ impl Factory {
         });
         self.work.write("terminals.json", &listed.to_string())?;
         self.work.write(&format!("get-{address}.json"), &detail.to_string())
+    }
+
+    /// Shows the aeon at rest since an hour before `T0`, carrying `labels`, with `screen` on its screen.
+    fn show_resting_aeon(&self, labels: &serde_json::Value, screen: &str) -> std::io::Result<()> {
+        let listed = serde_json::json!({ "terminals": [{
+            "address": "t-aeon", "name": "aeon", "cwd": self.work.path.display().to_string(), "status": "done",
+            "labels": labels
+        }] });
+        let detail = serde_json::json!({
+            "address": "t-aeon", "parent": null, "status_ms": (T0 - 3_600) * 1_000,
+            "status": { "state": "done", "msg": "Waiting" }, "labels": {}
+        });
+        self.work.write("terminals.json", &listed.to_string())?;
+        self.work.write("get-t-aeon.json", &detail.to_string())?;
+        self.show_screen("t-aeon", screen)
+    }
+
+    /// Runs a pass at `at` over no projects, with an aeon on claude's fable that no watch prompt reaches.
+    fn aeon_pass(&self, ledger: &SqliteLedger, swarm: &InMemorySwarmState, at: u64) -> Result<PassSummary> {
+        let config = DaemonConfig::parse(
+            "[aeon]\nwatch_minutes = 600\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+             [[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\n\
+             nighttime_slots = 1\n",
+        )?;
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &self.launcher(),
+            ledger,
+            runtime_state: swarm,
+            mirrors: &egregore_factory_workflows::daemon::InMemoryMirrorStore::new(),
+            specs: support::spec_store::empty_specs(),
+            log: &daemon_log_in(&self.work.path)?,
+            decision_model: &|_| Ok(None),
+        };
+        run_pass(&config, &[], &deps, 14, at, &PassContext::default())
+    }
+
+    fn aeon_pause_lines(&self) -> std::io::Result<Vec<String>> {
+        Ok(self.daemon_messages()?.into_iter().filter(|line| line.starts_with("Aeon in terminal")).collect())
     }
 
     fn sends(&self) -> std::io::Result<Vec<String>> {
@@ -570,6 +611,100 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     let sends = factory.sends().expect("sends");
     let [nudge] = sends.as_slice() else { panic!("one nudge: {sends:?}") };
     assert!(nudge.contains("with no open pull request"), "{nudge}");
+}
+
+fn cooldown(until: u64) -> Cooldown {
+    Cooldown { harness: "claude".to_owned(), model: None, until }
+}
+
+#[test]
+fn an_aeon_at_its_usage_limit_cools_its_harness_down_once_logged_and_is_left_alone() {
+    // Setup
+    let factory = Factory::new("aeon-usage-limit", "default_branch = \"main\"\n").expect("factory");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let swarm = InMemorySwarmState::new();
+    let reset = T0 + 10_000;
+    let labels = serde_json::json!({ "egregore.role": "aeon", "egregore.aeon-harness": "claude" });
+    factory.show_resting_aeon(&labels, PAUSED_SCREEN).expect("aeon");
+
+    // Execute
+    let first = factory.aeon_pass(&ledger, &swarm, T0).expect("first pass");
+    let second = factory.aeon_pass(&ledger, &swarm, T0 + 62 * MINUTE).expect("second pass");
+
+    // Assert
+    let lines = factory.aeon_pause_lines().expect("log");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("Aeon in terminal t-aeon is paused at claude's usage limit until "), "{lines:?}");
+    assert_eq!(swarm.cooldowns(T0).expect("cooldowns"), [cooldown(reset)]);
+    assert_eq!(swarm.aeon_limit("t-aeon", T0).expect("aeon limit"), Some(reset));
+    for summary in [&first, &second] {
+        assert_eq!(summary.rate_limited_harnesses, ["claude"]);
+        assert_eq!(summary.active_runs, 0, "the aeon holds no slot");
+        assert!(summary.nudged.is_empty() && summary.stopped.is_empty(), "{summary:?}");
+    }
+    assert!(factory.sends().expect("sends").is_empty());
+    assert!(factory.closed().expect("closed").is_empty());
+}
+
+#[test]
+fn a_restarted_daemon_cools_an_unlabelled_aeons_harness_again_without_shortening_a_longer_cooldown() {
+    // Setup
+    let factory = Factory::new("aeon-limit-restart", "default_branch = \"main\"\n").expect("factory");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let (before, restarted, cooling_longer) =
+        (InMemorySwarmState::new(), InMemorySwarmState::new(), InMemorySwarmState::new());
+    let reset = T0 + 10_000;
+    cooling_longer.set_harness_cooldown("claude", reset + 1).expect("longer cooldown");
+    let labels = serde_json::json!({ "egregore.role": "aeon", "egregore.model": "fable" });
+    factory.show_resting_aeon(&labels, PAUSED_SCREEN).expect("aeon");
+
+    // Execute
+    for swarm in [&before, &restarted, &cooling_longer] {
+        factory.aeon_pass(&ledger, swarm, T0).expect("pass");
+    }
+
+    // Assert
+    let ends = [&before, &restarted, &cooling_longer].map(|swarm| swarm.cooldowns(T0).expect("cooldowns"));
+    assert_eq!(ends, [[cooldown(reset)], [cooldown(reset)], [cooldown(reset + 1)]]);
+    assert_eq!(restarted.aeon_limit("t-aeon", T0).expect("aeon limit"), Some(reset));
+    assert_eq!(factory.aeon_pause_lines().expect("log").len(), 1);
+}
+
+#[test]
+fn an_aeon_limit_without_a_reset_time_cools_down_for_the_default_time_from_when_it_was_first_seen() {
+    // Setup
+    let factory = Factory::new("aeon-limit-no-reset", "default_branch = \"main\"\n").expect("factory");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let swarm = InMemorySwarmState::new();
+    let labels = serde_json::json!({ "egregore.role": "aeon", "egregore.aeon-harness": "claude" });
+    factory.show_resting_aeon(&labels, "Usage limit reached\n").expect("aeon");
+
+    // Execute
+    factory.aeon_pass(&ledger, &swarm, T0).expect("first pass");
+    factory.aeon_pass(&ledger, &swarm, T0 + 10 * MINUTE).expect("second pass");
+
+    // Assert
+    assert_eq!(swarm.cooldowns(T0).expect("cooldowns"), [cooldown(T0 + 30 * MINUTE)]);
+    assert_eq!(factory.aeon_pause_lines().expect("log").len(), 1);
+}
+
+#[test]
+fn an_aeon_on_an_unknown_harness_shows_its_limit_and_cools_nothing_down() {
+    // Setup
+    let factory = Factory::new("aeon-limit-unknown", "default_branch = \"main\"\n").expect("factory");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let swarm = InMemorySwarmState::new();
+    factory.show_resting_aeon(&serde_json::json!({ "egregore.role": "aeon" }), PAUSED_SCREEN).expect("aeon");
+
+    // Execute
+    let summary = factory.aeon_pass(&ledger, &swarm, T0).expect("pass");
+
+    // Assert
+    assert!(swarm.cooldowns(T0).expect("cooldowns").is_empty());
+    assert_eq!(swarm.aeon_limit("t-aeon", T0).expect("aeon limit"), Some(T0 + 10_000));
+    assert!(summary.rate_limited_harnesses.is_empty(), "{summary:?}");
+    let lines = factory.aeon_pause_lines().expect("log");
+    assert!(lines[0].ends_with("Its harness is unknown, so none cools down."), "{lines:?}");
 }
 
 fn note_body(req: &RecordedRequest) -> Option<String> {

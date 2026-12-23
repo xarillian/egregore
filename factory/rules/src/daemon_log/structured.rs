@@ -115,7 +115,10 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
         DaemonEvent::AgentStopped { .. } => ("stopped", LogTone::Plain),
         DaemonEvent::AgentPausedAtUsageLimit { .. }
         | DaemonEvent::HarnessRateLimited { .. }
-        | DaemonEvent::AeonModelRateLimited { .. } => ("limit", LogTone::Plain),
+        | DaemonEvent::AeonModelRateLimited { .. }
+        | DaemonEvent::AeonPausedAtUsageLimit { .. }
+        | DaemonEvent::PollingStopped { .. }
+        | DaemonEvent::PollingRestarted => ("limit", LogTone::Plain),
         DaemonEvent::PullRequestBaseChanged { .. } | DaemonEvent::BranchUpdated { .. } => ("updated", LogTone::Plain),
         DaemonEvent::IssueClaimed { .. } => ("claimed", LogTone::Plain),
         DaemonEvent::IssueReleased { .. } => ("released", LogTone::Plain),

@@ -1,5 +1,6 @@
 //! The factory as a controller the swarm supervision loop hosts. A tick is one best-effort pass over the projects. A
-//! rest waits for the next pass and wakes early when a slot frees or a harness cooldown ends.
+//! rest waits for the next pass and wakes early when a slot frees or a harness cooldown ends. While no harness can start
+//! an agent, a rest holds off every pass until one can.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -8,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use egregore_contracts::{Controller, Slept};
+use egregore_contracts::{Controller, Rested, Slept};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
@@ -16,8 +17,9 @@ use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor};
 
 use super::mirror::LIST_TERMINALS;
 use super::{
-    DaemonDeps, PassContext, ProjectRoster, ReadPolicy, UnknownAgentState, WaitOptions, count_active_runs,
-    pass_closing, regina_hour, run_pass, update_sleep_inhibitor, wait_for_next_pass,
+    DaemonDeps, PassContext, ProjectRoster, ReadPolicy, UnknownAgentState, WaitOptions, WakeReason, count_active_runs,
+    launch_stop, next_step, pass_closing, poll_active_runs, regina_hour, run_pass, update_sleep_inhibitor,
+    wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
 
@@ -44,6 +46,8 @@ pub struct FactoryController<'a, N, D, W> {
     active_runs: usize,
     /// Unknown Herdr states already logged, so each terminal's warning appears once rather than every pass.
     warned_states: BTreeSet<UnknownAgentState>,
+    /// When polling starts again, while no harness can start an agent.
+    held_until: Option<u64>,
 }
 
 impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
@@ -60,6 +64,7 @@ impl<N, D, W> fmt::Debug for FactoryController<'_, N, D, W> {
         f.debug_struct("FactoryController")
             .field("options", &self.options)
             .field("active_runs", &self.active_runs)
+            .field("held_until", &self.held_until)
             .finish_non_exhaustive()
     }
 }
@@ -73,7 +78,84 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
         context: &'a PassContext<'a>,
         options: ControllerOptions<N, D, W>,
     ) -> Self {
-        Self { config, projects, deps, context, options, active_runs: 0, warned_states: BTreeSet::new() }
+        Self {
+            config,
+            projects,
+            deps,
+            context,
+            options,
+            active_runs: 0,
+            warned_states: BTreeSet::new(),
+            held_until: None,
+        }
+    }
+}
+
+impl<N, D, W> FactoryController<'_, N, D, W>
+where
+    N: FnMut() -> u64,
+    W: Write,
+{
+    /// Ends the last polling stop, so the pass about to run decides anew whether agents can start.
+    fn end_stop(&mut self) {
+        self.record_stop(None);
+        if self.held_until.take().is_some() {
+            record_or_stderr(self.deps.log, &mut self.options.stderr, &DaemonEvent::PollingRestarted);
+        }
+    }
+
+    /// Returns when an agent can next start if none can at `now`, and records that time for the interface. A failed
+    /// read is logged and counts as agents being able to start.
+    fn find_stop(&mut self, now: u64) -> Option<u64> {
+        let stop = launch_stop(self.config, self.deps.runtime_state, now).unwrap_or_else(|err| {
+            log_loop_failure(self.deps.log, &mut self.options.stderr, "check harness cooldowns", &err);
+            None
+        });
+        if stop.is_some() {
+            self.record_stop(stop);
+        }
+        stop
+    }
+
+    fn record_stop(&mut self, until: Option<u64>) {
+        if let Err(err) = self.deps.runtime_state.set_launch_stop(until) {
+            log_loop_failure(self.deps.log, &mut self.options.stderr, "record polling stop", &err);
+        }
+    }
+
+    /// Holds off passes until `until`, unless the operator has paused polling, which already does.
+    fn hold(&mut self, until: u64) {
+        let Self { deps, options, .. } = self;
+        match deps.ledger.daemon_polling_state() {
+            Ok(DaemonPollingState::Paused) => return,
+            Ok(DaemonPollingState::Polling) => {}
+            Err(err) => log_loop_failure(deps.log, &mut options.stderr, "read daemon polling state", &err),
+        }
+        self.held_until = Some(until);
+        record_or_stderr(self.deps.log, &mut self.options.stderr, &DaemonEvent::PollingStopped { until });
+    }
+
+    /// Sleeps one step of a polling stop that ends at `until`. It compares the wall clock at each step, since a single
+    /// long sleep would not count the time the machine was suspended. A slot that frees does not end the stop.
+    fn rest_held(
+        &mut self,
+        until: u64,
+        inhibitor: &mut dyn SleepInhibitor,
+        sleep: &mut dyn FnMut(Duration) -> Slept,
+    ) -> Rested {
+        let Self { deps, options, active_runs, .. } = self;
+        let remaining = Duration::from_secs(until.saturating_sub((options.now_epoch_secs)()));
+        if remaining.is_zero() || sleep(next_step(remaining, options.poll_step)) == Slept::Interrupted {
+            return Rested::Due;
+        }
+        if *active_runs > 0 {
+            let stderr = &mut options.stderr;
+            let polled = poll_active_runs(deps.launcher, inhibitor, &mut |call, err| {
+                log_loop_failure(deps.log, stderr, call, err);
+            });
+            *active_runs = polled.unwrap_or(*active_runs);
+        }
+        if (options.now_epoch_secs)() < until { Rested::Held } else { Rested::Due }
     }
 }
 
@@ -84,6 +166,7 @@ where
     W: Write,
 {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
+        self.end_stop();
         let Self { config, projects, deps, context, options, warned_states, .. } = self;
         projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
         let handles = projects.handles();
@@ -123,16 +206,23 @@ where
             }
         };
         let finished_at = (options.now_epoch_secs)();
-        let next_pass_at = Some(finished_at.saturating_add(options.interval.as_secs()));
-        let closing = pass_closing(&outcome, finished_at.saturating_sub(started_at), next_pass_at);
-        record_or_stderr(deps.log, &mut options.stderr, &closing);
         self.active_runs = active_runs;
+        let stop = self.find_stop(finished_at);
+        let next_pass_at = stop.unwrap_or_else(|| finished_at.saturating_add(self.options.interval.as_secs()));
+        let closing = pass_closing(&outcome, finished_at.saturating_sub(started_at), Some(next_pass_at));
+        record_or_stderr(self.deps.log, &mut self.options.stderr, &closing);
+        if let Some(until) = stop {
+            self.hold(until);
+        }
     }
 
-    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration) -> Slept) {
+    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration) -> Slept) -> Rested {
+        if let Some(until) = self.held_until {
+            return self.rest_held(until, inhibitor, sleep);
+        }
         let Self { config, deps, options, active_runs, .. } = self;
         let ControllerOptions { interval, poll_step, now_epoch_secs, stderr, .. } = options;
-        wait_for_next_pass(
+        let woken = wait_for_next_pass(
             config,
             deps.launcher,
             deps.runtime_state,
@@ -146,9 +236,21 @@ where
                 on_step_failure: |call, err: &Error| log_loop_failure(deps.log, stderr, call, err),
             },
         );
+        if woken == WakeReason::PollingChanged {
+            return Rested::Due;
+        }
+        // The schedule window can close on the last harness that could start an agent while the daemon waits.
+        let now = (self.options.now_epoch_secs)();
+        let Some(until) = self.find_stop(now) else {
+            return Rested::Due;
+        };
+        self.hold(until);
+        if self.held_until.is_some() { Rested::Held } else { Rested::Due }
     }
 
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
+        // The operator's pause now decides when polling starts, and the resume line marks it.
+        self.held_until = None;
         let Self { deps, options, .. } = self;
         match state {
             DaemonPollingState::Paused => {

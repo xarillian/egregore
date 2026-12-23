@@ -16,7 +16,7 @@ use crate::geometry::{Areas, Cell, Geometry, MILLI};
 use crate::graph::{GraphViewState, render_graph};
 use crate::keys::{HINTS_WIDTH, hints};
 use crate::log::{LogLine, Tone, clock};
-use crate::model::{Model, Phase, Prompt, Screen, StepState};
+use crate::model::{Model, Phase, Prompt, Screen, StepState, UsageLimit, UsageLimits};
 use egregore_contracts::DaemonPollingState;
 use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, Rgb, WORKSHOP_GOLD};
 use egregore_style::probe::Images;
@@ -181,7 +181,10 @@ pub(crate) fn draw(
         };
         let rect = slot_widget.render(layout.slot, &ctx, canvas.buf);
         match model.panel {
-            Panel::Log => canvas.log(layout.main, model),
+            Panel::Log => {
+                let below = canvas.usage_limits(layout.main, model);
+                canvas.log(below, model);
+            }
             Panel::Board => thread_overflow = canvas.board(above_prompt(layout.main, layout.keys, model), model),
             Panel::Graph => render_graph(
                 layout.main,
@@ -216,6 +219,31 @@ fn above_prompt(main: Rect, keys: Rect, model: &Model) -> Rect {
     let rule = keys.y.saturating_sub(u16::try_from(rows).unwrap_or(0));
     let bottom = rule.saturating_sub(1).min(main.bottom());
     Rect { height: bottom.saturating_sub(main.y), ..main }
+}
+
+/// Returns the rows that say when agents can start again and which usage limits are reached. The limits share rows as
+/// far as they fit in `width`, and a row breaks inside a limit only when that limit alone is wider.
+fn limit_rows(limits: &UsageLimits, width: usize) -> Vec<String> {
+    const BETWEEN: &str = " · ";
+    let mut rows = Vec::new();
+    if let Some(until) = &limits.no_agents_until {
+        rows.extend(wrap(&format!("no agents can start until {until}"), width));
+    }
+    let mut row = String::new();
+    for UsageLimit { name, until } in &limits.reached {
+        let limit = format!("{name} at usage limit until {until}");
+        if !row.is_empty() && usize::from(width_of(&row) + width_of(BETWEEN) + width_of(&limit)) > width {
+            rows.extend(wrap(&std::mem::take(&mut row), width));
+        }
+        if !row.is_empty() {
+            row.push_str(BETWEEN);
+        }
+        row.push_str(&limit);
+    }
+    if !row.is_empty() {
+        rows.extend(wrap(&row, width));
+    }
+    rows
 }
 
 /// One screen row of the log: a line's first wrapped row with its time and verb, a continuation row, or a blank.
@@ -304,6 +332,9 @@ impl Canvas<'_> {
             (Phase::Initializing, _) => "[egregore: initializing]".to_owned(),
             (Phase::Starting, _) => "starting".to_owned(),
             (Phase::Running, DaemonPollingState::Paused) => "paused".to_owned(),
+            (Phase::Running, DaemonPollingState::Polling) if model.limits.no_agents_until.is_some() => {
+                "waiting for a usage limit to reset".to_owned()
+            }
             (Phase::Running, DaemonPollingState::Polling) => model
                 .next_pass
                 .as_deref()
@@ -330,6 +361,20 @@ impl Canvas<'_> {
             };
             self.put(rect.x + 10, row, &text, style, rect.width.saturating_sub(10));
         }
+    }
+
+    /// Draws the usage limits at the top of `rect` and returns the room under them, after a blank row. Without any,
+    /// that is all of `rect`.
+    fn usage_limits(&mut self, rect: Rect, model: &Model) -> Rect {
+        let rows = limit_rows(&model.limits, usize::from(rect.width));
+        if rows.is_empty() {
+            return rect;
+        }
+        for (y, row) in (rect.y..rect.bottom()).zip(&rows) {
+            self.put(rect.x, y, row, self.styles.red, rect.width);
+        }
+        let taken = u16::try_from(rows.len() + 1).unwrap_or(u16::MAX).min(rect.height);
+        Rect { y: rect.y + taken, height: rect.height - taken, ..rect }
     }
 
     fn log(&mut self, rect: Rect, model: &Model) {
@@ -720,7 +765,7 @@ mod tests {
     use crate::composition::{Composition, Shown};
     use crate::geometry::Cell;
     use crate::log::{LogLine, Tone};
-    use crate::model::{Agents, Model, Snapshot, Update};
+    use crate::model::{Agents, Model, Snapshot, Update, UsageLimit, UsageLimits};
     use egregore_contracts::{AgentCounts, DaemonPollingState};
     use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, WORKSHOP_GOLD};
     use egregore_style::probe::Images;
@@ -746,6 +791,7 @@ mod tests {
             }],
             agents: Agents::from_counts(&AgentCounts { working: agents, waiting: 0, aeon: "t17r".to_owned() }),
             polling: DaemonPollingState::Polling,
+            limits: UsageLimits::default(),
             now: 3_000,
             time: "2026-12-13T16:42:00-06:00".to_owned(),
         }));
@@ -806,6 +852,126 @@ mod tests {
         assert_eq!(rows, ["one", "two", "gap", "three"]);
     }
 
+    fn limits(no_agents_until: Option<&str>, reached: &[(&str, &str)]) -> UsageLimits {
+        UsageLimits {
+            no_agents_until: no_agents_until.map(str::to_owned),
+            reached: reached
+                .iter()
+                .map(|(name, until)| UsageLimit { name: (*name).to_owned(), until: (*until).to_owned() })
+                .collect(),
+        }
+    }
+
+    /// Draws `model` in a pane of `cols` by `rows` and returns its text.
+    fn drawn(model: &Model, cols: u16, rows: u16) -> String {
+        let area = Rect::new(0, 0, cols, rows);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+        let _drawn = draw(model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+        text(&buf)
+    }
+
+    #[test]
+    fn limits_share_rows_that_break_only_between_them_unless_one_alone_is_too_wide() {
+        // Setup
+        let two = limits(Some("22:20"), &[("claude", "22:20"), ("pi", "23:05")]);
+        let model = limits(None, &[("claude/fable", "22:20")]);
+
+        // Execute
+        let (exact, narrow) = (super::limit_rows(&two, 65), super::limit_rows(&two, 64));
+        let (named, wrapped) = (super::limit_rows(&model, 39), super::limit_rows(&model, 30));
+        let none = super::limit_rows(&UsageLimits::default(), 40);
+
+        // Assert
+        let stop = "no agents can start until 22:20";
+        let (claude, pi) = ("claude at usage limit until 22:20", "pi at usage limit until 23:05");
+        assert_eq!(exact, [stop.to_owned(), format!("{claude} · {pi}")]);
+        assert_eq!(narrow, [stop, claude, pi]);
+        assert_eq!(named, ["claude/fable at usage limit until 22:20"]);
+        assert_eq!(wrapped, ["claude/fable at usage limit", "until 22:20"]);
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn limits_stay_above_the_log_while_paused_scrolled_back_or_compact_and_go_with_the_next_snapshot() {
+        // Setup
+        let mut model = running_model(1);
+        for _ in 0..80 {
+            model.update(Update::Log(LogLine::step("merged", "filler", "16:43", Tone::Plain)));
+        }
+        model.limits = limits(Some("22:20"), &[("claude", "22:20"), ("aeon", "22:30")]);
+        model.polling = DaemonPollingState::Paused;
+        model.log_back = 40;
+        let expected =
+            ["no agents can start until 22:20", "claude at usage limit until 22:20", "aeon at usage limit until 22:30"];
+
+        // Execute
+        let shown = [(143, 76), (180, 40), (50, 20)].map(|(cols, rows)| drawn(&model, cols, rows));
+        model.update(Update::Snapshot(Snapshot {
+            feed: Vec::new(),
+            agents: Agents::default(),
+            polling: DaemonPollingState::Paused,
+            limits: UsageLimits::default(),
+            now: 3_002,
+            time: "2026-12-22T22:30:00-06:00".to_owned(),
+        }));
+        let after = drawn(&model, 143, 76);
+
+        // Assert
+        for screen in &shown {
+            assert!(expected.iter().all(|limit| screen.contains(limit)), "{screen}");
+            assert!(screen.contains("paused") && screen.contains("filler"), "{screen}");
+        }
+        assert!(!after.contains("usage limit") && !after.contains("no agents"), "{after}");
+    }
+
+    #[test]
+    fn the_log_starts_a_blank_row_under_the_limits_and_gives_way_to_them() {
+        // Setup
+        let mut model = running_model(1);
+        model.limits = limits(Some("22:20"), &[("claude", "22:20")]);
+        let area = Rect::new(0, 0, 40, 6);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let styles = super::TextStyles::of(Mode::Day);
+        let mut canvas = super::Canvas { buf: &mut buf, area, look, styles, shift: 0 };
+
+        // Execute
+        let roomy = canvas.usage_limits(Rect::new(2, 1, 38, 5), &model);
+        let tight = canvas.usage_limits(Rect::new(2, 1, 38, 2), &model);
+        model.limits = UsageLimits::default();
+        let whole = canvas.usage_limits(Rect::new(2, 1, 38, 5), &model);
+
+        // Assert
+        assert_eq!(roomy, Rect::new(2, 4, 38, 2));
+        assert_eq!(tight, Rect::new(2, 3, 38, 0));
+        assert_eq!(whole, Rect::new(2, 1, 38, 5));
+        assert_eq!(buf[(2, 1)].fg, BAUHAUS_RED.color());
+    }
+
+    #[test]
+    fn the_status_line_waits_for_a_limit_only_while_polling_with_no_agent_able_to_start() {
+        // Setup
+        let mut model = running_model(1);
+        model.next_pass = Some("2026-12-22T22:20:00-06:00".to_owned());
+        let states = [
+            (DaemonPollingState::Polling, limits(Some("22:20"), &[])),
+            (DaemonPollingState::Polling, limits(None, &[("claude", "22:20")])),
+            (DaemonPollingState::Paused, limits(Some("22:20"), &[])),
+        ];
+
+        // Execute
+        let lines = states.map(|(polling, limits)| {
+            (model.polling, model.limits) = (polling, limits);
+            drawn(&model, 143, 76).lines().nth(2).map(|line| line.trim().to_owned())
+        });
+
+        // Assert
+        let expected = ["waiting for a usage limit to reset", "polling · next pass 22:20", "paused"];
+        assert_eq!(lines, expected.map(|line| Some(line.to_owned())));
+    }
+
     #[test]
     fn default_slot_widget_shows_clickable_board_link_and_counts() {
         // Setup
@@ -844,6 +1010,7 @@ mod tests {
             feed: Vec::new(),
             agents: Agents::from_counts(&AgentCounts::default()),
             polling: DaemonPollingState::Polling,
+            limits: UsageLimits::default(),
             now: 3_002,
             time: "2026-12-13T16:42:02-06:00".to_owned(),
         }));

@@ -17,6 +17,8 @@ pub type PollingHook = Arc<dyn Fn(DaemonPollingState, u64) -> Result<()> + Send 
 pub type SendHook = Arc<dyn Fn(&str, &str) -> Result<()> + Send + Sync>;
 /// Optional callback terminating and removing a live terminal.
 pub type KillHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+/// Callback returning when an agent can next start if none can at the given Unix epoch second. The factory decides it.
+pub type LaunchStopHook = Arc<dyn Fn(u64) -> Result<Option<u64>> + Send + Sync>;
 /// Clock returning the current Unix epoch second.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -30,6 +32,7 @@ pub struct SwarmHandle {
     pub on_polling_change: Option<PollingHook>,
     pub send_terminal: Option<SendHook>,
     pub kill_terminal: Option<KillHook>,
+    pub launch_stop: LaunchStopHook,
     pub now_epoch_secs: Clock,
 }
 

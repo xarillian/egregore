@@ -80,11 +80,23 @@ struct AgentCounts {
   aeon @2 :Text;
 }
 
+struct Cooldown {
+  harness @0 :Text;
+  # Empty when the whole harness cools down.
+  model @1 :Text;
+  until @2 :UInt64;
+}
+
 struct SwarmSnapshot {
   polling @0 :PollingState;
   agents @1 :AgentCounts;
   terminals @2 :List(TerminalSnapshot);
   nowEpochSecs @3 :UInt64;
+  cooldowns @4 :List(Cooldown);
+  # When an agent can next start, or 0 while one can start now.
+  noAgentsUntil @5 :UInt64;
+  # When the live aeon's usage limit ends, or 0 while it is at none.
+  aeonLimitUntil @6 :UInt64;
 }
 
 interface LogSink {

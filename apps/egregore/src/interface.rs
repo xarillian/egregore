@@ -37,13 +37,14 @@ use egregore_interface::{
     Agents, BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardMessage, BoardReaction,
     BoardRequestedFile, BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command,
     EngagementEventKind, Interface, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings, Snapshot, Update,
+    UsageLimit, UsageLimits,
 };
 use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{
-    SwarmHandle, decode_log_record, rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs,
+    SwarmHandle, SwarmSnapshot, decode_log_record, rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs,
     rpc_swarm_snapshot, spawn_swarm_uds_server,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -64,6 +65,9 @@ const FEED_EVERY: Duration = Duration::from_secs(2);
 const LEARN_EVERY: Duration = Duration::from_secs(300);
 /// How often the daemon prunes the attention log.
 const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How far ahead a time has to be before the interface shows its date.
+const DAY_SECS: u64 = 24 * 60 * 60;
 
 /// Socket paths hosted by [`DaemonRpcHost`].
 #[derive(Debug, Clone)]
@@ -608,10 +612,34 @@ fn snapshot(
         feed,
         agents: Agents::from_counts(&swarm.agents),
         polling: swarm.polling,
+        limits: usage_limits(&swarm, &|epoch_secs| clock.local_time(epoch_secs)),
         now,
         time: clock.local_time(now),
     };
     Ok((snap, graphs))
+}
+
+/// Lists the usage limits in `swarm` by name: harnesses, then models as `harness/model`, then the aeon.
+fn usage_limits(swarm: &SwarmSnapshot, local_time: &dyn Fn(u64) -> String) -> UsageLimits {
+    let shown = |until| short_time(swarm.now_epoch_secs, until, local_time);
+    let cooling = swarm.cooldowns.iter().map(|cooldown| UsageLimit {
+        name: match &cooldown.model {
+            Some(model) => format!("{}/{model}", cooldown.harness),
+            None => cooldown.harness.clone(),
+        },
+        until: shown(cooldown.until),
+    });
+    let aeon = swarm.aeon_limit_until.map(|until| UsageLimit { name: "aeon".to_owned(), until: shown(until) });
+    UsageLimits { no_agents_until: swarm.no_agents_until.map(shown), reached: cooling.chain(aeon).collect() }
+}
+
+/// Returns `at` as local `HH:MM`, with its date in front when it is a day or more after `now`.
+fn short_time(now: u64, at: u64, local_time: &dyn Fn(u64) -> String) -> String {
+    let full = local_time(at);
+    let Some((date, clock)) = full.split_once('T').and_then(|(date, time)| Some((date, time.get(..5)?))) else {
+        return full;
+    };
+    if at.saturating_sub(now) < DAY_SECS { clock.to_owned() } else { format!("{date} {clock}") }
 }
 
 /// Carries out the operator's commands from the interface strictly over `divining` and `swarm` Cap'n Proto RPC.
@@ -862,5 +890,58 @@ fn to_new_engagement(ev: &BoardEngagement) -> NewEngagementEvent {
         dwell_ms: ev.dwell_ms,
         metadata_json: "{}".to_owned(),
         created_at: ev.created_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_contracts::{AgentCounts, Cooldown, DaemonPollingState};
+    use egregore_interface::{UsageLimit, UsageLimits};
+    use egregore_swarm_server::SwarmSnapshot;
+
+    use super::{DAY_SECS, usage_limits};
+
+    const NOW: u64 = 1_000;
+
+    #[test]
+    fn usage_limits_name_the_harness_the_model_and_the_aeon_with_their_local_times() {
+        // Setup
+        let cooldown = |model: Option<&str>, until| Cooldown {
+            harness: "claude".to_owned(),
+            model: model.map(str::to_owned),
+            until,
+        };
+        let swarm = SwarmSnapshot {
+            polling: DaemonPollingState::Polling,
+            agents: AgentCounts::default(),
+            terminals: Vec::new(),
+            now_epoch_secs: NOW,
+            cooldowns: vec![cooldown(None, NOW + DAY_SECS - 1), cooldown(Some("fable"), NOW + DAY_SECS)],
+            no_agents_until: Some(NOW + 1),
+            aeon_limit_until: Some(NOW + 2),
+        };
+        let local_time = |at: u64| match at - NOW {
+            1 => "2026-12-22T22:20:00-06:00".to_owned(),
+            2 => "2026-12-22T22:30:00-06:00".to_owned(),
+            DAY_SECS => "2026-12-23T21:00:00-06:00".to_owned(),
+            _ => "2026-12-23T20:59:59-06:00".to_owned(),
+        };
+
+        // Execute
+        let limits = usage_limits(&swarm, &local_time);
+
+        // Assert
+        let limit = |name: &str, until: &str| UsageLimit { name: name.to_owned(), until: until.to_owned() };
+        assert_eq!(
+            limits,
+            UsageLimits {
+                no_agents_until: Some("22:20".to_owned()),
+                reached: vec![
+                    limit("claude", "20:59"),
+                    limit("claude/fable", "2026-12-23 21:00"),
+                    limit("aeon", "22:30"),
+                ],
+            }
+        );
     }
 }

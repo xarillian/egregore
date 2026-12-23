@@ -257,6 +257,9 @@ impl DaemonEvent<'_> {
             Self::AeonModelRateLimited { harness, model, cooldown_ends_at, reason } => {
                 format!("Rate-limited aeon model {harness}/{model} until {}: {reason}", local_time(*cooldown_ends_at))
             }
+            Self::AeonPausedAtUsageLimit { pause, cooldown_ends_at } => {
+                describe_aeon_pause(pause, *cooldown_ends_at, local_time)
+            }
             Self::AeonUnavailable { reason } => format!("Could not launch aeon this pass: {reason}"),
             Self::RoleWithoutContext { repo, role } => describe_role_without_context(*repo, *role),
             Self::AeonWatchPrompted { address, watch } => {
@@ -286,6 +289,11 @@ impl DaemonEvent<'_> {
             }
             Self::DaemonPaused => "Daemon paused (not polling). Run `egregore daemon run` to start polling.".to_owned(),
             Self::DaemonResumed => "Daemon polling resumed.".to_owned(),
+            Self::PollingStopped { until } => format!(
+                "Polling stopped, because every harness with slots is at its usage limit. No agents can start until {}.",
+                local_time(*until)
+            ),
+            Self::PollingRestarted => "Polling started again after a usage limit.".to_owned(),
         };
         vec![one_line(&text)]
     }
@@ -476,6 +484,24 @@ fn describe_agent_change(change: &AgentStatusChange) -> String {
         ("error", Some(message)) => format!("{agent} hit an error: {message}"),
         ("error", None) => format!("{agent} hit an error."),
         (state, _) => format!("{agent} is now {state}."),
+    }
+}
+
+fn describe_aeon_pause(pause: &AeonPause, cooldown_ends_at: u64, local_time: &dyn Fn(u64) -> String) -> String {
+    let until = local_time(cooldown_ends_at);
+    let terminal = &pause.terminal;
+    match (&pause.harness, pause.limit.resets_at) {
+        (Some(harness), Some(_)) => {
+            format!("Aeon in terminal {terminal} is paused at {harness}'s usage limit until {until}.")
+        }
+        (Some(harness), None) => format!(
+            "Aeon in terminal {terminal} is paused at {harness}'s usage limit and shows no reset time, so {harness} \
+             cools down until {until}."
+        ),
+        (None, _) => format!(
+            "Aeon in terminal {terminal} is paused at its usage limit until {until}. Its harness is unknown, so none \
+             cools down."
+        ),
     }
 }
 

@@ -62,6 +62,7 @@ fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, 
                 on_polling_change: None,
                 send_terminal: None,
                 kill_terminal: None,
+                launch_stop: Arc::new(|_| Ok(None)),
                 now_epoch_secs: Arc::new(|| 100),
             };
             let server = match spawn_swarm_uds_server(&socket, handle) {
