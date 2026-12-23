@@ -14,7 +14,7 @@ tags: [egregore/commands]
 | `egregore divine approval`, `ask`, `reply`, `post`, `list`, `show`, `search`, `tag`, `verdict`, `record`, `migrate`, `proposals` | [[divine]] |
 | `egregore state` | [[state]] |
 | `egregore issue create`, `egregore issue resolve` | [[file and open]], [[resolve]] |
-| `egregore pr open` | [[file and open]] |
+| `egregore pr open`, `egregore pr merge-default` | [[file and open]] |
 | `egregore spec submit`, `egregore spec review`, `egregore spec show`, `egregore spec pending` | [[spec submit]], [[Spec review gate]], [[Daemon interface]] |
 | `egregore triage issue`, `egregore triage review` | [[triage issue]], [[triage review]] |
 | `egregore snag` | [[report]] |
