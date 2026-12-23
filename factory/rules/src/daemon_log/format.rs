@@ -284,6 +284,12 @@ impl DaemonEvent<'_> {
             Self::ManifestRefused { repo, manifest, error } => {
                 format!("Kept the last valid manifest of {repo}, because {} is not valid: {error}", manifest.display())
             }
+            Self::MachineConfigReloaded { config } => {
+                format!("Reloaded the machine config from {}.", config.display())
+            }
+            Self::MachineConfigRefused { config, error } => {
+                format!("Kept the last valid machine config, because {} cannot be applied: {error}", config.display())
+            }
             Self::DaemonPaused => "Daemon paused (not polling). Run `egregore daemon run` to start polling.".to_owned(),
             Self::DaemonResumed => "Daemon polling resumed.".to_owned(),
         };

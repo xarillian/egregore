@@ -38,7 +38,9 @@ mod roster;
 pub use controller::{ControllerOptions, FactoryController};
 use mirror::ObservedPass;
 pub use mirror::{InMemoryMirrorStore, ReadPolicy, observe_world};
-pub use roster::{ConnectProject, ManifestRoster, OwnedProject, ProjectRoster};
+pub use roster::{
+    ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster,
+};
 
 /// Managed repository handle passed into [`run_pass`].
 #[derive(Clone)]
@@ -626,7 +628,7 @@ mod tests {
 
         use egregore_contracts::Controller;
 
-        use super::{ControllerOptions, DaemonDeps, FactoryController, PassContext};
+        use super::{ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext};
         use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
         use egregore_factory_rules::daemon::DaemonConfig;
         use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
@@ -965,16 +967,16 @@ mod tests {
         let mut inhibitor = NoopInhibitor;
 
         let mut stderr = Vec::new();
-        let mut projects: &[super::ProjectHandle<'_>] = &[];
+        let mut projects = FixedRoster { config: &cfg, projects: &[] };
         let context = PassContext::default();
         let options = ControllerOptions {
-            interval: Duration::from_secs(60),
+            interval_override: Some(Duration::from_secs(60)),
             poll_step: Duration::from_secs(5),
             now_epoch_secs: || 1_700_000_000,
             connect_digest: || None,
             stderr: &mut stderr,
         };
-        let mut controller = FactoryController::new(&cfg, &mut projects, &deps, &context, options);
+        let mut controller = FactoryController::new(&mut projects, &deps, &context, options);
 
         // Execute
         controller.polling_changed(DaemonPollingState::Paused, &mut inhibitor);

@@ -10,5 +10,9 @@ egregore-factory-graph = { workspace = true }
 egregore-factory-rules = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+egregore-factory-forge = { workspace = true }
+egregore-test-support = { workspace = true }
+
 [lints]
 workspace = true

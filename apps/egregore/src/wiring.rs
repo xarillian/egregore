@@ -119,16 +119,15 @@ pub(crate) fn open_projects(
 }
 
 fn load_projects(entries: &[ProjectEntry]) -> Result<Vec<LoadedProject>> {
-    entries
-        .iter()
-        .map(|entry| {
-            Ok(LoadedProject {
-                repo: RepoId::parse(&entry.repo)?,
-                path: entry.path.clone(),
-                config: ProjectConfig::load_from_repo(&entry.path)?,
-            })
-        })
-        .collect()
+    entries.iter().map(load_project).collect()
+}
+
+fn load_project(entry: &ProjectEntry) -> Result<LoadedProject> {
+    Ok(LoadedProject {
+        repo: RepoId::parse(&entry.repo)?,
+        path: entry.path.clone(),
+        config: ProjectConfig::load_from_repo(&entry.path)?,
+    })
 }
 
 pub(crate) fn connect_projects(
@@ -173,6 +172,25 @@ pub(crate) fn load_runnable_projects(daemon_cfg: &DaemonConfig, scope: &ProjectS
     let loaded = load_projects(&chosen_projects(daemon_cfg, scope)?)?;
     require_runnable(&loaded)?;
     Ok(loaded)
+}
+
+/// Returns the projects a changed machine config polls in `scope`. One in `running` keeps the manifest it runs by, so a
+/// manifest that is broken now cannot block the config. Any other has to be fit to run, as at startup.
+pub(crate) fn reload_projects(
+    daemon_cfg: &DaemonConfig,
+    scope: &ProjectScope,
+    running: &[&OwnedProject],
+) -> Result<Vec<LoadedProject>> {
+    let reload = |entry: &ProjectEntry| {
+        let repo = RepoId::parse(&entry.repo)?;
+        if let Some(project) = running.iter().find(|project| project.is_at(&repo, &entry.path)) {
+            return Ok(LoadedProject { repo, path: entry.path.clone(), config: project.config.clone() });
+        }
+        let added = load_project(entry)?;
+        require_runnable(slice::from_ref(&added))?;
+        Ok(added)
+    };
+    chosen_projects(daemon_cfg, scope)?.iter().map(reload).collect()
 }
 
 fn require_runnable(loaded: &[LoadedProject]) -> Result<()> {

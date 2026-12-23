@@ -13,6 +13,7 @@ use crate::board::{
 use crate::draft::{Caret, Draft};
 use crate::graph::{GraphDir, move_focus, scroll_to};
 use crate::log::{LogLine, Tone};
+use egregore_style::ModeChoice;
 
 /// Lines of log the interface keeps. `daemon.log` keeps them all.
 const LOG_LINES: usize = 500;
@@ -106,6 +107,8 @@ pub enum Update {
     ThreadLoaded(BoardThreadDetail),
     /// When the next pass starts, as local RFC 3339, or `None` when none is planned.
     NextPass(Option<String>),
+    /// The machine config's day or night choice, which the session applies to how it draws.
+    Mode(ModeChoice),
 }
 
 /// Something the interface asks the daemon or `divining` RPC to do.
@@ -330,6 +333,7 @@ impl Model {
         match update {
             Update::Log(line) => self.push_log(line),
             Update::NextPass(at) => self.next_pass = at,
+            Update::Mode(_) => {}
             Update::Graphs(graphs) => {
                 self.graphs = graphs;
                 self.graph_project = self.graph_project.min(self.graphs.len().saturating_sub(1));

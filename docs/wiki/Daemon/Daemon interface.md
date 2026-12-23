@@ -62,7 +62,7 @@ Actions in `Panel::Board` emit engagement events into `divining`'s `attention_lo
 
 ## Image and modes
 
-In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, the interface paints the bands in cell backgrounds. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`. `[aeon] show = "aeon"` focuses the aeon pane instead of the interface on bare `egregore`.
+In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, the interface paints the bands in cell backgrounds. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`, and the interface redraws when a running daemon applies a change to it. `[aeon] show = "aeon"` focuses the aeon pane instead of the interface as bare `egregore` starts, so a change to it waits for the next start.
 
 ## Log
 

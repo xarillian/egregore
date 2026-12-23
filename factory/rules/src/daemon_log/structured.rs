@@ -123,7 +123,7 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
         DaemonEvent::IssueTriaged { .. } | DaemonEvent::TriageChanged { .. } => ("triage", LogTone::Plain),
         DaemonEvent::IssueStageReverted { .. } => ("reverted", LogTone::Plain),
         DaemonEvent::CiChanged { .. } => ("ci", LogTone::Plain),
-        DaemonEvent::ManifestReloaded { .. } => ("config", LogTone::Plain),
+        DaemonEvent::ManifestReloaded { .. } | DaemonEvent::MachineConfigReloaded { .. } => ("config", LogTone::Plain),
         DaemonEvent::DaemonPaused => ("paused", LogTone::Plain),
         DaemonEvent::DaemonResumed => ("resumed", LogTone::Plain),
         DaemonEvent::PassStarted { .. } => ("pass", LogTone::Quiet),
@@ -151,7 +151,8 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
         | DaemonEvent::SourceFailed { .. }
         | DaemonEvent::TriageRunFailed { .. }
         | DaemonEvent::AeonUnavailable { .. }
-        | DaemonEvent::ManifestRefused { .. } => ("failed", LogTone::Warning),
+        | DaemonEvent::ManifestRefused { .. }
+        | DaemonEvent::MachineConfigRefused { .. } => ("failed", LogTone::Warning),
         DaemonEvent::SpecBlocked { .. } => ("blocked", LogTone::Warning),
         DaemonEvent::RoleWithoutContext { .. } => ("context", LogTone::Warning),
     }

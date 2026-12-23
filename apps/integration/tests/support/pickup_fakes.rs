@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{GITHUB_LOGIN, MockServer, RecordedRequest};
+use super::{GITHUB_LOGIN, MockServer, RecordedRequest, github_status_reply};
 
 /// Linear viewer ID: the user the fake Linear credentials belong to.
 pub(crate) const LINEAR_VIEWER: &str = "egregore-operator";
@@ -78,6 +78,42 @@ pub(crate) fn github_bot(issues: Vec<FakeIssue>) -> std::io::Result<MockServer> 
         }
         searches(req)
     })
+}
+
+/// Answers the GitHub reads and writes a pass makes besides issue searches: issue 53 and 54 read as clear work.
+pub(crate) fn rest_of_github(req: &RecordedRequest) -> (u16, String) {
+    if let Some(reply) = github_status_reply(req) {
+        return reply;
+    }
+    let variables = serde_json::from_str::<Value>(&req.body).map(|b| b["variables"].clone());
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-06T00:00:00Z" }] })
+                .to_string(),
+        ),
+        ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.ends_with("/comments?per_page=100") => {
+            (200, "[]".to_owned())
+        }
+        ("POST", "/graphql") if req.body.contains("issue(number:") => {
+            let number = variables.ok().and_then(|v| v["number"].as_u64()).unwrap_or_default();
+            let issue = json!({
+                "number": number,
+                "title": format!("Issue {number}"),
+                "body": "# Description\n\nAdd the flag.\n",
+                "createdAt": "2026-12-02T00:00:00Z",
+                "status": { "name": "Todo" },
+                "labels": { "nodes": [] },
+                "blockedBy": { "nodes": [] },
+                "comments": { "nodes": [] }
+            });
+            (200, json!({ "data": { "repository": { "issue": issue } } }).to_string())
+        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
+            (200, json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+        }
+        _ => (404, "{}".to_owned()),
+    }
 }
 
 fn github_searches<F>(issues: Vec<FakeIssue>, rest: F) -> impl Fn(&RecordedRequest) -> (u16, String) + Send + Sync

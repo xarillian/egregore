@@ -1,6 +1,7 @@
 //! Builds each project's dependency graph from its tracker and keeps its JSON drawing on disk matching the tracker,
 //! for the Herdr pane to draw.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub use egregore_contracts::files::Publication;
@@ -39,7 +40,8 @@ pub fn publish_graph(
 }
 
 /// Rebuilds each project's graph under `dir` and logs each one that changed. A project whose tracker cannot be read is
-/// logged and skipped, since the graph is a view of the tracker and must never stop a pass.
+/// logged and skipped, since the graph is a view of the tracker and must never stop a pass. The registry drops projects
+/// not in `projects`, while their drawings stay on disk.
 ///
 /// # Errors
 ///
@@ -50,6 +52,10 @@ pub(crate) fn refresh_graphs(
     registry: Option<&GraphRegistry>,
     log: &dyn DaemonLog,
 ) -> Result<()> {
+    if let Some(registry) = registry {
+        let polled: BTreeSet<String> = projects.iter().map(|project| project.repo.to_string()).collect();
+        registry.retain(|project| polled.contains(project));
+    }
     for project in projects {
         let drawing = drawing_path(dir, &project.repo);
         match publish_graph(project, &drawing, registry) {

@@ -32,18 +32,32 @@ impl ProjectScopeArgs {
 pub(crate) enum ProjectScope {
     /// The project whose checkout holds this directory, or the machine config's `[projects]` tables outside any project.
     StartedIn(PathBuf),
+    /// The project whose main checkout is at this canonical root.
+    Checkout(PathBuf),
     /// The machine config's `[projects]` tables, wherever the command starts.
     All,
+}
+
+impl ProjectScope {
+    /// Looks up the project that holds the starting directory once, so a daemon keeps its scope even when the
+    /// checkout's manifest is missing for a while.
+    pub(crate) fn settled(&self) -> Result<Self> {
+        Ok(self.root()?.map_or(Self::All, Self::Checkout))
+    }
+
+    fn root(&self) -> Result<Option<PathBuf>> {
+        match self {
+            Self::StartedIn(start) => project_root(start),
+            Self::Checkout(root) => Ok(Some(root.clone())),
+            Self::All => Ok(None),
+        }
+    }
 }
 
 /// Returns the projects in `scope`: the one project whose checkout holds the starting directory, or else the machine
 /// config's `[projects]` tables.
 pub(crate) fn chosen_projects(daemon_cfg: &DaemonConfig, scope: &ProjectScope) -> Result<Vec<ProjectEntry>> {
-    let root = match scope {
-        ProjectScope::StartedIn(start) => project_root(start)?,
-        ProjectScope::All => None,
-    };
-    let Some(root) = root else {
+    let Some(root) = scope.root()? else {
         return Ok(daemon_cfg.projects.clone());
     };
     match listed_entry(daemon_cfg, &root) {
@@ -297,6 +311,35 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_settled_scope_keeps_its_project_when_the_manifest_goes_missing() {
+        // Setup
+        let scratch = Scratch::new().expect("scratch");
+        let checkout = scratch.checkout("listed", Some(WIDGETS_REMOTE), Manifest::Present).expect("checkout");
+        let config = machine_config(&checkout);
+        let settled = started_in(&checkout.join("src")).settled().expect("settled");
+        fs::remove_file(checkout.join(".agents/egregore.toml")).expect("remove manifest");
+
+        // Execute
+        let chosen = chosen_projects(&config, &settled).expect("chosen");
+
+        // Assert
+        assert_eq!(chosen, [config.projects[1].clone()]);
+    }
+
+    #[test]
+    fn a_scope_settled_outside_any_project_keeps_every_listed_project() {
+        // Setup
+        let scratch = Scratch::new().expect("scratch");
+        let config = machine_config(Path::new("/nonexistent/listed"));
+
+        // Execute
+        let settled = started_in(&scratch.0).settled().expect("settled");
+
+        // Assert
+        assert_eq!(chosen_projects(&config, &settled).expect("chosen"), config.projects);
+    }
+
     #[test]
     fn a_listed_path_through_a_symlink_still_matches_its_checkout() {
         // Setup

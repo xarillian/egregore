@@ -46,25 +46,41 @@ impl Occasion {
     }
 }
 
+/// Where a [`StrataKeeper`] reads the servers it tends, asked at the start of each round.
+pub trait StrataEntries {
+    /// Returns the entries to tend, at most one for each model, because a model's entries share one marker file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the entries cannot be read.
+    fn entries(&self) -> Result<Vec<StrataModel>>;
+}
+
+impl<const N: usize> StrataEntries for [StrataModel; N] {
+    fn entries(&self) -> Result<Vec<StrataModel>> {
+        Ok(self.to_vec())
+    }
+}
+
 /// Tends the servers behind a machine's `[strata."<model>"]` tables, reading agent terminals from a launcher and
 /// writing what it does to the daemon log.
-pub struct StrataKeeper<'a, L, G> {
+pub struct StrataKeeper<'a, E, L, G> {
     server: &'a StrataServer,
-    entries: &'a [StrataModel],
+    entries: &'a E,
     launcher: &'a L,
     log: &'a G,
 }
 
-impl<L, G> fmt::Debug for StrataKeeper<'_, L, G> {
+impl<E, L, G> fmt::Debug for StrataKeeper<'_, E, L, G> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StrataKeeper").field("server", &self.server).field("entries", &self.entries).finish()
+        f.debug_struct("StrataKeeper").field("server", &self.server).finish_non_exhaustive()
     }
 }
 
-impl<'a, L: HarnessLauncher, G: StructuredLog> StrataKeeper<'a, L, G> {
-    /// Returns a keeper for `entries` that stops servers through `server`.
+impl<'a, E: StrataEntries, L: HarnessLauncher, G: StructuredLog> StrataKeeper<'a, E, L, G> {
+    /// Returns a keeper for the servers `entries` names that stops servers through `server`.
     #[must_use]
-    pub const fn new(server: &'a StrataServer, entries: &'a [StrataModel], launcher: &'a L, log: &'a G) -> Self {
+    pub const fn new(server: &'a StrataServer, entries: &'a E, launcher: &'a L, log: &'a G) -> Self {
         Self { server, entries, launcher, log }
     }
 
@@ -74,15 +90,10 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> StrataKeeper<'a, L, G> {
     ///
     /// # Errors
     ///
-    /// Returns [`egregore_contracts::error::Error::Io`] when a marker file cannot be read, or the first log line that
-    /// cannot be written.
+    /// Returns [`egregore_contracts::error::Error::Io`] when a marker file cannot be read, the error of `entries`, or
+    /// the first log line that cannot be written.
     pub fn tend(&self, occasion: Occasion) -> Result<()> {
-        let mut started = Vec::new();
-        for entry in self.entries {
-            if self.server.started_by_egregore(entry)? {
-                started.push(entry);
-            }
-        }
+        let started = self.server.started_among(self.entries.entries()?)?;
         if started.is_empty() {
             return Ok(());
         }

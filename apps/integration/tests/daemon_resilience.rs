@@ -22,8 +22,8 @@ use egregore_factory_rules::ports::{
     MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_workflows::daemon::{
-    ControllerOptions, DaemonDeps, FactoryController, PassContext, ProjectHandle, WaitOptions, WakeReason, regina_hour,
-    run_once, wait_for_next_pass,
+    ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext, ProjectHandle, WaitOptions, WakeReason,
+    regina_hour, run_once, wait_for_next_pass,
 };
 use egregore_factory_workflows::digest::{DigestDelivery, send_due_digest};
 use egregore_swarm_core::InMemorySwarmState;
@@ -96,10 +96,10 @@ fn run_passes(
     connect_digest: impl FnMut() -> Option<DigestDelivery>,
 ) -> Vec<u8> {
     let mut stderr = Vec::new();
-    let mut roster = projects;
+    let mut roster = FixedRoster { config, projects };
     let context = PassContext::default();
     let options = ControllerOptions {
-        interval: Duration::from_secs(300),
+        interval_override: Some(Duration::from_secs(300)),
         poll_step: Duration::from_secs(30),
         // 1_796_652_000 is 2026-12-07T14:00:00Z (08:00 America/Regina).
         now_epoch_secs: || 1_796_652_000,
@@ -109,7 +109,7 @@ fn run_passes(
     // The loop asks before each pass and after it, so the last pass is the one whose second answer is no.
     let mut asked = 0;
     let supervised = {
-        let mut factory = FactoryController::new(config, &mut roster, deps, &context, options);
+        let mut factory = FactoryController::new(&mut roster, deps, &context, options);
         run_supervision_loop(
             &mut factory,
             &InMemorySwarmState::new(),

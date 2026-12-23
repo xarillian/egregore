@@ -904,6 +904,30 @@ fn a_reloaded_or_refused_manifest_names_its_project_and_file() {
 }
 
 #[test]
+fn a_reloaded_or_refused_machine_config_names_its_file() {
+    // Setup
+    let config = Path::new("/home/me/.config/egregore/config.toml");
+    let error = Error::Config("TOML parse error at line 3".to_owned());
+    let reloaded = DaemonEvent::MachineConfigReloaded { config };
+    let refused = DaemonEvent::MachineConfigRefused { config, error: &error };
+
+    // Execute
+    let sentences = [describe(&reloaded), describe(&refused)];
+    let looks = [verb_and_tone(&reloaded), verb_and_tone(&refused)];
+
+    // Assert
+    assert_eq!(
+        sentences,
+        [
+            "Reloaded the machine config from /home/me/.config/egregore/config.toml.",
+            "Kept the last valid machine config, because /home/me/.config/egregore/config.toml cannot be applied: \
+             Configuration error: TOML parse error at line 3"
+        ]
+    );
+    assert_eq!(looks, [("config", LogTone::Plain), ("failed", LogTone::Warning)]);
+}
+
+#[test]
 fn a_skipped_reconciler_or_source_failure_names_its_target_call_and_error() {
     let green = repo("acme/green");
     let error = Error::Forge("502 Bad Gateway".to_owned());
