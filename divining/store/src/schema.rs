@@ -155,12 +155,6 @@ CREATE TABLE IF NOT EXISTS attention_log (
     created_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS attention_checkpoints (
-    consumer TEXT PRIMARY KEY,
-    last_seq INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS subscription_checkpoints (
     consumer TEXT PRIMARY KEY,
     last_verdict_seq INTEGER NOT NULL,
@@ -255,10 +249,22 @@ fn drop_external_links(conn: &Connection) -> Result<()> {
     .db()
 }
 
+/// Drops `attention_checkpoints`, which only the `oneironautics` copy of the attention log used. The `divining` version 5
+/// row marks it done.
+fn drop_attention_checkpoints(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         DROP TABLE IF EXISTS attention_checkpoints;
+         INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 5, 0);
+         COMMIT;",
+    )
+    .db()
+}
+
 /// Adds the verdict columns to `specs`, where the review of a revision now ends. Earlier releases recorded a review only
 /// on the spec's board thread, and a review of any kind let the hand-over go ahead, so it approves the latest revision
 /// of its episode. They also posted every spec to the board, and those threads close here, because a revision with an
-/// open thread waits for the operator. The `divining` version 5 row marks it done.
+/// open thread waits for the operator. The `divining` version 6 row marks it done.
 fn move_spec_verdicts(conn: &Connection) -> Result<()> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
     let done: i64 = tx
@@ -281,7 +287,7 @@ fn move_spec_verdicts(conn: &Connection) -> Result<()> {
                      AND s.issue = specs.issue AND s.episode = specs.episode);
              UPDATE threads SET status = 'archived' WHERE status = 'open'
                  AND id IN (SELECT thread_id FROM attachments WHERE kind = 'spec_draft');
-             INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 5, 0);",
+             INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 6, 0);",
         )
         .db()?;
     }
@@ -299,6 +305,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     rename_maintainer_role(conn)?;
     allow_thread_posted_events(conn)?;
     drop_external_links(conn)?;
+    drop_attention_checkpoints(conn)?;
     move_spec_verdicts(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =

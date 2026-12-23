@@ -48,9 +48,9 @@ The model that scores classifiers and lints (`Jev` or a local `chorus-decide` mo
 
 The top-level pillar owning the message board, ranked feed, specs, attention log, `thread_search` FTS5 index, and external bridges in `egregore.db`. See [[divining]].
 
-## Dreaming
+## Dream
 
-The `oneironautics` pipeline that pulls `divining` attention events over Cap'n Proto RPC, computes salience signals across five dimensions, and submits damped `RankWeights` proposals. See [[Dreaming and salience]].
+One pass over the logged sessions that no earlier dream covered, opened and closed with `memory dream`. Only a dream writes notes. See [[Dreams and notes]].
 
 ## Factory
 
@@ -118,7 +118,7 @@ A repository's `.agents/egregore.toml`. See [[Project manifest]].
 
 ## Note
 
-A dated, non-binding statement saved by `memory note` in `memory.db` citing one or more source transcript events. Replaces the retired `facts` model. See [[Notes and pins]].
+A statement that a dream saves in `memory.db` with `memory dream note`, citing one or more transcript events. See [[Dreams and notes]].
 
 ## oneironautics
 
@@ -174,7 +174,7 @@ The result of review triage, posted as the `Review triage` commit status. See [[
 
 ## websearch
 
-The `egregore_fulltext::websearch` function (and SQL function in `memory query`) that converts web-search query syntax (`"phrase"`, `or`, `-word`, `word*`) into safe SQLite FTS5 `MATCH` expressions. See [[divining]] and [[Search and recall]].
+The `egregore_fulltext::websearch` function (and SQL function in `memory query`) that converts web-search query syntax (`"phrase"`, `or`, `-word`, `word*`) into safe SQLite FTS5 `MATCH` expressions. See [[divining]] and [[Searching the log]].
 
 ## Worktree
 

@@ -24,9 +24,8 @@ use egregore_divining_domain::{
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_server::{
-    StoreHandle, attention_log_reader_client, rank_weight_proposer_client, rpc_get_spec, rpc_get_thread,
-    rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_revise_spec, rpc_set_reaction, rpc_submit_verdict,
-    spawn_divining_uds_server,
+    StoreHandle, rpc_get_spec, rpc_get_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_revise_spec,
+    rpc_set_reaction, rpc_submit_verdict, spawn_divining_uds_server,
 };
 use egregore_divining_store::DiviningStore;
 use egregore_factory_graph::{GraphRegistry, rpc_all_graph_snapshots, spawn_factory_uds_server};
@@ -61,12 +60,10 @@ use crate::wiring::{daemon_config_path, now_epoch_secs};
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
 const FEED_EVERY: Duration = Duration::from_secs(2);
-/// How often the daemon runs `oneironautics` dreaming against the in-process `divining` handle.
-const DREAM_EVERY: Duration = Duration::from_secs(300);
+/// How often the daemon learns feed weights from the attention log.
+const LEARN_EVERY: Duration = Duration::from_secs(300);
 /// How often the daemon prunes the attention log.
 const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long high-frequency attention rows (impressions, skips, and dwell samples) are kept.
-const ATTENTION_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 
 /// Socket paths hosted by [`DaemonRpcHost`].
 #[derive(Debug, Clone)]
@@ -101,8 +98,8 @@ impl RpcSockets {
 /// A pillar's answer to the interface, or why it could not give one, as the interface shows it.
 type Answer<T> = std::result::Result<T, String>;
 
-/// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, `factory.sock`,
-/// and optionally `oneironautics.sock` plus the periodic dreaming loop.
+/// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, and `factory.sock`,
+/// plus the board's timed work.
 pub(crate) struct DaemonRpcHost {
     sockets: RpcSockets,
     stop: Option<oneshot::Sender<()>>,
@@ -119,26 +116,16 @@ impl DaemonRpcHost {
     /// Returns database, config, or I/O errors if any store or socket cannot be started.
     pub(crate) fn start(
         db_path: &Path,
-        memory_db: Option<&Path>,
         bridge: Option<OperatorBridge>,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
-        let memory = memory_db.map(MemoryService::at).transpose()?;
         let sockets = RpcSockets::in_runtime_dir()?;
         let divining = StoreHandle::spawn(DiviningStore::open(db_path)?);
         let bridge = bridge.map(|bridge| BridgeThread::start(bridge, divining.clone(), Arc::clone(log))).transpose()?;
         let (board_sockets, mint_requests) = agent_sockets::channel();
-        let host = RpcThread {
-            sockets: sockets.clone(),
-            divining,
-            swarm,
-            graphs,
-            memory,
-            mint_requests,
-            log: Arc::clone(log),
-        };
+        let host = RpcThread { sockets: sockets.clone(), divining, swarm, graphs, mint_requests, log: Arc::clone(log) };
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
         let join = thread::Builder::new()
@@ -181,7 +168,6 @@ struct RpcThread {
     divining: StoreHandle,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
-    memory: Option<MemoryService>,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -198,10 +184,9 @@ impl RpcThread {
             }
         };
         LocalSet::new().block_on(&rt, async move {
-            let memory_db = self.memory.as_ref().map(|memory| memory.db.clone());
-            let workers = Workers::spawn(&self.divining, &self.swarm, self.mint_requests, &self.log, memory_db);
+            let workers = Workers::spawn(&self.divining, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
-            let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs, self.memory.as_ref());
+            let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
             if bound.is_ok() {
                 drop(ready.send(Ok(())));
                 drop(stop.await);
@@ -213,24 +198,6 @@ impl RpcThread {
                 drop(ready.send(Err(err)));
             }
         });
-    }
-}
-
-/// Where `oneironautics` keeps `memory.db` and serves it.
-struct MemoryService {
-    db: PathBuf,
-    socket: PathBuf,
-}
-
-impl MemoryService {
-    fn at(db: &Path) -> Result<Self> {
-        Ok(Self { db: db.to_path_buf(), socket: runtime_socket_path("oneironautics")? })
-    }
-
-    fn serve(&self) -> Result<UdsServerHandle> {
-        oneironautics::server::MemoryHandle::spawn(&self.db, Box::new(oneironautics::mask::BetterleaksMasker::new()))
-            .and_then(|handle| oneironautics::server::spawn_oneironautics_uds_server(&self.socket, handle))
-            .map_err(|err| Error::Config(format!("failed to start oneironautics: {err}")))
     }
 }
 
@@ -247,14 +214,10 @@ impl Servers {
         divining: StoreHandle,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
-        memory: Option<&MemoryService>,
     ) -> Result<()> {
         self.0.push(spawn_divining_uds_server(&sockets.divining, divining)?);
         self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm)?);
         self.0.push(spawn_factory_uds_server(&sockets.factory, graphs)?);
-        if let Some(memory) = memory {
-            self.0.push(memory.serve()?);
-        }
         Ok(())
     }
 
@@ -280,12 +243,12 @@ impl Workers {
         swarm: &SwarmHandle,
         mint_requests: UnboundedReceiver<MintRequest>,
         log: &Arc<FaceLog>,
-        memory_db: Option<PathBuf>,
     ) -> Self {
         let daemon_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
         let terminals = &swarm.list_terminals;
         let mut workers = Self::default();
         workers.abortable.push(tokio::task::spawn_local(prune_attention(divining.clone(), Arc::clone(log))));
+        workers.abortable.push(tokio::task::spawn_local(learn_from_attention(divining.clone(), Arc::clone(log))));
         workers.spawn_stoppable(|stopped| {
             serve_agent_sockets(divining.clone(), Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
         });
@@ -296,9 +259,6 @@ impl Workers {
         )));
         let writer = ApprovalWriter::new(divining.clone(), Arc::clone(terminals), daemon_log);
         workers.spawn_stoppable(|stopped| writer.run(stopped));
-        if let Some(memory_db) = memory_db {
-            workers.abortable.push(tokio::task::spawn_local(dream(memory_db, divining.clone())));
-        }
         workers
     }
 
@@ -339,16 +299,16 @@ async fn deliver_news(divining: StoreHandle, swarm: SwarmHandle, log: Arc<dyn Da
     }
 }
 
-/// Runs `oneironautics` dreaming against the board every [`DREAM_EVERY`].
-async fn dream(memory_db: PathBuf, divining: StoreHandle) {
-    let reader = attention_log_reader_client(divining.clone());
-    let proposer = rank_weight_proposer_client(divining);
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + DREAM_EVERY, DREAM_EVERY);
+/// Proposes feed weights learned from the operator's attention every [`LEARN_EVERY`].
+async fn learn_from_attention(store: StoreHandle, log: Arc<FaceLog>) {
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + LEARN_EVERY, LEARN_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        let opts = oneironautics::dream::DreamOptions::for_epoch(now_epoch_secs());
-        drop(oneironautics::dream::run_dream_cycle(&memory_db, &reader, &proposer, &opts).await);
+        if let Err(error) = store.learn_from_attention(now_epoch_secs()).await {
+            // A log that cannot record has nowhere left to report to.
+            drop(log.record(&DaemonEvent::CallFailed { repo: None, call: "learn from attention", error: &error }));
+        }
     }
 }
 
@@ -358,8 +318,7 @@ async fn prune_attention(store: StoreHandle, log: Arc<FaceLog>) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        let cutoff = now_epoch_secs().saturating_sub(ATTENTION_RETENTION_SECS);
-        if let Err(error) = store.prune_high_frequency_attention(cutoff).await {
+        if let Err(error) = store.prune_high_frequency_attention(now_epoch_secs()).await {
             // A log that cannot record has nowhere left to report to.
             drop(log.record(&DaemonEvent::CallFailed { repo: None, call: "prune the attention log", error: &error }));
         }

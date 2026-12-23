@@ -355,8 +355,8 @@ fn a_weight_proposal_is_pending_until_the_operator_rules_on_it() -> TestResult {
     let desk = Desk::new("proposals")?;
     let none = desk.divine(&["proposals", "list"])?;
     let store = desk.store()?;
-    let kept = store.propose_weights("oneironautics", &RankWeights::default(), "opens", Seq::new(3), 10)?;
-    let dropped = store.propose_weights("oneironautics", &RankWeights::default(), "skips", Seq::new(4), 20)?;
+    let kept = store.propose_weights("divining", &RankWeights::default(), "opens", Seq::new(3), 10)?;
+    let dropped = store.propose_weights("divining", &RankWeights::default(), "skips", Seq::new(4), 20)?;
 
     // Execute
     let approved = desk.divine(&["proposals", "approve", &kept.id])?;
@@ -366,7 +366,7 @@ fn a_weight_proposal_is_pending_until_the_operator_rules_on_it() -> TestResult {
     // Assert
     assert_eq!(none, "No proposals.");
     assert_eq!(approved, format!("Proposal {} approved.", kept.id));
-    assert_eq!(pending, format!("{} [pending] by oneironautics (seq 4) skips", dropped.id));
+    assert_eq!(pending, format!("{} [pending] by divining (seq 4) skips", dropped.id));
     assert_eq!(rejected, format!("Proposal {} rejected.", dropped.id));
     Ok(())
 }

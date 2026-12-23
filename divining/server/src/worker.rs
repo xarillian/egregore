@@ -6,9 +6,9 @@ use std::thread;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, AuthorRole, Board, EngagementEvent, Message, NewEngagementEvent, NewQuestion,
-    NewReply, NewSpec, NewThread, NewVerdict, ProposalDecision, Question, RankWeights, ReactionKind, ReactionTarget,
-    SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
+    AttachmentId, AttachmentVerdict, AuthorRole, Board, Message, NewEngagementEvent, NewQuestion, NewReply, NewSpec,
+    NewThread, NewVerdict, ProposalDecision, Question, ReactionKind, ReactionTarget, SpecRecord, ThreadDetail,
+    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
 };
 use egregore_divining_rank::{RankedThread, rank};
 use egregore_divining_store::DiviningStore;
@@ -284,14 +284,13 @@ impl StoreHandle {
         self.run(move |store| store.set_bridge_cursor(&bridge, &channel, &cursor)).await
     }
 
-    /// Deletes high-frequency attention rows older than `older_than_epoch_secs` that every consumer has read, and
-    /// returns how many it deleted.
+    /// Deletes high-frequency attention rows that are past their retention, and returns how many it deleted.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn prune_high_frequency_attention(&self, older_than_epoch_secs: u64) -> Result<usize> {
-        self.run(move |store| store.prune_high_frequency_attention(older_than_epoch_secs)).await
+    pub async fn prune_high_frequency_attention(&self, now_epoch_secs: u64) -> Result<usize> {
+        self.run(move |store| store.prune_high_frequency_attention(now_epoch_secs)).await
     }
 
     /// Returns the ranked feed for `board_id` and `filter`.
@@ -332,47 +331,13 @@ impl StoreHandle {
         self.run(move |store| store.record_engagement(&events)).await
     }
 
-    /// Reads engagement events after `cursor`.
+    /// Proposes weights learned from the recent attention log, if there is anything new to learn.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn read_attention_since(&self, cursor: Cursor, limit: u32) -> Result<Vec<EngagementEvent>> {
-        self.run(move |store| store.read_attention_since(cursor, limit)).await
-    }
-
-    /// Acknowledges attention log consumption up to `seq` for `consumer`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn ack_attention(&self, consumer: String, seq: Seq, updated_at: u64) -> Result<()> {
-        self.run(move |store| store.ack_attention_checkpoint(&consumer, seq, updated_at)).await
-    }
-
-    /// Returns the currently active rank weights.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn active_weights(&self) -> Result<RankWeights> {
-        self.run(|store| store.active_weights().map(|active| active.weights)).await
-    }
-
-    /// Submits a pending rank weight proposal without mutating active weights.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid weights or SQLite failure.
-    pub async fn propose_weights(
-        &self,
-        proposer_id: String,
-        weights: RankWeights,
-        rationale: String,
-        based_on_seq: Seq,
-        created_at: u64,
-    ) -> Result<WeightProposal> {
-        self.run(move |store| store.propose_weights(&proposer_id, &weights, &rationale, based_on_seq, created_at)).await
+    pub async fn learn_from_attention(&self, now_epoch_secs: u64) -> Result<Option<WeightProposal>> {
+        self.run(move |store| store.learn_from_attention(now_epoch_secs)).await
     }
 
     /// Lists all weight proposals.

@@ -25,9 +25,7 @@ pub mod usage_limit;
 pub mod wire;
 pub mod xdg;
 
-pub use egregore_contracts_gen::{
-    common_capnp, divining_capnp, factory_capnp, ipc_capnp, oneironautics_capnp, swarm_capnp,
-};
+pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, swarm_capnp};
 pub use email::{DigestEmail, EmailSender};
 pub use error::{Error, Result};
 pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure};

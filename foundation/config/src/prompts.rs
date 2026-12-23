@@ -247,13 +247,7 @@ pub const PROMPTS: &[Prompt] = &[
         "oneironautics/src/prompts/MEMORY_INSTRUCTIONS.md",
         Reader::MemorySessions,
         "The `memory context` hook runs at session start",
-        "Explains how to query the memory log and save notes"
-    ),
-    prompt!(
-        "oneironautics/src/prompts/NOTES_PREAMBLE.md",
-        Reader::MemorySessions,
-        "After the memory instructions, when there are notes to show",
-        "Warns that earlier notes may be out of date"
+        "Explains how to search the memory log"
     ),
     prompt!(
         "factory/classify/src/prompts/classify_prompt.md",

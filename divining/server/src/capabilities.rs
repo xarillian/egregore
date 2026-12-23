@@ -7,7 +7,7 @@ use capnp::capability::Rc;
 use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::ids::{BoardId, Cursor, MessageId, ThreadId};
+use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, NewQuestion, NewReply, NewThread, NewVerdict,
@@ -19,9 +19,9 @@ use egregore_ipc::uds::PrivateUnixListener;
 
 use crate::wire::{
     from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, list_len, read_board_scope,
-    read_new_engagement, read_new_spec, read_new_thread_request, read_rank_weights, read_texts, text_str, write_board,
-    write_detail, write_engagement, write_event, write_list, write_message, write_proposal, write_question,
-    write_rank_weights, write_ranked, write_spec, write_summary, write_verdict,
+    read_new_engagement, read_new_spec, read_new_thread_request, read_texts, text_str, write_board, write_detail,
+    write_event, write_list, write_message, write_proposal, write_question, write_ranked, write_spec, write_summary,
+    write_verdict,
 };
 use crate::worker::StoreHandle;
 
@@ -95,18 +95,6 @@ pub fn feed_viewer_client(handle: StoreHandle) -> dc::feed_viewer::Client {
     capnp_rpc::new_client(FeedViewerServer { handle })
 }
 
-/// Builds a read-only `AttentionLogReader` capability backed by `handle`.
-#[must_use]
-pub fn attention_log_reader_client(handle: StoreHandle) -> dc::attention_log_reader::Client {
-    capnp_rpc::new_client(AttentionLogReaderServer { handle })
-}
-
-/// Builds a `RankWeightProposer` capability (pending proposals only, never mutating active weights).
-#[must_use]
-pub fn rank_weight_proposer_client(handle: StoreHandle) -> dc::rank_weight_proposer::Client {
-    capnp_rpc::new_client(RankWeightProposerServer { handle })
-}
-
 /// Binds an owner-only Unix domain socket at `socket_path` serving `DiviningService`.
 ///
 /// # Errors
@@ -165,8 +153,8 @@ impl BoardIdentity {
 }
 
 /// The `DiviningService` behind an agent's own socket. It acts only as its identity, and a servitor reads only what it
-/// started. It grants none of the operator's capabilities, so an agent cannot record engagement, read attention, or
-/// propose weights.
+/// started. It grants none of the operator's capabilities, so an agent cannot record engagement or resolve weight
+/// proposals.
 struct AgentServiceServer {
     handle: StoreHandle,
     identity: BoardIdentity,
@@ -226,22 +214,6 @@ impl dc::divining_service::Server for AgentServiceServer {
         _results: dc::divining_service::FeedViewerResults,
     ) -> capnp::Result<()> {
         Err(Self::refuse("FeedViewer"))
-    }
-
-    async fn attention_log_reader(
-        self: Rc<Self>,
-        _params: dc::divining_service::AttentionLogReaderParams,
-        _results: dc::divining_service::AttentionLogReaderResults,
-    ) -> capnp::Result<()> {
-        Err(Self::refuse("AttentionLogReader"))
-    }
-
-    async fn rank_weight_proposer(
-        self: Rc<Self>,
-        _params: dc::divining_service::RankWeightProposerParams,
-        _results: dc::divining_service::RankWeightProposerResults,
-    ) -> capnp::Result<()> {
-        Err(Self::refuse("RankWeightProposer"))
     }
 }
 
@@ -308,24 +280,6 @@ impl dc::divining_service::Server for DiviningServiceServer {
         mut results: dc::divining_service::FeedViewerResults,
     ) -> capnp::Result<()> {
         results.get().set_viewer(feed_viewer_client(self.handle.clone()));
-        Ok(())
-    }
-
-    async fn attention_log_reader(
-        self: Rc<Self>,
-        _params: dc::divining_service::AttentionLogReaderParams,
-        mut results: dc::divining_service::AttentionLogReaderResults,
-    ) -> capnp::Result<()> {
-        results.get().set_reader(attention_log_reader_client(self.handle.clone()));
-        Ok(())
-    }
-
-    async fn rank_weight_proposer(
-        self: Rc<Self>,
-        _params: dc::divining_service::RankWeightProposerParams,
-        mut results: dc::divining_service::RankWeightProposerResults,
-    ) -> capnp::Result<()> {
-        results.get().set_proposer(rank_weight_proposer_client(self.handle.clone()));
         Ok(())
     }
 }
@@ -951,87 +905,6 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let mut res = results.get();
         write_spec(res.reborrow().init_spec(), &spec);
         write_verdict(res.init_resolved(), &resolved);
-        Ok(())
-    }
-}
-
-struct AttentionLogReaderServer {
-    handle: StoreHandle,
-}
-
-impl dc::attention_log_reader::Server for AttentionLogReaderServer {
-    async fn read_since(
-        self: Rc<Self>,
-        params: dc::attention_log_reader::ReadSinceParams,
-        mut results: dc::attention_log_reader::ReadSinceResults,
-    ) -> capnp::Result<()> {
-        let p = params.get()?;
-        let cursor: Cursor = read_cursor(p.get_cursor()?);
-        let events = self.handle.read_attention_since(cursor, p.get_limit()).await?;
-        write_list(results.get().init_events(list_len(&events)), &events, write_engagement);
-        Ok(())
-    }
-
-    async fn ack_checkpoint(
-        self: Rc<Self>,
-        params: dc::attention_log_reader::AckCheckpointParams,
-        _results: dc::attention_log_reader::AckCheckpointResults,
-    ) -> capnp::Result<()> {
-        let p = params.get()?;
-        let consumer = text_str(p.get_consumer()?)?.to_owned();
-        let seq = read_seq(p.get_seq()?);
-        self.handle.ack_attention(consumer, seq, 0).await?;
-        Ok(())
-    }
-
-    async fn get_thread_metadata(
-        self: Rc<Self>,
-        params: dc::attention_log_reader::GetThreadMetadataParams,
-        mut results: dc::attention_log_reader::GetThreadMetadataResults,
-    ) -> capnp::Result<()> {
-        let tid = read_thread_id(params.get()?.get_thread_id()?)?;
-        let summary = self
-            .handle
-            .get_thread_summary(tid.clone())
-            .await?
-            .ok_or_else(|| capnp::Error::from(Error::Validation(format!("thread `{tid}` was not found"))))?;
-        write_summary(results.get().init_summary(), &summary);
-        Ok(())
-    }
-}
-
-struct RankWeightProposerServer {
-    handle: StoreHandle,
-}
-
-impl dc::rank_weight_proposer::Server for RankWeightProposerServer {
-    async fn active_weights(
-        self: Rc<Self>,
-        _params: dc::rank_weight_proposer::ActiveWeightsParams,
-        mut results: dc::rank_weight_proposer::ActiveWeightsResults,
-    ) -> capnp::Result<()> {
-        let weights = self.handle.active_weights().await?;
-        write_rank_weights(results.get().init_weights(), &weights);
-        Ok(())
-    }
-
-    async fn propose_weights(
-        self: Rc<Self>,
-        params: dc::rank_weight_proposer::ProposeWeightsParams,
-        mut results: dc::rank_weight_proposer::ProposeWeightsResults,
-    ) -> capnp::Result<()> {
-        let p = params.get()?;
-        let proposal = self
-            .handle
-            .propose_weights(
-                text_str(p.get_proposer_id()?)?.to_owned(),
-                read_rank_weights(p.get_weights()?),
-                text_str(p.get_rationale()?)?.to_owned(),
-                read_seq(p.get_based_on_seq()?),
-                p.get_created_at(),
-            )
-            .await?;
-        write_proposal(results.get().init_proposal(), &proposal);
         Ok(())
     }
 }
