@@ -14,6 +14,10 @@ use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use super::types::*;
 use super::*;
 
+/// How every App installation token starts. A daemon hands one to the commands that run beside it, and GitHub refuses it
+/// on `GET /user`.
+const INSTALLATION_TOKEN_PREFIX: &str = "ghs_";
+
 impl CodeForge for GitHubAdapter {
     fn repo_id(&self) -> &RepoId {
         &self.repo
@@ -22,6 +26,10 @@ impl CodeForge for GitHubAdapter {
     fn authenticated_actor(&self) -> Result<AuthenticatedActor> {
         match &self.auth {
             GitHubAuth::App(provider) => Ok(AuthenticatedActor { login: provider.bot_login()?, is_bot: true }),
+            GitHubAuth::Static(token) if token.starts_with(INSTALLATION_TOKEN_PREFIX) => {
+                let data: GraphQlViewerData = self.graphql("query { viewer { login } }", &serde_json::json!({}))?;
+                Ok(AuthenticatedActor { login: data.viewer.login, is_bot: true })
+            }
             GitHubAuth::Static(_) => {
                 let user: RestAuthenticatedUser = self.rest_get("/user")?;
                 Ok(AuthenticatedActor { login: user.login, is_bot: user.kind.eq_ignore_ascii_case("Bot") })

@@ -9,10 +9,9 @@ use egregore_contracts::wire::{
 };
 pub(crate) use egregore_contracts::wire::{read_rank_weights, write_rank_weights};
 use egregore_divining_domain::{
-    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board, EngagementEvent,
-    EngagementKind, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread, ProposalStatus, ReactionKind,
-    SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
-    WeightProposal,
+    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board, EngagementKind,
+    Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread, ProposalStatus, ReactionKind, SpecRecord,
+    ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WeightProposal,
 };
 use egregore_divining_rank::RankedThread;
 
@@ -281,31 +280,6 @@ pub(crate) fn read_proposal(r: dc::weight_proposal::Reader<'_>) -> Result<Weight
         status: from_capnp_proposal_status(r.get_status().map_err(|e| Error::Ipc(e.to_string()))?),
         created_at: r.get_created_at(),
         resolved_at: r.get_has_resolved_at().then_some(r.get_resolved_at()),
-    })
-}
-
-pub(crate) fn write_engagement(mut b: dc::engagement_event::Builder<'_>, ev: &EngagementEvent) {
-    write_seq(b.reborrow().init_seq(), ev.seq);
-    b.set_kind(to_capnp_engagement_kind(ev.kind));
-    b.set_thread_id(ev.thread_id.as_ref().map_or("", ThreadId::as_str));
-    b.set_board_id(ev.board_id.as_ref().map_or("", BoardId::as_str));
-    b.set_dwell_ms(ev.dwell_ms);
-    b.set_metadata_json(&ev.metadata_json);
-    b.set_created_at(ev.created_at);
-}
-
-#[cfg(test)]
-pub(crate) fn read_engagement(r: dc::engagement_event::Reader<'_>) -> Result<EngagementEvent> {
-    let tid_raw = text_str(r.get_thread_id()?)?;
-    let bid_raw = text_str(r.get_board_id()?)?;
-    Ok(EngagementEvent {
-        seq: read_seq(r.get_seq()?),
-        kind: from_capnp_engagement_kind(r.get_kind().map_err(|e| Error::Ipc(e.to_string()))?),
-        thread_id: (!tid_raw.is_empty()).then(|| ThreadId::parse(tid_raw)).transpose()?,
-        board_id: (!bid_raw.is_empty()).then(|| BoardId::parse(bid_raw)).transpose()?,
-        dwell_ms: r.get_dwell_ms(),
-        metadata_json: text_str(r.get_metadata_json()?)?.to_owned(),
-        created_at: r.get_created_at(),
     })
 }
 

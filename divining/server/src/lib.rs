@@ -8,9 +8,8 @@ mod wire;
 mod worker;
 
 pub use capabilities::{
-    BoardIdentity, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
-    board_reader_client, feed_viewer_client, rank_weight_proposer_client, service_client, spawn_agent_uds_server,
-    spawn_divining_uds_server, thread_subscription_client,
+    BoardIdentity, ThreadScope, VerdictPermission, board_poster_client, board_reader_client, feed_viewer_client,
+    service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
 };
 pub use client::{
     rpc_ack_events, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals, rpc_list_threads,
@@ -29,10 +28,11 @@ mod tests {
     use capnp::capability::Rc;
     use egregore_contracts::divining_capnp as dc;
     use egregore_contracts::ids::{BoardId, Cursor, Seq};
-    use egregore_contracts::wire::{read_seq, write_cursor, write_seq};
+    use egregore_contracts::wire::write_cursor;
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RankWeights, RequestedFile,
-        ThreadEvent, ThreadFilter, Urgency, VerdictKind,
+        AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewThread,
+        NewVerdict, ProposalDecision, ProposalStatus, RankWeights, RequestedFile, ThreadEvent, ThreadFilter, Urgency,
+        VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
     use egregore_ipc::rpc::{connect_duplex, connect_uds};
@@ -40,14 +40,11 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{
-        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
-        feed_viewer_client, rank_weight_proposer_client, rpc_get_thread, rpc_list_threads, rpc_post_thread,
-        rpc_ranked_feed, rpc_set_tags, rpc_submit_verdict, spawn_agent_uds_server, spawn_divining_uds_server,
-        thread_subscription_client,
+        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, board_poster_client, rpc_get_thread,
+        rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_set_tags, rpc_submit_verdict, service_client,
+        spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
     };
-    use crate::wire::{
-        read_engagement, read_event, read_proposal, read_rank_weights, write_new_thread_request, write_rank_weights,
-    };
+    use crate::wire::{read_event, write_new_thread_request};
 
     struct RecordingSink {
         events: StdRc<RefCell<Vec<ThreadEvent>>>,
@@ -465,98 +462,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn attention_reader_and_weight_proposer_respect_capability_boundaries() {
+    async fn engagement_the_interface_records_becomes_a_proposal_the_operator_can_approve() {
         // Setup
-        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
-        let local = LocalSet::new();
+        let store = DiviningStore::open_in_memory().expect("store");
+        let default_boost = store.active_weights().expect("weights").weights.open_boost;
+        let handle = StoreHandle::spawn(store);
+        let opened = NewEngagementEvent {
+            kind: EngagementKind::ThreadOpened,
+            thread_id: None,
+            board_id: None,
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at: 500,
+        };
 
         // Execute
-        let (event_count, active_before, active_after, proposal_status) = local
+        let (proposals, resolved) = LocalSet::new()
             .run_until(async {
-                let viewer = feed_viewer_client(handle.clone());
-                let reader = attention_log_reader_client(handle.clone());
-                let proposer = rank_weight_proposer_client(handle.clone());
-
-                let mut rec = viewer.record_engagement_request();
-                let mut ev = rec.get().init_events(1);
-                ev.reborrow().get(0).set_kind(dc::EngagementKind::ThreadOpened);
-                ev.reborrow().get(0).set_metadata_json("{}");
-                ev.reborrow().get(0).set_created_at(500);
-                let last_seq =
-                    read_seq(rec.send().promise.await.expect("record").get().expect("r").get_last_seq().expect("s"));
-
-                let mut read_req = reader.read_since_request();
-                write_cursor(read_req.get().init_cursor(), Cursor::START);
-                read_req.get().set_limit(10);
-                let read_resp = read_req.send().promise.await.expect("read");
-                let mut events = Vec::new();
-                for item in read_resp.get().expect("r").get_events().expect("e") {
-                    events.push(read_engagement(item).expect("ev"));
-                }
-
-                let mut ack = reader.ack_checkpoint_request();
-                ack.get().set_consumer("oneironautics");
-                write_seq(ack.get().init_seq(), last_seq);
-                ack.send().promise.await.expect("ack");
-
-                let mut prop_req = proposer.propose_weights_request();
-                prop_req.get().set_proposer_id("oneironautics");
-                write_rank_weights(
-                    prop_req.get().init_weights(),
-                    &RankWeights { urgency_urgent: 88.0, ..RankWeights::default() },
-                );
-                prop_req.get().set_rationale("test");
-                write_seq(prop_req.get().init_based_on_seq(), last_seq);
-                prop_req.get().set_created_at(600);
-                let proposed = read_proposal(
-                    prop_req.send().promise.await.expect("propose").get().expect("r").get_proposal().expect("p"),
-                )
-                .expect("proposal");
-
-                let before = read_rank_weights(
-                    proposer
-                        .active_weights_request()
-                        .send()
-                        .promise
-                        .await
-                        .expect("w1")
-                        .get()
-                        .expect("r")
-                        .get_weights()
-                        .expect("w"),
-                );
-
-                let mut resolve = viewer.resolve_proposal_request();
-                resolve.get().set_proposal_id(&proposed.id);
-                resolve.get().set_approve(true);
-                resolve.get().set_resolved_at(650);
-                let resolved = read_proposal(
-                    resolve.send().promise.await.expect("resolve").get().expect("r").get_proposal().expect("p"),
-                )
-                .expect("resolved");
-
-                let after = read_rank_weights(
-                    proposer
-                        .active_weights_request()
-                        .send()
-                        .promise
-                        .await
-                        .expect("w2")
-                        .get()
-                        .expect("r")
-                        .get_weights()
-                        .expect("w"),
-                );
-
-                (events.len(), before.urgency_urgent, after.urgency_urgent, resolved.status)
+                let service = service_client(handle.clone());
+                super::rpc_record_engagement(&service, &vec![opened; 5]).await.expect("record");
+                let learned = handle.learn_from_attention(600).await.expect("learn").expect("a proposal");
+                let proposals = super::rpc_list_proposals(&service).await.expect("list");
+                let resolved = super::rpc_resolve_proposal(&service, &learned.id, ProposalDecision::Approve, 650).await;
+                (proposals, resolved.expect("approve"))
             })
             .await;
 
         // Assert
-        assert_eq!(event_count, 1);
-        assert_eq!(active_before, 75.0);
-        assert_eq!(active_after, 88.0);
-        assert_eq!(proposal_status, egregore_divining_domain::ProposalStatus::Approved);
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(resolved.status, ProposalStatus::Approved);
+        assert!(resolved.weights.open_boost > default_boost);
     }
 
     #[tokio::test]
@@ -564,7 +499,9 @@ mod tests {
         // Setup
         let dir = temp_socket_dir("full-client");
         let sock = dir.join("divining.sock");
-        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let store = DiviningStore::open_in_memory().expect("store");
+        store.propose_weights("divining", &RankWeights::default(), "nudge", Seq::new(1), 10_000).expect("propose");
+        let handle = StoreHandle::spawn(store);
         let local = LocalSet::new();
 
         // Execute
@@ -679,33 +616,10 @@ mod tests {
                 .await
                 .expect("revise");
 
-                let proposer = service
-                    .rank_weight_proposer_request()
-                    .send()
-                    .promise
-                    .await
-                    .expect("p")
-                    .get()
-                    .expect("g")
-                    .get_proposer()
-                    .expect("pr");
-                let mut prop_req = proposer.propose_weights_request();
-                prop_req.get().set_proposer_id("oneironautics");
-                write_rank_weights(
-                    prop_req.get().init_weights(),
-                    &RankWeights { urgency_urgent: 91.0, ..RankWeights::default() },
-                );
-                prop_req.get().set_rationale("nudge");
-                write_seq(prop_req.get().init_based_on_seq(), Seq::new(1));
-                prop_req.get().set_created_at(10_070);
-                let prop = read_proposal(
-                    prop_req.send().promise.await.expect("prop").get().expect("r").get_proposal().expect("p"),
-                )
-                .expect("proposal");
                 let proposals_before = super::rpc_list_proposals(&service).await.expect("list prop");
                 let _resolved = super::rpc_resolve_proposal(
                     &service,
-                    &prop.id,
+                    &proposals_before[0].id,
                     egregore_divining_domain::ProposalDecision::Reject,
                     10_080,
                 )

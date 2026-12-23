@@ -2,5 +2,5 @@
 set -eu
 
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo run --package egregore --quiet -- diagnose --pillar-dag
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo run --package egregore --locked --quiet -- diagnose --pillar-dag

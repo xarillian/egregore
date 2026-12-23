@@ -365,7 +365,7 @@ impl GitHubAdapter {
         let response = self.send_authorized(|token| {
             with_github_headers(self.agent.post(&self.graphql_url), token).send_json(&payload).transport()
         })?;
-        let envelope: crate::http::GraphQlEnvelope<Resp> =
+        let envelope: crate::http::GraphQlEnvelope =
             crate::http::read_json_response("POST", &self.graphql_url, response)?;
         envelope.into_data("GraphQL", Error::Forge)
     }

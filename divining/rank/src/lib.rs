@@ -1,11 +1,15 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Pure heuristic feed ranker for `divining`.
+//! Pure heuristic feed ranker for `divining`, and how it learns its weights from the operator's attention.
+
+mod learning;
 
 use std::collections::BTreeMap;
 
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_divining_domain::{EngagementKind, RankWeights, ThreadSummary, Urgency};
+
+pub use crate::learning::{LearnedWeights, learn_weights};
 
 /// Two-variant flag replacing `bool` fields on [`ThreadSnapshot`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
