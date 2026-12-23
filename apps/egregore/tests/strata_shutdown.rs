@@ -3,16 +3,17 @@
 //! shutdown short.
 
 mod isolated;
+mod processes;
 
 use std::fs;
-use std::io::{self, Read as _, Write as _};
-use std::net::TcpListener;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use egregore_test_support::write_executable;
+use processes::{serving_strata, signal, wait_for_exit, wait_until};
 
 const MODEL: &str = "local/qwen";
 
@@ -87,25 +88,6 @@ impl Drop for ScratchDir {
     }
 }
 
-/// Answers every request with a `/v1/models` listing that serves `MODEL`, as a running Strata server does.
-fn serving_strata() -> io::Result<String> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let base_url = format!("http://{}", listener.local_addr()?);
-    thread::spawn(move || {
-        for mut stream in listener.incoming().filter_map(Result::ok) {
-            let mut request = [0_u8; 4096];
-            drop(stream.read(&mut request));
-            let body = r#"{"data":[{"id":"qwen"}]}"#;
-            drop(write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            ));
-        }
-    });
-    Ok(base_url)
-}
-
 fn start_daemon(dir: &Path, base_url: &str, mode: &str) -> io::Result<Child> {
     let stop = dir.join("bin/stop.sh");
     let config = format!(
@@ -127,31 +109,6 @@ fn start_daemon(dir: &Path, base_url: &str, mode: &str) -> io::Result<Child> {
         .spawn()
 }
 
-fn wait_until(deadline: Duration, done: impl Fn() -> bool) -> bool {
-    let until = Instant::now() + deadline;
-    while !done() && Instant::now() < until {
-        thread::sleep(Duration::from_millis(50));
-    }
-    done()
-}
-
-fn wait_for_exit(child: &mut Child, deadline: Duration) -> io::Result<Option<ExitStatus>> {
-    let until = Instant::now() + deadline;
-    while Instant::now() < until {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    child.kill()?;
-    Ok(None)
-}
-
-fn signal(daemon: &Child, name: &str) -> io::Result<()> {
-    let sent = Command::new("kill").arg(format!("-{name}")).arg(daemon.id().to_string()).status()?;
-    sent.success().then_some(()).ok_or_else(|| io::Error::other(format!("kill -{name} failed")))
-}
-
 /// Returns whether `daemon` is still running after `after`.
 fn still_running(daemon: &mut Child, after: Duration) -> io::Result<bool> {
     thread::sleep(after);
@@ -163,11 +120,11 @@ fn the_daemon_stops_a_server_unused_for_its_idle_minutes_at_startup_and_the_one_
     // Setup
     let dir = ScratchDir::new("strata-shutdown").expect("scratch");
     dir.write_fakes("").expect("fakes");
-    let base_url = serving_strata().expect("strata");
+    let strata = serving_strata().expect("strata");
     dir.mark_started(31).expect("marker");
 
     // Execute
-    let mut daemon = start_daemon(&dir.0, &base_url, "--foreground").expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &strata.base_url(), "--foreground").expect("daemon");
     let stopped_at_startup = wait_until(Duration::from_secs(20), || dir.stop_calls() == 1 && !dir.marked_started());
     dir.mark_started(0).expect("marker");
     signal(&daemon, "TERM").expect("SIGTERM");
@@ -184,11 +141,11 @@ fn a_once_run_leaves_a_server_used_within_its_idle_minutes() {
     // Setup
     let dir = ScratchDir::new("strata-once-recent").expect("scratch");
     dir.write_fakes("").expect("fakes");
-    let base_url = serving_strata().expect("strata");
+    let strata = serving_strata().expect("strata");
     dir.mark_started(29).expect("marker");
 
     // Execute
-    let mut daemon = start_daemon(&dir.0, &base_url, "--once").expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &strata.base_url(), "--once").expect("daemon");
     let exit = wait_for_exit(&mut daemon, Duration::from_secs(20)).expect("wait");
 
     // Assert
@@ -202,11 +159,11 @@ fn a_once_run_stops_a_server_unused_for_its_idle_minutes() {
     // Setup
     let dir = ScratchDir::new("strata-once-idle").expect("scratch");
     dir.write_fakes("").expect("fakes");
-    let base_url = serving_strata().expect("strata");
+    let strata = serving_strata().expect("strata");
     dir.mark_started(31).expect("marker");
 
     // Execute
-    let mut daemon = start_daemon(&dir.0, &base_url, "--once").expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &strata.base_url(), "--once").expect("daemon");
     let exit = wait_for_exit(&mut daemon, Duration::from_secs(20)).expect("wait");
 
     // Assert
@@ -222,9 +179,9 @@ fn only_a_second_sigint_ends_a_daemon_stuck_stopping_its_server() {
     let hold = dir.0.join("hold");
     fs::write(&hold, "").expect("hold");
     dir.write_fakes(&format!("while [ -e '{}' ]; do sleep 0.1; done", hold.display())).expect("fakes");
-    let base_url = serving_strata().expect("strata");
+    let strata = serving_strata().expect("strata");
     dir.mark_started(0).expect("marker");
-    let mut daemon = start_daemon(&dir.0, &base_url, "--foreground").expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &strata.base_url(), "--foreground").expect("daemon");
     assert!(wait_until(Duration::from_secs(20), || dir.asked_hc()), "the daemon starts");
 
     // Execute

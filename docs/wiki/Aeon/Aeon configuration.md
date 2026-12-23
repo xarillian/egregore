@@ -26,7 +26,7 @@ daytime_slots = 1
 nighttime_slots = 1
 ```
 
-`[aeon]` turns the aeon on and holds `effort` and `watch_minutes`, the interval between the daemon's watch prompts to the aeon (see [[Aeon]]). It also holds two settings for the [[Daemon interface]]: `show`, the pane bare `egregore` focuses (`daemon` by default, or `aeon`), and `interface_mode` (`auto` by default, `day`, or `night`). The review passes and the thorough priorities describe how a repository's work is reviewed, so each project's manifest sets them as `[review] passes` and `[review] thorough_priorities`. See [[Project manifest]]. A `aeon` entry that sets `effort` fails to load, and so do `aeon` entries without a `[aeon]` table.
+`[aeon]` turns the aeon on and holds `effort` and `watch_minutes`, the interval between the daemon's watch prompts to the aeon (see [[Aeon]]). It also holds two settings for the [[Daemon interface]]: `show`, the pane bare `egregore` focuses (`daemon` by default, or `aeon`), and `interface_mode` (`auto` by default, `day`, or `night`). A running daemon applies a changed `interface_mode` (see [[run#Machine config changes]]), while `show` matters only as bare `egregore` starts. The review passes and the thorough priorities describe how a repository's work is reviewed, so each project's manifest sets them as `[review] passes` and `[review] thorough_priorities`. See [[Project manifest]]. A `aeon` entry that sets `effort` fails to load, and so do `aeon` entries without a `[aeon]` table.
 
 Egregore no longer reads `[aeon] harness` or `[aeon.models]`, and a machine config that sets either fails to load. `egregore config migrate` turns them into `aeon` entries. See [[config]].
 

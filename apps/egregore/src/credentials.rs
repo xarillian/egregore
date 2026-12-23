@@ -18,6 +18,7 @@ use egregore_swarm_runtime::secrets::{
 };
 
 use crate::github_token::require_github_token;
+use crate::live_machine::Live;
 
 /// The secrets the daemon read at startup. Only the daemon sets it.
 static HELD: OnceLock<SecretValues> = OnceLock::new();
@@ -171,17 +172,17 @@ pub(crate) fn credential(credential: Credential, machine: Option<&DaemonConfig>)
     }
 }
 
-/// Serves agents' credentials from this daemon until the returned value drops.
+/// Serves agents' credentials from this daemon until the returned value drops, making each from the credentials in
+/// force when an agent asks.
 ///
 /// # Errors
 ///
 /// Returns an error when another daemon already serves, or the socket cannot be made private.
 pub(crate) fn serve_credentials(
-    machine: Option<&DaemonConfig>,
+    local: Live<LocalCredentials>,
     startup: &broker::Startup<'_>,
 ) -> Result<broker::Serving> {
-    let local = LocalCredentials::for_machine(machine)?;
-    let issuer: Issuer = Box::new(move |credential| local.issue(credential));
+    let issuer: Issuer = Box::new(move |credential| local.current().issue(credential));
     broker::serve(&broker::socket_path()?, issuer, startup)
 }
 

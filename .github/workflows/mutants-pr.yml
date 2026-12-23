@@ -6,6 +6,8 @@ on:
       - "**/*.rs"
       - Cargo.toml
       - Cargo.lock
+      - xtask/Cargo.toml
+      - .cargo/config.toml
       - .cargo/mutants.toml
       - .cargo/mutants-policy.toml
       - .config/nextest.toml
@@ -44,59 +46,15 @@ jobs:
       - name: Install Cap'n Proto
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
 
-      - name: Plan diff mutations
-        id: plan
+      - name: Run and score the diff's mutants
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          git diff "${BASE_SHA}...${HEAD_SHA}" > pr.diff
-          if [ ! -s pr.diff ]; then
-            count=0
-          else
-            count=$(cargo mutants --list --json --in-diff pr.diff | jq 'length')
-          fi
-          python3 .github/scripts/score_mutants.py plan-pr \
-            --policy .cargo/mutants-policy.toml \
-            --mutant-count "$count" \
-            --github-output "$GITHUB_OUTPUT"
-
-      - name: Record empty diff
-        if: steps.plan.outputs.run != 'true'
-        run: |
-          echo "## Pull request mutation score: no mutable Rust changes" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Run diff mutants
-        if: steps.plan.outputs.run == 'true'
-        env:
-          SHARD_ARG: ${{ steps.plan.outputs.shard_arg }}
-        run: |
-          args=(--in-diff pr.diff --jobs 2)
-          if [ -n "$SHARD_ARG" ]; then
-            args+=(--sharding round-robin --shard "$SHARD_ARG")
-          fi
-          status=0
-          cargo mutants "${args[@]}" || status=$?
-          case "$status" in
-            0 | 2 | 3) ;;
-            *) exit "$status" ;;
-          esac
-
-      - name: Score diff against policy
-        if: steps.plan.outputs.run == 'true'
-        env:
-          CAPPED_WARNING: ${{ steps.plan.outputs.capped_warning }}
-        run: |
-          python3 .github/scripts/score_mutants.py score \
-            --mode pr \
-            --policy .cargo/mutants-policy.toml \
-            --results-dir mutants.out \
-            --warning "$CAPPED_WARNING" \
-            --summary-file "$GITHUB_STEP_SUMMARY"
+          BASE_REF: ${{ github.base_ref }}
+        run: cargo xtask mutants --base "origin/$BASE_REF"
 
       - name: Upload mutation results
-        if: always() && steps.plan.outputs.run == 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pr-mutants
           path: mutants.out
+          if-no-files-found: ignore

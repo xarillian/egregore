@@ -28,8 +28,9 @@ const NOTICE_TAIL_LINES: usize = 12;
 /// Words a harness may put before the marker that opens its notice.
 const LEAD_INS: [&str; 6] = ["api error: ", "you've ", "you have ", "claude ai ", "claude ", "individual "];
 
-/// How Claude Code opens the line it prints when it resumes after a limit.
-const RESET_LINE: &str = "usage limit reset";
+/// How Claude Code opens the line it prints once a limit has reset: the first when it resumes by itself, the second when
+/// it waits for enter.
+const RESET_LINES: [&str; 2] = ["usage limit reset", "usage limit has reset"];
 
 /// Words that come right before a reset countdown, such as `resets in 50m29s`.
 const COUNTDOWN_CUE: &str = "resets in ";
@@ -58,7 +59,7 @@ fn last_limit_notice(screen: &str) -> Option<&str> {
     let tail = screen.lines().rev().filter(|line| !line.trim().is_empty()).take(NOTICE_TAIL_LINES);
     for line in tail {
         let words = line.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        if words.strip_prefix(RESET_LINE).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)) {
+        if opens_with_reset_line(&words) {
             return None;
         }
         if opens_with_marker(&words) {
@@ -66,6 +67,11 @@ fn last_limit_notice(screen: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Returns whether a lowercase line says the limit has reset, rather than when it `resets`.
+fn opens_with_reset_line(words: &str) -> bool {
+    RESET_LINES.iter().filter_map(|line| words.strip_prefix(line)).any(|rest| !rest.starts_with(char::is_alphanumeric))
 }
 
 fn opens_with_marker(words: &str) -> bool {
@@ -220,6 +226,31 @@ mod tests {
         );
 
         assert_eq!(usage_limit_on_screen(&resumed, on_dec_8(17, 21), &regina()), None);
+    }
+
+    #[test]
+    fn a_line_saying_the_limit_has_reset_is_no_pause_alone_or_below_the_old_notice() {
+        let alone = screen("∷ Usage limit has reset · enter to continue");
+        let below_notice = screen(
+            "∷ Usage limit reached · set to continue automatically at 7pm\n\n\
+             ∷ Usage limit has reset · enter to continue",
+        );
+
+        let limits = [alone, below_notice].map(|shown| usage_limit_on_screen(&shown, on_dec_8(17, 21), &regina()));
+
+        assert_eq!(limits, [None, None]);
+    }
+
+    #[test]
+    fn a_new_notice_below_a_has_reset_line_is_a_pause() {
+        let limited_again = screen(
+            "∷ Usage limit has reset · enter to continue\n\n\
+             ∷ Usage limit reached · set to continue automatically at 7pm",
+        );
+
+        let limit = usage_limit_on_screen(&limited_again, on_dec_8(17, 21), &regina());
+
+        assert_eq!(limit.and_then(|limit| limit.resets_at), Some(on_dec_8(19, 0)));
     }
 
     #[test]
