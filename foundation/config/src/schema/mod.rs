@@ -7,6 +7,9 @@ mod tests;
 
 pub use effective::{Setting, Source, effective, pools};
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
 
@@ -110,9 +113,51 @@ pub const fn file_stem(file: ConfigFile) -> &'static str {
     }
 }
 
+/// A file generated from the config types, with the content it should hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedFile {
+    pub path: PathBuf,
+    pub content: String,
+}
+
+/// Returns the committed schema and the documentation note of each config file in the checkout at `root`. A note keeps
+/// its text outside the generated reference.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if a schema does not serialize, or if a note cannot be read or lacks a reference marker.
+pub fn generated_files(root: &Path) -> Result<Vec<GeneratedFile>> {
+    let mut files = Vec::new();
+    for file in [ConfigFile::Machine, ConfigFile::Manifest] {
+        let schema = root.join("schemas").join(format!("{}.schema.json", file_stem(file)));
+        files.push(GeneratedFile { path: schema, content: pretty(file)? });
+        files.push(generated_note(root, file)?);
+    }
+    Ok(files)
+}
+
+fn generated_note(root: &Path, file: ConfigFile) -> Result<GeneratedFile> {
+    let name = match file {
+        ConfigFile::Machine => "Machine config.md",
+        ConfigFile::Manifest => "Project manifest.md",
+    };
+    let path = root.join("docs/wiki/Configuration").join(name);
+    let note =
+        fs::read_to_string(&path).map_err(|err| Error::Config(format!("cannot read {}: {err}", path.display())))?;
+    let content = with_reference(&note, &reference(file))
+        .ok_or_else(|| Error::Config(format!("{} lacks `{REFERENCE_START}` or `{REFERENCE_END}`", path.display())))?;
+    Ok(GeneratedFile { path, content })
+}
+
+/// Returns the note's text with its generated section replaced by `generated`.
+fn with_reference(note: &str, generated: &str) -> Option<String> {
+    let start = note.find(REFERENCE_START)? + REFERENCE_START.len();
+    let end = note.find(REFERENCE_END)?;
+    Some(format!("{}\n\n{generated}\n{}", note.get(..start)?, note.get(end..)?))
+}
+
 /// Marks where the generated reference starts in a documentation note.
-pub const REFERENCE_START: &str =
-    "<!-- Generated from the schema by `EGREGORE_BLESS=1 cargo test -p egregore-domain schema`. -->";
+pub const REFERENCE_START: &str = "<!-- Generated from the schema by `cargo xtask schemas`. -->";
 
 /// Marks where the generated reference ends in a documentation note.
 pub const REFERENCE_END: &str = "<!-- End of the generated reference. -->";
