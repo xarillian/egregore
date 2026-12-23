@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 
 use crate::config::TrackerKind;
-use crate::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
+use crate::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use crate::error::Result;
 use crate::fingerprint::Fingerprint;
 use crate::triage::review_rules::CheckConclusion;
 
-use super::{BranchUpdate, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StatusVerdict};
+use super::{BranchUpdate, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore, StatusVerdict};
 
 /// Triage verdict persisted for analytics and override tracking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +74,6 @@ pub struct WatchedState {
     /// without knowing the tracker.
     pub issue_labels: BTreeMap<String, Vec<String>>,
     pub pr_labels: BTreeMap<u64, Vec<String>>,
-    /// Status state of each of the project's agent terminals, keyed by terminal address.
-    pub agent_states: BTreeMap<String, String>,
 }
 
 /// Classification of an agent-reported friction event for self-repair vs self-improvement.
@@ -132,20 +130,6 @@ pub struct DigestSnapshot {
     pub recent_snags: Vec<SnagRecord>,
 }
 
-/// Dispatched coding run recorded in SQLite.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunRecord {
-    pub repo: RepoId,
-    pub issue_number: u64,
-    pub harness: String,
-    pub model: String,
-    pub effort: String,
-    pub worktree: String,
-    pub branch: String,
-    /// When the run started (Unix epoch seconds).
-    pub started_at: u64,
-}
-
 /// Issue an implementing agent closed as already solved, recorded against the claim episode and branch it ran on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
@@ -157,7 +141,7 @@ pub struct Resolution {
 }
 
 /// Persistence port for operational telemetry and override statistics.
-pub trait LedgerStore {
+pub trait LedgerStore: StateStore {
     /// Records an issue or review triage verdict.
     ///
     /// # Errors
@@ -186,13 +170,6 @@ pub trait LedgerStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query or JSON parse failure.
     fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>>;
-
-    /// Records the start of a dispatched agent run.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on insertion failure.
-    fn record_run_start(&self, record: &RunRecord) -> Result<()>;
 
     /// Stores `fingerprint` for `issue` in `repo` unless one is stored already, and returns the stored one.
     ///
@@ -362,13 +339,6 @@ pub trait LedgerStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot>;
-
-    /// Lists every effect of `kind` the daemon applied, with its subject, oldest first.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn effects_of_kind(&self, kind: EffectKind) -> Result<Vec<RecordedEffect>>;
 
     /// Returns whether the daemon is currently set to poll trackers or stay paused in standby.
     ///

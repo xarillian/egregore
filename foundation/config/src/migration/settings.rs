@@ -4,16 +4,14 @@
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 use super::{ConfigFile, MissingManifest, Removal, Rewrite, parsed};
-use crate::config::{
-    DEFAULT_CI_REPAIR_DELAY_MINUTES, DEFAULT_MAX_CI_REPAIR_ATTEMPTS, DEFAULT_SPEC_REVIEW_MINUTES, ReviewConfig,
-};
+use crate::config::{DEFAULT_CI_REPAIR_DELAY_MINUTES, DEFAULT_MAX_CI_REPAIR_ATTEMPTS, ReviewConfig};
 use crate::error::{Error, Result};
 
 pub(super) const PROJECT_SETTINGS: Removal = Removal {
     file: ConfigFile::Machine,
     found: first_project_setting,
     replacement: "each project's .agents/egregore.toml sets it, as [review] passes, [review] thorough_priorities, \
-                  [spec] review_minutes, [ci] repair_delay_minutes, or [ci] max_repair_attempts",
+                                    [ci] repair_delay_minutes, or [ci] max_repair_attempts",
     rewrite: Rewrite::ToManifests(take_project_settings),
 };
 
@@ -34,7 +32,7 @@ impl Move {
     }
 }
 
-const MOVES: [Move; 5] = [
+const MOVES: [Move; 4] = [
     Move {
         table: Some("demiurge"),
         old: "review_passes",
@@ -48,13 +46,6 @@ const MOVES: [Move; 5] = [
         new_table: "review",
         new_key: "thorough_priorities",
         default: || toml::Value::try_from(ReviewConfig::default().thorough_priorities).ok(),
-    },
-    Move {
-        table: Some("demiurge"),
-        old: "spec_review_minutes",
-        new_table: "spec",
-        new_key: "review_minutes",
-        default: || toml::Value::try_from(DEFAULT_SPEC_REVIEW_MINUTES).ok(),
     },
     Move {
         table: None,

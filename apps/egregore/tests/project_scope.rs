@@ -33,6 +33,12 @@ impl Scratch {
         Ok(Self(path))
     }
 
+    /// Replaces the failing `hc` with one that lists no terminals, so a pass goes on to poll each project's forge.
+    fn with_no_terminals(self) -> io::Result<Self> {
+        write_executable(&self.0.join("bin/hc"), "#!/bin/sh\necho '{\"terminals\":[]}'\n")?;
+        Ok(self)
+    }
+
     /// Creates a committed GitLab project checkout at `name` whose `origin` is `remote`.
     fn project(&self, name: &str, remote: &str) -> io::Result<PathBuf> {
         let path = self.0.join(name);
@@ -95,7 +101,7 @@ fn stderr(output: &Output) -> String {
 
 #[test]
 fn run_inside_an_unlisted_project_polls_only_that_project() {
-    let scratch = Scratch::new().expect("scratch");
+    let scratch = Scratch::new().and_then(Scratch::with_no_terminals).expect("scratch");
     let listed = scratch.project("listed", "https://gitlab.example.com/acme/listed.git").expect("listed");
     let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
     let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
@@ -103,13 +109,13 @@ fn run_inside_an_unlisted_project_polls_only_that_project() {
     let _output = scratch.egregore(&widgets, &["daemon", "run", "--once"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
-    assert!(log.contains("Pass started, polling acme/widgets."), "{log}");
-    assert!(!log.contains("acme/listed"), "{log}");
+    assert!(log.contains("[widgets]"), "{log}");
+    assert!(!log.contains("[listed]"), "{log}");
 }
 
 #[test]
 fn run_with_all_inside_a_project_polls_the_machine_config_projects() {
-    let scratch = Scratch::new().expect("scratch");
+    let scratch = Scratch::new().and_then(Scratch::with_no_terminals).expect("scratch");
     let listed = scratch.project("listed", "https://gitlab.example.com/acme/listed.git").expect("listed");
     let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
     let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
@@ -117,21 +123,22 @@ fn run_with_all_inside_a_project_polls_the_machine_config_projects() {
     let _output = scratch.egregore(&widgets, &["daemon", "run", "--once", "--all"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
-    assert!(log.contains("Pass started, polling acme/listed."), "{log}");
-    assert!(!log.contains("acme/widgets"), "{log}");
+    assert!(log.contains("[listed]"), "{log}");
+    assert!(!log.contains("[widgets]"), "{log}");
 }
 
 #[test]
 fn run_outside_any_project_polls_the_machine_config_projects() {
-    let scratch = Scratch::new().expect("scratch");
+    let scratch = Scratch::new().and_then(Scratch::with_no_terminals).expect("scratch");
     let plain = scratch.0.join("plain");
     fs::create_dir_all(&plain).expect("plain dir");
-    let config = scratch.machine_config(&[]).expect("config");
+    let listed = scratch.project("listed", "https://gitlab.example.com/acme/listed.git").expect("listed");
+    let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
 
     let _output = scratch.egregore(&plain, &["daemon", "run", "--once"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
-    assert!(log.contains("Pass started with no projects to poll."), "{log}");
+    assert!(log.contains("[listed]"), "{log}");
 }
 
 #[test]

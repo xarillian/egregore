@@ -15,7 +15,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | You are changing | Read first |
 |---|---|
 | Pillar boundaries, crate layout, or IPC | [[Workspace and distribution]], [[Capabilities and IPC]] |
-| What a servitor can read, write, and reach, and how approvals open files | [[Servitor sandbox]], [[board]] |
+| What a servitor can read, write, and reach, and how approvals open files | [[Servitor sandbox]], [[divine]] |
 | Which repository checks run, and who owns them | [[Project boundary]], [[Project manifest]] |
 | What skills, context, and MCP servers an agent sees | [[Agent environments]] |
 | How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
@@ -25,7 +25,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
 | Specs before implementation | [[Spec stage]], [[Spec review gate]], [[spec submit]] |
-| Message board threads, polls, file requests, and bridges | [[divining]], [[Divining bridges]], [[board]], [[Daemon interface]] |
+| Message board threads, polls, file requests, and bridges | [[divining]], [[Divining bridges]], [[divine]], [[Daemon interface]] |
 | Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
 | How agents remember across sessions | [[oneironautics]], [[Searching the log]], [[memory CLI]], [[Dreams and notes]] |
 | The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
@@ -110,9 +110,10 @@ One note per `egregore` command.
 - [[file and open]]: Files an issue (`egregore issue create`) in the configured tracker and opens a pull request (`egregore pr open`) after local checks.
 - [[report]]: Records tool failures, stale docs, and workflow friction (`egregore snag`) in the ledger and files snag issues.
 - [[sync, diagnose, brief, tally]]: Label and ruleset reconciliation, repository health checks (including `--pillar-dag`), the digest, and tuning metrics.
-- [[spec submit]]: How a spec agent stores a spec in `egregore.db` (`specs` table) and posts a `spec_draft` thread, or hands the issue back as blocked.
+- [[spec submit]]: How a spec agent stores a spec in `egregore.db` (`specs` table) or hands the issue back as blocked, and how a reviewer rules on a spec.
 - [[resolve]]: The command (`egregore issue resolve`) an implementing agent runs to close an issue it found already solved.
-- [[board]]: How agents and the maintainer post, list, show, reply, resolve verdicts, record notes, search, migrate, and review rank weight proposals (`egregore board`).
+- [[divine]]: How servitors ask for approvals and answers, the aeon posts decisions, and the operator reads and rules on the board (`egregore divine`).
+- [[state]]: How `egregore state` answers questions about agents, pull requests, waits, faults, and changes with one SQL statement.
 - [[update]]: Reinstalls the running egregore binary from the newest `origin/main` commit.
 - [[token]]: Prints a GitHub App installation token for the agent identity, or answers git as a credential helper.
 
@@ -121,8 +122,8 @@ One note per `egregore` command.
 The `egregore daemon run` loop, its slots, and its logs.
 
 - [[Daemon pass]]: What one pass reads and how effects apply once.
-- [[Daemon reconcilers]]: The thirteen reconcilers a pass runs in order, and what each decides.
-- [[Daemon log and console]]: The `daemon.log` format, the per-pass console layout, and every event a pass reports.
+- [[Daemon reconcilers]]: The reconcilers a pass runs in order, and what each decides.
+- [[Daemon log and console]]: What `daemon.log` records, how each line reads, and which lines are about the daemon itself.
 - [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.
 - [[Fingerprints]]: The fingerprint that ties an issue's agents, worktree, and pull request together, and how the daemon routes work by it.
 - [[Usage optimization]]: Circuit breakers in daemon RAM, schedule windows, role pools, dispatch gating, stall windows, and the shared build cache.

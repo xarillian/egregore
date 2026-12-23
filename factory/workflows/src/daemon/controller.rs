@@ -4,20 +4,20 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::Write;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_contracts::{Controller, Slept};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor};
 
 use super::mirror::LIST_TERMINALS;
+use super::observations::clear_faults;
 use super::{
     DaemonDeps, PassContext, ProjectRoster, ReadPolicy, UnknownAgentState, WaitOptions, count_active_runs,
-    pass_closing, regina_hour, run_pass, update_sleep_inhibitor, wait_for_next_pass,
+    pass_closing, regina_hour, run_recorded_pass, update_sleep_inhibitor, wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
 
@@ -42,6 +42,9 @@ pub struct FactoryController<'a, N, D, W> {
     options: ControllerOptions<N, D, W>,
     /// Agent runs active after the last pass. A rest wakes early when one of them ends.
     active_runs: usize,
+    /// Start of the last pass. A fault not seen since then has cleared, which leaves out neither the failures of a rest
+    /// nor those of the pass itself.
+    last_pass_at: u64,
     /// Unknown Herdr states already logged, so each terminal's warning appears once rather than every pass.
     warned_states: BTreeSet<UnknownAgentState>,
 }
@@ -73,7 +76,16 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
         context: &'a PassContext<'a>,
         options: ControllerOptions<N, D, W>,
     ) -> Self {
-        Self { config, projects, deps, context, options, active_runs: 0, warned_states: BTreeSet::new() }
+        Self {
+            config,
+            projects,
+            deps,
+            context,
+            options,
+            active_runs: 0,
+            last_pass_at: 0,
+            warned_states: BTreeSet::new(),
+        }
     }
 }
 
@@ -84,15 +96,17 @@ where
     W: Write,
 {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
-        let Self { config, projects, deps, context, options, warned_states, .. } = self;
+        let Self { config, projects, deps, context, options, warned_states, last_pass_at, .. } = self;
+        let started_at = (options.now_epoch_secs)();
+        let log = LedgerLog::new(deps.ledger, deps.log, started_at);
+        let deps = &DaemonDeps { log: &log, ..**deps };
         projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
         let handles = projects.handles();
-        let started_at = (options.now_epoch_secs)();
         let hour = regina_hour(started_at);
         let pass_log = PassLog::new(deps.log);
-        let pass_deps = DaemonDeps { log: &pass_log, ..**deps };
+        let pass_deps = DaemonDeps { log: &pass_log, ..*deps };
         let pass_context = PassContext { policy: ReadPolicy::BestEffort, ..**context };
-        let outcome = run_pass(config, &handles, &pass_deps, hour, started_at, &pass_context);
+        let outcome = run_recorded_pass(config, &handles, &pass_deps, hour, started_at, &pass_context);
         let active_runs = match &outcome {
             Ok(summary) => {
                 for unknown in &summary.unknown_states {
@@ -106,6 +120,10 @@ where
                 if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
                     log_loop_failure(deps.log, &mut options.stderr, "send digest", &err);
                 }
+                if let Err(err) = clear_faults(deps, *last_pass_at, started_at) {
+                    log_loop_failure(deps.log, &mut options.stderr, "clear faults", &err);
+                }
+                *last_pass_at = started_at;
                 summary.active_runs
             }
             Err(pass_err) => {
@@ -132,6 +150,7 @@ where
     fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration) -> Slept) {
         let Self { config, deps, options, active_runs, .. } = self;
         let ControllerOptions { interval, poll_step, now_epoch_secs, stderr, .. } = options;
+        let log = LedgerLog::new(deps.ledger, deps.log, now_epoch_secs());
         wait_for_next_pass(
             config,
             deps.launcher,
@@ -143,7 +162,7 @@ where
                 poll_step: *poll_step,
                 now_epoch_secs,
                 sleep_fn: sleep,
-                on_step_failure: |call, err: &Error| log_loop_failure(deps.log, stderr, call, err),
+                on_step_failure: |call, err: &Error| log_loop_failure(&log, stderr, call, err),
             },
         );
     }
@@ -201,10 +220,6 @@ impl DaemonLog for PassLog<'_> {
 
     fn local_time(&self, epoch_secs: u64) -> String {
         self.inner.local_time(epoch_secs)
-    }
-
-    fn path(&self) -> Option<&Path> {
-        self.inner.path()
     }
 }
 

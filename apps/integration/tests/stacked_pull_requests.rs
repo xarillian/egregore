@@ -138,6 +138,7 @@ impl Factory {
             runtime_state: &self.swarm,
             mirrors: &self.mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -208,10 +209,8 @@ fn settles_once_across_a_restart<F: CodeForge + IssueTracker>(
         assert!(sends[0].contains(fact), "{fact} missing from {}", sends[0]);
     }
     let messages = factory.log_messages()?;
-    let moved =
-        "Moved acme/app pull request #105 from egregore/issue-87 onto main because pull request #87 under it merged.";
-    let told =
-        format!("Told terminal t7 that acme/app pull request #87 under pull request #105 merged as {MERGE_SHA}.");
+    let moved = "PR 105 base: main (PR 87 merged) [app]";
+    let told = format!("PR 105 told: terminal t7 (PR 87 underneath merged as {MERGE_SHA}) [app]");
     assert_eq!(messages.iter().filter(|m| *m == moved).count(), 1, "{messages:?}");
     assert_eq!(messages.iter().filter(|m| **m == told).count(), 1, "{messages:?}");
 

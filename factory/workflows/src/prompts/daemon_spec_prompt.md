@@ -16,8 +16,9 @@ Stay within the issue's scope. Do not edit code, commit, or open a pull request.
 
 ## Submitting or blocking
 
-- When the issue can be specced, write the spec to a file outside the repository and run `egregore spec submit {{issue_arg}} --file <path>`. {{spec_landing}} Once you stop, a fresh implementing agent starts in this worktree.
+- When the issue can be specced, write the spec to a file outside the repository and run `egregore spec submit {{issue_arg}} --file <path>`. {{spec_landing}} An implementing agent starts in this worktree only once the spec is approved. If it is denied, the reason is typed into this session, and you submit a revision.
 - When the issue cannot be specced because it needs a missing operator decision or contradicts the codebase, run `egregore spec submit {{issue_arg}} --blocked "<reason>"`. That moves the issue back to under-specified with your reason as a comment.
+- When the aeon can settle a design question, run `egregore divine ask "<question>" --why "<text>"` and end your turn. The answer is typed into this session.
 - Stop once you have submitted.
 
 ## Scope constraints

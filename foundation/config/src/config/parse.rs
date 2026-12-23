@@ -243,9 +243,6 @@ struct RawSpecConfig {
     /// Relative directory in the issue's worktree that holds the spec file. Git ignores it.
     #[schemars(extend("default" = DEFAULT_SPEC_DIR))]
     dir: Option<String>,
-    /// Minutes the spec hand-over waits for the aeon's review before it proceeds without one.
-    #[schemars(extend("default" = DEFAULT_SPEC_REVIEW_MINUTES))]
-    review_minutes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -377,11 +374,7 @@ fn parse_spec(raw: Option<RawSpecConfig>) -> Result<SpecConfig> {
         Some(raw_dir) => parse_spec_dir(&raw_dir)?,
         None => PathBuf::from(DEFAULT_SPEC_DIR),
     };
-    let review_minutes = raw.review_minutes.unwrap_or(DEFAULT_SPEC_REVIEW_MINUTES);
-    if review_minutes == 0 {
-        return Err(Error::Config("spec.review_minutes must be greater than zero".to_owned()));
-    }
-    Ok(SpecConfig { enabled, dir, review_minutes })
+    Ok(SpecConfig { enabled, dir })
 }
 
 /// Checks that `raw_dir` names a relative subdirectory inside the issue's worktree.

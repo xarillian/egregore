@@ -152,6 +152,7 @@ impl Factory {
             runtime_state: &self.swarm,
             mirrors: &self.mirrors,
             specs,
+            board: specs,
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -323,9 +324,10 @@ fn a_ci_repair_for_an_idle_agent_waits_for_a_slot_across_passes_and_costs_no_att
     };
     assert_eq!(first.held_messages, [(RepoId::parse("acme/app")?, held.clone())]);
     assert!(
-        factory.log_messages()?.iter().any(|m| m
-            == "Held a message for terminal t22 on acme/app: CI repair for pull request #22, because no free claude \
-                slot (1 of 1 held)."),
+        factory
+            .log_messages()?
+            .iter()
+            .any(|m| m == "CI repair for pull request #22 wait: no free claude slot (1 of 1 held) [app]"),
         "{:?}",
         factory.log_messages()?
     );
@@ -362,7 +364,7 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
     ledger.record_effect(&claim, NOW - 3_600)?;
     let specs = support::spec_store::MemorySpecStore::new();
     use egregore_factory_rules::ports::SpecStore as _;
-    specs.save_spec(&egregore_factory_rules::ports::NewStoredSpec {
+    let spec = specs.save_spec(&egregore_factory_rules::ports::NewStoredSpec {
         repo,
         issue,
         episode: 0,
@@ -371,6 +373,13 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
         body: "1. Do it.\n".to_owned(),
         created_at: NOW - 3_600,
     })?;
+    let approval = egregore_factory_rules::ports::SpecRuling {
+        verdict: egregore_factory_rules::ports::SpecVerdict::Approved,
+        by: "aeon".to_owned(),
+        reason: String::new(),
+        at: NOW - 60,
+    };
+    specs.rule_on_spec(&spec, &approval)?;
     factory.set_terminals(&[
         agent("t22", &repairing, "idle", "implement", 22)?,
         agent("t6", &specced, "done", "spec", 6)?,
@@ -385,15 +394,15 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
     assert!(summary.launched.is_empty(), "{:?}", summary.launched);
     let messages = factory.log_messages()?;
     assert!(
-        messages.iter().any(|m| m
-            == "Waiting: acme/app#8 \"Ready work\": no free spec slot: claude/claude-sonnet (no free claude slot (1 of \
-                1 held))."),
+        messages
+            .iter()
+            .any(|m| m == "#8 wait: no free spec slot: claude/claude-sonnet (no free claude slot (1 of 1 held)) [app]"),
         "{messages:?}"
     );
     assert!(
         messages.iter().any(|m| m
-            == "Waiting: spec hand-over for #6 on acme/app: no free implementation slot: claude/claude-sonnet (no free \
-                claude slot (1 of 1 held))."),
+                        == "spec hand-over for #6 wait: no free implementation slot: claude/claude-sonnet (no free claude slot (1 of \
+                1 held)) [app]"),
         "{messages:?}"
     );
     Ok(())
@@ -443,11 +452,8 @@ fn work_waits_for_a_full_implementation_pool_on_a_harness_with_free_slots_and_st
     assert_eq!(factory.launches()?, Vec::<String>::new());
     let full = "no free implementation slot: claude/claude-sonnet (1 of 1 held)";
     let messages = factory.log_messages()?;
-    assert!(messages.contains(&format!("Waiting: acme/app#8 \"Ready work\": {full}.")), "{messages:?}");
-    assert!(
-        messages.contains(&format!("Waiting: CI repair for pull request #22 on acme/app: {full}.")),
-        "{messages:?}"
-    );
+    assert!(messages.contains(&format!("#8 wait: {full} [app]")), "{messages:?}");
+    assert!(messages.contains(&format!("CI repair for pull request #22 wait: {full} [app]")), "{messages:?}");
     let lines = status.lines();
     let role_block: Vec<&str> =
         lines.iter().skip_while(|line| *line != "Role slots").take(3).map(String::as_str).collect();

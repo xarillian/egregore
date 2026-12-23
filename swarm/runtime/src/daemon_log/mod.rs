@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::{LogRecord, StructuredLog};
+use egregore_contracts::{LogBlock, LogRecord, StructuredLog};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 mod console;
 mod hub;
 
-use self::console::ConsoleLayout;
 pub use self::hub::{DEFAULT_LOG_HISTORY, LogHub};
 
 const LOCAL_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%:z";
@@ -21,7 +20,7 @@ const LOCAL_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%:z";
 /// Writes each structured log record to a console stream, an append-only log file, and an optional [`LogHub`].
 #[derive(Debug)]
 pub struct StructuredLogWriter<W> {
-    console: Mutex<Console<W>>,
+    console: Mutex<W>,
     path: Option<PathBuf>,
     hub: Option<Arc<LogHub>>,
     zone: TimeZone,
@@ -48,12 +47,12 @@ impl<W: Write> StructuredLogWriter<W> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        Ok(Self { console: Console::locked(console), path: Some(path), hub: None, zone: TimeZone::system() })
+        Ok(Self { console: Mutex::new(console), path: Some(path), hub: None, zone: TimeZone::system() })
     }
 
     /// Writes each record to `console` alone without touching `daemon.log`.
     pub fn console_only(console: W) -> Self {
-        Self { console: Console::locked(console), path: None, hub: None, zone: TimeZone::system() }
+        Self { console: Mutex::new(console), path: None, hub: None, zone: TimeZone::system() }
     }
 
     /// Publishes every emitted record into `hub` for live `LogStream` RPC subscribers.
@@ -77,10 +76,9 @@ impl<W: Write> StructuredLogWriter<W> {
     }
 
     fn write_to_console(&self, stamp: &str, record: &LogRecord) -> Result<()> {
-        let mut console =
+        let mut out =
             self.console.lock().map_err(|err| Error::Io(io::Error::other(format!("daemon log console: {err}"))))?;
-        let Console { out, layout } = &mut *console;
-        out.write_all(layout.render(stamp, record.block, &record.sentences).as_bytes())?;
+        out.write_all(console::render(stamp, &record.sentences).as_bytes())?;
         out.flush()?;
         Ok(())
     }
@@ -89,8 +87,11 @@ impl<W: Write> StructuredLogWriter<W> {
 impl<W: Write> StructuredLog for StructuredLogWriter<W> {
     fn emit(&self, record: &LogRecord) -> Result<()> {
         let stamp = if record.timestamp.is_empty() { self.stamp(Timestamp::now()) } else { record.timestamp.clone() };
-        self.write_to_console(&stamp, record)?;
-        self.append_to_file(&format!("{stamp} {}\n", record.sentences.join(" ")))?;
+        // A pass boundary is live status for the interface, so only the hub carries it.
+        if record.block == LogBlock::None {
+            self.write_to_console(&stamp, record)?;
+            self.append_to_file(&format!("{stamp} {}\n", record.sentences.join(" ")))?;
+        }
         if let Some(hub) = &self.hub {
             let mut stamped = record.clone();
             stamped.timestamp = stamp;
@@ -121,18 +122,6 @@ pub fn parse_time(text: &str) -> Result<u64> {
     parsed.ok_or_else(|| {
         Error::Validation(format!("`{text}` is not an RFC 3339 time after 1970, such as 2026-12-09T19:53:48-06:00"))
     })
-}
-
-#[derive(Debug)]
-struct Console<W> {
-    out: W,
-    layout: ConsoleLayout,
-}
-
-impl<W> Console<W> {
-    fn locked(out: W) -> Mutex<Self> {
-        Mutex::new(Self { out, layout: ConsoleLayout::default() })
-    }
 }
 
 /// Returns `$XDG_STATE_HOME/egregore/daemon.log`, or `~/.local/state/egregore/daemon.log` when it is unset.

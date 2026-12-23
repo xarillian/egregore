@@ -6,14 +6,15 @@ use crate::config::MergeMethod;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
-use crate::daemon::reconciler::{VerdictNotice, format_verdict_message};
+use crate::daemon::reconciler::{BoardMail, VerdictNotice, format_verdict_message};
 use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan, WaitReason};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
-    Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId, Stage,
+    Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
+    SpecRuling, Stage,
 };
 use crate::template::fill;
 
@@ -25,6 +26,8 @@ pub enum EffectKind {
     AeonLaunch,
     /// The daemon sent the aeon a watch prompt.
     AeonWatch,
+    /// An agent heard news from the board: an answer, a reply, a verdict, or, for the aeon, a question.
+    BoardMail,
     /// An agent heard that the default branch was brought into its pull request.
     BranchUpdateNotice,
     /// A launch or claim episode on an issue, counted per issue.
@@ -52,8 +55,10 @@ pub enum EffectKind {
     Repair,
     /// A pull request closed unmerged and returned its issue to implementation, counted per pull request.
     Return,
-    /// The daemon asked the aeon to review an issue's submitted spec.
+    /// The daemon asked an aeon to review an issue's submitted spec.
     SpecReviewRequest,
+    /// A denied spec went back to a spec agent.
+    SpecReturn,
     /// A stacked pull request's agent heard how the pull request underneath ended.
     Stack,
     /// The daemon stopped a stalled agent.
@@ -67,24 +72,6 @@ pub enum EffectKind {
     UsageLimit,
 }
 
-/// Reason spec hand-over went ahead without an aeon spec review.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpecReviewBypass {
-    NoAeon,
-    TimedOut { minutes: u64 },
-}
-
-impl SpecReviewBypass {
-    /// Returns a human-readable explanation for daemon logs.
-    #[must_use]
-    pub fn describe(self) -> String {
-        match self {
-            Self::NoAeon => "no live aeon".to_owned(),
-            Self::TimedOut { minutes } => format!("spec review timed out after {minutes} minutes"),
-        }
-    }
-}
-
 /// Request sent to the aeon asking it to review a submitted spec before hand-over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecReviewRequest {
@@ -92,7 +79,81 @@ pub struct SpecReviewRequest {
     pub issue_id: IssueId,
     pub title: String,
     pub episode: u64,
+    pub revision: u32,
+    /// Terminal address of the aeon asked. An aeon that starts later is asked again.
+    pub aeon: String,
 }
+
+impl SpecReviewRequest {
+    /// Returns the key that keeps one aeon from being asked twice about one revision.
+    #[must_use]
+    pub fn key(&self) -> EffectKey {
+        let Self { episode, revision, aeon, .. } = self;
+        EffectKey {
+            kind: EffectKind::SpecReviewRequest,
+            subject: issue_subject(&self.repo, &self.issue_id),
+            event: format!("episode {episode} revision {revision} to {aeon}"),
+        }
+    }
+}
+
+/// Denied spec on its way back to a spec agent, which submits a new revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecDenial {
+    pub repo: RepoId,
+    pub issue_id: IssueId,
+    pub episode: u64,
+    pub revision: u32,
+    pub ruling: SpecRuling,
+}
+
+/// How a denied spec reaches a spec agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecReturn {
+    /// As a message to the agent that wrote it.
+    Message,
+    /// As the task of a new agent, because the one that wrote it is gone.
+    Launch,
+}
+
+impl SpecDenial {
+    /// Returns the key that keeps the denial from going `by` one route twice.
+    #[must_use]
+    pub fn key(&self, by: SpecReturn) -> EffectKey {
+        let Self { episode, revision, .. } = self;
+        let route = match by {
+            SpecReturn::Message => "told",
+            SpecReturn::Launch => "relaunched",
+        };
+        EffectKey {
+            kind: EffectKind::SpecReturn,
+            subject: issue_subject(&self.repo, &self.issue_id),
+            event: format!("episode {episode} revision {revision} {route}"),
+        }
+    }
+
+    /// Returns why the spec was denied, in words for the agent that revises it.
+    #[must_use]
+    pub fn reason(&self) -> &str {
+        if self.ruling.reason.is_empty() { "They gave no reason." } else { &self.ruling.reason }
+    }
+
+    fn message(&self) -> String {
+        let issue_id = self.issue_id.to_string();
+        fill(
+            SPEC_DENIED_MESSAGE,
+            &[
+                ("repo", &self.repo.to_string()),
+                ("issue_id", &issue_id),
+                ("issue_arg", issue_id.trim_start_matches('#')),
+                ("by", &self.ruling.by),
+                ("reason", self.reason()),
+            ],
+        )
+    }
+}
+
+const SPEC_DENIED_MESSAGE: &str = include_str!("prompts/spec_denied_message.md").trim_ascii_end();
 
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,14 +170,6 @@ pub struct AppliedEffect {
     pub applied_at: u64,
 }
 
-/// Effect the daemon applied, with the subject it applied to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordedEffect {
-    pub subject: String,
-    pub event: String,
-    pub applied_at: u64,
-}
-
 /// Agent launch parameters for an issue's spec or implementation, or for CI repair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchIntent {
@@ -125,7 +178,9 @@ pub enum LaunchIntent {
     /// Implementing agent for a newly claimed issue.
     Implement(DispatchPlan),
     /// Implementing agent for a specced issue, started after closing its finished spec agents' terminals.
-    HandOver { plan: DispatchPlan, spec_agents: Vec<String>, bypass: Option<SpecReviewBypass> },
+    HandOver { plan: DispatchPlan, spec_agents: Vec<String> },
+    /// Spec agent for an issue whose spec was denied after the agent that wrote it was gone.
+    Respec { plan: DispatchPlan, denial: Box<SpecDenial> },
     CiRepair {
         candidate: CiRepairCandidate,
         /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
@@ -150,7 +205,9 @@ pub enum MessagePurpose {
     BranchUpdated(Box<BranchUpdateNotice>),
     Conflict(Box<ConflictRepair>),
     SpecReview(Box<SpecReviewRequest>),
+    SpecDenied(Box<SpecDenial>),
     Verdict(Box<VerdictNotice>),
+    BoardMail(Box<BoardMail>),
 }
 
 impl MessagePurpose {
@@ -165,7 +222,9 @@ impl MessagePurpose {
             Self::BranchUpdated(notice) => format_branch_update_message(notice),
             Self::Conflict(conflict) => format_conflict_message(conflict),
             Self::SpecReview(request) => format_spec_review_request_message(request),
+            Self::SpecDenied(denial) => denial.message(),
             Self::Verdict(notice) => format_verdict_message(notice),
+            Self::BoardMail(mail) => mail.message(),
         }
     }
 
@@ -180,12 +239,14 @@ impl MessagePurpose {
             Self::BranchUpdated(notice) => &notice.repo,
             Self::Conflict(conflict) => &conflict.repo,
             Self::SpecReview(request) => &request.repo,
+            Self::SpecDenied(denial) => &denial.repo,
             Self::Verdict(notice) => &notice.repo,
+            Self::BoardMail(mail) => &mail.repo,
         }
     }
 
-    /// Returns the key that keeps the message from going out twice. Comments carry none, because the executor records
-    /// one key per comment, and neither do verdicts, because the ledger keeps the last verdict handed over per head.
+    /// Returns the key that keeps the message from going out twice. Comments and board mail carry none, because the
+    /// executor records one key per comment or letter, and neither do verdicts, because the ledger keeps the last verdict handed over per head.
     fn key(&self) -> Option<EffectKey> {
         match self {
             Self::CiRepair(candidate) => Some(repair_effect_key(candidate)),
@@ -194,10 +255,10 @@ impl MessagePurpose {
             Self::StackSettled(settlement) => Some(stack_handover_key(settlement)),
             Self::BranchUpdated(notice) => Some(notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha)),
             Self::Conflict(conflict) => Some(conflict_key(conflict)),
-            Self::SpecReview(request) => {
-                Some(episode_key(EffectKind::SpecReviewRequest, &request.repo, &request.issue_id, request.episode))
-            }
-            Self::Verdict(_) => None,
+            Self::SpecReview(request) => Some(request.key()),
+            Self::SpecDenied(denial) => Some(denial.key(SpecReturn::Message)),
+
+            Self::Verdict(_) | Self::BoardMail(_) => None,
         }
     }
 
@@ -231,9 +292,11 @@ impl MessagePurpose {
             Self::SpecReview(req) => {
                 format!("spec review for {} {}", req.repo, req.issue_id)
             }
+            Self::SpecDenied(denial) => format!("the denial of the spec for {}", denial.issue_id),
             Self::Verdict(notice) => {
                 format!("review triage verdict {} on pull request #{}", notice.status.verdict.state, notice.pr_number)
             }
+            Self::BoardMail(mail) => mail.describe(),
         }
     }
 }
@@ -351,6 +414,10 @@ pub enum Effect {
         target: Stage,
         note: String,
     },
+    /// Posts an issue's submitted spec on the board, because no aeon is configured to review it.
+    SendSpecToOperator {
+        issue_id: IssueId,
+    },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
     /// A launch for work with no live agent that waits for a slot in its role's pool.
@@ -444,22 +511,33 @@ impl Intent {
         Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
-    /// Constructs the intent handing a specced issue to an implementing agent, once per claim episode, recording why
-    /// it went ahead without an aeon spec review, if it did.
+    /// Constructs the intent handing an approved spec to an implementing agent, once per claim episode.
     #[must_use]
-    pub fn hand_over_spec(
-        plan: DispatchPlan,
-        spec_agents: Vec<String>,
-        episode: u64,
-        bypass: Option<SpecReviewBypass>,
-    ) -> Self {
+    pub fn hand_over_spec(plan: DispatchPlan, spec_agents: Vec<String>, episode: u64) -> Self {
         let repo = plan.issue.repo.clone();
         let key = handover_key(&repo, &plan.issue.issue_id, episode);
         Self {
             repo,
             key: Some(key),
-            effect: Effect::LaunchAgent(Box::new(LaunchIntent::HandOver { plan, spec_agents, bypass })),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::HandOver { plan, spec_agents })),
         }
+    }
+
+    /// Constructs the intent starting a new spec agent on a denied spec, once per revision.
+    #[must_use]
+    pub fn respec(plan: DispatchPlan, denial: SpecDenial) -> Self {
+        Self {
+            repo: denial.repo.clone(),
+            key: Some(denial.key(SpecReturn::Launch)),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::Respec { plan, denial: Box::new(denial) })),
+        }
+    }
+
+    /// Constructs the unkeyed intent posting `issue_id`'s spec for the operator. The open thread keeps it from running
+    /// twice.
+    #[must_use]
+    pub fn send_spec_to_operator(repo: RepoId, issue_id: IssueId) -> Self {
+        Self { repo, key: None, effect: Effect::SendSpecToOperator { issue_id } }
     }
 
     /// Constructs an issue-claim intent keyed by issue and dispatch episode.
@@ -695,12 +773,6 @@ pub fn episode_key(kind: EffectKind, repo: &RepoId, issue_id: &IssueId, episode:
     EffectKey { kind, subject: issue_subject(repo, issue_id), event: format!("episode {episode}") }
 }
 
-/// Reads the claim episode back from the event of a key [`episode_key`] built.
-#[must_use]
-pub fn parse_episode_event(event: &str) -> Option<u64> {
-    event.strip_prefix("episode ")?.parse().ok()
-}
-
 /// Reads the head a branch update created back from the event of an [`EffectKind::ReapprovalNotice`] key.
 #[must_use]
 pub fn reapproval_new_head(event: &str) -> Option<&str> {
@@ -928,15 +1000,19 @@ mod tests {
             issue_id: IssueId::GitHub(21),
             title: "Add a {{title}} flag".to_owned(),
             episode: 2,
+            revision: 1,
+            aeon: "t-aeon".to_owned(),
         };
 
         let message = MessagePurpose::SpecReview(Box::new(request)).message();
 
         assert_eq!(
             message,
-            "Spec submitted for acme/app #21 (Add a {{title}} flag, episode 2). Check the spec against the acceptance \
-             criteria and Decided section, then run `egregore spec review 21 --approve` or \
-             `egregore spec review 21 --revise <file>`."
+            "Spec submitted for acme/app #21 (Add a {{title}} flag, episode 2). No implementing agent starts until it is \
+             approved. Check the spec against the acceptance criteria and Decided section, then run \
+             `egregore spec review 21 --approve`, `egregore spec review 21 --revise <file>`, or \
+             `egregore spec review 21 --deny \"<reason>\"`. When the operator should rule on it, run \
+             `egregore divine post --spec 21 \"<why>\"` instead."
         );
     }
 

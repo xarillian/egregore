@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 
-use egregore_factory_rules::config::{ProjectConfig, SnagTarget, TrackerConfig, TrackerKind};
+use egregore_factory_rules::config::{LinearStates, ProjectConfig, SnagTarget, TrackerConfig, TrackerKind};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_factory_workflows::snags::{SnagReportOutcome, report_snag};
@@ -61,7 +61,7 @@ impl From<CliSnagKind> for SnagKind {
 pub(crate) fn handle_snag(args: SnagArgs) -> Result<ExitCode> {
     let SnagArgs { kind, model, hypothesis, repo, repo_path, no_issue, ledger, summary } = args;
     let project = SnagProject::locate(&repo_path);
-    let filing = if no_issue { SnagFiling::NotRequested } else { project.filing()? };
+    let filing = if no_issue { SnagFiling::NotRequested } else { project.filing(ledger.as_deref())? };
     let ledger = open_ledger(ledger.as_deref())?;
     let input =
         SnagInput { kind: kind.into(), repo: repo.unwrap_or_else(|| project.name()), model, summary, hypothesis };
@@ -96,7 +96,7 @@ impl SnagProject {
             .unwrap_or_else(|| "unknown".to_owned())
     }
 
-    fn filing(&self) -> Result<SnagFiling> {
+    fn filing(&self, ledger: Option<&Path>) -> Result<SnagFiling> {
         let Some(checkout) = &self.root else {
             return Ok(SnagFiling::LedgerOnly(format!("{} is not inside a git checkout", self.path.display())));
         };
@@ -119,11 +119,11 @@ impl SnagProject {
                 )
             }
             SnagTarget::Linear { team_key, project } => linear_filing(team_key, project.as_deref()),
-            SnagTarget::Tracker => self.tracker_filing(&config),
+            SnagTarget::Tracker => self.tracker_filing(&config, ledger),
         })
     }
 
-    fn tracker_filing(&self, config: &ProjectConfig) -> SnagFiling {
+    fn tracker_filing(&self, config: &ProjectConfig, ledger: Option<&Path>) -> SnagFiling {
         if config.tracker.kind == TrackerKind::Linear {
             let destination = config.tracker.team_key.as_deref().map_or_else(
                 || "Linear".to_owned(),
@@ -137,7 +137,7 @@ impl SnagProject {
             return SnagFiling::reach(destination, build_linear_tracker(config));
         }
         match &self.origin {
-            Some(repo) => SnagFiling::reach(repo.to_string(), build_tracker(repo, config, None)),
+            Some(repo) => SnagFiling::reach(repo.to_string(), build_tracker(repo, config, ledger)),
             None => SnagFiling::Unavailable {
                 destination: "the project's tracker".to_owned(),
                 reason: "the checkout has no origin remote that names its repository".to_owned(),
@@ -148,12 +148,23 @@ impl SnagProject {
 
 fn linear_filing(team_key: &str, project: Option<&str>) -> SnagFiling {
     let destination = linear_destination(team_key, project);
-    let tracker =
-        TrackerConfig { kind: TrackerKind::Linear, team_key: Some(team_key.to_owned()), ..TrackerConfig::default() };
+    let tracker = snag_team_tracker(team_key);
     let machine = readable_machine_config();
     let adapter = linear_adapter(&tracker, machine.as_ref())
         .map(|adapter| -> Box<dyn IssueTracker> { Box::new(adapter.with_project(project.map(str::to_owned))) });
     SnagFiling::reach(destination, adapter)
+}
+
+/// Describes the team a `[snags]` table names, whose own stage names this project does not know.
+///
+/// The default `not_ready` state, `Todo`, may be the state that team triages from, so a snag goes to its backlog.
+fn snag_team_tracker(team_key: &str) -> TrackerConfig {
+    TrackerConfig {
+        kind: TrackerKind::Linear,
+        team_key: Some(team_key.to_owned()),
+        states: LinearStates { not_ready: "Backlog".to_owned(), ..LinearStates::default() },
+        ..TrackerConfig::default()
+    }
 }
 
 fn linear_destination(team_key: &str, project: Option<&str>) -> String {
@@ -213,4 +224,25 @@ fn write_outcome(outcome: &SnagReportOutcome, filing: &SnagFiling) -> Result<()>
         writeln!(out, "{note}")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_factory_rules::config::TrackerKind;
+
+    use super::snag_team_tracker;
+
+    #[test]
+    fn a_snag_for_a_named_linear_team_waits_in_its_backlog() {
+        // Setup
+        let team_key = "OPS";
+
+        // Execute
+        let tracker = snag_team_tracker(team_key);
+
+        // Assert
+        assert_eq!(tracker.kind, TrackerKind::Linear);
+        assert_eq!(tracker.team_key.as_deref(), Some("OPS"));
+        assert_eq!(tracker.states.not_ready, "Backlog");
+    }
 }
