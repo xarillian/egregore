@@ -6,6 +6,7 @@
 //! daemon's sockets only the credential broker and the agent's own board socket are mounted, so the agent cannot reach
 //! `divining.sock`, `egregore.db`, or Herdr, whose `hc exec` would run commands outside the sandbox.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -247,6 +248,24 @@ fn guarded_paths(worktree: &Path) -> Result<Vec<PathBuf>> {
     Ok(guarded)
 }
 
+/// Returns the directories between `worktree` and each guarded path, outermost first. Each gets a mount of its own, so
+/// an agent cannot move one aside and build a new one without the guard. A symlink ends a path's list, since bubblewrap
+/// would mount whatever it points to as writable.
+fn parents_of(worktree: &Path, guarded: &[PathBuf]) -> Vec<PathBuf> {
+    let mut parents = BTreeSet::new();
+    for relative in guarded.iter().filter_map(|path| path.strip_prefix(worktree).ok()) {
+        let mut dir = worktree.to_path_buf();
+        for part in relative.parent().into_iter().flat_map(Path::components) {
+            dir.push(part);
+            if !fs::symlink_metadata(&dir).is_ok_and(|found| found.is_dir()) {
+                break;
+            }
+            parents.insert(dir.clone());
+        }
+    }
+    parents.into_iter().collect()
+}
+
 /// Adds to `found` every entry under `root/relative` that one of `patterns` covers, without descending into a covered
 /// directory.
 fn walk(root: &Path, relative: &Path, patterns: &[&str], found: &mut Vec<PathBuf>) -> Result<()> {
@@ -265,8 +284,8 @@ fn walk(root: &Path, relative: &Path, patterns: &[&str], found: &mut Vec<PathBuf
 }
 
 /// Returns the `bwrap` argv for one agent. Later mounts cover earlier ones, so the order is the policy: the checkout
-/// read-only, the worktree writable over it, the guardrails read-only over that, and the machine's read-only paths
-/// last.
+/// read-only, the worktree writable over it, the directories above each guardrail mounted onto themselves, the
+/// guardrails read-only over that, and the machine's read-only paths last.
 fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Vec<String> {
     let mut args = Args::default();
     args.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
@@ -284,6 +303,9 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     args.mount("--bind", room.worktree);
     if let Some(target) = room.cargo_target {
         args.mount("--bind-try", target);
+    }
+    for dir in parents_of(room.worktree, &paths.guarded) {
+        args.mount("--bind", &dir);
     }
     for path in &paths.guarded {
         args.mount("--ro-bind", path);
