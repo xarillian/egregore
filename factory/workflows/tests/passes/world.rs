@@ -442,6 +442,15 @@ impl Herdr {
         }
     }
 
+    /// Rests the agent named `agent` since `rested_at` at a usage limit that shows `resets_at`.
+    pub(crate) fn rest_at_limit(&self, agent: &str, rested_at: u64, resets_at: Option<u64>) {
+        for terminal in lock(&self.terminals).iter_mut().filter(|t| t.name.as_deref() == Some(agent)) {
+            terminal.status_state = "idle".to_owned();
+            terminal.activity.status_since_epoch_secs = Some(rested_at);
+            terminal.activity.usage_limit = Some(UsageLimit { notice: "Usage limit reached".to_owned(), resets_at });
+        }
+    }
+
     pub(crate) fn close(&self, agent: &str) {
         lock(&self.terminals).retain(|terminal| terminal.name.as_deref() != Some(agent));
     }
@@ -559,13 +568,19 @@ impl WorktreeManager for Worktrees {
     }
 }
 
-/// The swarm state a pass reads back on the next one. No harness ever cools down.
+/// The swarm state a pass reads back on the next one. No harness ever counts as cooling down.
 #[derive(Default)]
 pub(crate) struct Runtime {
     marks: Mutex<Vec<ActivityMark>>,
+    cooldowns: Mutex<Vec<u64>>,
 }
 
 impl Runtime {
+    /// Returns the end of each harness cooldown a pass set, oldest first.
+    pub(crate) fn cooldowns(&self) -> Vec<u64> {
+        lock(&self.cooldowns).clone()
+    }
+
     /// Returns since when the agent named `agent` counts as doing the same thing.
     pub(crate) fn unchanged_since(&self, agent: &str) -> Option<u64> {
         let address = format!("t-{agent}");
@@ -590,8 +605,9 @@ impl SwarmRuntimeState for Runtime {
     fn is_harness_in_cooldown(&self, _: &str, _: u64) -> Result<bool> {
         Ok(false)
     }
-    fn set_harness_cooldown(&self, _: &str, _: u64) -> Result<()> {
-        unused()
+    fn set_harness_cooldown(&self, _: &str, ends_at: u64) -> Result<()> {
+        lock(&self.cooldowns).push(ends_at);
+        Ok(())
     }
     fn is_model_in_cooldown(&self, _: &str, _: &str, _: u64) -> Result<bool> {
         Ok(false)

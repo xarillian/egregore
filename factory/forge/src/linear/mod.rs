@@ -5,6 +5,9 @@ mod relations;
 mod tracker;
 mod types;
 
+#[cfg(test)]
+mod tests;
+
 use types::*;
 
 use std::fmt;
@@ -533,6 +536,25 @@ impl LinearAdapter {
             Stage::InReview => Err(Error::Tracker("Linear holds no review stage".to_owned())),
             Stage::Closed => Ok(&self.states.closed),
         }
+    }
+
+    /// Returns the ID of the state where a new issue waits unqueued: `not_ready`, or else a `backlog` state no stage uses.
+    fn unqueued_state_id<'a>(&self, team: &'a RawTeam) -> Result<&'a str> {
+        let states = &team.states.nodes;
+        let not_ready = &self.states.not_ready;
+        states
+            .iter()
+            .find(|state| state.name == *not_ready)
+            .or_else(|| {
+                states.iter().find(|state| state.kind == "backlog" && self.stage_for_state(&state.name).is_none())
+            })
+            .map(|state| state.id.as_str())
+            .ok_or_else(|| {
+                Error::Tracker(format!(
+                    "Linear team `{}` has no `{not_ready}` state and no spare backlog state to hold a new issue: set tracker.not_ready_state to a state it has",
+                    team.key
+                ))
+            })
     }
 
     fn stage_transition_from_history(
