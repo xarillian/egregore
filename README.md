@@ -102,7 +102,7 @@ cargo xtask setup
 Before you push, run the checks that CI runs:
 
 ```sh
-cargo xtask                              # every check, past failures
+cargo xtask check                        # every check, past failures
 cargo xtask help                         # every development command, including each check by name
 cargo run --package egregore -- diagnose # machine and factory configuration
 ```

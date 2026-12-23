@@ -1,4 +1,4 @@
-//! The checks a change must pass, run together by `cargo xtask` or alone by name.
+//! The checks a change must pass, run together by `cargo xtask check` or alone by name.
 
 use std::io::Write;
 
@@ -7,7 +7,7 @@ use clap::{Subcommand, ValueEnum};
 use crate::pillar_dag;
 use crate::runner::{Invocation, Result, Runner, report, run};
 
-/// One check, in the order `cargo xtask` runs them. The variants are also the subcommands that run a check alone.
+/// One check, in the order `cargo xtask check` runs them. The variants are also the subcommands that run a check alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand, ValueEnum)]
 pub(crate) enum Check {
     /// Check that the code is formatted

@@ -7,7 +7,7 @@ description: Use when creating or editing a PR.
 
 ## First steps
 
-Before opening a pull request (a merge request on GitLab), run the project's verification command (for example `cargo xtask` or `cargo test`) until every check passes. For changes with concurrency or timing sensitivity, run the test suite multiple times to catch flakes and run relevant benchmarks after tests pass. Fix regressions in tests, lints, and hooks, and note any benchmark regressions in the pull request description. Run a comment sweep to ensure comments follow `AGENTS.md`, `humanize`, and `humanize-technical`.
+Before opening a pull request (a merge request on GitLab), run the project's verification command (for example `cargo xtask check` or `cargo test`) until every check passes. For changes with concurrency or timing sensitivity, run the test suite multiple times to catch flakes and run relevant benchmarks after tests pass. Fix regressions in tests, lints, and hooks, and note any benchmark regressions in the pull request description. Run a comment sweep to ensure comments follow `AGENTS.md`, `humanize`, and `humanize-technical`.
 
 ## Authoring
 
