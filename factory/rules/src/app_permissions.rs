@@ -1,7 +1,6 @@
 //! Permissions the egregore GitHub App needs, and how an installation's grant falls short of them.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 /// Access an App permission needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,33 +61,20 @@ pub struct AppGrant {
     pub settings_page: String,
 }
 
-/// A required permission the installation lacks or holds below its level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Shortfall<'a> {
-    pub permission: AppPermission,
-    /// Level granted, or `None` when the permission was not granted at all.
-    pub granted: Option<&'a str>,
-}
-
-/// Writes `Contents (needs write, has read)` or `Checks (needs read, not granted)`.
-impl fmt::Display for Shortfall<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (needs {}, ", self.permission.name, self.permission.level.as_str())?;
-        match self.granted {
-            Some(level) => write!(f, "has {level})"),
-            None => f.write_str("not granted)"),
-        }
-    }
-}
-
-/// Returns each required permission that `granted` lacks or holds below its level.
+/// Describes each required permission that `granted` lacks or holds below its level, such as
+/// `Contents (needs write, has read)` or `Checks (needs read, not granted)`.
 #[must_use]
-pub fn shortfalls(granted: &BTreeMap<String, String>) -> Vec<Shortfall<'_>> {
-    REQUIRED_APP_PERMISSIONS
-        .into_iter()
-        .map(|permission| Shortfall { permission, granted: granted.get(permission.key).map(String::as_str) })
-        .filter(|found| !found.granted.is_some_and(|level| found.permission.level.is_met_by(level)))
-        .collect()
+pub fn shortfalls(granted: &BTreeMap<String, String>) -> Vec<String> {
+    REQUIRED_APP_PERMISSIONS.iter().filter_map(|needed| describe_shortfall(needed, granted.get(needed.key))).collect()
+}
+
+fn describe_shortfall(needed: &AppPermission, granted: Option<&String>) -> Option<String> {
+    let has = match granted {
+        Some(level) if needed.level.is_met_by(level) => return None,
+        Some(level) => format!("has {level}"),
+        None => "not granted".to_owned(),
+    };
+    Some(format!("{} (needs {}, {has})", needed.name, needed.level.as_str()))
 }
 
 #[cfg(test)]
@@ -157,7 +143,7 @@ mod tests {
         let found = shortfalls(&granted);
 
         // Assert
-        assert_eq!(found, []);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -168,7 +154,7 @@ mod tests {
         granted.insert("contents".to_owned(), "read".to_owned());
 
         // Execute
-        let found: Vec<String> = shortfalls(&granted).iter().map(ToString::to_string).collect();
+        let found = shortfalls(&granted);
 
         // Assert
         assert_eq!(found, ["Contents (needs write, has read)", "Checks (needs read, not granted)"]);

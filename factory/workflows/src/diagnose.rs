@@ -316,7 +316,7 @@ pub fn check_app_permissions(grant: std::result::Result<Option<&AppGrant>, &str>
             return DoctorFinding::skip(check, format!("cannot read the GitHub App's granted permissions: {reason}"));
         }
     };
-    let lacking: Vec<String> = shortfalls(&grant.permissions).iter().map(ToString::to_string).collect();
+    let lacking = shortfalls(&grant.permissions);
     if lacking.is_empty() {
         return DoctorFinding::pass(check, "the GitHub App installation has every permission egregore needs");
     }

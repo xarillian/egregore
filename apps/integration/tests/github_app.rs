@@ -41,14 +41,17 @@ fn path_str(path: &Path) -> TestResult<&str> {
     path.to_str().ok_or_else(|| "non-UTF-8 temp path".into())
 }
 
+/// Returns the exchange's answer with the next token after the `minted` ones.
+fn mint(minted: &AtomicU32) -> Value {
+    let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
+    json!({ "token": format!("ghs_{n}"), "expires_at": "2030-01-01T00:00:00Z" })
+}
+
 /// Answers the token exchange with `ghs_1`, `ghs_2`, ... in turn, all expiring at [`EXPIRES_AT`].
 fn fake_github() -> std::io::Result<MockServer> {
-    let minted = Arc::new(AtomicU32::new(0));
+    let minted = AtomicU32::new(0);
     MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", TOKEN_PATH) => {
-            let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
-            (201, serde_json::json!({ "token": format!("ghs_{n}"), "expires_at": "2030-01-01T00:00:00Z" }).to_string())
-        }
+        ("POST", TOKEN_PATH) => (201, mint(&minted).to_string()),
         ("GET", "/repos/xarillian/egregore/issues/7/events?per_page=100") => {
             if req.authorization.as_deref() == Some("Bearer ghs_1") {
                 (401, r#"{"message":"Bad credentials"}"#.to_owned())
@@ -66,8 +69,7 @@ fn fake_app(granted: Option<Value>, owner: Value) -> std::io::Result<MockServer>
     let minted = AtomicU32::new(0);
     MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("POST", TOKEN_PATH) => {
-            let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
-            let mut body = json!({ "token": format!("ghs_{n}"), "expires_at": "2030-01-01T00:00:00Z" });
+            let mut body = mint(&minted);
             if let Some(granted) = &granted {
                 body["permissions"] = granted.clone();
             }
