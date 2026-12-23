@@ -5,12 +5,15 @@ mod support;
 use std::sync::Arc;
 
 use egregore_factory_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
-use egregore_factory_ledger::SqliteStageStore;
+use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::labels::{LabelNames, Priority};
-use egregore_factory_rules::ports::{CodeForge, HeadGuarded, IssueId, IssueTracker, RepoId};
+use egregore_factory_rules::ports::{
+    CodeForge, HeadGuarded, IssueId, IssueTracker, RepoId, SnagInput, SnagKind, StageStore,
+};
+use egregore_factory_workflows::snags::report_snag;
 use support::MockServer;
 
 const ISSUE: &str = r#"{"number":7,"title":"Seven","body":"","state":"open","labels":[],"assignees":null,
@@ -55,6 +58,38 @@ fn an_issue_queues_at_triage_then_reads_as_in_progress_once_claimed() {
             == Some(serde_json::json!(["servitor"]))
     });
     assert!(assigned, "claiming assigns the servitor: {requests:?}");
+}
+
+#[test]
+fn a_reported_snag_is_recorded_as_under_specified() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/repos/acme/app/labels?limit=50&page=1") => {
+            (200, r#"[{"id":1,"name":"snag:repair"},{"id":2,"name":"p1"}]"#.to_owned())
+        }
+        ("POST", "/api/v1/repos/acme/app/issues") => (201, r#"{"number":8}"#.to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let stages = Arc::new(SqliteStageStore::open_in_memory().expect("stage store"));
+    let adapter = ForgejoAdapter::new(repo.clone(), format!("{}/api/v1", server.base_url), "token");
+    let tracker = StagedForgejoTracker::new(adapter, Arc::<SqliteStageStore>::clone(&stages));
+    let snag = SnagInput {
+        kind: SnagKind::Repair,
+        repo: "acme/app".into(),
+        model: "claude-sonnet".into(),
+        summary: "node is missing from PATH in daemon-launched shells".into(),
+        hypothesis: None,
+    };
+
+    // Execute
+    let outcome = report_snag(&SqliteLedger::open_in_memory().expect("ledger"), Some(&tracker), &snag).expect("snag");
+
+    // Assert
+    assert_eq!(outcome.created_issue, Some(IssueId::Forgejo(8)));
+    let recorded = stages.stages(&repo, TrackerKind::Forgejo).expect("stages");
+    assert_eq!(recorded.get(&IssueId::Forgejo(8)), Some(&Stage::UnderSpecified));
 }
 
 #[test]

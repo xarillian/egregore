@@ -55,6 +55,7 @@ pub struct IssueDraft {
     pub priority: Priority,
     pub issue_type: Option<IssueType>,
     pub labels: Vec<String>,
+    /// Offers the issue for triage at once when `true`, and leaves it unqueued when `false`.
     pub ready_for_triage: bool,
 }
 
