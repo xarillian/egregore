@@ -154,9 +154,14 @@ impl Scene {
     }
 
     fn nudged(mut self, event: &str, minutes: u64) -> Self {
-        let subject = format!("acme/app {} t-agent", self.subject_work());
+        let subject = self.subject();
         self.ledger.nudges.insert((subject, event.to_owned()), minutes_ago(minutes));
         self
+    }
+
+    /// Returns the agent's stall subject in the ledger.
+    fn subject(&self) -> String {
+        format!("acme/app {} t-agent", self.subject_work())
     }
 
     fn subject_work(&self) -> String {
@@ -176,7 +181,7 @@ impl Scene {
 
     /// Puts a pause of the agent in the ledger.
     fn with_recorded_pause(self, resets_at: u64, rested_at: u64) -> Self {
-        let subject = format!("acme/app {} t-agent", self.subject_work());
+        let subject = self.subject();
         self.with_recorded_pause_of(&subject, resets_at, rested_at)
     }
 

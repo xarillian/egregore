@@ -510,6 +510,10 @@ const PAUSED_SCREEN: &str = "\
   ▰▱▱▱▱▱▱▱▱▱ 8%  $1.04  ◈ 91%  ◆ 99% 72%    ~/dev/app/.agents/worktrees/issue-21 · egregore/issue-21 · opus-5-5
 ";
 
+/// When the limit on [`PAUSED_SCREEN`] resets for an agent that rested an hour before `T0`: 19:00 at -06:00, where
+/// `T0` is 16:13.
+const RESET: u64 = T0 + 10_000;
+
 #[test]
 fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_down_until_the_reset() {
     let factory = Factory::new("stall-usage-limit", "default_branch = \"main\"\n").expect("factory");
@@ -545,8 +549,6 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
         let paused = "Agent in terminal t-impl (implement, #21) is paused at claude's usage limit until ";
         factory.daemon_messages().expect("daemon log").iter().filter(|m| m.starts_with(paused)).count()
     };
-    // T0 is 16:13 at -06:00, and the agent rested an hour before, so "at 7pm" is 19:00 that day.
-    let reset = T0 + 10_000;
     factory
         .show_agent("t-impl", "implement", "done", "Waiting", &["claude", "--permission-mode", "auto"])
         .expect("agent");
@@ -558,11 +560,11 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     assert_eq!(pause_lines(), 1);
     assert_eq!(first.rate_limited_harnesses, ["claude"]);
     assert!(
-        egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", reset - 1)
+        egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", RESET - 1)
             .expect("cooldown")
     );
     assert!(
-        !egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", reset).expect("cooldown")
+        !egregore_contracts::SwarmRuntimeState::is_harness_in_cooldown(&test_swarm, "claude", RESET).expect("cooldown")
     );
 
     // Past its stall window with no pull request, the agent still waits out the limit, and the line is not repeated.
@@ -577,7 +579,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     assert!(line.contains("paused at usage limit"), "{line}");
 
     // Once the reset time passes and the agent still rests without a pull request, it is judged as stalled again.
-    let after_reset = pass(reset + MINUTE);
+    let after_reset = pass(RESET + MINUTE);
 
     assert_eq!(after_reset.nudged, ["t-impl"]);
     assert!(after_reset.rate_limited_harnesses.is_empty(), "{after_reset:?}");
@@ -585,9 +587,6 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     let [nudge] = sends.as_slice() else { panic!("one nudge: {sends:?}") };
     assert!(nudge.contains("with no open pull request"), "{nudge}");
 }
-
-/// When the limit on [`PAUSED_SCREEN`] resets for an agent that rested an hour before `T0`: 19:00 at -06:00.
-const RESET: u64 = T0 + 10_000;
 
 /// A notice the parser reads as a usage limit without a reset time.
 const TIMELESS_NOTICE: &str = "⎿ You've hit your limit";
