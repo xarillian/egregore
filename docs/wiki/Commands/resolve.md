@@ -14,8 +14,11 @@ An implementing agent runs this in its worktree instead of implementing an issue
 
 It refuses an empty comment and an issue the daemon never claimed. It records the resolution in the ledger against the repository, the issue, its current claim episode, and the worktree's branch, and writes a line to `daemon.log`.
 
+With `EGREGORE_BOARD_SOCKET` set, as in a servitor's sandbox, the daemon runs the command and reads the branch from the servitor's worktree. The limits are those of `egregore spec submit`: only the servitor's own issue, no `--ledger`, and a failure that records nothing when no daemon answers. See [[spec submit#From a servitor's sandbox]].
+
 ## See also
 
 - [[Already-solved issues]]
 - [[Labels]]
+- [[Servitor sandbox]]
 - [[Daemon pass]]

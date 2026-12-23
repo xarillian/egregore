@@ -13,10 +13,8 @@ use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, RepoId};
 use egregore_factory_rules::triage::issue_rules::IssueType;
 use egregore_factory_workflows::authoring::create_issue;
-use egregore_factory_workflows::resolve::ResolveDesk;
-use egregore_swarm_runtime::git::current_branch;
 
-use crate::issue_command::IssueCommand;
+use crate::issue_command::IssueRequest;
 use crate::wiring::build_tracker;
 
 #[derive(Subcommand)]
@@ -108,13 +106,7 @@ fn handle_create(args: CreateArgs) -> Result<ExitCode> {
 fn handle_resolve(args: ResolveArgs) -> Result<ExitCode> {
     let ResolveArgs { issue, file, repo_path, ledger } = args;
     let comment = fs::read_to_string(&file)?;
-    let IssueCommand { root, repo, issue, tracker, ledger, log, .. } =
-        IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
-    let branch = current_branch(&root)?;
-    let log_adapter = egregore_factory_rules::daemon_log::StructuredDaemonLog::new(&log);
-    let desk = ResolveDesk { tracker: tracker.as_ref(), ledger: &ledger, log: &log_adapter };
-
-    desk.resolve(&repo, &issue, &branch, &comment)?;
-    writeln!(io::stdout().lock(), "Stop here: {issue} is closed as already solved.")?;
+    let done = IssueRequest::Resolve(comment).perform(&repo_path, &issue, ledger.as_deref())?;
+    writeln!(io::stdout().lock(), "{done}")?;
     Ok(ExitCode::SUCCESS)
 }

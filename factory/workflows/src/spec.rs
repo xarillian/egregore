@@ -122,6 +122,24 @@ impl SpecDesk<'_> {
         Ok(episode)
     }
 
+    /// Checks that the spec of the issue's current claim episode has no review verdict yet, so that a new submission
+    /// cannot replace the text a reviewer approved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] for a reviewed spec or an issue the daemon never claimed, and any ledger or spec
+    /// store failure.
+    pub fn require_unreviewed(&self, repo: &RepoId, issue: &IssueId) -> Result<()> {
+        let episode = current_episode(self.ledger, repo, issue)?;
+        if self.specs.spec_reviewed(repo, issue, episode)? {
+            return Err(Error::Validation(format!(
+                "the spec for {repo} {issue} was already reviewed in claim episode {episode}, so it takes no new \
+                 submission"
+            )));
+        }
+        Ok(())
+    }
+
     /// Sends the issue back to under-specified with `reason` as the comment, writing no spec.
     ///
     /// # Errors

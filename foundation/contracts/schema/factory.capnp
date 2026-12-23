@@ -50,6 +50,14 @@ interface GraphViewer {
   allSnapshots @2 () -> (snapshots :List(GraphSnapshot));
 }
 
+# Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries
+# it as the tracker writes it.
+interface IssueDesk {
+  submitSpec @0 (repo :Text, issue :Text, spec :Text) -> (issue :Text);
+  blockSpec @1 (repo :Text, issue :Text, reason :Text) -> (issue :Text);
+  resolveIssue @2 (repo :Text, issue :Text, comment :Text) -> (issue :Text);
+}
+
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
 }

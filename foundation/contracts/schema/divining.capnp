@@ -1,6 +1,7 @@
 @0xef3cf74cf3756bbb;
 
 using Common = import "common.capnp";
+using Factory = import "factory.capnp";
 
 enum AuthorRole {
   servitor @0;
@@ -286,4 +287,5 @@ interface DiviningService {
   boardPoster @1 (agentId :Text, boardScope :Text, allowVerdicts :Bool) -> (poster :BoardPoster);
   threadSubscription @2 (allowedThreads :List(Text)) -> (subscription :ThreadSubscription);
   feedViewer @3 () -> (viewer :FeedViewer);
+  issueDesk @4 () -> (desk :Factory.IssueDesk);
 }

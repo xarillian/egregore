@@ -17,12 +17,12 @@ use egregore_factory_rules::ports::{
     AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome, SpecStore as _,
 };
 use egregore_factory_workflows::spec::{PendingSpecReview, SpecDesk, SpecReviewProject, pending_spec_reviews};
-use egregore_swarm_runtime::git::{commit_of, origin_url};
+use egregore_swarm_runtime::git::origin_url;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 
 use crate::OutputFormat;
 use crate::divining_adapter::DiviningSpecStore;
-use crate::issue_command::IssueCommand;
+use crate::issue_command::{IssueCommand, IssueRequest, command_log};
 use crate::wiring::{load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
 
 #[derive(Subcommand)]
@@ -248,29 +248,21 @@ struct SpecReviewView {
 
 fn submit(args: SubmitArgs) -> Result<ExitCode> {
     let SubmitArgs { issue, file, blocked, repo_path, ledger } = args;
-    at_desk(&repo_path, &issue, ledger.as_deref(), |desk, IssueCommand { root, repo, config, issue, .. }| {
-        match (file, blocked) {
-            (_, Some(reason)) => {
-                desk.block(repo, issue, &reason)?;
-                writeln!(io::stdout().lock(), "Stop here: {issue} waits for the operator.")?;
-            }
-            (Some(path), None) => {
-                let spec = fs::read_to_string(&path)?;
-                let commit = commit_of(root, &format!("origin/{}", config.default_branch))?;
-                desk.submit(repo, issue, &spec, &commit, now_epoch_secs())?;
-                writeln!(io::stdout().lock(), "Stop here: the daemon hands {issue} to an implementing agent.")?;
-            }
-            (None, None) => return Err(Error::Validation("pass --file <path> or --blocked <reason>".to_owned())),
-        }
-        Ok(ExitCode::SUCCESS)
-    })
+    let request = match (file, blocked) {
+        (_, Some(reason)) => IssueRequest::BlockSpec(reason),
+        (Some(path), None) => IssueRequest::SubmitSpec(fs::read_to_string(&path)?),
+        (None, None) => return Err(Error::Validation("pass --file <path> or --blocked <reason>".to_owned())),
+    };
+    let done = request.perform(&repo_path, &issue, ledger.as_deref())?;
+    writeln!(io::stdout().lock(), "{done}")?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn review(args: ReviewArgs) -> Result<ExitCode> {
     let ReviewArgs { issue, approve, revise, repo_path, ledger } = args;
     let now = now_epoch_secs();
     let (repo, issue, result) = at_desk(&repo_path, &issue, ledger.as_deref(), |desk, command| {
-        let IssueCommand { repo, issue, .. } = command;
+        let (repo, issue) = (command.repo(), command.issue());
         let result = match (approve, revise) {
             (true, None) => desk.review_approve(repo, issue, now)?,
             (false, Some(path)) => {
@@ -309,10 +301,7 @@ fn at_desk<T>(
     ledger: Option<&Path>,
     work: impl FnOnce(&SpecDesk<'_>, &IssueCommand) -> Result<T>,
 ) -> Result<T> {
-    let ledger_path = resolve_ledger_path(ledger)?;
-    let command = IssueCommand::open(repo_path, issue, Some(&ledger_path))?;
-    let specs = DiviningSpecStore::open(&ledger_path)?;
-    let log = StructuredDaemonLog::new(&command.log);
-    let desk = SpecDesk { tracker: command.tracker.as_ref(), ledger: &command.ledger, specs: &specs, log: &log };
-    work(&desk, &command)
+    let command = IssueCommand::open(repo_path, issue, &resolve_ledger_path(ledger)?)?;
+    let log = command_log()?;
+    command.at_spec_desk(&StructuredDaemonLog::new(&log), |desk| work(desk, &command))
 }

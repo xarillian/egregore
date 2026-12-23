@@ -303,7 +303,8 @@ fn run_foreground(
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
-    let rpc_host = DaemonRpcHost::start(&db_path, bridge, swarm_handle, graph_registry.clone(), &shared_log)?;
+    let rpc_host =
+        DaemonRpcHost::start(&db_path, &daemon_cfg, bridge, swarm_handle, graph_registry.clone(), &shared_log)?;
     startup.finish("ledger", &db_path.display().to_string())?;
     let worktrees = LocalWorktreeManager;
     let aeon_place = match face {

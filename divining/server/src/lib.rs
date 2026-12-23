@@ -27,10 +27,11 @@ mod tests {
 
     use capnp::capability::Rc;
     use egregore_contracts::divining_capnp as dc;
+    use egregore_contracts::factory_capnp::issue_desk;
     use egregore_contracts::ids::{BoardId, Cursor, Seq};
     use egregore_contracts::wire::write_cursor;
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewThread,
+        AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewSpec, NewThread,
         NewVerdict, ProposalDecision, ProposalStatus, RankWeights, RequestedFile, ThreadEvent, ThreadFilter, Urgency,
         VerdictKind,
     };
@@ -45,6 +46,99 @@ mod tests {
         spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
     };
     use crate::wire::{read_event, write_new_thread_request};
+
+    /// Answers every block with a fixed issue.
+    struct FixedDesk;
+
+    impl issue_desk::Server for FixedDesk {
+        async fn block_spec(
+            self: Rc<Self>,
+            _params: issue_desk::BlockSpecParams,
+            mut results: issue_desk::BlockSpecResults,
+        ) -> capnp::Result<()> {
+            results.get().set_issue("#7");
+            Ok(())
+        }
+    }
+
+    /// Blocks an issue through the desk `service` grants, and returns the issue the desk names.
+    async fn block_through(service: &dc::divining_service::Client) -> capnp::Result<String> {
+        let desk = service.issue_desk_request().send().promise.await?.get()?.get_desk()?;
+        Ok(desk.block_spec_request().send().promise.await?.get()?.get_issue()?.to_string()?)
+    }
+
+    fn new_spec() -> NewSpec {
+        NewSpec {
+            repo: "acme/app".to_owned(),
+            issue: "#7".to_owned(),
+            episode: 0,
+            body: "# Spec".to_owned(),
+            author_id: "operator".to_owned(),
+            commit_sha: "abc".to_owned(),
+            created_at: 10_040,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_socket_grants_the_desk_it_was_given_and_names_a_missing_one() {
+        // Setup
+        let dir = temp_socket_dir("div-desk");
+        let (with, without) = (dir.join("with.sock"), dir.join("without.sock"));
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+
+        // Execute
+        let (granted, refused) = LocalSet::new()
+            .run_until(async {
+                let servitor = BoardIdentity::servitor("ldthmrgp".to_owned());
+                let desk = Some(capnp_rpc::new_client(FixedDesk));
+                let desked = spawn_agent_uds_server(&with, handle.clone(), servitor, desk).expect("serve");
+                let aeon = BoardIdentity::aeon("aeon".to_owned());
+                let deskless = spawn_agent_uds_server(&without, handle, aeon, None).expect("serve");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&with).await.expect("connect");
+                let granted = block_through(&service).await;
+                let (other, other_task) = connect_uds::<dc::divining_service::Client>(&without).await.expect("connect");
+                let refused = block_through(&other).await;
+                task.abort();
+                other_task.abort();
+                desked.shutdown().await;
+                deskless.shutdown().await;
+                (granted, refused)
+            })
+            .await;
+
+        // Assert
+        assert_eq!(granted.expect("desk"), "#7");
+        let refusal = refused.expect_err("no desk").to_string();
+        assert!(refusal.contains("IssueDesk") && refusal.contains("env -u EGREGORE_BOARD_SOCKET"), "{refusal}");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_servitor_cannot_save_a_spec_through_its_poster_but_the_operator_can() {
+        // Setup
+        let dir = temp_socket_dir("div-save-spec");
+        let sock = dir.join("ldthmrgp.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+
+        // Execute
+        let (refused, saved) = LocalSet::new()
+            .run_until(async {
+                let servitor = BoardIdentity::servitor("ldthmrgp".to_owned());
+                let server = spawn_agent_uds_server(&sock, handle.clone(), servitor, None).expect("serve");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
+                let refused = super::rpc_save_spec(&service, &new_spec()).await;
+                let saved = super::rpc_save_spec(&service_client(handle.clone()), &new_spec()).await;
+                task.abort();
+                server.shutdown().await;
+                (refused, saved)
+            })
+            .await;
+
+        // Assert
+        assert!(refused.is_err_and(|err| err.to_string().contains("egregore spec submit")));
+        assert_eq!(saved.expect("operator saves").revision, 1, "the refused spec left no revision");
+        drop(fs::remove_dir_all(&dir));
+    }
 
     struct RecordingSink {
         events: StdRc<RefCell<Vec<ThreadEvent>>>,
@@ -143,9 +237,13 @@ mod tests {
         // Execute
         let (posted, listed, verdict_refused, heard) = local
             .run_until(async {
-                let server =
-                    spawn_agent_uds_server(&sock, handle.clone(), BoardIdentity::servitor("421-ldthmrgp".to_owned()))
-                        .expect("serve");
+                let server = spawn_agent_uds_server(
+                    &sock,
+                    handle.clone(),
+                    BoardIdentity::servitor("421-ldthmrgp".to_owned()),
+                    None,
+                )
+                .expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let mut spoofed = sample_new_thread("acme", "May I edit the lockfile?");
                 spoofed.author_id = "operator".to_owned();
@@ -237,8 +335,9 @@ mod tests {
         // Execute
         let refused = local
             .run_until(async {
-                let server = spawn_agent_uds_server(&sock, handle.clone(), BoardIdentity::aeon("aeon".to_owned()))
-                    .expect("serve");
+                let server =
+                    spawn_agent_uds_server(&sock, handle.clone(), BoardIdentity::aeon("aeon".to_owned()), None)
+                        .expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let verdict = NewVerdict {
                     attachment_id: asked.attachments[0].id.clone(),
@@ -280,7 +379,7 @@ mod tests {
         let (retagged, refused) = local
             .run_until(async {
                 let identity = BoardIdentity::servitor("421-ldthmrgp".to_owned());
-                let server = spawn_agent_uds_server(&sock, handle.clone(), identity).expect("serve");
+                let server = spawn_agent_uds_server(&sock, handle.clone(), identity, None).expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let tags = ["ci".to_owned()];
                 let retagged = rpc_set_tags(&service, &mine.summary.id, "anyone", &tags).await;

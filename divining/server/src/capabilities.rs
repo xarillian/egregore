@@ -7,8 +7,10 @@ use capnp::capability::Rc;
 use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::factory_capnp::issue_desk;
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
+use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_divining_domain::{
     AttachmentId, AttachmentVerdict, AuthorRole, NewReply, NewVerdict, ProposalDecision, ReactionTarget, ThreadDetail,
     ThreadEvent, ThreadFilter,
@@ -65,8 +67,8 @@ pub fn board_poster_client(
     capnp_rpc::new_client(BoardPosterServer { handle, pinned_agent_id, pinned_role: None, board_scope, verdicts })
 }
 
-/// Builds the `BoardPoster` a servitor holds: every post, reply, and spec carries `agent_id` as a servitor, and it
-/// cannot submit verdicts.
+/// Builds the `BoardPoster` behind an agent's socket: every post and reply carries `identity`'s name and role. A
+/// servitor's can neither submit verdicts nor save specs.
 fn identity_poster_client(handle: StoreHandle, identity: &BoardIdentity) -> dc::board_poster::Client {
     capnp_rpc::new_client(BoardPosterServer {
         handle,
@@ -106,8 +108,8 @@ pub fn spawn_divining_uds_server(socket_path: &Path, handle: StoreHandle) -> Res
 }
 
 /// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` one agent may use: a
-/// `BoardPoster` pinned to `agent_id` and a `ThreadSubscription` on the threads it started. Every other capability
-/// is refused.
+/// `BoardReader`, a `BoardPoster` pinned to `identity`, a `ThreadSubscription`, and `issue_desk` when the agent has
+/// one. Every other capability is refused.
 ///
 /// # Errors
 ///
@@ -116,11 +118,15 @@ pub fn spawn_agent_uds_server(
     socket_path: &Path,
     handle: StoreHandle,
     identity: BoardIdentity,
+    issue_desk: Option<issue_desk::Client>,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
     Ok(spawn_uds_server(listener, move |_peer| {
-        let service: dc::divining_service::Client =
-            capnp_rpc::new_client(AgentServiceServer { handle: handle.clone(), identity: identity.clone() });
+        let service: dc::divining_service::Client = capnp_rpc::new_client(AgentServiceServer {
+            handle: handle.clone(),
+            identity: identity.clone(),
+            issue_desk: issue_desk.clone(),
+        });
         service.client
     }))
 }
@@ -152,6 +158,7 @@ impl BoardIdentity {
 struct AgentServiceServer {
     handle: StoreHandle,
     identity: BoardIdentity,
+    issue_desk: Option<issue_desk::Client>,
 }
 
 impl AgentServiceServer {
@@ -196,6 +203,21 @@ impl dc::divining_service::Server for AgentServiceServer {
         _results: dc::divining_service::FeedViewerResults,
     ) -> capnp::Result<()> {
         Err(Self::refuse("FeedViewer"))
+    }
+
+    async fn issue_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::IssueDeskParams,
+        mut results: dc::divining_service::IssueDeskResults,
+    ) -> capnp::Result<()> {
+        let desk = self.issue_desk.clone().ok_or_else(|| {
+            capnp::Error::failed(format!(
+                "only a servitor's socket grants IssueDesk, for the issue the servitor was launched for. Outside the \
+                 sandbox, run the command without the socket: `env -u {BOARD_SOCKET_ENV} egregore ...`"
+            ))
+        })?;
+        results.get().set_desk(desk);
+        Ok(())
     }
 }
 
@@ -386,6 +408,12 @@ impl dc::board_poster::Server for BoardPosterServer {
         params: dc::board_poster::SaveSpecParams,
         mut results: dc::board_poster::SaveSpecResults,
     ) -> capnp::Result<()> {
+        // A servitor's spec goes through `IssueDesk`, which checks the issue it was launched for.
+        if self.pinned_role == Some(AuthorRole::Servitor) {
+            return Err(capnp::Error::from(Error::Validation(
+                "a servitor submits its spec with `egregore spec submit`, not through BoardPoster".to_owned(),
+            )));
+        }
         let mut req = read_new_spec(params.get()?.get_request()?)?;
         if let Some(agent_id) = &self.pinned_agent_id {
             req.author_id.clone_from(agent_id);

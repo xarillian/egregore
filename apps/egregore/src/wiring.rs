@@ -331,7 +331,16 @@ pub(crate) fn build_tracker(
     config: &ProjectConfig,
     ledger_path: Option<&Path>,
 ) -> Result<Box<dyn IssueTracker>> {
-    build_tracker_with_auth(repo_id, config, None, readable_machine_config().as_ref(), ledger_path)
+    build_tracker_with_machine(repo_id, config, readable_machine_config().as_ref(), ledger_path)
+}
+
+pub(crate) fn build_tracker_with_machine(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    machine: Option<&DaemonConfig>,
+    ledger_path: Option<&Path>,
+) -> Result<Box<dyn IssueTracker>> {
+    build_tracker_with_auth(repo_id, config, None, machine, ledger_path)
 }
 
 /// Opens the ledger's stage store, which a Forgejo tracker keeps its issue stages in.

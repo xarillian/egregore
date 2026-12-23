@@ -50,10 +50,11 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, LocalSet};
 
-use crate::agent_sockets::{self, MintRequest, serve_agent_sockets};
+use crate::agent_sockets::{self, AgentServices, MintRequest, serve_agent_sockets};
 use crate::approvals::ApprovalWriter;
 use crate::board_relay::BoardRelay;
 use crate::credentials::{hold_secrets, unlock_prompts};
+use crate::issue_desk::IssueDesks;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
 use crate::wiring::{daemon_config_path, now_epoch_secs};
@@ -116,6 +117,7 @@ impl DaemonRpcHost {
     /// Returns database, config, or I/O errors if any store or socket cannot be started.
     pub(crate) fn start(
         db_path: &Path,
+        machine: &DaemonConfig,
         bridge: Option<OperatorBridge>,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
@@ -125,7 +127,14 @@ impl DaemonRpcHost {
         let divining = StoreHandle::spawn(DiviningStore::open(db_path)?);
         let bridge = bridge.map(|bridge| BridgeThread::start(bridge, divining.clone(), Arc::clone(log))).transpose()?;
         let (board_sockets, mint_requests) = agent_sockets::channel();
-        let host = RpcThread { sockets: sockets.clone(), divining, swarm, graphs, mint_requests, log: Arc::clone(log) };
+        let desks = Arc::new(IssueDesks::new(
+            db_path.to_path_buf(),
+            machine.clone(),
+            Arc::clone(&swarm.list_terminals),
+            Arc::<FaceLog>::clone(log),
+        ));
+        let host =
+            RpcThread { sockets: sockets.clone(), divining, desks, swarm, graphs, mint_requests, log: Arc::clone(log) };
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
         let join = thread::Builder::new()
@@ -166,6 +175,7 @@ impl Drop for DaemonRpcHost {
 struct RpcThread {
     sockets: RpcSockets,
     divining: StoreHandle,
+    desks: Arc<IssueDesks>,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
     mint_requests: UnboundedReceiver<MintRequest>,
@@ -184,7 +194,8 @@ impl RpcThread {
             }
         };
         LocalSet::new().block_on(&rt, async move {
-            let workers = Workers::spawn(&self.divining, &self.swarm, self.mint_requests, &self.log);
+            let services = AgentServices { store: self.divining.clone(), desks: self.desks };
+            let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
             let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
             if bound.is_ok() {
@@ -239,24 +250,25 @@ struct Workers {
 
 impl Workers {
     fn spawn(
-        divining: &StoreHandle,
+        services: AgentServices,
         swarm: &SwarmHandle,
         mint_requests: UnboundedReceiver<MintRequest>,
         log: &Arc<FaceLog>,
     ) -> Self {
         let daemon_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
         let terminals = &swarm.list_terminals;
+        let divining = services.store.clone();
         let mut workers = Self::default();
         workers.abortable.push(tokio::task::spawn_local(prune_attention(divining.clone(), Arc::clone(log))));
         workers.abortable.push(tokio::task::spawn_local(learn_from_attention(divining.clone(), Arc::clone(log))));
         workers.spawn_stoppable(|stopped| {
-            serve_agent_sockets(divining.clone(), Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
+            serve_agent_sockets(services, Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
         });
         if let Some(send) = swarm.send_terminal.clone() {
             let relay = BoardRelay::new(divining.clone(), Arc::clone(terminals), send, Arc::clone(&daemon_log));
             workers.spawn_stoppable(|stopped| relay.run(stopped));
         }
-        let writer = ApprovalWriter::new(divining.clone(), Arc::clone(terminals), daemon_log);
+        let writer = ApprovalWriter::new(divining, Arc::clone(terminals), daemon_log);
         workers.spawn_stoppable(|stopped| writer.run(stopped));
         workers
     }
