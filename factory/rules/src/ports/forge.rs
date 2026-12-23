@@ -413,15 +413,11 @@ pub struct ClosedPullRequest {
     pub body: String,
 }
 
-/// Compact summary of one open pull request stored across passes to detect transitions.
+/// Open pull request the last pass saw, kept to find the pull request of a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedPr {
     pub number: u64,
-    pub head_sha: String,
     pub head_ref: String,
-    pub base_ref: String,
-    pub ci: CiSummary,
-    pub review_triage: Option<StatusVerdict>,
 }
 
 /// Run of the Egregore workflow that finished as failed, as the forge lists it.

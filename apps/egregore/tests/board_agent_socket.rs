@@ -1,10 +1,11 @@
-//! `egregore board` run by an agent posts and reads through the socket in `EGREGORE_BOARD_SOCKET`, and nowhere else.
+//! `egregore divine` run by an agent posts and reads through the socket in `EGREGORE_BOARD_SOCKET`, and nowhere else.
 
 mod isolated;
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -48,81 +49,67 @@ fn serve_agent(db: &Path, socket: &Path, agent_id: &str) -> io::Result<(oneshot:
     Ok((stop, join))
 }
 
-#[test]
-fn an_agent_posts_under_its_own_name_and_reads_the_board_through_its_socket() -> io::Result<()> {
-    // Setup
-    let home = scratch_home("agent-socket")?;
-    let db = home.join("egregore.db");
-    let socket = home.join("agents/ldthmrgp.sock");
-    let (stop, join) = serve_agent(&db, &socket, "ldthmrgp")?;
-    let board = |args: &[&str]| {
-        isolated::egregore(&home).arg("board").args(args).env("EGREGORE_BOARD_SOCKET", &socket).output()
-    };
+/// Creates the checkout of issue #42 that a servitor works in.
+fn issue_checkout(home: &Path) -> io::Result<PathBuf> {
+    let checkout = home.join("app");
+    fs::create_dir_all(checkout.join(".agents"))?;
+    fs::write(checkout.join(".agents/egregore.toml"), "default_branch = \"main\"\n")?;
+    fs::write(checkout.join("Cargo.lock"), "ureq 2\n")?;
+    let steps: [&[&str]; 3] = [
+        &["init", "--quiet", "--initial-branch=egregore/issue-42"],
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "base"],
+    ];
+    for args in steps {
+        assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
+    }
+    Ok(checkout)
+}
 
-    // Execute
-    let posted = board(&[
-        "post",
-        "--question",
-        "Bump ureq?",
-        "--why",
-        "A CVE",
-        "--option",
-        "yes",
-        "--option",
-        "no",
-        "--recommendation",
-        "yes",
-        "--author",
-        "xarillian",
-    ])?;
-    let listed = board(&["list"])?;
-    let ranked = board(&["list", "--ranked"])?;
-    stop.send(()).map_err(|()| io::Error::other("the agent socket stopped early"))?;
-    join.join().map_err(|_panic| io::Error::other("the agent socket panicked"))?;
-
-    // Assert
-    assert!(posted.status.success(), "{}", String::from_utf8_lossy(&posted.stderr));
-    assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
-    assert!(String::from_utf8_lossy(&listed.stdout).contains("Bump ureq?"));
-    assert!(ranked.status.success(), "{}", String::from_utf8_lossy(&ranked.stderr));
-    assert!(String::from_utf8_lossy(&ranked.stdout).contains("Bump ureq?"));
-    let threads = DiviningStore::open(&db)
-        .map_err(io::Error::other)?
-        .list_threads(None, ThreadFilter::All)
-        .map_err(io::Error::other)?;
-    let authors: Vec<(&str, AuthorRole)> =
-        threads.iter().map(|thread| (thread.author_id.as_str(), thread.author_role)).collect();
-    assert_eq!(authors, [("ldthmrgp", AuthorRole::Servitor)]);
-    drop(fs::remove_dir_all(&home));
-    Ok(())
+fn said(output: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
 #[test]
-fn an_agent_tags_its_thread_retags_it_and_lists_by_tag() -> io::Result<()> {
+fn a_servitor_asks_and_requests_approval_under_its_own_name_but_cannot_post() -> io::Result<()> {
     // Setup
-    let home = scratch_home("tags")?;
+    let home = scratch_home("agent-socket")?;
+    let checkout = issue_checkout(&home)?;
     let db = home.join("egregore.db");
     let socket = home.join("agents/ldthmrgp.sock");
+    let proposed = home.join("Cargo.lock.new");
+    fs::write(&proposed, "ureq 3\n")?;
     let (stop, join) = serve_agent(&db, &socket, "ldthmrgp")?;
-    let board = |args: &[&str]| {
-        isolated::egregore(&home).arg("board").args(args).env("EGREGORE_BOARD_SOCKET", &socket).output()
+    let divine = |args: &[&str]| {
+        isolated::egregore(&home)
+            .arg("divine")
+            .args(args)
+            .current_dir(&checkout)
+            .env("EGREGORE_BOARD_SOCKET", &socket)
+            .output()
     };
-    let posted = board(&["post", "--title", "CI flakes on main", "--tag", "ci"])?;
-    let posted_id = String::from_utf8_lossy(&posted.stdout).trim().to_owned();
-    let untagged = board(&["post", "--title", "Rename the store"])?;
 
     // Execute
-    let retagged = board(&["tag", &posted_id, "ci", "flaky"])?;
-    let by_tag = board(&["list", "--tag", "flaky"])?;
+    let approval = divine(&["approval", "--file", "Cargo.lock", &proposed.display().to_string(), "A CVE"])?;
+    let asked = divine(&["ask", "Which store holds it?", "--why", "Both fit."])?;
+    let posted = divine(&["post", "--title", "CI flakes on main"])?;
+    let listed = divine(&["list"])?;
     stop.send(()).map_err(|()| io::Error::other("the agent socket stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the agent socket panicked"))?;
 
     // Assert
-    assert!(posted.status.success() && untagged.status.success(), "{}", String::from_utf8_lossy(&posted.stderr));
-    assert!(retagged.status.success(), "{}", String::from_utf8_lossy(&retagged.stderr));
-    assert!(String::from_utf8_lossy(&retagged.stdout).contains("#ci #flaky"));
-    let listed = String::from_utf8_lossy(&by_tag.stdout);
-    assert!(listed.contains("CI flakes on main") && !listed.contains("Rename the store"), "{listed}");
+    assert!(approval.status.success(), "{}", said(&approval));
+    assert!(asked.status.success(), "{}", said(&asked));
+    assert!(!posted.status.success(), "a servitor has no general post: {}", said(&posted));
+    let listing = said(&listed);
+    assert!(listing.contains("Approve changes to 1 file") && listing.contains("Which store holds it?"), "{listing}");
+    let store = DiviningStore::open(&db).map_err(io::Error::other)?;
+    let threads = store.list_threads(None, ThreadFilter::All).map_err(io::Error::other)?;
+    let authors: Vec<(&str, AuthorRole)> =
+        threads.iter().map(|thread| (thread.author_id.as_str(), thread.author_role)).collect();
+    assert_eq!(authors, [("ldthmrgp", AuthorRole::Servitor)]);
+    let questions = store.questions().map_err(io::Error::other)?;
+    assert_eq!((questions[0].agent.as_str(), questions[0].issue.as_str()), ("ldthmrgp", "#42"));
     drop(fs::remove_dir_all(&home));
     Ok(())
 }

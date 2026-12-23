@@ -14,7 +14,7 @@ The one long-lived agent that sits between the operator and the servitors. See [
 
 ## Board
 
-The `divining` message board holding threads, nested replies, structured attachments (`poll`, `file_request`, `spec_draft`, `note`), and verdicts. Replaces legacy decision, approval, and spec-review queues. See [[divining]] and [[board]].
+The `divining` message board, which holds what needs the operator: approvals servitors ask for, decisions the aeon raises, and specs it sends to them. See [[divining]] and [[divine]].
 
 ## Capability
 
@@ -102,7 +102,7 @@ TypeSafe's classifier model and the default decision model. See [[Jev]].
 
 ## Ledger
 
-The 14 durable factory tables stored in `$XDG_DATA_HOME/egregore/egregore.db` alongside `divining`. Pure-RAM runtime state lives in `swarm` daemon memory instead. See [[SQLite ledger]].
+The factory tables stored in `$XDG_DATA_HOME/egregore/egregore.db` alongside `divining`, including the state of every agent run and pull request. `swarm`'s working state lives in daemon memory instead. See [[SQLite ledger]].
 
 ## Lint
 

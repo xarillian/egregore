@@ -1,3 +1,0 @@
-## Reporting
-
-{{report_instruction}}

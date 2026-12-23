@@ -43,10 +43,10 @@ An event scores a board, an author, or an urgency as follows. The operator welco
 
 ## Reviewing a proposal
 
-`egregore board proposals list --pending` shows each proposal with the changes and the number of events behind it. `approve <id>` makes its weights active, and `reject <id>` discards it. See [[board]].
+`egregore divine proposals list --pending` shows each proposal with the changes and the number of events behind it. `approve <id>` makes its weights active, and `reject <id>` discards it. See [[divine]].
 
 ## See also
 
 - [[divining]]
-- [[board]]
+- [[divine]]
 - [[Daemon interface]]

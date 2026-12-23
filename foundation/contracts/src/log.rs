@@ -15,14 +15,14 @@ pub enum LogTone {
     Warning,
 }
 
-/// Console pass-block boundary attached to a structured log record.
+/// Marks a record as the start or end of a pass, which only the live feed carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LogBlock {
     #[default]
     None,
-    /// Opens an indented pass block in console output.
+    /// A pass started.
     PassStart,
-    /// Closes an indented pass block in console output.
+    /// A pass ended. The record's sentences describe each project's queue.
     PassEnd,
 }
 
@@ -41,7 +41,7 @@ pub struct LogRecord {
     pub sentences: Vec<String>,
     /// Visual tone for rendering this record.
     pub tone: LogTone,
-    /// Pass-block boundary marker for console layout.
+    /// Whether the record is a pass boundary.
     pub block: LogBlock,
     /// Optional local timestamp for the next scheduled pass, carried on pass-end records.
     pub next_pass: Option<String>,

@@ -12,7 +12,7 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
+use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, REPO_LABEL, STAGE_LABEL};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
@@ -92,17 +92,18 @@ fn run_passes(
     deps: &DaemonDeps<'_>,
     inhibitor: &mut dyn SleepInhibitor,
     passes: usize,
-    sleep_fn: impl FnMut(Duration),
+    mut sleep_fn: impl FnMut(Duration),
     connect_digest: impl FnMut() -> Option<DigestDelivery>,
 ) -> Vec<u8> {
+    let slept = Cell::new(0);
     let mut stderr = Vec::new();
     let mut roster = projects;
     let context = PassContext::default();
     let options = ControllerOptions {
         interval: Duration::from_secs(300),
         poll_step: Duration::from_secs(30),
-        // 1_796_652_000 is 2026-12-07T14:00:00Z (08:00 America/Regina).
-        now_epoch_secs: || 1_796_652_000,
+        // Starts at 2026-12-07T14:00:00Z (08:00 America/Regina).
+        now_epoch_secs: || 1_796_652_000 + slept.get(),
         connect_digest,
         stderr: &mut stderr,
     };
@@ -115,7 +116,10 @@ fn run_passes(
             &InMemorySwarmState::new(),
             inhibitor,
             Duration::from_millis(50),
-            sleep_fn,
+            |wait| {
+                slept.set(slept.get() + wait.as_secs());
+                sleep_fn(wait);
+            },
             || {
                 asked += 1;
                 asked < 2 * passes
@@ -202,14 +206,11 @@ impl DaemonLog for RecordingLog {
         self.lines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(event.describe(&|secs| format!("<{secs}>")));
+            .push(event.notice(&|secs| format!("<{secs}>")).line);
         Ok(())
     }
     fn local_time(&self, epoch_secs: u64) -> String {
         epoch_secs.to_string()
-    }
-    fn path(&self) -> Option<&std::path::Path> {
-        None
     }
 }
 
@@ -527,6 +528,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -544,14 +546,13 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
     assert!(test_mirrors.load_project_mirror(&good_repo).expect("good mirror").comments_cursor.is_some());
 
     assert!(
-        messages.iter().any(|m| m.starts_with("Skipping acme/bad (read default branch CI) this pass:")),
+        messages.iter().any(|m| m.starts_with("read default branch CI fault:") && m.ends_with("[bad]")),
         "{messages:?}"
     );
     assert!(
-        messages.iter().any(|m| m.starts_with("Skipping acme/bad (read review triage status) this pass:")),
+        messages.iter().any(|m| m.starts_with("read review triage status fault:") && m.ends_with("[bad]")),
         "{messages:?}"
     );
-    assert!(messages.iter().any(|m| m.starts_with("Pass complete in ")), "{messages:?}");
 }
 
 #[test]
@@ -600,6 +601,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log_release,
         decision_model: &|_| Ok(None),
     };
@@ -609,8 +611,8 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     assert!(!inhibitor_release.is_active(), "released on 0 active terminals after pass 1 failure");
     assert_eq!(sleeps, vec![Duration::from_secs(300)]);
     let msgs = log_release.messages();
-    assert!(msgs.iter().any(|m| m.starts_with("load mirror state failed")), "{msgs:?}");
-    assert!(msgs.iter().any(|m| m.contains("Pass failed in ") && m.contains("Next pass by <")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m.starts_with("load mirror state") && m.contains(" fault: ")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m == "Pass failed in 0s."), "{msgs:?}");
     assert!(msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{msgs:?}");
 
     let ledger_hold = SqliteLedger::open_in_memory().expect("ledger");
@@ -625,6 +627,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log_hold,
         decision_model: &|_| Ok(None),
     };
@@ -644,6 +647,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log_flaky,
         decision_model: &|_| Ok(None),
     };
@@ -653,7 +657,11 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     // Pass 1 fails list_terminals once and skips recovery re-query; pass 2 calls it once and recovers.
     assert_eq!(launcher_flaky.list_calls.load(Ordering::Relaxed), 2);
     let flaky_msgs = log_flaky.messages();
-    assert_eq!(flaky_msgs.iter().filter(|m| m.starts_with("list terminals failed:")).count(), 1, "{flaky_msgs:?}");
+    assert_eq!(
+        flaky_msgs.iter().filter(|m| m.starts_with("list terminals") && m.contains(" fault: ")).count(),
+        1,
+        "{flaky_msgs:?}"
+    );
     assert!(flaky_msgs.iter().any(|m| m.starts_with("Pass failed in ")), "{flaky_msgs:?}");
     assert!(flaky_msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{flaky_msgs:?}");
 }
@@ -679,6 +687,7 @@ fn an_unknown_herdr_state_is_warned_once_per_terminal_and_counts_as_not_busy() {
         runtime_state: &swarm,
         mirrors: &mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -718,6 +727,7 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -745,11 +755,11 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
 
     assert!(stderr.is_empty());
     let msgs = log.messages();
-    assert!(msgs.iter().any(|m| m.starts_with("hold sleep inhibitor failed:")), "{msgs:?}");
-    assert!(msgs.iter().any(|m| m.starts_with("send digest failed:")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m.starts_with("hold sleep inhibitor") && m.contains(" fault: ")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m.starts_with("send digest") && m.contains(" fault: ")), "{msgs:?}");
     assert_eq!(msgs.iter().filter(|m| m.starts_with("Pass complete in ")).count(), 2, "{msgs:?}");
     assert_eq!(sent.lock().expect("lock").len(), 1);
-    assert_eq!(ledger.last_digest_cursor().expect("cursor").as_deref(), Some("2026-12-07T14:00:00Z"));
+    assert_eq!(ledger.last_digest_cursor().expect("cursor").as_deref(), Some("2026-12-07T14:05:00Z"));
 }
 
 #[test]
@@ -836,6 +846,7 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log_1,
         decision_model: &|_| Ok(None),
     };
@@ -858,6 +869,7 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log_2,
         decision_model: &|_| Ok(None),
     };
@@ -872,10 +884,15 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
     let msgs_1 = log_1.messages();
     let msgs_2 = log_2.messages();
     assert_eq!(sleeps_1, vec![Duration::from_secs(300)]);
-    assert!(msgs_1.iter().any(|m| m.starts_with("wait for next pass: read harness cooldown failed:")), "{msgs_1:?}");
+    assert!(
+        msgs_1.iter().any(|m| m.starts_with("wait for next pass: read harness cooldown") && m.contains(" fault: ")),
+        "{msgs_1:?}"
+    );
     assert_eq!(sleeps_2, vec![Duration::from_secs(30), Duration::from_secs(30)]);
     assert!(
-        msgs_2.iter().any(|m| m.starts_with("wait for next pass: list terminals failed:") && m.contains("hc vanished")),
+        msgs_2.iter().any(|m| m.starts_with("wait for next pass: list terminals")
+            && m.contains(" fault: ")
+            && m.contains("hc vanished")),
         "{msgs_2:?}"
     );
     assert!(!msgs_1.iter().chain(&msgs_2).any(|m| m.starts_with("wait for next pass failed:")));
@@ -971,6 +988,7 @@ fn loop_reports_daemon_log_failure_to_stderr_and_keeps_running() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -1010,6 +1028,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &once_log,
         decision_model: &|_| Ok(None),
     };
@@ -1019,22 +1038,24 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
 
     let once_msgs = once_log.messages();
     assert!(
-        once_msgs.contains(&"name Herdr tabs failed: Configuration error: invalid `herdr-app ls` output".to_owned()),
+        once_msgs.contains(&"name Herdr tabs  fault: Configuration error: invalid `herdr-app ls` output".to_owned()),
         "{once_msgs:?}"
     );
     assert!(once_msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{once_msgs:?}");
     assert_eq!(sent.lock().expect("lock").len(), 1, "the digest still goes out");
 
     let loop_log = RecordingLog::new();
+    let loop_ledger = SqliteLedger::open_in_memory().expect("ledger");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
     let loop_deps = DaemonDeps {
         worktrees: &wt_mgr,
         launcher: &launcher,
-        ledger: &ledger,
+        ledger: &loop_ledger,
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &loop_log,
         decision_model: &|_| Ok(None),
     };
@@ -1043,7 +1064,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
 
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     let loop_msgs = loop_log.messages();
-    assert!(loop_msgs.iter().any(|m| m.starts_with("name Herdr tabs failed: ")), "{loop_msgs:?}");
+    assert!(loop_msgs.iter().any(|m| m.starts_with("name Herdr tabs  fault: ")), "{loop_msgs:?}");
     assert!(loop_msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{loop_msgs:?}");
 }
 
@@ -1063,6 +1084,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -1072,7 +1094,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         .expect_err("once fails on pass");
     assert!(err.to_string().contains("hc missing"), "{err}");
     let msgs = log.messages();
-    assert!(msgs.iter().any(|m| m == "Pass failed in 0s. Stopping."), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m == "Pass failed in 0s."), "{msgs:?}");
 
     let launcher_ok = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let log_digest = RecordingLog::new();
@@ -1085,6 +1107,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log_digest,
         decision_model: &|_| Ok(None),
     };
@@ -1108,6 +1131,64 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
     .expect_err("once fails on digest");
     assert!(err_digest.to_string().contains("resend 503"), "{err_digest}");
     let digest_msgs = log_digest.messages();
-    assert!(digest_msgs.iter().any(|m| m.starts_with("send digest failed:")), "{digest_msgs:?}");
-    assert!(digest_msgs.iter().any(|m| m == "Pass failed in 0s. Stopping."), "{digest_msgs:?}");
+    assert!(digest_msgs.iter().any(|m| m.starts_with("send digest") && m.contains(" fault: ")), "{digest_msgs:?}");
+    assert!(digest_msgs.iter().any(|m| m == "Pass failed in 0s."), "{digest_msgs:?}");
+}
+
+/// Runs `passes` passes of a daemon with no projects whose launcher lists `terminals` in turn, and returns the lines
+/// it logged besides the pass boundaries.
+fn lines_logged_over(passes: usize, terminals: Vec<Result<Vec<TerminalInfo>>>) -> Result<Vec<String>> {
+    let config = DaemonConfig::parse("")?;
+    let launcher = FaultyLauncher::new(terminals);
+    let ledger = SqliteLedger::open_in_memory()?;
+    let log = RecordingLog::new();
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        runtime_state: &egregore_swarm_core::InMemorySwarmState::new(),
+        mirrors: &egregore_factory_workflows::daemon::InMemoryMirrorStore::new(),
+        specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let stderr = run_passes(&config, &[], &deps, &mut FakeInhibitor::idle(), passes, |_| {}, || None);
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+    Ok(log.messages().into_iter().filter(|line| !line.starts_with("Pass ")).collect())
+}
+
+#[test]
+fn a_call_that_fails_on_95_passes_logs_one_line_and_another_when_it_works_again() {
+    // Setup
+    let failed = || Err(Error::Io(std::io::Error::other("hc missing")));
+    let mut terminals: Vec<Result<Vec<TerminalInfo>>> = std::iter::repeat_with(failed).take(95).collect();
+    terminals.push(Ok(Vec::new()));
+
+    // Execute
+    let lines = lines_logged_over(100, terminals).expect("passes run");
+
+    // Assert
+    assert_eq!(
+        lines,
+        [
+            "list terminals   fault: I/O error: I/O error: hc missing",
+            "list terminals   fault ended: failed in 95 passes",
+        ]
+    );
+}
+
+#[test]
+fn passes_that_find_nothing_new_log_nothing() {
+    // Setup
+    let mut agent = active_terminal();
+    agent.labels.insert(REPO_LABEL.to_owned(), "acme/app".to_owned());
+    agent.labels.insert(STAGE_LABEL.to_owned(), "implement".to_owned());
+    agent.labels.insert(ISSUE_LABEL.to_owned(), "#42".to_owned());
+
+    // Execute
+    let lines = lines_logged_over(5, vec![Ok(vec![agent])]).expect("passes run");
+
+    // Assert
+    assert_eq!(lines, ["#42/worker       implement: working [app]"]);
 }

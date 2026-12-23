@@ -62,10 +62,11 @@ Run `egregore <command> --help` for flags.
 | `egregore daemon pause` | Pause a running daemon. The pass in progress stops before its next step. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
 | `egregore graph` | Draw each project's dependency graph for Herdr, and open it in a Herdr tab with `--herdr`. |
-| `egregore board post`, `list`, `show`, `reply`, `verdict`, `record`, `search` | Raise questions, file requests, and spec drafts on the operator's board, and answer or search them. |
+| `egregore divine approval`, `ask`, `reply`, `post`, `list`, `show`, `verdict` | Ask for approvals and answers, put decisions on the operator's board, and read or rule on them. |
+| `egregore state` | Query agents, pull requests, waits, faults, and changes with SQL (`--new` lists what changed since the last read). |
 | `egregore issue create`, `resolve` | File a tracked issue, or close an already-solved issue as a duplicate. |
 | `egregore pr open` | Validate body and lints, then open a pull request or merge request. |
-| `egregore spec submit`, `review`, `pending` | Submit, review, or list design specifications. |
+| `egregore spec submit`, `review`, `pending` | Submit, approve or deny, or list design specifications. |
 | `egregore triage issue`, `review` | Judge an issue or pull request (`--dry-run` checks local changes without publishing). |
 | `egregore snag` | Log agent friction and file a snag issue per `[snags]`. |
 | `egregore lint` | Check the working tree diff against `.agents/lints/`. |

@@ -28,10 +28,6 @@ impl DaemonLog for QuietLog {
     fn local_time(&self, epoch_secs: u64) -> String {
         epoch_secs.to_string()
     }
-
-    fn path(&self) -> Option<&Path> {
-        None
-    }
 }
 
 fn worktree(label: &str) -> PathBuf {

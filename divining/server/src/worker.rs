@@ -1,17 +1,18 @@
 //! Dedicated worker thread isolating blocking `rusqlite` work off the Cap'n Proto `LocalSet`.
 
+use std::sync::Arc;
 use std::thread;
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, AuthorRole, Board, Message, NewEngagementEvent, NewReply, NewSpec, NewThread,
-    NewVerdict, ProposalDecision, ReactionKind, ReactionTarget, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody,
-    ThreadFilter, ThreadSummary, WeightProposal,
+    AttachmentId, AttachmentVerdict, AuthorRole, Board, Message, NewEngagementEvent, NewQuestion, NewReply, NewSpec,
+    NewThread, NewVerdict, ProposalDecision, Question, ReactionKind, ReactionTarget, SpecRecord, ThreadDetail,
+    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
 };
 use egregore_divining_rank::{RankedThread, rank};
 use egregore_divining_store::DiviningStore;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 const WORKER_QUEUE_CAPACITY: usize = 64;
 const EVENT_BROADCAST_CAPACITY: usize = 128;
@@ -25,6 +26,8 @@ type StoreJob = Box<dyn FnOnce(&DiviningStore) + Send>;
 pub struct StoreHandle {
     tx: mpsc::Sender<StoreJob>,
     events_tx: broadcast::Sender<ThreadEvent>,
+    /// Told of every change that may need to reach an agent.
+    news: Arc<Notify>,
 }
 
 impl StoreHandle {
@@ -38,7 +41,45 @@ impl StoreHandle {
                 job(&store);
             }
         }));
-        Self { tx, events_tx }
+        Self { tx, events_tx, news: Arc::default() }
+    }
+
+    /// Waits for a question, an answer, a post, a reply, or a verdict made since the last call returned. Several made
+    /// meanwhile count as one. It serves a single waiter.
+    pub async fn news(&self) {
+        self.news.notified().await;
+    }
+
+    /// Records a servitor's question.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
+    pub async fn ask(&self, asked: NewQuestion) -> Result<Question> {
+        let question = self.run(move |store| store.ask(&asked)).await?;
+        self.news.notify_one();
+        Ok(question)
+    }
+
+    /// Answers question `id` as `by`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the answer is empty or the question is missing or answered, or
+    /// [`Error::Database`] on SQLite failure.
+    pub async fn answer_question(&self, id: String, by: String, text: String, at: u64) -> Result<Question> {
+        let question = self.run(move |store| store.answer_question(&id, &by, &text, at)).await?;
+        self.news.notify_one();
+        Ok(question)
+    }
+
+    /// Lists every question, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn questions(&self) -> Result<Vec<Question>> {
+        self.run(DiviningStore::questions).await
     }
 
     /// Subscribes to live [`ThreadEvent`] notifications before replaying missed rows.
@@ -149,6 +190,7 @@ impl StoreHandle {
             Ok(thread)
         })
         .await
+        .inspect(|_| self.news.notify_one())
     }
 
     /// Appends a reply and broadcasts a `ReplyPosted` event.
@@ -169,6 +211,7 @@ impl StoreHandle {
             Ok((msg, seq))
         })
         .await
+        .inspect(|_| self.news.notify_one())
     }
 
     /// Records a verdict and broadcasts an `AttachmentResolved` event.
@@ -184,6 +227,7 @@ impl StoreHandle {
             Ok(verdict)
         })
         .await
+        .inspect(|_| self.news.notify_one())
     }
 
     /// Replays thread events after `cursor`.
@@ -368,6 +412,7 @@ impl StoreHandle {
             Ok((spec, verdict))
         })
         .await
+        .inspect(|_| self.news.notify_one())
     }
 }
 

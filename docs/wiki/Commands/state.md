@@ -1,0 +1,35 @@
+---
+summary: How egregore state answers questions about agents, pull requests, waits, faults, and changes from egregore.db.
+tags: [egregore/commands]
+---
+# state
+
+- `egregore state "<sql>" [--ledger <path>]`
+- `egregore state --new [--ledger <path>]`
+
+`egregore state "<sql>"` runs one read-only SQL statement over `egregore.db` and prints the column names and then each row, separated by tabs. It refuses a statement that writes. `egregore state --help` lists the columns.
+
+| Table | Holds |
+|---|---|
+| `runs` | One row for each agent run, with its work, stage, state, and how it ended |
+| `pull_requests` | Each factory pull request's head, CI, review triage, and state |
+| `waits` | Work that cannot start or go on yet, why, and since when |
+| `faults` | Calls that failed, how often, and when each worked again |
+| `changes` | Every change to the tables above, and every other daemon action on agent work, oldest first |
+| `questions` | Questions servitors asked the aeon, and their answers |
+| `open_approvals` | Approvals the operator has not ruled on |
+
+The first five tables hold times as UTC text, and the last two as epoch seconds. For example, this statement lists the live agents:
+
+```sh
+egregore state "SELECT agent, issue, stage, state FROM runs WHERE ended_at IS NULL"
+```
+
+`egregore state --new` prints the changes since the reader's last `--new`, one line each, in the form the daemon log uses. The aeon and the operator each have their own place, so neither consumes the other's changes. A servitor's sandbox does not show it `egregore.db`, so servitors cannot run this command.
+
+## See also
+
+- [[SQLite ledger]]
+- [[Daemon log and console]]
+- [[Aeon]]
+- [[status]]

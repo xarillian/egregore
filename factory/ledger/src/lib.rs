@@ -3,12 +3,16 @@
 //! SQLite operational ledger implementing durable factory tables of [`LedgerStore`].
 
 mod daemon_state;
+mod query;
 mod runs;
 mod schema;
 mod snags;
 mod stage_store;
+mod state;
 mod triage;
 
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod tests;
 
@@ -20,14 +24,15 @@ use rusqlite::Connection;
 
 use egregore_contracts::xdg_path;
 use egregore_factory_rules::config::TrackerKind;
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, RunRecord, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdictRecord,
+    RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdictRecord,
 };
 
+pub use query::{StateReader, Table};
 pub use stage_store::SqliteStageStore;
 
 /// Persistent SQLite ledger backing durable factory telemetry and tuning.
@@ -128,9 +133,6 @@ impl LedgerStore for SqliteLedger {
     fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>> {
         self.do_classifier_override_stats()
     }
-    fn record_run_start(&self, record: &RunRecord) -> Result<()> {
-        self.do_record_run_start(record)
-    }
     fn record_fingerprint(&self, repo: &RepoId, issue: &IssueId, fingerprint: &Fingerprint) -> Result<Fingerprint> {
         self.do_record_fingerprint(repo, issue, fingerprint)
     }
@@ -209,9 +211,6 @@ impl LedgerStore for SqliteLedger {
     }
     fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
         self.do_digest_snapshot(since_iso)
-    }
-    fn effects_of_kind(&self, kind: EffectKind) -> Result<Vec<RecordedEffect>> {
-        self.do_effects_of_kind(kind)
     }
     fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
         self.load_daemon_polling_state()
