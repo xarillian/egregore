@@ -1,67 +1,80 @@
-# Architecture and specification
+# Architecture
+- The [egregore Wiki](docs/wiki/egregore.md) is an Obsidian vault that covers egregore's functionality and structure. Before designing or implementing egregore features, read it.
+    - If you find pieces of the Wiki that disagree with the code, update them or raise them.
+- A [README](README.md) is a guide for humans. Keep it technical and skimmable. Over ~120 lines and we are too far gone. Every line should be impactful and earn its keep. A README is not an implementation log.
+    - Tables and other figures do not count toward the line count.
+    - Make use of the `humanize` and `humanize-technical` skills when writing a README.
 
-Read [the specification](docs/wiki/egregore.md), an Obsidian vault with one note per topic, before designing or implementing factory features.
+# Collaboration
+- Issues are tracked in GitHub
 
-A design spec for one change lives in `.agents/specs/`, named `<YYYY-MM-DD>-<slug>.md`. Specs are working documents, and the vault remains the record of how the factory works.
-
-## Crate boundaries
-
-The workspace follows the subsystem DAG enforced by `cargo xtask crate-boundaries`, `.githooks/pre-commit`, and CI:
-
-- `crates/foundation/` holds shared leaf crates: `betterleaks`, `style` (UI crates only), `contracts-gen` (pure `capnpc` output), `contracts` (IDs, `Error`, XDG paths, cross-subsystem contracts), `config` (composed TOML config, migrations, and JSON schemas), `ipc` (UDS Cap'n Proto transport), `fulltext` (`websearch()`), and `test-support`.
-- `crates/harness/` (`core`, `adapters`, `env`) is a stateless leaf library tier depending only on `crates/foundation/` (never `style`).
-- `crates/divining/` (`domain`, `rank`, `store`, `server`, `bridge`) owns the message board, specs, and ranked feed in `egregore.db`. Depends only on `crates/foundation/`.
-- `oneironautics/` owns standalone `memory.db` and transcript/memory tooling. Depends only on `crates/foundation/` and `crates/harness/`.
-- `crates/swarm/` (`core`, `runtime`, `daemon`, `server`) owns generic agent/slot/Herdr/Strata/secrets orchestration and `tokio::signal` shutdown, with zero SQLite tables (live state in RAM served over Cap'n Proto RPC). Depends only on `crates/foundation/` and `crates/harness/`.
-- `crates/factory/` (`rules`, `graph`, `forge`, `classify`, `ledger`, `workflows`) owns trackers, forges, classifiers, dependency graphs, durable factory tables in `egregore.db`, and PR/issue workflows. Depends only on `crates/foundation/`.
-- `crates/interface/` draws the daemon's full-screen ratatui TUI (`l` log, `m` board, `g` graph). Depends only on `crates/foundation/` (including `crates/foundation/style`) and talks to `divining`, `swarm`, and `factory` strictly over Cap'n Proto RPC.
-- `crates/egregore/` is the thin CLI binary wiring subsystems, RPC host, and daemon, and `crates/integration/` holds walking-skeleton integration tests.
-
-No stateful subsystem may import another stateful subsystem's implementation crate. Cross-subsystem calls go through Cap'n Proto object capabilities.
-
-# Engineering rules
-
+# Engineering
 - Do not add `unwrap`, `expect`, `panic!`, `todo`, `unimplemented`, `unreachable`, or `std::process::exit` in non-test code. Return `Result` or `ExitCode` instead.
 - Do not take `bool` parameters in functions (`max-fn-params-bools = 0`, `fn_params_excessive_bools = "deny"`) or hold more than one `bool` field in a struct (`max-struct-bools = 1`, `struct_excessive_bools = "deny"`). Use a two-variant enum instead.
-- Prefer `From`, `Into`, `TryFrom`, and `TryInto` over numeric `as` casts.
-- Do not silence errors with `.unwrap_or_default()` or `let _ = ...` unless discarding the result is explicitly part of the contract.
-- Do not add `#[allow(...)]` attributes or weaken workspace lints in `Cargo.toml` or `clippy.toml`.
+- Do not add `#[allow(...)]` attributes or weaken workspace lints in `Cargo.toml` or `clippy.toml`. The one exception is `dead_code` on a `tests/support` module, because each test binary compiles the whole module and uses only part of it.
 - Keep functions small, single-purpose, and free of duplicated logic.
 - Default to private fields and narrow visibility (`pub(crate)` when internal sharing suffices).
 - Do not edit files listed in `.agents/guardrails` without maintainer authorization. Ask for it with `egregore divine approval --file <path> <new file> <reason>`, one `--file` per file.
-- Every library crate root (`src/lib.rs`, except `crates/foundation/contracts-gen/src/lib.rs`) and `crates/egregore/src/main.rs` must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
-- Unit tests must be in "Setup", "Execute", "Assert" format. Tests that are not in that format that you encounter should be updated.
 
-# Documentation and comments
-
+## Documentation
 - Apply the `humanize` and `humanize-technical` standards to all markdown prose, documentation comments, and inline comments.
-- Use comments only for non-obvious contracts, invariants, or rationale. Do not paraphrase what the code already states.
-- Use third-person declarative verbs in `///` doc comments (`Returns...`, `Checks...`) and imperative verbs in `//` implementation comments.
+- Apply the "Comment Style" section to markdown prose.
 
-# Writing issues
+## Ownership & Errors
+- Do not silence errors with `.unwrap_or_default()` or `let _ = ...`. Handle the error or return it.
 
-An agent that writes an issue gives an accurate account of what is known and what is not, and leaves every decision to the maintainer.
+## Naming & Vocabulary
+- It is vital that code reads storybook.
+    - A name states what the code does or produces (or both!) in words the code already uses.
+- We should prefer names that say what is happening; the repo is good at this, train on its vocab.
+- Use the style that is around you. Don't make up names or concepts. Don't bulldoze over existing concepts.
+- Use the technical term the code already uses for a quantity, such as `max_diff_lines`. Never coin a casual one, such as `diff_room` or "too long".
 
-- State only what the maintainer said, what the code shows, and what was measured. Say which one each statement is.
-- Put every choice that cannot be traced to the maintainer's own words under "Open". Give the author's recommendation and what would change it.
-- Record a choice as decided only when the maintainer made it, and say where they said so.
-- Triage comes after the issue exists and belongs to the maintainer. Do not write an issue to pass it, to avoid a hold, or to satisfy a classifier.
-- Do not consult `.agents/classifiers/` or earlier triage feedback to write an issue.
-- Do not revise an issue from triage feedback unless the maintainer asks.
+## Rust & Lints
+- Workspace lints are opt-in per crate. Every crate's Cargo.toml has `[lints]` with `workspace = true`, except `crates/foundation/contracts-gen`, whose generated code carries `#[allow(...)]`.
+- Every crate root (`lib.rs`, `main.rs`) opens with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`, except `oneironautics/src/main.rs`.
+- Do not fight the linter or work around it. It is there for a reason.
+- Use `From`/`Into` and `TryFrom`/`TryInto`, not numeric `as` casts. `as` silently truncates or wraps across 32-bit/64-bit targets.
 
-The `issue-authoring` skill covers how to file. Draft in `.github/ISSUE_TEMPLATE/implementation-issue-template.md`.
+## Comments
+### When to Comment
+- Comments are rare. Write them only after writing code.
+- A comment must do one of four things: a) define "why" code was written, meaning the decision space or business case, b) state the contract that isn't obvious from the signature, such as units, edge cases, and guarantees, c) explain something tricky or odd, d) leave a note for future development. In case c), we can likely simplify.
+- Comments must not paraphrase the code, unless the restatement completes an explanation that the comments around it give.
+- If a name requires a comment, the name is wrong. Rename until the comment adds nothing, then remove the comment.
+- When commenting, make use of the `/humanize-technical` skill.
+
+### Comment Style
+- Use precise technical vocabulary instead of circumlocutions.
+- Avoid metonymy. Make the function, type, or caller the subject instead of the immediate value. Adopt the world of Forms. For example, write "Re-queue the transcript if the delta is full", not "A small delta lists the request again". 
+- Lean towards scannable comments rather than aphoristic ones.
+- Remember: In API docs, a caller scanning hover-text in their IDE wants primary behavior -> timing/delivery guarantee -> edge case, in that order.
+- Rust uses third-person declarative verbs for `///` doc comments (such as `Returns...`, `Drops...`, and `Caps...`).
+- Rust uses imperative verbs for `//` implementation comments (such as `Bound...`, `Re-queue...`, and `Drop...`).
+
+## Testing
+- Do not write unit tests for trivial behavior, compiler-enforced invariants, or private implementation details.
+- If a unit test would break during a behavior-preserving refactor, it is testing the wrong thing.
+- Test names should be descriptive, even if this adds verbosity. A test name should describe exactly what is being tested.
+- Tests should stand on their own. Share a fixture only when several test binaries or crates need it: in `tests/support` within one crate, or in `crates/foundation/test-support` across crates.
+- Unit tests take the "Setup / Execute / Assert" form. Update any test you encounter that does not.
+- If a test is flaky and it is not related to your work, it is still your responsibility to fix it as the one who noticed.
 
 # Verification
-
 Run all checks after edits and before committing:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-cargo test --workspace --all-targets
-cargo run --package egregore -- diagnose
-cargo xtask crate-boundaries
+cargo xtask check                         # every check, past failures
+cargo run --package egregore -- diagnose  # machine and factory configuration, which `check` leaves out
 ```
 
-Mutation testing runs against per-package floors in `.cargo/mutants-policy.toml` (90% or 95% for raw-logic crates, 80% for baseline crates) using crate-local tests (`test_workspace = false` in `.cargo/mutants.toml`). Pull requests run diff-scoped `cargo mutants --in-diff` in one job (`Mutation testing / Diff`) through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants score below their floor. Weekly scheduled runs test all eight subsystems in parallel (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, and `Egregore`) through `.github/workflows/mutants.yml`. Keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.
+Before you open a pull request, run the mutation tests on the branch's diff. `check` leaves them out, and CI runs them on every pull request that changes Rust code:
+
+```sh
+git fetch origin main  # `mutants` diffs against `origin/main` and does not fetch it
+cargo xtask mutants
+```
+
+- Rerun one failed check by name, such as `cargo xtask clippy`. `cargo xtask help` will list them.
+- Run `git add -N <file>` on new files before `cargo xtask mutants`, which skips untracked files.
+- `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.
