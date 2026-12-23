@@ -1,15 +1,17 @@
 //! Runs `egregore hook list`, `egregore prompt`, and `egregore verify` as an operator does.
 
+mod isolated;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn egregore(dir: &Path, args: &[&str]) -> io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_egregore")).args(args).current_dir(dir).output()
+    isolated::egregore(Path::new(env!("CARGO_TARGET_TMPDIR"))).args(args).current_dir(dir).output()
 }
 
 fn stdout(output: &Output) -> String {

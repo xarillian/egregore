@@ -197,6 +197,7 @@ fn token_github_exits_non_zero_without_starting_the_gh_wrapper() {
         egregore_bin: canary,
         config_path: None,
         tool_dir: tool_dir.clone(),
+        search_path: Some(real_bin.clone().into()),
         gh_config_dir: scratch.path.join(".config/egregore/gh"),
         unset_env_vars: Vec::new(),
         preflight: None,
@@ -258,6 +259,7 @@ fn token_github_in_a_servitor_terminal_exits_non_zero_without_running_gh() {
         egregore_bin: PathBuf::from(env!("CARGO_BIN_EXE_egregore")),
         config_path: None,
         tool_dir: scratch.path.join(".local/state/egregore/bin"),
+        search_path: Some(real_bin.clone().into()),
         gh_config_dir: scratch.path.join(".config/egregore/gh"),
         unset_env_vars: Vec::new(),
         preflight: None,
@@ -286,10 +288,13 @@ fn token_github_in_a_servitor_terminal_exits_non_zero_without_running_gh() {
 fn gh_wrapper_in_servitor_terminal_exits_non_zero_without_looping() {
     // Setup
     let scratch = Scratch::new("servitor-gh-loop").expect("scratch");
+    let real_bin = scratch.path.join("real-bin");
+    support::write_stand_in(&real_bin.join("gh"), "echo real-ran").expect("real gh");
     let launch = ServitorLaunch {
         egregore_bin: PathBuf::from(env!("CARGO_BIN_EXE_egregore")),
         config_path: None,
         tool_dir: scratch.path.join(".local/state/egregore/bin"),
+        search_path: Some(real_bin.clone().into()),
         gh_config_dir: scratch.path.join(".config/egregore/gh"),
         unset_env_vars: Vec::new(),
         preflight: None,

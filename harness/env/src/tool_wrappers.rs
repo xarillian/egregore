@@ -139,6 +139,7 @@ mod tests {
             egregore_bin: dir.join("egregore"),
             config_path: None,
             tool_dir: dir.join("wrappers"),
+            search_path: None,
             gh_config_dir: dir.join("gh"),
             unset_env_vars: Vec::new(),
             preflight: None,

@@ -3,6 +3,7 @@
 //! own logins.
 
 use std::env;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,6 +58,8 @@ pub struct ServitorLaunch {
     pub config_path: Option<PathBuf>,
     /// Where the `gh` and `glab` wrappers are written, put first on the terminal's `PATH`.
     pub tool_dir: PathBuf,
+    /// The `PATH` searched for the real `gh` and `glab`.
+    pub search_path: Option<OsString>,
     /// An empty `GH_CONFIG_DIR`, so `gh` never falls back to the operator's login.
     pub gh_config_dir: PathBuf,
     /// Secret environment variable names unset before the wrapped harness starts.
@@ -79,6 +82,7 @@ impl fmt::Debug for ServitorLaunch {
             .field("egregore_bin", &self.egregore_bin)
             .field("config_path", &self.config_path)
             .field("tool_dir", &self.tool_dir)
+            .field("search_path", &self.search_path)
             .field("gh_config_dir", &self.gh_config_dir)
             .field("unset_env_vars", &self.unset_env_vars)
             .field("has_preflight", &self.preflight.is_some())
@@ -160,7 +164,7 @@ fn password_manager_sessions() -> Vec<String> {
 }
 
 fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
-    tool_wrappers::install(servitor, env::var_os("PATH").as_deref())?;
+    tool_wrappers::install(servitor, servitor.search_path.as_deref())?;
     let gh_dir = shell_quote(&servitor.gh_config_dir.display().to_string());
     let tool_dir = shell_quote(&servitor.tool_dir.display().to_string());
     let helper = shell_quote(&egregore_credential_helper(&servitor.egregore_bin, servitor.config_path.as_deref()));
@@ -179,7 +183,66 @@ fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentIdentityConfig, wrap_with_identity};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use egregore_test_support::{output_when_free, write_executable};
+
+    use super::{AgentIdentityConfig, ServitorLaunch, wrap_with_identity};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("egregore-identity-{name}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    fn servitor(dir: &Path) -> ServitorLaunch {
+        ServitorLaunch {
+            egregore_bin: dir.join("egregore"),
+            config_path: None,
+            tool_dir: dir.join("wrappers"),
+            search_path: None,
+            gh_config_dir: dir.join("gh"),
+            unset_env_vars: Vec::new(),
+            preflight: None,
+        }
+    }
+
+    #[test]
+    fn a_servitor_terminal_wraps_the_gh_on_its_search_path() {
+        // Setup
+        let dir = scratch("search-path");
+        let real_bin = dir.join("real-bin");
+        write_executable(&real_bin.join("gh"), "#!/bin/sh\necho \"stand-in $*\"\n").expect("gh");
+        write_executable(&dir.join("egregore"), "#!/bin/sh\necho ghs_test\n").expect("egregore");
+        let launch = ServitorLaunch { search_path: Some(real_bin.into_os_string()), ..servitor(&dir) };
+        let wrapper = launch.tool_dir.join("gh");
+
+        // Execute
+        wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch)).expect("wrap");
+        let output = output_when_free(Command::new(wrapper).arg("api")).expect("runs");
+
+        // Assert
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "stand-in api\n");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_servitor_terminal_without_a_search_path_gets_no_wrapper() {
+        // Setup
+        let dir = scratch("no-search-path");
+        let launch = servitor(&dir);
+        let wrapper = launch.tool_dir.join("gh");
+
+        // Execute
+        wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch)).expect("wrap");
+
+        // Assert
+        assert!(!wrapper.exists());
+        drop(fs::remove_dir_all(&dir));
+    }
 
     #[test]
     fn an_agent_environment_drops_the_secret_manager_sessions() {
