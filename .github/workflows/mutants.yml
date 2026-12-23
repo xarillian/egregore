@@ -42,8 +42,11 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
 
-      - name: Install Cap'n Proto
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+      - name: Install Cap'n Proto and bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto bubblewrap
+          # Ubuntu 24.04 denies the unprivileged user namespaces that bubblewrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Run pillar mutants
         env:
