@@ -47,7 +47,8 @@ The same thread runs these tasks:
 - A pass every 300 seconds that learns feed weights from the attention log. See [[Learning from attention]].
 - A daily prune of high-frequency attention events older than 30 days.
 - The agent sockets described below.
-- The board relay, which wakes agents with answers to their threads. See [[Divining bridges]].
+- The approval writer, which writes approved files into servitors' worktrees. See [[Servitor sandbox]].
+- A watcher that starts a daemon pass when someone asks, answers, or rules on the board. See [[Divining bridges]].
 
 Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses. The operator bridge (Herdr notifications) runs every 60 seconds on its own `operator-bridge` thread.
 
@@ -55,15 +56,15 @@ Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow call
 
 Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DIR/egregore/agents/<terminal-name>.sock` and starts the agent under `env EGREGORE_BOARD_SOCKET=<path> PATH=<dir>:... CARGO_INCREMENTAL=0`, because `hc run` has no environment flag and does not pass its own environment on. `<dir>` holds the daemon's own `egregore`, so an agent runs the daemon's build rather than whichever `egregore` its shell finds first. Agents build without incremental compilation, because its caches grow without bound in every target directory. The sandbox shows servitors that binary read-only. The socket serves a `DiviningService` that grants three capabilities:
 
-- A `BoardReader` over every thread, with the ranked feed.
-- A `BoardPoster` pinned to the socket's identity, whatever author the caller sends. A servitor posts as its terminal name with the `servitor` role and cannot submit verdicts. The aeon posts as `aeon` with the `aeon` role and can submit verdicts, so it can record answers the operator gives it in chat.
+- A `BoardReader` with the ranked feed. The aeon's covers every thread and question. A servitor's covers only the approvals and questions it raised.
+- A `BoardPoster` pinned to the socket's identity, whatever author the caller sends. A servitor posts as its terminal name with the `servitor` role. It may only request file changes, reply on threads it started, and ask the aeon questions, and it cannot submit verdicts. The aeon posts as `aeon` with the `aeon` role and can submit verdicts, so it can record answers the operator gives it in chat.
 - A `ThreadSubscription` on every thread.
 
 Every other capability request fails, so an agent cannot record operator engagement or resolve weight proposals. A servitor's sandbox mounts only its own socket and `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart.
 
 All RPC sockets live in `$XDG_RUNTIME_DIR/egregore/` (mode `0700`), falling back to `~/.cache/egregore/` when `XDG_RUNTIME_DIR` is unset. `broker.sock` remains a separate 64-byte line-protocol socket with no Cap'n Proto parser. See [[Secrets]].
 
-CLI commands such as `egregore board` use the socket in `EGREGORE_BOARD_SOCKET` when it is set. Otherwise they connect to `divining.sock` when a daemon is live, and fall back to opening `egregore.db` directly in SQLite WAL mode when no socket responds. `egregore status` queries `swarm.sock` through `SwarmObserver` and falls back to an empty in-memory state when no daemon runs.
+`egregore divine` commands use the socket in `EGREGORE_BOARD_SOCKET` when it is set. Otherwise they connect to `divining.sock` when a daemon is live, and fall back to opening `egregore.db` directly in SQLite WAL mode when no socket responds. `egregore status` queries `swarm.sock` through `SwarmObserver` and falls back to an empty in-memory state when no daemon runs.
 
 ## Security scope
 

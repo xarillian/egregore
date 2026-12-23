@@ -1,11 +1,18 @@
 ---
-summary: How the aeon reviews a spec stored in egregore.db before hand-over, and the review passes implementing prompts carry.
+summary: How a spec stored in egregore.db is approved or denied before an implementing agent starts, and the review passes implementing prompts carry.
 tags: [egregore/aeon]
 ---
 # Spec review gate
 
-- **Spec review:** After `egregore spec submit` stores the spec in `egregore.db` (`specs` table) and posts a `spec_draft` thread on the `divining` board, `SpecHandover` sends one review request to `egregore-aeon` and waits until `egregore spec review <issue> --approve` or `--revise <file>` runs, or until the operator approves or revises the `spec_draft` attachment in `Panel::Board`. `--approve` accepts the stored revision, and `--revise <file>` saves a new revision in `specs` before hand-over without touching the issue description. When no aeon is live, or none answers within the manifest's `[spec] review_minutes` (default `15`), hand-over proceeds and logs why.
-- **Review passes:** When the machine runs an aeon, implementing prompts tell the agent to run the manifest's `[review] passes` in order on its branch's whole change against the default branch, and fix what they find, before it opens the pull request. Any issue whose priority or label matches `[review] thorough_priorities` swaps the `/code-review` level for `xhigh`.
+An implementing agent starts only after its spec is approved. A spec has no time limit: it waits until the aeon or the operator approves or denies it. The verdict is stored on the revision's row in the `divining` `specs` table.
+
+- **Review request:** after `egregore spec submit` stores a spec, `SpecHandover` asks the live aeon for a verdict, once for each aeon session. An aeon that starts while a spec waits is asked too. When no aeon is live, the spec waits for one.
+- **Approve:** `egregore spec review <issue> --approve` accepts the stored revision. `--revise <file>` saves the file as a new revision and approves it. Neither touches the issue description.
+- **Deny:** `egregore spec review <issue> --deny <reason>` sends the reason to the spec agent, which submits a new revision. When that agent is gone, the daemon launches a new spec agent in the same worktree with the denied spec and the reason.
+- **Send to the operator:** the aeon runs `egregore divine post --spec <issue> <why>`. The spec then shows on the board as a `spec_draft`, and only a verdict there settles that revision. In the [[Daemon interface]], `y` approves it, `n` asks for a reason and denies it, and `e` opens it in `$EDITOR` and approves the edited revision.
+- **Without an `[aeon]` table:** the daemon puts each submitted spec on the board for the operator.
+- **What waits:** each waiting spec has a row in the `waits` table that says who it waits on (see [[state]]). `egregore spec pending` lists the waiting specs, their reviewers, and how long each has waited.
+- **Review passes:** when the machine runs an aeon, implementing prompts tell the agent to run the manifest's `[review] passes` in order on its branch's whole change against the default branch, and fix what they find, before it opens the pull request. Any issue whose priority or label matches `[review] thorough_priorities` swaps the `/code-review` level for `xhigh`.
 
 ## See also
 

@@ -30,13 +30,11 @@ const IN_PROGRESS: &str = "egregore:in-progress";
 const IMPLEMENTATION: &str = "egregore:implementation";
 const TRIAGE: &str = "egregore:triage";
 
-const GITHUB_RETURNED_LINE: &str = "Moved acme/app#53 to Todo because pull request #74 closed without merging.";
-const GITHUB_RECLAIMED_LINE: &str = "Moved acme/app#53 to In progress because pull request #74 reopened.";
-const GITHUB_REVIEW_LINE: &str = "Moved acme/app#53 to In review because pull request #74 waits for review.";
-const GITLAB_RETURNED_LINE: &str = "Relabelled acme/app#53 because pull request #74 closed without merging: removed \
-                                    egregore:in-progress, added egregore:implementation.";
-const GITLAB_RECLAIMED_LINE: &str = "Relabelled acme/app#53 because pull request #74 reopened: removed \
-                                     egregore:implementation, added egregore:in-progress.";
+const GITHUB_RETURNED_LINE: &str = "#53 stage: Todo (PR 74 closed without merging) [app]";
+const GITHUB_RECLAIMED_LINE: &str = "#53 stage: In progress (PR 74 reopened) [app]";
+const GITHUB_REVIEW_LINE: &str = "#53 stage: In review (PR 74 waits for review) [app]";
+const GITLAB_RETURNED_LINE: &str = "#53 stage: egregore:implementation (PR 74 closed without merging) [app]";
+const GITLAB_RECLAIMED_LINE: &str = "#53 stage: egregore:in-progress (PR 74 reopened) [app]";
 
 /// GitHub's status ids for the double's repository.
 const STATUSES: [(&str, &str); 5] = [
@@ -165,6 +163,7 @@ impl Factory {
             runtime_state: &self.swarm,
             mirrors: &self.mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -436,7 +435,7 @@ fn github_triages_and_dispatches_a_returned_issue_on_the_next_pass() -> TestResu
     assert_eq!(launched, vec![IssueId::GitHub(53)]);
     assert_eq!(calls, vec![status("In progress")]);
     assert!(
-        factory.log_messages()?.contains(&"Issue triage passed acme/app#53.".to_owned()),
+        factory.log_messages()?.contains(&"#53 issue triage: ready [app]".to_owned()),
         "{:?}",
         factory.log_messages()?
     );

@@ -36,6 +36,19 @@ pub struct SwarmHandle {
     pub now_epoch_secs: Clock,
 }
 
+impl SwarmHandle {
+    /// Asks the daemon for a pass and ends its rest, so the pass starts now instead of at the next interval.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`egregore_contracts::Error::Ipc`] if the swarm state cannot be written.
+    pub fn request_pass(&self) -> egregore_contracts::Result<()> {
+        self.state.request_pass()?;
+        self.shutdown.wake();
+        Ok(())
+    }
+}
+
 impl fmt::Debug for SwarmHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SwarmHandle")

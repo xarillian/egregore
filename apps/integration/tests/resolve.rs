@@ -87,7 +87,7 @@ fn a_github_issue_is_commented_on_labelled_duplicate_and_closed_as_completed_in_
         ledger.resolution_on_branch(&repo, "egregore/issue-21", TrackerKind::GitHub).expect("ledger"),
         Some(Resolution { repo, issue: IssueId::GitHub(21), episode: 0, branch: "egregore/issue-21".to_owned() })
     );
-    assert_eq!(messages, ["Closed acme/app#21 as already solved (duplicate) in claim episode 0."]);
+    assert_eq!(messages, ["#21 stage: already solved [app]"]);
 }
 
 #[test]
@@ -442,6 +442,7 @@ fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_s
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -527,6 +528,7 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -552,7 +554,8 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
     let hc_closed = std::fs::read_to_string(work.path.join("hc_closed")).expect("closed terminals");
     assert_eq!(hc_closed, "kill t-impl\nrm t-impl\n");
     let logged = logged_messages(&work.path).expect("daemon log").join("\n");
-    assert!(logged.contains("(branch egregore/issue-21) because its issue was closed as already solved, closing implement agent terminal t-impl (impl)."), "{logged}");
+    assert!(logged.contains("#21/impl outcome: already solved [app]"), "{logged}");
+    assert!(logged.contains("egregore/issue-21 worktree: removed (already solved) [app]"), "{logged}");
     let requests = github.requests();
     assert!(!requests.iter().any(|r| r.method == "DELETE"), "closing set Done, so no label is released");
     assert_eq!(support::github_status_moves(&requests), [], "closing set Done, so no status is written");

@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 
 use egregore_factory_rules::config::{ProjectConfig, ReviewConfig};
-use egregore_factory_rules::daemon_log::StructuredDaemonLog;
+use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::decision::DecisionChoice;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{ClassifierBackend, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId};
@@ -25,7 +25,8 @@ use egregore_swarm_runtime::daemon_log::{self, StructuredLogWriter};
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner, current_branch};
 
 use crate::wiring::{
-    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, open_optional_ledger, triage_decision,
+    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, now_epoch_secs, open_optional_ledger,
+    triage_decision,
 };
 
 #[derive(Subcommand)]
@@ -120,9 +121,15 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             let ledger_ref = ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l });
 
             let writer = StructuredLogWriter::new(io::stderr(), daemon_log::default_path()?)?;
-            let log = StructuredDaemonLog::new(&writer);
+            let file_log = StructuredDaemonLog::new(&writer);
+            // CI triages without a ledger, and its log is the job's output.
+            let ledger_log = ledger_conn.as_ref().map(|ledger| LedgerLog::new(ledger, &file_log, now_epoch_secs()));
+            let log: &dyn DaemonLog = match &ledger_log {
+                Some(log) => log,
+                None => &file_log,
+            };
             let outcome = run_logged_issue_triage(
-                &log,
+                log,
                 tracker.as_ref(),
                 classifier.as_deref(),
                 &repo_id,

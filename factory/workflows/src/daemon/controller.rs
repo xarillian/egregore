@@ -5,21 +5,21 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::Write;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_contracts::{Controller, Rested, Slept};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::stall::advance_activity;
-use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor, TerminalInfo};
 
 use super::mirror::LIST_TERMINALS;
+use super::observations::clear_faults;
 use super::{
     DaemonDeps, PassContext, ProjectRoster, ReadPolicy, UnknownAgentState, WaitOptions, WakeReason, count_active_runs,
-    launch_stop, next_step, pass_closing, poll_terminals, regina_hour, run_pass, update_sleep_inhibitor,
+    launch_stop, next_step, pass_closing, poll_terminals, regina_hour, run_recorded_pass, update_sleep_inhibitor,
     wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
@@ -45,6 +45,9 @@ pub struct FactoryController<'a, N, D, W> {
     options: ControllerOptions<N, D, W>,
     /// Agent runs active after the last pass. A rest wakes early when one of them ends.
     active_runs: usize,
+    /// Start of the last pass. A fault not seen since then has cleared, which leaves out neither the failures of a rest
+    /// nor those of the pass itself.
+    last_pass_at: u64,
     /// Unknown Herdr states already logged, so each terminal's warning appears once rather than every pass.
     warned_states: BTreeSet<UnknownAgentState>,
     /// When polling starts again, while no harness can start an agent.
@@ -86,6 +89,7 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
             context,
             options,
             active_runs: 0,
+            last_pass_at: 0,
             warned_states: BTreeSet::new(),
             held_until: None,
         }
@@ -109,7 +113,7 @@ where
     /// read is logged and counts as agents being able to start.
     fn find_stop(&mut self, now: u64) -> Option<u64> {
         let stop = launch_stop(self.config, self.deps.runtime_state, now).unwrap_or_else(|err| {
-            log_loop_failure(self.deps.log, &mut self.options.stderr, "check harness cooldowns", &err);
+            self.log_failure("check harness cooldowns", &err);
             None
         });
         if stop.is_some() {
@@ -120,17 +124,23 @@ where
 
     fn record_stop(&mut self, until: Option<u64>) {
         if let Err(err) = self.deps.runtime_state.set_launch_stop(until) {
-            log_loop_failure(self.deps.log, &mut self.options.stderr, "record polling stop", &err);
+            self.log_failure("record polling stop", &err);
         }
+    }
+
+    /// Records a failure outside a pass as a fault, so one that repeats at each step of a stop gets one line.
+    fn log_failure(&mut self, call: &str, error: &Error) {
+        let Self { deps, options, .. } = self;
+        let log = LedgerLog::new(deps.ledger, deps.log, (options.now_epoch_secs)());
+        log_loop_failure(&log, &mut options.stderr, call, error);
     }
 
     /// Holds off passes until `until`, unless the operator has paused polling, which already does.
     fn hold(&mut self, until: u64) {
-        let Self { deps, options, .. } = self;
-        match deps.ledger.daemon_polling_state() {
+        match self.deps.ledger.daemon_polling_state() {
             Ok(DaemonPollingState::Paused) => return,
             Ok(DaemonPollingState::Polling) => {}
-            Err(err) => log_loop_failure(deps.log, &mut options.stderr, "read daemon polling state", &err),
+            Err(err) => self.log_failure("read daemon polling state", &err),
         }
         self.held_until = Some(until);
         record_or_stderr(self.deps.log, &mut self.options.stderr, &DaemonEvent::PollingStopped { until });
@@ -153,12 +163,13 @@ where
             return Rested::Due;
         }
         let now = (options.now_epoch_secs)();
+        let log = LedgerLog::new(deps.ledger, deps.log, now);
         let stderr = &mut options.stderr;
         let polled = poll_terminals(deps.launcher, inhibitor, &mut |call, err| {
-            log_loop_failure(deps.log, stderr, call, err);
+            log_loop_failure(&log, stderr, call, err);
         });
         if let Some(Err(err)) = polled.map(|terminals| sample_activity(deps, &terminals, now)) {
-            log_loop_failure(deps.log, stderr, "sample agent activity", &err);
+            log_loop_failure(&log, stderr, "sample agent activity", &err);
         }
         if now < until { Rested::Held } else { Rested::Due }
     }
@@ -178,15 +189,17 @@ where
 {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
         self.end_stop();
-        let Self { config, projects, deps, context, options, warned_states, .. } = self;
+        let Self { config, projects, deps, context, options, warned_states, last_pass_at, .. } = self;
+        let started_at = (options.now_epoch_secs)();
+        let log = LedgerLog::new(deps.ledger, deps.log, started_at);
+        let deps = &DaemonDeps { log: &log, ..**deps };
         projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
         let handles = projects.handles();
-        let started_at = (options.now_epoch_secs)();
         let hour = regina_hour(started_at);
         let pass_log = PassLog::new(deps.log);
-        let pass_deps = DaemonDeps { log: &pass_log, ..**deps };
+        let pass_deps = DaemonDeps { log: &pass_log, ..*deps };
         let pass_context = PassContext { policy: ReadPolicy::BestEffort, ..**context };
-        let outcome = run_pass(config, &handles, &pass_deps, hour, started_at, &pass_context);
+        let outcome = run_recorded_pass(config, &handles, &pass_deps, hour, started_at, &pass_context);
         let active_runs = match &outcome {
             Ok(summary) => {
                 for unknown in &summary.unknown_states {
@@ -200,6 +213,10 @@ where
                 if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
                     log_loop_failure(deps.log, &mut options.stderr, "send digest", &err);
                 }
+                if let Err(err) = clear_faults(deps, *last_pass_at, started_at) {
+                    log_loop_failure(deps.log, &mut options.stderr, "clear faults", &err);
+                }
+                *last_pass_at = started_at;
                 summary.active_runs
             }
             Err(pass_err) => {
@@ -233,6 +250,7 @@ where
         }
         let Self { config, deps, options, active_runs, .. } = self;
         let ControllerOptions { interval, poll_step, now_epoch_secs, stderr, .. } = options;
+        let log = LedgerLog::new(deps.ledger, deps.log, now_epoch_secs());
         let woken = wait_for_next_pass(
             config,
             deps.launcher,
@@ -244,10 +262,10 @@ where
                 poll_step: *poll_step,
                 now_epoch_secs,
                 sleep_fn: sleep,
-                on_step_failure: |call, err: &Error| log_loop_failure(deps.log, stderr, call, err),
+                on_step_failure: |call, err: &Error| log_loop_failure(&log, stderr, call, err),
             },
         );
-        if woken == WakeReason::PollingChanged {
+        if woken == WakeReason::Interrupted {
             return Rested::Due;
         }
         // The schedule window can close on the last harness that could start an agent while the daemon waits.
@@ -315,10 +333,6 @@ impl DaemonLog for PassLog<'_> {
     fn local_time(&self, epoch_secs: u64) -> String {
         self.inner.local_time(epoch_secs)
     }
-
-    fn path(&self) -> Option<&Path> {
-        self.inner.path()
-    }
 }
 
 fn reconcile_inhibitor_after_failure(
@@ -361,7 +375,9 @@ mod tests {
     use egregore_contracts::{Controller, Rested, Slept};
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::daemon::world::HARNESS_LABEL;
-    use egregore_factory_rules::ports::{DaemonPollingState, SwarmRuntimeState as _, TerminalActivity, TerminalInfo};
+    use egregore_factory_rules::ports::{
+        DaemonPollingState, LedgerStore as _, SwarmRuntimeState as _, TerminalActivity, TerminalInfo,
+    };
 
     use super::super::fakes::{Fakes, NoopInhibitor, locked, options};
     use super::super::{PassContext, ProjectHandle};
@@ -511,7 +527,7 @@ mod tests {
     fn a_pause_records_the_stop_for_the_interface_without_logging_or_holding_it() {
         // Setup
         let fakes = cooling();
-        fakes.ledger.state.set(DaemonPollingState::Paused);
+        fakes.ledger.set_daemon_polling_state(DaemonPollingState::Paused, EIGHT).expect("pause");
 
         // Execute
         let sleeps = pass_and_rest(&fakes, CLAUDE_BY_DAY, EIGHT, |_| Slept::Interrupted);

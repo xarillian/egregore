@@ -11,8 +11,8 @@ use egregore_swarm_core::InMemorySwarmState;
 /// Runs `controller` until `keep_running` returns `false`: a pass, then a rest, for as long as the swarm polls.
 ///
 /// The polling state lives in `state`, which `DaemonControl` updates. While paused, the loop checks it every
-/// `standby_step`. A rest that ends with the state changed reports [`Slept::Interrupted`], so a `sleep_fn` that wakes
-/// on a pause or resume, as the daemon's does, brings the change to the controller at once. A resume while the swarm
+/// `standby_step`. A rest that ends with the state changed or a pass requested reports [`Slept::Interrupted`], so a
+/// `sleep_fn` that wakes on either, as the daemon's does, brings it to the controller at once. A resume while the swarm
 /// already polls interrupts the rest too, so the next pass runs at once.
 ///
 /// A controller whose rest is [`Rested::Held`] rests again without a pass between.
@@ -44,17 +44,21 @@ where
             sleep_fn(standby_step);
             continue;
         }
+        state.start_requested_pass()?;
         controller.tick(inhibitor);
         if !keep_running() {
             break;
         }
-        let unchanged = || state.polling_mark().is_ok_and(|now| now == mark);
+        let undisturbed = || {
+            state.polling_mark().is_ok_and(|now| now == mark)
+                && state.pass_requested().is_ok_and(|requested| !requested)
+        };
         let mut sleep = |duration| {
-            // A pause or resume during the pass woke no sleep, so look before sleeping as well as after.
-            if unchanged() {
+            // A change during the pass woke no sleep, so look before sleeping as well as after.
+            if undisturbed() {
                 sleep_fn(duration);
             }
-            if unchanged() { Slept::Through } else { Slept::Interrupted }
+            if undisturbed() { Slept::Through } else { Slept::Interrupted }
         };
         while controller.rest(inhibitor, &mut sleep) == Rested::Held && keep_running() {}
     }
@@ -234,6 +238,38 @@ mod tests {
     }
 
     #[test]
+    fn a_requested_pass_ends_the_rest_once() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let mut controller = FakeController::default();
+        let mut inhibitor = FakeInhibitor(false);
+        let mut naps = 0;
+        let checks = Cell::new(0);
+
+        // Execute
+        run_supervision_loop(
+            &mut controller,
+            &state,
+            &mut inhibitor,
+            Duration::from_secs(2),
+            |_| {
+                naps += 1;
+                if naps == 1 {
+                    state.request_pass().expect("request");
+                }
+            },
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() <= 4
+            },
+        )
+        .expect("run");
+
+        // Assert
+        assert_eq!(controller.calls, ["tick", "rest Interrupted", "tick", "rest Through"]);
+    }
+
+    #[test]
     fn a_pause_during_a_pass_ends_the_rest_before_it_sleeps() {
         // Setup
         let state = InMemorySwarmState::new();
@@ -311,6 +347,22 @@ mod tests {
 
         // Execute
         let calls = held_calls(9, 5, resume_on_second_nap);
+
+        // Assert
+        assert_eq!(calls, ["tick", "rest Through", "rest Interrupted", "tick", "rest Through"]);
+    }
+
+    #[test]
+    fn a_requested_pass_interrupts_a_held_rest_and_runs_once() {
+        // Setup
+        let request_on_second_nap = |state: &InMemorySwarmState, nap: usize| {
+            if nap == 2 {
+                state.request_pass().expect("request");
+            }
+        };
+
+        // Execute
+        let calls = held_calls(9, 5, request_on_second_nap);
 
         // Assert
         assert_eq!(calls, ["tick", "rest Through", "rest Interrupted", "tick", "rest Through"]);

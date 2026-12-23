@@ -148,6 +148,7 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
         runtime_state: &runtime_state,
         mirrors: &mirrors,
         specs: &specs,
+        board: &specs,
         log: &log,
         decision_model: &judge,
     };

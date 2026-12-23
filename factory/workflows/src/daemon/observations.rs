@@ -1,144 +1,138 @@
-//! Lines for what a pass observed change on tracked issues, pull requests, and agents, logged before the pass acts.
+//! Records what a pass observed of agents, pull requests, and waiting work in the ledger, and logs each change.
 
-use egregore_factory_rules::daemon::world::{CiBaseline, ProjectDiff, WorldDiff};
-use egregore_factory_rules::daemon_log::DaemonEvent;
-use egregore_factory_rules::daemon_log::DaemonLog;
+use std::collections::BTreeMap;
+
+use egregore_contracts::board_name;
+use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
+use egregore_factory_rules::daemon::world::{
+    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, is_busy_status,
+};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::ports::{
+    AgentObservation, Change, ClosedObservation, HeadCi, PullRequestEnding, PullRequestObservation, RunWork,
+    TerminalInfo, WaitObservation,
+};
+use egregore_factory_rules::triage::review_rules::linked_issue_number;
 
-/// Logs every change in `diff`, whether or not a reconciler acts on it.
+use super::{DaemonDeps, ObservedPass, PassSummary};
+
+/// Records the agents and pull requests a pass observed, then logs each change and each label change.
 ///
 /// # Errors
 ///
-/// Returns an error if the log cannot be written.
-pub(super) fn log_observations(log: &dyn DaemonLog, diff: &WorldDiff) -> Result<()> {
-    for project in &diff.projects {
-        log_project(log, project)?;
+/// Returns an error if the ledger or the log cannot be written.
+pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass) -> Result<()> {
+    let ObservedPass { snapshot, diff, ledger, .. } = observed;
+    let at = snapshot.now_epoch_secs;
+    let agents: Vec<AgentObservation> =
+        snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger)).collect();
+    let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, at))?;
+    log_changes(deps.log, &changes)?;
+    for project in &snapshot.projects {
+        let (open, closed) = observed_pull_requests(project);
+        let observed = deps.ledger.observe_pull_requests(&project.repo, &open, &closed, at);
+        log_changes(deps.log, &deps.check(Some(&project.repo), "record pull requests", observed)?)?;
+    }
+    diff.projects.iter().try_for_each(|project| log_labels(deps.log, project))
+}
+
+/// Records the work that waits in each project once a pass ends with `summary`, and logs each change.
+///
+/// # Errors
+///
+/// Returns an error if the ledger or the log cannot be written.
+pub(super) fn record_waits(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot, summary: &PassSummary) -> Result<()> {
+    for project in &snapshot.projects {
+        // Keyed by the work, since a reconciler that plans again names the same wait twice.
+        let waits: BTreeMap<String, String> = summary
+            .waiting
+            .iter()
+            .filter(|waiting| waiting.issue.repo == project.repo)
+            .map(|waiting| (waiting.issue.issue_id.to_string(), waiting.reason.to_string()))
+            .chain(
+                summary
+                    .other_waits
+                    .iter()
+                    .filter(|(repo, _)| *repo == project.repo)
+                    .map(|(_, wait)| (wait.work.clone(), wait.reason.clone())),
+            )
+            .collect();
+        let waits: Vec<WaitObservation> =
+            waits.into_iter().map(|(work, reason)| WaitObservation { work, reason }).collect();
+        let observed = deps.ledger.observe_waits(&project.repo, &waits, snapshot.now_epoch_secs);
+        log_changes(deps.log, &deps.check(Some(&project.repo), "record waiting work", observed)?)?;
     }
     Ok(())
 }
 
-fn log_project(log: &dyn DaemonLog, project: &ProjectDiff) -> Result<()> {
+/// Clears each fault not seen since `since` and logs that it cleared.
+///
+/// # Errors
+///
+/// Returns an error if the ledger or the log cannot be written.
+pub(super) fn clear_faults(deps: &DaemonDeps<'_>, since: u64, at: u64) -> Result<()> {
+    log_changes(deps.log, &deps.ledger.clear_faults(since, at)?)
+}
+
+fn log_changes(log: &dyn DaemonLog, changes: &[Change]) -> Result<()> {
+    changes.iter().try_for_each(|change| log.record(&DaemonEvent::Changed { change }))
+}
+
+fn log_labels(log: &dyn DaemonLog, project: &ProjectDiff) -> Result<()> {
     let repo = &project.repo;
     for change in &project.label_changes {
         log.record(&DaemonEvent::LabelChanged { repo, change })?;
     }
-    for issue in &project.unlisted_issues {
-        log.record(&DaemonEvent::IssueUnlisted { repo, issue })?;
-    }
-    for opened in &project.opened_prs {
-        log.record(&DaemonEvent::PrOpened { opened })?;
-    }
-    for moved in &project.moved_heads {
-        log.record(&DaemonEvent::PrHeadMoved { moved })?;
-    }
-    for change in &project.ci_changed {
-        let previous = match &change.previous {
-            // A pull request seen for the first time has no earlier CI state to compare against.
-            CiBaseline::Unseen => continue,
-            CiBaseline::OtherHead => None,
-            CiBaseline::Head(key) => Some(key),
-        };
-        log.record(&DaemonEvent::CiChanged { repo, change, previous })?;
-    }
-    for (change, verdict) in project.triage_changed.iter().filter_map(|c| c.current.as_ref().map(|v| (c, v))) {
-        log.record(&DaemonEvent::TriageChanged { repo, pr_number: change.pr_number, verdict })?;
-    }
-    for change in &project.agent_changes {
-        log.record(&DaemonEvent::AgentStateChanged { change })?;
-    }
-    Ok(())
+    project.unlisted_issues.iter().try_for_each(|issue| log.record(&DaemonEvent::IssueUnlisted { repo, issue }))
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
+/// The state of an agent at rest until someone answers what it asked.
+const BLOCKED: &str = "blocked";
 
-    use egregore_factory_rules::daemon::world::{CiBaseline, PrCiChange, PrHeadMoved, PrOpened};
-    use egregore_factory_rules::ports::{CiSummary, HeadCi, RepoId};
+fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<AgentObservation> {
+    let agent = LabelledAgent::read(terminal)?;
+    let waits_on = board_name(terminal)
+        .filter(|_| !is_busy_status(&terminal.status_state))
+        .and_then(|name| ledger.open_request_of(name));
+    let (state, status_message) = match waits_on {
+        Some(request) => (BLOCKED.to_owned(), Some(request.to_string())),
+        None => (terminal.status_state.clone(), terminal.activity.status_message.clone()),
+    };
+    Some(AgentObservation {
+        repo: agent.repo,
+        work: match agent.work {
+            Work::Issue(issue) => RunWork::Issue(issue),
+            Work::PullRequest(number) => RunWork::PullRequest(number),
+        },
+        stage: agent.stage,
+        agent: terminal.name.clone().unwrap_or_else(|| terminal.address.clone()),
+        terminal: terminal.address.clone(),
+        harness: agent.harness,
+        model: terminal.labels.get(MODEL_LABEL).cloned(),
+        effort: None,
+        worktree: terminal.cwd.display().to_string(),
+        branch: None,
+        state,
+        status_message,
+    })
+}
 
-    use super::*;
-
-    struct Lines(Mutex<Vec<String>>);
-
-    impl DaemonLog for Lines {
-        fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(event.describe(&|_| String::new()));
-            Ok(())
-        }
-        fn local_time(&self, epoch_secs: u64) -> String {
-            epoch_secs.to_string()
-        }
-        fn path(&self) -> Option<&std::path::Path> {
-            None
-        }
-    }
-
-    fn project_diff(opened: Vec<PrOpened>, moved: Vec<PrHeadMoved>, ci: Vec<PrCiChange>) -> WorldDiff {
-        let repo = RepoId::parse("acme/green").expect("repo");
-        let project = ProjectDiff {
-            repo,
-            closed_prs: Vec::new(),
-            opened_prs: opened,
-            moved_heads: moved,
-            ci_changed: ci,
-            triage_changed: Vec::new(),
-            label_changes: Vec::new(),
-            unlisted_issues: Vec::new(),
-            agent_changes: Vec::new(),
-        };
-        WorldDiff { projects: vec![project] }
-    }
-
-    fn ci_change(previous: CiBaseline) -> PrCiChange {
-        PrCiChange {
-            pr_number: 167,
-            head_sha: "b8c019eaa".to_owned(),
-            head_ref: "egregore/issue-148".to_owned(),
-            previous,
-            current: HeadCi::Passed,
-        }
-    }
-
-    fn logged(diff: &WorldDiff) -> Vec<String> {
-        let log = Lines(Mutex::new(Vec::new()));
-        log_observations(&log, diff).expect("log");
-        log.0.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    #[test]
-    fn a_moved_head_logs_the_move_before_the_ci_line_that_names_only_the_new_state() {
-        let moved = PrHeadMoved { pr_number: 167, from: "7d1f6e0aa".to_owned(), to: "b8c019eaa".to_owned() };
-
-        let lines = logged(&project_diff(Vec::new(), vec![moved], vec![ci_change(CiBaseline::OtherHead)]));
-
-        assert!(lines[0].ends_with("Pull request #167 moved from 7d1f6e0 to b8c019e."), "{lines:?}");
-        assert!(lines[1].ends_with("CI on acme/green pull request #167 at b8c019e is now passed."), "{lines:?}");
-        assert_eq!(lines.len(), 2);
-    }
-
-    #[test]
-    fn a_newly_opened_pull_request_logs_one_opened_line_and_no_ci_line() {
-        let opened = PrOpened {
-            pr_number: 168,
-            head_ref: "egregore/issue-148".to_owned(),
-            head_sha: "1a2b3c4d".to_owned(),
-            issue: Some(148),
-        };
-
-        let lines = logged(&project_diff(vec![opened], Vec::new(), vec![ci_change(CiBaseline::Unseen)]));
-
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].ends_with("Pull request #168 (egregore/issue-148) opened at 1a2b3c4 for #148."), "{lines:?}");
-    }
-
-    #[test]
-    fn a_ci_change_on_the_same_head_keeps_its_was_clause() {
-        let lines = logged(&project_diff(
-            Vec::new(),
-            Vec::new(),
-            vec![ci_change(CiBaseline::Head(CiSummary::Failed { run_url: "https://ci.example/runs/1".to_owned() }))],
-        ));
-
-        assert!(lines[0].ends_with("is now passed (was failed)."), "{lines:?}");
-    }
+fn observed_pull_requests(project: &ProjectWorld) -> (Vec<PullRequestObservation>, Vec<ClosedObservation>) {
+    let open = project.open_prs.as_ref().into_iter().flatten().map(|pr| PullRequestObservation {
+        number: pr.number,
+        issue: linked_issue_number(&pr.body, &pr.head_ref),
+        head_sha: pr.head_sha.clone(),
+        ci: pr.ci.summary().describe().to_owned(),
+        ci_run: match &pr.ci {
+            HeadCi::Failed(failure) => Some(format!("{} in {}", failure.workflow_name, failure.run_url)),
+            HeadCi::Unfinished | HeadCi::Passed | HeadCi::Other(_) => None,
+        },
+        review: pr.review_triage.as_ref().map(|verdict| verdict.describe()),
+    });
+    let closed = project.closed_prs.as_ref().into_iter().flatten().map(|pr| ClosedObservation {
+        number: pr.number,
+        ending: if pr.merged { PullRequestEnding::Merged } else { PullRequestEnding::Closed },
+    });
+    (open.collect(), closed.collect())
 }

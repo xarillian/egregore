@@ -122,8 +122,17 @@ pub enum Update {
     Snapshot(Snapshot),
     Graphs(Vec<GraphSnapshot>),
     ThreadLoaded(BoardThreadDetail),
-    /// When the next pass starts, as local RFC 3339, or `None` when none is planned.
-    NextPass(Option<String>),
+    PassEnded(LastPass),
+}
+
+/// How the last pass left the factory. Its times are local RFC 3339.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastPass {
+    pub ended: String,
+    /// When the next pass starts, or `None` when none is planned.
+    pub next: Option<String>,
+    /// One sentence for each part of each project's queue.
+    pub queue: Vec<String>,
 }
 
 /// Something the interface asks the daemon or `divining` RPC to do.
@@ -205,7 +214,19 @@ pub(crate) enum Prompt {
     None,
     /// The operator writes a reply to the open thread.
     Writing(Draft),
+    /// The operator writes why they deny the open thread's spec.
+    Denying(Draft),
     ConfirmStop,
+}
+
+impl Prompt {
+    /// Returns the text being written, if any.
+    pub(crate) const fn draft(&self) -> Option<&Draft> {
+        match self {
+            Self::Writing(draft) | Self::Denying(draft) => Some(draft),
+            Self::None | Self::ConfirmStop => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,7 +261,7 @@ pub(crate) struct Model {
     pub(crate) agents: Agents,
     pub(crate) polling: DaemonPollingState,
     pub(crate) limits: UsageLimits,
-    pub(crate) next_pass: Option<String>,
+    pub(crate) last_pass: Option<LastPass>,
     pub(crate) prompt: Prompt,
     pub(crate) notice: Option<Notice>,
     pub(crate) screen: Screen,
@@ -278,7 +299,7 @@ impl Model {
             agents: Agents::default(),
             polling: DaemonPollingState::Paused,
             limits: UsageLimits::default(),
-            next_pass: None,
+            last_pass: None,
             prompt: Prompt::None,
             notice: None,
             screen: Screen::Main,
@@ -349,7 +370,7 @@ impl Model {
     pub(crate) fn update(&mut self, update: Update) -> Option<Command> {
         match update {
             Update::Log(line) => self.push_log(line),
-            Update::NextPass(at) => self.next_pass = at,
+            Update::PassEnded(pass) => self.last_pass = Some(pass),
             Update::Graphs(graphs) => {
                 self.graphs = graphs;
                 self.graph_project = self.graph_project.min(self.graphs.len().saturating_sub(1));
@@ -514,10 +535,10 @@ impl Model {
                 let width = self.prompt_width;
                 self.edit_draft(|draft| draft.move_caret(way, width))
             }
-            Action::Submit => self.submit_reply(),
+            Action::Submit => self.submit_draft(),
             Action::ChooseOption(number) => self.choose_poll_option(number),
-            Action::Approve => self.judge_attachment(BoardVerdict::Approve),
-            Action::Refuse => self.judge_attachment(BoardVerdict::Refuse),
+            Action::Approve => self.judge_attachment(BoardVerdict::Approve, String::new()),
+            Action::Refuse => self.refuse_attachment(),
             Action::Revise => self.revise_spec_attachment(),
             Action::DismissThread => {
                 self.react_active_thread(BoardReaction::Dismiss, EngagementEventKind::ThreadDismissed)
@@ -682,17 +703,21 @@ impl Model {
     }
 
     fn edit_draft(&mut self, edit: impl FnOnce(&mut Draft)) -> Option<Command> {
-        if let Prompt::Writing(draft) = &mut self.prompt {
+        if let Prompt::Writing(draft) | Prompt::Denying(draft) = &mut self.prompt {
             edit(draft);
         }
         None
     }
 
-    fn submit_reply(&mut self) -> Option<Command> {
-        let Prompt::Writing(draft) = std::mem::replace(&mut self.prompt, Prompt::None) else {
-            return None;
-        };
-        let text = draft.text();
+    fn submit_draft(&mut self) -> Option<Command> {
+        match std::mem::replace(&mut self.prompt, Prompt::None) {
+            Prompt::Writing(draft) => self.submit_reply(draft.text()),
+            Prompt::Denying(draft) => self.deny_spec(draft.text()),
+            Prompt::None | Prompt::ConfirmStop => None,
+        }
+    }
+
+    fn submit_reply(&mut self, text: String) -> Option<Command> {
         let thread = self.open_thread.as_ref()?;
         if text.trim().is_empty() {
             return None;
@@ -710,12 +735,30 @@ impl Model {
         Some(command)
     }
 
-    fn judge_attachment(&mut self, verdict: BoardVerdict) -> Option<Command> {
+    /// Refuses the open file request, or asks why the open spec is denied.
+    fn refuse_attachment(&mut self) -> Option<Command> {
+        let att = self.active_unresolved_attachment()?;
+        if matches!(att.payload, BoardAttachmentKind::SpecDraft { .. }) {
+            self.prompt = Prompt::Denying(Draft::default());
+            return None;
+        }
+        self.judge_attachment(BoardVerdict::Refuse, String::new())
+    }
+
+    fn deny_spec(&mut self, reason: String) -> Option<Command> {
+        if reason.trim().is_empty() {
+            self.notice = Some(Notice::warning("a denied spec needs a reason"));
+            return None;
+        }
+        self.judge_attachment(BoardVerdict::Refuse, reason)
+    }
+
+    fn judge_attachment(&mut self, verdict: BoardVerdict, note: String) -> Option<Command> {
         let att = self.active_unresolved_attachment()?;
         let allowed = matches!(
             (&att.payload, verdict),
             (BoardAttachmentKind::FileRequest { .. }, BoardVerdict::Approve | BoardVerdict::Refuse)
-                | (BoardAttachmentKind::SpecDraft { .. }, BoardVerdict::Approve)
+                | (BoardAttachmentKind::SpecDraft { .. }, BoardVerdict::Approve | BoardVerdict::Refuse)
                 | (BoardAttachmentKind::Note { .. }, BoardVerdict::Ack)
         );
         if !allowed {
@@ -723,7 +766,7 @@ impl Model {
         }
         let attachment_id = att.id.clone();
         self.mark_open_attachment_resolved(&attachment_id, verdict, None);
-        Some(Command::SubmitVerdict { attachment_id, verdict, choice: None, note: String::new() })
+        Some(Command::SubmitVerdict { attachment_id, verdict, choice: None, note })
     }
 
     fn revise_spec_attachment(&mut self) -> Option<Command> {
@@ -854,9 +897,7 @@ mod tests {
         assert_eq!((model.panel, model.thread_back), (Panel::Log, 0));
     }
 
-    #[test]
-    fn revising_a_spec_draft_asks_for_its_stored_revision() {
-        // Setup
+    fn open_spec() -> Model {
         let mut model = Model::new();
         let mut detail = thread("thr-1", 50);
         let payload = BoardAttachmentKind::SpecDraft {
@@ -870,6 +911,41 @@ mod tests {
         };
         detail.attachments = vec![BoardAttachment { id: "att-1".to_owned(), payload, verdict: None }];
         model.update(Update::ThreadLoaded(detail));
+        model
+    }
+
+    #[test]
+    fn denying_a_spec_asks_for_the_reason_first() {
+        // Setup
+        let mut model = open_spec();
+
+        // Execute
+        let asked = model.apply(Action::Refuse);
+        let silent = model.apply(Action::Submit);
+        let warned = model.notice.take().map(|notice| notice.text);
+        model.apply(Action::Refuse);
+        for c in "AC2".chars() {
+            model.apply(Action::Type(c));
+        }
+        let denied = model.apply(Action::Submit);
+
+        // Assert
+        assert_eq!((asked, silent), (None, None));
+        assert_eq!(warned.as_deref(), Some("a denied spec needs a reason"));
+        let verdict = Command::SubmitVerdict {
+            attachment_id: "att-1".to_owned(),
+            verdict: BoardVerdict::Refuse,
+            choice: None,
+            note: "AC2".to_owned(),
+        };
+        assert_eq!(denied, Some(verdict));
+        assert_eq!(model.prompt, Prompt::None);
+    }
+
+    #[test]
+    fn revising_a_spec_draft_asks_for_its_stored_revision() {
+        // Setup
+        let mut model = open_spec();
 
         // Execute
         let asked = model.apply(Action::Revise);

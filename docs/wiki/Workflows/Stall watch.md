@@ -4,7 +4,7 @@ tags: [egregore/workflows]
 ---
 # Stall watch
 
-The stall watch judges each agent whose issue the daemon claimed, whether the issue is In progress or In review, by its stage and by what its session shows. Terminal activity tracking lives in `egregore-swarm-core`, while stage, pull-request, and CI progress predicates live in `egregore-factory-workflows`. `hc get` gives the terminal's state, its status message and the time that message was set, and its foreground command. The daemon keeps one activity mark per agent in `swarm` daemon RAM (`InMemorySwarmState`) and moves it forward whenever the state, the status message, or the foreground command changes. An agent's quiet time runs from the later of its mark and its status time.
+The stall watch judges each agent whose issue the daemon claimed, whether the issue is In progress or In review, by its stage and by what its session shows. Terminal activity tracking lives in `egregore-swarm-core`, while stage, pull-request, and CI progress predicates live in `egregore-factory-workflows`. `hc get` gives the terminal's state, its status message and the time that message was set, and its foreground command. An agent that asked a question or requested an approval, and has not heard the outcome, is waiting and never stalled. Its quiet time starts again when it hears the outcome (see [[divine]]). The daemon keeps one activity mark per agent in `swarm` daemon RAM (`InMemorySwarmState`) and moves it forward whenever the state, the status message, or the foreground command changes. An agent's quiet time runs from the later of its mark and its status time.
 
 An agent is stalled when it shows one of these for its harness's `stall_minutes`:
 
@@ -23,7 +23,7 @@ When the agent is still stalled `stall_minutes` after its nudge, the daemon stop
 
 1. It closes the agent's terminal with `hc kill` and `hc rm`. From then on the agent takes no harness slot and does not hold the sleep inhibitor.
 2. For a spec or implementing agent, it releases the issue. It moves a GitHub issue to Backlog, removes `egregore:in-progress` on GitLab, or moves a Linear issue to `not_ready_state`, and comments on the issue. The comment names the stage, the stall, the last status message, the foreground command, how long before the stop the nudge went out, the last commit on the agent's branch, and its pull request or the absence of one. It ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] takes it for that agent's own comment and launches nothing. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo.
-3. It writes the same facts to the daemon log. A CI repair agent has no claimed issue, so its stop goes to the daemon log only.
+3. It ends the agent's run with the outcome `stalled` and logs the stop. A CI repair agent has no claimed issue, so its stop goes to `egregore.db` and the daemon log only.
 
 ## Agents paused at a usage limit
 

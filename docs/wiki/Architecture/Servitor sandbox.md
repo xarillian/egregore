@@ -28,20 +28,20 @@ A listed guardrail directory that does not exist yet is created before launch, s
 
 ## No Herdr
 
-The sandbox unsets `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE`, and mounts `/dev/null` over the file `hc` resolves to. Through the Herdr socket, `hc exec` and `hc file write` act outside any sandbox, so a servitor has no Herdr at all. Its environment leaves out the Herdr subagent instructions, and the `herdr-context` session hook prints nothing without `HC_TERMINAL_ID`. A servitor reaches the aeon, the operator, and other servitors by `@name` on the [[board]]. The daemon delivers each message from outside.
+The sandbox unsets `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE`, and mounts `/dev/null` over the file `hc` resolves to. Through the Herdr socket, `hc exec` and `hc file write` act outside any sandbox, so a servitor has no Herdr at all. Its environment leaves out the Herdr subagent instructions, and the `herdr-context` session hook prints nothing without `HC_TERMINAL_ID`. A servitor reaches the aeon with `egregore divine ask` and the operator with `egregore divine approval` (see [[divine]]). The daemon delivers each answer from outside.
 
 ## Approvals
 
-A servitor cannot write a guardrailed file, even after an approval. To change one, it writes the whole new file outside its worktree and posts a `file_request` with `egregore board post --file <path> <new file> <reason>`. The request records the file as the servitor saw it and the proposed content, so the operator approves an exact change, which the [[board]] shows as a diff.
+A servitor cannot write a guardrailed file, even after an approval. To change one, it writes the whole new file outside its worktree and runs `egregore divine approval --file <path> <new file> <reason>`, which posts a `file_request`. The request records the file as the servitor saw it and the proposed content, so the operator approves an exact change, which the board shows as a diff. The servitor then ends its turn and gives up its slot.
 
 Only the operator resolves a `file_request`. When the operator approves one, the daemon's approval writer takes these steps:
 
 1. It finds the servitor's worktree in the `egregore.worktree` label that the daemon set on the servitor's terminal. A servitor has no Herdr, so it cannot change the label.
 2. It checks that every file still holds what the request recorded, or already holds the approved content. If any file changed in the meantime, it writes none of them.
 3. It writes each file in place, so the read-only mount in the running sandbox shows the new content. It opens each path with `openat2` beneath the worktree and refuses any symlink and any path in `.git`, so a servitor cannot redirect the write to the operator's files.
-4. It replies on the thread with what it wrote, or why it wrote nothing. The reply wakes the servitor.
+4. It replies on the thread with what it wrote, or why it wrote nothing. The reply reaches the servitor once it has a [[Harness slots|slot]]. A refusal reaches it too, with the operator's note.
 
-An approval writes its content once. A later change, even to the same file, needs a new request. The servitor keeps running throughout.
+An approval writes its content once. A later change, even to the same file, needs a new request. The servitor's terminal stays open throughout, and the [[Stall watch]] leaves it alone while it waits.
 
 Review triage still holds every pull request that changes a guardrail path.
 
@@ -58,6 +58,6 @@ The daemon starts without `bwrap` on `PATH`, and its startup shows a `sandbox` l
 ## See also
 
 - [[Capabilities and IPC]]
-- [[board]]
+- [[divine]]
 - [[triage review]]
 - [[Agent environments]]

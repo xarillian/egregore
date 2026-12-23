@@ -1,9 +1,12 @@
 //! Structured events recorded to `daemon.log` as one timestamped line per event.
 
-mod format;
+mod change;
+mod recorded;
 mod structured;
 
-pub use structured::{DaemonLog, StructuredDaemonLog, verb_and_tone};
+pub use change::ChangeLine;
+pub use recorded::{LedgerLog, Notice, Recorded, Wording};
+pub use structured::{DaemonLog, StructuredDaemonLog};
 
 #[cfg(test)]
 mod tests;
@@ -12,31 +15,32 @@ use std::path::Path;
 
 use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
-use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
-use crate::daemon::effect::{PullRequestEvent, SpecReviewBypass};
+use crate::daemon::effect::{PullRequestEvent, SpecDenial};
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
-use crate::daemon::world::{AgentStatusChange, LabelChange, PrCiChange, PrHeadMoved, PrOpened};
+use crate::daemon::world::LabelChange;
 use crate::error::Error;
-use crate::labels::Priority;
-use crate::ports::CiSummary;
+use crate::ports::Change;
 use crate::ports::MergeBasis;
 use crate::ports::{
-    AgentStage, FailedTriageRun, ForgeComment, HeldMessage, IssueId, IssueTransition, OpenPullRequest, RepoId,
-    SpecReviewOutcome, Stage, StatusVerdict,
+    FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RepoId, SpecReviewOutcome, Stage,
+    StatusVerdict,
 };
 use crate::triage::IssueTriageOutcome;
 
 #[derive(Debug)]
 pub enum DaemonEvent<'a> {
+    /// A change to the factory's state was committed to the ledger.
+    Changed {
+        change: &'a Change,
+    },
     PassStarted {
         projects: &'a [RepoId],
     },
     PassFinished {
-        tally: PassTally,
         took_secs: u64,
         next_pass_at: Option<u64>,
         /// Sentences naming what is queued and in flight once the pass ends.
@@ -45,20 +49,6 @@ pub enum DaemonEvent<'a> {
     PassFailed {
         took_secs: u64,
         next_pass_at: Option<u64>,
-    },
-    AgentLaunched {
-        repo: &'a RepoId,
-        issue_id: &'a IssueId,
-        title: &'a str,
-        priority: Priority,
-        stage: AgentStage,
-        agent: &'a AgentTerminal,
-    },
-    SpecHandedOver {
-        repo: &'a RepoId,
-        issue_id: &'a IssueId,
-        closed: &'a [String],
-        agent: &'a AgentTerminal,
     },
     SpecSubmitted {
         repo: &'a RepoId,
@@ -76,12 +66,6 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         episode: u64,
     },
-    RepairLaunched {
-        repo: &'a RepoId,
-        pr_number: u64,
-        failed_run_url: &'a str,
-        agent: &'a AgentTerminal,
-    },
     RepairMessaged {
         repo: &'a RepoId,
         pr_number: u64,
@@ -95,10 +79,6 @@ pub enum DaemonEvent<'a> {
         terminal: &'a str,
         verdict: &'a StatusVerdict,
     },
-    MessageHeld {
-        repo: &'a RepoId,
-        held: &'a HeldMessage,
-    },
     AgentNudged {
         notice: &'a StallNotice,
     },
@@ -109,19 +89,6 @@ pub enum DaemonEvent<'a> {
         pause: &'a UsageLimitPause,
         /// When the harness's cooldown ends: the reset time, or the default cooldown when the screen shows none.
         cooldown_ends_at: u64,
-    },
-    TabNotNamed {
-        agent: &'a AgentTerminal,
-        reason: &'a str,
-    },
-    TabNamed {
-        address: &'a str,
-        name: &'a str,
-    },
-    /// The project's dependency graph changed, so the daemon wrote its drawing again.
-    DependencyGraphRebuilt {
-        repo: &'a RepoId,
-        drawing: &'a Path,
     },
     PullRequestBaseChanged {
         repo: &'a RepoId,
@@ -141,10 +108,6 @@ pub enum DaemonEvent<'a> {
     CommentsMessaged {
         batch: &'a CommentBatch,
         terminal: &'a str,
-    },
-    CommentsLaunched {
-        batch: &'a CommentBatch,
-        agent: &'a AgentTerminal,
     },
     CommentSkipped {
         repo: &'a RepoId,
@@ -166,12 +129,6 @@ pub enum DaemonEvent<'a> {
         default_branch: &'a str,
         default_tip: &'a str,
     },
-    MergeDeferred {
-        repo: &'a RepoId,
-        pr_number: u64,
-        head_sha: &'a str,
-        step: QueueStep,
-    },
     BranchUpdateMessaged {
         notice: &'a BranchUpdateNotice,
         terminal: &'a str,
@@ -180,15 +137,10 @@ pub enum DaemonEvent<'a> {
         conflict: &'a ConflictRepair,
         terminal: &'a str,
     },
-    ConflictLaunched {
-        conflict: &'a ConflictRepair,
-        agent: &'a AgentTerminal,
-    },
     WorktreeRemoved {
-        worktree: &'a Path,
+        repo: &'a RepoId,
         branch: &'a str,
         reason: CleanupReason,
-        closed: &'a [ClosedTerminal],
     },
     WorktreeTeardownFailed {
         worktree: &'a Path,
@@ -196,9 +148,6 @@ pub enum DaemonEvent<'a> {
     },
     TerminalCloseFailed {
         terminal: &'a ClosedTerminal,
-        worktree: &'a Path,
-        /// Terminals closed earlier in the same cleanup, which stay closed.
-        closed: &'a [ClosedTerminal],
         error: &'a Error,
     },
     IssueClaimed {
@@ -223,18 +172,6 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         outcome: &'a IssueTriageOutcome,
         on_fail: TriageOnFail,
-    },
-    IssueWaiting {
-        repo: &'a RepoId,
-        issue_id: &'a IssueId,
-        title: &'a str,
-        reason: &'a WaitReason,
-    },
-    /// A launch for work with no live agent, such as a CI repair or a spec hand-over, waits for a slot.
-    LaunchWaiting {
-        repo: &'a RepoId,
-        work: &'a str,
-        reason: &'a WaitReason,
     },
     ProjectPaused {
         repo: &'a RepoId,
@@ -261,18 +198,11 @@ pub enum DaemonEvent<'a> {
         cooldown_ends_at: u64,
         reason: &'a str,
     },
-    /// A reply or verdict on a board thread reached the agent that started the thread.
-    BoardEventRelayed {
-        agent: &'a str,
-        thread: &'a str,
-        about: &'a str,
-    },
-    /// A reply or verdict on a board thread could not reach the agent that started the thread.
-    BoardEventUndelivered {
-        agent: &'a str,
-        thread: &'a str,
-        about: &'a str,
-        error: &'a Error,
+    /// An agent heard news from the board: a servitor of `repo`, or the aeon when `repo` is `None`.
+    LetterDelivered {
+        repo: Option<&'a RepoId>,
+        terminal: &'a str,
+        letter: &'a Letter,
     },
     CallFailed {
         repo: Option<&'a RepoId>,
@@ -298,26 +228,6 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         /// The issue's display form, such as `#12` or `OPS-7`.
         issue: &'a str,
-    },
-    PrOpened {
-        opened: &'a PrOpened,
-    },
-    PrHeadMoved {
-        moved: &'a PrHeadMoved,
-    },
-    CiChanged {
-        repo: &'a RepoId,
-        change: &'a PrCiChange,
-        /// The CI state of the same head in the previous pass; `None` when the head moved.
-        previous: Option<&'a CiSummary>,
-    },
-    TriageChanged {
-        repo: &'a RepoId,
-        pr_number: u64,
-        verdict: &'a StatusVerdict,
-    },
-    AgentStateChanged {
-        change: &'a AgentStatusChange,
     },
     TriageRunFailed {
         repo: &'a RepoId,
@@ -357,10 +267,6 @@ pub enum DaemonEvent<'a> {
         repo: Option<&'a RepoId>,
         role: Role,
     },
-    AeonWatchPrompted {
-        address: &'a str,
-        watch: u64,
-    },
     SpecReviewRequested {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
@@ -372,11 +278,17 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         episode: u64,
         outcome: SpecReviewOutcome,
+        /// Why a denied spec was denied.
+        reason: Option<&'a str>,
     },
-    SpecHandoverBypassedReview {
+    /// The daemon put a spec on the board, because no aeon is configured to review it.
+    SpecSentToOperator {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
-        bypass: SpecReviewBypass,
+    },
+    SpecDenialMessaged {
+        denial: &'a SpecDenial,
+        terminal: &'a str,
     },
     /// A startup step of the daemon's interface finished, saying what it found.
     StartupStep {
@@ -416,28 +328,6 @@ pub enum DaemonEvent<'a> {
     PollingRestarted,
 }
 
-/// Counts of what one pass did, closing the pass in the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PassTally {
-    pub launched: usize,
-    pub repaired: usize,
-    pub cleaned: usize,
-    pub paused: usize,
-    pub rate_limited: usize,
-    pub active: usize,
-}
-
-/// Terminal and harness settings of an agent the daemon launched.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentTerminal {
-    pub address: String,
-    pub name: String,
-    pub harness: String,
-    pub model: String,
-    pub effort: String,
-    pub branch: String,
-}
-
 /// Forge write of the merge queue that a moved branch put off to a later pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueStep {
@@ -461,4 +351,26 @@ pub struct ClosedTerminal {
     pub sigil: Option<String>,
     /// The agent stage label, when the terminal carries one.
     pub stage: Option<String>,
+}
+
+impl QueueStep {
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::BranchUpdate => "branch update",
+        }
+    }
+}
+
+impl CleanupReason {
+    /// Returns the outcome of a run that this cleanup ends.
+    #[must_use]
+    pub const fn outcome(self) -> &'static str {
+        match self {
+            Self::PullRequestMerged => "merged",
+            Self::PullRequestClosed => "closed",
+            Self::IssueResolved => "already solved",
+        }
+    }
 }
