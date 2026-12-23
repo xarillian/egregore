@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 //! Process and host runtime adapters for `swarm`: Herdr terminals and panes, Strata local model servers, git,
-//! worktrees, Docker Compose projects, generic structured logging, email, sleep inhibition, the secrets file and
+//! worktrees, merging a default branch that changed guarded files, Docker Compose projects, generic structured logging, email, sleep inhibition, the secrets file and
 //! credential socket, `tokio::signal` shutdown handling, and build stamps.
 
 pub mod build_stamp;
@@ -9,6 +9,7 @@ pub mod daemon_log;
 pub mod docker;
 pub mod email;
 pub mod git;
+pub mod guarded_merge;
 pub mod herdr;
 mod logged_command;
 pub mod sandbox;

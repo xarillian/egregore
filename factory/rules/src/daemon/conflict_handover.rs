@@ -5,6 +5,8 @@
 //! Each hand-over counts toward the manifest's `[ci] max_repair_attempts` for the pull request's head, apart from its
 //! CI repairs.
 
+use std::path::PathBuf;
+
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::{BranchHandover, Slots};
@@ -23,6 +25,8 @@ pub struct ConflictRepair {
     pub head_ref: String,
     pub default_branch: String,
     pub default_tip: String,
+    /// The checkout of `head_ref` that carries the fingerprint, where its agent merges, when there is one.
+    pub checkout: Option<PathBuf>,
     pub attempt: u64,
     pub fingerprint: Fingerprint,
 }
@@ -89,6 +93,11 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
                 head_ref: pr.head_ref.clone(),
                 default_branch: project.default_branch.clone(),
                 default_tip: merge_state.default_tip.clone(),
+                checkout: world
+                    .launch_checkout(&project.repo, fingerprint, &pr.head_ref)
+                    .ok()
+                    .flatten()
+                    .map(|checkout| checkout.path.clone()),
                 attempt: attempts.saturating_add(1),
                 fingerprint: fingerprint.clone(),
             })
@@ -256,6 +265,7 @@ default_effort = \"high\"
             head_ref: BRANCH.to_owned(),
             default_branch: "main".to_owned(),
             default_tip: "tip-sha".to_owned(),
+            checkout: Some(PathBuf::from(WORKTREE)),
             attempt,
             fingerprint: branch_fingerprint(BRANCH),
         }
@@ -374,11 +384,19 @@ default_effort = \"high\"
 
     #[test]
     fn the_conflict_message_asks_for_a_merge_and_verification_on_one_line() {
+        // Setup
+        let conflict = repair(1);
+
+        // Execute
+        let message = format_conflict_message(&conflict);
+
+        // Assert
         assert_eq!(
-            format_conflict_message(&repair(1)),
-            "acme/app pull request #7 on branch `egregore/issue-7` conflicts with `main` at tip-sha. Fetch `origin`, \
-             merge `origin/main` into `egregore/issue-7`, resolve the conflicts, run the project's `verify_cmd`, and \
-             push. Do not rebase or force-push."
+            message,
+            "acme/app pull request #7 on branch `egregore/issue-7` conflicts with `main` at tip-sha. Commit your \
+             work, run `egregore pr merge-default tip-sha`, resolve the conflicts it lists, run the project's \
+             `verify_cmd`, commit the merge, and push. Do not use plain `git merge` for this. Do not rebase or \
+             force-push."
         );
     }
 }

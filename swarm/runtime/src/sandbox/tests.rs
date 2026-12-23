@@ -1,9 +1,10 @@
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use egregore_config::sandbox::SandboxConfig;
 
-use super::{AgentRoom, Sandbox, SandboxHost};
+use super::{AgentRoom, Sandbox, SandboxHost, paths_after};
 
 fn scratch(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("egregore-sandbox-{label}-{}", std::process::id()));
@@ -64,6 +65,9 @@ fn guardrails_and_git_locks_stay_read_only_over_the_writable_worktree() {
     let config_ro = at("--ro-bind", &worktree.join(".agents/egregore.toml")).expect("config read-only");
     assert!(at("--ro-bind", &checkout).expect("checkout") < worktree_rw);
     assert!(worktree_rw < config_ro);
+    let parents = [".agents", ".github", "crates", "crates/a"].map(|dir| at("--bind", &worktree.join(dir)).expect(dir));
+    assert!(parents.is_sorted(), "outermost first: {args:?}");
+    assert!(parents.iter().all(|parent| worktree_rw < *parent && *parent < config_ro), "{args:?}");
     assert!(at("--bind", &worktree.join("Cargo.toml")).is_none(), "an unguarded file needs no mount of its own");
     assert!(at("--ro-bind", &worktree.join(".github/workflows")).is_some());
     assert!(worktree.join(".github/workflows").is_dir(), "a listed directory exists before launch");
@@ -100,5 +104,43 @@ fn without_bubblewrap_a_servitor_does_not_start_at_all() {
 
     // Assert
     assert!(refused.is_err_and(|err| err.to_string().contains("Install bubblewrap")));
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_symlinked_directory_above_a_guardrail_gets_no_writable_mount_of_its_own() {
+    // Setup
+    let dir = scratch("linked-parent");
+    let worktree = dir.join("repo/wt");
+    write(&dir.join("home/nested/config.toml"), "");
+    write(&worktree.join(".agents/guardrails"), "linked/nested/config.toml\n");
+    symlink(dir.join("home"), worktree.join("linked")).expect("link");
+    let sandbox = Sandbox::new(host(&dir.join("home")));
+    let checkout = dir.join("repo");
+    let room = AgentRoom { worktree: &worktree, checkout: &checkout, cargo_target: None, board_socket: None };
+
+    // Execute
+    let args = sandbox.wrap(&room).expect("args");
+
+    // Assert
+    for below in ["linked", "linked/nested"] {
+        assert_eq!(mount(&args, "--bind", &worktree.join(below)), None, "{below}");
+    }
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn the_mounts_after_a_merge_count_the_files_it_adds_and_drop_the_ones_it_removes() {
+    // Setup
+    let dir = scratch("paths-after");
+    write(&dir.join("hook.sh"), "");
+    write(&dir.join("ci/kept.yml"), "");
+    let patterns = ["hook.sh", "new.toml", "ci/"];
+
+    // Execute
+    let mounted = paths_after(&dir, &patterns, &["new.toml", "plain.txt"], &["hook.sh"]).expect("paths");
+
+    // Assert
+    assert_eq!(mounted, [dir.join("ci"), dir.join("new.toml")]);
     drop(fs::remove_dir_all(&dir));
 }

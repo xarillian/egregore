@@ -1,5 +1,5 @@
-//! Writes a change the operator approved into a servitor's worktree from outside its sandbox. The servitor controls
-//! every directory in its worktree, so each path resolves with `openat2` beneath the worktree and without following a
+//! Writes a change the operator approved, or a guarded file the default branch holds, into a servitor's worktree from
+//! outside its sandbox. The servitor controls every directory in its worktree, so each path resolves with `openat2` beneath the worktree and without following a
 //! symlink: a servitor that swaps a directory for a link to `~` gets a refusal, not a write to the operator's files.
 //! The write lands in the file's own inode, since the sandbox mounts a guarded file by inode.
 
@@ -10,17 +10,78 @@ use std::os::unix::fs::FileExt;
 use std::path::{Component, Path};
 
 use egregore_contracts::error::{Error, Result};
-use rustix::fs::{FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
-/// One file an approval changes.
+/// One file to change.
 #[derive(Debug, Clone, Copy)]
 pub struct ApprovedChange<'a> {
     /// The path relative to the worktree.
     pub path: &'a str,
-    /// The file the operator saw, or `None` for a new file.
-    pub before: Option<&'a str>,
-    pub after: &'a str,
+    /// What the file held when the change was decided, or `None` when there was no file.
+    pub before: Option<&'a [u8]>,
+    /// What the file must hold, or `None` to delete it.
+    pub after: Option<NewContent<'a>>,
+}
+
+/// The content a change leaves in a file.
+#[derive(Debug, Clone, Copy)]
+pub struct NewContent<'a> {
+    pub bytes: &'a [u8],
+    pub mode: FileMode,
+}
+
+/// Whether a written file can be run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileMode {
+    /// An existing file keeps its mode, and a new one is not executable.
+    Keep,
+    Regular,
+    Executable,
+}
+
+impl FileMode {
+    /// Returns the permission bits to set, or `None` to leave them.
+    fn bits(self) -> Option<Mode> {
+        match self {
+            Self::Keep => None,
+            Self::Regular => Some(Mode::from_raw_mode(0o644)),
+            Self::Executable => Some(Mode::from_raw_mode(0o755)),
+        }
+    }
+}
+
+/// What a worktree holds at a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Held {
+    Absent,
+    File {
+        content: Vec<u8>,
+        mode: FileMode,
+    },
+    /// A directory, a symlink, a special file, or a path that leads through one of the last two.
+    Other,
+}
+
+/// The largest file [`read_beneath`] reads. A servitor can create a file of any size at a guarded path nothing mounts
+/// yet, and the daemon reads it.
+const LARGEST_READ: usize = 16 * 1024 * 1024;
+
+/// Reads what `worktree` holds at `path`, without following a symlink. A file over [`LARGEST_READ`] bytes is
+/// [`Held::Other`].
+pub(crate) fn read_beneath(worktree: &Path, path: &str) -> Result<Held> {
+    let root = open_dir(worktree)?;
+    let file = match open_file(&root, &parts(path)?, OFlags::RDONLY) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(Held::Absent),
+        Err(Errno::LOOP | Errno::XDEV | Errno::ISDIR | Errno::NOTDIR | Errno::NXIO) => return Ok(Held::Other),
+        Err(errno) => return Err(refusal(path, errno)),
+    };
+    let content = read_up_to(&file, LARGEST_READ.saturating_add(1))?;
+    if content.len() > LARGEST_READ {
+        return Ok(Held::Other);
+    }
+    Ok(Held::File { mode: held_mode(&file)?, content })
 }
 
 /// What applying one approved change did.
@@ -35,7 +96,7 @@ pub enum Applied {
 }
 
 /// Checks every change against `worktree` and writes none of them if one fails its check. Each file must still hold
-/// what the operator saw, or already hold the approved content. The writes come after the checks, so a file can still
+/// what it held when the change was decided, or already hold the new content. The writes come after the checks, so a file can still
 /// change in between. That write comes back as [`Applied::Failed`], and the changes before and after it are still
 /// written.
 ///
@@ -49,55 +110,82 @@ pub fn apply_approved(worktree: &Path, changes: &[ApprovedChange<'_>]) -> Result
     Ok(plans
         .into_iter()
         .zip(changes)
-        .map(|(plan, change)| carry_out(&root, plan, change).unwrap_or_else(|err| Applied::Failed(reason(&err))))
+        .map(|(plan, change)| carry_out(&root, plan, change.path).unwrap_or_else(|err| Applied::Failed(reason(&err))))
         .collect())
 }
 
 /// What one change needs once every file has been checked.
-enum Plan {
-    Overwrite(File),
-    Create,
+enum Plan<'a> {
+    Overwrite(File, NewContent<'a>),
+    Create(NewContent<'a>),
+    Delete,
     Nothing,
 }
 
-fn plan(root: &OwnedFd, change: &ApprovedChange<'_>) -> Result<Plan> {
+fn plan<'a>(root: &OwnedFd, change: &ApprovedChange<'a>) -> Result<Plan<'a>> {
     let parts = parts(change.path)?;
-    let existing = open_file(root, &parts, OFlags::empty()).map_err(|errno| refusal(change.path, errno))?;
+    let access = if change.after.is_some() { OFlags::RDWR } else { OFlags::RDONLY };
+    let existing = open_file(root, &parts, access).map_err(|errno| refusal(change.path, errno))?;
     let Some(file) = existing else {
-        return match change.before {
-            None => Ok(Plan::Create),
-            Some(_) => Err(moved_on(change.path)),
+        return match (change.before, change.after) {
+            (_, None) => Ok(Plan::Nothing),
+            (None, Some(after)) => Ok(Plan::Create(after)),
+            (Some(_), Some(_)) => Err(moved_on(change.path)),
         };
     };
-    let limit = change.before.map_or(0, str::len).max(change.after.len()).saturating_add(1);
+    let after = change.after.map(|after| after.bytes);
+    let limit = change.before.map_or(0, <[u8]>::len).max(after.map_or(0, <[u8]>::len)).saturating_add(1);
     let content = read_up_to(&file, limit)?;
-    if content == change.after.as_bytes() {
-        Ok(Plan::Nothing)
-    } else if change.before.is_some_and(|before| content == before.as_bytes()) {
-        Ok(Plan::Overwrite(file))
-    } else {
-        Err(moved_on(change.path))
+    let seen = change.before.is_some_and(|before| content == before);
+    match change.after {
+        None if seen => Ok(Plan::Delete),
+        Some(after) if content == after.bytes && [FileMode::Keep, held_mode(&file)?].contains(&after.mode) => {
+            Ok(Plan::Nothing)
+        }
+        Some(after) if content == after.bytes || seen => Ok(Plan::Overwrite(file, after)),
+        None | Some(_) => Err(moved_on(change.path)),
     }
 }
 
-fn carry_out(root: &OwnedFd, plan: Plan, change: &ApprovedChange<'_>) -> Result<Applied> {
-    let file = match plan {
+fn carry_out(root: &OwnedFd, plan: Plan<'_>, path: &str) -> Result<Applied> {
+    let (file, after) = match plan {
         Plan::Nothing => return Ok(Applied::AlreadyThere),
-        Plan::Overwrite(file) => file,
-        Plan::Create => {
-            let parts = parts(change.path)?;
-            // A file that appeared after the check is a change since the request.
-            open_file(root, &parts, OFlags::CREATE | OFlags::EXCL)
-                .map_err(
-                    |errno| if errno == Errno::EXIST { moved_on(change.path) } else { refusal(change.path, errno) },
-                )?
-                .ok_or_else(|| moved_on(change.path))?
-        }
+        Plan::Delete => return delete(root, path),
+        Plan::Overwrite(file, after) => (file, after),
+        Plan::Create(after) => (create(root, path)?, after),
     };
     file.set_len(0)?;
-    file.write_all_at(change.after.as_bytes(), 0)?;
+    file.write_all_at(after.bytes, 0)?;
+    if let Some(mode) = after.mode.bits() {
+        rustix::fs::fchmod(&file, mode).map_err(io::Error::from)?;
+    }
     file.sync_all()?;
     Ok(Applied::Written)
+}
+
+fn create(root: &OwnedFd, path: &str) -> Result<File> {
+    // A file that appeared after the check is a change since the request.
+    open_file(root, &parts(path)?, OFlags::RDWR | OFlags::CREATE | OFlags::EXCL)
+        .map_err(|errno| if errno == Errno::EXIST { moved_on(path) } else { refusal(path, errno) })?
+        .ok_or_else(|| moved_on(path))
+}
+
+/// Removes the file and leaves its directory, since removing a mounted directory would drop its mount.
+fn delete(root: &OwnedFd, path: &str) -> Result<Applied> {
+    let parts = parts(path)?;
+    let Some((name, dirs)) = parts.split_last() else { return Err(refusal(path, Errno::ISDIR)) };
+    let dir = open_parent(root, dirs, OFlags::empty()).map_err(|errno| refusal(path, errno))?;
+    let Some(dir) = dir else { return Ok(Applied::AlreadyThere) };
+    match rustix::fs::unlinkat(&dir, *name, AtFlags::empty()) {
+        Ok(()) => Ok(Applied::Written),
+        Err(Errno::NOENT) => Ok(Applied::AlreadyThere),
+        Err(errno) => Err(refusal(path, errno)),
+    }
+}
+
+fn held_mode(file: &File) -> Result<FileMode> {
+    let executable = rustix::fs::fstat(file).map_err(io::Error::from)?.st_mode & 0o111 != 0;
+    Ok(if executable { FileMode::Executable } else { FileMode::Regular })
 }
 
 /// Returns the components of `path`, refusing one that is empty, leaves the worktree, or enters `.git`.
@@ -117,14 +205,13 @@ fn parts(path: &str) -> Result<Vec<&str>> {
         .ok_or_else(|| Error::Validation(format!("`{path}` is not a file inside the worktree outside `.git`")))
 }
 
-/// Opens the regular file at `parts` beneath `root` for reading and writing, or returns `None` when it does not exist.
-/// With `OFlags::CREATE`, creates it and any missing directory above it.
-fn open_file(root: &OwnedFd, parts: &[&str], create: OFlags) -> std::result::Result<Option<File>, Errno> {
-    let Some((name, dirs)) = parts.split_last() else { return Err(Errno::ISDIR) };
+/// Opens the directory at `dirs` beneath `root`, or returns `None` when it does not exist. With `OFlags::CREATE`,
+/// creates each one that is missing.
+fn open_parent(root: &OwnedFd, dirs: &[&str], flags: OFlags) -> std::result::Result<Option<OwnedFd>, Errno> {
     let mut dir = rustix::io::dup(root)?;
     for part in dirs {
         dir = match beneath(&dir, part, OFlags::DIRECTORY | OFlags::RDONLY, Mode::empty()) {
-            Err(Errno::NOENT) if create.contains(OFlags::CREATE) => {
+            Err(Errno::NOENT) if flags.contains(OFlags::CREATE) => {
                 rustix::fs::mkdirat(&dir, *part, Mode::from_raw_mode(0o755))?;
                 beneath(&dir, part, OFlags::DIRECTORY | OFlags::RDONLY, Mode::empty())?
             }
@@ -132,9 +219,16 @@ fn open_file(root: &OwnedFd, parts: &[&str], create: OFlags) -> std::result::Res
             opened => opened?,
         };
     }
+    Ok(Some(dir))
+}
+
+/// Opens the regular file at `parts` beneath `root` with `flags`, or returns `None` when it does not exist.
+fn open_file(root: &OwnedFd, parts: &[&str], flags: OFlags) -> std::result::Result<Option<File>, Errno> {
+    let Some((name, dirs)) = parts.split_last() else { return Err(Errno::ISDIR) };
+    let Some(dir) = open_parent(root, dirs, flags)? else { return Ok(None) };
     // openat2 refuses a mode unless it creates the file.
-    let mode = if create.contains(OFlags::CREATE) { Mode::from_raw_mode(0o644) } else { Mode::empty() };
-    let file = match beneath(&dir, name, OFlags::RDWR | OFlags::NONBLOCK | create, mode) {
+    let mode = if flags.contains(OFlags::CREATE) { Mode::from_raw_mode(0o644) } else { Mode::empty() };
+    let file = match beneath(&dir, name, OFlags::NONBLOCK | flags, mode) {
         Err(Errno::NOENT) => return Ok(None),
         opened => opened?,
     };

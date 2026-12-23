@@ -1,15 +1,18 @@
 ---
-summary: Files an issue in the configured tracker and opens a pull request after local checks.
+summary: Files an issue, opens a pull request after local checks, and merges the default branch inside a sandbox.
 tags: [egregore/commands]
 ---
 # file and open
 
-Commands: `egregore issue create` and `egregore pr open`
+Commands: `egregore issue create`, `egregore pr open`, and `egregore pr merge-default`
 
 `issue create` creates an issue in the configured tracker with a title, a body file, and optional priority label, issue type, and extra labels. It queues the issue for triage only with `--triage`, so follow-ups that coding agents file wait for the maintainer. On GitHub, `--triage` moves the new issue to Todo, where the daemon triages it. On GitLab it adds `egregore:triage`, and on Linear it uses the triage state. Without the flag, a GitHub issue stays in Backlog, and a Linear issue starts in `not_ready_state`, or in a backlog state that no stage uses if the team has no state of that name. `pr open` runs the `preflight` body checks and the advisory lints locally, then opens the pull request on the forge. Run from a worktree that carries a [[Fingerprints|fingerprint]], it ends the body with the fingerprint marker, after the checks, so the daemon routes the pull request's CI failures, conflicts, and comments to that worktree's agent.
 
+`pr merge-default <commit>` merges that commit of the default branch into the worktree's branch without writing a guarded file. A [[Servitor sandbox|servitor]] runs it when the daemon hands it a conflict. It works on the current directory unless you pass `--repo-path`. It exits with code 0 when the merge is committed or the branch already holds the commit, and with code 1 when it refuses or stops on conflicts.
+
 ## See also
 
+- [[Servitor sandbox#Merging the default branch]]
 - [[hook]]
 - [[Decision-model lints]]
 - [[Labels]]

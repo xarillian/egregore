@@ -6,6 +6,7 @@
 //! daemon's sockets only the credential broker and the agent's own board socket are mounted, so the agent cannot reach
 //! `divining.sock`, `egregore.db`, or Herdr, whose `hc exec` would run commands outside the sandbox.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,8 +17,10 @@ use egregore_contracts::guardrails::{covers, listed_patterns};
 use crate::xdg_path;
 
 mod approved;
+pub(crate) mod mounts;
 
-pub use approved::{Applied, ApprovedChange, apply_approved};
+pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
+pub(crate) use approved::{Held, read_beneath};
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -218,23 +221,35 @@ fn named_in(dir: &Path, part: &str) -> Vec<PathBuf> {
     entries(dir).into_iter().filter(|path| path.file_name().is_some_and(|name| covers(part, Path::new(name)))).collect()
 }
 
+/// Where a checkout lists the paths a servitor may not write.
+pub(crate) const GUARDRAILS: &str = ".agents/guardrails";
+
 /// Returns the paths under `worktree` that `.agents/guardrails` covers. A listed directory that does not exist yet is
 /// created, so the agent cannot create it either.
 fn guarded_paths(worktree: &Path) -> Result<Vec<PathBuf>> {
-    let listed = match fs::read_to_string(worktree.join(".agents/guardrails")) {
+    let listed = match fs::read_to_string(worktree.join(GUARDRAILS)) {
         Ok(listed) => listed,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err.into()),
     };
+    let patterns = listed_patterns(&listed);
+    for dir in patterns.iter().filter(|pattern| !pattern.contains('*')).filter_map(|pattern| pattern.strip_suffix('/'))
+    {
+        fs::create_dir_all(worktree.join(dir))?;
+    }
+    paths_named(worktree, &patterns)
+}
+
+/// Returns the paths under `worktree` that guardrail `patterns` cover: each listed directory, each listed file that
+/// exists, and each entry a wildcard matches.
+fn paths_named(worktree: &Path, patterns: &[&str]) -> Result<Vec<PathBuf>> {
     let mut guarded = Vec::new();
     let mut walked = Vec::new();
-    for pattern in listed_patterns(&listed) {
+    for pattern in patterns {
         if pattern.contains('*') {
-            walked.push(pattern);
+            walked.push(*pattern);
         } else if let Some(dir) = pattern.strip_suffix('/') {
-            let dir = worktree.join(dir);
-            fs::create_dir_all(&dir)?;
-            guarded.push(dir);
+            guarded.push(worktree.join(dir));
         } else if worktree.join(pattern).exists() {
             guarded.push(worktree.join(pattern));
         }
@@ -245,6 +260,47 @@ fn guarded_paths(worktree: &Path) -> Result<Vec<PathBuf>> {
     guarded.sort();
     guarded.dedup();
     Ok(guarded)
+}
+
+/// Returns the directories between `worktree` and each guarded path, outermost first. Each gets a mount of its own, so
+/// an agent cannot move one aside and build a new one without the guard. A symlink ends a path's list, since bubblewrap
+/// would mount whatever it points to as writable.
+fn parents_of(worktree: &Path, guarded: &[PathBuf]) -> Vec<PathBuf> {
+    let mut parents = BTreeSet::new();
+    for relative in guarded.iter().filter_map(|path| path.strip_prefix(worktree).ok()) {
+        let mut dir = worktree.to_path_buf();
+        for part in relative.parent().into_iter().flat_map(Path::components) {
+            dir.push(part);
+            if !fs::symlink_metadata(&dir).is_ok_and(|found| found.is_dir()) {
+                break;
+            }
+            parents.insert(dir.clone());
+        }
+    }
+    parents.into_iter().collect()
+}
+
+/// Returns whether a sandbox mounts `path`, relative to a worktree, read-only: a pattern covers it or a directory
+/// above it, which is then mounted whole.
+pub(crate) fn mounted_by(patterns: &[&str], path: &Path) -> bool {
+    let mut covered = path.ancestors().filter(|part| !part.as_os_str().is_empty());
+    covered.any(|part| patterns.iter().any(|pattern| covers(pattern, part)))
+}
+
+/// Returns the paths a sandbox launched on `worktree` with `patterns` would mount read-only once the files in `added`
+/// are written and those in `removed` are deleted.
+pub(crate) fn paths_after(
+    worktree: &Path,
+    patterns: &[&str],
+    added: &[&str],
+    removed: &[&str],
+) -> Result<Vec<PathBuf>> {
+    let mut mounted = paths_named(worktree, patterns)?;
+    mounted.retain(|path| !removed.iter().any(|gone| *path == worktree.join(gone)));
+    mounted.extend(added.iter().filter(|file| mounted_by(patterns, Path::new(file))).map(|file| worktree.join(file)));
+    mounted.sort();
+    mounted.dedup();
+    Ok(mounted)
 }
 
 /// Adds to `found` every entry under `root/relative` that one of `patterns` covers, without descending into a covered
@@ -265,8 +321,8 @@ fn walk(root: &Path, relative: &Path, patterns: &[&str], found: &mut Vec<PathBuf
 }
 
 /// Returns the `bwrap` argv for one agent. Later mounts cover earlier ones, so the order is the policy: the checkout
-/// read-only, the worktree writable over it, the guardrails read-only over that, and the machine's read-only paths
-/// last.
+/// read-only, the worktree writable over it, the directories above each guardrail mounted onto themselves, the
+/// guardrails read-only over that, and the machine's read-only paths last.
 fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Vec<String> {
     let mut args = Args::default();
     args.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
@@ -284,6 +340,9 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     args.mount("--bind", room.worktree);
     if let Some(target) = room.cargo_target {
         args.mount("--bind-try", target);
+    }
+    for dir in parents_of(room.worktree, &paths.guarded) {
+        args.mount("--bind", &dir);
     }
     for path in &paths.guarded {
         args.mount("--ro-bind", path);

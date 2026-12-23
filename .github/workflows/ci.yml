@@ -51,8 +51,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Install Cap'n Proto
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+      - name: Install Cap'n Proto and bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto bubblewrap
+          # Ubuntu 24.04 denies the unprivileged user namespaces that bubblewrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Run the project's verify_cmd
         run: cargo run --package egregore --locked -- verify

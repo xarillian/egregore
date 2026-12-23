@@ -1,8 +1,8 @@
 use std::fs;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{Applied, ApprovedChange, apply_approved};
+use super::{Applied, ApprovedChange, FileMode, Held, NewContent, apply_approved, read_beneath};
 
 fn scratch(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("egregore-approved-{label}-{}", std::process::id()));
@@ -21,7 +21,12 @@ fn read(path: &Path) -> String {
 }
 
 fn change<'a>(path: &'a str, before: Option<&'a str>, after: &'a str) -> ApprovedChange<'a> {
-    ApprovedChange { path, before, after }
+    let after = NewContent { bytes: after.as_bytes(), mode: FileMode::Keep };
+    ApprovedChange { path, before: before.map(str::as_bytes), after: Some(after) }
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).expect("metadata").permissions().mode() & 0o111
 }
 
 #[test]
@@ -115,5 +120,99 @@ fn a_file_that_appears_between_the_check_and_the_write_is_reported_and_the_rest_
     // Assert
     assert_eq!(applied, [Applied::Written, Applied::Failed("`new.txt` changed since the request".to_owned())]);
     assert_eq!(read(&dir.join("wt/new.txt")), "first\n");
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn an_overwrite_sets_the_executable_bit_in_the_same_file() {
+    // Setup
+    let dir = scratch("mode");
+    let hook = dir.join("wt/.githooks/pre-commit");
+    write(&hook, "old\n");
+    let inode = fs::metadata(&hook).expect("metadata").ino();
+    let after = |mode| Some(NewContent { bytes: b"new\n", mode });
+    let executable =
+        ApprovedChange { path: ".githooks/pre-commit", before: Some(b"old\n"), after: after(FileMode::Executable) };
+    let regular = ApprovedChange { after: after(FileMode::Regular), ..executable };
+
+    // Execute
+    let first = apply_approved(&dir.join("wt"), &[executable]).expect("first");
+    let executable_bits = mode_of(&hook);
+    let second = apply_approved(&dir.join("wt"), &[regular]).expect("second");
+
+    // Assert
+    assert_eq!((first, second), (vec![Applied::Written], vec![Applied::Written]));
+    assert_eq!((executable_bits, mode_of(&hook)), (0o111, 0));
+    assert_eq!(fs::metadata(&hook).expect("metadata").ino(), inode);
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_deletion_removes_the_file_it_saw_and_leaves_its_directory() {
+    // Setup
+    let dir = scratch("delete");
+    write(&dir.join("wt/.github/ci.yml"), "seen\n");
+    write(&dir.join("wt/.github/kept.yml"), "edited meanwhile\n");
+    let delete = |path| ApprovedChange { path, before: Some(b"seen\n"), after: None };
+
+    // Execute
+    let refused = apply_approved(&dir.join("wt"), &[delete(".github/ci.yml"), delete(".github/kept.yml")]);
+    let survived = dir.join("wt/.github/ci.yml").exists();
+    let removed = apply_approved(&dir.join("wt"), &[delete(".github/ci.yml")]).expect("removed");
+    let again = apply_approved(&dir.join("wt"), &[delete(".github/ci.yml")]).expect("again");
+
+    // Assert
+    assert!(refused.is_err() && survived, "one failed check stops every deletion");
+    assert_eq!((removed, again), (vec![Applied::Written], vec![Applied::AlreadyThere]));
+    assert!(!dir.join("wt/.github/ci.yml").exists());
+    assert!(dir.join("wt/.github").is_dir());
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_read_reports_files_and_refuses_to_follow_links() {
+    // Setup
+    let dir = scratch("read");
+    write(&dir.join("home/secret"), "mine\n");
+    write(&dir.join("wt/a/plain"), "text\n");
+    symlink(dir.join("home"), dir.join("wt/linked")).expect("dir link");
+    symlink(dir.join("home/secret"), dir.join("wt/link")).expect("file link");
+
+    // Execute
+    let held = ["a/plain", "a/missing", "missing/file", "a", "link", "linked/secret", "a/plain/below"]
+        .map(|path| read_beneath(&dir.join("wt"), path).expect(path));
+
+    // Assert
+    let plain = Held::File { content: b"text\n".to_vec(), mode: FileMode::Regular };
+    assert_eq!(held, [plain, Held::Absent, Held::Absent, Held::Other, Held::Other, Held::Other, Held::Other]);
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_file_too_large_for_the_daemon_to_hold_is_not_read() {
+    // Setup
+    let dir = scratch("large");
+    fs::File::create(dir.join("wt/huge")).expect("create").set_len(1 << 40).expect("sparse");
+
+    // Execute
+    let held = read_beneath(&dir.join("wt"), "huge").expect("read");
+
+    // Assert
+    assert_eq!(held, Held::Other);
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_file_of_exactly_the_largest_size_is_still_read() {
+    // Setup
+    let dir = scratch("largest");
+    let length = 16 * 1024 * 1024;
+    fs::File::create(dir.join("wt/largest")).expect("create").set_len(length).expect("sparse");
+
+    // Execute
+    let held = read_beneath(&dir.join("wt"), "largest").expect("read");
+
+    // Assert
+    assert!(matches!(held, Held::File { content, .. } if u64::try_from(content.len()) == Ok(length)));
     drop(fs::remove_dir_all(&dir));
 }

@@ -1,7 +1,8 @@
 //! Local git CLI and project rule-command adapters implementing [`GitInspector`] and [`RuleRunner`].
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use egregore_config::config::ForgeKind;
 use egregore_contracts::error::{Error, Result};
@@ -240,14 +241,48 @@ pub(crate) fn common_dir(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
+    Ok(String::from_utf8_lossy(&run_git_bytes(repo_path, args)?).into_owned())
+}
+
+/// Runs git as [`run_git`] does, returning its output byte for byte.
+pub(crate) fn run_git_bytes(repo_path: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = git_output(repo_path, args)?;
+    if !output.status.success() {
+        return Err(git_failure(args, &output));
+    }
+    Ok(output.stdout)
+}
+
+/// Runs git and returns how it exited, for a caller that reads meaning into a failure.
+pub(crate) fn git_output(repo_path: &Path, args: &[&str]) -> Result<Output> {
+    Command::new("git")
         .args(args)
         .current_dir(repo_path)
         .output()
-        .map_err(|err| Error::Git(format!("failed to run git: {err}")))?;
+        .map_err(|err| Error::Git(format!("failed to run git: {err}")))
+}
+
+/// Runs git with `input` on its standard input.
+pub(crate) fn run_git_with_input(repo_path: &Path, args: &[&str], input: &[u8]) -> Result<String> {
+    let failed = |err| Error::Git(format!("failed to run git: {err}"));
+    let mut child = Command::new("git")
+        .args(args)
+        .current_dir(repo_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    // Dropping the pipe after the write is what tells git the input has ended.
+    child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(input)).map_err(failed)?;
+    let output = child.wait_with_output().map_err(failed)?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Git(format!("git {} failed: {}", args.join(" "), stderr.trim())));
+        return Err(git_failure(args, &output));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub(crate) fn git_failure(args: &[&str], output: &Output) -> Error {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Error::Git(format!("git {} failed: {}", args.join(" "), stderr.trim()))
 }

@@ -15,6 +15,7 @@ The sandbox mounts these paths:
 | The main checkout | Read-only |
 | The main checkout's `.git` | Writable for objects, refs, and each worktree's HEAD and index |
 | The servitor's worktree and the shared cargo target | Writable |
+| Each directory between the worktree and a guarded path | Writable, and mounted onto itself so that the servitor cannot move it aside |
 | Every path `.agents/guardrails` covers in the worktree | Read-only |
 | The machine's `[sandbox] read_only` paths in the checkout | Read-only, mounted last |
 | Harness state and sign-in (`~/.claude`, `~/.claude.json`, `~/.pi`, `~/.gemini`, `~/.config/antigravity`, and their caches), `~/.config/egregore/gh`, and the cargo registry | Writable |
@@ -49,6 +50,36 @@ An approval writes its content once. A later change, even to the same file, need
 
 Review triage still holds every pull request that changes a guardrail path.
 
+## Merging the default branch
+
+Git cannot replace a file that is mounted read-only, so a plain `git merge` fails when the default branch changed a guarded file. The daemon and the servitor split the merge between them, and neither step needs an approval for content that the default branch already holds.
+
+A guarded file is one that `.agents/guardrails` covers, either in the worktree or at the commit being merged. The files of an earlier merge that stopped or was aborted stay committed on the branch, and they still count as the default branch's content, not as the servitor's change.
+
+### The daemon brings the files
+
+Before the daemon sends a conflict message or launches a conflict repair agent, it writes into the worktree the version of each guarded file at the default branch tip. It takes a file only when the default branch changed it and the servitor's branch did not. The daemon log names each file.
+
+- **Where the content comes from:** the daemon reads the tip SHA from the forge. It copies that one commit into a new bare repository under `$XDG_STATE_HOME/egregore`, which servitors cannot write, and reads the content only from that copy. A fetch recomputes every object hash, so an object that a servitor planted in the shared `.git` fails the fetch. A servitor that moves `origin/main` changes nothing.
+- **How the content is written:** the daemon uses the writer that [[#Approvals|approvals]] use. It writes each file in place, so the read-only mount shows the new content. It deletes a removed file and keeps the directory. The daemon never runs `git merge` or `git checkout` in a worktree.
+- **When the servitor is replaced:** a running sandbox cannot gain a mount. If the merge adds a guarded path that the sandbox does not mount, such as a new file that `.agents/guardrails` lists by name, the daemon writes nothing and closes the terminal. The next pass launches a new agent in the same worktree, and its sandbox has the mount. The closed agent does not use up a hand-over attempt.
+
+The daemon writes nothing while a merge is under way, or when the branch already holds the tip.
+
+### The servitor merges
+
+The servitor runs `egregore pr merge-default <tip>`, as the conflict message tells it to. The command takes these steps:
+
+1. It refuses to start if the daemon has not brought every guarded file at that commit, or if another tracked file has uncommitted changes.
+2. It commits the files that the daemon brought, in a `chore: take guarded files from` commit. Hooks do not run for this commit, because it holds only default branch content.
+3. It runs `git merge` on the commit. Both sides now agree on the guarded files that were brought, so git does not touch them.
+
+If git fails partway, the command resets the worktree and removes the files that the merge created.
+
+### A guarded file that both sides changed
+
+The content of such a file still needs an approval. The command gives the file a merge driver that always fails, so git reports a conflict and leaves the file as it was. The servitor writes the whole merged file outside the worktree, requests an [[#Approvals|approval]], and runs `git add <path>` after the daemon writes it. To abort instead, it runs `git add <path>` and then `git merge --abort`.
+
 ## Without bubblewrap
 
 The daemon starts without `bwrap` on `PATH`, and its startup shows a `sandbox` line saying that no servitor will start until bubblewrap is installed. Every servitor launch then fails, and each failure shows in the log with the same instruction. No servitor runs outside the sandbox.
@@ -58,11 +89,19 @@ The daemon starts without `bwrap` on `PATH`, and its startup shows a `sandbox` l
 - The sandbox shares the host's network namespace, so a servitor can reach the X server's abstract socket. Closing it needs a network namespace of its own (issue #470).
 - A servitor can move refs in the shared `.git`, including the local default branch. The forge's merge rule and review triage judge what reaches the default branch on the forge.
 - A `git checkout` of a branch that changes guardrailed files applies only the files the servitor may write. Review triage holds the result.
+- When the default branch removes a guarded file that `.agents/guardrails` lists by name, a servitor can create a new file at that path, because no mount can cover a file that does not exist. A file removed from a guarded directory stays locked. Review triage holds a pull request that adds the file back.
+- When `.gitattributes` gives a guarded file its own `merge` attribute and both sides changed the file, that attribute wins over the failing driver. `egregore pr merge-default` refuses to start, and the operator has to help.
+- The daemon does not read a file over 16 MiB at a guarded path, and treats it as a change that needs an approval.
+- `git mv` cannot move a file into or out of a directory that has its own mount, and fails with `Invalid cross-device link`. Plain `mv` works.
+- A `git pull` of a branch that the merge queue updated on the forge still fails when the update changed a guarded file.
+- If something kills `egregore pr merge-default` while git writes files, the files that git had written stay in the worktree.
 
 ## See also
 
 - [[Capabilities and IPC]]
 - [[divine]]
+- [[file and open]]
+- [[Merge queue]]
 - [[spec submit]]
 - [[resolve]]
 - [[triage review]]

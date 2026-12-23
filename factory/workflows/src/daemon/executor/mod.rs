@@ -42,7 +42,8 @@ enum Applied {
     Duplicate,
     RateLimited,
     SentBack,
-    /// The forge refused a write because the branch moved, so the effect's key stays unrecorded for a later pass.
+    /// The effect could not run yet, as when the forge refused a write because the branch moved, so its key stays
+    /// unrecorded for a later pass.
     Deferred,
     /// The daemon was paused while the effect ran, so its result was dropped before anything was written.
     Paused,

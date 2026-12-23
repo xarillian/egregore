@@ -404,6 +404,15 @@ pub struct Checkout {
     pub fingerprint: Option<Fingerprint>,
 }
 
+/// What bringing the default branch's guarded files into a worktree did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardedFiles {
+    /// The paths written or removed, possibly none.
+    Brought(Vec<String>),
+    /// A running sandbox does not mount these paths read-only, so nothing was written.
+    NeedsNewSandbox(Vec<String>),
+}
+
 /// Git worktree lifecycle manager port.
 pub trait WorktreeManager: Sync {
     /// Lists worktrees currently checked out under `<repo_path>/.agents/worktrees/`.
@@ -485,6 +494,16 @@ pub trait WorktreeManager: Sync {
 
     /// Returns the shared Cargo target directory path for `repo_path`.
     fn shared_target_dir(&self, repo_path: &Path) -> PathBuf;
+
+    /// Writes into `worktree` the version at `tip` of each guarded file that the default branch changed and the
+    /// worktree's branch did not, so a sandboxed agent can merge `tip`. Nothing is written while a merge is under way or
+    /// when the branch already holds `tip`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] when `tip` cannot be fetched or compared, and
+    /// [`crate::error::Error::Validation`] when a file cannot be written.
+    fn bring_guarded_files(&self, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles>;
 }
 
 /// OS power-management inhibitor preventing idle/lid-close sleep while coding agents are active.

@@ -530,6 +530,7 @@ mod tests {
 
     #[test]
     fn the_conflict_prompt_names_the_pull_request_both_heads_and_the_agents_marker() {
+        // Setup
         let conflict = ConflictRepair {
             repo: RepoId::parse("acme/app").expect("slug"),
             pr_number: 7,
@@ -538,14 +539,18 @@ mod tests {
             head_ref: "egregore/issue-7".to_owned(),
             default_branch: "main".to_owned(),
             default_tip: "tip-sha".to_owned(),
+            checkout: None,
             attempt: 1,
             fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
         };
         let marker = AgentMarker::for_issue(&IssueId::GitHub(7));
 
+        // Execute
         let prompt = assemble_conflict_repair_prompt(&conflict, Path::new("/wt/issue-7"), &marker);
 
+        // Assert
         assert!(prompt.starts_with("# Resolve Conflicts on PR #7 (acme/app)"), "{prompt}");
+        assert!(prompt.contains("run `egregore pr merge-default tip-sha`"), "{prompt}");
         assert!(prompt.contains("You are in `/wt/issue-7` on branch `egregore/issue-7` (`sha-7`)."), "{prompt}");
         assert!(prompt.contains("conflicts with `main` at `tip-sha`"), "{prompt}");
         assert!(prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-7 -->`."));

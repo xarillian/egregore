@@ -13,10 +13,10 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, HarnessLauncher,
-    HeldMessage, IssueId, LaunchOutcome, Letter, MirrorStore, NamedTab, NewStoredSpec, OpenRequest, ProjectMirrorState,
-    RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState, TerminalInfo,
-    WorktreeManager,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
+    HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, Letter, MirrorStore, NamedTab, NewStoredSpec, OpenRequest,
+    ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState,
+    TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -153,6 +153,9 @@ impl WorktreeManager for NoopWorktrees {
     }
     fn open_for_pull_request(&self, _: &Path, _: &str, _: &str) -> Result<PathBuf> {
         Err(Error::Config("unused in test".to_owned()))
+    }
+    fn bring_guarded_files(&self, _: &Path, _: &str, _: &str) -> Result<GuardedFiles> {
+        Ok(GuardedFiles::Brought(Vec::new()))
     }
     fn write_fingerprint(&self, _: &Path, _: &Fingerprint) -> Result<()> {
         Ok(())

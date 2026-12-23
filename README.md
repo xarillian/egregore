@@ -74,6 +74,7 @@ Run `egregore <command> --help` for flags.
 | `egregore state` | Query agents, pull requests, waits, faults, and changes with SQL (`--new` lists what changed since the last read). |
 | `egregore issue create`, `resolve` | File a tracked issue, or close an already-solved issue as a duplicate. |
 | `egregore pr open` | Validate body and lints, then open a pull request or merge request. |
+| `egregore pr merge-default` | Merge the default branch inside a servitor's sandbox, around the guarded files. |
 | `egregore spec submit`, `review`, `pending` | Submit, approve or deny, or list design specifications. |
 | `egregore triage issue`, `review` | Judge an issue or pull request (`--dry-run` checks local changes without publishing). |
 | `egregore snag` | Log agent friction and file a snag issue per `[snags]`. |
