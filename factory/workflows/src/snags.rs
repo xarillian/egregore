@@ -9,7 +9,7 @@ use egregore_factory_rules::triage::issue_rules::IssueType;
 
 const SNAG_ISSUE_TEMPLATE: &str = include_str!("snag_issue_template.md");
 
-/// Outcome of recording a snag locally and optionally filing a GitHub triage issue.
+/// Outcome of recording a snag locally and optionally filing an issue for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnagReportOutcome {
     pub record: SnagRecord,
@@ -24,7 +24,9 @@ pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
     format!("{:016x}", fnv1a_64(canonical.as_bytes()))
 }
 
-/// Deduplicates `input` in SQLite and opens a triaged issue on `tracker` the first time it appears.
+/// Deduplicates `input` in SQLite and opens an issue on `tracker` the first time it appears.
+///
+/// The issue waits unqueued until someone writes its acceptance criteria and queues it for triage.
 ///
 /// # Errors
 ///
@@ -58,7 +60,7 @@ pub fn report_snag(
             priority,
             issue_type: Some(issue_type),
             labels: vec![format!("snag:{}", input.kind.as_str())],
-            ready_for_triage: true,
+            ready_for_triage: false,
         };
         let issue_id = issue_tracker.create_issue(&draft)?;
         let num = issue_id.telemetry_number();
@@ -114,7 +116,6 @@ fn single_line_summary(summary: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use egregore_factory_rules::ports::{SnagKind, SnagRecord};
-    use egregore_factory_rules::triage::issue_rules::open_entries;
 
     use super::render_snag_issue_body;
 
@@ -133,24 +134,44 @@ mod tests {
     }
 
     #[test]
-    fn snag_issue_marks_the_summary_as_observed_and_the_hypothesis_as_inference() {
-        let body = render_snag_issue_body(&record(Some("rustup installs no proxies")));
+    fn snag_issue_holds_only_what_the_reporting_agent_saw_and_suspects() {
+        // Setup
+        let snag = SnagRecord { occurrences: 3, ..record(Some("rustup installs no proxies")) };
 
-        assert!(
-            body.contains(
-                "cargo is not on PATH in daemon-launched shells\n\nObserved by the reporting agent, `claude-sonnet`, and filed before the maintainer reviewed it."
-            ),
-            "{body}"
+        // Execute
+        let body = render_snag_issue_body(&snag);
+
+        // Assert
+        assert_eq!(
+            body,
+            "# Description
+cargo is not on PATH in daemon-launched shells
+
+Observed by the reporting agent, `claude-sonnet`, and filed before the maintainer reviewed it.
+
+Source repository: `acme/widgets`
+Kind: `repair`
+
+# Suspected Cause
+The reporting agent's inference, not verified:
+rustup installs no proxies
+
+# Reproduction & Context
+- Occurrences recorded in ledger: `3`
+- Fingerprint: `0123456789abcdef`
+"
         );
-        assert!(body.contains("The reporting agent's inference, not verified:\nrustup installs no proxies"), "{body}");
-        assert!(open_entries(&body).is_empty(), "{body}");
-        assert!(!body.contains("{{"), "{body}");
     }
 
     #[test]
     fn snag_issue_without_a_hypothesis_says_so_without_calling_it_an_inference() {
-        let body = render_snag_issue_body(&record(None));
+        // Setup
+        let snag = record(None);
 
+        // Execute
+        let body = render_snag_issue_body(&snag);
+
+        // Assert
         assert!(body.contains("# Suspected Cause\nNo hypothesis provided yet."), "{body}");
         assert!(!body.contains("inference"), "{body}");
     }
