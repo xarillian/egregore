@@ -25,6 +25,7 @@ while [ $# -gt 1 ]; do
   shift
 done
 mkdir -p "$root/bin"
+case ":$PATH:" in *":$root/bin:"*) ;; *) echo "warning: be sure to add $root/bin to your PATH" >&2 ;; esac
 printf '#!/bin/sh\necho "%s 0.1.0 (%s)"\n' "$1" "$rev" > "$root/bin/$1.new" && chmod +x "$root/bin/$1.new" && mv "$root/bin/$1.new" "$root/bin/$1"
 "#;
 
@@ -244,6 +245,8 @@ fn update_builds_both_packages_before_it_installs_either() {
     assert_eq!(target_dirs.len(), ran.len(), "{ran:?}");
     assert!(target_dirs.iter().all(|dir| *dir == target_dirs[0]), "{ran:?}");
     assert_eq!(fs::read_dir(install.temp_dir()).expect("temp dir").count(), 0, "scratch left behind");
+    let stderr = text(&output.stderr);
+    assert!(!stderr.contains(&format!("add {}", install.temp_dir().display())), "{stderr}");
 }
 
 #[test]

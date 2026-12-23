@@ -1,8 +1,10 @@
 //! `egregore update` replaces the installed binaries with a build of the head of `main`.
 
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Write as _};
+use std::iter;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
@@ -37,17 +39,16 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
     }
 
     let scratch = Scratch::create()?;
-    let target = scratch.0.join("target");
-    let staging = scratch.0.join("root");
+    let staging = scratch.staging();
     for Package { name, .. } in &outdated {
-        if !install(name, &head, &staging, &target)?.success() {
+        if !install(name, &head, &staging, &scratch)?.success() {
             writeln!(io::stderr().lock(), "Could not build {name}; no installed binary changed.")?;
             return Ok(ExitCode::FAILURE);
         }
     }
-    // Cargo finds each package already built in `target`, so these calls only install.
+    // Cargo finds each package already built in the scratch target directory, so these calls only install.
     for Package { name, commit } in &outdated {
-        if !install(name, &head, root, &target)?.success() {
+        if !install(name, &head, root, &scratch)?.success() {
             writeln!(io::stderr().lock(), "Could not install {name}; run `egregore update` again to finish.")?;
             return Ok(ExitCode::FAILURE);
         }
@@ -122,14 +123,15 @@ fn head_of_main() -> Result<String> {
         .ok_or_else(|| Error::Git(format!("{REPOSITORY} has no `main` branch")))
 }
 
-/// Installs `package` at `commit` into `root/bin`, building in `target`.
-fn install(package: &str, commit: &str, root: &Path, target: &Path) -> Result<ExitStatus> {
+/// Installs `package` at `commit` into `root/bin`, building in `scratch`.
+fn install(package: &str, commit: &str, root: &Path, scratch: &Scratch) -> Result<ExitStatus> {
     let status = Command::new("cargo")
         .args(["install", "--locked", "--force", "--git", REPOSITORY, "--rev", commit, "--root"])
         .arg(root)
         .arg("--target-dir")
-        .arg(target)
+        .arg(scratch.target())
         .arg(package)
+        .env("PATH", scratch.search_path()?)
         .status()?;
     Ok(status)
 }
@@ -147,6 +149,24 @@ impl Scratch {
             .create(&path)
             .map_err(|err| Error::Validation(format!("cannot create {}: {err}", path.display())))?;
         Ok(Self(path))
+    }
+
+    /// Returns the install root that only proves each package builds.
+    fn staging(&self) -> PathBuf {
+        self.0.join("root")
+    }
+
+    fn target(&self) -> PathBuf {
+        self.0.join("target")
+    }
+
+    /// Returns `PATH` led by the staging `bin`, so cargo does not tell the user to add a directory that the update
+    /// removes. Every `cargo` call gets it, because a changed `PATH` could make the second pass build again.
+    fn search_path(&self) -> Result<OsString> {
+        let inherited = env::var_os("PATH");
+        let rest = inherited.iter().flat_map(env::split_paths);
+        env::join_paths(iter::once(self.staging().join("bin")).chain(rest))
+            .map_err(|err| Error::Validation(format!("cannot add {} to PATH: {err}", self.0.display())))
     }
 }
 
