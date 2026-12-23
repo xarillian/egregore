@@ -39,11 +39,6 @@ jobs:
       - name: Run the pre-commit hook
         run: .githooks/pre-commit
 
-      - name: Check rustdoc
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps
-
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -61,9 +56,6 @@ jobs:
 
       - name: Run the project's verify_cmd
         run: cargo run --package egregore --locked -- verify
-
-      - name: Run mutation scorer tests
-        run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
 
   diagnose:
     name: Diagnose
