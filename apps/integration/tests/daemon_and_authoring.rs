@@ -317,10 +317,7 @@ default_effort = "high"
         },
     ];
 
-    let launcher = support::fake_hc_launcher_with(
-        &hc_bin,
-        support::TestHarnessBuilder::default().with_machine_under(&work_green.path),
-    );
+    let launcher = support::fake_hc_launcher(&hc_bin);
     let ledger = SqliteLedger::open(&work_green.path.join("ledger.db")).expect("ledger");
     let log = daemon_log_in(&work_green.path).expect("daemon log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();

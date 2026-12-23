@@ -3,6 +3,7 @@
 //! own logins.
 
 use std::env;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,6 +58,8 @@ pub struct ServitorLaunch {
     pub config_path: Option<PathBuf>,
     /// Where the `gh` and `glab` wrappers are written, put first on the terminal's `PATH`.
     pub tool_dir: PathBuf,
+    /// The `PATH` searched for the real `gh` and `glab`.
+    pub search_path: Option<OsString>,
     /// An empty `GH_CONFIG_DIR`, so `gh` never falls back to the operator's login.
     pub gh_config_dir: PathBuf,
     /// Secret environment variable names unset before the wrapped harness starts.
@@ -79,6 +82,7 @@ impl fmt::Debug for ServitorLaunch {
             .field("egregore_bin", &self.egregore_bin)
             .field("config_path", &self.config_path)
             .field("tool_dir", &self.tool_dir)
+            .field("search_path", &self.search_path)
             .field("gh_config_dir", &self.gh_config_dir)
             .field("unset_env_vars", &self.unset_env_vars)
             .field("has_preflight", &self.preflight.is_some())
@@ -160,7 +164,7 @@ fn password_manager_sessions() -> Vec<String> {
 }
 
 fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
-    tool_wrappers::install(servitor, env::var_os("PATH").as_deref())?;
+    tool_wrappers::install(servitor)?;
     let gh_dir = shell_quote(&servitor.gh_config_dir.display().to_string());
     let tool_dir = shell_quote(&servitor.tool_dir.display().to_string());
     let helper = shell_quote(&egregore_credential_helper(&servitor.egregore_bin, servitor.config_path.as_deref()));
@@ -179,7 +183,44 @@ fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentIdentityConfig, wrap_with_identity};
+    use std::process::Command;
+
+    use egregore_test_support::output_when_free;
+
+    use super::{AgentIdentityConfig, ServitorLaunch, wrap_with_identity};
+    use crate::tool_wrappers::tests::{executable, scratch, servitor};
+
+    #[test]
+    fn a_servitor_terminal_wraps_the_gh_on_its_search_path() {
+        // Setup
+        let dir = scratch("identity-search-path");
+        executable(&dir.join("real-bin/gh"), "echo \"stand-in $*\"");
+        executable(&dir.join("egregore"), "echo ghs_test");
+        let launch = servitor(&dir);
+        let wrapper = launch.tool_dir.join("gh");
+
+        // Execute
+        wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch)).expect("wrap");
+        let output = output_when_free(Command::new(wrapper).arg("api")).expect("runs");
+
+        // Assert
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "stand-in api\n");
+    }
+
+    #[test]
+    fn a_servitor_terminal_without_a_search_path_gets_no_wrapper() {
+        // Setup
+        let dir = scratch("identity-no-search-path");
+        executable(&dir.join("real-bin/gh"), "echo real");
+        let launch = ServitorLaunch { search_path: None, ..servitor(&dir) };
+        let wrapper = launch.tool_dir.join("gh");
+
+        // Execute
+        wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch)).expect("wrap");
+
+        // Assert
+        assert!(!wrapper.exists());
+    }
 
     #[test]
     fn an_agent_environment_drops_the_secret_manager_sessions() {
