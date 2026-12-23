@@ -1,10 +1,29 @@
 ---
-summary: "The uniform hook handler for Claude, Antigravity, and pi: start, guard, commit-msg, preflight, stop, secrets, filter."
+summary: "Lists every hook (`egregore hook list`), and handles start, guard, commit-msg, preflight, stop, secrets, and filter for Claude, Antigravity, and pi."
 tags: [egregore/commands]
 ---
 # hook
 
-Usage: `egregore hook <claude|antigravity|pi> <start|guard|preflight|commit-msg|stop|secrets|filter>`
+Usage: `egregore hook list [--repo-path <path>]`, or `egregore hook <claude|antigravity|pi> <start|guard|preflight|commit-msg|stop|secrets|filter>`
+
+`list` prints every hook event, the two hooks the `memory` binary answers (see [[Session ingestion]]), the two that Egregore's pi extensions handle themselves, and every git hook in `.githooks/`. Each entry gives the hook's kind, when it runs, what it does, which roles run it, and where CI repeats it. The roles come from `hook_events`, the function that the launcher uses.
+
+## CI repeats every quality hook
+
+A session that Egregore did not launch runs none of its hooks, so CI has to repeat each check that guards code quality. `HookEvent::summary` gives every hook a kind, and a new event does not compile without one.
+
+| Kind | Hooks | Does CI repeat it? |
+|---|---|---|
+| Quality | `guard`, `stop`, and each script in `.githooks/` | Yes, it must |
+| Safety | `secrets` | No. By the time CI runs, the secret has left the machine |
+| Authoring | `preflight`, `commit-msg` | It need not |
+| Support | `start`, `filter`, `memory context`, `memory ingest`, `pi compaction`, `pi heading` | It need not |
+
+CI runs the hook's own source instead of a copy of its commands. A step in `ci.yml` runs `.githooks/pre-commit`, another runs [[verify]], and review triage holds a pull request that changes a path in `.agents/guardrails`. A check added to `pre-commit` or to `verify_cmd` therefore reaches CI with no other edit.
+
+In the egregore workspace, `egregore diagnose` fails its `ci-parity` check when `ci.yml` has no step for a script in `.githooks/`, for `egregore verify`, or for the manifest's `guard_cmd`, or when `egregore.yml` does not call review triage. The check reads the workflow files as text. It does not notice a step that an `if:` skips, or a job that the `CI` job does not wait for. It does not run in other repositories, whose CI Egregore does not know.
+
+## What each hook does
 
 Uniform hook handler for supported agent harnesses. `start`, `guard`, `stop`, and `secrets` act on the project root: the nearest directory at or above the payload's working directory that holds `.agents/egregore.toml`. The harnesses report the session's current directory, which follows a `cd` into a subdirectory.
 
@@ -32,3 +51,5 @@ On agy, `start`, `guard`, and `secrets` answer `{}` instead of `allow` when they
 - [[Project boundary]]
 - [[file and open]]
 - [[Secret guard]]
+- [[verify]]
+- [[prompt]]
