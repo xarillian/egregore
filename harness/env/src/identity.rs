@@ -164,7 +164,7 @@ fn password_manager_sessions() -> Vec<String> {
 }
 
 fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
-    tool_wrappers::install(servitor, servitor.search_path.as_deref())?;
+    tool_wrappers::install(servitor)?;
     let gh_dir = shell_quote(&servitor.gh_config_dir.display().to_string());
     let tool_dir = shell_quote(&servitor.tool_dir.display().to_string());
     let helper = shell_quote(&egregore_credential_helper(&servitor.egregore_bin, servitor.config_path.as_deref()));
@@ -183,41 +183,20 @@ fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use egregore_test_support::{output_when_free, write_executable};
+    use egregore_test_support::output_when_free;
 
     use super::{AgentIdentityConfig, ServitorLaunch, wrap_with_identity};
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("egregore-identity-{name}-{}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
-        fs::create_dir_all(&dir).expect("scratch");
-        dir
-    }
-
-    fn servitor(dir: &Path) -> ServitorLaunch {
-        ServitorLaunch {
-            egregore_bin: dir.join("egregore"),
-            config_path: None,
-            tool_dir: dir.join("wrappers"),
-            search_path: None,
-            gh_config_dir: dir.join("gh"),
-            unset_env_vars: Vec::new(),
-            preflight: None,
-        }
-    }
+    use crate::tool_wrappers::tests::{executable, scratch, servitor};
 
     #[test]
     fn a_servitor_terminal_wraps_the_gh_on_its_search_path() {
         // Setup
-        let dir = scratch("search-path");
-        let real_bin = dir.join("real-bin");
-        write_executable(&real_bin.join("gh"), "#!/bin/sh\necho \"stand-in $*\"\n").expect("gh");
-        write_executable(&dir.join("egregore"), "#!/bin/sh\necho ghs_test\n").expect("egregore");
-        let launch = ServitorLaunch { search_path: Some(real_bin.into_os_string()), ..servitor(&dir) };
+        let dir = scratch("identity-search-path");
+        executable(&dir.join("real-bin/gh"), "echo \"stand-in $*\"");
+        executable(&dir.join("egregore"), "echo ghs_test");
+        let launch = servitor(&dir);
         let wrapper = launch.tool_dir.join("gh");
 
         // Execute
@@ -226,14 +205,14 @@ mod tests {
 
         // Assert
         assert_eq!(String::from_utf8_lossy(&output.stdout), "stand-in api\n");
-        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
     fn a_servitor_terminal_without_a_search_path_gets_no_wrapper() {
         // Setup
-        let dir = scratch("no-search-path");
-        let launch = servitor(&dir);
+        let dir = scratch("identity-no-search-path");
+        executable(&dir.join("real-bin/gh"), "echo real");
+        let launch = ServitorLaunch { search_path: None, ..servitor(&dir) };
         let wrapper = launch.tool_dir.join("gh");
 
         // Execute
@@ -241,7 +220,6 @@ mod tests {
 
         // Assert
         assert!(!wrapper.exists());
-        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]

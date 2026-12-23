@@ -23,14 +23,14 @@ pub const WRAPPER_GUARD_ENV: &str = "EGREGORE_TOOL_WRAPPER";
 /// Each wrapped tool: its program, the variable it reads its token from, and the credential egregore makes for it.
 const TOOLS: [(&str, &str, &str); 2] = [("gh", "GH_TOKEN", "github"), ("glab", "GITLAB_TOKEN", "gitlab")];
 
-/// Writes a wrapper into `servitor.tool_dir` for each tool found on `search_path`, and removes the wrapper of a tool
-/// no longer found. A wrapper is rewritten only when it would change, by rename, so a running agent never reads half
-/// of one.
-pub(crate) fn install(servitor: &ServitorLaunch, search_path: Option<&OsStr>) -> Result<()> {
+/// Writes a wrapper into `servitor.tool_dir` for each tool found on `servitor.search_path`, and removes the wrapper of
+/// a tool no longer found. A wrapper is rewritten only when it would change, by rename, so a running agent never reads
+/// half of one.
+pub(crate) fn install(servitor: &ServitorLaunch) -> Result<()> {
     fs::create_dir_all(&servitor.tool_dir)?;
     for (program, variable, credential) in TOOLS {
         let wrapper = servitor.tool_dir.join(program);
-        match find_program(program, search_path, Some(&servitor.tool_dir)) {
+        match find_program(program, servitor.search_path.as_deref(), Some(&servitor.tool_dir)) {
             Some(real) => {
                 let body = script(variable, &servitor.token_command(credential), &servitor.tool_dir, &real);
                 write_if_changed(&wrapper, &body, Some(fs::Permissions::from_mode(0o755)))?;
@@ -116,30 +116,31 @@ fn remove_if_present(path: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::process::Command;
 
     use egregore_test_support::{output_when_free, write_executable};
 
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("egregore-tool-wrappers-{name}-{}", std::process::id()));
         drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(&dir).expect("scratch");
         dir
     }
 
-    fn executable(path: &Path, body: &str) {
+    pub(crate) fn executable(path: &Path, body: &str) {
         write_executable(path, &format!("#!/bin/sh\n{body}\n")).expect("write");
     }
 
-    fn servitor(dir: &Path) -> ServitorLaunch {
+    /// Returns a servitor whose tools are searched for in `dir/real-bin`.
+    pub(crate) fn servitor(dir: &Path) -> ServitorLaunch {
         ServitorLaunch {
             egregore_bin: dir.join("egregore"),
             config_path: None,
             tool_dir: dir.join("wrappers"),
-            search_path: None,
+            search_path: Some(dir.join("real-bin").into()),
             gh_config_dir: dir.join("gh"),
             unset_env_vars: Vec::new(),
             preflight: None,
@@ -160,7 +161,7 @@ mod tests {
             ),
         );
         let servitor = servitor(&dir);
-        install(&servitor, Some(real_bin.as_os_str())).expect("installs");
+        install(&servitor).expect("installs");
 
         // Execute
         let first = output_when_free(Command::new(servitor.tool_dir.join("gh")).args(["pr", "view"])).expect("runs");
@@ -179,7 +180,7 @@ mod tests {
         executable(&real_bin.join("glab"), "echo ran");
         executable(&dir.join("egregore"), "echo 'GITLAB_TOKEN is not set' >&2; exit 1");
         let servitor = servitor(&dir);
-        install(&servitor, Some(real_bin.as_os_str())).expect("installs");
+        install(&servitor).expect("installs");
 
         // Execute
         let output = output_when_free(Command::new(servitor.tool_dir.join("glab")).arg("mr")).expect("runs");
@@ -196,11 +197,10 @@ mod tests {
         let dir = scratch("absent");
         let servitor = servitor(&dir);
         executable(&servitor.tool_dir.join("glab"), "echo stale");
-        let empty_path = dir.join("empty-bin");
-        fs::create_dir_all(&empty_path).expect("dir");
+        fs::create_dir_all(dir.join("real-bin")).expect("dir");
 
         // Execute
-        install(&servitor, Some(empty_path.as_os_str())).expect("installs");
+        install(&servitor).expect("installs");
 
         // Assert
         assert!(!servitor.tool_dir.join("gh").exists());
@@ -249,7 +249,7 @@ mod tests {
         let real_gh = real_bin.join("gh");
         executable(&real_gh, "echo real");
         let servitor = servitor(&dir);
-        install(&servitor, Some(real_bin.as_os_str())).expect("installs");
+        install(&servitor).expect("installs");
 
         // Execute
         let wrapper_detected = is_wrapper(&servitor.tool_dir.join("gh"));
@@ -298,7 +298,7 @@ mod tests {
             ),
         );
         let servitor = servitor(&dir);
-        install(&servitor, Some(real_bin.as_os_str())).expect("installs");
+        install(&servitor).expect("installs");
         let path = std::env::join_paths([&servitor.tool_dir, &real_bin, Path::new("/usr/bin"), Path::new("/bin")])
             .expect("path");
 
@@ -332,7 +332,7 @@ mod tests {
             ),
         );
         let servitor = servitor(&dir);
-        install(&servitor, Some(real_bin.as_os_str())).expect("installs");
+        install(&servitor).expect("installs");
 
         // Execute
         let output = output_when_free(Command::new(servitor.tool_dir.join("gh")).arg("status")).expect("runs");

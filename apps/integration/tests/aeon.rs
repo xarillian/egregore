@@ -100,8 +100,7 @@ fn launch_aeon_with_config(
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
     let config = ProjectConfig::load_from_repo(&work.path)?;
     let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &adapter, forge: &adapter }];
-    let launcher =
-        support::fake_hc_launcher_with(&work.path.join("fake_hc.sh"), support::TestHarnessBuilder::under(&work.path));
+    let launcher = support::fake_hc_launcher(&work.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -327,8 +326,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
     .expect("fake hc");
 
     let cfg = DaemonConfig::parse("[aeon]\n").expect("default chain");
-    let launcher =
-        support::fake_hc_launcher_with(&temp.path.join("fake_hc.sh"), support::TestHarnessBuilder::under(&temp.path));
+    let launcher = support::fake_hc_launcher(&temp.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -450,8 +448,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
          [[role_slots]]\nrole = \"aeon\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
     )
     .expect("cfg");
-    let launcher =
-        support::fake_hc_launcher_with(&temp.path.join("fake_hc.sh"), support::TestHarnessBuilder::under(&temp.path));
+    let launcher = support::fake_hc_launcher(&temp.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -836,8 +833,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         ),
     )
     .expect("fake hc");
-    let launcher =
-        support::fake_hc_launcher_with(&temp.path.join("fake_hc.sh"), support::TestHarnessBuilder::under(&temp.path));
+    let launcher = support::fake_hc_launcher(&temp.path.join("fake_hc.sh"));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
