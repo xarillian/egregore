@@ -63,7 +63,12 @@ pub(crate) enum Held {
     Other,
 }
 
-/// Reads what `worktree` holds at `path`, without following a symlink.
+/// The largest file [`read_beneath`] reads. A servitor can create a file of any size at a guarded path nothing mounts
+/// yet, and the daemon reads it.
+const LARGEST_READ: usize = 16 * 1024 * 1024;
+
+/// Reads what `worktree` holds at `path`, without following a symlink. A file over [`LARGEST_READ`] bytes is
+/// [`Held::Other`].
 pub(crate) fn read_beneath(worktree: &Path, path: &str) -> Result<Held> {
     let root = open_dir(worktree)?;
     let file = match open_file(&root, &parts(path)?, OFlags::RDONLY) {
@@ -72,7 +77,11 @@ pub(crate) fn read_beneath(worktree: &Path, path: &str) -> Result<Held> {
         Err(Errno::LOOP | Errno::XDEV | Errno::ISDIR | Errno::NOTDIR | Errno::NXIO) => return Ok(Held::Other),
         Err(errno) => return Err(refusal(path, errno)),
     };
-    Ok(Held::File { mode: held_mode(&file)?, content: read_up_to(&file, usize::MAX)? })
+    let content = read_up_to(&file, LARGEST_READ.saturating_add(1))?;
+    if content.len() > LARGEST_READ {
+        return Ok(Held::Other);
+    }
+    Ok(Held::File { mode: held_mode(&file)?, content })
 }
 
 /// What applying one approved change did.

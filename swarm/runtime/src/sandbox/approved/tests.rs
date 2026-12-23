@@ -187,3 +187,17 @@ fn a_read_reports_files_and_refuses_to_follow_links() {
     assert_eq!(held, [plain, Held::Absent, Held::Absent, Held::Other, Held::Other, Held::Other, Held::Other]);
     drop(fs::remove_dir_all(&dir));
 }
+
+#[test]
+fn a_file_too_large_for_the_daemon_to_hold_is_not_read() {
+    // Setup
+    let dir = scratch("large");
+    fs::File::create(dir.join("wt/huge")).expect("create").set_len(1 << 40).expect("sparse");
+
+    // Execute
+    let held = read_beneath(&dir.join("wt"), "huge").expect("read");
+
+    // Assert
+    assert_eq!(held, Held::Other);
+    drop(fs::remove_dir_all(&dir));
+}
