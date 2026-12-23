@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
@@ -26,7 +27,7 @@ use super::{
     BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover,
     StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch, handover_issue,
 };
-use crate::daemon::slots::{HoldReason, SkippedEntry, WaitingOn, waiting_on};
+use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, WaitingOn, waiting_on};
 use crate::daemon::world::testing::fingerprint_factory_work;
 use crate::fingerprint::Fingerprint;
 
@@ -1893,6 +1894,7 @@ fn dispatch_takes_the_fingerprint_its_worktree_carries_and_waits_when_the_ledger
 
 #[test]
 fn a_due_ci_repair_takes_the_slot_back_and_the_ready_issue_waits_for_one() {
+    // Setup
     let green = repo("acme/green");
     let mut world = SlotWorld::new(
         claude_slots(1),
@@ -1900,10 +1902,12 @@ fn a_due_ci_repair_takes_the_slot_back_and_the_ready_issue_waits_for_one() {
         vec![daemon_agent("t5", WAITING_PATH, "#5", "implement", "idle")],
     );
 
+    // Execute
     let intents = world.run(&CiRepair);
     world.overlay.message_terminal("t5");
     let forecast = forecast_dispatch(&world.view());
 
+    // Assert
     assert!(
         matches!(&intents[..], [Intent { effect: Effect::MessageAgent { terminal, .. }, .. }] if terminal == "t5"),
         "{intents:?}"
@@ -1911,7 +1915,8 @@ fn a_due_ci_repair_takes_the_slot_back_and_the_ready_issue_waits_for_one() {
     assert!(forecast.dispatched.is_empty(), "{forecast:?}");
     let waiting: Vec<(IssueId, WaitReason)> =
         forecast.waiting.into_iter().map(|waiting| (waiting.issue.issue_id, waiting.reason)).collect();
-    let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
+    let full =
+        HoldReason::HarnessFull { harness: "claude".to_owned(), slots: SlotUse { held: 1, planned: 0, limit: 1 } };
     let skipped = vec![SkippedEntry { entry: "claude/sonnet".to_owned(), reason: full }];
     assert_eq!(waiting, [(IssueId::GitHub(8), WaitReason::NoFreeSlot { role: Role::Implementation, skipped })]);
 }
@@ -2347,6 +2352,45 @@ fn an_issue_triage_sent_back_leaves_the_queue_and_frees_its_slot_for_the_next() 
     let intents = world.run(&IssueTriage);
 
     assert_eq!(triaged(&intents), vec![&IssueId::GitHub(8)]);
+}
+
+fn todo_issues(repo: &RepoId, numbers: RangeInclusive<u64>) -> Vec<QueuedIssue> {
+    numbers.map(|number| issue_at(repo, number, Stage::Triage)).collect()
+}
+
+#[test]
+fn the_pass_triages_at_most_ten_issues_counting_those_that_passed_and_those_sent_back() {
+    // Setup
+    let green = repo("acme/green");
+    let judged = |passed: RangeInclusive<u64>, sent_back: RangeInclusive<u64>| {
+        let mut world = SlotWorld::new(claude_slots(8), github_project(&green, todo_issues(&green, 1..=20)), vec![]);
+        passed.for_each(|number| world.overlay.pass_triage(&green, &IssueId::GitHub(number)));
+        sent_back.for_each(|number| world.overlay.send_back(&green, &IssueId::GitHub(number)));
+        world
+    };
+    let nine = judged(1..=3, 4..=9);
+    let ten = judged(1..=3, 4..=10);
+
+    // Execute
+    let after_nine = nine.run(&IssueTriage);
+    let after_ten = ten.run(&IssueTriage);
+
+    // Assert
+    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(10)]);
+    assert_eq!(after_ten, Vec::new());
+}
+
+#[test]
+fn twelve_free_slots_still_triage_only_ten_issues() {
+    // Setup
+    let green = repo("acme/green");
+    let world = SlotWorld::new(claude_slots(12), github_project(&green, todo_issues(&green, 1..=12)), vec![]);
+
+    // Execute
+    let intents = world.run(&IssueTriage);
+
+    // Assert
+    assert_eq!(triaged(&intents).len(), 10);
 }
 
 #[test]

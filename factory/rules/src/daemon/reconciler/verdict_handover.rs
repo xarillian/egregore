@@ -100,7 +100,7 @@ mod tests {
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
-    use crate::daemon::slots::HoldReason;
+    use crate::daemon::slots::{HoldReason, SlotUse};
     use crate::daemon::world::testing::fingerprint_factory_work;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff, WorldSnapshot,
@@ -265,9 +265,15 @@ mod tests {
 
     #[test]
     fn a_verdict_waits_while_another_agent_holds_the_only_slot() {
-        let intents = hand_over(ONE_CLAUDE_SLOT, hold(), vec![agent(106, "idle"), agent(9, "working")], |_| {});
+        // Setup
+        let terminals = vec![agent(106, "idle"), agent(9, "working")];
 
-        let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
+        // Execute
+        let intents = hand_over(ONE_CLAUDE_SLOT, hold(), terminals, |_| {});
+
+        // Assert
+        let full =
+            HoldReason::HarnessFull { harness: "claude".to_owned(), slots: SlotUse { held: 1, planned: 0, limit: 1 } };
         let purpose = MessagePurpose::Verdict(Box::new(VerdictNotice {
             repo: repo(),
             pr_number: 106,

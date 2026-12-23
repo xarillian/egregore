@@ -110,6 +110,25 @@ fn work_that_waits_is_kept_under_its_own_project_until_it_starts() -> TestResult
 }
 
 #[test]
+fn an_issue_waiting_behind_two_launches_gets_one_line_while_both_agents_work() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    for number in [42, 43, 44] {
+        factory.app.file(number, "Load the manifest");
+    }
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.pass(1_060)?;
+
+    // Assert
+    let lines = factory.log.with("slot");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("2 of 2 held"), "{lines:?}");
+    Ok(())
+}
+
+#[test]
 fn a_label_change_and_an_issue_that_leaves_the_queue_are_logged() -> TestResult {
     // Setup
     let factory = Factory::new("", MANIFEST)?;

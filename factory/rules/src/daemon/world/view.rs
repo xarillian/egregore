@@ -186,6 +186,12 @@ impl PassOverlay {
         self.sent_back.insert((repo.clone(), issue_id.clone()));
     }
 
+    /// Counts the issues issue triage judged in this pass, whichever way the verdict went.
+    #[must_use]
+    pub fn judged_issues(&self) -> usize {
+        self.passed_triage.len() + self.sent_back.len()
+    }
+
     /// Records that this pass reverted an unauthorized move to `Ready` on `issue_id` in `repo`.
     pub fn revert_issue(&mut self, repo: &RepoId, issue_id: &IssueId) {
         self.reverted_issues.insert((repo.clone(), issue_id.clone()));

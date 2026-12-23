@@ -218,7 +218,7 @@ mod tests {
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Effect, EffectKind, Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
-    use crate::daemon::slots::HoldReason;
+    use crate::daemon::slots::{HoldReason, SlotUse};
     use crate::daemon::world::testing::fingerprint_factory_work;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure,
@@ -633,12 +633,16 @@ mod tests {
 
     #[test]
     fn an_idle_agent_whose_harness_has_no_free_slot_hears_of_the_update_on_a_later_pass() {
+        // Setup
         let one_slot = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
         let terminals = vec![agent(7, "idle"), agent(9, "working")];
 
+        // Execute
         let intents = queue_with(one_slot, awaiting_ci(vec![candidate(7)]), terminals, &pending(7, "sha-old"));
 
-        let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
+        // Assert
+        let full =
+            HoldReason::HarnessFull { harness: "claude".to_owned(), slots: SlotUse { held: 1, planned: 0, limit: 1 } };
         let purpose = MessagePurpose::BranchUpdated(Box::new(notice()));
         assert_eq!(intents, [Intent::hold_message("t7", &purpose, &full)]);
         assert_eq!(intents[0].key, None, "a held notice records nothing, so the next pass tries again");
