@@ -30,7 +30,7 @@ nighttime_slots = 1
 
 Egregore no longer reads `[aeon] harness` or `[aeon.models]`, and a machine config that sets either fails to load. `egregore config migrate` turns them into `aeon` entries. See [[config]].
 
-The aeon carries no `egregore.harness`, so it holds no [[Harness slots|harness slot]] and no sleep block, and the stall watch skips it. A `aeon` entry on a harness with one slot, such as `pi` on a single Strata request slot, shares that slot uncounted with the agents that hold it.
+The aeon carries no `egregore.harness`, so it holds no [[Harness slots|harness slot]] and no sleep block, and the stall watch never nudges or stops it. Its terminal names its harness in `egregore.aeon-harness` instead, so an aeon that rests at its usage limit cools that harness down for every agent. See [[Stall watch#Agents paused at a usage limit]]. A `aeon` entry on a harness with one slot, such as `pi` on a single Strata request slot, shares that slot uncounted with the agents that hold it.
 
 ```toml
 [aeon]

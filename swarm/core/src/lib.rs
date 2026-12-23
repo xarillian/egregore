@@ -13,4 +13,4 @@ pub mod state;
 pub use mailbox::Mailbox;
 pub use servitor::Servitor;
 pub use slots::SlotPool;
-pub use state::InMemorySwarmState;
+pub use state::{InMemorySwarmState, PollingMark};

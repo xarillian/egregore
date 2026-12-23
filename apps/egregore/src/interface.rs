@@ -37,23 +37,24 @@ use egregore_interface::{
     Agents, BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardMessage, BoardReaction,
     BoardRequestedFile, BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command,
     EngagementEventKind, Interface, LastPass, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings, Snapshot,
-    Update,
+    Update, UsageLimit, UsageLimits,
 };
 use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{
-    SwarmHandle, decode_log_record, rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs,
+    SwarmHandle, SwarmSnapshot, decode_log_record, rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs,
     rpc_swarm_snapshot, spawn_swarm_uds_server,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, LocalSet};
 
-use crate::agent_sockets::{self, MintRequest, serve_agent_sockets};
+use crate::agent_sockets::{self, AgentServices, MintRequest, serve_agent_sockets};
 use crate::approvals::ApprovalWriter;
 use crate::credentials::{hold_secrets, unlock_prompts};
+use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
@@ -65,6 +66,9 @@ const FEED_EVERY: Duration = Duration::from_secs(2);
 const LEARN_EVERY: Duration = Duration::from_secs(300);
 /// How often the daemon prunes the attention log.
 const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How far ahead a time has to be before the interface shows its date.
+const DAY_SECS: u64 = 24 * 60 * 60;
 
 /// Socket paths hosted by [`DaemonRpcHost`].
 #[derive(Debug, Clone)]
@@ -117,6 +121,7 @@ impl DaemonRpcHost {
     /// Returns database, config, or I/O errors if any store or socket cannot be started.
     pub(crate) fn start(
         db_path: &Path,
+        issue_config: Live<DaemonConfig>,
         bridge: Live<Option<OperatorBridge>>,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
@@ -126,7 +131,14 @@ impl DaemonRpcHost {
         let divining = StoreHandle::spawn(DiviningStore::open(db_path)?);
         let bridge = BridgeThread::start(bridge, divining.clone(), Arc::clone(log))?;
         let (board_sockets, mint_requests) = agent_sockets::channel();
-        let host = RpcThread { sockets: sockets.clone(), divining, swarm, graphs, mint_requests, log: Arc::clone(log) };
+        let desks = Arc::new(IssueDesks::new(
+            db_path.to_path_buf(),
+            issue_config,
+            Arc::clone(&swarm.list_terminals),
+            Arc::<FaceLog>::clone(log),
+        ));
+        let host =
+            RpcThread { sockets: sockets.clone(), divining, desks, swarm, graphs, mint_requests, log: Arc::clone(log) };
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
         let join = thread::Builder::new()
@@ -167,6 +179,7 @@ impl Drop for DaemonRpcHost {
 struct RpcThread {
     sockets: RpcSockets,
     divining: StoreHandle,
+    desks: Arc<IssueDesks>,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
     mint_requests: UnboundedReceiver<MintRequest>,
@@ -185,7 +198,8 @@ impl RpcThread {
             }
         };
         LocalSet::new().block_on(&rt, async move {
-            let workers = Workers::spawn(&self.divining, &self.swarm, self.mint_requests, &self.log);
+            let services = AgentServices { store: self.divining.clone(), desks: self.desks };
+            let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
             let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
             if bound.is_ok() {
@@ -240,25 +254,26 @@ struct Workers {
 
 impl Workers {
     fn spawn(
-        divining: &StoreHandle,
+        services: AgentServices,
         swarm: &SwarmHandle,
         mint_requests: UnboundedReceiver<MintRequest>,
         log: &Arc<FaceLog>,
     ) -> Self {
         let daemon_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
         let terminals = &swarm.list_terminals;
+        let divining = services.store.clone();
         let mut workers = Self::default();
         workers.abortable.push(tokio::task::spawn_local(prune_attention(divining.clone(), Arc::clone(log))));
         workers.abortable.push(tokio::task::spawn_local(learn_from_attention(divining.clone(), Arc::clone(log))));
         workers.spawn_stoppable(|stopped| {
-            serve_agent_sockets(divining.clone(), Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
+            serve_agent_sockets(services, Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
         });
         workers.abortable.push(tokio::task::spawn_local(deliver_news(
             divining.clone(),
             swarm.clone(),
             Arc::clone(&daemon_log),
         )));
-        let writer = ApprovalWriter::new(divining.clone(), Arc::clone(terminals), daemon_log);
+        let writer = ApprovalWriter::new(divining, Arc::clone(terminals), daemon_log);
         workers.spawn_stoppable(|stopped| writer.run(stopped));
         workers
     }
@@ -635,10 +650,35 @@ fn snapshot(
         feed,
         agents: Agents::from_counts(&swarm.agents),
         polling: swarm.polling,
+        limits: usage_limits(&swarm, &|epoch_secs| clock.local_time(epoch_secs)),
         now,
         time: clock.local_time(now),
     };
     Ok((snap, graphs))
+}
+
+/// Lists the usage limits in `swarm` by name: harnesses, then models as `harness/model`, then the aeon.
+fn usage_limits(swarm: &SwarmSnapshot, local_time: &dyn Fn(u64) -> String) -> UsageLimits {
+    let shown = |until| short_time(swarm.now_epoch_secs, until, local_time);
+    let cooling = swarm.cooldowns.iter().map(|cooldown| UsageLimit {
+        name: match &cooldown.model {
+            Some(model) => format!("{}/{model}", cooldown.harness),
+            None => cooldown.harness.clone(),
+        },
+        until: shown(cooldown.until),
+    });
+    let aeon = swarm.aeon_limit_until.map(|until| UsageLimit { name: "aeon".to_owned(), until: shown(until) });
+    UsageLimits { no_agents_until: swarm.no_agents_until.map(shown), reached: cooling.chain(aeon).collect() }
+}
+
+/// Returns `at` as local `HH:MM`, with its date in front when it is a day or more after `now`.
+fn short_time(now: u64, at: u64, local_time: &dyn Fn(u64) -> String) -> String {
+    let full = local_time(at);
+    let time = egregore_interface::clock(&full);
+    match full.split_once('T') {
+        Some((date, _)) if at.saturating_sub(now) >= DAY_SECS => format!("{date} {time}"),
+        _ => time.to_owned(),
+    }
 }
 
 /// Carries out the operator's commands from the interface strictly over `divining` and `swarm` Cap'n Proto RPC.
@@ -889,5 +929,58 @@ fn to_new_engagement(ev: &BoardEngagement) -> NewEngagementEvent {
         dwell_ms: ev.dwell_ms,
         metadata_json: "{}".to_owned(),
         created_at: ev.created_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_contracts::{AgentCounts, Cooldown, DaemonPollingState};
+    use egregore_interface::{UsageLimit, UsageLimits};
+    use egregore_swarm_server::SwarmSnapshot;
+
+    use super::{DAY_SECS, usage_limits};
+
+    const NOW: u64 = 1_000;
+
+    #[test]
+    fn usage_limits_name_the_harness_the_model_and_the_aeon_with_their_local_times() {
+        // Setup
+        let cooldown = |model: Option<&str>, until| Cooldown {
+            harness: "claude".to_owned(),
+            model: model.map(str::to_owned),
+            until,
+        };
+        let swarm = SwarmSnapshot {
+            polling: DaemonPollingState::Polling,
+            agents: AgentCounts::default(),
+            terminals: Vec::new(),
+            now_epoch_secs: NOW,
+            cooldowns: vec![cooldown(None, NOW + DAY_SECS - 1), cooldown(Some("fable"), NOW + DAY_SECS)],
+            no_agents_until: Some(NOW + 1),
+            aeon_limit_until: Some(NOW + 2),
+        };
+        let local_time = |at: u64| match at - NOW {
+            1 => "2026-12-22T22:20:00-06:00".to_owned(),
+            2 => "2026-12-22T22:30:00-06:00".to_owned(),
+            DAY_SECS => "2026-12-23T21:00:00-06:00".to_owned(),
+            _ => "2026-12-23T20:59:59-06:00".to_owned(),
+        };
+
+        // Execute
+        let limits = usage_limits(&swarm, &local_time);
+
+        // Assert
+        let limit = |name: &str, until: &str| UsageLimit { name: name.to_owned(), until: until.to_owned() };
+        assert_eq!(
+            limits,
+            UsageLimits {
+                no_agents_until: Some("22:20".to_owned()),
+                reached: vec![
+                    limit("claude", "20:59"),
+                    limit("claude/fable", "2026-12-23 21:00"),
+                    limit("aeon", "22:30"),
+                ],
+            }
+        );
     }
 }

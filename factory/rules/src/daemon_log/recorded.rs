@@ -192,6 +192,17 @@ impl DaemonEvent<'_> {
                 notice("paused", LogTone::Plain, line.to_owned())
             }
             Self::DaemonResumed => notice("resumed", LogTone::Plain, "Daemon polling resumed.".to_owned()),
+            Self::PollingStopped { until } => {
+                let line = format!(
+                    "Polling stopped, because every harness with slots is at its usage limit. No agents can start \
+                     until {}.",
+                    local_time(*until)
+                );
+                notice("limit", LogTone::Plain, line)
+            }
+            Self::PollingRestarted => {
+                notice("limit", LogTone::Plain, "Polling started again after a usage limit.".to_owned())
+            }
             Self::SpecSubmitted { repo, issue_id, episode, commit } => {
                 let against = format!("claim episode {episode}, against {commit}");
                 change(repo, issue_id.to_string(), "spec", "submitted".to_owned(), Some(against))
@@ -284,6 +295,14 @@ impl DaemonEvent<'_> {
             Self::AgentPausedAtUsageLimit { pause, cooldown_ends_at } => {
                 let until = format!("{} usage limit, until {}", pause.agent.harness, local_time(*cooldown_ends_at));
                 agent_change(&pause.agent, agent_in, "paused", until)
+            }
+            Self::AeonPausedAtUsageLimit { pause, cooldown_ends_at } => {
+                let until = local_time(*cooldown_ends_at);
+                let why = pause.harness.as_ref().map_or_else(
+                    || format!("usage limit, until {until}, on an unknown harness, so none cools down"),
+                    |harness| format!("{harness} usage limit, until {until}"),
+                );
+                daemon_change(AEON_TERMINAL_NAME.to_owned(), "watch", "paused".to_owned(), Some(why))
             }
             Self::RepairMessaged { repo, pr_number, terminal, workflow_name, failed_run_url } => {
                 let run = if failed_run_url.is_empty() { String::new() } else { format!(" in {failed_run_url}") };

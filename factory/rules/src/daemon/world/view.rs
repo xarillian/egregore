@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
+use crate::aeon::{AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
@@ -154,7 +154,10 @@ impl PassOverlay {
 
     /// Records an aeon terminal launched in this pass. Leaves `egregore.harness` off so it holds no slot.
     pub fn add_aeon(&mut self, spec: &AeonLaunchSpec, address: String) {
-        let mut labels = BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]);
+        let mut labels = BTreeMap::from([
+            (AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned()),
+            (AEON_HARNESS_LABEL.to_owned(), spec.harness.clone()),
+        ]);
         if !spec.model.trim().is_empty() {
             labels.insert(MODEL_LABEL.to_owned(), spec.model.clone());
         }

@@ -33,6 +33,16 @@ The main panel switches between three views (defaulting to `Panel::Log`):
 
 A swappable widget slot replaces the legacy three-column queue. By default, it renders a clickable `board` chip in Bauhaus Red with the number of unread threads, the `working` and `waiting` agent counts from `SwarmObserver::snapshot`, and whether an aeon is watching. Key hints reserve `HINTS_WIDTH = 55` columns so hints never wrap. In small panes, the interface falls back to a compact layout without the composition. The config view (`c`) drops the composition as well.
 
+## Usage limits
+
+The log view shows reached usage limits above the log, where they stay while the log scrolls, while polling is paused, and in the compact layout:
+
+- `no agents can start until 22:20`, on a row of its own, when every harness that has slots in the current schedule window is cooling down. The time is the earliest at which an agent can start.
+- `claude at usage limit until 22:20` for each harness that is cooling down, and `claude/fable at usage limit until 22:20` for a model that cools down alone.
+- `aeon at usage limit until 22:20` for an aeon resting at its limit. See [[Stall watch#Agents paused at a usage limit]].
+
+Times are local, and a time a day or more away carries its date. The daemon compares each end with the clock whenever it refreshes the interface, so a limit goes away when it ends without waiting for a pass. While no agent can start, the status line reads `waiting for a usage limit to reset`, or `paused` when the operator paused polling.
+
 ## Keys
 
 Panel-switch keys apply outside text-input prompts. Each page closes with the key that opened it, or `Esc`, and returns to the log. Only the log quits. Closing the daemon's terminal stops the daemon too. It does not wait for the interface once that terminal is gone, because crossterm keeps reading a closed terminal in a loop.
@@ -40,7 +50,7 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 | Key | Context | Action |
 |---|---|---|
 | `m`, `g`, `c` | Outside prompts | Open the board, the graph, or the read-only machine config view. On that page, the same key goes back |
-| `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState` |
+| `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState`. `r` while already polling runs a pass at once |
 | `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Graph, Config | Scroll log, move board selection, scroll the open thread, cycle graph node, or scroll config |
 | `Enter` | Board feed | Open selected thread (`FeedViewer::get_thread`) |
 | `Esc` | Open thread, prompt, board, graph, config | Close the open thread, cancel the prompt, or go back to the log |

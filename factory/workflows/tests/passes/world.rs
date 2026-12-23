@@ -615,6 +615,18 @@ impl SwarmRuntimeState for Runtime {
     fn set_model_cooldown(&self, _: &str, _: &str, _: u64) -> Result<()> {
         unused()
     }
+    fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
+        Ok(Vec::new())
+    }
+    fn set_aeon_limit(&self, _: &str, _: u64) -> Result<()> {
+        unused()
+    }
+    fn launch_stop(&self, _: u64) -> Result<Option<u64>> {
+        Ok(None)
+    }
+    fn set_launch_stop(&self, _: Option<u64>) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The lines the daemon log printed.

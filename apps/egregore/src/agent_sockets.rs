@@ -1,6 +1,6 @@
 //! The `divining` socket each servitor posts through. A socket is bound to one agent's attenuated capabilities: a
-//! `BoardPoster` pinned to its name and a `ThreadSubscription` on the threads it started. The launcher mints one
-//! before `hc run`, and the daemon retires it once the agent's terminal is gone.
+//! `BoardPoster` pinned to its name, a `ThreadSubscription`, and, for a servitor, the `IssueDesk` that runs its issue
+//! commands. The launcher mints one before `hc run`, and the daemon retires it once the agent's terminal is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -9,10 +9,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use egregore_contracts::xdg::agent_socket_path;
-use egregore_contracts::{
-    AEON_TERMINAL_NAME, HARNESS_LABEL, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_TERMINAL_NAME, TerminalInfo,
-    is_aeon_terminal,
-};
+use egregore_contracts::{AEON_TERMINAL_NAME, HARNESS_LABEL, TerminalInfo, is_aeon_name, is_aeon_terminal};
 use egregore_divining_server::{BoardIdentity, StoreHandle, spawn_agent_uds_server};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
@@ -24,6 +21,7 @@ use tokio::time::Instant;
 
 use crate::board_follow::list_terminals;
 use crate::interface::FaceLog;
+use crate::issue_desk::IssueDesks;
 
 /// How often the daemon matches agent sockets to live agent terminals.
 const TIDY_EVERY: Duration = Duration::from_secs(30);
@@ -54,6 +52,12 @@ pub(crate) fn channel() -> (BoardSockets, tokio_mpsc::UnboundedReceiver<MintRequ
     (sockets, received)
 }
 
+/// What agent sockets serve from.
+pub(crate) struct AgentServices {
+    pub(crate) store: StoreHandle,
+    pub(crate) desks: Arc<IssueDesks>,
+}
+
 /// One bound agent socket.
 struct Served {
     server: UdsServerHandle,
@@ -65,7 +69,7 @@ type SocketPath<'a> = dyn Fn(&str) -> Result<PathBuf> + 'a;
 
 /// Serves agent sockets on the RPC `LocalSet` until `stop` fires, then unlinks every one.
 pub(crate) async fn serve_agent_sockets(
-    store: StoreHandle,
+    services: AgentServices,
     lister: TerminalLister,
     mut requests: tokio_mpsc::UnboundedReceiver<MintRequest>,
     mut stop: oneshot::Receiver<()>,
@@ -84,11 +88,11 @@ pub(crate) async fn serve_agent_sockets(
             request = requests.recv() => {
                 let Some(MintRequest { agent_id, reply }) = request else { break };
                 // A launcher that gave up waiting has nothing left to tell.
-                drop(reply.send(mint(&mut served, &store, &agent_id, &agent_socket_path)));
+                drop(reply.send(mint(&mut served, &services, &agent_id, &agent_socket_path)));
             }
             _ = tidy.tick() => {
                 match list_terminals(&lister).await {
-                    Ok(terminals) => tidy_sockets(&mut served, &store, &terminals, &agent_socket_path, &report).await,
+                    Ok(terminals) => tidy_sockets(&mut served, &services, &terminals, &agent_socket_path, &report).await,
                     Err(err) => report("list terminals for agent sockets", &err),
                 }
             }
@@ -102,13 +106,15 @@ pub(crate) async fn serve_agent_sockets(
 /// Binds `agent_id`'s socket unless it is already served, and returns its path.
 fn mint(
     served: &mut BTreeMap<String, Served>,
-    store: &StoreHandle,
+    services: &AgentServices,
     agent_id: &str,
     socket_path: &SocketPath<'_>,
 ) -> Result<PathBuf> {
     let path = socket_path(agent_id)?;
     if !served.contains_key(agent_id) {
-        let server = spawn_agent_uds_server(&path, store.clone(), board_identity(agent_id))?;
+        // The aeon was launched for no issue, so its socket has no desk.
+        let desk = (!is_aeon_name(agent_id)).then(|| services.desks.desk_for(agent_id));
+        let server = spawn_agent_uds_server(&path, services.store.clone(), board_identity(agent_id), desk)?;
         served.insert(agent_id.to_owned(), Served { server, minted_at: Instant::now() });
     }
     Ok(path)
@@ -118,7 +124,7 @@ fn mint(
 /// agents that outlived a daemon restart.
 async fn tidy_sockets(
     served: &mut BTreeMap<String, Served>,
-    store: &StoreHandle,
+    services: &AgentServices,
     terminals: &[TerminalInfo],
     socket_path: &SocketPath<'_>,
     report: &dyn Fn(&'static str, &Error),
@@ -135,7 +141,7 @@ async fn tidy_sockets(
         }
     }
     for agent_id in &live {
-        if let Err(err) = mint(served, store, agent_id, socket_path) {
+        if let Err(err) = mint(served, services, agent_id, socket_path) {
             report("mint an agent socket", &err);
         }
     }
@@ -159,7 +165,7 @@ pub(crate) fn live_agents(terminals: &[TerminalInfo]) -> BTreeMap<String, String
 
 /// Returns who the socket for terminal `name` speaks for.
 fn board_identity(name: &str) -> BoardIdentity {
-    if [AEON_TERMINAL_NAME, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_TERMINAL_NAME].contains(&name) {
+    if is_aeon_name(name) {
         BoardIdentity::aeon(AEON_TERMINAL_NAME.to_owned())
     } else {
         BoardIdentity::servitor(name.to_owned())
@@ -171,6 +177,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use egregore_contracts::{HARNESS_LABEL, TerminalActivity, TerminalInfo};
@@ -180,9 +187,17 @@ mod tests {
     use tokio::task::LocalSet;
     use tokio::time::Instant;
 
+    use egregore_contracts::divining_capnp as dc;
     use egregore_divining_server::BoardIdentity;
+    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_ipc::rpc::connect_uds;
+    use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
+    use egregore_test_support::temp_socket_dir;
 
-    use super::{board_identity, live_agents, mint, tidy_sockets};
+    use super::{AgentServices, board_identity, live_agents, mint, tidy_sockets};
+    use crate::interface::FaceLog;
+    use crate::issue_desk::IssueDesks;
+    use crate::live_machine::Live;
 
     fn agent_terminal(name: &str) -> TerminalInfo {
         TerminalInfo {
@@ -192,6 +207,21 @@ mod tests {
             status_state: "working".to_owned(),
             labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
             activity: TerminalActivity::default(),
+        }
+    }
+
+    /// Returns services over an empty board, whose desks find no terminal.
+    fn services() -> AgentServices {
+        let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
+        let machine = Live::new(DaemonConfig::parse("").expect("machine config"));
+        AgentServices {
+            store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
+            desks: Arc::new(IssueDesks::new(
+                PathBuf::from("egregore.db"),
+                machine,
+                Arc::new(|| Ok(Vec::new())),
+                Arc::new(log),
+            )),
         }
     }
 
@@ -233,19 +263,19 @@ mod tests {
         // Setup
         let dir = scratch_dir();
         let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
-        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let services = services();
         let local = LocalSet::new();
 
         // Execute
         let (departed_left, survivor_served, fresh_kept) = local
             .run_until(async {
                 let mut served = BTreeMap::new();
-                let departed = mint(&mut served, &store, "departed", &socket_path).expect("mint departed");
-                let fresh = mint(&mut served, &store, "fresh", &socket_path).expect("mint fresh");
+                let departed = mint(&mut served, &services, "departed", &socket_path).expect("mint departed");
+                let fresh = mint(&mut served, &services, "fresh", &socket_path).expect("mint fresh");
                 let long_ago = Instant::now().checked_sub(Duration::from_secs(600)).expect("instant");
                 served.get_mut("departed").expect("departed socket").minted_at = long_ago;
                 let terminals = [agent_terminal("survivor")];
-                tidy_sockets(&mut served, &store, &terminals, &socket_path, &no_failures).await;
+                tidy_sockets(&mut served, &services, &terminals, &socket_path, &no_failures).await;
                 let outcome = (departed.exists(), dir.join("survivor.sock").exists(), fresh.exists());
                 for (_, socket) in served {
                     socket.server.shutdown().await;
@@ -258,6 +288,36 @@ mod tests {
         assert!(!departed_left, "a departed agent's socket is unlinked");
         assert!(survivor_served, "a live agent without a socket gets one");
         assert!(fresh_kept, "a socket minted moments ago waits for its terminal to start");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_servitors_socket_has_an_issue_desk_and_the_aeons_does_not() {
+        // Setup
+        let dir = temp_socket_dir("desks");
+        let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
+        let services = services();
+
+        // Execute
+        let granted = LocalSet::new()
+            .run_until(async {
+                let mut served = BTreeMap::new();
+                let mut granted = Vec::new();
+                for agent in ["ldthmrgp", "aeon", "egregore-aeon"] {
+                    let path = mint(&mut served, &services, agent, &socket_path).expect("mint");
+                    let (service, task) = connect_uds::<dc::divining_service::Client>(&path).await.expect("connect");
+                    granted.push(service.issue_desk_request().send().promise.await.is_ok());
+                    task.abort();
+                }
+                for (_, socket) in served {
+                    socket.server.shutdown().await;
+                }
+                granted
+            })
+            .await;
+
+        // Assert
+        assert_eq!(granted, [true, false, false]);
         drop(fs::remove_dir_all(&dir));
     }
 }

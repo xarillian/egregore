@@ -17,7 +17,7 @@ use egregore_swarm_runtime::sandbox::{Applied, ApprovedChange, apply_approved};
 use egregore_swarm_server::TerminalLister;
 use tokio::sync::oneshot;
 
-use crate::board_follow::{follow_thread_events, list_terminals};
+use crate::board_follow::{follow_thread_events, list_terminals, terminal_of};
 use crate::wiring::now_epoch_secs;
 
 /// The `subscription_checkpoints` consumer whose watermark records the last thread event handled.
@@ -96,11 +96,8 @@ impl ApprovalWriter {
 
     /// Returns the worktree the daemon labelled `author`'s terminal with.
     async fn worktree_of(&self, author: &str) -> Result<PathBuf> {
-        let terminal = list_terminals(&self.list_terminals)
-            .await?
-            .into_iter()
-            .find(|terminal| terminal.name.as_deref() == Some(author))
-            .ok_or_else(|| Error::Config(format!("{author} is no longer running")))?;
+        let terminals = list_terminals(&self.list_terminals).await?;
+        let terminal = terminal_of(&terminals, author)?;
         terminal.labels.get(WORKTREE_LABEL).map(PathBuf::from).ok_or_else(|| {
             Error::Config(format!(
                 "{author} was launched without a worktree label, so the daemon cannot place the change"
