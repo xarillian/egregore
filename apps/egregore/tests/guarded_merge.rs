@@ -2,6 +2,8 @@
 //! `bwrap` sandbox, and `egregore pr merge-default` merges inside it. After each merge the sandbox is still refused every
 //! write to them. Needs `bwrap` on `PATH`.
 
+mod isolated;
+
 use std::env;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
@@ -16,7 +18,6 @@ use egregore_swarm_runtime::sandbox::{
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const EGREGORE: &str = env!("CARGO_BIN_EXE_egregore");
 const GUARDRAILS: &str = ".agents/guardrails\n.agents/egregore.toml\nsettings.toml\nadded.toml\n.github/workflows/\n";
 const MANIFEST: &str = "default_branch = \"main\"\nverify_cmd = [\"true\"]\n\n[forge]\nkind = \"github\"\n\n\
                         [tracker]\nkind = \"github\"\n";
@@ -57,6 +58,11 @@ impl Project {
         git(&project.checkout, &["worktree", "add", "--quiet", "-b", "egregore/issue-1", &path])?;
         project.commit_on_branch("branch.txt", "mine\n")?;
         Ok(project)
+    }
+
+    /// Returns the binary under test.
+    fn egregore(&self) -> PathBuf {
+        PathBuf::from(isolated::egregore(&self.dir.join("home")).get_program())
     }
 
     /// Commits `changes` to `main`, pushes it, and returns the new tip.
@@ -102,7 +108,7 @@ impl Project {
             runtime_dir: None,
             state_dir: self.dir.join("state"),
             broker_socket: self.dir.join("broker.sock"),
-            read_only: vec![PathBuf::from(EGREGORE)],
+            read_only: vec![self.egregore()],
             writable: vec![self.dir.join("origin.git")],
             locked: [".git/config", ".git/hooks/", ".agents/worktrees/*/.git"].map(str::to_owned).to_vec(),
             masked: Vec::new(),
@@ -111,8 +117,9 @@ impl Project {
             AgentRoom { worktree: &self.worktree, checkout: &self.checkout, cargo_target: None, board_socket: None };
         let command = sandbox.wrap(&room)?;
         let (program, args) = command.split_first().ok_or("an empty command")?;
-        let mut child = isolated(Command::new(program))
-            .env("HOME", self.dir.join("home"))
+        let mut child = isolated::binary(program, &self.dir.join("home"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
             .arg("sh")
             .stdin(Stdio::piped())
@@ -120,7 +127,7 @@ impl Project {
             .spawn()?;
         let input = child.stdin.take().ok_or("no stdin")?;
         let output = BufReader::new(child.stdout.take().ok_or("no stdout")?);
-        let mut servitor = Servitor { child, input, output };
+        let mut servitor = Servitor { egregore: self.egregore(), child, input, output };
         servitor.expect("true")?;
         Ok(servitor)
     }
@@ -142,6 +149,7 @@ impl Drop for Project {
 
 /// A shell that keeps running inside one sandbox, so its mounts live as long as the value does.
 struct Servitor {
+    egregore: PathBuf,
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -170,7 +178,7 @@ impl Servitor {
     }
 
     fn merge(&mut self, tip: &str) -> TestResult<(i32, String)> {
-        self.run(&format!("{EGREGORE} pr merge-default {tip}"))
+        self.run(&format!("{} pr merge-default {tip}", self.egregore.display()))
     }
 
     /// Tries to write, delete, and replace each of `paths`, and returns what succeeded.
@@ -193,13 +201,13 @@ impl Drop for Servitor {
     }
 }
 
-fn isolated(mut command: Command) -> Command {
-    command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
-    command
-}
-
 fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let output = isolated(Command::new("git")).args(args).current_dir(dir).output()?;
+    let output = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(args)
+        .current_dir(dir)
+        .output()?;
     if !output.status.success() {
         return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&output.stderr)).into());
     }

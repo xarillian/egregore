@@ -4,12 +4,10 @@ use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use egregore_contracts::error::{Error, Result};
 
-use super::{Class, Merge, Patterns, contains, merge_under_way};
+use super::{Class, Merge, contains, merge_under_way, unique_name};
 use crate::git::{commit_of, current_branch, git_failure, git_output, run_git};
 
 /// The merge driver that always fails, so git reports a conflict and leaves the worktree's file as it is.
@@ -107,9 +105,7 @@ struct Attributes(PathBuf);
 
 impl Attributes {
     fn write(contested: &[String]) -> Result<Self> {
-        static FILES: AtomicU64 = AtomicU64::new(0);
-        let name = format!("egregore-attributes-{}-{}", process::id(), FILES.fetch_add(1, Ordering::Relaxed));
-        let file = Self(env::temp_dir().join(name));
+        let file = Self(env::temp_dir().join(format!("egregore-attributes-{}", unique_name())));
         let lines: String =
             contested.iter().map(|path| format!("{} merge={DRIVER}\n", attribute_pattern(path))).collect();
         fs::write(&file.0, lines)?;
@@ -160,10 +156,9 @@ fn rehearse(merge: &Merge<'_>, options: &[String]) -> Result<()> {
     }
     let printed = String::from_utf8_lossy(&output.stdout);
     let tree = printed.lines().next().ok_or_else(|| git_failure(&args, &output))?;
-    let patterns: Patterns = merge.patterns()?;
     let written = run_git(merge.worktree, &["diff-tree", "-r", "-z", "--no-renames", "--name-only", "HEAD", tree])?;
     let guarded: Vec<&str> =
-        written.split('\0').filter(|path| !path.is_empty() && patterns.guard(Path::new(path))).collect();
+        written.split('\0').filter(|path| !path.is_empty() && merge.patterns.guard(Path::new(path))).collect();
     if guarded.is_empty() {
         return Ok(());
     }

@@ -155,9 +155,7 @@ impl Executor<'_> {
                 Applied::Done
             }
             Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
-            Effect::MessageAgent { terminal, purpose } => {
-                self.message_agent(terminal, purpose, snapshot, overlay, summary)?
-            }
+            Effect::MessageAgent { terminal, purpose } => self.message_agent(terminal, purpose, overlay, summary)?,
             Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?

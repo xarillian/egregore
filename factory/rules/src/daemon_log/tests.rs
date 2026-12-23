@@ -207,6 +207,7 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
         head_ref: "egregore/issue-11".to_owned(),
         default_branch: "main".to_owned(),
         default_tip: "tip".to_owned(),
+        checkout: None,
         attempt: 2,
         fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
     };

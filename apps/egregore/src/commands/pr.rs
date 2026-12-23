@@ -97,9 +97,10 @@ fn describe(outcome: &MergeOutcome, commit: &str) -> String {
             .to_owned(),
     );
     let files: Vec<String> = contested.iter().map(|path| format!("--file {path} <new file> <reason>")).collect();
+    let add = format!("git add {}", contested.join(" "));
     lines.push(format!("  egregore divine approval {}", files.join(" ")));
-    lines.push(format!("After the approval, run `git add {}`.", contested.join(" ")));
-    lines.push(format!("To abort instead, run `git add {}` and then `git merge --abort`.", contested.join(" ")));
+    lines.push(format!("After the approval, run `{add}`."));
+    lines.push(format!("To abort instead, run `{add}` and then `git merge --abort`."));
     lines.join("\n")
 }
 

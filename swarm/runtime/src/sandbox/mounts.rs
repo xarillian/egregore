@@ -9,20 +9,20 @@ use egregore_contracts::error::Result;
 /// The read-only mount points under a worktree in one sandbox.
 pub(crate) type ReadOnly = BTreeSet<PathBuf>;
 
-/// Returns the read-only mounts under `worktree` of each sandbox running on it, one entry for each distinct set. A
-/// process is in such a sandbox when the worktree itself is one of its mount points. None means no sandbox is running.
+/// Returns the read-only mounts under `worktree`, a canonical path, of each sandbox running on it, one entry for each
+/// distinct set. A process is in such a sandbox when the worktree itself is one of its mount points. None means no
+/// sandbox is running.
 ///
 /// # Errors
 ///
-/// Returns [`egregore_contracts::error::Error::Io`] when `/proc` cannot be listed or `worktree` does not resolve.
+/// Returns [`egregore_contracts::error::Error::Io`] when `/proc` cannot be listed.
 pub(crate) fn of_live_sandboxes(worktree: &Path) -> Result<BTreeSet<ReadOnly>> {
-    let worktree = fs::canonicalize(worktree)?;
     let mut sandboxes = BTreeSet::new();
     for entry in fs::read_dir("/proc")? {
         let process = entry?.path();
         // A process may exit during the scan, and another user's cannot be read. Neither is one of ours.
         let Ok(mountinfo) = fs::read_to_string(process.join("mountinfo")) else { continue };
-        sandboxes.extend(read_only_under(&mountinfo, &worktree));
+        sandboxes.extend(read_only_under(&mountinfo, worktree));
     }
     Ok(sandboxes)
 }

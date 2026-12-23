@@ -1085,6 +1085,7 @@ mod tests {
             head_ref: "egregore/issue-7".to_owned(),
             default_branch: "main".to_owned(),
             default_tip: "tip".to_owned(),
+            checkout: None,
             attempt: 1,
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         };

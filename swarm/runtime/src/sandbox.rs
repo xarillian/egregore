@@ -242,7 +242,7 @@ fn guarded_paths(worktree: &Path) -> Result<Vec<PathBuf>> {
 
 /// Returns the paths under `worktree` that guardrail `patterns` cover: each listed directory, each listed file that
 /// exists, and each entry a wildcard matches.
-pub(crate) fn paths_named(worktree: &Path, patterns: &[&str]) -> Result<Vec<PathBuf>> {
+fn paths_named(worktree: &Path, patterns: &[&str]) -> Result<Vec<PathBuf>> {
     let mut guarded = Vec::new();
     let mut walked = Vec::new();
     for pattern in patterns {
@@ -278,6 +278,29 @@ fn parents_of(worktree: &Path, guarded: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     parents.into_iter().collect()
+}
+
+/// Returns whether a sandbox mounts `path`, relative to a worktree, read-only: a pattern covers it or a directory
+/// above it, which is then mounted whole.
+pub(crate) fn mounted_by(patterns: &[&str], path: &Path) -> bool {
+    let mut covered = path.ancestors().filter(|part| !part.as_os_str().is_empty());
+    covered.any(|part| patterns.iter().any(|pattern| covers(pattern, part)))
+}
+
+/// Returns the paths a sandbox launched on `worktree` with `patterns` would mount read-only once the files in `added`
+/// are written and those in `removed` are deleted.
+pub(crate) fn paths_after(
+    worktree: &Path,
+    patterns: &[&str],
+    added: &[&str],
+    removed: &[&str],
+) -> Result<Vec<PathBuf>> {
+    let mut mounted = paths_named(worktree, patterns)?;
+    mounted.retain(|path| !removed.iter().any(|gone| *path == worktree.join(gone)));
+    mounted.extend(added.iter().filter(|file| mounted_by(patterns, Path::new(file))).map(|file| worktree.join(file)));
+    mounted.sort();
+    mounted.dedup();
+    Ok(mounted)
 }
 
 /// Adds to `found` every entry under `root/relative` that one of `patterns` covers, without descending into a covered

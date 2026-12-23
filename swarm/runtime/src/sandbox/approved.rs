@@ -72,8 +72,7 @@ pub(crate) fn read_beneath(worktree: &Path, path: &str) -> Result<Held> {
         Err(Errno::LOOP | Errno::XDEV | Errno::ISDIR | Errno::NOTDIR | Errno::NXIO) => return Ok(Held::Other),
         Err(errno) => return Err(refusal(path, errno)),
     };
-    let mode = if executable(&file)? { FileMode::Executable } else { FileMode::Regular };
-    Ok(Held::File { content: read_up_to(&file, usize::MAX)?, mode })
+    Ok(Held::File { mode: held_mode(&file)?, content: read_up_to(&file, usize::MAX)? })
 }
 
 /// What applying one approved change did.
@@ -131,7 +130,9 @@ fn plan<'a>(root: &OwnedFd, change: &ApprovedChange<'a>) -> Result<Plan<'a>> {
     let seen = change.before.is_some_and(|before| content == before);
     match change.after {
         None if seen => Ok(Plan::Delete),
-        Some(after) if content == after.bytes && has_mode(&file, after.mode)? => Ok(Plan::Nothing),
+        Some(after) if content == after.bytes && [FileMode::Keep, held_mode(&file)?].contains(&after.mode) => {
+            Ok(Plan::Nothing)
+        }
         Some(after) if content == after.bytes || seen => Ok(Plan::Overwrite(file, after)),
         None | Some(_) => Err(moved_on(change.path)),
     }
@@ -173,16 +174,9 @@ fn delete(root: &OwnedFd, path: &str) -> Result<Applied> {
     }
 }
 
-fn executable(file: &File) -> Result<bool> {
-    Ok(rustix::fs::fstat(file).map_err(io::Error::from)?.st_mode & 0o111 != 0)
-}
-
-fn has_mode(file: &File, mode: FileMode) -> Result<bool> {
-    Ok(match mode {
-        FileMode::Keep => true,
-        FileMode::Regular => !executable(file)?,
-        FileMode::Executable => executable(file)?,
-    })
+fn held_mode(file: &File) -> Result<FileMode> {
+    let executable = rustix::fs::fstat(file).map_err(io::Error::from)?.st_mode & 0o111 != 0;
+    Ok(if executable { FileMode::Executable } else { FileMode::Regular })
 }
 
 /// Returns the components of `path`, refusing one that is empty, leaves the worktree, or enters `.git`.

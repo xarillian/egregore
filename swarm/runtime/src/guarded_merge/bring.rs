@@ -3,15 +3,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use egregore_contracts::GuardedFiles;
 use egregore_contracts::error::{Error, Result};
 
-use super::{Class, Guarded, Merge, Patterns, Version, contains, merge_under_way, worktree_patterns};
+use super::{Class, Guarded, Merge, Version, blob, contains, merge_under_way, unique_name, worktree_patterns};
 use crate::git::{main_checkout_root, run_git};
-use crate::sandbox::{Applied, ApprovedChange, GUARDRAILS, Held, NewContent, apply_approved, mounts, paths_named};
+use crate::sandbox::{Applied, ApprovedChange, GUARDRAILS, Held, NewContent, apply_approved, mounts, paths_after};
 
 /// Writes into `worktree` the version at `tip` of each guarded file that the default branch changed and the worktree's
 /// branch did not. The tip's content is read from a private copy of the commit under `state_dir`, which servitors
@@ -25,9 +23,12 @@ use crate::sandbox::{Applied, ApprovedChange, GUARDRAILS, Held, NewContent, appl
 /// Returns [`Error::Git`] when the default branch or `tip` cannot be fetched or compared, and [`Error::Validation`]
 /// when a file cannot be written.
 pub fn bring_guarded_files(state_dir: &Path, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles> {
+    if merge_under_way(worktree)? {
+        return Ok(GuardedFiles::Brought(Vec::new()));
+    }
     let root = main_checkout_root(worktree)?;
     run_git(&root, &["fetch", "--quiet", "origin", default_branch])?;
-    if contains(worktree, tip)? || merge_under_way(worktree)? {
+    if contains(worktree, tip)? {
         return Ok(GuardedFiles::Brought(Vec::new()));
     }
     let copy = TipCopy::fetch(state_dir, &root, tip)?;
@@ -56,9 +57,7 @@ struct TipCopy(PathBuf);
 
 impl TipCopy {
     fn fetch(state_dir: &Path, checkout: &Path, tip: &str) -> Result<Self> {
-        static COPIES: AtomicU64 = AtomicU64::new(0);
-        let name = format!("{}-{}", process::id(), COPIES.fetch_add(1, Ordering::Relaxed));
-        let copy = Self(state_dir.join("merge-tips").join(name));
+        let copy = Self(state_dir.join("merge-tips").join(unique_name()));
         fs::create_dir_all(&copy.0)?;
         run_git(&copy.0, &["init", "--quiet", "--bare", "--template="])?;
         let source = checkout.to_string_lossy();
@@ -82,38 +81,23 @@ fn unmounted(merge: &Merge<'_>, bringing: &BTreeMap<String, (Version, Held)>) ->
     if sandboxes.is_empty() {
         return Ok(Vec::new());
     }
-    let needed = needing_guard(merge, &worktree, bringing)?;
+    let patterns = if bringing.contains_key(GUARDRAILS) { &merge.tip_patterns } else { &worktree_patterns(&worktree)? };
+    let (added, removed): (Vec<_>, Vec<_>) = bringing.iter().partition(|(_, (version, _))| version.is_some());
+    let needed = paths_after(&worktree, &patterns.listed(), &names(&added), &names(&removed))?;
     let missing = needed
         .iter()
         .filter(|path| sandboxes.iter().any(|read_only| !path.ancestors().any(|above| read_only.contains(above))));
     Ok(missing.map(|path| path.strip_prefix(&worktree).unwrap_or(path).display().to_string()).collect())
 }
 
-/// Returns the paths a sandbox launched after `bringing` is written would mount read-only.
-fn needing_guard(
-    merge: &Merge<'_>,
-    worktree: &Path,
-    bringing: &BTreeMap<String, (Version, Held)>,
-) -> Result<Vec<PathBuf>> {
-    let patterns: Patterns =
-        if bringing.contains_key(GUARDRAILS) { merge.tip_patterns()? } else { worktree_patterns(worktree)? };
-    let mut needed = paths_named(worktree, &patterns.listed())?;
-    for (path, (version, _)) in bringing {
-        if version.is_none() {
-            needed.retain(|named| *named != worktree.join(path));
-        } else if patterns.guard(Path::new(path)) {
-            needed.push(worktree.join(path));
-        }
-    }
-    needed.sort();
-    needed.dedup();
-    Ok(needed)
+fn names<'a>(brought: &[(&'a String, &(Version, Held))]) -> Vec<&'a str> {
+    brought.iter().map(|(path, _)| path.as_str()).collect()
 }
 
 fn write(merge: &Merge<'_>, bringing: &BTreeMap<String, (Version, Held)>) -> Result<()> {
     let contents = bringing
         .values()
-        .map(|(version, _)| version.as_ref().map(|entry| merge.blob(entry)).transpose())
+        .map(|(version, _)| version.as_ref().map(|entry| blob(merge.objects, entry)).transpose())
         .collect::<Result<Vec<_>>>()?;
     let changes: Vec<ApprovedChange<'_>> = bringing
         .iter()

@@ -235,12 +235,11 @@ impl Executor<'_> {
         &self,
         terminal: &str,
         purpose: &MessagePurpose,
-        snapshot: &WorldSnapshot,
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         if let MessagePurpose::Conflict(conflict) = purpose
-            && let Some(worktree) = checkout_of(snapshot, conflict)
+            && let Some(worktree) = &conflict.checkout
             && let GuardedFiles::NeedsNewSandbox(paths) = self.bring_guarded_files(conflict, worktree)?
         {
             return self.replace_sandbox(conflict, terminal, &paths, overlay);
@@ -541,11 +540,4 @@ fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: 
         .and_then(|world| world.issues.as_ref())
         .map_or(&[][..], Vec::as_slice);
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number).marker()
-}
-
-/// Returns the checkout of the branch in `conflict`, where its agent merges.
-fn checkout_of<'a>(snapshot: &'a WorldSnapshot, conflict: &ConflictRepair) -> Option<&'a Path> {
-    let project = snapshot.projects.iter().find(|project| project.repo == conflict.repo)?;
-    let checkout = project.checkouts.as_ref()?.iter().find(|checkout| checkout.branch == conflict.head_ref)?;
-    Some(&checkout.path)
 }

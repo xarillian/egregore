@@ -7,12 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::guardrails::{covers, listed_patterns};
+use egregore_contracts::guardrails::listed_patterns;
 
 use crate::git::{git_failure, git_output, run_git, run_git_bytes, run_git_with_input};
-use crate::sandbox::{FileMode, GUARDRAILS, Held, read_beneath};
+use crate::sandbox::{FileMode, GUARDRAILS, Held, mounted_by, read_beneath};
 
 mod bring;
 mod merge;
@@ -30,6 +32,12 @@ struct Entry {
 }
 
 impl Entry {
+    /// Describes a file in a worktree the way a tree would.
+    fn of_file(mode: FileMode, oid: &str) -> Self {
+        let mode = if mode == FileMode::Executable { "100755" } else { "100644" };
+        Self { mode: mode.to_owned(), oid: oid.to_owned() }
+    }
+
     /// Returns how to write the file, or `None` for a symlink or submodule, which the writer cannot make.
     fn file_mode(&self) -> Option<FileMode> {
         match self.mode.as_str() {
@@ -98,6 +106,7 @@ fn classify(sides: &Sides, found: &Found, earlier: impl FnOnce() -> Result<Vec<V
 }
 
 /// The guardrail patterns that decide which paths a merge must treat with care.
+#[derive(Debug, Clone, Default)]
 struct Patterns(Vec<String>);
 
 impl Patterns {
@@ -107,8 +116,7 @@ impl Patterns {
 
     /// Returns whether a pattern covers `path` or a directory above it, which the sandbox mounts whole.
     fn guard(&self, path: &Path) -> bool {
-        let mut covered = path.ancestors().filter(|part| !part.as_os_str().is_empty());
-        covered.any(|part| self.0.iter().any(|pattern| covers(pattern, part)))
+        mounted_by(&self.listed(), path)
     }
 
     fn listed(&self) -> Vec<&str> {
@@ -123,6 +131,10 @@ struct Merge<'a> {
     objects: &'a Path,
     tip: &'a str,
     base: String,
+    /// The guardrails the tip lists.
+    tip_patterns: Patterns,
+    /// Those and the ones the worktree lists.
+    patterns: Patterns,
 }
 
 /// A guarded file a merge has to act on, with what the worktree holds there now.
@@ -134,33 +146,21 @@ struct Guarded {
 impl<'a> Merge<'a> {
     fn new(worktree: &'a Path, objects: &'a Path, tip: &'a str) -> Result<Self> {
         let base = run_git(worktree, &["merge-base", "HEAD", tip])?.trim().to_owned();
-        Ok(Self { worktree, objects, tip, base })
-    }
-
-    /// Returns the guardrails the worktree lists and those the tip lists.
-    fn patterns(&self) -> Result<Patterns> {
-        let mut patterns = self.tip_patterns()?;
-        patterns.0.extend(worktree_patterns(self.worktree)?.0);
-        Ok(patterns)
-    }
-
-    fn tip_patterns(&self) -> Result<Patterns> {
-        match tree(self.objects, self.tip, &Patterns(vec![GUARDRAILS.to_owned()]))?.get(GUARDRAILS) {
-            Some(entry) => Ok(Patterns::parse(&self.blob(entry)?)),
-            None => Ok(Patterns(Vec::new())),
-        }
-    }
-
-    fn blob(&self, entry: &Entry) -> Result<Vec<u8>> {
-        run_git_bytes(self.objects, &["cat-file", "blob", &entry.oid])
+        let listed = run_git_bytes(objects, &["ls-tree", "-z", tip, "--", GUARDRAILS])?;
+        let tip_patterns = match listed.split(|byte| *byte == 0).find(|line| !line.is_empty()) {
+            Some(line) => Patterns::parse(&blob(objects, &tree_line(line)?.0)?),
+            None => Patterns::default(),
+        };
+        let mut patterns = tip_patterns.clone();
+        patterns.0.extend(worktree_patterns(worktree)?.0);
+        Ok(Self { worktree, objects, tip, base, tip_patterns, patterns })
     }
 
     /// Returns each guarded file the merge has to act on, by its path.
     fn guarded(&self) -> Result<BTreeMap<String, Guarded>> {
-        let patterns = self.patterns()?;
-        let base = tree(self.worktree, &self.base, &patterns)?;
-        let head = tree(self.worktree, "HEAD", &patterns)?;
-        let tip = tree(self.objects, self.tip, &patterns)?;
+        let base = tree(self.worktree, &self.base, &self.patterns)?;
+        let head = tree(self.worktree, "HEAD", &self.patterns)?;
+        let tip = tree(self.objects, self.tip, &self.patterns)?;
         let paths: BTreeSet<&String> = base.keys().chain(head.keys()).chain(tip.keys()).collect();
         let mut guarded = BTreeMap::new();
         for path in paths {
@@ -181,9 +181,8 @@ impl<'a> Merge<'a> {
             Held::Absent => Found::Version(None),
             Held::Other => Found::Other,
             Held::File { content, mode } => {
-                let mode = if *mode == FileMode::Executable { "100755" } else { "100644" };
                 let oid = run_git_with_input(self.worktree, &["hash-object", "--no-filters", "--stdin"], content)?;
-                Found::Version(Some(Entry { mode: mode.to_owned(), oid: oid.trim().to_owned() }))
+                Found::Version(Some(Entry::of_file(*mode, oid.trim())))
             }
         })
     }
@@ -210,6 +209,16 @@ impl<'a> Merge<'a> {
     }
 }
 
+fn blob(repo: &Path, entry: &Entry) -> Result<Vec<u8>> {
+    run_git_bytes(repo, &["cat-file", "blob", &entry.oid])
+}
+
+/// Returns a name no other temporary file or directory of this program has.
+fn unique_name() -> String {
+    static NAMED: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}", process::id(), NAMED.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Reads the new side of a `git log --raw` line, `:<old mode> <new mode> <old oid> <new oid> <status>\t<path>`.
 fn written_version(line: &str) -> Option<Version> {
     let mut fields = line.strip_prefix(':')?.split_whitespace().skip(1);
@@ -220,7 +229,7 @@ fn written_version(line: &str) -> Option<Version> {
 fn worktree_patterns(worktree: &Path) -> Result<Patterns> {
     Ok(match read_beneath(worktree, GUARDRAILS)? {
         Held::File { content, .. } => Patterns::parse(&content),
-        Held::Absent | Held::Other => Patterns(Vec::new()),
+        Held::Absent | Held::Other => Patterns::default(),
     })
 }
 

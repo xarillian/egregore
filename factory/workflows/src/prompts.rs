@@ -539,6 +539,7 @@ mod tests {
             head_ref: "egregore/issue-7".to_owned(),
             default_branch: "main".to_owned(),
             default_tip: "tip-sha".to_owned(),
+            checkout: None,
             attempt: 1,
             fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
         };
