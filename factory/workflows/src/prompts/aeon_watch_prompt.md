@@ -1,1 +1,1 @@
-Watch pass: run duty 4 (Watch the factory) now. Read only what is new since your last watch at {{since}}: the lines of `{{daemon_log}}` from that time on, and recent board activity (`egregore board list`).
+Watch pass: run duty 4 (Watch the factory) now. Run `egregore state --new` for what changed since your last watch, and `egregore divine list` for the board. Read nothing older.

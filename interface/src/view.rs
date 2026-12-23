@@ -16,7 +16,7 @@ use crate::geometry::{Areas, Cell, Geometry, MILLI};
 use crate::graph::{GraphViewState, render_graph};
 use crate::keys::{HINTS_WIDTH, hints};
 use crate::log::{LogLine, Tone, clock};
-use crate::model::{Model, Phase, Prompt, Screen, StepState};
+use crate::model::{LastPass, Model, Phase, Prompt, Screen, StepState};
 use egregore_contracts::DaemonPollingState;
 use egregore_style::palette::{
     BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, ModeChoice, Rgb, WORKSHOP_GOLD,
@@ -217,7 +217,7 @@ pub(crate) fn draw(
 
 /// Returns `main` above the reply being written, so the thread moves up rather than hiding behind it.
 fn above_prompt(main: Rect, keys: Rect, model: &Model) -> Rect {
-    let Prompt::Writing(draft) = &model.prompt else {
+    let Some(draft) = model.prompt.draft() else {
         return main;
     };
     let rows = draft.rows_and_cursor(usize::from(keys.width)).0.len().min(PROMPT_ROWS);
@@ -234,11 +234,9 @@ enum LogRow<'a> {
     Gap,
 }
 
-const PASS_OPENS: &str = "pass";
-
 /// Returns the last `height` rows of the log shown above `model.log_back`, wrapping only the lines that reach them.
 ///
-/// A gap opens above a line that wraps, follows a line that wraps, or opens a pass, but never above the oldest line.
+/// A gap opens above a line that wraps or follows a line that wraps, but never above the oldest line.
 fn log_rows(model: &Model, text_width: usize, height: usize) -> Vec<LogRow<'_>> {
     let shown = model.log.len().saturating_sub(model.log_back);
     let mut newest_first =
@@ -252,7 +250,7 @@ fn log_rows(model: &Model, text_width: usize, height: usize) -> Vec<LogRow<'_>> 
         let first = wrapped.next().unwrap_or_default();
         rows.extend(wrapped.rev().map(|rest| LogRow::Rest(line, rest)));
         rows.push(LogRow::First(line, first));
-        let gap = newest_first.peek().is_some_and(|(_, before)| wraps || before.len() > 1 || line.verb == PASS_OPENS);
+        let gap = newest_first.peek().is_some_and(|(_, before)| wraps || before.len() > 1);
         if gap {
             rows.push(LogRow::Gap);
         }
@@ -313,10 +311,9 @@ impl Canvas<'_> {
             (Phase::Initializing, _) => "[egregore: initializing]".to_owned(),
             (Phase::Starting, _) => "starting".to_owned(),
             (Phase::Running, DaemonPollingState::Paused) => "paused".to_owned(),
-            (Phase::Running, DaemonPollingState::Polling) => model
-                .next_pass
-                .as_deref()
-                .map_or_else(|| "polling".to_owned(), |at| format!("polling · next pass {}", clock(at))),
+            (Phase::Running, DaemonPollingState::Polling) => {
+                model.last_pass.as_ref().map_or_else(|| "polling".to_owned(), pass_status)
+            }
         };
         self.put(3, 1, "egregore", self.styles.bold, 40);
         self.put(3, 2, &status, self.styles.quiet, 60);
@@ -341,8 +338,24 @@ impl Canvas<'_> {
         }
     }
 
+    /// Draws the queue the last pass left above the log, and returns the room below it.
+    fn queue(&mut self, rect: Rect, model: &Model) -> Rect {
+        let queue = model.last_pass.as_ref().map_or(&[][..], |pass| pass.queue.as_slice());
+        let room = usize::from(rect.height / 3);
+        let shown = queue.len().min(room);
+        let mut top = rect.y;
+        for (row, sentence) in (rect.y..).zip(&queue[..shown]) {
+            self.put(rect.x, row, sentence, self.styles.quiet, rect.width);
+            top = row + 1;
+        }
+        if shown > 0 {
+            top += 1;
+        }
+        Rect { y: top, height: rect.bottom().saturating_sub(top), ..rect }
+    }
+
     fn log(&mut self, rect: Rect, model: &Model) {
-        let mut rect = rect;
+        let mut rect = self.queue(rect, model);
         if model.log_back > 0 && rect.height > 0 {
             rect.height -= 1;
             let newer = format!("↓ {} newer", model.log_back);
@@ -609,10 +622,9 @@ impl Canvas<'_> {
         row
     }
 
-    /// Draws the reply being written, wrapped upward from the bottom line, so its end and the cursor stay in sight.
-    /// Draws the reply being written under a `reply` rule, wrapped upward from the bottom line, showing the rows
+    /// Draws the text being written under a rule named `label`, wrapped upward from the bottom line, showing the rows
     /// around the cursor.
-    fn reply_prompt(&mut self, rect: Rect, draft: &Draft) {
+    fn draft_prompt(&mut self, rect: Rect, label: &str, draft: &Draft) {
         let (lines, (cursor_row, cursor_column)) = draft.rows_and_cursor(usize::from(rect.width));
         let shown = lines.len().min(PROMPT_ROWS);
         // Show the last rows, or the rows from the cursor's when it is above them.
@@ -623,7 +635,7 @@ impl Canvas<'_> {
         for row in rule..=rect.y {
             self.put(rect.x, row, &blank, self.styles.ink, rect.width);
         }
-        let label_end = self.put(rect.x, rule, "reply ", self.styles.bold, rect.width);
+        let label_end = self.put(rect.x, rule, label, self.styles.bold, rect.width);
         let rest = rect.right().saturating_sub(label_end);
         self.put(label_end, rule, &"─".repeat(usize::from(rest)), self.styles.quiet, rest);
         for (row, line) in (top..).zip(lines.iter().skip(first).take(shown)) {
@@ -638,7 +650,11 @@ impl Canvas<'_> {
     fn keys(&mut self, rect: Rect, model: &Model) {
         match &model.prompt {
             Prompt::Writing(draft) => {
-                self.reply_prompt(rect, draft);
+                self.draft_prompt(rect, "reply ", draft);
+                return;
+            }
+            Prompt::Denying(draft) => {
+                self.draft_prompt(rect, "why deny ", draft);
                 return;
             }
             Prompt::ConfirmStop => {
@@ -716,6 +732,11 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     rows
 }
 
+fn pass_status(pass: &LastPass) -> String {
+    let next = pass.next.as_deref().map(|at| format!(" · next pass {}", clock(at))).unwrap_or_default();
+    format!("polling · last pass {}{next}", clock(&pass.ended))
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::buffer::Buffer;
@@ -729,7 +750,7 @@ mod tests {
     use crate::composition::{Composition, Shown};
     use crate::geometry::Cell;
     use crate::log::{LogLine, Tone};
-    use crate::model::{Agents, Model, Snapshot, Update};
+    use crate::model::{Agents, LastPass, Model, Snapshot, Update};
     use egregore_contracts::{AgentCounts, DaemonPollingState};
     use egregore_style::palette::{
         BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, ModeChoice, Rgb, WORKSHOP_GOLD,
@@ -805,16 +826,63 @@ mod tests {
         assert_eq!(by_height[3], ["aaaa", "+bbbb", "+cccc", "gap", "b", "c"], "no gap opens above the oldest line");
     }
 
+    /// Draws the main screen of `model` with no images, and returns its rows without trailing spaces.
+    fn screen(model: &Model) -> Vec<String> {
+        let area = Rect::new(0, 0, 100, 40);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+        let _drawn = draw(model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+        text(&buf).lines().map(|row| row.trim_end().to_owned()).collect()
+    }
+
+    fn row_of(rows: &[String], words: &str) -> usize {
+        rows.iter().position(|row| row.contains(words)).unwrap_or_else(|| panic!("no {words:?} in {rows:#?}"))
+    }
+
     #[test]
-    fn a_pass_opens_with_a_gap_unless_it_is_the_oldest_line() {
+    fn the_queue_the_last_pass_left_stands_above_the_log_with_a_row_between() {
         // Setup
-        let model = logged(&[("pass", "one"), ("merged", "two"), ("pass", "three")]);
+        let mut model = running_model(1);
+        let before = screen(&model);
 
         // Execute
-        let rows = row_texts(&log_rows(&model, 8, 10));
+        model.update(Update::PassEnded(LastPass {
+            ended: "2026-12-13T16:42:00-06:00".to_owned(),
+            next: Some("2026-12-13T16:47:00-06:00".to_owned()),
+            queue: vec!["#7 waits for a slot.".to_owned(), "PR 9 waits for CI.".to_owned()],
+        }));
+        let after = screen(&model);
 
         // Assert
-        assert_eq!(rows, ["one", "two", "gap", "three"]);
+        assert!(before.iter().any(|row| row.trim() == "polling"), "{before:#?}");
+        assert!(after.iter().any(|row| row.trim() == "polling · last pass 16:42 · next pass 16:47"), "{after:#?}");
+        let (first, second) = (row_of(&after, "#7 waits for a slot."), row_of(&after, "PR 9 waits for CI."));
+        let log = row_of(&after, "egregore #1");
+        assert_eq!((second, log), (first + 1, first + 3));
+        assert_eq!(first, row_of(&before, "egregore #1"), "without a queue the log starts at the top");
+    }
+
+    #[test]
+    fn a_long_queue_takes_a_third_of_the_log_and_the_log_the_rest() {
+        // Setup
+        let mut model = running_model(1);
+        for n in 0..60 {
+            model.update(Update::Log(LogLine::step("merged", &format!("line {n}."), "16:43", Tone::Plain)));
+        }
+        let rows_of = |rows: &[String], word: &str| rows.iter().filter(|row| row.contains(word)).count();
+        let alone = rows_of(&screen(&model), "line ");
+
+        // Execute
+        let queue = (0..60).map(|n| format!("queued {n}.")).collect();
+        model.update(Update::PassEnded(LastPass { ended: "2026-12-13T16:42:00-06:00".to_owned(), next: None, queue }));
+        let rows = screen(&model);
+
+        // Assert
+        let queued = rows_of(&rows, "queued ");
+        assert_eq!(queued, alone / 3);
+        assert_eq!(rows_of(&rows, "line "), alone - queued - 1);
+        assert!(rows.iter().any(|row| row.contains("line 59.")), "the newest line stays in view: {rows:#?}");
     }
 
     #[test]

@@ -225,6 +225,7 @@ esac
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -343,6 +344,7 @@ esac
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -512,6 +514,7 @@ esac
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -585,6 +588,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };

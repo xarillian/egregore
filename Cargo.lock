@@ -668,6 +668,7 @@ dependencies = [
  "egregore-contracts",
  "egregore-factory-forge",
  "egregore-factory-graph",
+ "egregore-factory-ledger",
  "egregore-factory-rules",
  "egregore-test-support",
  "serde_json",

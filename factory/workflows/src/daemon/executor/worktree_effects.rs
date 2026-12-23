@@ -22,16 +22,11 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
-        self.close_terminals(&worktree.path, terminals)?;
+        self.close_terminals(terminals, reason.outcome())?;
         self.tear_down(&project.config.worktree, &worktree.path)?;
         let removed = self.deps.worktrees.remove_worktree(&project.path, &worktree.path, &worktree.branch);
         attempt("remove worktree", removed)?;
-        self.log(&DaemonEvent::WorktreeRemoved {
-            worktree: &worktree.path,
-            branch: &worktree.branch,
-            reason,
-            closed: terminals,
-        })?;
+        self.log(&DaemonEvent::WorktreeRemoved { repo, branch: &worktree.branch, reason })?;
         overlay.remove_worktree(repo, &worktree.path, terminals);
         summary.cleaned_worktrees.push(worktree.path.clone());
         Ok(Applied::Done)
@@ -49,15 +44,15 @@ impl Executor<'_> {
         Ok(())
     }
 
-    /// Closes each terminal in order. A failure names the terminal and those already closed, then aborts the cleanup.
-    pub(super) fn close_terminals(&self, worktree: &Path, terminals: &[ClosedTerminal]) -> Outcome<()> {
-        for (index, terminal) in terminals.iter().enumerate() {
+    /// Closes each terminal in order. A failure names the terminal, then aborts the cleanup.
+    pub(super) fn close_terminals(&self, terminals: &[ClosedTerminal], outcome: &str) -> Outcome<()> {
+        for terminal in terminals {
             let closed = self.deps.launcher.kill_and_remove(&terminal.address);
             if let Err(error) = &closed {
-                let closed = &terminals[..index];
-                self.log(&DaemonEvent::TerminalCloseFailed { terminal, worktree, closed, error })?;
+                self.log(&DaemonEvent::TerminalCloseFailed { terminal, error })?;
             }
             attempt("remove terminal", closed)?;
+            self.end_run(&terminal.address, outcome)?;
         }
         Ok(())
     }

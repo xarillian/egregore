@@ -387,7 +387,7 @@ mod tests {
                 .map(|edit| {
                     edit();
                     let mut lines = Vec::new();
-                    roster.reload(&mut |event| lines.push(event.describe(&|secs| secs.to_string())));
+                    roster.reload(&mut |event| lines.push(event.notice(&|secs| secs.to_string()).line));
                     lines
                 })
                 .collect();

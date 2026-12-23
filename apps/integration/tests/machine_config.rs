@@ -15,6 +15,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, REPO_LABEL};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TabNaming,
@@ -41,6 +42,36 @@ struct FakeHerdr {
     terminals: Vec<TerminalInfo>,
     launches: Mutex<Vec<AgentLaunchSpec>>,
     kills: Mutex<Vec<String>>,
+}
+
+/// The pass boundaries a daemon records, which `daemon.log` leaves out.
+#[derive(Default)]
+struct Passes {
+    /// The projects each pass polled.
+    polled: Vec<Vec<String>>,
+    /// When each pass said the next one starts.
+    next_at: Vec<Option<u64>>,
+}
+
+/// Hands each event to `daemon.log` and keeps the pass boundaries.
+struct PassRecorder<'a> {
+    log: &'a dyn DaemonLog,
+    passes: &'a Mutex<Passes>,
+}
+
+impl DaemonLog for PassRecorder<'_> {
+    fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
+        if let DaemonEvent::PassStarted { projects } = event {
+            locked(self.passes)?.polled.push(projects.iter().map(ToString::to_string).collect());
+        } else if let DaemonEvent::PassFinished { next_pass_at, .. } = event {
+            locked(self.passes)?.next_at.push(*next_pass_at);
+        }
+        self.log.record(event)
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        self.log.local_time(epoch_secs)
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
@@ -83,6 +114,7 @@ struct Daemon {
     herdr: FakeHerdr,
     state: InMemorySwarmState,
     graphs: GraphRegistry,
+    passes: Mutex<Passes>,
 }
 
 impl Daemon {
@@ -103,6 +135,7 @@ impl Daemon {
             herdr: FakeHerdr::default(),
             state: InMemorySwarmState::new(),
             graphs: GraphRegistry::new(),
+            passes: Mutex::default(),
         };
         daemon.write(config)?;
         Ok(daemon)
@@ -144,7 +177,8 @@ impl Daemon {
         };
         let mut roster = MachineRoster::new(self.config_path(), config, ManifestRoster::new(started, &connect), &apply);
         let ledger = SqliteLedger::open_in_memory()?;
-        let log = daemon_log_in(&self.work.path)?;
+        let written = daemon_log_in(&self.work.path)?;
+        let log = PassRecorder { log: &written, passes: &self.passes };
         let mirrors = InMemoryMirrorStore::new();
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,
@@ -153,6 +187,7 @@ impl Daemon {
             runtime_state: &self.state,
             mirrors: &mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -252,7 +287,7 @@ fn an_edited_schedule_opens_the_slots_of_the_current_hour() -> TestResult {
 
     // Assert
     assert_eq!(daemon.launched(|spec| spec.harness.clone())?, ["claude"]);
-    assert_eq!(daemon.logged("Waiting: acme/app#54")?.len(), 1, "only the first pass had no slot");
+    assert_eq!(daemon.logged("#54 wait: ")?.len(), 1, "only the first pass had no slot");
     Ok(())
 }
 
@@ -298,7 +333,8 @@ fn an_added_project_is_polled_until_it_leaves_the_config() -> TestResult {
     }])?;
 
     // Assert
-    let web: Vec<bool> = daemon.logged("Pass started")?.iter().map(|line| line.contains("acme/web")).collect();
+    let web: Vec<bool> =
+        locked(&daemon.passes)?.polled.iter().map(|repos| repos.contains(&"acme/web".to_owned())).collect();
     assert_eq!(web, [false, true, false]);
     assert!(graphed.borrow()[1].contains(&"acme/web".to_owned()));
     assert!(!daemon.graphs.projects().contains(&"acme/web".to_owned()), "the removed project's graph is gone");
@@ -354,7 +390,8 @@ fn a_harness_cut_below_its_running_agents_launches_nothing_and_stops_none_of_the
     // Assert
     assert_eq!(daemon.launched(|spec| spec.model.clone())?, ["sonnet"], "only the pass with a free slot launched");
     assert_eq!(*locked(&daemon.herdr.kills)?, Vec::<String>::new());
-    let waits = daemon.logged("Waiting: acme/app#54")?;
+    let waits = daemon.logged("#54 wait")?;
+    assert_eq!(waits.len(), 2, "{waits:?}");
     assert!(waits[0].contains("2 of 1 held") && waits[1].contains("2 of 0 held"), "{waits:?}");
     Ok(())
 }
@@ -368,8 +405,6 @@ fn the_next_pass_time_follows_an_edited_poll_interval() -> TestResult {
     daemon.run(&[&|| daemon.write("poll_interval_secs = 660\n").expect("edit config")])?;
 
     // Assert
-    let closings = daemon.logged("Pass complete")?;
-    assert_eq!(closings.len(), 2, "{closings:?}");
-    assert!(closings[0].contains(":01:00") && closings[1].contains(":11:00"), "{closings:?}");
+    assert_eq!(locked(&daemon.passes)?.next_at, [Some(NOON + 60), Some(NOON + 660)]);
     Ok(())
 }

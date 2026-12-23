@@ -8,6 +8,7 @@ mod attention;
 mod cursors;
 mod learning;
 mod migrate;
+mod questions;
 mod reads;
 mod schema;
 mod search;
@@ -108,6 +109,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
+    use egregore_contracts::{SpecReview, SpecRuling, SpecVerdict};
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewThread,
         NewVerdict, ProposalDecision, ProposalStatus, RankWeights, ReactionKind, ReactionTarget, RequestedFile,
@@ -478,47 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn spec_draft_attachments_are_found_by_repo_issue_and_episode() {
-        // Setup
-        let store = DiviningStore::open_in_memory().expect("store");
-        let draft = |episode: u64| NewThread {
-            tags: Vec::new(),
-            id: None,
-            board_id: BoardId::parse("acme-app").expect("board"),
-            author_id: "servitor-1".to_owned(),
-            author_role: AuthorRole::Servitor,
-            title: format!("Spec draft, episode {episode}"),
-            body: String::new(),
-            urgency: Urgency::Blocking,
-            parent_ref: None,
-            attachments: vec![NewAttachment {
-                id: None,
-                payload: AttachmentPayload::SpecDraft {
-                    repo: "acme/app".to_owned(),
-                    issue: "#42".to_owned(),
-                    episode,
-                    spec_id: format!("spec-{episode}"),
-                    revision: 1,
-                    spec_path: String::new(),
-                    commit_sha: String::new(),
-                },
-            }],
-            created_at: 1_000,
-        };
-        let wanted = store.post_thread(&draft(2)).expect("episode 2");
-        store.post_thread(&draft(1)).expect("episode 1");
-        sample_thread(&store, "acme-app", "Not a spec draft");
-
-        // Execute
-        let found = store.spec_draft_attachments("acme/app", "#42", 2).expect("found");
-        let other_issue = store.spec_draft_attachments("acme/app", "#43", 2).expect("other issue");
-
-        // Assert
-        assert_eq!(found, wanted.attachments);
-        assert!(other_issue.is_empty());
-    }
-
-    #[test]
     fn attention_log_prunes_only_old_high_frequency_rows() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
@@ -715,6 +676,145 @@ mod tests {
         assert_eq!(latest_ep.id, v3.id);
         assert_eq!(latest_any.body, "# Spec v3 revised");
         assert_eq!(all.len(), 3);
+        assert_eq!(verdict_of(&store, &v3.id), Some((SpecVerdict::Approved, "tightened scope".to_owned())));
+    }
+
+    fn save_spec(store: &DiviningStore, body: &str) -> String {
+        let spec = egregore_divining_domain::NewSpec {
+            repo: "acme/app".to_owned(),
+            issue: "#42".to_owned(),
+            episode: 1,
+            commit_sha: "abc123".to_owned(),
+            author_id: "spec-42".to_owned(),
+            body: body.to_owned(),
+            created_at: 100,
+        };
+        store.save_spec(&spec).expect("save").id
+    }
+
+    fn verdict_of(store: &DiviningStore, spec: &str) -> Option<(SpecVerdict, String)> {
+        match store.spec_review(spec).expect("review") {
+            SpecReview::Ruled(ruling) => Some((ruling.verdict, ruling.reason)),
+            SpecReview::WithAeon | SpecReview::WithOperator => None,
+        }
+    }
+
+    fn ruling(verdict: SpecVerdict, reason: &str) -> SpecRuling {
+        SpecRuling { verdict, by: "aeon".to_owned(), reason: reason.to_owned(), at: 200 }
+    }
+
+    fn spec_thread(spec: &str) -> NewThread {
+        NewThread {
+            tags: Vec::new(),
+            id: None,
+            board_id: BoardId::parse("acme-app").expect("board"),
+            author_id: "aeon".to_owned(),
+            author_role: AuthorRole::Aeon,
+            title: "Spec for #42".to_owned(),
+            body: String::new(),
+            urgency: Urgency::Normal,
+            parent_ref: None,
+            attachments: vec![NewAttachment {
+                id: None,
+                payload: AttachmentPayload::SpecDraft {
+                    repo: "acme/app".to_owned(),
+                    issue: "#42".to_owned(),
+                    episode: 1,
+                    spec_id: spec.to_owned(),
+                    revision: 1,
+                    spec_path: String::new(),
+                    commit_sha: String::new(),
+                },
+            }],
+            created_at: 120,
+        }
+    }
+
+    #[test]
+    fn a_spec_revision_takes_one_ruling_and_a_denial_needs_a_reason() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let first = save_spec(&store, "First");
+        let waiting = store.spec_review(&first).expect("review");
+
+        // Execute
+        let silent = store.rule_on_spec(&first, &ruling(SpecVerdict::Denied, " "));
+        store.rule_on_spec(&first, &ruling(SpecVerdict::Denied, "AC2 is missing.")).expect("deny");
+        let again = store.rule_on_spec(&first, &ruling(SpecVerdict::Approved, ""));
+
+        // Assert
+        assert_eq!(waiting, SpecReview::WithAeon);
+        assert!(silent.is_err_and(|err| err.to_string().contains("reason")));
+        assert!(again.is_err_and(|err| err.to_string().contains("aeon already denied")));
+        assert_eq!(verdict_of(&store, &first), Some((SpecVerdict::Denied, "AC2 is missing.".to_owned())));
+    }
+
+    #[test]
+    fn a_newer_revision_waits_again_and_ends_the_review_of_the_one_before() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let first = save_spec(&store, "First");
+        let second = save_spec(&store, "Second");
+
+        // Execute
+        let stale = store.rule_on_spec(&first, &ruling(SpecVerdict::Approved, ""));
+        let stale_post = store.post_thread(&spec_thread(&first));
+
+        // Assert
+        assert!(stale.is_err_and(|err| err.to_string().contains("replaced")));
+        assert!(stale_post.is_err());
+        assert_eq!(store.spec_review(&second).expect("review"), SpecReview::WithAeon);
+    }
+
+    #[test]
+    fn only_the_operators_verdict_settles_a_spec_on_the_board() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "First");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+
+        // Execute
+        let by_aeon = store.rule_on_spec(&spec, &ruling(SpecVerdict::Approved, ""));
+        let twice = store.post_thread(&spec_thread(&spec));
+        let waiting = store.spec_review(&spec).expect("review");
+        let denial = NewVerdict {
+            note: "Keep the old flag.".to_owned(),
+            ..NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Refuse, 300)
+        };
+        let silent = store.submit_verdict(&NewVerdict { note: String::new(), ..denial.clone() });
+        store.submit_verdict(&denial).expect("verdict");
+
+        // Assert
+        assert!(by_aeon.is_err_and(|err| err.to_string().contains("operator")));
+        assert!(twice.is_err());
+        assert_eq!(waiting, SpecReview::WithOperator);
+        assert!(silent.is_err_and(|err| err.to_string().contains("reason")));
+        assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "Keep the old flag.".to_owned())));
+    }
+
+    #[test]
+    fn an_upgrade_approves_reviewed_specs_and_returns_the_others_to_the_aeon() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let reviewed = save_spec(&store, "Reviewed");
+        let thread = store.post_thread(&spec_thread(&reviewed)).expect("post");
+        let approve = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 300);
+        store.submit_verdict(&approve).expect("verdict");
+        store.conn.execute("UPDATE specs SET issue = '#41'", []).expect("other issue");
+        let update = "UPDATE attachments SET payload_json = json_set(payload_json, '$.issue', '#41')";
+        store.conn.execute(update, []).expect("other issue");
+        let unreviewed = save_spec(&store, "Unreviewed");
+        store.post_thread(&spec_thread(&unreviewed)).expect("post");
+        for column in ["verdict_by", "verdict_reason", "verdict_at", "verdict"] {
+            store.conn.execute(&format!("ALTER TABLE specs DROP COLUMN {column}"), []).expect("earlier schema");
+        }
+
+        // Execute
+        crate::schema::init_schema(&store.conn).expect("upgrade");
+
+        // Assert
+        assert_eq!(verdict_of(&store, &reviewed).map(|(verdict, _)| verdict), Some(SpecVerdict::Approved));
+        assert_eq!(store.spec_review(&unreviewed).expect("review"), SpecReview::WithAeon);
     }
 
     #[test]

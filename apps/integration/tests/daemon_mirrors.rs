@@ -12,11 +12,9 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::Intent;
 use egregore_factory_rules::daemon::issue_triage::IssueTriage;
 use egregore_factory_rules::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
-use egregore_factory_rules::daemon::world::{CiBaseline, WorldDiff, WorldView};
+use egregore_factory_rules::daemon::world::{WorldDiff, WorldView};
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{
-    CiSummary, CodeForge, HeadCi, IssueId, IssueTracker, RepoId, Stage, WorktreeManager,
-};
+use egregore_factory_rules::ports::{CodeForge, HeadCi, IssueId, IssueTracker, RepoId, Stage, WorktreeManager};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::{
@@ -166,6 +164,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             runtime_state: &swarm_state,
             mirrors: &mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -192,6 +191,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             runtime_state: &swarm_state,
             mirrors: &mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -288,6 +288,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         runtime_state: &swarm_state,
         mirrors: &mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -307,16 +308,10 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     let good_mirror =
         egregore_factory_rules::ports::MirrorStore::load_project_mirror(&mirrors, &good_repo).expect("good mirror");
     assert!(good_mirror.comments_cursor.is_some());
-    let watched = good_mirror.watched.expect("a clean pass saves a baseline");
-    assert_eq!(
-        watched.agent_states.into_iter().collect::<Vec<_>>(),
-        [("t10".to_owned(), "working".to_owned())],
-        "the agent launched this pass is saved as working, so its later idle is reported"
-    );
 
     let messages = logged_messages(&work_good.path).expect("daemon log");
     assert!(
-        messages.iter().any(|m| m.starts_with("Skipping dispatch for acme/bad this pass: claim issue failed:")),
+        messages.iter().any(|m| m.starts_with("dispatch: claim issue fault:") && m.ends_with("[bad]")),
         "{messages:?}"
     );
 }
@@ -399,6 +394,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -419,6 +415,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -501,6 +498,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -523,7 +521,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
 
     let messages = logged_messages(&work_good.path).expect("daemon log");
     assert!(
-        messages.iter().any(|m| m.starts_with("Skipping acme/bad (read default branch CI) this pass:")),
+        messages.iter().any(|m| m.starts_with("read default branch CI fault:") && m.ends_with("[bad]")),
         "{messages:?}"
     );
 }
@@ -543,14 +541,9 @@ impl Reconciler for DiffRecorder<'_> {
     }
 }
 
-#[test]
-fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
-    let (_bare, work) = setup_repo("multi-pass-diff").expect("setup");
-    let hc_bin = fake_hc(&work).expect("fake hc");
-    let pass_two = Arc::new(AtomicBool::new(false));
-    let pass_two_srv = Arc::clone(&pass_two);
-
-    let server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
+/// Serves pull request #7, whose CI passes and whose review triage is pending until `pass_two_srv` turns true.
+fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockServer> {
+    MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
@@ -603,9 +596,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
                 .to_string(),
             )
         }
-        ("POST", "/graphql") => {
-            (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned())
-        }
+        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.starts_with("/repos/acme/app/pulls?state=closed") => (
             200,
             serde_json::json!([{
@@ -621,7 +612,16 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
         ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
-    .expect("mock");
+}
+
+#[test]
+fn ci_triage_and_close_transitions_are_logged_across_passes() {
+    let (_bare, work) = setup_repo("multi-pass-diff").expect("setup");
+    let hc_bin = fake_hc(&work).expect("fake hc");
+    let pass_two = Arc::new(AtomicBool::new(false));
+    let pass_two_srv = Arc::clone(&pass_two);
+
+    let server = tracked_pull_request(pass_two_srv).expect("mock");
 
     let cfg = daemon_config_for(&[("acme/app", &work)]).expect("cfg");
     let adapter = github_adapter("acme/app", &server).expect("adapter");
@@ -645,6 +645,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -676,11 +677,14 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
     let recorded = diffs.lock().expect("lock").clone();
     assert_eq!(recorded.len(), 2);
     let p2 = &recorded[1].projects[0];
-    assert_eq!(p2.ci_changed.len(), 1);
-    assert_eq!(p2.ci_changed[0].previous, CiBaseline::Head(CiSummary::Passed));
-    assert!(matches!(p2.ci_changed[0].current, HeadCi::Failed(_)));
-    assert_eq!(p2.triage_changed.len(), 1);
-    assert_eq!(p2.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));
+    assert_eq!(
+        logged_messages(&work.path).expect("daemon log"),
+        [
+            "PR 7 state: open (for #7) [app]",
+            "PR 7 CI passed → failed (CI in https://ci.example/7) [app]",
+            "PR 7 review pending: Wait → success: Pass [app]",
+        ]
+    );
     assert_eq!(p2.closed_prs.len(), 1);
     assert_eq!(p2.closed_prs[0].number, 4);
     assert!(p2.closed_prs[0].merged);
@@ -852,6 +856,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -956,6 +961,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -966,10 +972,60 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
     run_pass(&cfg, &projects, &deps, 14, 1_700_000_060, &PassContext::default()).expect("second pass");
 
     let second: Vec<String> = logged_messages(&work.path).expect("daemon log").split_off(first.len());
-    assert!(!first.iter().any(|m| m.contains("acme/app#12: p2")), "the first pass only records a baseline: {first:?}");
+    assert!(!first.iter().any(|m| m.contains("label: p2")), "the first pass only records a baseline: {first:?}");
     assert_eq!(
-        second[1..3],
-        ["acme/app#12: p2 removed by xarillian.", "acme/app#12: p1 added by github-actions[bot]."],
+        second,
+        ["#12 label: p2 removed (by xarillian) [app]", "#12 label: p1 added (by github-actions[bot]) [app]"],
         "{second:?}"
+    );
+}
+
+#[test]
+fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
+    // Setup
+    let (_bare, work) = setup_repo("changed-while-down").expect("setup");
+    let hc_bin = fake_hc(&work).expect("fake hc");
+    let changed = Arc::new(AtomicBool::new(false));
+    let server = tracked_pull_request(Arc::clone(&changed)).expect("mock");
+    let config = daemon_config_for(&[("acme/app", &work)]).expect("config");
+    let adapter = github_adapter("acme/app", &server).expect("adapter");
+    let projects = [ProjectHandle {
+        repo: RepoId::parse("acme/app").expect("repo"),
+        path: work.path.clone(),
+        config: ProjectConfig::load_from_repo(&work.path).expect("project config"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let launcher = support::fake_hc_launcher(&hc_bin);
+    let log = daemon_log_in(&work.path).expect("log");
+    let database = work.path.join("egregore.db");
+    let run_daemon_once = |now: u64| {
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger: &SqliteLedger::open(&database).expect("ledger"),
+            runtime_state: &egregore_swarm_core::InMemorySwarmState::new(),
+            mirrors: &egregore_factory_workflows::daemon::InMemoryMirrorStore::new(),
+            specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
+        run_pass(&config, &projects, &deps, 14, now, &PassContext::default()).expect("pass");
+    };
+    run_daemon_once(1_796_601_600);
+    let before = logged_messages(&work.path).expect("log").len();
+
+    // Execute
+    changed.store(true, Ordering::Relaxed);
+    run_daemon_once(1_796_605_200);
+
+    // Assert
+    assert_eq!(
+        logged_messages(&work.path).expect("log").split_off(before),
+        [
+            "PR 7 CI passed → failed (CI in https://ci.example/7) [app]",
+            "PR 7 review pending: Wait → success: Pass [app]",
+        ]
     );
 }

@@ -11,9 +11,8 @@ use egregore_factory_rules::error::Result;
 
 mod agent_sockets;
 mod approvals;
-mod board_events;
 mod board_follow;
-mod board_relay;
+mod board_store;
 mod commands;
 mod credentials;
 mod divining_adapter;
@@ -64,6 +63,7 @@ enum Commands {
     },
     /// Show factory status, active runs, and daemon state.
     Status(commands::status::StatusArgs),
+    State(commands::state::StateArgs),
     /// Draw each project's dependency graph from its tracker.
     Graph(commands::graph::GraphArgs),
     /// Rewrite configuration files that still use removed or reshaped keys, and print their schemas and keys (migrate,
@@ -72,10 +72,10 @@ enum Commands {
         #[command(subcommand)]
         action: commands::config::ConfigAction,
     },
-    /// Manage `divining` boards, threads, replies, verdicts, and legacy migration.
-    Board {
+    /// Ask for approvals and answers, and read and rule on the board (approval, ask, reply, post, list, show).
+    Divine {
         #[command(subcommand)]
-        action: commands::board::BoardAction,
+        action: commands::divine::DivineAction,
     },
     /// Manage tracked issues (create, resolve).
     Issue {
@@ -152,9 +152,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     match command {
         Commands::Daemon { action } => commands::daemon::handle_daemon(action),
         Commands::Status(args) => commands::status::handle_status(&args),
+        Commands::State(args) => commands::state::handle_state(&args),
         Commands::Graph(args) => commands::graph::handle_graph(&args),
         Commands::Config { action } => commands::config::handle_config(action),
-        Commands::Board { action } => commands::board::handle_board(action),
+        Commands::Divine { action } => commands::divine::handle_divine(action),
         Commands::Issue { action } => commands::issue::handle_issue(action),
         Commands::Pr { action } => commands::pr::handle_pr(action),
         Commands::Spec { action } => commands::spec::handle_spec(action),
@@ -240,20 +241,37 @@ mod tests {
     }
 
     #[test]
-    fn board_subcommands_parse() {
+    fn divine_subcommands_parse() {
         // Setup
         let cases: &[&[&str]] = &[
-            &["egregore", "board", "post", "--board", "acme", "--question", "Which?", "--option", "A", "--option", "B"],
-            &["egregore", "board", "list", "--ranked", "--all"],
-            &["egregore", "board", "show", "thr-1", "--format", "json"],
-            &["egregore", "board", "reply", "thr-1", "sounds good"],
-            &["egregore", "board", "verdict", "thr-1-att-1", "--verdict", "approve", "--note", "ship"],
-            &["egregore", "board", "record", "--question", "Which?", "--answer", "A"],
-            &["egregore", "board", "search", "ship"],
-            &["egregore", "board", "migrate", "--from", "/tmp/old.db", "--db", "/tmp/new.db"],
-            &["egregore", "board", "proposals", "list", "--pending", "--format", "json"],
-            &["egregore", "board", "proposals", "approve", "wp-1"],
-            &["egregore", "board", "proposals", "reject", "wp-1"],
+            &[
+                "egregore",
+                "divine",
+                "post",
+                "--board",
+                "acme",
+                "--question",
+                "Which?",
+                "--option",
+                "A",
+                "--option",
+                "B",
+            ],
+            &["egregore", "divine", "post", "--for", "q-1", "--question", "Which?", "--option", "A", "--option", "B"],
+            &["egregore", "divine", "post", "--spec", "42", "The scope is yours to call."],
+            &["egregore", "divine", "approval", "--file", "ci.yml", "/tmp/new.yml", "Run on pull requests"],
+            &["egregore", "divine", "ask", "Which count?", "--why", "The criterion does not say."],
+            &["egregore", "divine", "reply", "q-1", "Forks."],
+            &["egregore", "divine", "list", "--ranked", "--all"],
+            &["egregore", "divine", "show", "thr-1", "--format", "json"],
+            &["egregore", "divine", "reply", "thr-1", "sounds good"],
+            &["egregore", "divine", "verdict", "thr-1-att-1", "--verdict", "approve", "--note", "ship"],
+            &["egregore", "divine", "record", "--question", "Which?", "--answer", "A"],
+            &["egregore", "divine", "search", "ship"],
+            &["egregore", "divine", "migrate", "--from", "/tmp/old.db", "--db", "/tmp/new.db"],
+            &["egregore", "divine", "proposals", "list", "--pending", "--format", "json"],
+            &["egregore", "divine", "proposals", "approve", "wp-1"],
+            &["egregore", "divine", "proposals", "reject", "wp-1"],
         ];
 
         // Execute / Assert

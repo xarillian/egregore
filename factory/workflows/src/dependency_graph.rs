@@ -39,9 +39,9 @@ pub fn publish_graph(
     Ok(write_if_changed(drawing, &render_drawing(&graph)?, None)?)
 }
 
-/// Rebuilds each project's graph under `dir` and logs each one that changed. A project whose tracker cannot be read is
-/// logged and skipped, since the graph is a view of the tracker and must never stop a pass. The registry drops projects
-/// not in `projects`, while their drawings stay on disk.
+/// Rebuilds each project's graph under `dir`. A project whose tracker cannot be read is logged and skipped, since the
+/// graph is a view of the tracker and must never stop a pass. The registry drops projects not in `projects`, while their
+/// drawings stay on disk.
 ///
 /// # Errors
 ///
@@ -58,16 +58,12 @@ pub(crate) fn refresh_graphs(
     }
     for project in projects {
         let drawing = drawing_path(dir, &project.repo);
-        match publish_graph(project, &drawing, registry) {
-            Ok(Publication::Written) => {
-                log.record(&DaemonEvent::DependencyGraphRebuilt { repo: &project.repo, drawing: &drawing })?;
-            }
-            Ok(Publication::Unchanged) => {}
-            Err(error) => log.record(&DaemonEvent::CallFailed {
+        if let Err(error) = publish_graph(project, &drawing, registry) {
+            log.record(&DaemonEvent::CallFailed {
                 repo: Some(&project.repo),
                 call: "rebuild the dependency graph",
                 error: &error,
-            })?,
+            })?;
         }
     }
     Ok(())
@@ -93,16 +89,12 @@ mod tests {
 
     impl DaemonLog for Lines {
         fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-            self.0.borrow_mut().push(event.describe(&|secs| secs.to_string()));
+            self.0.borrow_mut().push(event.notice(&|secs| secs.to_string()).line);
             Ok(())
         }
 
         fn local_time(&self, epoch_secs: u64) -> String {
             epoch_secs.to_string()
-        }
-
-        fn path(&self) -> Option<&Path> {
-            None
         }
     }
 

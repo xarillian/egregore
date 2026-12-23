@@ -1,0 +1,145 @@
+//! The daemon's loop around its passes: faults, rests, and pauses.
+
+use std::time::Duration;
+
+use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor as _, Slept};
+use egregore_factory_workflows::daemon::{ControllerOptions, FactoryController, FixedRoster, PassContext, run_once};
+use egregore_factory_workflows::digest::DigestDelivery;
+
+use crate::world::{Factory, Inhibitor, TestResult};
+
+/// Runs `drive` on the controller of `factory`, whose clock moves a minute with each reading, and returns what it
+/// wrote to stderr.
+fn driven(factory: &Factory, drive: impl FnOnce(&mut dyn Controller)) -> TestResult<String> {
+    let handles = factory.projects();
+    let mut projects = FixedRoster { config: &factory.config, projects: &handles };
+    let (deps, context) = (factory.deps(), PassContext::default());
+    let (mut stderr, mut now) = (Vec::new(), 1_000);
+    let options = ControllerOptions {
+        interval_override: Some(Duration::from_secs(60)),
+        poll_step: Duration::from_secs(5),
+        now_epoch_secs: || {
+            now += 60;
+            now
+        },
+        connect_digest: || None::<DigestDelivery>,
+        stderr: &mut stderr,
+    };
+    drive(&mut FactoryController::new(&mut projects, &deps, &context, options));
+    Ok(String::from_utf8(stderr)?)
+}
+
+#[test]
+fn a_paused_then_resumed_factory_logs_both_and_runs_one_pass() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let mut inhibitor = Inhibitor::default();
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.polling_changed(DaemonPollingState::Paused, &mut inhibitor);
+        controller.polling_changed(DaemonPollingState::Polling, &mut inhibitor);
+        controller.tick(&mut inhibitor);
+    })?;
+
+    // Assert
+    assert_eq!(factory.log.with("Pass started").len(), 1);
+    assert_eq!(factory.herdr.listings(), 1, "only the one active pass polled terminals");
+    assert_eq!(factory.log.with("Daemon paused (not polling)").len(), 1);
+    assert_eq!(factory.log.with("Daemon polling resumed.").len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_forge_that_stops_answering_is_one_fault_until_it_answers_again() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let mut inhibitor = Inhibitor::default();
+
+    // Execute
+    driven(&factory, |controller| {
+        factory.app.forge.fail_with(Some("HTTP 502"));
+        controller.tick(&mut inhibitor);
+        controller.tick(&mut inhibitor);
+        factory.app.forge.fail_with(None);
+        controller.tick(&mut inhibitor);
+        controller.tick(&mut inhibitor);
+    })?;
+
+    // Assert
+    assert_eq!(factory.log.with("HTTP 502").len(), 1, "{:?}", factory.log.with(""));
+    assert!(factory.log.with("Pass failed").is_empty(), "other projects carry on");
+    let cleared: Vec<String> =
+        factory.changes()?.into_iter().filter(|change| change.contains("list open pull requests")).collect();
+    assert_eq!(cleared.len(), 2, "it failed, then it cleared: {cleared:?}");
+    Ok(())
+}
+
+#[test]
+fn a_rest_with_an_agent_at_work_looks_every_step_until_something_interrupts_it() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let mut inhibitor = Inhibitor::default();
+    let mut naps = Vec::new();
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.tick(&mut inhibitor);
+        controller.rest(&mut inhibitor, &mut |nap| {
+            naps.push(nap.as_secs());
+            if naps.len() == 3 { Slept::Interrupted } else { Slept::Through }
+        });
+    })?;
+
+    // Assert
+    assert_eq!(naps, [5, 5, 5]);
+    assert!(inhibitor.is_active(), "an agent still works");
+    Ok(())
+}
+
+#[test]
+fn a_rest_with_nothing_at_work_sleeps_the_whole_interval_at_once() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let mut inhibitor = Inhibitor::default();
+    let mut naps = Vec::new();
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.tick(&mut inhibitor);
+        controller.rest(&mut inhibitor, &mut |nap| {
+            naps.push(nap.as_secs());
+            Slept::Through
+        });
+    })?;
+
+    // Assert
+    assert_eq!(naps, [60]);
+    Ok(())
+}
+
+#[test]
+fn a_single_pass_keeps_what_it_did_and_says_when_it_is_over() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let mut inhibitor = Inhibitor::default();
+
+    // Execute
+    let summary = run_once(
+        &factory.config,
+        &factory.projects(),
+        &factory.deps(),
+        &mut inhibitor,
+        || 1_000,
+        || None,
+        &PassContext::default(),
+    )?;
+
+    // Assert
+    assert_eq!(summary.active_runs, 1);
+    assert!(inhibitor.is_active());
+    assert!(factory.changes()?.iter().any(|change| change.starts_with("#42")), "the issue's claim is recorded");
+    Ok(())
+}

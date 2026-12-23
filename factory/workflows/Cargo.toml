@@ -13,6 +13,7 @@ serde_yaml_ng = { workspace = true }
 
 [dev-dependencies]
 egregore-factory-forge = { workspace = true }
+egregore-factory-ledger = { workspace = true }
 egregore-test-support = { workspace = true }
 
 [lints]

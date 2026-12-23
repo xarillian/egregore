@@ -15,15 +15,15 @@ use egregore_factory_rules::daemon::world::{
     HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingIssue};
-use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, PassTally};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore, MirrorStore,
-    NamedTab, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WorktreeManager,
+    BoardStore, ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
+    MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
 };
 
-use crate::aeon::{AeonSite, ensure_aeon_running, prompt_aeon_watch};
+use crate::aeon::{AeonSite, deliver_aeon_mail, ensure_aeon_running, prompt_aeon_watch};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
@@ -36,8 +36,7 @@ mod observations;
 mod roster;
 
 pub use controller::{ControllerOptions, FactoryController};
-use mirror::ObservedPass;
-pub use mirror::{InMemoryMirrorStore, ReadPolicy, observe_world};
+pub use mirror::{InMemoryMirrorStore, ObservedPass, ReadPolicy, observe_world};
 pub use roster::{
     Applied, ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster,
 };
@@ -69,6 +68,8 @@ pub struct DaemonDeps<'a> {
     pub runtime_state: &'a dyn SwarmRuntimeState,
     pub mirrors: &'a dyn MirrorStore,
     pub specs: &'a dyn SpecStore,
+    /// What agents and the operator say to each other.
+    pub board: &'a dyn BoardStore,
     pub log: &'a dyn DaemonLog,
     /// Judges the issues the daemon triages at pickup.
     pub decision_model: DecisionModel<'a>,
@@ -126,6 +127,8 @@ pub struct PassSummary {
     pub launched: Vec<DispatchPlan>,
     /// Ready issues not dispatched in this pass, paired with why each waits.
     pub waiting: Vec<WaitingIssue>,
+    /// Work other than a ready issue that waits, by project.
+    pub other_waits: Vec<(RepoId, WaitObservation)>,
     pub repaired_prs: Vec<u64>,
     /// Messages for idle agents that wait for a slot on their harness.
     pub held_messages: Vec<(RepoId, HeldMessage)>,
@@ -166,17 +169,6 @@ impl UnknownAgentState {
 }
 
 impl PassSummary {
-    fn tally(&self) -> PassTally {
-        PassTally {
-            launched: self.launched.len(),
-            repaired: self.repaired_prs.len(),
-            cleaned: self.cleaned_worktrees.len(),
-            paused: self.paused_repos.len(),
-            rate_limited: self.rate_limited_harnesses.len(),
-            active: self.active_runs,
-        }
-    }
-
     fn note_rate_limited(&mut self, harness: &str) {
         if !self.rate_limited_harnesses.iter().any(|listed| listed == harness) {
             self.rate_limited_harnesses.push(harness.to_owned());
@@ -240,6 +232,20 @@ pub fn run_pass(
     now_epoch_secs: u64,
     context: &PassContext<'_>,
 ) -> Result<PassSummary> {
+    let log = LedgerLog::new(deps.ledger, deps.log, now_epoch_secs);
+    let deps = DaemonDeps { log: &log, ..*deps };
+    run_recorded_pass(config, projects, &deps, current_hour, now_epoch_secs, context)
+}
+
+/// Runs a pass whose `deps.log` already records in the ledger.
+fn run_recorded_pass(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    current_hour: u8,
+    now_epoch_secs: u64,
+    context: &PassContext<'_>,
+) -> Result<PassSummary> {
     let repos: Vec<RepoId> = projects.iter().map(|project| project.repo.clone()).collect();
     deps.log.record(&DaemonEvent::PassStarted { projects: &repos })?;
 
@@ -252,7 +258,7 @@ pub fn run_pass(
         current_hour,
         now_epoch_secs,
     )?;
-    observations::log_observations(deps.log, &observed.diff)?;
+    observations::record_observations(deps, &observed)?;
     failed_runs::log_failed_triage_runs(deps, projects, &observed.snapshot)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
@@ -279,6 +285,8 @@ pub fn run_pass(
         &mut initial_overlay,
         context.policy,
     )?;
+    // An aeon launched this pass is still starting, so it hears nothing until the next one.
+    deliver_aeon_mail(config, deps, &observed, &mut initial_overlay)?;
     let aeon = active_aeon(config, &observed, &initial_overlay);
     prompt_aeon_watch(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
 
@@ -300,7 +308,7 @@ pub fn run_pass(
     };
     summary.note_paused_harnesses(&view);
     mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
-    mirror::commit_activity(deps, &observed.ledger, &overlay)?;
+    mirror::commit_activity(deps, &view)?;
     log_untrusted_ready_markers(deps.log, &view)?;
     let forecast = forecast_dispatch(&view);
     summary.outlook = observed
@@ -310,7 +318,7 @@ pub fn run_pass(
         .flat_map(|project| ProjectOutlook::new(project, view.active_terminals(), &view, &forecast).summary())
         .collect();
     summary.waiting = forecast.waiting;
-    log_waiting(deps.log, &summary.waiting)?;
+    observations::record_waits(deps, &observed.snapshot, &summary)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     if let Some(dir) = context.graph_dir {
         dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;
@@ -380,26 +388,10 @@ fn log_untrusted_ready_markers(log: &dyn DaemonLog, view: &WorldView<'_>) -> Res
     Ok(())
 }
 
-fn log_waiting(log: &dyn DaemonLog, waiting: &[WaitingIssue]) -> Result<()> {
-    for WaitingIssue { issue, reason } in waiting {
-        log.record(&DaemonEvent::IssueWaiting {
-            repo: &issue.repo,
-            issue_id: &issue.issue_id,
-            title: &issue.title,
-            reason,
-        })?;
-    }
-    Ok(())
-}
-
-/// Names the Herdr tabs that earlier launches left unnamed, logging each tab it names.
+/// Names the Herdr tabs that earlier launches left unnamed.
 fn name_pending_tabs(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<()> {
     // Log a failure and carry on, since a tab name is cosmetic and must never fail a pass or skip the digest.
-    let named = deps.tolerate(None, "name Herdr tabs", deps.launcher.name_pending_tabs(terminals))?;
-    for NamedTab { address, name } in named.iter().flatten() {
-        deps.log.record(&DaemonEvent::TabNamed { address, name })?;
-    }
-    Ok(())
+    deps.tolerate(None, "name Herdr tabs", deps.launcher.name_pending_tabs(terminals)).map(drop)
 }
 
 /// Returns the line that closes a pass with `outcome`, naming the next pass time in loop mode or `Stopping.` in
@@ -410,9 +402,7 @@ pub(crate) fn pass_closing(
     next_pass_at: Option<u64>,
 ) -> DaemonEvent<'_> {
     match outcome {
-        Ok(summary) => {
-            DaemonEvent::PassFinished { tally: summary.tally(), took_secs, next_pass_at, outlook: &summary.outlook }
-        }
+        Ok(summary) => DaemonEvent::PassFinished { took_secs, next_pass_at, outlook: &summary.outlook },
         Err(_) => DaemonEvent::PassFailed { took_secs, next_pass_at },
     }
 }
@@ -440,13 +430,16 @@ where
 {
     let started_at = now_epoch_secs();
     let hour = regina_hour(started_at);
+    let log = LedgerLog::new(deps.ledger, deps.log, started_at);
+    let deps = &DaemonDeps { log: &log, ..*deps };
     let outcome = (|| -> Result<PassSummary> {
-        let summary = run_pass(config, projects, deps, hour, started_at, context)?;
+        let summary = run_recorded_pass(config, projects, deps, hour, started_at, context)?;
         for unknown in &summary.unknown_states {
             deps.log.record(&unknown.event())?;
         }
         deps.check(None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
         deps.check(None, "send digest", send_due_digest(config, deps.ledger, hour, started_at, connect_digest))?;
+        observations::clear_faults(deps, started_at, started_at)?;
         Ok(summary)
     })();
     let took_secs = now_epoch_secs().saturating_sub(started_at);
@@ -473,8 +466,8 @@ pub enum WakeReason {
     IntervalElapsed,
     SlotFreed,
     CooldownExpired,
-    /// The operator paused or resumed polling during the wait.
-    PollingChanged,
+    /// The operator paused or resumed polling, or something asked for a pass, during the wait.
+    Interrupted,
 }
 
 /// Timing, clock, sleep, and failure hooks for [`wait_for_next_pass`].
@@ -532,13 +525,13 @@ where
         if tracked_active == 0 && active_cooldowns.is_empty() {
             return match (options.sleep_fn)(remaining) {
                 Slept::Through => WakeReason::IntervalElapsed,
-                Slept::Interrupted => WakeReason::PollingChanged,
+                Slept::Interrupted => WakeReason::Interrupted,
             };
         }
 
         let step = if options.poll_step.is_zero() { remaining } else { remaining.min(options.poll_step) };
         if (options.sleep_fn)(step) == Slept::Interrupted {
-            return WakeReason::PollingChanged;
+            return WakeReason::Interrupted;
         }
         remaining = remaining.saturating_sub(step);
 
@@ -615,386 +608,4 @@ fn poll_active_runs(
 /// Returns an error if acquiring or releasing the OS sleep inhibitor fails.
 pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: usize) -> Result<()> {
     if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_paused_then_resumed_factory_logs_both_runs_one_pass_and_rests_until_the_next() {
-        use std::cell::{Cell, RefCell};
-        use std::path::{Path, PathBuf};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::Duration;
-
-        use egregore_contracts::{Controller, Slept};
-
-        use super::{ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext};
-        use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
-        use egregore_factory_rules::daemon::DaemonConfig;
-        use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
-        use egregore_factory_rules::daemon_log::DaemonEvent;
-        use egregore_factory_rules::daemon_log::DaemonLog;
-        use egregore_factory_rules::error::Result;
-        use egregore_factory_rules::fingerprint::Fingerprint;
-        use egregore_factory_rules::ports::{
-            ActivityMark, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, HarnessLauncher,
-            HeldMessage, IssueId, LaunchOutcome, LedgerStore, MirrorStore, NamedTab, OverrideRecord,
-            ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, StackedBase,
-            StatusVerdict, SwarmRuntimeState, TerminalInfo, TriageVerdictRecord, WorktreeManager,
-        };
-
-        // Setup
-        #[derive(Default)]
-        struct LoopLedger {
-            state: Cell<Option<DaemonPollingState>>,
-        }
-
-        impl LoopLedger {
-            fn new(initial: DaemonPollingState) -> Self {
-                Self { state: Cell::new(Some(initial)) }
-            }
-        }
-
-        impl LedgerStore for LoopLedger {
-            fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
-                Ok(self.state.get().unwrap_or(DaemonPollingState::Polling))
-            }
-            fn set_daemon_polling_state(&self, state: DaemonPollingState, _: u64) -> Result<()> {
-                self.state.set(Some(state));
-                Ok(())
-            }
-            fn record_triage_verdict(&self, _: &TriageVerdictRecord) -> Result<()> {
-                Ok(())
-            }
-            fn record_override(&self, _: &OverrideRecord) -> Result<()> {
-                Ok(())
-            }
-            fn held_classifiers_for_sha(&self, _: &RepoId, _: u64, _: &str) -> Result<Option<Vec<String>>> {
-                Ok(None)
-            }
-            fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>> {
-                Ok(Vec::new())
-            }
-            fn record_run_start(&self, _: &RunRecord) -> Result<()> {
-                Ok(())
-            }
-            fn record_fingerprint(&self, _: &RepoId, _: &IssueId, fp: &Fingerprint) -> Result<Fingerprint> {
-                Ok(fp.clone())
-            }
-            fn fingerprints(&self, _: &RepoId, _: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
-                Ok(Vec::new())
-            }
-            fn ci_repair_attempts(&self, _: &RepoId, _: u64, _: &str) -> Result<u32> {
-                Ok(0)
-            }
-            fn record_ci_repair_attempt(&self, _: &RepoId, _: u64, _: &str, _: &str, _: u64) -> Result<u32> {
-                Ok(1)
-            }
-            fn handed_over_verdict(&self, _: &RepoId, _: u64, _: &str) -> Result<Option<StatusVerdict>> {
-                Ok(None)
-            }
-            fn record_handed_over_verdict(&self, _: &RepoId, _: u64, _: &str, _: &StatusVerdict) -> Result<()> {
-                Ok(())
-            }
-            fn record_resolution(&self, _: &Resolution) -> Result<()> {
-                Ok(())
-            }
-            fn resolution_on_branch(&self, _: &RepoId, _: &str, _: TrackerKind) -> Result<Option<Resolution>> {
-                Ok(None)
-            }
-            fn is_effect_applied(&self, _: &EffectKey) -> Result<bool> {
-                Ok(false)
-            }
-            fn record_effect(&self, _: &EffectKey, _: u64) -> Result<()> {
-                Ok(())
-            }
-            fn applied_effects(&self, _: EffectKind, _: &str) -> Result<Vec<AppliedEffect>> {
-                Ok(Vec::new())
-            }
-            fn count_effects(&self, _: EffectKind, _: &str) -> Result<u64> {
-                Ok(0)
-            }
-            fn record_branch_update(&self, _: &RepoId, _: &BranchUpdate) -> Result<()> {
-                Ok(())
-            }
-            fn latest_branch_updates(&self, _: &RepoId) -> Result<Vec<BranchUpdate>> {
-                Ok(Vec::new())
-            }
-            fn record_stacked_base(&self, _: &RepoId, _: u64, _: &str, _: u64) -> Result<()> {
-                Ok(())
-            }
-            fn stacked_bases(&self, _: &RepoId) -> Result<Vec<StackedBase>> {
-                Ok(Vec::new())
-            }
-            fn upsert_snag(&self, _: &str, _: &SnagInput) -> Result<SnagRecord> {
-                Err(egregore_factory_rules::error::Error::Config("unused in test".to_owned()))
-            }
-            fn link_snag_issue(&self, _: &str, _: u64) -> Result<()> {
-                Ok(())
-            }
-            fn list_recent_snags(&self, _: usize) -> Result<Vec<SnagRecord>> {
-                Ok(Vec::new())
-            }
-            fn last_digest_cursor(&self) -> Result<Option<String>> {
-                Ok(None)
-            }
-            fn record_digest_sent(&self, _: &str, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn digest_snapshot(&self, _: Option<&str>) -> Result<DigestSnapshot> {
-                Ok(DigestSnapshot::default())
-            }
-            fn effects_of_kind(&self, _: EffectKind) -> Result<Vec<RecordedEffect>> {
-                Ok(Vec::new())
-            }
-        }
-
-        struct NoopRuntime;
-        impl SwarmRuntimeState for NoopRuntime {
-            fn load_agent_activity(&self) -> Result<Vec<ActivityMark>> {
-                Ok(Vec::new())
-            }
-            fn save_agent_activity(&self, _: &[ActivityMark]) -> Result<()> {
-                Ok(())
-            }
-            fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
-                Ok(())
-            }
-            fn held_messages(&self, _: &RepoId) -> Result<Vec<(HeldMessage, u64)>> {
-                Ok(Vec::new())
-            }
-            fn is_harness_in_cooldown(&self, _: &str, _: u64) -> Result<bool> {
-                Ok(false)
-            }
-            fn set_harness_cooldown(&self, _: &str, _: u64) -> Result<()> {
-                Ok(())
-            }
-            fn is_model_in_cooldown(&self, _: &str, _: &str, _: u64) -> Result<bool> {
-                Ok(false)
-            }
-            fn set_model_cooldown(&self, _: &str, _: &str, _: u64) -> Result<()> {
-                Ok(())
-            }
-        }
-
-        impl MirrorStore for NoopRuntime {
-            fn load_project_mirror(&self, _: &RepoId) -> Result<ProjectMirrorState> {
-                Ok(ProjectMirrorState::default())
-            }
-            fn save_project_mirror(&self, _: &RepoId, _: &ProjectMirrorState) -> Result<()> {
-                Ok(())
-            }
-            fn open_pull_request_on_branch(&self, _: &RepoId, _: &str) -> Result<Option<u64>> {
-                Ok(None)
-            }
-        }
-
-        struct NoopWorktrees;
-        impl WorktreeManager for NoopWorktrees {
-            fn list_managed(&self, _: &Path) -> Result<Vec<egregore_factory_rules::ports::Checkout>> {
-                Ok(Vec::new())
-            }
-            fn list_checkouts(&self, _: &Path) -> Result<Vec<egregore_factory_rules::ports::Checkout>> {
-                Ok(Vec::new())
-            }
-            fn open_or_reuse(&self, _: &Path, _: &str, _: &str, _: &str) -> Result<PathBuf> {
-                Err(egregore_factory_rules::error::Error::Config("unused in test".to_owned()))
-            }
-            fn open_for_pull_request(&self, _: &Path, _: &str, _: &str) -> Result<PathBuf> {
-                Err(egregore_factory_rules::error::Error::Config("unused in test".to_owned()))
-            }
-            fn write_fingerprint(&self, _: &Path, _: &Fingerprint) -> Result<()> {
-                Ok(())
-            }
-            fn read_fingerprint(&self, _: &Path) -> Result<Option<Fingerprint>> {
-                Ok(None)
-            }
-            fn is_dirty(&self, _: &Path) -> Result<bool> {
-                Ok(false)
-            }
-            fn unpushed_commits(&self, _: &Path) -> Result<Vec<egregore_factory_rules::ports::CommitMessage>> {
-                Ok(Vec::new())
-            }
-            fn has_commits_beyond(&self, _: &Path, _: &str) -> Result<bool> {
-                Ok(false)
-            }
-            fn tear_down(&self, _: &Path, _: &[String]) -> Result<()> {
-                Ok(())
-            }
-            fn remove_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
-                repo_path.to_path_buf()
-            }
-        }
-
-        #[derive(Default)]
-        struct CountingLauncher {
-            list_calls: AtomicUsize,
-        }
-        impl HarnessLauncher for CountingLauncher {
-            fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
-                self.list_calls.fetch_add(1, Ordering::Relaxed);
-                Ok(Vec::new())
-            }
-            fn launch(&self, _: &egregore_factory_rules::ports::AgentLaunchSpec) -> Result<LaunchOutcome> {
-                Err(egregore_factory_rules::error::Error::Config("unused in test".to_owned()))
-            }
-            fn launch_aeon(&self, _: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<LaunchOutcome> {
-                Err(egregore_factory_rules::error::Error::Config("unused in test".to_owned()))
-            }
-            fn send(&self, _: &str, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn kill_and_remove(&self, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
-                Ok(Vec::new())
-            }
-        }
-
-        #[derive(Default)]
-        struct CaptureLog {
-            lines: RefCell<Vec<String>>,
-        }
-        impl DaemonLog for CaptureLog {
-            fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-                self.lines.borrow_mut().push(event.describe(&|s| s.to_string()));
-                Ok(())
-            }
-            fn local_time(&self, epoch_secs: u64) -> String {
-                epoch_secs.to_string()
-            }
-            fn path(&self) -> Option<&Path> {
-                None
-            }
-        }
-
-        #[derive(Default)]
-        struct NoopInhibitor;
-        impl SleepInhibitor for NoopInhibitor {
-            fn acquire(&mut self, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn release(&mut self) -> Result<()> {
-                Ok(())
-            }
-            fn is_active(&self) -> bool {
-                false
-            }
-        }
-
-        let cfg = DaemonConfig::parse("").expect("cfg");
-        let ledger = LoopLedger::new(DaemonPollingState::Paused);
-        let worktrees = NoopWorktrees;
-        let launcher = CountingLauncher::default();
-        let log = CaptureLog::default();
-        let judge = |_: &ProjectConfig| Ok(None);
-        struct TestSpecStore;
-        impl egregore_factory_rules::ports::SpecStore for TestSpecStore {
-            fn save_spec(
-                &self,
-                spec: &egregore_factory_rules::ports::NewStoredSpec,
-            ) -> egregore_factory_rules::error::Result<egregore_factory_rules::ports::StoredSpec> {
-                Ok(egregore_factory_rules::ports::StoredSpec {
-                    id: "spec-1".to_owned(),
-                    repo: spec.repo.clone(),
-                    issue: spec.issue.clone(),
-                    episode: spec.episode,
-                    revision: 1,
-                    commit_sha: spec.commit_sha.clone(),
-                    author_id: spec.author_id.clone(),
-                    body: spec.body.clone(),
-                    created_at: spec.created_at,
-                })
-            }
-            fn latest_spec(
-                &self,
-                _: &egregore_factory_rules::ports::RepoId,
-                _: &egregore_factory_rules::ports::IssueId,
-                _: Option<u64>,
-            ) -> egregore_factory_rules::error::Result<Option<egregore_factory_rules::ports::StoredSpec>> {
-                Ok(None)
-            }
-            fn spec_submitted(
-                &self,
-                _: &egregore_factory_rules::ports::RepoId,
-                _: &egregore_factory_rules::ports::IssueId,
-                _: u64,
-            ) -> egregore_factory_rules::error::Result<bool> {
-                Ok(false)
-            }
-            fn post_spec_draft(
-                &self,
-                _: &egregore_factory_rules::ports::StoredSpec,
-                _: &str,
-            ) -> egregore_factory_rules::error::Result<()> {
-                Ok(())
-            }
-            fn record_spec_verdict(
-                &self,
-                _: &egregore_factory_rules::ports::RepoId,
-                _: &egregore_factory_rules::ports::IssueId,
-                _: u64,
-                _: egregore_factory_rules::ports::SpecReviewOutcome,
-                _: u64,
-            ) -> egregore_factory_rules::error::Result<()> {
-                Ok(())
-            }
-            fn spec_reviewed(
-                &self,
-                _: &egregore_factory_rules::ports::RepoId,
-                _: &egregore_factory_rules::ports::IssueId,
-                _: u64,
-            ) -> egregore_factory_rules::error::Result<bool> {
-                Ok(false)
-            }
-        }
-        let specs = TestSpecStore;
-        let runtime = NoopRuntime;
-        let deps = DaemonDeps {
-            worktrees: &worktrees,
-            launcher: &launcher,
-            ledger: &ledger,
-            runtime_state: &runtime,
-            mirrors: &runtime,
-            specs: &specs,
-            log: &log,
-            decision_model: &judge,
-        };
-        let mut inhibitor = NoopInhibitor;
-
-        let mut stderr = Vec::new();
-        let mut projects = FixedRoster { config: &cfg, projects: &[] };
-        let context = PassContext::default();
-        let options = ControllerOptions {
-            interval_override: Some(Duration::from_secs(60)),
-            poll_step: Duration::from_secs(5),
-            now_epoch_secs: || 1_700_000_000,
-            connect_digest: || None,
-            stderr: &mut stderr,
-        };
-        let mut controller = FactoryController::new(&mut projects, &deps, &context, options);
-
-        // Execute
-        controller.polling_changed(DaemonPollingState::Paused, &mut inhibitor);
-        controller.polling_changed(DaemonPollingState::Polling, &mut inhibitor);
-        controller.tick(&mut inhibitor);
-        let mut slept = Vec::new();
-        controller.rest(&mut inhibitor, &mut |duration| {
-            slept.push(duration);
-            Slept::Through
-        });
-
-        // Assert
-        let lines = log.lines.borrow();
-        let passes_started = lines.iter().filter(|l| l.starts_with("Pass started")).count();
-        assert_eq!(passes_started, 1, "exactly one pass ran after unpausing: {lines:?}");
-        assert_eq!(launcher.list_calls.load(Ordering::Relaxed), 1, "only the one active pass polled terminals");
-        assert!(lines.iter().any(|l| l.contains("Daemon paused (not polling)")), "{lines:?}");
-        assert!(lines.iter().any(|l| l == "Daemon polling resumed."), "{lines:?}");
-        assert_eq!(slept, [Duration::from_secs(60)], "an idle factory sleeps its whole interval at once");
-    }
 }

@@ -162,8 +162,6 @@ pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
-    /// Minutes a spec hand-over waits for the aeon's review, from the manifest's `[spec].review_minutes`.
-    pub spec_review_minutes: u64,
     /// When and how often the daemon repairs the project's CI, from the manifest's `[ci]`.
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
@@ -243,15 +241,6 @@ pub fn is_agent_of(terminal: &TerminalInfo, repo: &RepoId) -> bool {
         && terminal.labels.get(REPO_LABEL).is_some_and(|label| *label == repo.to_string())
 }
 
-/// Returns whether an agent reported a state it stopped working in: `idle`, `done`, or `error`.
-fn is_settled_status(status_state: &str) -> bool {
-    matches!(status_state, "idle" | "done" | "error")
-}
-
-fn agent_work(terminal: &TerminalInfo) -> Option<String> {
-    work_label(terminal.labels.get(PULL_REQUEST_LABEL), terminal.labels.get(ISSUE_LABEL))
-}
-
 /// Names an agent's work as its pull request (`pull request #9`) or, failing that, its issue (`#11`).
 #[must_use]
 pub fn work_label(pull_request: Option<&String>, issue: Option<&String>) -> Option<String> {
@@ -261,17 +250,13 @@ pub fn work_label(pull_request: Option<&String>, issue: Option<&String>) -> Opti
     }
 }
 
-/// Builds the labels and agent states to compare the next pass against.
+/// Builds the labels to compare the next pass against.
 ///
 /// A slice that was not freshly read keeps its `previous` entries, so one failed listing does not report every label
 /// as added on the pass after it. Returns `None` while there is no baseline and a slice was not freshly read, so the
 /// first baseline never starts from an empty listing.
 #[must_use]
-pub fn watched_state<'a>(
-    previous: Option<&WatchedState>,
-    project: &ProjectWorld,
-    terminals: impl Iterator<Item = &'a TerminalInfo>,
-) -> Option<WatchedState> {
+pub fn watched_state(previous: Option<&WatchedState>, project: &ProjectWorld) -> Option<WatchedState> {
     let issue_labels = match project.issues.as_ref() {
         Some(issues) => issues.iter().map(|issue| (issue.issue_id.to_string(), issue.labels.clone())).collect(),
         None => previous?.issue_labels.clone(),
@@ -280,9 +265,5 @@ pub fn watched_state<'a>(
         Some(prs) => prs.iter().map(|pr| (pr.number, pr.labels.clone())).collect(),
         None => previous?.pr_labels.clone(),
     };
-    let agent_states = terminals
-        .filter(|terminal| is_agent_of(terminal, &project.repo))
-        .map(|terminal| (terminal.address.clone(), terminal.status_state.clone()))
-        .collect();
-    Some(WatchedState { issue_labels, pr_labels, agent_states })
+    Some(WatchedState { issue_labels, pr_labels })
 }

@@ -7,7 +7,6 @@ kind = "github"
 
 [spec]
 enabled = true
-review_minutes = 10
 
 [classifier]
 backend = "jev"

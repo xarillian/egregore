@@ -36,7 +36,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_interface::{
     Agents, BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardMessage, BoardReaction,
     BoardRequestedFile, BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command,
-    EngagementEventKind, Interface, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings, Snapshot, Update,
+    EngagementEventKind, Interface, LastPass, LogLine, ModeChoice, Operator, ResolvedVerdict, Settings, Snapshot,
+    Update,
 };
 use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
@@ -52,7 +53,6 @@ use tokio::task::{JoinHandle, LocalSet};
 
 use crate::agent_sockets::{self, MintRequest, serve_agent_sockets};
 use crate::approvals::ApprovalWriter;
-use crate::board_relay::BoardRelay;
 use crate::credentials::{hold_secrets, unlock_prompts};
 use crate::live_machine::Live;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
@@ -253,10 +253,11 @@ impl Workers {
         workers.spawn_stoppable(|stopped| {
             serve_agent_sockets(divining.clone(), Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
         });
-        if let Some(send) = swarm.send_terminal.clone() {
-            let relay = BoardRelay::new(divining.clone(), Arc::clone(terminals), send, Arc::clone(&daemon_log));
-            workers.spawn_stoppable(|stopped| relay.run(stopped));
-        }
+        workers.abortable.push(tokio::task::spawn_local(deliver_news(
+            divining.clone(),
+            swarm.clone(),
+            Arc::clone(&daemon_log),
+        )));
         let writer = ApprovalWriter::new(divining.clone(), Arc::clone(terminals), daemon_log);
         workers.spawn_stoppable(|stopped| writer.run(stopped));
         workers
@@ -279,6 +280,22 @@ impl Workers {
         }
         for task in self.abortable {
             drop(task.await);
+        }
+    }
+}
+
+/// Starts a pass whenever someone asks, answers, or rules on the board, so agents hear of it now and not at the next
+/// interval.
+async fn deliver_news(divining: StoreHandle, swarm: SwarmHandle, log: Arc<dyn DaemonLog + Send + Sync>) {
+    loop {
+        divining.news().await;
+        if let Err(error) = swarm.request_pass() {
+            // A log that cannot record has nowhere left to report to.
+            drop(log.record(&DaemonEvent::CallFailed {
+                repo: None,
+                call: "start a pass for board news",
+                error: &error,
+            }));
         }
     }
 }
@@ -467,10 +484,6 @@ impl DaemonLog for FaceLog {
     fn local_time(&self, epoch_secs: u64) -> String {
         self.structured().local_time(epoch_secs)
     }
-
-    fn path(&self) -> Option<&Path> {
-        self.structured().path()
-    }
 }
 
 /// The daemon loop's error stream: stderr on the console, or warnings in the interface's log.
@@ -566,10 +579,18 @@ impl sc::log_sink::Server for UiLogSink {
         let seq = rec.seq;
         if seq > *self.seen.borrow() {
             *self.seen.borrow_mut() = seq;
-            if rec.block == LogBlock::PassEnd {
-                drop(self.tx.send(Update::NextPass(rec.next_pass.clone())));
+            let update = match rec.block {
+                LogBlock::None => Some(Update::Log(LogLine::from_record(&rec))),
+                LogBlock::PassStart => None,
+                LogBlock::PassEnd => Some(Update::PassEnded(LastPass {
+                    ended: rec.timestamp.clone(),
+                    next: rec.next_pass.clone(),
+                    queue: rec.sentences.clone(),
+                })),
+            };
+            if let Some(update) = update {
+                drop(self.tx.send(update));
             }
-            drop(self.tx.send(Update::Log(LogLine::from_record(&rec))));
         }
         results.get().init_ack().set_acked_seq(seq);
         Ok(())

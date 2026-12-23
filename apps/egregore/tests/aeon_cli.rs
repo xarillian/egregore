@@ -40,7 +40,7 @@ fn cli_exposes_spec_review_decisions_record_and_diagnose_fails_on_a_removed_demi
 
     // Execute
     let spec_help = home.egregore(&["spec", "review", "--help"]).expect("spec review help");
-    let rec_help = home.egregore(&["board", "record", "--help"]).expect("record help");
+    let rec_help = home.egregore(&["divine", "record", "--help"]).expect("record help");
     let diag = home.egregore(&["diagnose", "--config", &cfg_path.display().to_string()]).expect("diagnose");
 
     // Assert

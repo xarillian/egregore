@@ -95,6 +95,9 @@ pub enum WaitReason {
     NoFingerprint,
     CheckedOutElsewhere { branch: String, path: PathBuf },
     WorktreeCarriesOther { path: PathBuf, fingerprint: Fingerprint },
+    SpecWithAeon,
+    SpecWithOperator,
+    NoLiveAeon,
 }
 
 impl fmt::Display for WaitReason {
@@ -127,6 +130,9 @@ impl fmt::Display for WaitReason {
             Self::WorktreeCarriesOther { path, fingerprint } => {
                 write!(f, "its worktree {} carries fingerprint {fingerprint} of other work", path.display())
             }
+            Self::SpecWithAeon => f.write_str("its spec waits for the aeon's review"),
+            Self::SpecWithOperator => f.write_str("its spec waits for the operator's verdict"),
+            Self::NoLiveAeon => f.write_str("its spec waits for an aeon to start and review it"),
         }
     }
 }

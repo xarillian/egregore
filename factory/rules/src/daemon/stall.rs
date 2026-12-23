@@ -92,7 +92,7 @@ pub struct Assessment {
 pub enum Verdict {
     /// Working, and not stuck on one status.
     Acting,
-    /// Resting with nothing expected of it yet, such as an implementing agent whose pull request awaits CI or review.
+    /// Nothing is expected of it yet: its pull request awaits CI or review, or it asked for an approval or an answer.
     Waiting,
     Stalled(Stall),
 }
@@ -102,6 +102,8 @@ pub enum Verdict {
 pub enum Stall {
     /// A spec agent rests with no spec submitted for the claim episode.
     NoSpec { episode: u64 },
+    /// A spec agent rests with no new revision after it heard that `revision` was denied.
+    DeniedSpec { episode: u64, revision: u32 },
     /// An implementing agent rests with no open pull request on its branch.
     NoPullRequest,
     /// A CI repair agent rests while CI still fails on the head the daemon gave it.
@@ -204,7 +206,7 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
         branch,
         usage_limit_resets_at: terminal.activity.usage_limit.as_ref().and_then(|limit| limit.resets_at),
     };
-    let verdict = judge(world, &observation, open_prs);
+    let verdict = if world.awaits_answer(terminal) { Verdict::Waiting } else { judge(world, &observation, open_prs) };
     Some(Assessment { observation, verdict })
 }
 
@@ -228,6 +230,11 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
     match (&agent.stage, &agent.work) {
         (AgentStage::Spec, _) => {
             let issue = observation.claimed_issue()?;
+            if let Some(spec) = world.awaiting_handover(&agent.repo, issue) {
+                return spec
+                    .is_returned()
+                    .then_some(Stall::DeniedSpec { episode: spec.episode, revision: spec.revision });
+            }
             let episode = world.ledger.unspecced.get(&(agent.repo.clone(), issue.clone()))?;
             Some(Stall::NoSpec { episode: *episode })
         }
@@ -322,6 +329,9 @@ impl Stall {
     pub fn event(&self, observation: &Observation) -> String {
         match self {
             Self::NoSpec { episode } => format!("no spec in episode {episode}"),
+            Self::DeniedSpec { episode, revision } => {
+                format!("no spec after denied revision {revision} in episode {episode}")
+            }
             Self::NoPullRequest => "no pull request".to_owned(),
             Self::RedCi { head_sha, .. } => format!("red CI at {head_sha}"),
             Self::SameStatus => format!("same status since {}", observation.quiet_since),

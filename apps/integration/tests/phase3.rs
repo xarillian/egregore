@@ -8,7 +8,8 @@ use egregore_factory_rules::config::{CiConfig, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{
-    IssueId, LedgerStore, OverrideRecord, RepoId, RunRecord, SnagInput, SnagKind, TriageVerdict, TriageVerdictRecord,
+    AgentObservation, AgentStage, IssueId, LedgerStore, OverrideRecord, RepoId, RunWork, SnagInput, SnagKind,
+    StateStore, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
@@ -211,6 +212,7 @@ default_effort = "high"
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -225,10 +227,7 @@ default_effort = "high"
     );
     let messages = logged_messages(&work_repo.path).expect("daemon log");
     assert!(
-        messages.iter().any(|m| m
-            == "Repairing xarillian/app pull request #22, whose CI failed in \
-                https://github.com/xarillian/app/actions/runs/22, in terminal t7r (fxthsl) with claude, model \
-                claude-sonnet, effort high, on branch fix/stale-ci."),
+        messages.iter().any(|m| m == "PR 22/fxthsl repair: working (claude claude-sonnet high) [app]"),
         "{messages:?}"
     );
 
@@ -413,17 +412,24 @@ fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
 fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     ledger
-        .record_run_start(&RunRecord {
-            repo: RepoId::parse("xarillian/egregore").expect("repo"),
-            issue_number: 5,
-            harness: "claude".into(),
-            model: "claude-sonnet".into(),
-            effort: "high".into(),
-            worktree: "/tmp/wt".into(),
-            branch: "egregore/issue-5".into(),
+        .record_run_start(
+            &AgentObservation {
+                repo: RepoId::parse("xarillian/egregore").expect("repo"),
+                work: RunWork::Issue("#5".into()),
+                stage: AgentStage::Implement,
+                agent: "ldthmrgp".into(),
+                terminal: "t1".into(),
+                harness: "claude".into(),
+                model: Some("claude-sonnet".into()),
+                effort: Some("high".into()),
+                worktree: "/tmp/wt".into(),
+                branch: Some("egregore/issue-5".into()),
+                state: "working".into(),
+                status_message: None,
+            },
             // 2026-12-04T09:00:00Z
-            started_at: 1_796_374_800,
-        })
+            1_796_374_800,
+        )
         .expect("run");
     ledger
         .record_triage_verdict(&TriageVerdictRecord {

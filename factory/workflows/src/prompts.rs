@@ -5,10 +5,9 @@ use std::path::Path;
 use egregore_factory_rules::daemon::CiRepairCandidate;
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentBatch, format_comment_entries};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
+use egregore_factory_rules::daemon::effect::SpecDenial;
 use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 use egregore_factory_rules::template::fill;
-
-use crate::aeon::AEON_REPORT_INSTRUCTION;
 
 const DECISIONS_SECTION: &str = include_str!("prompts/decisions_prompt.md").trim_ascii_end();
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_kickoff_prompt.md");
@@ -16,18 +15,11 @@ const DAEMON_SPEC_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_spec_prom
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/ci_repair_prompt.md");
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("prompts/comment_handover_prompt.md");
 const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/conflict_repair_prompt.md");
+const DENIED_SPEC_SECTION: &str = include_str!("prompts/denied_spec_section.md").trim_ascii_end();
 const KICKOFF_SPEC_SECTION: &str = include_str!("prompts/kickoff_spec_section.md").trim_ascii_end();
 const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review_passes_section.md").trim_ascii_end();
-const REPORTING_SECTION: &str = include_str!("prompts/reporting_section.md").trim_ascii_end();
 /// Tells a spec agent where `egregore spec submit` stores its spec.
 const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
-
-/// Whether a live aeon terminal is running during this dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AeonPresence {
-    Live,
-    Absent,
-}
 
 /// Inputs for rendering an implementing or spec agent kickoff prompt.
 pub(crate) struct KickoffContext<'a> {
@@ -38,15 +30,10 @@ pub(crate) struct KickoffContext<'a> {
     pub worktree: &'a Path,
     pub branch: &'a str,
     pub default_branch: &'a str,
-    pub aeon: AeonPresence,
     pub review_passes: &'a [String],
     pub spec_ref: Option<(&'a str, &'a str)>,
-}
-
-/// Renders the `## Decisions` section with `issue_arg` filled in.
-#[must_use]
-pub(crate) fn render_decisions_section(issue_arg: &str) -> String {
-    fill(DECISIONS_SECTION, &[("issue_arg", issue_arg)])
+    /// Ruling a spec agent answers with a new revision of the spec in `spec_ref`.
+    pub denial: Option<&'a SpecDenial>,
 }
 
 /// Renders the `## Spec` section for a spec stored in `egregore.db`.
@@ -55,17 +42,18 @@ pub(crate) fn render_spec_section(spec_ref: &str, spec: &str) -> String {
     fill(KICKOFF_SPEC_SECTION, &[("spec_ref", spec_ref), ("spec", spec)])
 }
 
+/// Renders the `## Denied spec` section for a stored spec and the denial of it.
+#[must_use]
+fn render_denied_spec_section(spec_ref: &str, spec: &str, denial: &SpecDenial) -> String {
+    let values = [("spec_ref", spec_ref), ("spec", spec), ("by", &denial.ruling.by), ("reason", denial.reason())];
+    fill(DENIED_SPEC_SECTION, &values)
+}
+
 /// Renders the `## Review passes` section for `passes` diffed against `default_branch`.
 #[must_use]
 pub(crate) fn render_review_passes_section(default_branch: &str, passes: &[String]) -> String {
     let list = passes.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n");
     fill(KICKOFF_REVIEW_PASSES_SECTION, &[("default_branch", default_branch), ("passes", &list)])
-}
-
-/// Renders the `## Reporting` section telling servitors when to message the aeon.
-#[must_use]
-pub(crate) fn render_reporting_section() -> String {
-    fill(REPORTING_SECTION, &[("report_instruction", AEON_REPORT_INSTRUCTION)])
 }
 
 /// Assembles the implementing agent kickoff prompt from `ctx`.
@@ -79,9 +67,6 @@ pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
     if !ctx.review_passes.is_empty() {
         extras.push(render_review_passes_section(ctx.default_branch, ctx.review_passes));
     }
-    if ctx.aeon == AeonPresence::Live {
-        extras.push(render_reporting_section());
-    }
     insert_before_issue_description(&mut rendered, &extras);
     rendered
 }
@@ -90,8 +75,8 @@ pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
 #[must_use]
 pub(crate) fn assemble_spec_prompt(ctx: &KickoffContext<'_>) -> String {
     let mut rendered = fill_issue_template(DAEMON_SPEC_PROMPT_TEMPLATE, ctx);
-    if ctx.aeon == AeonPresence::Live {
-        insert_before_issue_description(&mut rendered, &[render_reporting_section()]);
+    if let (Some((spec_ref, spec)), Some(denial)) = (ctx.spec_ref, ctx.denial) {
+        insert_before_issue_description(&mut rendered, &[render_denied_spec_section(spec_ref, spec, denial)]);
     }
     rendered
 }
@@ -103,13 +88,12 @@ pub(crate) fn assemble_ci_repair_prompt(
     worktree: &Path,
     marker: &AgentMarker,
     logs: &[JobLog],
-    aeon: AeonPresence,
 ) -> String {
     let failed_job_logs = if logs.is_empty() { String::new() } else { format!("\n\n{}", render_failed_job_logs(logs)) };
-    let mut rendered = fill(
+    fill(
         CI_REPAIR_PROMPT_TEMPLATE,
         &[
-            ("decisions", &render_decisions_section("<issue>")),
+            ("decisions", DECISIONS_SECTION),
             ("agent_marker", &marker.to_string()),
             ("pr_number", &candidate.pr_number.to_string()),
             ("repo", &candidate.repo.to_string()),
@@ -120,9 +104,7 @@ pub(crate) fn assemble_ci_repair_prompt(
             ("run_url", &candidate.run_url),
             ("failed_job_logs", &failed_job_logs),
         ],
-    );
-    append_aeon_instruction(&mut rendered, aeon);
-    rendered
+    )
 }
 
 fn render_failed_job_logs(logs: &[JobLog]) -> String {
@@ -167,9 +149,8 @@ pub(crate) fn assemble_conflict_repair_prompt(
     conflict: &ConflictRepair,
     worktree: &Path,
     marker: &AgentMarker,
-    aeon: AeonPresence,
 ) -> String {
-    let mut rendered = fill(
+    fill(
         CONFLICT_REPAIR_PROMPT_TEMPLATE,
         &[
             ("agent_marker", &marker.to_string()),
@@ -181,15 +162,13 @@ pub(crate) fn assemble_conflict_repair_prompt(
             ("default_branch", &conflict.default_branch),
             ("default_tip", &conflict.default_tip),
         ],
-    );
-    append_aeon_instruction(&mut rendered, aeon);
-    rendered
+    )
 }
 
 /// Assembles the comment handover prompt for `batch`.
 #[must_use]
-pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &Path, aeon: AeonPresence) -> String {
-    let mut rendered = fill(
+pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &Path) -> String {
+    fill(
         COMMENT_HANDOVER_PROMPT_TEMPLATE,
         &[
             ("target", &batch.work.describe()),
@@ -199,9 +178,7 @@ pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &
             ("agent_marker", &batch.work.marker().to_string()),
             ("comments", &format_comment_entries(&batch.comments)),
         ],
-    );
-    append_aeon_instruction(&mut rendered, aeon);
-    rendered
+    )
 }
 
 fn fill_issue_template(template: &str, ctx: &KickoffContext<'_>) -> String {
@@ -211,7 +188,7 @@ fn fill_issue_template(template: &str, ctx: &KickoffContext<'_>) -> String {
         template,
         &[
             ("spec_landing", SPEC_LANDING),
-            ("decisions", &render_decisions_section(issue_arg)),
+            ("decisions", DECISIONS_SECTION),
             ("agent_marker", &AgentMarker::for_issue(ctx.issue_id).to_string()),
             ("issue_id", &issue_id),
             ("issue_arg", issue_arg),
@@ -238,13 +215,6 @@ fn insert_before_issue_description(rendered: &mut String, extras: &[String]) {
     }
 }
 
-fn append_aeon_instruction(rendered: &mut String, aeon: AeonPresence) {
-    if aeon == AeonPresence::Live {
-        rendered.push_str("\n\n");
-        rendered.push_str(AEON_REPORT_INSTRUCTION);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -255,9 +225,9 @@ mod tests {
     use egregore_factory_rules::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
     use super::{
-        AeonPresence, KickoffContext, SPEC_LANDING, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
-        assemble_kickoff_prompt, assemble_spec_prompt, render_decisions_section, render_reporting_section,
-        render_review_passes_section, render_spec_section,
+        DECISIONS_SECTION, KickoffContext, SPEC_LANDING, assemble_comment_handover_prompt,
+        assemble_conflict_repair_prompt, assemble_kickoff_prompt, assemble_spec_prompt, render_review_passes_section,
+        render_spec_section,
     };
 
     /// Issue #12 of `acme/factory`, titled "Add a flag".
@@ -271,7 +241,7 @@ mod tests {
     }
 
     impl Issue {
-        /// Returns the kickoff of this issue in a worktree off `trunk`, with no aeon, review passes, or spec.
+        /// Returns the kickoff of this issue in a worktree off `trunk`, with no review passes or spec.
         fn kickoff<'a>(&'a self, description: &'a str) -> KickoffContext<'a> {
             KickoffContext {
                 repo: &self.repo,
@@ -281,9 +251,9 @@ mod tests {
                 worktree: Path::new("/work/acme-12"),
                 branch: "egregore/12-flag",
                 default_branch: "trunk",
-                aeon: AeonPresence::Absent,
                 review_passes: &[],
                 spec_ref: None,
+                denial: None,
             }
         }
     }
@@ -291,15 +261,13 @@ mod tests {
     #[test]
     fn named_dispatch_sections_render_without_unfilled_placeholders() {
         // Execute
-        let decisions = render_decisions_section("42");
         let spec = render_spec_section("spec-1 rev 1", "1. Step one.");
         let passes = render_review_passes_section("main", &["/simplify".to_owned(), "/code-review".to_owned()]);
-        let reporting = render_reporting_section();
 
         // Assert
-        assert!(decisions.starts_with("## Decisions"), "{decisions}");
-        assert!(decisions.contains("egregore board post --parent-ref 42"), "{decisions}");
-        assert!(!decisions.contains("{{"), "{decisions}");
+        assert!(DECISIONS_SECTION.contains("egregore divine ask"), "{DECISIONS_SECTION}");
+        assert!(DECISIONS_SECTION.contains("egregore divine approval --file"), "{DECISIONS_SECTION}");
+        assert!(!DECISIONS_SECTION.contains("{{"), "{DECISIONS_SECTION}");
 
         assert!(spec.starts_with("## Spec"), "{spec}");
         assert!(spec.contains("`spec-1 rev 1`"), "{spec}");
@@ -311,12 +279,7 @@ mod tests {
         assert!(passes.contains("- `/simplify`\n- `/code-review`"), "{passes}");
         assert!(!passes.contains("{{"), "{passes}");
 
-        assert!(reporting.starts_with("## Reporting"), "{reporting}");
-        assert!(reporting.contains("Mention `@aeon`"), "{reporting}");
-        assert!(!reporting.contains("{{"), "{reporting}");
-
         assert!(SPEC_LANDING.contains("egregore.db"), "{SPEC_LANDING}");
-        assert!(SPEC_LANDING.contains("spec_draft"), "{SPEC_LANDING}");
         assert!(!SPEC_LANDING.contains("{{"), "{SPEC_LANDING}");
     }
 
@@ -435,7 +398,7 @@ mod tests {
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
-        let ask = prompt.find("To ask a blocking question, run `egregore board post").expect("ask syntax");
+        let ask = prompt.find("To ask a question, run `egregore divine ask").expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("Decisions are local to this issue and do not carry over across issues."), "{prompt}");
         assert!(prompt.contains("rather than recording them in the ledger"), "{prompt}");
@@ -443,7 +406,7 @@ mod tests {
         assert!(prompt.contains("genuine product or behavioral ambiguity"), "{prompt}");
         assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
         assert!(prompt.contains("so review triage holds it for the maintainer"), "{prompt}");
-        assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
+        assert!(prompt.contains("Finish any unrelated part of the work, then end your turn."), "{prompt}");
         assert!(!prompt.contains("ask about every decision"), "{prompt}");
         assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
@@ -487,21 +450,22 @@ mod tests {
     }
 
     #[test]
-    fn kickoff_and_spec_prompts_carry_report_line_only_when_aeon_is_live_and_include_review_passes() {
+    fn the_kickoff_prompt_lists_the_review_passes_it_is_given_and_no_prompt_mentions_an_agent() {
+        // Setup
         let issue = issue();
         let passes = ["/simplify".to_owned(), "/code-review xhigh".to_owned()];
-        let live = KickoffContext { aeon: AeonPresence::Live, review_passes: &passes, ..issue.kickoff("Add flag.") };
         let quiet = issue.kickoff("Add flag.");
+        let with_passes = KickoffContext { review_passes: &passes, ..issue.kickoff("Add flag.") };
 
-        let (impl_live, spec_live) = (assemble_kickoff_prompt(&live), assemble_spec_prompt(&live));
-        let (impl_quiet, spec_quiet) = (assemble_kickoff_prompt(&quiet), assemble_spec_prompt(&quiet));
+        // Execute
+        let prompts = [&with_passes, &quiet].map(assemble_kickoff_prompt);
+        let spec = assemble_spec_prompt(&quiet);
 
-        assert!(impl_live.contains("Mention `@aeon`"), "{impl_live}");
-        assert!(impl_live.contains("## Review passes"), "{impl_live}");
-        assert!(spec_live.contains("Mention `@aeon`"), "{spec_live}");
-        assert!(!impl_quiet.contains("Mention `@aeon`"), "{impl_quiet}");
-        assert!(!impl_quiet.contains("## Review passes"), "{impl_quiet}");
-        assert!(!spec_quiet.contains("Mention `@aeon`"), "{spec_quiet}");
+        // Assert
+        assert!(prompts[0].contains("## Review passes"), "{}", prompts[0]);
+        assert!(!prompts[1].contains("## Review passes"), "{}", prompts[1]);
+        assert!(!prompts[0].contains("`@") && !spec.contains("`@"), "no prompt mentions an agent");
+        assert!(spec.contains("only once the spec is approved"), "{spec}");
     }
 
     #[test]
@@ -579,8 +543,7 @@ mod tests {
         };
         let marker = AgentMarker::for_issue(&IssueId::GitHub(7));
 
-        let prompt =
-            assemble_conflict_repair_prompt(&conflict, Path::new("/wt/issue-7"), &marker, AeonPresence::Absent);
+        let prompt = assemble_conflict_repair_prompt(&conflict, Path::new("/wt/issue-7"), &marker);
 
         assert!(prompt.starts_with("# Resolve Conflicts on PR #7 (acme/app)"), "{prompt}");
         assert!(prompt.contains("You are in `/wt/issue-7` on branch `egregore/issue-7` (`sha-7`)."), "{prompt}");
@@ -611,7 +574,7 @@ mod tests {
             fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
         };
 
-        let prompt = assemble_comment_handover_prompt(&batch, Path::new("/wt/pr-12"), AeonPresence::Absent);
+        let prompt = assemble_comment_handover_prompt(&batch, Path::new("/wt/pr-12"));
 
         assert!(prompt.starts_with("# Answer comments on pull request #12 (acme/app)"), "{prompt}");
         assert!(prompt.contains("You are in `/wt/pr-12` on branch `fix/typo`."), "{prompt}");

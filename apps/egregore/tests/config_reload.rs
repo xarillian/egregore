@@ -17,8 +17,8 @@ use processes::{serving_strata, signal, wait_for_exit, wait_until};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// A daemon polling every second in a home of its own, with a fake `hc` that lists no terminals. Dropping it kills the
-/// daemon and removes the home.
+/// A daemon polling every second in a home of its own, with a fake `hc` that lists no terminals and counts how often it
+/// was asked. Dropping it kills the daemon and removes the home.
 struct Daemon {
     home: PathBuf,
     process: Option<Child>,
@@ -28,7 +28,12 @@ impl Daemon {
     fn new() -> io::Result<Self> {
         let home = temp_socket_dir("reload");
         fs::create_dir_all(home.join(".run"))?;
-        write_executable(&home.join("bin/hc"), "#!/bin/sh\nif [ \"$1\" = ls ]; then echo '{\"terminals\":[]}'; fi\n")?;
+        let listed = home.join("ls.calls");
+        let hc = format!(
+            "#!/bin/sh\nif [ \"$1\" = ls ]; then echo ls >> '{}'; echo '{{\"terminals\":[]}}'; fi\n",
+            listed.display()
+        );
+        write_executable(&home.join("bin/hc"), &hc)?;
         Ok(Self { home, process: None })
     }
 
@@ -43,7 +48,7 @@ impl Daemon {
         self.home.join("config.toml")
     }
 
-    /// Starts the daemon on `config` and waits for its first pass to end.
+    /// Starts the daemon on `config` and waits until it lists terminals, which it does once its sockets answer.
     fn start(&mut self, config: &str) -> io::Result<()> {
         self.write(config)?;
         let process = isolated::egregore(&self.home)
@@ -62,7 +67,17 @@ impl Daemon {
             .stderr(Stdio::null())
             .spawn()?;
         self.process = Some(process);
-        self.wait_for_lines("Pass complete", 1)
+        self.wait_for_listings(1)
+    }
+
+    /// Returns how often the daemon listed terminals, which every pass does.
+    fn listings(&self) -> usize {
+        fs::read_to_string(self.home.join("ls.calls")).map_or(0, |calls| calls.lines().count())
+    }
+
+    fn wait_for_listings(&self, count: usize) -> io::Result<()> {
+        let listed = wait_until(PATIENCE, || self.listings() >= count);
+        listed.then_some(()).ok_or_else(|| io::Error::other(format!("the daemon listed no terminals {count} times")))
     }
 
     fn lines(&self, text: &str) -> usize {
@@ -113,11 +128,10 @@ fn a_running_daemon_applies_an_edited_config_and_refuses_a_broken_one_once() -> 
     // Execute
     daemon.write(&format!("[projects.\"acme/billing\"]\npath = \"{}\"\n", billing.display()))?;
     daemon.wait_for_lines("Reloaded the machine config from ", 1)?;
-    daemon.wait_for_lines("Pass started, polling acme/billing", 1)?;
+    daemon.wait_for_lines("[billing]", 1)?;
     daemon.write("[projects\n")?;
     daemon.wait_for_lines("Kept the last valid machine config, because ", 1)?;
-    let refused_after = daemon.lines("Pass started, polling acme/billing");
-    daemon.wait_for_lines("Pass started, polling acme/billing", refused_after + 3)?;
+    daemon.wait_for_listings(daemon.listings() + 3)?;
 
     // Assert
     assert_eq!(daemon.lines("Reloaded the machine config from "), 1);
