@@ -1,35 +1,95 @@
-//! `egregore update` replaces the running binary with a build of the head of `main`.
+//! `egregore update` replaces the installed binaries with a build of the head of `main`.
 
 use std::env;
+use std::fs::{self, DirBuilder};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 
 use egregore_factory_rules::error::{Error, Result};
 
 const REPOSITORY: &str = "https://github.com/xarillian/egregore";
 const MAIN: &str = "refs/heads/main";
+const EGREGORE: &str = "egregore";
+const ONEIRONAUTICS: &str = "oneironautics";
 
 /// Names the commit this binary was built from, or `unknown` when its source was not a git checkout.
 const BUILD_COMMIT: &str = env!("EGREGORE_COMMIT");
 
-/// Builds the head of `main` and installs it over the running binary, unless the binary already is that commit.
+/// A package of this repository that is installed, and the commit its binary was built from.
+struct Package {
+    name: &'static str,
+    commit: String,
+}
+
+/// Builds the head of `main` and installs it over each installed binary that is not already that commit. Every build
+/// finishes before the first install, so a failed build changes no installed binary.
 pub(crate) fn handle_update() -> Result<ExitCode> {
     let binary = env::current_exe()?;
     let root = install_root(&binary)?;
     let head = head_of_main()?;
     let mut out = io::stdout().lock();
-    if head == BUILD_COMMIT {
-        writeln!(out, "egregore {BUILD_COMMIT} is already at the head of main; nothing to build.")?;
+    let mut outdated = Vec::new();
+    for package in installed_packages(&binary) {
+        let Package { name, commit } = &package;
+        if *commit == head {
+            writeln!(out, "{name} {commit} is already at the head of main.")?;
+        } else {
+            writeln!(out, "Updating {name} from {commit} to {head}.")?;
+            outdated.push(package);
+        }
+    }
+    if outdated.is_empty() {
+        writeln!(out, "Nothing to build.")?;
         return Ok(ExitCode::SUCCESS);
     }
-    writeln!(out, "Updating egregore from {BUILD_COMMIT} to {head}.")?;
-    if !install(root, &head)?.success() {
-        writeln!(io::stderr().lock(), "Build failed; {} is still {BUILD_COMMIT}.", binary.display())?;
-        return Ok(ExitCode::FAILURE);
+
+    let scratch = Scratch::create()?;
+    let target = scratch.0.join("target");
+    let staging = scratch.0.join("root");
+    for Package { name, .. } in &outdated {
+        if !install(name, &head, &staging, &target)?.success() {
+            writeln!(io::stderr().lock(), "Could not build {name}; no installed binary changed.")?;
+            return Ok(ExitCode::FAILURE);
+        }
     }
-    writeln!(out, "Replaced {BUILD_COMMIT} with {head} at {}.", binary.display())?;
+    // Cargo finds each package already built in `target`, so these calls only install.
+    for Package { name, commit } in &outdated {
+        if !install(name, &head, root, &target)?.success() {
+            writeln!(io::stderr().lock(), "Could not install {name}; run `egregore update` again to finish.")?;
+            return Ok(ExitCode::FAILURE);
+        }
+        writeln!(out, "Replaced {commit} with {head} at {}.", binary.with_file_name(name).display())?;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns `egregore`, and `oneironautics` when its binary is beside `binary`.
+fn installed_packages(binary: &Path) -> Vec<Package> {
+    let mut packages = vec![Package { name: EGREGORE, commit: BUILD_COMMIT.to_owned() }];
+    let oneironautics = binary.with_file_name(ONEIRONAUTICS);
+    if oneironautics.is_file() {
+        packages.push(Package { name: ONEIRONAUTICS, commit: installed_commit(&oneironautics) });
+    }
+    packages
+}
+
+/// Returns the commit that `binary --version` names, or `unknown` when it cannot run or names none, as a build from
+/// before `oneironautics` recorded its commit does. `unknown` is never the head of `main`.
+fn installed_commit(binary: &Path) -> String {
+    let commit = match Command::new(binary).arg("--version").output() {
+        Ok(output) if output.status.success() => {
+            version_commit(&String::from_utf8_lossy(&output.stdout)).map(str::to_owned)
+        }
+        Ok(_) | Err(_) => None,
+    };
+    commit.unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// Returns the commit in the closing parentheses of a `--version` line.
+fn version_commit(version: &str) -> Option<&str> {
+    version.trim().strip_suffix(')')?.rsplit_once(" (").map(|(_, commit)| commit)
 }
 
 fn install_root(binary: &Path) -> Result<&Path> {
@@ -56,13 +116,39 @@ fn head_of_main() -> Result<String> {
         .ok_or_else(|| Error::Git(format!("{REPOSITORY} has no `main` branch")))
 }
 
-fn install(root: &Path, commit: &str) -> Result<ExitStatus> {
+/// Installs `package` at `commit` into `root/bin`, building in `target`.
+fn install(package: &str, commit: &str, root: &Path, target: &Path) -> Result<ExitStatus> {
     let status = Command::new("cargo")
         .args(["install", "--locked", "--force", "--git", REPOSITORY, "--rev", commit, "--root"])
         .arg(root)
-        .arg("egregore")
+        .arg("--target-dir")
+        .arg(target)
+        .arg(package)
         .status()?;
     Ok(status)
+}
+
+/// The directory one update builds in, removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// Creates the directory, private to this user. It fails when the path exists, so that nobody else can have
+    /// prepared what the build reads.
+    fn create() -> Result<Self> {
+        let path = env::temp_dir().join(format!("egregore-update-{}", std::process::id()));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|err| Error::Validation(format!("cannot create {}: {err}", path.display())))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Best effort: the update's outcome is already decided, and the system clears its temp directory.
+        drop(fs::remove_dir_all(&self.0));
+    }
 }
 
 #[cfg(test)]
@@ -85,5 +171,17 @@ mod tests {
 
         // Assert
         assert!(err.to_string().contains("is not in a `bin` directory"), "{err}");
+    }
+
+    #[test]
+    fn version_commit_is_the_text_in_the_closing_parentheses() {
+        // Setup
+        let versions = ["oneironautics 0.1.0 (abc123)\n", "oneironautics 0.1.0\n", "", "oneironautics)"];
+
+        // Execute
+        let commits = versions.map(version_commit);
+
+        // Assert
+        assert_eq!(commits, [Some("abc123"), None, None, None]);
     }
 }

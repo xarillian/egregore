@@ -112,7 +112,7 @@ enum Commands {
     Tally(commands::tally::TallyArgs),
     /// Generate a digest brief of recent factory activity.
     Brief(commands::brief::BriefArgs),
-    /// Rebuild and install the egregore binary from the source checkout.
+    /// Install the head of `main` over the running binary, and over an `oneironautics` installed beside it.
     Update,
     /// List the hooks agents run (list).
     Hook {
