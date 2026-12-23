@@ -7,19 +7,20 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::decision::choose_decision_model;
-use egregore_factory_rules::error::Result;
+use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TerminalInfo,
 };
-use egregore_factory_rules::strata::StrataModel;
-use egregore_factory_workflows::daemon::OwnedProject;
+use egregore_factory_rules::strata::{StrataModel, strata_model_for};
+use egregore_factory_workflows::daemon::{Applied, OwnedProject};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
 use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
-use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer};
+use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
 
-use crate::credentials::LocalCredentials;
+use crate::commands::daemon::unset_optional_secrets;
+use crate::credentials::{LocalCredentials, secret};
 use crate::interface::mode_choice;
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::ProjectScope;
@@ -110,6 +111,31 @@ impl LiveStrata {
         self.server.started_among(self.entries()?.into_iter().filter(|entry| !named(entry)).collect())
     }
 
+    /// Stops the outgoing servers that `next` cannot start beside: the one of the same model, which shares its marker,
+    /// and the one at the same `base_url`.
+    ///
+    /// # Errors
+    ///
+    /// Returns which server stands in the way when it cannot be stopped, as while agents use it.
+    fn make_way_for(&self, next: &StrataModel, launcher: &dyn HarnessLauncher) -> Result<()> {
+        for old in self.still_outgoing()? {
+            if old.model != next.model && old.base_url != next.base_url {
+                continue;
+            }
+            let standing = match self.server.tend(&old, &launcher.list_terminals()?, Tending::Now)? {
+                Tended::Stopped | Tended::LeftAlone => continue,
+                Tended::InUse(users) => format!("still serves {}", users.join(", ")),
+                Tended::NoStopCommand => "has no stop command, so stop it by hand".to_owned(),
+            };
+            return Err(Error::Config(format!(
+                "strata {}: the server for {} at {}, which left the machine config, {standing}",
+                next.model, old.model, old.base_url
+            )));
+        }
+        // Forget the stopped servers before a launch starts one that shares their marker.
+        self.still_outgoing().map(drop)
+    }
+
     fn set_outgoing(&self, entries: Vec<StrataModel>) {
         *self.outgoing.lock().unwrap_or_else(PoisonError::into_inner) = entries;
     }
@@ -138,11 +164,18 @@ impl LiveLauncher {
         Self { strata }
     }
 
-    fn launch_with(&self, launch: impl FnOnce(&StrataLauncher<'_>) -> Result<LaunchOutcome>) -> Result<LaunchOutcome> {
-        // Forget stopped servers first, because the launch may start one for the same model.
-        self.strata.still_outgoing()?;
+    fn launch_with(
+        &self,
+        harness: &str,
+        model: &str,
+        launch: impl FnOnce(&StrataLauncher<'_>) -> Result<LaunchOutcome>,
+    ) -> Result<LaunchOutcome> {
         let machine = self.strata.machine.current();
-        launch(&StrataLauncher::new(&machine.herdr, machine.config.strata.clone(), self.strata.server.clone()))
+        let entries = &machine.config.strata;
+        if let Some(entry) = strata_model_for(entries, harness, model) {
+            self.strata.make_way_for(entry, &machine.herdr)?;
+        }
+        launch(&StrataLauncher::new(&machine.herdr, entries.clone(), self.strata.server.clone()))
     }
 }
 
@@ -152,11 +185,11 @@ impl HarnessLauncher for LiveLauncher {
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
-        self.launch_with(|launcher| launcher.launch(spec))
+        self.launch_with(&spec.harness, &spec.model, |launcher| launcher.launch(spec))
     }
 
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
-        self.launch_with(|launcher| launcher.launch_aeon(spec))
+        self.launch_with(&spec.harness, &spec.model, |launcher| launcher.launch_aeon(spec))
     }
 
     fn send(&self, address: &str, text: &str) -> Result<()> {
@@ -186,14 +219,15 @@ pub(crate) struct LiveMachine {
 }
 
 impl LiveMachine {
-    /// Builds what `config` needs and then puts all of it in force, returning its projects. A project in `running` keeps
+    /// Builds what `config` needs and then puts all of it in force. A project in `running` keeps
     /// the manifest it runs by, which the roster reloads on its own.
     ///
     /// # Errors
     ///
     /// Returns why the config cannot be applied, having changed nothing.
-    pub(crate) fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Vec<OwnedProject>> {
+    pub(crate) fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
         let loaded = reload_projects(config, &self.scope, running)?;
+        let warnings = unset_optional_secrets(config, &loaded, secret);
         let projects = connect_projects(loaded, config, self.ledger_path.as_deref())?;
         let credentials = LocalCredentials::for_machine(Some(config))?;
         let machine = self.builder.build(config)?;
@@ -209,7 +243,7 @@ impl LiveMachine {
             // An interface that already closed has nothing left to redraw.
             drop(interface.send(Update::Mode(mode_choice(config))));
         }
-        Ok(projects)
+        Ok(Applied { projects, warnings })
     }
 
     /// Rebuilds a project whose manifest changed.
@@ -230,6 +264,7 @@ impl LiveMachine {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{self, Receiver};
@@ -237,11 +272,17 @@ mod tests {
 
     use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::daemon::world::MODEL_LABEL;
+    use egregore_factory_rules::error::{Error, Result};
+    use egregore_factory_rules::ports::{
+        AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalActivity, TerminalInfo,
+    };
     use egregore_factory_rules::strata::StrataModel;
     use egregore_interface::{ModeChoice, Update};
     use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets};
     use egregore_swarm_runtime::sandbox::SandboxHost;
     use egregore_swarm_runtime::strata::{StrataEntries as _, StrataServer};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
     use egregore_test_support::temp_socket_dir;
 
     use super::{Live, LiveMachine, LiveStrata, MachineBuilder};
@@ -331,7 +372,11 @@ mod tests {
     }
 
     fn strata(served: &str, port: u16) -> String {
-        format!("[strata.\"local/{served}\"]\nserve = [\"true\"]\nbase_url = \"http://127.0.0.1:{port}\"\n")
+        strata_at(served, &format!("http://127.0.0.1:{port}"))
+    }
+
+    fn strata_at(served: &str, base_url: &str) -> String {
+        format!("[strata.\"local/{served}\"]\nserve = [\"true\"]\nbase_url = \"{base_url}\"\n")
     }
 
     fn entry(served: &str, port: u16) -> (String, String) {
@@ -445,5 +490,131 @@ mod tests {
 
         // Assert
         assert_eq!(fixture.tended(), [entry("qwen", 1)]);
+    }
+
+    #[test]
+    fn a_running_server_whose_entry_stayed_keeps_its_place_among_the_configured_entries() {
+        // Setup
+        let fixture = Fixture::started_on(&format!("{}{}", strata("first", 1), strata("running", 2)));
+        fixture.mark_started("running");
+
+        // Execute
+        fixture.apply(&format!("{}{}{}", strata("first", 1), strata("running", 2), strata("new", 3)));
+
+        // Assert
+        assert_eq!(fixture.tended(), [entry("first", 1), entry("running", 2), entry("new", 3)]);
+    }
+
+    #[test]
+    fn an_applied_config_warns_about_a_feature_whose_secret_is_missing() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let digest = parsed("[digest]\nenabled = true\nto = \"me@example.com\"\nfrom = \"egregore@example.com\"\n");
+
+        // Execute
+        let applied = fixture.live.apply(&digest, &[]).expect("applied");
+
+        // Assert
+        assert_eq!(applied.warnings.len(), 1, "{:?}", applied.warnings);
+        assert!(applied.warnings[0].contains("RESEND_API_KEY"), "{:?}", applied.warnings);
+    }
+
+    /// Lists one terminal whose agent runs on `model`.
+    #[derive(Debug)]
+    struct OneAgentOn(&'static str);
+
+    impl HarnessLauncher for OneAgentOn {
+        fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
+            Ok(vec![TerminalInfo {
+                address: "t7".to_owned(),
+                name: None,
+                cwd: PathBuf::from("/tmp"),
+                status_state: "working".to_owned(),
+                labels: BTreeMap::from([(MODEL_LABEL.to_owned(), self.0.to_owned())]),
+                activity: TerminalActivity::default(),
+            }])
+        }
+
+        fn launch(&self, _: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+            Err(Error::Config("not launched here".to_owned()))
+        }
+
+        fn launch_aeon(&self, _: &AeonLaunchSpec) -> Result<LaunchOutcome> {
+            Err(Error::Config("not launched here".to_owned()))
+        }
+
+        fn send(&self, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn kill_and_remove(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A fixture whose `local/old` server runs at the returned URL after its entry left the config, stopped by `stop`.
+    fn left_running(stop: &str) -> (Fixture, MockHttpServer) {
+        let server =
+            MockHttpServer::with_handler(|_| MockResponse::json(200, r#"{"data":[{"id":"old"}]}"#)).expect("server");
+        let fixture = Fixture::started_on(&format!("{}{stop}\n", strata_at("old", &server.base_url())));
+        fixture.mark_started("old");
+        fixture.apply("");
+        (fixture, server)
+    }
+
+    fn configured(config: &str) -> StrataModel {
+        parsed(config).strata.into_iter().next().expect("one entry")
+    }
+
+    #[test]
+    fn a_launch_stops_the_idle_server_that_holds_its_model_or_its_url() {
+        // Setup
+        let moved = left_running("stop = [\"true\"]");
+        let replaced = left_running("stop = [\"true\"]");
+        let successors = [configured(&strata("old", 1)), configured(&strata_at("new", &replaced.1.base_url()))];
+
+        // Execute
+        let cleared = [(&moved.0, &successors[0]), (&replaced.0, &successors[1])]
+            .map(|(fixture, next)| fixture.live.strata.make_way_for(next, &OneAgentOn("local/other")));
+
+        // Assert
+        assert!(cleared.iter().all(Result::is_ok), "{cleared:?}");
+        assert!(moved.0.tended().is_empty() && replaced.0.tended().is_empty());
+        assert!(!moved.0.marker("old").exists() && !replaced.0.marker("old").exists());
+    }
+
+    #[test]
+    fn a_launch_is_refused_while_the_server_in_its_way_cannot_be_stopped() {
+        // Setup
+        let used = left_running("stop = [\"true\"]");
+        let unstoppable = left_running("");
+        let moved = configured(&strata("old", 1));
+
+        // Execute
+        let while_used = used.0.live.strata.make_way_for(&moved, &OneAgentOn("local/old"));
+        let without_stop = unstoppable.0.live.strata.make_way_for(&moved, &OneAgentOn("local/other"));
+
+        // Assert
+        let reasons = [while_used, without_stop].map(|refused| refused.expect_err("in the way").to_string());
+        assert!(reasons[0].contains("still serves t7"), "{reasons:?}");
+        assert!(reasons[1].contains("stop it by hand"), "{reasons:?}");
+        assert!(used.0.marker("old").exists() && unstoppable.0.marker("old").exists());
+    }
+
+    #[test]
+    fn a_launch_leaves_an_outgoing_server_that_is_not_in_its_way() {
+        // Setup
+        let (fixture, server) = left_running("stop = [\"true\"]");
+
+        // Execute
+        let cleared = fixture.live.strata.make_way_for(&configured(&strata("new", 1)), &OneAgentOn("local/other"));
+
+        // Assert
+        assert!(cleared.is_ok(), "{cleared:?}");
+        assert_eq!(fixture.tended(), [("local/old".to_owned(), server.base_url())]);
     }
 }

@@ -89,7 +89,9 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
     match event {
         DaemonEvent::PullRequestMerged { .. } => ("merged", LogTone::Plain),
         DaemonEvent::StartupStep { .. } => ("started", LogTone::Quiet),
-        DaemonEvent::StartupWarning { .. } | DaemonEvent::UnknownAgentState { .. } => ("warning", LogTone::Warning),
+        DaemonEvent::StartupWarning { .. }
+        | DaemonEvent::UnknownAgentState { .. }
+        | DaemonEvent::MachineConfigWarning { .. } => ("warning", LogTone::Warning),
         DaemonEvent::PrOpened { .. } => ("opened", LogTone::Plain),
         DaemonEvent::AgentLaunched { .. }
         | DaemonEvent::RepairLaunched { .. }

@@ -535,7 +535,7 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 /// Returns a warning for each secret a configured feature needs but cannot get, naming what goes without it. These
 /// secrets are optional. The daemon runs without them, so the operator sets only the ones their machine uses.
-fn unset_optional_secrets(
+pub(crate) fn unset_optional_secrets(
     daemon_cfg: &DaemonConfig,
     projects: &[LoadedProject],
     look_up: impl Fn(Secret) -> Result<Option<String>>,

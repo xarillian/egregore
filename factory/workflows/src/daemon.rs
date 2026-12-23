@@ -39,7 +39,7 @@ pub use controller::{ControllerOptions, FactoryController};
 use mirror::ObservedPass;
 pub use mirror::{InMemoryMirrorStore, ReadPolicy, observe_world};
 pub use roster::{
-    ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster,
+    Applied, ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster,
 };
 
 /// Managed repository handle passed into [`run_pass`].

@@ -284,6 +284,7 @@ impl DaemonEvent<'_> {
             Self::ManifestRefused { repo, manifest, error } => {
                 format!("Kept the last valid manifest of {repo}, because {} is not valid: {error}", manifest.display())
             }
+            Self::MachineConfigWarning { warning } => format!("The reloaded machine config needs attention: {warning}"),
             Self::MachineConfigReloaded { config } => {
                 format!("Reloaded the machine config from {}.", config.display())
             }

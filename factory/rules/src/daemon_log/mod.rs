@@ -402,6 +402,10 @@ pub enum DaemonEvent<'a> {
     MachineConfigReloaded {
         config: &'a Path,
     },
+    /// A changed machine config is in force, but something it turns on cannot work.
+    MachineConfigWarning {
+        warning: &'a str,
+    },
     /// The machine config changed to one that does not load or cannot be put in force, so the daemon keeps running by
     /// the last valid one.
     MachineConfigRefused {

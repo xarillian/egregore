@@ -3,7 +3,10 @@
 //! a restart.
 
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
@@ -132,9 +135,23 @@ impl ManifestRoster<'_> {
     }
 }
 
-/// Builds what a changed machine config needs and puts it in force, returning its projects, or changes nothing and
-/// returns why the config cannot be applied. It receives the config and the projects running now.
-pub type ApplyMachine<'a> = &'a dyn Fn(&DaemonConfig, &[&OwnedProject]) -> Result<Vec<OwnedProject>>;
+/// What a machine config that was just put in force runs over.
+#[derive(Debug, Default)]
+pub struct Applied {
+    pub projects: Vec<OwnedProject>,
+    /// What the config turns on that cannot work, such as a feature whose secret is missing.
+    pub warnings: Vec<String>,
+}
+
+/// Builds what a changed machine config needs and puts it in force, or changes nothing and returns why the config cannot
+/// be applied. It receives the config and the projects running now.
+pub type ApplyMachine<'a> = &'a dyn Fn(&DaemonConfig, &[&OwnedProject]) -> Result<Applied>;
+
+/// How long a changed machine config must stay the same before it counts as saved.
+const SETTLE: Duration = Duration::from_millis(100);
+
+/// How often a machine config that keeps changing is read before the daemon leaves it for the next pass.
+const SETTLE_READS: usize = 20;
 
 /// The machine config at a path, applied as a whole whenever it changes between passes, and the projects it lists,
 /// rebuilt whenever a manifest changes.
@@ -166,23 +183,50 @@ impl<'a> MachineRoster<'a> {
     fn reload_machine(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
         let reread = self.reread();
         let refused = |error: &Error| record(&DaemonEvent::MachineConfigRefused { config: &self.path, error });
-        if let Some((config, projects)) = self.refusal.settle(reread, refused) {
+        if let Some((config, applied)) = self.refusal.settle(reread, refused) {
             self.config = config;
-            self.projects.replace(projects);
+            self.projects.replace(applied.projects);
             record(&DaemonEvent::MachineConfigReloaded { config: &self.path });
+            for warning in &applied.warnings {
+                record(&DaemonEvent::MachineConfigWarning { warning });
+            }
         }
     }
 
-    /// Returns a changed config with its projects once it is in force, or `None` while the file still reads as the
+    /// Returns a changed config with what it runs over once it is in force, or `None` while the file still reads as the
     /// running one.
-    fn reread(&self) -> Result<Option<(DaemonConfig, Vec<OwnedProject>)>> {
+    fn reread(&self) -> Result<Option<(DaemonConfig, Applied)>> {
+        if self.reads_as_running() {
+            return Ok(None);
+        }
+        // An editor may truncate the file before it writes it, and an empty config is valid.
+        wait_until_saved(&self.path)?;
         let config = DaemonConfig::load(&self.path)?;
         if config == self.config {
             return Ok(None);
         }
-        let projects = (self.apply)(&config, &self.projects.projects())?;
-        Ok(Some((config, projects)))
+        let applied = (self.apply)(&config, &self.projects.projects())?;
+        Ok(Some((config, applied)))
     }
+
+    fn reads_as_running(&self) -> bool {
+        DaemonConfig::load(&self.path).is_ok_and(|config| config == self.config)
+    }
+}
+
+/// Waits until two reads of `path` in a row agree.
+fn wait_until_saved(path: &Path) -> Result<()> {
+    let unreadable = |err| Error::Config(format!("failed to read {}: {err}", path.display()));
+    let mut before = fs::read(path).map_err(unreadable)?;
+    for _ in 0..SETTLE_READS {
+        thread::sleep(SETTLE);
+        let now = fs::read(path).map_err(unreadable)?;
+        if now == before {
+            return Ok(());
+        }
+        before = now;
+    }
+    Err(Error::Config("the file keeps changing while the daemon reads it".to_owned()))
 }
 
 impl ProjectRoster for MachineRoster<'_> {
@@ -262,6 +306,8 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::thread;
+    use std::time::Duration;
 
     use egregore_factory_forge::github::GitHubAdapter;
     use egregore_factory_rules::config::ProjectConfig;
@@ -270,7 +316,7 @@ mod tests {
     use egregore_factory_rules::ports::RepoId;
     use egregore_test_support::temp_socket_dir;
 
-    use super::{MachineRoster, ManifestRoster, OwnedProject, ProjectRoster as _};
+    use super::{Applied, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster as _};
 
     const STARTED_WITH: &str = "poll_interval_secs = 60\n";
 
@@ -281,12 +327,18 @@ mod tests {
         broken: RefCell<Option<&'static str>>,
         /// The interval of each config the hook received, and the projects then running.
         applied: RefCell<Vec<(u64, Vec<String>)>>,
+        /// What the hook warns about in every config it accepts.
+        warnings: Vec<String>,
     }
 
     impl Machine {
         fn new() -> Self {
-            let machine =
-                Self { dir: temp_socket_dir("roster"), broken: RefCell::default(), applied: RefCell::default() };
+            let machine = Self {
+                dir: temp_socket_dir("roster"),
+                broken: RefCell::default(),
+                applied: RefCell::default(),
+                warnings: Vec::new(),
+            };
             fs::create_dir_all(machine.dir.join(".agents")).expect("scratch");
             machine.write_manifest("default_branch = \"main\"\n");
             machine.write(STARTED_WITH);
@@ -311,12 +363,15 @@ mod tests {
                 .expect("project")
         }
 
-        fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Vec<OwnedProject>> {
+        fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
             let running = running.iter().map(|project| project.repo.to_string()).collect();
             self.applied.borrow_mut().push((config.poll_interval_secs, running));
             match *self.broken.borrow() {
                 Some(reason) => Err(Error::Config(reason.to_owned())),
-                None => Ok(config.projects.iter().map(|entry| self.project(&entry.repo)).collect()),
+                None => Ok(Applied {
+                    projects: config.projects.iter().map(|entry| self.project(&entry.repo)).collect(),
+                    warnings: self.warnings.clone(),
+                }),
             }
         }
 
@@ -395,6 +450,43 @@ mod tests {
         assert_eq!(logged, [vec![machine.reloaded()], Vec::new()]);
         assert_eq!((interval, repos), (90, vec!["acme/web".to_owned()]));
         assert_eq!(*machine.applied.borrow(), [(90, vec!["acme/app".to_owned()])]);
+    }
+
+    #[test]
+    fn a_file_caught_halfway_through_a_save_is_applied_as_it_ends_up() {
+        // Setup
+        let machine = Machine::new();
+        let path = machine.config_path();
+        let truncate_then_write = || {
+            machine.write("");
+            let path = path.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                fs::write(path, "poll_interval_secs = 90\n").expect("finish the save");
+            });
+        };
+
+        // Execute
+        let (logged, interval, _) = machine.reloads(&[&truncate_then_write]);
+
+        // Assert
+        assert_eq!(logged, [vec![machine.reloaded()]]);
+        assert_eq!(interval, 90);
+        assert_eq!(machine.applied.borrow().len(), 1);
+    }
+
+    #[test]
+    fn what_an_applied_config_cannot_do_is_logged_after_its_reload() {
+        // Setup
+        let mut machine = Machine::new();
+        machine.warnings.push("no digest is emailed".to_owned());
+
+        // Execute
+        let (logged, _, _) = machine.reloads(&[&|| machine.write("poll_interval_secs = 90\n"), &|| {}]);
+
+        // Assert
+        let warning = "The reloaded machine config needs attention: no digest is emailed".to_owned();
+        assert_eq!(logged, [vec![machine.reloaded(), warning], Vec::new()]);
     }
 
     #[test]
