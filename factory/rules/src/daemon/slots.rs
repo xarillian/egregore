@@ -33,7 +33,6 @@ pub struct SlotCount {
     planned: usize,
 }
 
-/// Whether a slot goes to an agent that runs now or to an issue the dispatch forecast plans to launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SlotClaim {
     Held,
@@ -59,7 +58,7 @@ impl SlotCount {
     }
 }
 
-/// Use of a full pool: slots agents hold and slots planned for other issues, out of its limit.
+/// Slot use of a pool that has no free slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotUse {
     pub held: usize,

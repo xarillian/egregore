@@ -41,7 +41,6 @@ enum Applied {
     Done,
     Duplicate,
     RateLimited,
-    /// Issue triage sent the issue back, which frees the slot planned for it.
     SentBack,
     /// The forge refused a write because the branch moved, so the effect's key stays unrecorded for a later pass.
     Deferred,

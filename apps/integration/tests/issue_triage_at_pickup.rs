@@ -167,7 +167,6 @@ fn issue_node(position: usize, number: u64, body: &str) -> serde_json::Value {
     })
 }
 
-/// Returns the number of the issue a GraphQL request asks for.
 fn requested_issue(req: &RecordedRequest) -> Option<u64> {
     serde_json::from_str::<serde_json::Value>(&req.body).ok()?["variables"]["number"].as_u64()
 }
