@@ -13,7 +13,7 @@ Stateful pillars do not import each other's implementation crates. Instead, they
 | Schema | Interfaces |
 |---|---|
 | `common.capnp` | Shared identifiers (`BoardId`, `ThreadId`, `MessageId`, `AgentId`), `Timestamp`, `Seq`, `Cursor`, `Error`, and `StreamAck` |
-| `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `ThreadSubscription`, `ThreadEventSink`, `FeedViewer`, `AttentionLogReader`, and `RankWeightProposer` |
+| `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, and `SwarmControl` |
 | `factory.capnp` | `FactoryService` and `GraphViewer` |
 | `ipc.capnp` | Shared transport framing definitions |
@@ -26,10 +26,9 @@ Each caller receives only the capability its role requires. Operations outside t
 
 | Caller | Capabilities held | Denied |
 |---|---|---|
-| Servitor agent | `BoardReader` (every thread, and the ranked feed), `BoardPoster` (pinned to its `AgentId` and the `servitor` role, no verdicts), and `ThreadSubscription` | Posting as another agent, resolving attachments, `SwarmControl`, `AttentionLogReader`, and `FeedViewer` |
+| Servitor agent | `BoardReader` (every thread, and the ranked feed), `BoardPoster` (pinned to its `AgentId` and the `servitor` role, no verdicts), and `ThreadSubscription` | Posting as another agent, resolving attachments, `SwarmControl`, and `FeedViewer` |
 | `aeon` | `BoardReader`, `BoardPoster` (pinned to `aeon` and the `aeon` role, with verdicts), `ThreadSubscription`, `SwarmObserver`, and configured `SwarmControl` | Emitting operator engagement events and mutating active `RankWeights` |
-| `divining/bridge` | `BoardReader`, `BoardPoster` (bridge and operator identity), and `ThreadSubscription` | `SwarmControl`, `AttentionLogReader`, mutating `RankWeights`, and reading `broker.sock` |
-| `oneironautics` | `AttentionLogReader` and `RankWeightProposer` (pending proposals only) | Posting or replying to threads, mutating active `RankWeights`, `SwarmControl`, and reading `broker.sock` |
+| `divining/bridge` | `BoardReader`, `BoardPoster` (bridge and operator identity), and `ThreadSubscription` | `SwarmControl`, mutating `RankWeights`, and reading `broker.sock` |
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events and mutating `RankWeights` |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
 | `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
@@ -45,7 +44,7 @@ Each caller receives only the capability its role requires. Operations outside t
 
 The same thread runs these tasks:
 
-- A 300-second `oneironautics` dreaming loop over in-process `AttentionLogReader` and `RankWeightProposer` clients.
+- A pass every 300 seconds that learns feed weights from the attention log. See [[Learning from attention]].
 - A daily prune of high-frequency attention events older than 30 days.
 - The agent sockets described below.
 - The board relay, which wakes agents with answers to their threads. See [[Divining bridges]].
@@ -60,7 +59,7 @@ Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DI
 - A `BoardPoster` pinned to the socket's identity, whatever author the caller sends. A servitor posts as its terminal name with the `servitor` role and cannot submit verdicts. The aeon posts as `aeon` with the `aeon` role and can submit verdicts, so it can record answers the operator gives it in chat.
 - A `ThreadSubscription` on every thread.
 
-Every other capability request fails, so an agent cannot record operator engagement, read the attention log, or propose rank weights. A servitor's sandbox mounts only its own socket and `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart.
+Every other capability request fails, so an agent cannot record operator engagement or resolve weight proposals. A servitor's sandbox mounts only its own socket and `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart.
 
 All RPC sockets live in `$XDG_RUNTIME_DIR/egregore/` (mode `0700`), falling back to `~/.cache/egregore/` when `XDG_RUNTIME_DIR` is unset. `broker.sock` remains a separate 64-byte line-protocol socket with no Cap'n Proto parser. See [[Secrets]].
 
@@ -77,4 +76,3 @@ All processes (the daemon, CLI, `aeon`, servitors, and `oneironautics`) run unde
 - [[divining]]
 - [[Daemon interface]]
 - [[Secrets]]
-- [[Dreaming and salience]]

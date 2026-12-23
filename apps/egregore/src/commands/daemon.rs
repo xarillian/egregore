@@ -303,15 +303,7 @@ fn run_foreground(
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
-    let memory_db = oneironautics::log::default_db_path().ok();
-    let rpc_host = DaemonRpcHost::start(
-        &db_path,
-        memory_db.as_deref(),
-        bridge,
-        swarm_handle,
-        graph_registry.clone(),
-        &shared_log,
-    )?;
+    let rpc_host = DaemonRpcHost::start(&db_path, bridge, swarm_handle, graph_registry.clone(), &shared_log)?;
     startup.finish("ledger", &db_path.display().to_string())?;
     let worktrees = LocalWorktreeManager;
     let aeon_place = match face {
@@ -331,7 +323,7 @@ fn run_foreground(
     let own_egregore = env::current_exe()?;
     sandbox_host.read_only.push(own_egregore.clone());
     // Servitors keep the same memory as the daemon and every other session.
-    if let Some(memory_dir) = memory_db.as_deref().and_then(Path::parent) {
+    if let Some(memory_dir) = oneironautics::log::default_db_path().ok().as_deref().and_then(Path::parent) {
         sandbox_host.writable.push(memory_dir.to_path_buf());
     }
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?

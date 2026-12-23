@@ -10,8 +10,9 @@ use crate::error::{Error, Result};
 /// Version of the schema below, recorded in `schema_migrations`.
 const SCHEMA_VERSION: i64 = 4;
 
-/// What versions before 4 held besides the log: notes any agent could write, the bookkeeping that ranked them, and
-/// vectors from a retired embedder. The `thinking` events go too, because no agent searches for them.
+/// What versions before 4 held besides the log: notes any agent could write, the bookkeeping that ranked them,
+/// vectors from a retired embedder, and a copy of the board's attention log. The `thinking` events go too, because no
+/// agent searches for them.
 const DROP_RETIRED: &str = r"
 DROP TABLE IF EXISTS facts_fts;
 DROP TABLE IF EXISTS facts;
@@ -26,6 +27,10 @@ DROP TABLE IF EXISTS reads;
 DROP TABLE IF EXISTS note_sources;
 DROP TABLE IF EXISTS notes_fts;
 DROP TABLE IF EXISTS notes;
+DROP TABLE IF EXISTS attention_events;
+DROP TABLE IF EXISTS attention_threads;
+DROP TABLE IF EXISTS salience_signals;
+DROP TABLE IF EXISTS dream_runs;
 DELETE FROM events WHERE kind = 'thinking';
 ";
 
@@ -115,54 +120,6 @@ CREATE TABLE IF NOT EXISTS note_sources (
   event_id INTEGER NOT NULL REFERENCES events(id),
   PRIMARY KEY (note_id, event_id)
 );
-CREATE TABLE IF NOT EXISTS attention_events (
-  seq INTEGER PRIMARY KEY,
-  kind TEXT NOT NULL,
-  thread_id TEXT,
-  board_id TEXT,
-  dwell_ms INTEGER NOT NULL DEFAULT 0,
-  metadata_json TEXT NOT NULL DEFAULT '{}',
-  created_at INTEGER NOT NULL,
-  at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS attention_threads (
-  thread_id TEXT PRIMARY KEY,
-  board_id TEXT NOT NULL,
-  author_id TEXT NOT NULL,
-  author_role TEXT NOT NULL,
-  title TEXT NOT NULL,
-  status TEXT NOT NULL,
-  urgency TEXT NOT NULL,
-  parent_ref TEXT,
-  reply_count INTEGER NOT NULL DEFAULT 0,
-  unresolved_attachments INTEGER NOT NULL DEFAULT 0,
-  last_activity_at INTEGER NOT NULL,
-  fetched_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS salience_signals (
-  dimension TEXT NOT NULL,
-  target TEXT NOT NULL,
-  opens INTEGER NOT NULL DEFAULT 0,
-  replies INTEGER NOT NULL DEFAULT 0,
-  reactions INTEGER NOT NULL DEFAULT 0,
-  skips INTEGER NOT NULL DEFAULT 0,
-  dismissals INTEGER NOT NULL DEFAULT 0,
-  snoozes INTEGER NOT NULL DEFAULT 0,
-  dwell_ms INTEGER NOT NULL DEFAULT 0,
-  impressions INTEGER NOT NULL DEFAULT 0,
-  score REAL NOT NULL,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (dimension, target)
-);
-CREATE TABLE IF NOT EXISTS dream_runs (
-  id INTEGER PRIMARY KEY,
-  ran_at TEXT NOT NULL,
-  from_seq INTEGER NOT NULL,
-  to_seq INTEGER NOT NULL,
-  events_ingested INTEGER NOT NULL,
-  proposal_id TEXT,
-  rationale TEXT
-);
 ";
 
 const INDEXES: &str = r"
@@ -170,13 +127,6 @@ CREATE INDEX IF NOT EXISTS idx_note_sources_event ON note_sources (event_id);
 CREATE INDEX IF NOT EXISTS idx_dream_sessions_session ON dream_sessions (session_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_project_started ON sessions (project, started_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions (parent_session_id);
-CREATE INDEX IF NOT EXISTS idx_attention_events_thread ON attention_events (thread_id);
-CREATE INDEX IF NOT EXISTS idx_attention_events_board ON attention_events (board_id);
-CREATE INDEX IF NOT EXISTS idx_attention_events_kind ON attention_events (kind);
-CREATE INDEX IF NOT EXISTS idx_attention_events_created ON attention_events (created_at);
-CREATE INDEX IF NOT EXISTS idx_attention_threads_board ON attention_threads (board_id);
-CREATE INDEX IF NOT EXISTS idx_attention_threads_author ON attention_threads (author_id);
-CREATE INDEX IF NOT EXISTS idx_salience_signals_score ON salience_signals (dimension, score DESC);
 ";
 
 /// Usage report views, created after column migrations because they read `sessions.role`.

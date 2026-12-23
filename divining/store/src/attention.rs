@@ -1,13 +1,16 @@
-//! Append-only attention log, consumer checkpoints, and safe retention pruning.
+//! The log of what the operator does on the board, and its retention.
 
 use egregore_contracts::error::Result;
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{EngagementEvent, EngagementKind, NewEngagementEvent};
 use egregore_divining_rank::{AttentionSignals, EngagementTally};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::params;
 
 use crate::reads::mark_read;
 use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64};
+
+/// How long high-frequency attention rows (impressions, skips, and dwell samples) are kept.
+pub(crate) const ATTENTION_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 
 impl DiviningStore {
     /// Appends a batch of engagement events atomically and returns the highest recorded [`Seq`].
@@ -140,65 +143,20 @@ impl DiviningStore {
         Ok(AttentionSignals::from_tallies(&tallies))
     }
 
-    /// Advances the stored attention checkpoint for `consumer` monotonically.
+    /// Deletes impressions, skips, and dwell samples older than [`ATTENTION_RETENTION_SECS`], and returns how many it
+    /// deleted.
     ///
     /// # Errors
     ///
     /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
-    pub fn ack_attention_checkpoint(&self, consumer: &str, seq: Seq, updated_at: u64) -> Result<()> {
+    pub fn prune_high_frequency_attention(&self, now_epoch_secs: u64) -> Result<usize> {
+        let oldest = now_epoch_secs.saturating_sub(ATTENTION_RETENTION_SECS);
         self.conn
             .execute(
-                "INSERT INTO attention_checkpoints (consumer, last_seq, updated_at)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(consumer) DO UPDATE SET
-                     last_seq = MAX(attention_checkpoints.last_seq, excluded.last_seq),
-                     updated_at = excluded.updated_at",
-                params![consumer, to_i64(seq.value(), "seq")?, to_i64(updated_at, "updated_at")?],
+                "DELETE FROM attention_log WHERE high_frequency = 1 AND created_at < ?1",
+                params![to_i64(oldest, "created_at")?],
             )
-            .db()?;
-        Ok(())
-    }
-
-    /// Returns the last acknowledged attention cursor for `consumer`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
-    pub fn attention_checkpoint(&self, consumer: &str) -> Result<Cursor> {
-        let raw: Option<i64> = self
-            .conn
-            .query_row("SELECT last_seq FROM attention_checkpoints WHERE consumer = ?1", params![consumer], |r| {
-                r.get(0)
-            })
-            .optional()
-            .db()?;
-        match raw {
-            Some(seq) => Ok(Cursor::new(to_u64(seq, "last_seq")?)),
-            None => Ok(Cursor::START),
-        }
-    }
-
-    /// Deletes high-frequency rows older than `older_than_epoch_secs` whose `seq` is at or below the
-    /// minimum acknowledged checkpoint across all consumers. Returns `0` if no consumer checkpoint
-    /// is registered yet so events are never dropped before being observed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
-    pub fn prune_high_frequency_attention(&self, older_than_epoch_secs: u64) -> Result<usize> {
-        let min_seq: Option<i64> =
-            self.conn.query_row("SELECT MIN(last_seq) FROM attention_checkpoints", [], |r| r.get(0)).db()?;
-        let Some(safe_seq) = min_seq else {
-            return Ok(0);
-        };
-        let deleted = self
-            .conn
-            .execute(
-                "DELETE FROM attention_log WHERE high_frequency = 1 AND created_at < ?1 AND seq <= ?2",
-                params![to_i64(older_than_epoch_secs, "older_than_epoch_secs")?, safe_seq],
-            )
-            .db()?;
-        Ok(deleted)
+            .db()
     }
 
     /// Returns the highest sequence number currently in `attention_log`, or `0` if empty.

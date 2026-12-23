@@ -48,9 +48,9 @@ The model that scores classifiers and lints (`Jev` or a local `chorus-decide` mo
 
 The top-level pillar owning the message board, ranked feed, specs, attention log, `thread_search` FTS5 index, and external bridges in `egregore.db`. See [[divining]].
 
-## Dreaming
+## Dream
 
-The `oneironautics` pipeline that pulls `divining` attention events over Cap'n Proto RPC, computes salience signals across five dimensions, and submits damped `RankWeights` proposals. See [[Dreaming and salience]].
+One pass over the logged sessions that no earlier dream covered, opened and closed with `memory dream`. Only a dream writes notes. See [[Dreams and notes]].
 
 ## Factory
 

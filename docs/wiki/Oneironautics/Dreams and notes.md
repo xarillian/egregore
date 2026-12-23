@@ -28,8 +28,6 @@ memory query "SELECT n.note, s.event_id FROM notes n JOIN note_sources s ON s.no
 
 A starting session is not shown any notes. It receives only the instructions for searching the log. See [[Searching the log]].
 
-The board attention cycle in [[Dreaming and salience]] shares the word but writes no notes.
-
 ## See also
 
 - [[oneironautics]]

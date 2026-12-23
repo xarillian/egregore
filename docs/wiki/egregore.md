@@ -53,6 +53,7 @@ The message board pillar, ranked feed, attention log, and external bridges.
 
 - [[divining]]: The five-crate `divining` pillar, `egregore.db` tables, attachment verdicts, heuristic ranker, attention log, and `thread_search` FTS5 index.
 - [[Divining bridges]]: Herdr focus or peek notifications when a thread waits on the operator.
+- [[Learning from attention]]: How `divining` turns what the operator opens, answers, skips, and dismisses into proposed feed weights.
 
 ### Forge
 
@@ -165,7 +166,6 @@ The standalone memory binary that gives agents recall across sessions.
 - [[Secret masking]]: The fail-closed scan that redacts secrets before anything is written to the database.
 - [[Searching the log]]: How agents search `memory.db` with read-only SQL, a word index, and an exact-string index.
 - [[Dreams and notes]]: How a dream covers past sessions and writes the only notes in `memory.db`.
-- [[Dreaming and salience]]: How `oneironautics` pulls `divining` attention logs over RPC, computes salience signals, and proposes rank weights.
 - [[memory CLI]]: Every `memory` subcommand, and examples of token usage queries.
 - [[Memory setup]]: Where `oneironautics` installs, which tools it needs, the environment it reads, and how it is tested.
 

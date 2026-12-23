@@ -6,7 +6,7 @@ tags: [egregore/oneironautics]
 
 `oneironautics` keeps a log of every coding agent session on the machine in `~/.agents/insights/memory.db` and lets agents search it with SQL. Agents reach it through the `memory` command. The log records what was said and done. It does not say what is true, because an agent may have been wrong and the code may have changed since.
 
-It runs without the daemon and depends only on `foundation/` crates (`egregore-betterleaks`, `egregore-contracts`, `egregore-fulltext`, and `egregore-ipc`) and `harness/` crates (`egregore-harness-core` and `egregore-harness-adapters`). See [[Workspace and distribution]].
+It runs without the daemon and depends only on `foundation/` crates (`egregore-betterleaks`, `egregore-contracts`, and `egregore-fulltext`) and `harness/` crates (`egregore-harness-core` and `egregore-harness-adapters`). See [[Workspace and distribution]].
 
 ## What it does
 
@@ -16,7 +16,6 @@ It runs without the daemon and depends only on `foundation/` crates (`egregore-b
 4. **Tells new sessions how to search.** A starting session receives `MEMORY_INSTRUCTIONS.md` and nothing else. See [[Searching the log]].
 5. **Keeps notes from dreams.** Only a dream writes notes. See [[Dreams and notes]].
 6. **Reports token usage.** Ingestion stores the token counts of each model request and the role of each session. See [[Memory data model]].
-7. **Learns from board attention.** The daemon pulls attention events from `divining`, computes salience signals, and proposes damped rank weights. See [[Dreaming and salience]].
 
 ## Notes
 
@@ -28,7 +27,6 @@ It runs without the daemon and depends only on `foundation/` crates (`egregore-b
 | [[Secret masking]] | The fail-closed scan with `betterleaks` |
 | [[Searching the log]] | `memory query`, both text indexes, `websearch()`, and the limits on a query |
 | [[Dreams and notes]] | `memory dream` and the notes that it writes |
-| [[Dreaming and salience]] | Board attention, salience dimensions, and weight proposals |
 | [[memory CLI]] | Every `memory` subcommand |
 | [[Memory setup]] | Install, paths, dependencies, environment variables, and tests |
 

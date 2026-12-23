@@ -19,7 +19,7 @@ tags: [egregore/commands]
 | `egregore board record --question <text> --answer <text> [--board <slug>] [--context <text>] [--parent-ref <ref>]` | Records an already-settled conversational outcome as a resolved `note` thread with an `ack` verdict. |
 | `egregore board search <query> [--limit <n>] [--format text\|json]` | Searches threads with `egregore-fulltext` web-search syntax. Accepts queries starting with `-`. Default `--limit` is 25 (`0` returns every match). |
 | `egregore board migrate [--from <path>] [--db <path>]` | One-shot migrator copying legacy `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews` into `divining` tables. |
-| `egregore board proposals list [--pending] [--format text\|json]` | Lists `RankWeights` proposals submitted by `oneironautics`. |
+| `egregore board proposals list [--pending] [--format text\|json]` | Lists `RankWeights` proposals that the daemon learned from the operator's attention. |
 | `egregore board proposals approve <id>` | Approves a pending proposal and activates its weights atomically in `rank_weights`. |
 | `egregore board proposals reject <id>` | Rejects a pending proposal without changing active weights. |
 
@@ -51,4 +51,4 @@ To change a guardrailed file, an agent writes the whole new file outside its wor
 - [[Divining bridges]]
 - [[Daemon interface]]
 - [[Aeon]]
-- [[Dreaming and salience]]
+- [[Learning from attention]]

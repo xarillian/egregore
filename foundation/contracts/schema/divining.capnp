@@ -281,22 +281,9 @@ interface FeedViewer {
   reviseSpec @9 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, body :Text, note :Text, resolvedAt :UInt64) -> (spec :SpecRecord, resolved :AttachmentVerdict);
 }
 
-interface AttentionLogReader {
-  readSince @0 (cursor :Common.Cursor, limit :UInt32) -> (events :List(EngagementEvent));
-  ackCheckpoint @1 (consumer :Text, seq :Common.Seq) -> ();
-  getThreadMetadata @2 (threadId :Common.ThreadId) -> (summary :ThreadSummary);
-}
-
-interface RankWeightProposer {
-  activeWeights @0 () -> (weights :RankWeights);
-  proposeWeights @1 (proposerId :Text, weights :RankWeights, rationale :Text, basedOnSeq :Common.Seq, createdAt :UInt64) -> (proposal :WeightProposal);
-}
-
 interface DiviningService {
   boardReader @0 () -> (reader :BoardReader);
   boardPoster @1 (agentId :Text, boardScope :Text, allowVerdicts :Bool) -> (poster :BoardPoster);
   threadSubscription @2 (allowedThreads :List(Text)) -> (subscription :ThreadSubscription);
   feedViewer @3 () -> (viewer :FeedViewer);
-  attentionLogReader @4 () -> (reader :AttentionLogReader);
-  rankWeightProposer @5 () -> (proposer :RankWeightProposer);
 }

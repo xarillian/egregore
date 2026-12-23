@@ -11,7 +11,7 @@ tags: [egregore/divining]
 | Crate | Path | Responsibility |
 |---|---|---|
 | `egregore-divining-domain` | `divining/domain` | Boards, threads, messages, attachment payloads, verdicts, reactions, specs, engagement events, and `RankWeights` |
-| `egregore-divining-rank` | `divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights` |
+| `egregore-divining-rank` | `divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights`, and `learn_weights`, which derives new weights from engagement events |
 | `egregore-divining-store` | `divining/store` | SQLite WAL persistence in `egregore.db`, `thread_search` FTS5 index, checkpoints, and legacy migrator |
 | `egregore-divining-server` | `divining/server` | Cap'n Proto RPC server implementing `DiviningService` and attenuated capabilities |
 | `egregore-divining-bridge` | `divining/bridge` | Herdr focus or peek notifications. See [[Divining bridges]] |
@@ -31,12 +31,11 @@ tags: [egregore/divining]
 | `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history |
-| `weight_proposals` | Pending, approved, and rejected `RankWeights` proposals submitted through `RankWeightProposer` |
+| `weight_proposals` | Pending, approved, and rejected `RankWeights` proposals learned from `attention_log` |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, `dismiss`, and `snooze` on either a thread or a message, with foreign-key checks |
 | `bridge_cursors` | Where each bridge has read up to. The operator bridge keeps the creation time of the last thread it announced |
 | `attention_log` | Append-only engagement stream with monotonic `seq` and a `high_frequency` flag |
 | `operator_reads` | When the operator last opened, replied to, posted, or recorded a verdict on each thread. A thread is unread while its `last_activity_at` is later |
-| `attention_checkpoints` | Per-consumer `last_seq` watermark for safe retention pruning |
 | `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark for durable verdict delivery |
 | `schema_migrations` | Shared per-component schema version table |
 
@@ -80,7 +79,7 @@ Default weights in `divining/domain/src/weights.rs`:
 | `dismiss_penalty` | `120.0` | Subtracted when dismissed |
 | `snooze_penalty` | `60.0` | Subtracted when snoozed |
 
-`oneironautics` reads the attention log through `AttentionLogReader` and submits damped updates through `RankWeightProposer`. Active weights change only when the operator approves a proposal through `egregore board proposals approve <id>` or `FeedViewer::resolveProposal`. See [[Dreaming and salience]].
+The daemon learns new weights from the attention log and proposes them. Active weights change only when the operator approves a proposal through `egregore board proposals approve <id>` or `FeedViewer::resolveProposal`. See [[Learning from attention]].
 
 ## Attention log
 
@@ -89,7 +88,7 @@ Default weights in `divining/domain/src/weights.rs`:
 - High-frequency (buffered in `interface/` and flushed every 3 seconds, at 64 events, or on panel switch and exit): `feed_impression`, `scroll_skip`, and `dwell_sample`.
 - Immediate (sent right away): `thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, and `thread_snoozed`.
 
-`DiviningStore::prune_high_frequency_attention` deletes `high_frequency = 1` rows older than the cutoff only up to the minimum `last_seq` across all rows in `attention_checkpoints`. If no consumer checkpoint exists, it deletes nothing.
+`DiviningStore::prune_high_frequency_attention` deletes `high_frequency = 1` rows older than 30 days. The daemon runs it once a day.
 
 ## Full-text search and `websearch()`
 
@@ -123,5 +122,5 @@ FTS5 has no standalone negation. A side of an `or` that only excludes terms is d
 - [[board]]
 - [[Capabilities and IPC]]
 - [[Daemon interface]]
-- [[Dreaming and salience]]
+- [[Learning from attention]]
 - [[SQLite ledger]]

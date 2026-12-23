@@ -24,17 +24,15 @@ The crate builds with the workspace, and `cargo install --path oneironautics` pu
 
 ## Dependencies
 
-`oneironautics` depends on `capnp`, `clap`, `egregore-betterleaks`, `egregore-contracts`, `egregore-fulltext`, `egregore-harness-adapters`, `egregore-harness-core`, `egregore-ipc`, `rusqlite` (with the `functions` feature for `websearch()`), `serde`, `serde_json`, and `tokio`, and follows the workspace lints including `unused_crate_dependencies`.
+`oneironautics` depends on `clap`, `egregore-betterleaks`, `egregore-contracts`, `egregore-fulltext`, `egregore-harness-adapters`, `egregore-harness-core`, `rusqlite` (with the `functions` feature for `websearch()`), and `serde_json`, and follows the workspace lints including `unused_crate_dependencies`.
 
 ## Tests
 
 - `oneironautics/tests/memory_flow.rs` runs the binary the way hooks and agents do: ingest and both searches, recorded hook failures, the session-start instructions, query limits, a whole dream, and the upgrade of an older log, alone and with several processes at once.
 - Unit tests beside `query.rs` and `dreams.rs` cover refused writes, the time limit, schema hints, and the rules of a dream.
-- `apps/integration/tests/oneironautics_dreaming.rs` tests the end-to-end dreaming loop over Cap'n Proto RPC against a live `divining` server.
 
 ## See also
 
 - [[oneironautics]]
-- [[Dreaming and salience]]
 - [[memory CLI]]
 - [[Capabilities and IPC]]
