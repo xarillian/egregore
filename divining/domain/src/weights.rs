@@ -33,7 +33,7 @@ pub enum ProposalDecision {
     Reject,
 }
 
-/// Proposed update to [`RankWeights`] submitted via `RankWeightProposer`.
+/// Proposed update to [`RankWeights`] that waits for the operator.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeightProposal {
     pub id: String,

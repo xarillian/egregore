@@ -155,12 +155,6 @@ CREATE TABLE IF NOT EXISTS attention_log (
     created_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS attention_checkpoints (
-    consumer TEXT PRIMARY KEY,
-    last_seq INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS subscription_checkpoints (
     consumer TEXT PRIMARY KEY,
     last_verdict_seq INTEGER NOT NULL,
@@ -235,6 +229,18 @@ fn drop_external_links(conn: &Connection) -> Result<()> {
     .db()
 }
 
+/// Drops `attention_checkpoints`, which only the `oneironautics` copy of the attention log used. The `divining` version 5
+/// row marks it done.
+fn drop_attention_checkpoints(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         DROP TABLE IF EXISTS attention_checkpoints;
+         INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 5, 0);
+         COMMIT;",
+    )
+    .db()
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
@@ -246,6 +252,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     rename_maintainer_role(conn)?;
     allow_thread_posted_events(conn)?;
     drop_external_links(conn)?;
+    drop_attention_checkpoints(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;

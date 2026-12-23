@@ -11,8 +11,6 @@ pub enum Error {
     Json(serde_json::Error),
     Mask(String),
     Validation(String),
-    Usage(String),
-    Ipc(String),
 }
 
 /// Convenience result alias using [`Error`].
@@ -24,7 +22,7 @@ impl fmt::Display for Error {
             Self::Io(err) => write!(f, "{err}"),
             Self::Sqlite(err) => write!(f, "{err}"),
             Self::Json(err) => write!(f, "{err}"),
-            Self::Mask(msg) | Self::Validation(msg) | Self::Usage(msg) | Self::Ipc(msg) => f.write_str(msg),
+            Self::Mask(msg) | Self::Validation(msg) => f.write_str(msg),
         }
     }
 }
@@ -49,35 +47,8 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-impl From<capnp::Error> for Error {
-    fn from(value: capnp::Error) -> Self {
-        Self::Ipc(value.to_string())
-    }
-}
-
 impl From<egregore_contracts::Error> for Error {
     fn from(value: egregore_contracts::Error) -> Self {
-        Self::Ipc(value.to_string())
-    }
-}
-
-/// Covers a Cap'n Proto text field that is not UTF-8.
-impl From<std::str::Utf8Error> for Error {
-    fn from(value: std::str::Utf8Error) -> Self {
-        Self::Ipc(value.to_string())
-    }
-}
-
-/// Covers a Cap'n Proto enum value this build's schema does not know.
-impl From<capnp::NotInSchema> for Error {
-    fn from(value: capnp::NotInSchema) -> Self {
-        Self::Ipc(value.to_string())
-    }
-}
-
-/// Lets an RPC server method return a store error with `?`.
-impl From<Error> for capnp::Error {
-    fn from(value: Error) -> Self {
-        Self::failed(value.to_string())
+        Self::Validation(value.to_string())
     }
 }

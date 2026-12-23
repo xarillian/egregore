@@ -6,6 +6,7 @@
 
 mod attention;
 mod cursors;
+mod learning;
 mod migrate;
 mod reads;
 mod schema;
@@ -166,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_from_the_discord_bridge_loses_its_external_links() {
+    fn an_older_database_loses_the_tables_nothing_uses_now() {
         // Setup
         let path = std::env::temp_dir().join(format!("egregore-external-links-{}.db", std::process::id()));
         drop(std::fs::remove_file(&path));
@@ -175,9 +176,10 @@ mod tests {
             let old = Connection::open(&path).expect("raw connection");
             old.execute_batch(
                 "CREATE TABLE external_links (thread_id TEXT, bridge TEXT);
-                 DELETE FROM schema_migrations WHERE component = 'divining' AND version = 4;",
+                 CREATE TABLE attention_checkpoints (consumer TEXT PRIMARY KEY, last_seq INTEGER, updated_at INTEGER);
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 4;",
             )
-            .expect("recreate the old table");
+            .expect("recreate the old tables");
         }
 
         // Execute
@@ -186,7 +188,11 @@ mod tests {
         // Assert
         let conn = Connection::open(&path).expect("raw connection");
         let tables: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'external_links'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('external_links', 'attention_checkpoints')",
+                [],
+                |r| r.get(0),
+            )
             .expect("count");
         assert_eq!(tables, 0);
         drop(std::fs::remove_file(&path));
@@ -373,9 +379,8 @@ mod tests {
         let proposed_weights = RankWeights { urgency_urgent: 99.0, ..RankWeights::default() };
 
         // Execute
-        let proposal = store
-            .propose_weights("oneironautics", &proposed_weights, "boost urgent", Seq::new(5), 2_000)
-            .expect("propose");
+        let proposal =
+            store.propose_weights("divining", &proposed_weights, "boost urgent", Seq::new(5), 2_000).expect("propose");
         let before_approval = store.active_weights().expect("before approval");
         let resolved = store.resolve_weight_proposal(&proposal.id, ProposalDecision::Approve, 2_010).expect("approve");
         let after_approval = store.active_weights().expect("after approval");
@@ -514,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn attention_log_prunes_only_old_high_frequency_rows_behind_all_checkpoints() {
+    fn attention_log_prunes_only_old_high_frequency_rows() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let batch = vec![
@@ -546,15 +551,12 @@ mod tests {
         let last_seq = store.record_engagement(&batch).expect("record");
 
         // Execute
-        let pruned_without_checkpoint = store.prune_high_frequency_attention(400).expect("prune none");
-        store.ack_attention_checkpoint("oneironautics", Seq::new(2), 600).expect("ack");
-        let pruned_with_checkpoint = store.prune_high_frequency_attention(400).expect("prune one");
+        let pruned = store.prune_high_frequency_attention(400 + 2_592_000).expect("prune");
         let remaining = store.read_attention_since(Cursor::START, 10).expect("remaining");
 
         // Assert
         assert_eq!(last_seq, Seq::new(3));
-        assert_eq!(pruned_without_checkpoint, 0);
-        assert_eq!(pruned_with_checkpoint, 1);
+        assert_eq!(pruned, 1);
         assert_eq!(remaining.len(), 2);
         assert_eq!(remaining[0].kind, EngagementKind::ThreadOpened);
         assert_eq!(remaining[1].kind, EngagementKind::ScrollSkip);

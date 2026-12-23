@@ -1,6 +1,6 @@
 #:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json
 default_branch = "main"
-verify_cmd = ["cargo", "test", "--workspace", "--all-targets"]
+verify_cmd = ["cargo", "test", "--workspace", "--all-targets", "--locked"]
 
 [tracker]
 kind = "github"

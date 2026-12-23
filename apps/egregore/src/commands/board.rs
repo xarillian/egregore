@@ -49,7 +49,7 @@ pub(crate) enum BoardAction {
     Search(SearchArgs),
     /// Migrate legacy `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews`.
     Migrate(MigrateArgs),
-    /// List, approve, or reject pending rank weight proposals submitted by `oneironautics`.
+    /// List, approve, or reject pending rank weight proposals that the daemon learned from your attention.
     Proposals {
         #[command(subcommand)]
         action: ProposalAction,

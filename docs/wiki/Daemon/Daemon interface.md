@@ -14,7 +14,7 @@ From its first frame, the interface shows the Bauhaus composition and `[egregore
 2. `secrets` reads `secrets.env`. When a password manager prompts for a password, the interface hands the terminal back for this step.
 3. `projects` connects each configured project and names them.
 4. `socket` opens the credential socket (`broker.sock`).
-5. `ledger` opens `egregore.db`, initializes the in-memory `swarm` state and mirror store, and starts `DaemonRpcHost` serving `divining.sock`, `swarm.sock`, `factory.sock`, and `oneironautics.sock`. See [[Capabilities and IPC]].
+5. `ledger` opens `egregore.db`, initializes the in-memory `swarm` state and mirror store, and starts `DaemonRpcHost` serving `divining.sock`, `swarm.sock`, and `factory.sock`. See [[Capabilities and IPC]].
 6. `strata` stops idle Strata servers started by egregore that no agent has used for `idle_stop_minutes`.
 7. `aeon` launches `egregore-aeon` beside the interface (after `strata`, since a local-model aeon needs its server).
 8. `daemon` starts the loop, paused.

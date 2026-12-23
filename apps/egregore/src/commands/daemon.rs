@@ -306,15 +306,7 @@ fn run_foreground(
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
-    let memory_db = oneironautics::log::default_db_path().ok();
-    let rpc_host = DaemonRpcHost::start(
-        &db_path,
-        memory_db.as_deref(),
-        bridge.clone(),
-        swarm_handle,
-        graph_registry.clone(),
-        &shared_log,
-    )?;
+    let rpc_host = DaemonRpcHost::start(&db_path, bridge.clone(), swarm_handle, graph_registry.clone(), &shared_log)?;
     startup.finish("ledger", &db_path.display().to_string())?;
     let worktrees = LocalWorktreeManager;
     let aeon_place = match face {
@@ -324,7 +316,7 @@ fn run_foreground(
     let own_egregore = env::current_exe()?;
     let builder = MachineBuilder {
         config_path: config_path.map(Path::to_path_buf),
-        sandbox: sandbox_host(&mut startup, &own_egregore, memory_db.as_deref())?,
+        sandbox: sandbox_host(&mut startup, &own_egregore)?,
         aeon_place,
         board_sockets: rpc_host.board_sockets(),
         own_egregore,
@@ -475,7 +467,7 @@ fn run_foreground(
 }
 
 /// Returns what this machine offers every servitor's sandbox, warning when bubblewrap is not installed.
-fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path, memory_db: Option<&Path>) -> Result<SandboxHost> {
+fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path) -> Result<SandboxHost> {
     let mut host = SandboxHost::for_machine()?;
     if host.bwrap.is_none() {
         startup.alarm(
@@ -487,7 +479,7 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path, memory_db: Option<
     // under `target/`, has to be shown to servitors too.
     host.read_only.push(own_egregore.to_path_buf());
     // Servitors keep the same memory as the daemon and every other session.
-    if let Some(memory_dir) = memory_db.and_then(Path::parent) {
+    if let Some(memory_dir) = oneironautics::log::default_db_path().ok().as_deref().and_then(Path::parent) {
         host.writable.push(memory_dir.to_path_buf());
     }
     Ok(host)
