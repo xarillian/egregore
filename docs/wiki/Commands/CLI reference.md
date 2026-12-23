@@ -19,7 +19,7 @@ tags: [egregore/commands]
 | `egregore snag` | [[report]] |
 | `egregore lint` | [[Decision-model lints]] |
 | `egregore verify` | [[verify]] |
-| `egregore sync`, `diagnose [--pillar-dag]`, `brief`, `tally` | [[sync, diagnose, brief, tally]] |
+| `egregore sync`, `diagnose`, `brief`, `tally` | [[sync, diagnose, brief, tally]] |
 | `egregore update` | [[update]] |
 | `egregore hook list`, `egregore hook <harness> <event>` | [[hook]], [[Secret guard]] |
 | `egregore prompt list`, `egregore prompt show` | [[prompt]] |

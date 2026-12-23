@@ -6,7 +6,7 @@ tags: [egregore/home]
 
 egregore is a software factory for agent-driven development across multiple repositories on GitHub, GitLab, or Linear. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
-The repository is a monorepo of eight top-level pillar directories (28 crates). Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
+The repository is a monorepo of eight top-level pillar directories and the `xtask` development crate (31 crates in all). Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
 
 This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbors. Read the note for the area you are changing, then follow its links. When behavior changes, edit the note that describes it in the same pull request.
 
@@ -40,7 +40,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 How Egregore is built and where its boundaries sit.
 
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
-- [[Workspace and distribution]]: The eight-pillar, 28-crate workspace, DAG enforcement, and reusable workflows.
+- [[Workspace and distribution]]: The eight-pillar, 31-crate workspace, development commands, DAG enforcement, and reusable workflows.
 - [[Capabilities and IPC]]: Cap'n Proto schemas, attenuated object capabilities, Unix domain sockets, and the same-UID boundary.
 - [[Servitor sandbox]]: The bubblewrap sandbox each servitor runs in, the files it may write, and how an approved change reaches a guardrailed file.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
@@ -108,7 +108,7 @@ One note per `egregore` command.
 - [[verify]]: Runs the project's `verify_cmd`, as the `stop` hook and CI do.
 - [[file and open]]: Files an issue (`egregore issue create`) in the configured tracker and opens a pull request (`egregore pr open`) after local checks.
 - [[report]]: Records tool failures, stale docs, and workflow friction (`egregore snag`) in the ledger and files snag issues.
-- [[sync, diagnose, brief, tally]]: Label and ruleset reconciliation, repository health checks (including `--pillar-dag`), the digest, and tuning metrics.
+- [[sync, diagnose, brief, tally]]: Label and ruleset reconciliation, repository health checks, the digest, and tuning metrics.
 - [[spec submit]]: How a spec agent stores a spec in `egregore.db` (`specs` table) and posts a `spec_draft` thread, or hands the issue back as blocked.
 - [[resolve]]: The command (`egregore issue resolve`) an implementing agent runs to close an issue it found already solved.
 - [[board]]: How agents and the maintainer post, list, show, reply, resolve verdicts, record notes, search, migrate, and review rank weight proposals (`egregore board`).
