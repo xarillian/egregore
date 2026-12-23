@@ -7,8 +7,9 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::QueuedIssue;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, SnagInput, SnagKind};
-use egregore_factory_workflows::snags::report_snag;
+use egregore_factory_rules::labels::Priority;
+use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, RepoId, SnagInput, SnagKind};
+use egregore_factory_workflows::snags::{SnagReportOutcome, report_snag};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use serde_json::{Value, json};
 use support::{ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
@@ -18,12 +19,34 @@ const VIEWER_ID: &str = "user-viewer";
 const OPEN_ISSUE: &str = "## Description\n\nBounded work.";
 const UNSETTLED_ISSUE: &str = "## Description\n\nStuff.\n\n## Open\n\n- Unsettled choice.";
 
+/// Lists a team's workflow states as `(id, name, type)`.
+type TeamStates = &'static [(&'static str, &'static str, &'static str)];
+
+const OPS_STATES: TeamStates = &[
+    ("st-backlog", "Backlog", "backlog"),
+    ("st-todo", "Todo", "unstarted"),
+    ("st-queued", "Queued", "unstarted"),
+    ("st-agent-queue", "Agent Queue", "unstarted"),
+    ("st-in-progress", "In Progress", "started"),
+];
+
 /// Answers the Linear GraphQL calls egregore makes, knowing `projects` by ID and one issue assigned to `assignee`.
 fn linear_server(
     projects: &'static [&'static str],
     description: &'static str,
     assignee: Option<&'static str>,
 ) -> std::io::Result<MockServer> {
+    linear_server_with_states(projects, description, assignee, OPS_STATES)
+}
+
+fn linear_server_with_states(
+    projects: &'static [&'static str],
+    description: &'static str,
+    assignee: Option<&'static str>,
+    states: TeamStates,
+) -> std::io::Result<MockServer> {
+    let states: Vec<Value> =
+        states.iter().map(|(id, name, kind)| json!({ "id": id, "name": name, "type": kind })).collect();
     MockServer::start(move |req| {
         let data = if req.body.contains("projects(filter") {
             json!({ "projects": { "nodes": projects.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() } })
@@ -45,7 +68,7 @@ fn linear_server(
         } else if req.body.contains("commentCreate") {
             json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("teams(filter") {
-            json!({ "teams": { "nodes": [{ "id": "team-ops" }] } })
+            json!({ "teams": { "nodes": [{ "id": "team-ops", "key": "OPS", "states": { "nodes": states } }] } })
         } else if req.body.contains("issueCreate") {
             json!({ "issueCreate": { "success": true, "issue": { "identifier": "OPS-12" } } })
         } else {
@@ -59,12 +82,7 @@ fn linear_server(
                 "labels": { "nodes": [] },
                 "comments": { "nodes": [] },
                 "inverseRelations": { "nodes": [] },
-                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
-                    { "id": "st-todo", "name": "Todo", "type": "unstarted" },
-                    { "id": "st-queued", "name": "Queued", "type": "unstarted" },
-                    { "id": "st-agent-queue", "name": "Agent Queue", "type": "unstarted" },
-                    { "id": "st-in-progress", "name": "In Progress", "type": "started" }
-                ] } }
+                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": states } }
             } })
         };
         (200, json!({ "data": data }).to_string())
@@ -85,6 +103,11 @@ fn tracker_for(manifest: &str, server: &MockServer) -> Result<LinearAdapter> {
 
 fn list(manifest: &str, server: &MockServer) -> Result<Vec<QueuedIssue>> {
     tracker_for(manifest, server)?.list_open_issues()
+}
+
+/// Answers for a team that holds only `states`.
+fn linear_team_with(states: TeamStates) -> std::io::Result<MockServer> {
+    linear_server_with_states(&[], OPEN_ISSUE, None, states)
 }
 
 /// Returns the GraphQL variables a request sent, or its raw body when it is not JSON, so an assertion shows it.
@@ -335,10 +358,8 @@ fn triage_reads_a_named_issue_outside_the_configured_project() {
     assert!(sent(&linear, "projects(filter").is_empty(), "triage never filters by project");
 }
 
-#[test]
-fn issues_filed_on_the_tracker_join_its_configured_project() {
-    let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
-    let tracker = tracker_for(&format!("{LINEAR_TEAM}{IN_FACTORY}"), &linear).expect("tracker");
+/// Reports a new snag to the tracker `manifest` describes.
+fn file_snag(manifest: &str, linear: &MockServer) -> Result<SnagReportOutcome> {
     let snag = SnagInput {
         kind: SnagKind::Repair,
         repo: "acme/billing".into(),
@@ -346,14 +367,105 @@ fn issues_filed_on_the_tracker_join_its_configured_project() {
         summary: "node is missing from PATH in daemon-launched shells".into(),
         hypothesis: None,
     };
+    report_snag(&SqliteLedger::open_in_memory()?, Some(&tracker_for(manifest, linear)?), &snag)
+}
 
-    let outcome = report_snag(&SqliteLedger::open_in_memory().expect("ledger"), Some(&tracker), &snag).expect("snag");
+fn created_state_ids(linear: &MockServer) -> Vec<Value> {
+    sent(linear, "issueCreate").iter().map(|variables| variables["stateId"].clone()).collect()
+}
 
+#[test]
+fn issues_filed_on_the_tracker_join_its_configured_project() {
+    // Setup
+    let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
+
+    // Execute
+    let outcome = file_snag(&format!("{LINEAR_TEAM}{IN_FACTORY}"), &linear).expect("snag");
+
+    // Assert
     assert_eq!(outcome.created_issue, Some(IssueId::Linear("OPS-12".to_owned())));
     let creates = sent(&linear, "issueCreate");
     assert_eq!(creates.len(), 1);
     assert_eq!(creates[0]["projectId"], "proj-factory");
     assert_eq!(creates[0]["teamId"], "team-ops");
+}
+
+#[test]
+fn a_snag_is_filed_in_the_not_ready_state() {
+    // Setup
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    // Execute
+    file_snag(LINEAR_TEAM, &linear).expect("snag");
+
+    // Assert
+    assert_eq!(created_state_ids(&linear), ["st-todo"]);
+}
+
+#[test]
+fn a_snag_is_filed_in_a_renamed_not_ready_state() {
+    // Setup
+    let linear = linear_team_with(&[("st-todo", "Todo", "unstarted"), ("st-details", "Needs Details", "unstarted")])
+        .expect("linear mock");
+
+    // Execute
+    file_snag(&format!("{LINEAR_TEAM}not_ready_state = \"Needs Details\"\n"), &linear).expect("snag");
+
+    // Assert
+    assert_eq!(created_state_ids(&linear), ["st-details"]);
+}
+
+#[test]
+fn a_snag_falls_back_to_a_backlog_state_that_no_stage_uses() {
+    // Setup
+    let linear = linear_team_with(&[
+        ("st-started", "Doing", "started"),
+        ("st-inbox", "Inbox", "backlog"),
+        ("st-icebox", "Icebox", "backlog"),
+    ])
+    .expect("linear mock");
+
+    // Execute
+    file_snag(&format!("{LINEAR_TEAM}triage_state = \"Inbox\"\n"), &linear).expect("snag");
+
+    // Assert
+    assert_eq!(created_state_ids(&linear), ["st-icebox"]);
+}
+
+#[test]
+fn a_snag_is_not_filed_on_a_team_with_nowhere_to_hold_it() {
+    // Setup
+    let linear =
+        linear_team_with(&[("st-inbox", "Inbox", "backlog"), ("st-started", "Doing", "started")]).expect("linear mock");
+
+    // Execute
+    let err = file_snag(&format!("{LINEAR_TEAM}triage_state = \"Inbox\"\n"), &linear).expect_err("no state");
+
+    // Assert
+    assert!(err.to_string().contains("Linear team `OPS` has no `Todo` state"), "{err}");
+    assert!(err.to_string().contains("tracker.not_ready_state"), "{err}");
+    assert!(sent(&linear, "issueCreate").is_empty());
+}
+
+#[test]
+fn an_issue_offered_for_triage_leaves_its_state_to_linear() {
+    // Setup
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+    let tracker = tracker_for(LINEAR_TEAM, &linear).expect("tracker");
+    let draft = IssueDraft {
+        title: "Factory work".to_owned(),
+        body: OPEN_ISSUE.to_owned(),
+        priority: Priority::P2,
+        issue_type: None,
+        labels: Vec::new(),
+        ready_for_triage: true,
+    };
+
+    // Execute
+    tracker.create_issue(&draft).expect("create");
+
+    // Assert
+    assert_eq!(created_state_ids(&linear), [Value::Null]);
 }
 
 #[test]
