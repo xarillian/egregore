@@ -163,6 +163,7 @@ impl Factory {
             runtime_state: &self.swarm,
             mirrors: &self.mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -333,7 +334,7 @@ fn an_inline_review_comment_reaches_the_idle_agent_once_even_after_a_restart() -
     assert!(
         messages
             .iter()
-            .any(|m| m.starts_with("Handed 1 comment on acme/app pull request #31 and issue #30 to terminal t30")),
+            .any(|m| m == "PR 31 told: terminal t30 (https://github.com/acme/app/pull/31#discussion_r501) [app]"),
         "{messages:?}"
     );
     assert_eq!(factory.comments_cursor()?, Some(NOW));
@@ -387,7 +388,7 @@ fn an_issue_comment_with_no_live_agent_launches_one_in_the_issue_worktree_once()
     assert!(factory.sends()?.is_empty());
     let messages = factory.log_messages()?;
     assert!(
-        messages.iter().any(|m| m.starts_with("Handed 1 comment on acme/app issue #30 to a new agent")),
+        messages.iter().any(|m| m == "#30/30 implement: working (claude claude-sonnet high) [app]"),
         "{messages:?}"
     );
 
@@ -413,11 +414,11 @@ fn comments_from_a_reader_and_from_the_agent_itself_are_skipped_once() -> TestRe
     factory.pass()?;
 
     let messages = factory.log_messages()?;
-    let skipped = |url: &str| messages.iter().filter(|m| m.starts_with(&format!("Skipped comment {url} "))).count();
+    let skipped = |url: &str| messages.iter().filter(|m| m.contains("comment: skipped (") && m.contains(url)).count();
     assert_eq!(skipped("https://github.com/acme/app/issues/30#issuecomment-701"), 1, "{messages:?}");
     assert_eq!(skipped("https://github.com/acme/app/issues/30#issuecomment-702"), 1, "{messages:?}");
-    assert!(messages.iter().any(|m| m.ends_with("by reader, who lacks write access.")), "{messages:?}");
-    assert!(messages.iter().any(|m| m.ends_with("because it is the agent's own comment.")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("(reader lacks write access, ")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("(the agent's own comment, ")), "{messages:?}");
     assert!(factory.sends()?.is_empty());
     assert!(factory.launches()?.is_empty());
 
@@ -441,11 +442,11 @@ fn a_comment_on_a_pull_request_whose_body_carries_no_fingerprint_is_skipped_once
 
     factory.pass()?;
 
-    let skip = "Skipped comment https://github.com/acme/app/pull/31#discussion_r503 ";
+    let skip = "PR 31 comment: skipped (not the factory's work, https://github.com/acme/app/pull/31#discussion_r503)";
     let messages = factory.log_messages()?;
     let skipped: Vec<_> = messages.iter().filter(|m| m.starts_with(skip)).collect();
     assert_eq!(skipped.len(), 1, "{messages:?}");
-    assert!(skipped[0].ends_with("because its work carries no fingerprint."), "{}", skipped[0]);
+
     assert!(factory.sends()?.is_empty());
     assert!(factory.launches()?.is_empty());
 

@@ -1,0 +1,257 @@
+//! What one pass launches, records, and tells the agents.
+
+use egregore_factory_rules::ports::{AnswerFrom, AskedQuestion, CiFailure, HeadCi, Letter, OpenRequest, RequestKind};
+use egregore_factory_workflows::daemon::PassContext;
+use egregore_factory_workflows::dependency_graph::drawing_path;
+
+use crate::world::{Factory, TestResult};
+
+const MANIFEST: &str = "";
+
+fn red() -> HeadCi {
+    HeadCi::Failed(CiFailure {
+        workflow_name: "CI".to_owned(),
+        run_url: "https://ci.example/runs/7".to_owned(),
+        run_id: Some(7),
+        failed_at_epoch_secs: 900,
+        has_newer_run: false,
+    })
+}
+
+fn question(agent: &str, asked_at: u64) -> OpenRequest {
+    OpenRequest {
+        id: "q-1".to_owned(),
+        agent: agent.to_owned(),
+        asked_at,
+        kind: RequestKind::Question(AskedQuestion {
+            repo: "acme/app".to_owned(),
+            issue: "#42".to_owned(),
+            question: "Which store holds it?".to_owned(),
+            why: "Both fit.".to_owned(),
+            with: AnswerFrom::Aeon,
+        }),
+    }
+}
+
+/// Opens a factory where an agent implements #42 since a pass at 1000, and returns the agent's name.
+fn implementing(machine: &str) -> TestResult<(Factory, String)> {
+    let factory = Factory::new(machine, MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    Ok((factory, agent))
+}
+
+#[test]
+fn a_ready_issue_gets_one_agent_whose_run_the_ledger_follows_to_its_end() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+
+    // Execute
+    let first = factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    let second = factory.pass(1_060)?;
+    factory.herdr.close(&agent);
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!((first.launched.len(), second.launched.len()), (1, 0));
+    let changes = factory.changes()?;
+    assert_eq!(
+        changes.iter().filter(|change| **change == format!("#42/{agent} implement working")).count(),
+        1,
+        "{changes:?}"
+    );
+    assert!(changes.contains(&format!("#42/{agent} outcome gone")), "{changes:?}");
+    assert!(!factory.log.with(&format!("#42/{agent}")).is_empty(), "the log prints each change");
+    assert_eq!(factory.herdr.namings(), 3, "each pass names the tabs earlier ones left unnamed");
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_is_followed_from_its_failed_ci_to_its_merge() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_000)?;
+
+    // Execute
+    factory.app.forge.finish_ci(&red());
+    factory.pass(1_060)?;
+    let open = factory.changes()?;
+    factory.app.merge_all(1_100);
+    factory.pass(1_120)?;
+
+    // Assert
+    assert!(open.iter().any(|change| change.starts_with("PR 7 CI") && change.contains("failed")), "{open:?}");
+    let changes = factory.changes()?;
+    assert!(changes.contains(&"PR 7 state merged".to_owned()), "{changes:?}");
+    Ok(())
+}
+
+#[test]
+fn work_that_waits_is_kept_under_its_own_project_until_it_starts() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.open_blockers = vec!["#41".to_owned()]);
+
+    // Execute
+    factory.pass(1_000)?;
+    let blocked = (factory.waits(&factory.app)?, factory.waits(factory.other())?);
+    factory.app.tracker.change(42, |issue| issue.open_blockers.clear());
+    factory.pass(1_060)?;
+
+    // Assert
+    assert_eq!(blocked, (vec!["#42".to_owned()], Vec::new()));
+    assert!(factory.waits(&factory.app)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_label_change_and_an_issue_that_leaves_the_queue_are_logged() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.open_blockers = vec!["#41".to_owned()]);
+    factory.pass(1_000)?;
+
+    // Execute
+    factory.app.tracker.change(42, |issue| issue.labels.push("needs-design".to_owned()));
+    factory.pass(1_060)?;
+    factory.app.tracker.remove(42);
+    let before = factory.log.with("#42").len();
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!(factory.log.with("needs-design").len(), 1);
+    assert!(factory.log.with("#42").len() > before);
+    Ok(())
+}
+
+#[test]
+fn an_agent_hears_each_letter_once() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    factory.herdr.turn(&agent, "idle");
+    let letter = |id: &str, text: &str| Letter {
+        id: id.to_owned(),
+        subject: "q-1".to_owned(),
+        about: "the answer from aeon".to_owned(),
+        text: text.to_owned(),
+    };
+
+    // Execute
+    factory.specs.send_letter(&agent, letter("q-1 answer", "The ledger."))?;
+    factory.pass(1_060)?;
+    let first = factory.herdr.take_sent(&agent);
+    factory.specs.send_letter(&agent, letter("event 9", "Go ahead."))?;
+    factory.pass(1_120)?;
+    let second = factory.herdr.take_sent(&agent);
+
+    // Assert
+    assert_eq!(first, ["The ledger."]);
+    assert_eq!(second, ["Go ahead."]);
+    Ok(())
+}
+
+#[test]
+fn an_agent_at_rest_on_its_question_is_blocked_and_never_counts_as_stalled() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    factory.specs.set_open_requests(vec![question(&agent, 1_010)])?;
+
+    // Execute
+    factory.pass(1_060)?;
+    let while_working = factory.changes()?;
+    factory.herdr.turn(&agent, "idle");
+    factory.pass(1_120)?;
+    factory.pass(9_000)?;
+
+    // Assert
+    let blocked = format!("#42/{agent} state blocked");
+    assert!(!while_working.contains(&blocked), "{while_working:?}");
+    let changes = factory.changes()?;
+    assert!(changes.contains(&blocked), "{changes:?}");
+    assert_eq!(factory.runtime.unchanged_since(&agent), Some(9_000));
+    assert!(factory.herdr.take_sent(&agent).is_empty(), "no nudge");
+    Ok(())
+}
+
+#[test]
+fn an_agent_at_rest_on_nothing_keeps_the_time_its_rest_began() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    factory.herdr.turn(&agent, "idle");
+
+    // Execute
+    factory.pass(1_060)?;
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!(factory.runtime.unchanged_since(&agent), Some(1_060));
+    Ok(())
+}
+
+#[test]
+fn the_aeon_hears_a_question_once_and_again_only_while_its_agent_still_waits() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("[aeon]\nwatch_minutes = 600\n")?;
+    factory.herdr.turn(&agent, "idle");
+    factory.specs.set_open_requests(vec![question(&agent, 1_000)])?;
+
+    // Execute
+    factory.pass(1_060)?;
+    let asked = factory.herdr.take_sent("aeon");
+    factory.pass(1_120)?;
+    let repeated = factory.herdr.take_sent("aeon");
+    factory.pass(1_000 + 31 * 60)?;
+    let reminded = factory.herdr.take_sent("aeon");
+    factory.herdr.close(&agent);
+    factory.pass(1_000 + 61 * 60)?;
+    let after_it_left = factory.herdr.take_sent("aeon");
+
+    // Assert
+    assert!(asked.len() == 1 && asked[0].contains("Which store holds it?"), "{asked:?}");
+    assert!(repeated.is_empty(), "{repeated:?}");
+    assert!(reminded.len() == 1 && reminded[0].starts_with("Unanswered for 31 minutes."), "{reminded:?}");
+    assert!(after_it_left.is_empty(), "{after_it_left:?}");
+    Ok(())
+}
+
+#[test]
+fn the_aeon_is_told_to_check_what_is_new_once_each_interval() -> TestResult {
+    // Setup
+    let factory = Factory::new("[aeon]\n", MANIFEST)?;
+    factory.pass(1_000)?;
+
+    // Execute
+    factory.pass(1_000 + 14 * 60)?;
+    let early = factory.herdr.take_sent("aeon");
+    factory.pass(1_000 + 15 * 60)?;
+    factory.pass(1_000 + 16 * 60)?;
+    let due = factory.herdr.take_sent("aeon");
+
+    // Assert
+    assert!(early.is_empty(), "{early:?}");
+    assert!(due.len() == 1 && due[0].contains("egregore state --new"), "{due:?}");
+    Ok(())
+}
+
+#[test]
+fn a_pass_draws_the_dependency_graph() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    let dir = std::env::temp_dir().join(format!("egregore-pass-graph-{}", std::process::id()));
+
+    // Execute
+    factory.pass_with(1_000, &PassContext { graph_dir: Some(&dir), ..PassContext::default() })?;
+    let drawing = std::fs::read_to_string(drawing_path(&dir, &factory.app.repo));
+    std::fs::remove_dir_all(&dir)?;
+
+    // Assert
+    assert!(drawing?.contains("Load the manifest"));
+    Ok(())
+}

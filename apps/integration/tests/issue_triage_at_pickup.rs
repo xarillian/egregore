@@ -84,6 +84,7 @@ impl Factory {
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model,
         };
@@ -210,7 +211,7 @@ fn todo_issue_that_passes_triage_is_claimed_and_launched_in_the_same_pass() -> T
     assert_eq!(launched(&summary), [IssueId::GitHub(53)]);
     assert_eq!(github_status_moves(&factory.requests()), [moved(53, "In progress")]);
     let messages = factory.log_messages()?;
-    assert!(messages.contains(&"Issue triage passed acme/app#53.".to_owned()), "{messages:?}");
+    assert!(messages.contains(&"#53 issue triage: ready [app]".to_owned()), "{messages:?}");
     Ok(())
 }
 
@@ -234,7 +235,7 @@ fn todo_issue_with_an_open_question_goes_back_to_backlog_and_launches_nothing() 
     assert_eq!(feedback.len(), 1, "{feedback:?}");
     assert!(feedback[0].contains("moved this issue to Backlog") && feedback[0].contains("has 1 entry under Open"));
     let messages = factory.log_messages()?;
-    let sent_back = "Issue triage sent acme/app#53 back to the maintainer: has 1 entry under Open.";
+    let sent_back = "#53 issue triage: sent back (has 1 entry under Open) [app]";
     assert!(messages.contains(&sent_back.to_owned()), "{messages:?}");
     Ok(())
 }
@@ -274,7 +275,7 @@ fn a_pause_while_triage_judges_drops_the_verdict_and_ends_the_pass() -> TestResu
     let posted: Vec<_> = requests.iter().filter(|r| r.method == "POST" && r.path.starts_with("/repos/")).collect();
     assert!(posted.is_empty(), "nothing is posted: {posted:?}");
     let messages = factory.log_messages()?;
-    assert!(!messages.iter().any(|m| m.contains("Issue triage")), "{messages:?}");
+    assert!(!messages.iter().any(|m| m.contains("issue triage")), "{messages:?}");
     Ok(())
 }
 
@@ -292,6 +293,6 @@ fn a_daemon_paused_before_its_pass_acts_applies_nothing_the_pass_planned() -> Te
     let requests = factory.requests();
     assert_eq!(github_status_moves(&requests), [], "the issue stays in Todo");
     let messages = factory.log_messages()?;
-    assert!(!messages.iter().any(|m| m.contains("Issue triage")), "{messages:?}");
+    assert!(!messages.iter().any(|m| m.contains("issue triage")), "{messages:?}");
     Ok(())
 }

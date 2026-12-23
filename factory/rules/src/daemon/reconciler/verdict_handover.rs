@@ -146,7 +146,6 @@ mod tests {
         ProjectWorld {
             repo: repo(),
             spec_enabled: false,
-            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
             ci: CiConfig::default(),
             triage_on_fail: TriageOnFail::default(),
             auto_merge: AutoMergeMode::Off,

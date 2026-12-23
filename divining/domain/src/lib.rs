@@ -7,9 +7,9 @@ pub mod attachment;
 pub mod attention;
 pub mod events;
 pub mod ids;
-pub mod mentions;
 pub mod model;
 mod persisted;
+pub mod question;
 pub mod reaction;
 pub mod spec;
 pub mod tags;
@@ -23,11 +23,11 @@ pub use attention::{EngagementEvent, EngagementKind, NewEngagementEvent};
 pub use egregore_contracts::error::{Error, Result};
 pub use events::{ThreadEvent, ThreadEventBody};
 pub use ids::{AttachmentId, BoardId, Cursor, MessageId, Seq, ThreadId};
-pub use mentions::mentions;
 pub use model::{
     AuthorRole, Board, Message, NewAttachment, NewReply, NewThread, NewVerdict, ThreadDetail, ThreadFilter,
     ThreadStatus, ThreadSummary, Urgency,
 };
+pub use question::{Answer, NewQuestion, QUESTION_ID_PREFIX, Question};
 pub use reaction::{Reaction, ReactionKind, ReactionTarget};
 pub use spec::{NewSpec, SpecRecord};
 pub use tags::{APPROVAL_TAG, MAX_AUTHOR_TAGS, board_tags, validate_author_tags};

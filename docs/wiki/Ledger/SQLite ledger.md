@@ -1,21 +1,35 @@
 ---
-summary: The two-database layout (egregore.db and memory.db), the 14 durable factory ledger tables, the 7 retired RAM tables, and tuning metrics.
+summary: The two-database layout (egregore.db and memory.db), the factory ledger tables, the state and changes the aeon reads, the retired tables, and tuning metrics.
 tags: [egregore/ledger]
 ---
 # SQLite ledger
 
 Egregore uses a two-database layout:
 
-- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds both the `divining` message board tables (including `specs`; see [[divining]]) and the 14 durable `factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger` and `divining`).
+- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds both the `divining` message board tables (including `specs`; see [[divining]]) and the `factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger` and `divining`).
 - `~/.agents/insights/memory.db`: standalone database owned by [[oneironautics]]. See [[Memory data model]].
 
-The `swarm` pillar owns zero SQLite tables; its runtime state lives in daemon RAM (`InMemorySwarmState`).
+The `swarm` pillar owns no SQLite tables. Its working state, such as activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`).
 
-## Durable factory tables (`ledger` component)
+## State tables
+
+These hold the factory as the daemon last saw it. [[state]] reads them. Times are UTC text.
 
 | Table | Holds |
 |---|---|
-| `runs` | Dispatched sessions, harness, model, effort, repo, issue number, start and end timestamps, and terminal outcome. |
+| `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, model, worktree, state and since when, status message, start, end, and outcome. |
+| `pull_requests` | Each factory pull request's issue, head SHA, CI, review triage verdict, and state. |
+| `waits` | Work that cannot start or go on yet, why, and since when. A row is deleted when the wait ends. |
+| `faults` | Calls that failed, with the error, when it was first and last seen, in how many passes, and when it cleared. |
+| `changes` | Every change to the tables above, and every other daemon action on agent work, with the old and new values and the reason. |
+| `change_reads` | The last change each reader of `egregore state --new` has seen. |
+
+The daemon writes a state row and its `changes` row in one transaction, then prints the [[Daemon log and console|daemon log]] line from the committed row.
+
+## Other factory tables (`ledger` component)
+
+| Table | Holds |
+|---|---|
 | `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, and fixed-rule hold reasons. Lints hold nothing. |
 | `overrides` | Head SHAs where `Review triage` posted `action_required` and the maintainer approved the same SHA without new commits. |
 | `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
@@ -32,8 +46,9 @@ The `swarm` pillar owns zero SQLite tables; its runtime state lives in daemon RA
 
 ## Retired tables
 
-- **Moved to `divining`:** legacy `decisions`, `decision_notifications`, `notification_cursors`, `spec_reviews`, and `spec_submissions` are replaced by `divining` tables in `egregore.db`. `egregore board migrate` copies historical rows from older databases.
-- **Moved to daemon RAM (dropped in `ledger` schema v2):** `agent_activity`, `observed_prs`, `observed_watch`, `mirror_cursors`, `held_messages`, `harness_state`, and `model_cooldowns` are dropped when opening `egregore.db`. Live values live in `InMemorySwarmState` (`swarm/core`) and `InMemoryMirrorStore` (`factory/workflows`).
+- **Moved to `divining`:** `decisions`, `decision_notifications`, `notification_cursors`, `spec_reviews`, and `spec_submissions` are replaced by `divining` tables in `egregore.db`. `egregore divine migrate` copies historical rows from older databases.
+- **Dropped in `ledger` schema v2:** `agent_activity`, `observed_prs`, `observed_watch`, `mirror_cursors`, `held_messages`, `harness_state`, and `model_cooldowns`. The state tables above, added in v3, hold what the daemon observes of agents and pull requests. The rest lives in `InMemorySwarmState` (`swarm/core`) and `InMemoryMirrorStore` (`factory/workflows`).
+- **Runs from before v3** have the outcome `unknown`, because earlier releases never recorded how a run ended.
 
 ## Metrics
 
@@ -41,6 +56,8 @@ The `swarm` pillar owns zero SQLite tables; its runtime state lives in daemon RA
 
 ## See also
 
+- [[state]]
+- [[Daemon log and console]]
 - [[divining]]
 - [[Memory data model]]
 - [[Morning digest]]

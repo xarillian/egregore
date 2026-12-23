@@ -47,7 +47,7 @@ memory dream [--socket <path>] [--min-events <n>] [--dry-run] [--format text|jso
 | `thread_snoozed` | `-0.75` | Yes |
 | `thread_dismissed` | `-1.5` | Yes |
 
-The operator reviews submitted proposals with `egregore board proposals list --pending` and applies or discards them with `approve <id>` or `reject <id>`.
+The operator reviews submitted proposals with `egregore divine proposals list --pending` and applies or discards them with `approve <id>` or `reject <id>`.
 
 ## RPC service
 
@@ -64,5 +64,5 @@ Standalone `memory` CLI invocations still open `memory.db` directly so hooks and
 - [[oneironautics]]
 - [[Memory data model]]
 - [[divining]]
-- [[board]]
+- [[divine]]
 - [[Capabilities and IPC]]

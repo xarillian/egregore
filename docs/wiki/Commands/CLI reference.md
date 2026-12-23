@@ -11,7 +11,8 @@ tags: [egregore/commands]
 | `egregore status` | [[status]] |
 | `egregore graph` | [[graph]] |
 | `egregore config migrate`, `show`, `schema`, `explain` | [[config]] |
-| `egregore board post`, `list`, `show`, `reply`, `verdict`, `record`, `search`, `migrate`, `proposals` | [[board]] |
+| `egregore divine approval`, `ask`, `reply`, `post`, `list`, `show`, `search`, `tag`, `verdict`, `record`, `migrate`, `proposals` | [[divine]] |
+| `egregore state` | [[state]] |
 | `egregore issue create`, `egregore issue resolve` | [[file and open]], [[resolve]] |
 | `egregore pr open` | [[file and open]] |
 | `egregore spec submit`, `egregore spec review`, `egregore spec show`, `egregore spec pending` | [[spec submit]], [[Spec review gate]], [[Daemon interface]] |

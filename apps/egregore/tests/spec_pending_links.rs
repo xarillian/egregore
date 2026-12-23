@@ -14,8 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use egregore_divining_domain::NewSpec;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
-use egregore_factory_rules::ports::LedgerStore as _;
+use egregore_factory_rules::ports::{RepoId, StateStore as _, WaitObservation};
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -46,12 +45,11 @@ impl Project {
             body: "1. Do the thing.\n".to_owned(),
             created_at: now()?,
         })?;
-        let key = EffectKey {
-            kind: EffectKind::SpecReviewRequest,
-            subject: "acme/app 7".to_owned(),
-            event: "episode 0".to_owned(),
+        let waiting = WaitObservation {
+            work: "spec hand-over for #7".to_owned(),
+            reason: "its spec waits for the aeon's review".to_owned(),
         };
-        SqliteLedger::open(&db_path)?.record_effect(&key, now()?)?;
+        SqliteLedger::open(&db_path)?.observe_waits(&RepoId::parse("acme/app")?, &[waiting], now()?)?;
         Ok(Self(root, saved.id))
     }
 
@@ -91,5 +89,7 @@ fn pending_spec_reports_spec_id_and_revision_from_egregore_db_and_not_the_issue(
     assert!(row["issue_url"].is_null(), "{row}");
     assert_eq!(row["spec_id"].as_str(), Some(project.1.as_str()), "{row}");
     assert_eq!(row["revision"].as_u64(), Some(1), "{row}");
+    assert_eq!(row["reviewer"].as_str(), Some("aeon"), "{row}");
+    assert!(row["seconds_waited"].is_u64() && row["submitted_at"].is_string(), "{row}");
     Ok(())
 }

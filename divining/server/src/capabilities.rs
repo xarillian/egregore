@@ -10,8 +10,8 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, MessageId, ThreadId};
 use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, AuthorRole, NewReply, NewVerdict, ProposalDecision, ReactionTarget, ThreadDetail,
-    ThreadEvent, ThreadFilter,
+    AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, NewQuestion, NewReply, NewThread, NewVerdict,
+    ProposalDecision, ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
@@ -20,8 +20,8 @@ use egregore_ipc::uds::PrivateUnixListener;
 use crate::wire::{
     from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, list_len, read_board_scope,
     read_new_engagement, read_new_spec, read_new_thread_request, read_rank_weights, read_texts, text_str, write_board,
-    write_detail, write_engagement, write_event, write_list, write_message, write_proposal, write_rank_weights,
-    write_ranked, write_spec, write_summary, write_verdict,
+    write_detail, write_engagement, write_event, write_list, write_message, write_proposal, write_question,
+    write_rank_weights, write_ranked, write_spec, write_summary, write_verdict,
 };
 use crate::worker::StoreHandle;
 
@@ -66,8 +66,7 @@ pub fn board_poster_client(
     capnp_rpc::new_client(BoardPosterServer { handle, pinned_agent_id, pinned_role: None, board_scope, verdicts })
 }
 
-/// Builds the `BoardPoster` a servitor holds: every post, reply, and spec carries `agent_id` as a servitor, and it
-/// cannot submit verdicts.
+/// Builds the `BoardPoster` an agent holds: every post, reply, and spec carries `identity`'s name and role.
 fn identity_poster_client(handle: StoreHandle, identity: &BoardIdentity) -> dc::board_poster::Client {
     capnp_rpc::new_client(BoardPosterServer {
         handle,
@@ -81,7 +80,7 @@ fn identity_poster_client(handle: StoreHandle, identity: &BoardIdentity) -> dc::
 /// Builds a `BoardReader` capability backed by `handle`.
 #[must_use]
 pub fn board_reader_client(handle: StoreHandle) -> dc::board_reader::Client {
-    capnp_rpc::new_client(BoardReaderServer { handle })
+    capnp_rpc::new_client(BoardReaderServer { handle, only_from: None })
 }
 
 /// Builds an attenuated `ThreadSubscription` capability restricted to `scope`.
@@ -118,9 +117,8 @@ pub fn spawn_divining_uds_server(socket_path: &Path, handle: StoreHandle) -> Res
     Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
 }
 
-/// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` one agent may use: a
-/// `BoardPoster` pinned to `agent_id` and a `ThreadSubscription` on the threads it started. Every other capability
-/// is refused.
+/// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` that `identity` may use. Every
+/// capability it does not hold is refused.
 ///
 /// # Errors
 ///
@@ -147,21 +145,28 @@ pub struct BoardIdentity {
 }
 
 impl BoardIdentity {
-    /// Returns a servitor's identity, which can post and reply but not resolve attachments.
+    /// Returns a servitor's identity, which can ask for approvals, question the aeon, and see only what it started.
     #[must_use]
     pub const fn servitor(name: String) -> Self {
         Self { name, role: AuthorRole::Servitor, verdicts: VerdictPermission::Denied }
     }
 
-    /// Returns the aeon's identity, which can also record verdicts the operator gives it in chat.
+    /// Returns the aeon's identity, which can post anything, answer questions, and record verdicts the operator gives it
+    /// in chat.
     #[must_use]
     pub const fn aeon(name: String) -> Self {
         Self { name, role: AuthorRole::Aeon, verdicts: VerdictPermission::Allowed }
     }
+
+    /// Returns the author whose threads and questions are the only ones this agent may read, or `None` for all.
+    fn only_from(&self) -> Option<String> {
+        (self.role == AuthorRole::Servitor).then(|| self.name.clone())
+    }
 }
 
-/// The `DiviningService` behind an agent's own socket. It reads the whole board and posts only as its identity. It
-/// grants none of the operator's capabilities, so an agent cannot record engagement, read attention, or propose weights.
+/// The `DiviningService` behind an agent's own socket. It acts only as its identity, and a servitor reads only what it
+/// started. It grants none of the operator's capabilities, so an agent cannot record engagement, read attention, or
+/// propose weights.
 struct AgentServiceServer {
     handle: StoreHandle,
     identity: BoardIdentity,
@@ -169,9 +174,7 @@ struct AgentServiceServer {
 
 impl AgentServiceServer {
     fn refuse(capability: &str) -> capnp::Error {
-        capnp::Error::failed(format!(
-            "an agent socket grants BoardReader, BoardPoster, and ThreadSubscription, not {capability}"
-        ))
+        capnp::Error::failed(format!("this agent socket does not grant {capability}"))
     }
 }
 
@@ -181,7 +184,18 @@ impl dc::divining_service::Server for AgentServiceServer {
         _params: dc::divining_service::BoardReaderParams,
         mut results: dc::divining_service::BoardReaderResults,
     ) -> capnp::Result<()> {
-        results.get().set_reader(board_reader_client(self.handle.clone()));
+        let reader = BoardReaderServer { handle: self.handle.clone(), only_from: self.identity.only_from() };
+        results.get().set_reader(capnp_rpc::new_client(reader));
+        Ok(())
+    }
+
+    async fn question_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::QuestionDeskParams,
+        mut results: dc::divining_service::QuestionDeskResults,
+    ) -> capnp::Result<()> {
+        let desk = QuestionDeskServer { handle: self.handle.clone(), identity: Some(self.identity.clone()) };
+        results.get().set_desk(capnp_rpc::new_client(desk));
         Ok(())
     }
 
@@ -199,6 +213,9 @@ impl dc::divining_service::Server for AgentServiceServer {
         _params: dc::divining_service::ThreadSubscriptionParams,
         mut results: dc::divining_service::ThreadSubscriptionResults,
     ) -> capnp::Result<()> {
+        if self.identity.only_from().is_some() {
+            return Err(Self::refuse("ThreadSubscription"));
+        }
         results.get().set_subscription(thread_subscription_client(self.handle.clone(), ThreadScope::All));
         Ok(())
     }
@@ -233,6 +250,16 @@ struct DiviningServiceServer {
 }
 
 impl dc::divining_service::Server for DiviningServiceServer {
+    async fn question_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::QuestionDeskParams,
+        mut results: dc::divining_service::QuestionDeskResults,
+    ) -> capnp::Result<()> {
+        let desk = QuestionDeskServer { handle: self.handle.clone(), identity: None };
+        results.get().set_desk(capnp_rpc::new_client(desk));
+        Ok(())
+    }
+
     async fn board_reader(
         self: Rc<Self>,
         _params: dc::divining_service::BoardReaderParams,
@@ -311,6 +338,34 @@ struct BoardPosterServer {
     verdicts: VerdictPermission,
 }
 
+impl BoardPosterServer {
+    /// Checks that a servitor posts nothing but requests to change files.
+    fn check_post(&self, request: &NewThread) -> Result<()> {
+        let approvals_only = !request.attachments.is_empty()
+            && request.attachments.iter().all(|att| matches!(att.payload, AttachmentPayload::FileRequest { .. }));
+        if self.pinned_role == Some(AuthorRole::Servitor) && !approvals_only {
+            return Err(Error::Validation(
+                "a servitor cannot post on the board. Ask for a file change with `egregore divine approval`, or put a \
+                 question to the aeon with `egregore divine ask`"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks that a servitor replies only on a thread it started.
+    async fn check_reply(&self, thread_id: &ThreadId) -> Result<()> {
+        if self.pinned_role != Some(AuthorRole::Servitor) {
+            return Ok(());
+        }
+        let author = self.handle.get_thread_summary(thread_id.clone()).await?.map(|thread| thread.author_id);
+        if author == self.pinned_agent_id {
+            return Ok(());
+        }
+        Err(Error::Validation(format!("a servitor replies only on threads it started, and `{thread_id}` is not one")))
+    }
+}
+
 impl dc::board_poster::Server for BoardPosterServer {
     async fn post_thread(
         self: Rc<Self>,
@@ -332,6 +387,7 @@ impl dc::board_poster::Server for BoardPosterServer {
         if let Some(role) = self.pinned_role {
             req.author_role = role;
         }
+        self.check_post(&req)?;
         let detail = self.handle.post_thread(req).await?;
         write_detail(results.get().init_thread(), &detail);
         Ok(())
@@ -352,6 +408,7 @@ impl dc::board_poster::Server for BoardPosterServer {
                 ))));
             }
         }
+        self.check_reply(&thread_id).await?;
         let parent_raw = text_str(p.get_parent_message_id()?)?;
         let author_raw = text_str(p.get_author_id()?)?;
         let author_id = self.pinned_agent_id.clone().unwrap_or_else(|| author_raw.to_owned());
@@ -443,8 +500,84 @@ impl dc::board_poster::Server for BoardPosterServer {
     }
 }
 
+/// Takes servitors' questions and the aeon's answers.
+struct QuestionDeskServer {
+    handle: StoreHandle,
+    /// The agent whose socket this is, or `None` on the operator's.
+    identity: Option<BoardIdentity>,
+}
+
+impl dc::question_desk::Server for QuestionDeskServer {
+    async fn ask(
+        self: Rc<Self>,
+        params: dc::question_desk::AskParams,
+        mut results: dc::question_desk::AskResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let Some(agent) = self.identity.as_ref().and_then(BoardIdentity::only_from) else {
+            return Err(capnp::Error::from(Error::Validation(
+                "only a servitor asks the aeon. Put a decision before the operator with `egregore divine post`"
+                    .to_owned(),
+            )));
+        };
+        let asked = NewQuestion {
+            at: p.get_at(),
+            agent,
+            repo: text_str(p.get_repo()?)?.to_owned(),
+            issue: text_str(p.get_issue()?)?.to_owned(),
+            question: text_str(p.get_question()?)?.to_owned(),
+            why: text_str(p.get_why()?)?.to_owned(),
+        };
+        write_question(results.get().init_question(), &self.handle.ask(asked).await?);
+        Ok(())
+    }
+
+    async fn answer(
+        self: Rc<Self>,
+        params: dc::question_desk::AnswerParams,
+        mut results: dc::question_desk::AnswerResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let by = match &self.identity {
+            Some(identity) if identity.only_from().is_some() => {
+                return Err(capnp::Error::from(Error::Validation(
+                    "the aeon answers questions. To add to one of yours, ask again with `egregore divine ask`"
+                        .to_owned(),
+                )));
+            }
+            Some(identity) => identity.name.clone(),
+            None => text_str(p.get_actor_id()?)?.to_owned(),
+        };
+        let (id, text) = (text_str(p.get_id()?)?.to_owned(), text_str(p.get_text()?)?.to_owned());
+        let answered = self.handle.answer_question(id, by, text, p.get_at()).await?;
+        write_question(results.get().init_question(), &answered);
+        Ok(())
+    }
+
+    async fn list(
+        self: Rc<Self>,
+        _params: dc::question_desk::ListParams,
+        mut results: dc::question_desk::ListResults,
+    ) -> capnp::Result<()> {
+        let mut questions = self.handle.questions().await?;
+        if let Some(agent) = self.identity.as_ref().and_then(BoardIdentity::only_from) {
+            questions.retain(|question| question.agent == agent);
+        }
+        write_list(results.get().init_questions(list_len(&questions)), &questions, write_question);
+        Ok(())
+    }
+}
+
 struct BoardReaderServer {
     handle: StoreHandle,
+    /// The author whose threads are the only ones this reader shows, or `None` for the whole board.
+    only_from: Option<String>,
+}
+
+impl BoardReaderServer {
+    fn shows(&self, thread: &ThreadSummary) -> bool {
+        self.only_from.as_ref().is_none_or(|author| *author == thread.author_id)
+    }
 }
 
 impl dc::board_reader::Server for BoardReaderServer {
@@ -455,7 +588,8 @@ impl dc::board_reader::Server for BoardReaderServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
-        let ranked = ranked_feed(&self.handle, p.get_board_id()?, filter, p.get_now_epoch_secs()).await?;
+        let mut ranked = ranked_feed(&self.handle, p.get_board_id()?, filter, p.get_now_epoch_secs()).await?;
+        ranked.retain(|thread| self.shows(&thread.summary));
         write_list(results.get().init_threads(list_len(&ranked)), &ranked, write_ranked);
         Ok(())
     }
@@ -478,7 +612,8 @@ impl dc::board_reader::Server for BoardReaderServer {
         let p = params.get()?;
         let board_id = read_board_scope(p.get_board_id()?)?;
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
-        let threads = self.handle.list_threads(board_id, filter).await?;
+        let mut threads = self.handle.list_threads(board_id, filter).await?;
+        threads.retain(|thread| self.shows(thread));
         write_list(results.get().init_threads(list_len(&threads)), &threads, write_summary);
         Ok(())
     }
@@ -489,6 +624,12 @@ impl dc::board_reader::Server for BoardReaderServer {
         mut results: dc::board_reader::GetThreadResults,
     ) -> capnp::Result<()> {
         let detail = find_thread(&self.handle, params.get()?.get_thread_id()?).await?;
+        if !self.shows(&detail.summary) {
+            let id = &detail.summary.id;
+            return Err(capnp::Error::from(Error::Validation(format!(
+                "a servitor cannot read `{id}`, which it did not start"
+            ))));
+        }
         write_detail(results.get().init_thread(), &detail);
         Ok(())
     }
@@ -500,7 +641,13 @@ impl dc::board_reader::Server for BoardReaderServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let query = text_str(p.get_query()?)?.to_owned();
-        let threads = self.handle.search_threads(query, p.get_limit()).await?;
+        // Filter before the limit, or other agents' threads could fill it.
+        let limit = if self.only_from.is_some() { 0 } else { p.get_limit() };
+        let mut threads = self.handle.search_threads(query, limit).await?;
+        threads.retain(|thread| self.shows(thread));
+        if p.get_limit() > 0 {
+            threads.truncate(usize::try_from(p.get_limit()).unwrap_or(usize::MAX));
+        }
         write_list(results.get().init_threads(list_len(&threads)), &threads, write_summary);
         Ok(())
     }

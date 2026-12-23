@@ -174,6 +174,26 @@ CREATE TABLE IF NOT EXISTS thread_tags (
     PRIMARY KEY (thread_id, tag)
 );
 
+CREATE TABLE IF NOT EXISTS questions (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL,
+    agent TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    question TEXT NOT NULL,
+    why TEXT NOT NULL,
+    thread_id TEXT REFERENCES threads(id),
+    answer TEXT,
+    answered_by TEXT,
+    answered_at INTEGER
+);
+
+CREATE VIEW IF NOT EXISTS open_approvals AS
+SELECT t.id AS thread_id, t.created_at AS at, t.author_id AS agent, t.title AS title, a.payload_json AS files
+FROM attachments a
+JOIN threads t ON t.id = a.thread_id
+LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
+WHERE a.kind = 'file_request' AND v.attachment_id IS NULL AND t.status = 'open';
 -- File requests posted before tags existed wait on the operator too.
 INSERT OR IGNORE INTO thread_tags (thread_id, tag, set_by)
 SELECT DISTINCT thread_id, 'approval', 'board' FROM attachments WHERE kind = 'file_request';
@@ -235,6 +255,39 @@ fn drop_external_links(conn: &Connection) -> Result<()> {
     .db()
 }
 
+/// Adds the verdict columns to `specs`, where the review of a revision now ends. Earlier releases recorded a review only
+/// on the spec's board thread, and a review of any kind let the hand-over go ahead, so it approves the latest revision
+/// of its episode. They also posted every spec to the board, and those threads close here, because a revision with an
+/// open thread waits for the operator. The `divining` version 5 row marks it done.
+fn move_spec_verdicts(conn: &Connection) -> Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
+    let done: i64 = tx
+        .query_row("SELECT COUNT(*) FROM pragma_table_info('specs') WHERE name = 'verdict'", [], |r| r.get(0))
+        .db()?;
+    if done == 0 {
+        tx.execute_batch(
+            "ALTER TABLE specs ADD COLUMN verdict TEXT CHECK(verdict IN ('approved', 'denied'));
+             ALTER TABLE specs ADD COLUMN verdict_by TEXT;
+             ALTER TABLE specs ADD COLUMN verdict_reason TEXT;
+             ALTER TABLE specs ADD COLUMN verdict_at INTEGER;
+             UPDATE specs SET verdict = 'approved', verdict_by = v.actor_id, verdict_reason = v.note,
+                 verdict_at = v.resolved_at
+             FROM attachments a JOIN attachment_verdicts v ON v.attachment_id = a.id
+             WHERE a.kind = 'spec_draft'
+                 AND json_extract(a.payload_json, '$.repo') = specs.repo
+                 AND json_extract(a.payload_json, '$.issue') = specs.issue
+                 AND json_extract(a.payload_json, '$.episode') = specs.episode
+                 AND specs.revision = (SELECT MAX(s.revision) FROM specs s WHERE s.repo = specs.repo
+                     AND s.issue = specs.issue AND s.episode = specs.episode);
+             UPDATE threads SET status = 'archived' WHERE status = 'open'
+                 AND id IN (SELECT thread_id FROM attachments WHERE kind = 'spec_draft');
+             INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 5, 0);",
+        )
+        .db()?;
+    }
+    tx.commit().db()
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
@@ -246,6 +299,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     rename_maintainer_role(conn)?;
     allow_thread_posted_events(conn)?;
     drop_external_links(conn)?;
+    move_spec_verdicts(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;

@@ -420,6 +420,7 @@ fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResul
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -545,10 +546,6 @@ impl DaemonLog for FlakyLog {
 
     fn local_time(&self, epoch_secs: u64) -> String {
         self.log.local_time(epoch_secs)
-    }
-
-    fn path(&self) -> Option<&Path> {
-        self.log.path()
     }
 }
 

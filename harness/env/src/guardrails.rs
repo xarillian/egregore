@@ -48,7 +48,7 @@ pub fn run_guard(repo_path: &Path, target_path: &Path, guard_cmd: Option<&[Strin
                 let path = relative.display();
                 return Ok(HookVerdict::Refuse(format!(
                     "Refused: {path} is a guardrail file. Write the whole new file outside the worktree and ask the \
-                     operator with `egregore board post --file {path} <new file> <reason>`."
+                     operator with `egregore divine approval --file {path} <new file> <reason>`."
                 )));
             }
         }

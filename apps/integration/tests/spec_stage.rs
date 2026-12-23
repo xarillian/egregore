@@ -11,7 +11,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
-use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SpecStore as _};
+use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SpecReview, SpecStore as _};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
@@ -70,8 +70,8 @@ fn submit_twice_then_block(
     desk.block(repo, issue, "The flag's default contradicts the config schema.")?;
 
     let messages = logged_messages(&logs.path)?;
-    assert!(messages.iter().any(|m| m.ends_with("in claim episode 0, written against bbb222.")), "{messages:?}");
-    assert!(messages.iter().any(|m| m.contains("back to under-specified: The flag's default")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("spec: submitted (claim episode 0, against bbb222)")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("spec: sent back (The flag's default")), "{messages:?}");
     Ok((ledger, specs))
 }
 
@@ -393,6 +393,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: &specs,
+            board: &specs,
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -414,13 +415,14 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
     let worktree = cwd(spec_run).ok_or("spec agent cwd")?;
     assert!(worktree.ends_with(".agents/worktrees/issue-21"), "{spec_run}");
     assert_eq!(read(&status), "In progress");
-    assert!(daemon_messages(&work)?.iter().any(|m| m.starts_with("Launched a spec agent for acme/app#21")));
+    assert!(daemon_messages(&work)?.iter().any(|m| m.starts_with("#21/") && m.contains(" spec: working (")));
 
     // The spec agent submits and goes idle.
     let logs = TempRepo::new("spec-flow-cli")?;
     let cli_log = daemon_log_in(&logs.path)?;
     let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log };
-    desk.submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000)?;
+    let issue = IssueId::GitHub(21);
+    desk.submit(&repo, &issue, "1. Add a flag somewhere.", "abc123", 1_700_000_000)?;
     work.write(
         "terminals.json",
         &serde_json::json!({ "terminals": [{
@@ -438,14 +440,36 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
         .to_string(),
     )?;
 
-    // The next pass closes the spec agent and starts an implementing agent with the spec in its prompt.
+    // With no aeon configured, the next pass puts the spec before the operator, who denies it.
+    let sent = pass(&ledger)?;
+    assert!(sent.launched.is_empty(), "{sent:?}");
+    let submitted = specs.latest_spec(&repo, &issue, None)?.ok_or("submitted spec")?;
+    assert_eq!(specs.spec_review(&submitted)?, SpecReview::WithOperator);
+    desk.review_deny(&repo, &issue, "Name the config key.", "operator", 1_700_000_000)?;
+
+    // The agent that wrote the spec is gone, so a new one starts with the denied spec and the reason.
+    let spec_terminal = std::fs::read_to_string(work.path.join("terminals.json"))?;
+    std::fs::remove_file(work.path.join("terminals.json"))?;
+    let respecced = pass(&ledger)?;
+    assert_eq!(respecced.launched.len(), 1);
+    let runs = hc_runs(&work)?;
+    let [_, respec_run] = runs.as_slice() else { return Err(format!("two launches: {runs:?}").into()) };
+    assert!(respec_run.contains("egregore.stage=spec\n"), "{respec_run}");
+    assert!(respec_run.contains("## Denied spec") && respec_run.contains("Name the config key."), "{respec_run}");
+    assert!(respec_run.contains("1. Add a flag somewhere."), "{respec_run}");
+
+    // The operator approves its revision, so the next pass closes the spec agent and starts an implementing agent with
+    // the spec in its prompt.
+    work.write("terminals.json", &spec_terminal)?;
+    desk.submit(&repo, &issue, "1. Add `--flag`.", "abc123", 1_700_000_000)?;
+    desk.review_approve(&repo, &issue, "operator", 1_700_000_000)?;
     let second = pass(&ledger)?;
 
     assert_eq!(second.launched.len(), 1);
     let closed = std::fs::read_to_string(work.path.join("hc_closed"))?;
     assert_eq!(closed, "kill t-spec\nrm t-spec\n");
     let runs = hc_runs(&work)?;
-    let [_, implement_run] = runs.as_slice() else { return Err(format!("two launches: {runs:?}").into()) };
+    let [_, _, implement_run] = runs.as_slice() else { return Err(format!("three launches: {runs:?}").into()) };
     let implement_prompt = implement_run.clone();
     assert!(implement_run.contains("egregore.stage=implement\n"), "{implement_run}");
     assert!(implement_run.contains("--name\n(#21) Add a flag\n"), "implementing agent heading: {implement_run}");
@@ -453,12 +477,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
     assert!(implement_run.contains("1. Add `--flag`."), "{implement_run}");
     assert!(implement_run.contains("- The flag exists."), "the description travels with the spec: {implement_run}");
     let handed = daemon_messages(&work)?;
-    assert!(
-        handed.iter().any(|m| m.starts_with(
-            "Handed the spec of acme/app#21, closing spec agent terminal t-spec, to an implementing agent"
-        )),
-        "{handed:?}"
-    );
+    assert!(handed.iter().any(|m| m == "#21/spec outcome: spec handed over [app]"), "{handed:?}");
 
     // A restarted daemon with no agent on the issue does not hand the same spec over again.
     drop(ledger);
@@ -468,7 +487,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
     let third = pass(&reopened)?;
 
     assert!(third.launched.is_empty(), "{third:?}");
-    assert_eq!(hc_runs(&work)?.len(), 2);
+    assert_eq!(hc_runs(&work)?.len(), 3);
     assert!(!Path::new(&worktree).join(".agents/specs").exists());
     Ok(SpecFlow { spec_prompt, implement_prompt, issue_description: read(&body), _checkout: work })
 }

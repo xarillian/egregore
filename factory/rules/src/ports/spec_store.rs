@@ -1,7 +1,7 @@
 //! Port trait for versioned factory issue specs stored in `divining` (`egregore.db`).
 
 use crate::error::Result;
-use crate::ports::{IssueId, RepoId, SpecReviewOutcome};
+use crate::ports::{IssueId, RepoId, SpecReview, SpecRuling};
 
 /// Stored revision of a factory issue spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,31 +52,25 @@ pub trait SpecStore: Send + Sync {
     /// Returns database errors.
     fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool>;
 
-    /// Posts a `spec_draft` thread onto the `divining` board for `spec`.
+    /// Returns where the review of `spec` stands.
     ///
     /// # Errors
     ///
     /// Returns validation or database errors.
-    fn post_spec_draft(&self, spec: &StoredSpec, title: &str) -> Result<()>;
+    fn spec_review(&self, spec: &StoredSpec) -> Result<SpecReview>;
 
-    /// Records a review verdict for `(repo, issue, episode)`.
+    /// Records `ruling` on `spec`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error if `spec` already has a ruling, a newer revision replaced it, or it waits for the
+    /// operator on the board, and database errors.
+    fn rule_on_spec(&self, spec: &StoredSpec, ruling: &SpecRuling) -> Result<()>;
+
+    /// Posts `spec` on the board for the operator to rule on, saying `why`.
     ///
     /// # Errors
     ///
     /// Returns validation or database errors.
-    fn record_spec_verdict(
-        &self,
-        repo: &RepoId,
-        issue: &IssueId,
-        episode: u64,
-        outcome: SpecReviewOutcome,
-        reviewed_at: u64,
-    ) -> Result<()>;
-
-    /// Reports whether `(repo, issue, episode)` has a recorded review verdict.
-    ///
-    /// # Errors
-    ///
-    /// Returns database errors.
-    fn spec_reviewed(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool>;
+    fn send_spec_to_operator(&self, spec: &StoredSpec, why: &str, at: u64) -> Result<()>;
 }

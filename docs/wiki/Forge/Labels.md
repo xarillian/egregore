@@ -22,5 +22,5 @@ GitLab repositories also sync `egregore:triage`, `egregore:implementation`, and 
 - [[triage issue]]
 - [[triage review]]
 - [[Already-solved issues]]
-- [[board]]
+- [[divine]]
 - [[divining]]

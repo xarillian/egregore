@@ -239,6 +239,27 @@ struct NewSpecRequest {
   createdAt @6 :UInt64;
 }
 
+struct Question {
+  id @0 :Text;
+  at @1 :UInt64;
+  agent @2 :Text;
+  repo @3 :Text;
+  issue @4 :Text;
+  question @5 :Text;
+  why @6 :Text;
+  threadId @7 :Text; # empty until the aeon puts the question before the operator
+  answer :union {
+    none @8 :Void;
+    given @9 :Answer;
+  }
+}
+
+struct Answer {
+  text @0 :Text;
+  by @1 :Text;
+  at @2 :UInt64;
+}
+
 interface ThreadEventSink {
   onEvent @0 (event :ThreadEvent) -> (ack :Common.StreamAck);
 }
@@ -259,6 +280,12 @@ interface BoardReader {
   getSpec @4 (specId :Text) -> (spec :SpecRecord, found :Bool);
   latestSpec @5 (repo :Text, issue :Text, hasEpisode :Bool, episode :UInt64) -> (spec :SpecRecord, found :Bool);
   rankedFeed @6 (boardId :Text, includeResolved :Bool, nowEpochSecs :UInt64) -> (threads :List(RankedThread));
+}
+
+interface QuestionDesk {
+  ask @0 (repo :Text, issue :Text, question :Text, why :Text, at :UInt64) -> (question :Question);
+  answer @1 (id :Text, actorId :Text, text :Text, at :UInt64) -> (question :Question);
+  list @2 () -> (questions :List(Question));
 }
 
 interface ThreadSubscription {
@@ -299,4 +326,5 @@ interface DiviningService {
   feedViewer @3 () -> (viewer :FeedViewer);
   attentionLogReader @4 () -> (reader :AttentionLogReader);
   rankWeightProposer @5 () -> (proposer :RankWeightProposer);
+  questionDesk @6 () -> (desk :QuestionDesk);
 }

@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use egregore_factory_rules::error::Result;
 
@@ -28,19 +28,6 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     PRIMARY KEY (component, version)
 );
 
-CREATE TABLE IF NOT EXISTS runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    repo TEXT NOT NULL,
-    issue_number INTEGER NOT NULL,
-    harness TEXT NOT NULL,
-    model TEXT NOT NULL,
-    effort TEXT NOT NULL,
-    worktree TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    started_at TEXT NOT NULL,
-    ended_at TEXT,
-    outcome TEXT
-);
 
 CREATE TABLE IF NOT EXISTS triage_verdicts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,8 +154,92 @@ CREATE TABLE IF NOT EXISTS daemon_state (
 );
 ";
 
-/// Runs the durable factory schema, adds columns introduced in earlier releases, and applies v2 cleanup dropping
-/// pure-RAM tables moved into daemon memory.
+/// State tables added in ledger schema v3. Times are UTC text such as `2026-12-22T20:00:00Z`, so they sort and read
+/// as written.
+const STATE_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    issue TEXT,
+    pull_request INTEGER,
+    stage TEXT,
+    agent TEXT,
+    terminal TEXT,
+    harness TEXT NOT NULL,
+    model TEXT,
+    effort TEXT,
+    worktree TEXT NOT NULL,
+    branch TEXT,
+    state TEXT,
+    state_since TEXT,
+    status_message TEXT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    outcome TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pull_requests (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    issue INTEGER,
+    head_sha TEXT NOT NULL,
+    ci TEXT NOT NULL,
+    review TEXT,
+    state TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo, number)
+);
+
+CREATE TABLE IF NOT EXISTS waits (
+    repo TEXT NOT NULL,
+    work TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (repo, work)
+);
+
+CREATE TABLE IF NOT EXISTS faults (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT,
+    call TEXT NOT NULL,
+    error TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 1,
+    cleared_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    repo TEXT,
+    subject TEXT NOT NULL,
+    field TEXT NOT NULL,
+    old TEXT,
+    new TEXT,
+    reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS change_reads (
+    reader TEXT PRIMARY KEY,
+    last_id INTEGER NOT NULL
+);
+";
+
+/// Copies the runs of earlier releases, which never recorded how a run ended. Releases before v2 stored
+/// `started_at` as epoch seconds.
+const COPY_LEGACY_RUNS_SQL: &str = r"
+INSERT INTO runs (id, repo, issue, harness, model, effort, worktree, branch, started_at, ended_at, outcome)
+SELECT id, repo, '#' || issue_number, harness, model, effort, worktree, branch,
+       CASE WHEN started_at LIKE '%-%' THEN started_at
+            ELSE strftime('%Y-%m-%dT%H:%M:%SZ', started_at, 'unixepoch') END,
+       COALESCE(ended_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), COALESCE(outcome, 'unknown')
+FROM legacy_runs;
+DROP TABLE legacy_runs;
+";
+
+/// Runs the durable factory schema, adds columns introduced in earlier releases, applies v2 cleanup dropping
+/// pure-RAM tables moved into daemon memory, and adds the v3 state tables.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
     conn.execute(
@@ -184,7 +255,23 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .db()?;
-    Ok(())
+    add_state_tables(conn)
+}
+
+/// Creates the v3 state tables in one transaction, rebuilding a `runs` table that requires an issue number.
+fn add_state_tables(conn: &Connection) -> Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()?;
+    let has_legacy_runs = has_column(&tx, "runs", "issue_number")?;
+    if has_legacy_runs {
+        tx.execute_batch("ALTER TABLE runs RENAME TO legacy_runs;").db()?;
+    }
+    tx.execute_batch(STATE_SQL).db()?;
+    if has_legacy_runs {
+        tx.execute_batch(COPY_LEGACY_RUNS_SQL).db()?;
+    }
+    tx.execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 3, 0)", [])
+        .db()?;
+    tx.commit().db()
 }
 
 fn drop_retired_ram_tables(conn: &Connection) -> Result<()> {
@@ -195,14 +282,15 @@ fn drop_retired_ram_tables(conn: &Connection) -> Result<()> {
 }
 
 fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<()> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).db()?;
-    let mut rows = stmt.query([]).db()?;
-    while let Some(row) = rows.next().db()? {
-        let name: String = row.get(1).db()?;
-        if name == column {
-            return Ok(());
-        }
+    if !has_column(conn, table, column)? {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), []).db()?;
     }
-    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), []).db()?;
     Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)", [table, column], |row| {
+        row.get(0)
+    })
+    .db()
 }

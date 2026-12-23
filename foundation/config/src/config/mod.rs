@@ -23,8 +23,6 @@ use egregore_contracts::RepoId;
 
 pub(super) const DEFAULT_BRANCH: &str = "main";
 pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
-/// `[spec] review_minutes`.
-pub const DEFAULT_SPEC_REVIEW_MINUTES: u64 = 15;
 /// `[spec] dir`.
 pub const DEFAULT_SPEC_DIR: &str = ".agents/specs";
 /// `[ci] repair_delay_minutes`.
@@ -565,13 +563,11 @@ pub struct SpecConfig {
     pub enabled: bool,
     /// Directory inside the issue's worktree that holds the spec file.
     pub dir: PathBuf,
-    /// Minutes the spec hand-over waits for the aeon's review before it proceeds without one.
-    pub review_minutes: u64,
 }
 
 impl Default for SpecConfig {
     fn default() -> Self {
-        Self { enabled: false, dir: PathBuf::from(DEFAULT_SPEC_DIR), review_minutes: DEFAULT_SPEC_REVIEW_MINUTES }
+        Self { enabled: false, dir: PathBuf::from(DEFAULT_SPEC_DIR) }
     }
 }
 

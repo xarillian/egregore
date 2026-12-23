@@ -9,7 +9,7 @@ use egregore_factory_rules::daemon::reconciler::Reconciler;
 use egregore_factory_rules::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, RepoId};
+use egregore_factory_rules::ports::{DaemonPollingState, RepoId, WaitObservation};
 
 use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 
@@ -144,9 +144,7 @@ impl Executor<'_> {
                 Applied::Done
             }
             Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
-            Effect::MessageAgent { terminal, purpose } => {
-                self.message_agent(terminal, purpose, snapshot, overlay, summary)?
-            }
+            Effect::MessageAgent { terminal, purpose } => self.message_agent(terminal, purpose, overlay, summary)?,
             Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
@@ -169,16 +167,18 @@ impl Executor<'_> {
             }
             Effect::ConcludeHandover => Applied::Done,
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
+            Effect::SendSpecToOperator { issue_id } => self.send_spec_to_operator(&intent.repo, issue_id)?,
             Effect::HoldMessage(held) => self.hold_message(&intent.repo, held, summary)?,
             Effect::LaunchWaiting { work, reason } => {
-                self.log(&DaemonEvent::LaunchWaiting { repo: &intent.repo, work, reason })?;
+                let wait = WaitObservation { work: work.clone(), reason: reason.to_string() };
+                summary.other_waits.push((intent.repo.clone(), wait));
                 Applied::Done
             }
             Effect::MergePullRequest { pr_number, head_sha, method, basis } => {
-                self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method, *basis)?
+                self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method, *basis, summary)?
             }
             Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip, prior_approval } => {
-                self.update_branch(&intent.repo, *pr_number, head_sha, default_tip, *prior_approval)?
+                self.update_branch(&intent.repo, *pr_number, head_sha, default_tip, *prior_approval, summary)?
             }
             Effect::NotifyReapprovalNeeded { pr_number, old_head_sha, new_head_sha } => {
                 self.notify_reapproval_needed(&intent.repo, *pr_number, old_head_sha, new_head_sha)?
@@ -204,6 +204,14 @@ impl Executor<'_> {
         project.config.worktree.shared_target_dir.then(|| self.deps.worktrees.shared_target_dir(&project.path))
     }
 
+    /// Ends the run in `terminal`, which the daemon just closed. An agent the ledger never saw has none.
+    fn end_run(&self, terminal: &str, outcome: &str) -> Outcome<()> {
+        match attempt("record run end", self.deps.ledger.end_run(terminal, outcome, self.now_epoch_secs))? {
+            Some(change) => self.log(&DaemonEvent::Changed { change: &change }),
+            None => Ok(()),
+        }
+    }
+
     fn log(&self, event: &DaemonEvent<'_>) -> Outcome<()> {
         attempt("write daemon log", self.deps.log.record(event))
     }
@@ -218,7 +226,7 @@ mod tests {
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 
-    use crate::prompts::{AeonPresence, assemble_ci_repair_prompt};
+    use crate::prompts::assemble_ci_repair_prompt;
 
     fn candidate() -> CiRepairCandidate {
         CiRepairCandidate {
@@ -239,7 +247,7 @@ mod tests {
     #[test]
     fn repair_prompts_tell_the_agent_to_keep_the_fingerprint_marker_in_the_pull_request_body() {
         let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
-        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, &[], AeonPresence::Absent);
+        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, &[]);
 
         assert!(
             ci.contains(
@@ -259,29 +267,17 @@ mod tests {
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
             &[],
-            AeonPresence::Absent,
         );
-        assert!(!prompt.contains("Mention `@aeon`"), "{prompt}");
-
-        let with_aeon = assemble_ci_repair_prompt(
-            &candidate,
-            Path::new("/wt/issue-12"),
-            &AgentMarker::for_issue(&IssueId::GitHub(12)),
-            &[],
-            AeonPresence::Live,
-        );
-        assert!(with_aeon.contains("Mention `@aeon`"), "{with_aeon}");
-
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
-        let ask = prompt.find("To ask a blocking question, run `egregore board post").expect("ask syntax");
+        let ask = prompt.find("To ask a question, run `egregore divine ask").expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
         assert!(prompt.contains("genuine product or behavioral ambiguity"), "{prompt}");
         assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
         assert!(prompt.contains("so review triage holds it for the maintainer"), "{prompt}");
-        assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
+        assert!(prompt.contains("Finish any unrelated part of the work, then end your turn."), "{prompt}");
         assert!(!prompt.contains("ask about every decision"), "{prompt}");
         assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
@@ -294,7 +290,6 @@ mod tests {
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
             &[],
-            AeonPresence::Absent,
         );
 
         assert!(prompt.contains("hold reasons for the maintainer, not targets"), "{prompt}");
@@ -312,8 +307,8 @@ mod tests {
         ];
 
         // Execute
-        let with_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &logs, AeonPresence::Absent);
-        let without_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &[], AeonPresence::Absent);
+        let with_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &logs);
+        let without_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &[]);
 
         // Assert
         assert!(with_logs.contains("Failed run: https://ci.example/1\n\n## Failed job logs"), "{with_logs}");
