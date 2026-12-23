@@ -581,8 +581,13 @@ pub(crate) fn fake_hc_launcher(bin: &Path) -> HerdrAdapter {
     fake_hc_launcher_with(bin, TestHarnessBuilder::default())
 }
 
-/// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands with `builder`.
+/// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands with `builder`. A builder
+/// without a machine gets one under the script's directory, so launches write nothing to the real home.
 pub(crate) fn fake_hc_launcher_with(bin: &Path, builder: TestHarnessBuilder) -> HerdrAdapter {
+    let builder = match (&builder.machine, bin.parent()) {
+        (None, Some(dir)) => builder.with_machine_under(dir),
+        _ => builder,
+    };
     HerdrAdapter::with_bin(bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
         .with_command_builder(Arc::new(builder))
 }

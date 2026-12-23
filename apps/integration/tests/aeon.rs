@@ -414,7 +414,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         Duration::from_millis(60),
         Duration::from_millis(15),
     )
-    .with_command_builder(Arc::new(support::TestHarnessBuilder::default()));
+    .with_command_builder(Arc::new(support::TestHarnessBuilder::default().with_machine_under(&slow_dir)));
     let slow_ledger = SqliteLedger::open_in_memory().expect("slow ledger");
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
