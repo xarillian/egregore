@@ -1,5 +1,6 @@
 //! GitHub App JWT signing, installation token exchange, and on-disk caching.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use ring::rsa::KeyPair;
 use ring::signature::RSA_PKCS1_SHA256;
 use serde::{Deserialize, Serialize};
 
+use egregore_factory_rules::app_permissions::AppGrant;
 use egregore_factory_rules::daemon::GitHubAppConfig;
 use egregore_factory_rules::error::{Error, Result};
 
@@ -69,11 +71,36 @@ struct CachedInstallationToken {
 struct AccessTokenResponse {
     token: String,
     expires_at: String,
+    permissions: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
 struct AppInfoResponse {
     slug: String,
+    owner: Option<AppOwner>,
+}
+
+/// Account that owns the App. An enterprise owner has neither field.
+#[derive(Deserialize)]
+struct AppOwner {
+    login: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+impl AppInfoResponse {
+    /// Returns the URL of the App's permission settings, or the menu path when the owner's kind gives no known URL.
+    fn settings_page(&self) -> String {
+        let slug = &self.slug;
+        let owner = self.owner.as_ref().map(|owner| (owner.kind.as_deref(), owner.login.as_deref()));
+        match owner {
+            Some((Some("Organization"), Some(login))) => {
+                format!("https://github.com/organizations/{login}/settings/apps/{slug}/permissions")
+            }
+            Some((Some("User"), _)) => format!("https://github.com/settings/apps/{slug}/permissions"),
+            _ => format!("Developer settings > GitHub Apps > {slug} > Permissions & events"),
+        }
+    }
 }
 
 impl GitHubAppTokenProvider {
@@ -177,10 +204,7 @@ impl GitHubAppTokenProvider {
         if let Some(slug) = guard.as_ref() {
             return Ok(slug.clone());
         }
-        let jwt = self.sign_jwt(now_epoch_secs()?)?;
-        let url = format!("{}/app", self.api_base);
-        let response = super::with_github_headers(self.agent.get(&url), &jwt).call().transport()?;
-        let info: AppInfoResponse = crate::http::read_json_response("GET", "/app", response)?;
+        let info = self.app_info()?;
         *guard = Some(info.slug.clone());
         Ok(info.slug)
     }
@@ -192,6 +216,34 @@ impl GitHubAppTokenProvider {
     /// Returns an error if looking up the App slug fails.
     pub fn bot_login(&self) -> Result<String> {
         Ok(format!("{}[bot]", self.app_slug()?))
+    }
+
+    /// Returns the permissions GitHub granted this installation, and where to change them.
+    ///
+    /// Always exchanges a new token, because a cached one may predate a change to the grant. Leaves the cached token
+    /// alone and drops the new one. When `GET /app` fails, `settings_page` is the menu path without the App's name, so
+    /// the permissions already read still reach the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if signing the JWT or exchanging it fails, or if GitHub's answer lists no permissions.
+    pub fn grant(&self) -> Result<AppGrant> {
+        let permissions = self
+            .request_installation_token(now_epoch_secs()?)?
+            .permissions
+            .ok_or_else(|| Error::Forge("GitHub did not list the installation's permissions".to_owned()))?;
+        let settings_page = self.app_info().map_or_else(
+            |_| "Developer settings > GitHub Apps > Permissions & events".to_owned(),
+            |info| info.settings_page(),
+        );
+        Ok(AppGrant { permissions, settings_page })
+    }
+
+    fn app_info(&self) -> Result<AppInfoResponse> {
+        let jwt = self.sign_jwt(now_epoch_secs()?)?;
+        let url = format!("{}/app", self.api_base);
+        let response = super::with_github_headers(self.agent.get(&url), &jwt).call().transport()?;
+        crate::http::read_json_response("GET", "/app", response)
     }
 
     fn is_fresh(&self, entry: &CachedInstallationToken, now_epoch_secs: u64) -> bool {
@@ -221,12 +273,16 @@ impl GitHubAppTokenProvider {
         Ok(format!("{signing_input}.{signature_b64}"))
     }
 
-    fn exchange_installation_token(&self, now_epoch_secs: u64) -> Result<CachedInstallationToken> {
+    fn request_installation_token(&self, now_epoch_secs: u64) -> Result<AccessTokenResponse> {
         let jwt = self.sign_jwt(now_epoch_secs)?;
         let path = format!("/app/installations/{}/access_tokens", self.installation_id);
         let url = format!("{}{path}", self.api_base);
         let response = super::with_github_headers(self.agent.post(&url), &jwt).send_empty().transport()?;
-        let body: AccessTokenResponse = crate::http::read_json_response("POST", &path, response)?;
+        crate::http::read_json_response("POST", &path, response)
+    }
+
+    fn exchange_installation_token(&self, now_epoch_secs: u64) -> Result<CachedInstallationToken> {
+        let body = self.request_installation_token(now_epoch_secs)?;
         let expires_at_epoch_secs = crate::http::parse_rfc3339_epoch_secs(&body.expires_at).ok_or_else(|| {
             Error::Forge(format!("GitHub App access token had invalid expires_at `{}`", body.expires_at))
         })?;
@@ -291,4 +347,34 @@ fn decode_pem_block(pem: &str, header: &str, footer: &str) -> Result<Option<Vec<
 fn read_disk_cache(path: &Path) -> Option<CachedInstallationToken> {
     let raw = fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::AppInfoResponse;
+
+    #[test]
+    fn the_settings_page_follows_the_kind_of_owner() -> serde_json::Result<()> {
+        // Setup
+        let app = |owner: Value| serde_json::from_value::<AppInfoResponse>(json!({ "slug": "bot", "owner": owner }));
+        let organization = app(json!({ "login": "coven", "type": "Organization" }))?;
+        let user = app(json!({ "login": "ada", "type": "User" }))?;
+        let enterprise = app(json!({ "slug": "megacorp" }))?;
+
+        // Execute
+        let pages = [organization.settings_page(), user.settings_page(), enterprise.settings_page()];
+
+        // Assert
+        assert_eq!(
+            pages,
+            [
+                "https://github.com/organizations/coven/settings/apps/bot/permissions",
+                "https://github.com/settings/apps/bot/permissions",
+                "Developer settings > GitHub Apps > bot > Permissions & events",
+            ]
+        );
+        Ok(())
+    }
 }

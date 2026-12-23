@@ -33,7 +33,26 @@ private_key_path = "~/.config/egregore/egregore-servitor.2026-12-08.private-key.
 
 Egregore signs an RS256 JWT with the private key, which may be a PKCS#1 or a PKCS#8 PEM file. It exchanges the JWT at `POST /app/installations/<installation_id>/access_tokens`. Installation tokens last one hour. Egregore caches the token in memory and in `$XDG_CACHE_HOME/egregore/github-app-token.json` (`~/.cache/egregore/github-app-token.json` when `XDG_CACHE_HOME` is unset), written with mode 600. It reuses the cached token until five minutes before the token expires, then mints a new one. When GitHub answers a call with HTTP 401, Egregore drops the cached token, mints a new one, and retries the call once.
 
-The App needs read access to **Checks** to list the pull requests of a private repository, since their CI results come from check suites. Without it, `egregore status` and the daemon report `Resource not accessible by integration (reading ...checkSuites.nodes)`.
+## GitHub App permissions
+
+The App needs these permissions:
+
+| Permission | Level | Used for |
+|---|---|---|
+| Metadata | read | Every call. GitHub requires it. |
+| Contents | write | Pushing branches and merging pull requests |
+| Issues | write | Creating, editing, labelling, and commenting on issues, and setting their status |
+| Pull requests | write | Opening, updating, commenting on, and merging pull requests |
+| Workflows | write | Pushing changes to files under `.github/workflows/` |
+| Actions | read | Reading workflow runs and job logs for CI repair |
+| Checks | read | Reading the CI results of pull requests in private repositories |
+| Commit statuses | read | Reading the `Review triage` status |
+
+Without **Checks**, `egregore status` and the daemon report `Resource not accessible by integration (reading ...checkSuites.nodes)`.
+
+A changed permission takes effect only after the installation's owner approves it. After the approval, egregore can keep using a cached token without the permission for up to an hour.
+
+The `app-permissions` check of `egregore diagnose` compares this table with what GitHub granted the installation. See [[sync, diagnose, brief, tally]].
 
 ## Git credential helper
 

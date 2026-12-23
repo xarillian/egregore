@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::Args;
 
 use egregore_factory_forge::github::GitHubAppTokenProvider;
+use egregore_factory_rules::app_permissions::AppGrant;
 use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::environment::AgentsConfig;
@@ -17,8 +18,8 @@ use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
     AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config, check_agent_identity,
-    check_compose_networks, check_decision_models, check_github_token, check_issue_statuses, check_secret_scanner,
-    check_secrets, check_strata, check_worktree_stacks, run_doctor,
+    check_app_permissions, check_compose_networks, check_decision_models, check_github_token, check_issue_statuses,
+    check_secret_scanner, check_secrets, check_strata, check_worktree_stacks, run_doctor,
 };
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_runtime::docker::compose_projects;
@@ -72,6 +73,8 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
         },
     };
     findings.push(check_github_token(token_source.as_deref().map_err(String::as_str)));
+    let app_grant = diagnose_app_grant(&machine_cfg_res);
+    findings.push(check_app_permissions(app_grant.as_ref().map(Option::as_ref).map_err(String::as_str)));
     findings.push(check_secret_scanner(BetterleaksScanner.probe()));
     findings.extend(diagnose_compose(&args.repo_path));
     if let Some(cfg) = project_config.as_ref() {
@@ -126,6 +129,19 @@ fn validate_github_app_for_diagnose(
     };
     GitHubAppTokenProvider::from_config(app_cfg)
         .map(|_| Some(format!("app {}, installation {}", app_cfg.app_id, app_cfg.installation_id)))
+        .map_err(|err| err.to_string())
+}
+
+/// Asks GitHub what the installation in `[github_app]` was granted, whichever identity agents act with. Returns `None`
+/// when the machine has no such table.
+fn diagnose_app_grant(machine: &Result<Option<DaemonConfig>>) -> std::result::Result<Option<AppGrant>, String> {
+    let machine = machine.as_ref().map_err(ToString::to_string)?;
+    let Some(app_cfg) = machine.as_ref().and_then(|cfg| cfg.github_app.as_ref()) else {
+        return Ok(None);
+    };
+    GitHubAppTokenProvider::from_config(app_cfg)
+        .and_then(|provider| provider.grant())
+        .map(Some)
         .map_err(|err| err.to_string())
 }
 
