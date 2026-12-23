@@ -89,8 +89,14 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         for (i, cooldown) in (0..).zip(&cooldowns) {
             write_cooldown(out.reborrow().get(i), cooldown);
         }
-        snap.set_no_agents_until(no_agents_until.unwrap_or(0));
-        snap.set_aeon_limit_until(aeon_limit_until.unwrap_or(0));
+        if let Some(until) = no_agents_until {
+            snap.set_has_no_agents_until(true);
+            snap.set_no_agents_until(until);
+        }
+        if let Some(until) = aeon_limit_until {
+            snap.set_has_aeon_limit_until(true);
+            snap.set_aeon_limit_until(until);
+        }
         snap.set_now_epoch_secs(now);
         Ok(())
     }

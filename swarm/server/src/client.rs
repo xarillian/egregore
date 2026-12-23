@@ -8,7 +8,7 @@ use egregore_contracts::{
 
 use crate::wire::{
     from_capnp_polling, read_activity_mark, read_agent_counts, read_cooldown, read_held_message, read_log_record,
-    read_terminal, read_time, to_capnp_polling,
+    read_terminal, to_capnp_polling,
 };
 
 /// Decoded snapshot returned by [`rpc_swarm_snapshot`].
@@ -45,8 +45,8 @@ pub async fn rpc_swarm_snapshot(service: &sc::swarm_service::Client) -> Result<S
         terminals,
         now_epoch_secs: snap.get_now_epoch_secs(),
         cooldowns,
-        no_agents_until: read_time(snap.get_no_agents_until()),
-        aeon_limit_until: read_time(snap.get_aeon_limit_until()),
+        no_agents_until: snap.get_has_no_agents_until().then_some(snap.get_no_agents_until()),
+        aeon_limit_until: snap.get_has_aeon_limit_until().then_some(snap.get_aeon_limit_until()),
     })
 }
 

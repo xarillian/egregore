@@ -339,3 +339,171 @@ fn record_or_stderr(log: &dyn DaemonLog, stderr: &mut dyn Write, event: &DaemonE
         drop(writeln!(stderr, "Daemon log write failed: {err}"));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{BTreeMap, VecDeque};
+    use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+
+    use egregore_contracts::{Controller, Rested, Slept};
+    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::daemon::world::HARNESS_LABEL;
+    use egregore_factory_rules::ports::{DaemonPollingState, SwarmRuntimeState as _, TerminalActivity, TerminalInfo};
+
+    use super::super::fakes::{Fakes, NoopInhibitor, locked, options};
+    use super::super::{PassContext, ProjectHandle};
+    use super::FactoryController;
+
+    /// 08:00 on 2026-12-07 in America/Regina, when the default daytime window opens.
+    const EIGHT: u64 = 1_796_652_000;
+    const UNTIL: u64 = EIGHT + 1_000;
+    const CLAUDE_BY_DAY: &str = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 0\n";
+    const RESTARTED: &str = "Polling started again after a usage limit.";
+
+    /// Ports whose `claude` harness cools down until [`UNTIL`].
+    fn cooling() -> Fakes {
+        let fakes = Fakes::default();
+        fakes.swarm.set_harness_cooldown("claude", UNTIL).expect("cooldown");
+        fakes
+    }
+
+    fn working_agent() -> TerminalInfo {
+        TerminalInfo {
+            address: "t-1".to_owned(),
+            name: None,
+            cwd: PathBuf::from("/tmp"),
+            status_state: "working".to_owned(),
+            labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    /// Runs a pass at `start` and then rests until one is due, on a clock that each sleep advances and `on_sleep` sees.
+    /// Returns every sleep in seconds.
+    fn pass_and_rest(fakes: &Fakes, config: &str, start: u64, on_sleep: impl Fn(usize) -> Slept) -> Vec<u64> {
+        let config = DaemonConfig::parse(config).expect("config");
+        let deps = fakes.deps();
+        let mut projects: &[ProjectHandle<'_>] = &[];
+        let context = PassContext::default();
+        let clock = Cell::new(start);
+        let mut factory = FactoryController::new(&config, &mut projects, &deps, &context, options(|| clock.get()));
+        let sleeps = RefCell::new(Vec::new());
+        let mut sleep = |nap: std::time::Duration| {
+            clock.set(clock.get() + nap.as_secs());
+            sleeps.borrow_mut().push(nap.as_secs());
+            on_sleep(sleeps.borrow().len())
+        };
+        factory.tick(&mut NoopInhibitor);
+        while factory.rest(&mut NoopInhibitor, &mut sleep) == Rested::Held {}
+        factory.tick(&mut NoopInhibitor);
+        sleeps.into_inner()
+    }
+
+    /// Returns the logged lines about polling stops and the number of passes logged as started.
+    fn stop_lines(fakes: &Fakes) -> (Vec<String>, usize) {
+        let lines = fakes.log.lines.borrow();
+        let stops = lines.iter().filter(|line| line.starts_with("Polling ")).cloned().collect();
+        (stops, lines.iter().filter(|line| line.starts_with("Pass started")).count())
+    }
+
+    fn stopped_until(until: u64) -> String {
+        format!(
+            "Polling stopped, because every harness with slots is at its usage limit. No agents can start until {until}."
+        )
+    }
+
+    #[test]
+    fn a_stop_rests_in_steps_until_a_harness_can_start_an_agent() {
+        // Setup
+        let fakes = cooling();
+
+        // Execute
+        let sleeps = pass_and_rest(&fakes, CLAUDE_BY_DAY, EIGHT, |_| Slept::Through);
+
+        // Assert
+        assert_eq!((sleeps.len(), sleeps.iter().sum::<u64>(), sleeps.last()), (34, 1_000, Some(&10)));
+        assert_eq!(stop_lines(&fakes), (vec![stopped_until(UNTIL), RESTARTED.to_owned()], 2));
+        assert_eq!(*locked(&fakes.swarm.stop), None);
+        assert_eq!(fakes.launcher.list_calls.load(Ordering::Relaxed), 2, "a rest without agents lists no terminals");
+    }
+
+    #[test]
+    fn an_interrupted_stop_is_due_at_once_and_the_next_pass_stops_again() {
+        // Setup
+        let fakes = cooling();
+
+        // Execute
+        let sleeps = pass_and_rest(&fakes, CLAUDE_BY_DAY, EIGHT, |_| Slept::Interrupted);
+
+        // Assert
+        assert_eq!(sleeps, [30]);
+        let stopped = stopped_until(UNTIL);
+        assert_eq!(stop_lines(&fakes), (vec![stopped.clone(), RESTARTED.to_owned(), stopped], 2));
+        assert_eq!(*locked(&fakes.swarm.stop), Some(UNTIL));
+    }
+
+    #[test]
+    fn a_stop_lists_terminals_only_until_the_last_agent_finishes() {
+        // Setup
+        let fakes = cooling();
+        *locked(&fakes.launcher.terminals) = VecDeque::from([vec![working_agent()], vec![working_agent()], Vec::new()]);
+
+        // Execute
+        let sleeps = pass_and_rest(&fakes, CLAUDE_BY_DAY, EIGHT, |_| Slept::Through);
+
+        // Assert
+        assert_eq!(sleeps.len(), 34, "a freed slot does not end the stop");
+        assert_eq!(fakes.launcher.list_calls.load(Ordering::Relaxed), 4, "two passes and two steps");
+    }
+
+    #[test]
+    fn a_window_that_closes_during_an_ordinary_wait_starts_a_stop() {
+        // Setup
+        let ten_at_night = EIGHT + 14 * 3_600;
+        let fakes = Fakes::default();
+        fakes.swarm.set_harness_cooldown("claude", ten_at_night + 600).expect("cooldown");
+        let config = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+                      [harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 0\n";
+
+        // Execute
+        let sleeps = pass_and_rest(&fakes, config, ten_at_night - 60, |_| Slept::Through);
+
+        // Assert
+        assert_eq!(sleeps.iter().sum::<u64>(), 660);
+        let stopped = stopped_until(ten_at_night + 600);
+        assert_eq!(stop_lines(&fakes), (vec![stopped, RESTARTED.to_owned()], 2));
+    }
+
+    #[test]
+    fn an_interrupted_ordinary_wait_is_due_without_looking_for_a_stop() {
+        // Setup
+        let fakes = Fakes::default();
+
+        // Execute
+        let sleeps = pass_and_rest(&fakes, CLAUDE_BY_DAY, EIGHT, |_| {
+            *locked(&fakes.swarm.stop) = Some(UNTIL);
+            Slept::Interrupted
+        });
+
+        // Assert
+        assert_eq!(sleeps.len(), 1);
+        assert_eq!(stop_lines(&fakes), (Vec::new(), 2));
+    }
+
+    #[test]
+    fn a_pause_records_the_stop_for_the_interface_without_logging_or_holding_it() {
+        // Setup
+        let fakes = cooling();
+        fakes.ledger.state.set(DaemonPollingState::Paused);
+
+        // Execute
+        let sleeps = pass_and_rest(&fakes, CLAUDE_BY_DAY, EIGHT, |_| Slept::Interrupted);
+
+        // Assert
+        assert_eq!(sleeps.len(), 1);
+        assert_eq!(stop_lines(&fakes).0, Vec::<String>::new());
+        assert_eq!(*locked(&fakes.swarm.stop), Some(UNTIL));
+    }
+}

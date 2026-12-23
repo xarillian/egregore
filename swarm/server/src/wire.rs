@@ -217,22 +217,16 @@ pub(crate) fn read_held_message(reader: sc::held_message_record::Reader<'_>) -> 
 
 pub(crate) fn write_cooldown(mut builder: sc::cooldown::Builder<'_>, cooldown: &Cooldown) {
     builder.set_harness(&cooldown.harness);
-    builder.set_model(cooldown.model.as_deref().unwrap_or_default());
+    if let Some(model) = &cooldown.model {
+        builder.set_has_model(true);
+        builder.set_model(model);
+    }
     builder.set_until(cooldown.until);
 }
 
 pub(crate) fn read_cooldown(reader: sc::cooldown::Reader<'_>) -> capnp::Result<Cooldown> {
-    let model = reader.get_model()?.to_string()?;
-    Ok(Cooldown {
-        harness: reader.get_harness()?.to_string()?,
-        model: (!model.is_empty()).then_some(model),
-        until: reader.get_until(),
-    })
-}
-
-/// Reads a time that the wire sends as 0 when there is none.
-pub(crate) fn read_time(epoch_secs: u64) -> Option<u64> {
-    (epoch_secs > 0).then_some(epoch_secs)
+    let model = if reader.get_has_model() { Some(reader.get_model()?.to_string()?) } else { None };
+    Ok(Cooldown { harness: reader.get_harness()?.to_string()?, model, until: reader.get_until() })
 }
 
 pub(crate) fn write_agent_counts(mut builder: sc::agent_counts::Builder<'_>, counts: &AgentCounts) {

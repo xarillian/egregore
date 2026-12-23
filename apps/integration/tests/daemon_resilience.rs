@@ -87,6 +87,20 @@ fn active_terminal() -> TerminalInfo {
     }
 }
 
+/// 08:00 on 2026-12-07 in America/Regina, when the default daytime window opens.
+const EIGHT: u64 = 1_796_652_000;
+
+/// Returns the options of a loop that waits five minutes between passes and checks every 30 seconds.
+fn loop_options<N, D, W>(now_epoch_secs: N, connect_digest: D, stderr: W) -> ControllerOptions<N, D, W> {
+    ControllerOptions {
+        interval: Duration::from_secs(300),
+        poll_step: Duration::from_secs(30),
+        now_epoch_secs,
+        connect_digest,
+        stderr,
+    }
+}
+
 fn run_passes(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
@@ -99,14 +113,7 @@ fn run_passes(
     let mut stderr = Vec::new();
     let mut roster = projects;
     let context = PassContext::default();
-    let options = ControllerOptions {
-        interval: Duration::from_secs(300),
-        poll_step: Duration::from_secs(30),
-        // 1_796_652_000 is 2026-12-07T14:00:00Z (08:00 America/Regina).
-        now_epoch_secs: || 1_796_652_000,
-        connect_digest,
-        stderr: &mut stderr,
-    };
+    let options = loop_options(|| EIGHT, connect_digest, &mut stderr);
     // The loop asks before each pass and after it, so the last pass is the one whose second answer is no.
     let mut asked = 0;
     let supervised = {
@@ -738,7 +745,7 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
     let mut inhibitor = FakeInhibitor::failing();
     let fail_send = Arc::new(AtomicBool::new(true));
     let sent = Arc::new(Mutex::new(Vec::new()));
-    assert_eq!(regina_hour(1_796_652_000), 8);
+    assert_eq!(regina_hour(EIGHT), 8);
 
     let stderr = run_passes(
         &cfg,
@@ -1027,7 +1034,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         decision_model: &|_| Ok(None),
     };
 
-    run_once(&cfg, &[], &once_deps, &mut inhibitor, || 1_796_652_000, digest, &PassContext::default())
+    run_once(&cfg, &[], &once_deps, &mut inhibitor, || EIGHT, digest, &PassContext::default())
         .expect("once pass succeeds");
 
     let once_msgs = once_log.messages();
@@ -1081,7 +1088,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
     };
     let mut inhibitor = FakeInhibitor::idle();
 
-    let err = run_once(&cfg, &[], &deps, &mut inhibitor, || 1_796_652_000, || None, &PassContext::default())
+    let err = run_once(&cfg, &[], &deps, &mut inhibitor, || EIGHT, || None, &PassContext::default())
         .expect_err("once fails on pass");
     assert!(err.to_string().contains("hc missing"), "{err}");
     let msgs = log.messages();
@@ -1108,7 +1115,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         &[],
         &deps_digest,
         &mut inhibitor,
-        || 1_796_652_000,
+        || EIGHT,
         || {
             Some(DigestDelivery {
                 sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail_send), sent: Arc::clone(&sent) }),
@@ -1125,8 +1132,6 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
     assert!(digest_msgs.iter().any(|m| m == "Pass failed in 0s. Stopping."), "{digest_msgs:?}");
 }
 
-/// 08:00 on 2026-12-07 in America/Regina, when the default daytime window opens.
-const EIGHT: u64 = 1_796_652_000;
 /// When the default daytime window closes.
 const TWENTY_TWO: u64 = EIGHT + 14 * 3_600;
 
@@ -1181,13 +1186,7 @@ impl ClockedLoop {
         let clock = Cell::new(start);
         let mut roster: &[ProjectHandle<'_>] = &[];
         let context = PassContext::default();
-        let options = ControllerOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || clock.get(),
-            connect_digest: || None,
-            stderr: std::io::sink(),
-        };
+        let options = loop_options(|| clock.get(), || None, std::io::sink());
         let mut factory = FactoryController::new(config, &mut roster, &deps, &context, options);
         run_supervision_loop(
             &mut factory,

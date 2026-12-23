@@ -636,10 +636,11 @@ fn usage_limits(swarm: &SwarmSnapshot, local_time: &dyn Fn(u64) -> String) -> Us
 /// Returns `at` as local `HH:MM`, with its date in front when it is a day or more after `now`.
 fn short_time(now: u64, at: u64, local_time: &dyn Fn(u64) -> String) -> String {
     let full = local_time(at);
-    let Some((date, clock)) = full.split_once('T').and_then(|(date, time)| Some((date, time.get(..5)?))) else {
-        return full;
-    };
-    if at.saturating_sub(now) < DAY_SECS { clock.to_owned() } else { format!("{date} {clock}") }
+    let time = egregore_interface::clock(&full);
+    match full.split_once('T') {
+        Some((date, _)) if at.saturating_sub(now) >= DAY_SECS => format!("{date} {time}"),
+        _ => time.to_owned(),
+    }
 }
 
 /// Carries out the operator's commands from the interface strictly over `divining` and `swarm` Cap'n Proto RPC.

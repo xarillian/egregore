@@ -125,7 +125,9 @@ impl SwarmRuntimeState for InMemorySwarmState {
     }
 
     fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
-        self.lock()?.harness_cooldowns.insert(harness.to_owned(), until_epoch_secs);
+        let mut inner = self.lock()?;
+        let end = inner.harness_cooldowns.entry(harness.to_owned()).or_default();
+        *end = until_epoch_secs.max(*end);
         Ok(())
     }
 
@@ -199,6 +201,21 @@ mod tests {
         let (pi, fable) = (cooldown("pi", None, 300), cooldown("claude", Some("fable"), 250));
         assert_eq!(before, [cooldown("claude", None, 200), pi.clone(), fable.clone()]);
         assert_eq!(at_the_end, [pi, fable]);
+    }
+
+    #[test]
+    fn a_harness_cooldown_keeps_its_later_end() {
+        // Setup
+        let state = InMemorySwarmState::new();
+
+        // Execute
+        let ends = [200, 100, 300].map(|until| {
+            state.set_harness_cooldown("claude", until).expect("set");
+            state.cooldowns(0).expect("read")[0].until
+        });
+
+        // Assert
+        assert_eq!(ends, [200, 200, 300]);
     }
 
     #[test]

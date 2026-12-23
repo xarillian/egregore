@@ -5,7 +5,7 @@ use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::roles::Role;
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrOpened};
 use crate::environment::missing_table_notice;
-use crate::ports::{ForgeComment, IssueId, IssueTransition, LabelChangeKind, RepoId};
+use crate::ports::{ForgeComment, IssueId, IssueTransition, LabelChangeKind, RepoId, UsageLimit};
 use crate::triage::IssueTriageOutcome;
 
 use super::*;
@@ -489,19 +489,12 @@ fn describe_agent_change(change: &AgentStatusChange) -> String {
 
 fn describe_aeon_pause(pause: &AeonPause, cooldown_ends_at: u64, local_time: &dyn Fn(u64) -> String) -> String {
     let until = local_time(cooldown_ends_at);
-    let terminal = &pause.terminal;
-    match (&pause.harness, pause.limit.resets_at) {
-        (Some(harness), Some(_)) => {
-            format!("Aeon in terminal {terminal} is paused at {harness}'s usage limit until {until}.")
+    let aeon = format!("Aeon in terminal {}", pause.terminal);
+    match &pause.harness {
+        Some(harness) => describe_pause(&aeon, harness, &pause.limit, &until),
+        None => {
+            format!("{aeon} is paused at its usage limit until {until}. Its harness is unknown, so none cools down.")
         }
-        (Some(harness), None) => format!(
-            "Aeon in terminal {terminal} is paused at {harness}'s usage limit and shows no reset time, so {harness} \
-             cools down until {until}."
-        ),
-        (None, _) => format!(
-            "Aeon in terminal {terminal} is paused at its usage limit until {until}. Its harness is unknown, so none \
-             cools down."
-        ),
     }
 }
 
@@ -511,20 +504,16 @@ fn describe_usage_limit_pause(
     local_time: &dyn Fn(u64) -> String,
 ) -> String {
     let agent = &pause.agent;
-    let paused = format!(
-        "Agent in terminal {} ({}, {}) is paused at {}'s usage limit",
-        agent.terminal,
-        agent.stage.as_str(),
-        agent.work,
-        agent.harness
-    );
-    match pause.limit.resets_at {
-        Some(at) => format!("{paused} until {}.", local_time(at)),
-        None => format!(
-            "{paused} and shows no reset time, so {} cools down until {}.",
-            agent.harness,
-            local_time(cooldown_ends_at)
-        ),
+    let subject = format!("Agent in terminal {} ({}, {})", agent.terminal, agent.stage.as_str(), agent.work);
+    describe_pause(&subject, &agent.harness, &pause.limit, &local_time(cooldown_ends_at))
+}
+
+/// Describes `subject` resting at the usage limit of `harness`, which cools down until `until`.
+fn describe_pause(subject: &str, harness: &str, limit: &UsageLimit, until: &str) -> String {
+    let paused = format!("{subject} is paused at {harness}'s usage limit");
+    match limit.resets_at {
+        Some(_) => format!("{paused} until {until}."),
+        None => format!("{paused} and shows no reset time, so {harness} cools down until {until}."),
     }
 }
 

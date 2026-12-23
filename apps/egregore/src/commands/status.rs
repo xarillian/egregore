@@ -17,7 +17,7 @@ use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{
-    rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown, rpc_swarm_snapshot,
+    rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown,
 };
 
 use crate::credentials::daemon_build;
@@ -110,9 +110,6 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
     }
 
     fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
-        if let Some(snapshot) = self.query(|svc| async move { rpc_swarm_snapshot(&svc).await }) {
-            return Ok(snapshot.cooldowns);
-        }
         self.fallback.cooldowns(now_epoch_secs)
     }
 

@@ -199,7 +199,8 @@ pub(crate) fn cool_down_limited_aeon(
     let recorded = deps.runtime_state.set_aeon_limit(&pause.terminal, ends_at);
     deps.check(None, "record aeon usage limit", recorded)?;
     if let Some(harness) = &pause.harness {
-        cool_down_until(deps, harness, ends_at, now_epoch_secs)?;
+        let cooled = deps.runtime_state.set_harness_cooldown(harness, ends_at);
+        deps.check(None, "record harness cooldown", cooled)?;
         overlay.cool_down(harness);
     }
     if seen {
@@ -207,18 +208,6 @@ pub(crate) fn cool_down_limited_aeon(
     }
     deps.log.record(&DaemonEvent::AeonPausedAtUsageLimit { pause: &pause, cooldown_ends_at: ends_at })?;
     deps.check(None, "record aeon pause", deps.ledger.record_effect(&key, now_epoch_secs))
-}
-
-/// Cools `harness` down until `ends_at`, unless it already cools down for longer.
-fn cool_down_until(deps: &DaemonDeps<'_>, harness: &str, ends_at: u64, now_epoch_secs: u64) -> Result<()> {
-    let cooldowns = deps.check(None, "read harness cooldowns", deps.runtime_state.cooldowns(now_epoch_secs))?;
-    let cools_longer = cooldowns
-        .iter()
-        .any(|cooldown| cooldown.harness == harness && cooldown.model.is_none() && cooldown.until >= ends_at);
-    if cools_longer {
-        return Ok(());
-    }
-    deps.check(None, "record harness cooldown", deps.runtime_state.set_harness_cooldown(harness, ends_at))
 }
 
 /// Sends the live aeon a watch prompt once each `[aeon].watch_minutes` boundary after its launch has passed.
@@ -293,11 +282,56 @@ fn record_aeon_launch(deps: &DaemonDeps<'_>, address: &str, launched_at: u64) ->
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    use egregore_factory_rules::aeon::AEON_HARNESS_LABEL;
     use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::daemon::world::PassOverlay;
+    use egregore_factory_rules::ports::{TerminalActivity, TerminalInfo, UsageLimit};
 
-    use std::path::Path;
+    use super::{cool_down_limited_aeon, render_aeon_prompt, render_watch_prompt};
+    use crate::daemon::fakes::{Fakes, locked};
 
-    use super::{render_aeon_prompt, render_watch_prompt};
+    /// Sees an aeon on claude at its usage limit in passes at 100 and 160. Returns the end of each cooldown the passes
+    /// set, the aeon's limit, and the number of lines logged.
+    fn limited_aeon(resets_at: Option<u64>) -> (Vec<u64>, Option<(String, u64)>, usize) {
+        let aeon = TerminalInfo {
+            address: "t-aeon".to_owned(),
+            name: None,
+            cwd: PathBuf::from("/tmp"),
+            status_state: "done".to_owned(),
+            labels: BTreeMap::from([(AEON_HARNESS_LABEL.to_owned(), "claude".to_owned())]),
+            activity: TerminalActivity {
+                status_since_epoch_secs: Some(50),
+                usage_limit: Some(UsageLimit { notice: "Usage limit reached".to_owned(), resets_at }),
+                ..TerminalActivity::default()
+            },
+        };
+        let config = DaemonConfig::parse("").expect("config");
+        let fakes = Fakes::default();
+        for now in [100, 160] {
+            let mut overlay = PassOverlay::default();
+            cool_down_limited_aeon(&config, &fakes.deps(), Some(&aeon), now, &mut overlay).expect("pass");
+        }
+        let ends = locked(&fakes.swarm.cooldowns).iter().map(|cooldown| cooldown.until).collect();
+        let logged = fakes.log.lines.borrow().len();
+        (ends, locked(&fakes.swarm.aeon_limit).take(), logged)
+    }
+
+    #[test]
+    fn a_limited_aeon_cools_its_harness_in_every_pass_with_a_reset_time_and_once_without() {
+        // Setup
+        let default_end = 100 + 30 * 60;
+
+        // Execute
+        let (with_reset, without_reset) = (limited_aeon(Some(5_000)), limited_aeon(None));
+
+        // Assert
+        let limit = |until| Some(("t-aeon".to_owned(), until));
+        assert_eq!(with_reset, (vec![5_000, 5_000], limit(5_000), 1));
+        assert_eq!(without_reset, (vec![default_end], limit(default_end), 1));
+    }
 
     fn rendered_prompt() -> String {
         let cfg = DaemonConfig::parse(

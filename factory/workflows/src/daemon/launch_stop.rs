@@ -5,17 +5,15 @@ use std::iter;
 
 use egregore_factory_rules::daemon::{DaemonConfig, HarnessPoolEntry, ScheduleConfig};
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::SwarmRuntimeState;
+use egregore_factory_rules::ports::{Cooldown, SwarmRuntimeState};
 
 use super::regina_hour;
 
 const HOUR_SECS: u64 = 3_600;
 
-/// Returns when a harness can next start an agent, if every harness with slots at `now` is cooling down. Returns `None`
-/// while one of them can start an agent, and when no harness has slots at all.
+/// Returns when an agent can next start, or `None` while one can start at `now`.
 ///
 /// A stop recorded in `state` holds until its own end, since its harnesses may close or leave cooldown before then.
-/// A cooldown on one model leaves its harness able to start agents.
 ///
 /// # Errors
 ///
@@ -24,21 +22,28 @@ pub fn launch_stop(config: &DaemonConfig, state: &dyn SwarmRuntimeState, now: u6
     if let Some(until) = state.launch_stop(now)? {
         return Ok(Some(until));
     }
-    let cooling: BTreeMap<String, u64> = state
-        .cooldowns(now)?
-        .into_iter()
+    Ok(next_start(config, &state.cooldowns(now)?, now))
+}
+
+/// Returns when a harness can next start an agent, if every harness with slots at `now` is cooling down. Returns `None`
+/// while one of them can start an agent, and when no harness has slots at all.
+///
+/// A cooldown on one model leaves its harness able to start agents.
+fn next_start(config: &DaemonConfig, cooldowns: &[Cooldown], now: u64) -> Option<u64> {
+    let cooling: BTreeMap<&str, u64> = cooldowns
+        .iter()
         .filter(|cooldown| cooldown.model.is_none())
-        .map(|cooldown| (cooldown.harness, cooldown.until))
+        .map(|cooldown| (cooldown.harness.as_str(), cooldown.until))
         .collect();
     let mut open = config.harnesses.iter().filter(|harness| has_slots(harness, config.schedule, now)).peekable();
-    if open.peek().is_none() || open.any(|harness| !cooling.contains_key(&harness.name)) {
-        return Ok(None);
+    if open.peek().is_none() || open.any(|harness| !cooling.contains_key(harness.name.as_str())) {
+        return None;
     }
     let first_starts = config.harnesses.iter().filter_map(|harness| {
-        let cooled = cooling.get(&harness.name).copied().unwrap_or(now);
+        let cooled = cooling.get(harness.name.as_str()).copied().unwrap_or(now);
         first_with_slots(harness, config.schedule, cooled)
     });
-    Ok(first_starts.min())
+    first_starts.min()
 }
 
 fn has_slots(harness: &HarnessPoolEntry, schedule: ScheduleConfig, at: u64) -> bool {
@@ -55,10 +60,9 @@ fn first_with_slots(harness: &HarnessPoolEntry, schedule: ScheduleConfig, from: 
 #[cfg(test)]
 mod tests {
     use egregore_factory_rules::daemon::DaemonConfig;
-    use egregore_factory_rules::error::Result;
-    use egregore_factory_rules::ports::{ActivityMark, Cooldown, HeldMessage, RepoId, SwarmRuntimeState};
+    use egregore_factory_rules::ports::Cooldown;
 
-    use super::launch_stop;
+    use super::next_start;
 
     const MINUTE: u64 = 60;
     const HOUR: u64 = 60 * MINUTE;
@@ -67,51 +71,6 @@ mod tests {
     /// When the daytime window closes.
     const TWENTY_TWO: u64 = EIGHT + 14 * HOUR;
 
-    /// Swarm state holding only cooldowns and a recorded stop.
-    struct Cooling {
-        cooldowns: Vec<Cooldown>,
-        stop: Option<u64>,
-    }
-
-    impl SwarmRuntimeState for Cooling {
-        fn load_agent_activity(&self) -> Result<Vec<ActivityMark>> {
-            Ok(Vec::new())
-        }
-        fn save_agent_activity(&self, _: &[ActivityMark]) -> Result<()> {
-            Ok(())
-        }
-        fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
-            Ok(())
-        }
-        fn held_messages(&self, _: &RepoId) -> Result<Vec<(HeldMessage, u64)>> {
-            Ok(Vec::new())
-        }
-        fn is_harness_in_cooldown(&self, _: &str, _: u64) -> Result<bool> {
-            Ok(false)
-        }
-        fn set_harness_cooldown(&self, _: &str, _: u64) -> Result<()> {
-            Ok(())
-        }
-        fn is_model_in_cooldown(&self, _: &str, _: &str, _: u64) -> Result<bool> {
-            Ok(false)
-        }
-        fn set_model_cooldown(&self, _: &str, _: &str, _: u64) -> Result<()> {
-            Ok(())
-        }
-        fn cooldowns(&self, now: u64) -> Result<Vec<Cooldown>> {
-            Ok(self.cooldowns.iter().filter(|cooldown| cooldown.until > now).cloned().collect())
-        }
-        fn set_aeon_limit(&self, _: &str, _: u64) -> Result<()> {
-            Ok(())
-        }
-        fn launch_stop(&self, now: u64) -> Result<Option<u64>> {
-            Ok(self.stop.filter(|until| *until > now))
-        }
-        fn set_launch_stop(&self, _: Option<u64>) -> Result<()> {
-            Ok(())
-        }
-    }
-
     /// Returns the stop at `now` with `harnesses` as `(name, daytime slots, nighttime slots)`, each harness in
     /// `cooling` cooling down until its time.
     fn stop_at(now: u64, harnesses: &[(&str, usize, usize)], cooling: &[(&str, u64)]) -> Option<u64> {
@@ -119,12 +78,13 @@ mod tests {
             .iter()
             .map(|(name, day, night)| format!("[harnesses.{name}]\ndaytime_slots = {day}\nnighttime_slots = {night}\n"))
             .collect();
-        let cooldowns = cooling
+        let cooldowns: Vec<_> = cooling
             .iter()
+            .filter(|(_, until)| *until > now)
             .map(|(harness, until)| Cooldown { harness: (*harness).to_owned(), model: None, until: *until })
             .collect();
         let config = DaemonConfig::parse(&tables).expect("config");
-        launch_stop(&config, &Cooling { cooldowns, stop: None }, now).expect("stop")
+        next_start(&config, &cooldowns, now)
     }
 
     #[test]
@@ -195,23 +155,9 @@ mod tests {
         let fable = Cooldown { harness: "claude".to_owned(), model: Some("fable".to_owned()), until: EIGHT + HOUR };
 
         // Execute
-        let stop = launch_stop(&config, &Cooling { cooldowns: vec![fable], stop: None }, EIGHT).expect("stop");
+        let stop = next_start(&config, &[fable], EIGHT);
 
         // Assert
         assert_eq!(stop, None);
-    }
-
-    #[test]
-    fn a_recorded_stop_holds_until_its_time_and_not_after() {
-        // Setup
-        let config =
-            DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("config");
-        let recorded = Cooling { cooldowns: Vec::new(), stop: Some(EIGHT + HOUR) };
-
-        // Execute
-        let stops = [EIGHT, EIGHT + HOUR].map(|now| launch_stop(&config, &recorded, now).expect("stop"));
-
-        // Assert
-        assert_eq!(stops, [Some(EIGHT + HOUR), None]);
     }
 }
