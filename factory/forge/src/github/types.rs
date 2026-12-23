@@ -192,6 +192,16 @@ impl<T> Default for Nodes<T> {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct GraphQlViewerData {
+    pub(super) viewer: GraphQlViewer,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlViewer {
+    pub(super) login: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct NamedNode {
     pub(super) name: String,
 }

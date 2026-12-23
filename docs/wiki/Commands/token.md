@@ -33,6 +33,8 @@ private_key_path = "~/.config/egregore/egregore-servitor.2026-12-08.private-key.
 
 Egregore signs an RS256 JWT with the private key, which may be a PKCS#1 or a PKCS#8 PEM file. It exchanges the JWT at `POST /app/installations/<installation_id>/access_tokens`. Installation tokens last one hour. Egregore caches the token in memory and in `$XDG_CACHE_HOME/egregore/github-app-token.json` (`~/.cache/egregore/github-app-token.json` when `XDG_CACHE_HOME` is unset), written with mode 600. It reuses the cached token until five minutes before the token expires, then mints a new one. When GitHub answers a call with HTTP 401, Egregore drops the cached token, mints a new one, and retries the call once.
 
+The App needs read access to **Checks** to list the pull requests of a private repository, since their CI results come from check suites. Without it, `egregore status` and the daemon report `Resource not accessible by integration (reading ...checkSuites.nodes)`.
+
 ## Git credential helper
 
 `egregore token --git-credential` speaks the git credential-helper protocol. On `get` for `host=github.com`, it prints `username=x-access-token` and the GitHub credential as the password. It prints nothing for other hosts, and `store` and `erase` do nothing. Git asks the helper on each push, so an agent that runs longer than an hour still pushes with a fresh token.
