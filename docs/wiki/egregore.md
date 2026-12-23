@@ -114,7 +114,7 @@ One note per `egregore` command.
 - [[resolve]]: The command (`egregore issue resolve`) an implementing agent runs to close an issue it found already solved.
 - [[divine]]: How servitors ask for approvals and answers, the aeon posts decisions, and the operator reads and rules on the board (`egregore divine`).
 - [[state]]: How `egregore state` answers questions about agents, pull requests, waits, faults, and changes with one SQL statement.
-- [[update]]: Reinstalls the running egregore binary from the newest `origin/main` commit.
+- [[update]]: Rebuilds the installed egregore binary, and an oneironautics beside it, from the newest `origin/main` commit.
 - [[token]]: Prints a GitHub App installation token for the agent identity, or answers git as a credential helper.
 
 ### Daemon

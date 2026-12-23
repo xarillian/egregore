@@ -3,6 +3,7 @@ name = "oneironautics"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "../build_commit.rs"
 
 [dependencies]
 clap = { workspace = true }

@@ -32,6 +32,14 @@ Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 cargo xtask install --root ~/.local
 ```
 
+That installs `egregore`. The memory log behind `~/.agents/bin/memory` is a second binary, `oneironautics`. To have it too, install it into the same root:
+
+```sh
+cargo install --locked --path oneironautics --root ~/.local
+```
+
+From then on `cargo xtask install --root ~/.local` and `egregore update` update both, so they come from the same commit.
+
 Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
 Egregore gives Claude Code agents the code intelligence plugin of each language a repository uses (see `docs/wiki/Configuration/Agent environments.md`). This repository is Rust, so a machine that runs its agents needs two things:
@@ -39,7 +47,7 @@ Egregore gives Claude Code agents the code intelligence plugin of each language 
 - The `rust-analyzer-lsp@claude-plugins-official` plugin, installed in Claude Code. `claude plugin list` lists it.
 - The `rust-analyzer` binary for the toolchain in `rust-toolchain.toml`. That toolchain installs only `rustfmt` and `clippy`, so run `cargo xtask setup` in the checkout, and again after the `channel` changes. It reports a `rust-analyzer` that does not work and prints the command that installs it.
 
-`egregore update` builds the head of `main` and installs it over the running binary. `egregore --version` prints the commit a binary was built from.
+`egregore update` builds the head of `main` and installs it over the running binary, and over an `oneironautics` installed beside it. `egregore --version` and `oneironautics --version` print the commit a binary was built from.
 
 To onboard a repository:
 
@@ -74,7 +82,7 @@ Run `egregore <command> --help` for flags.
 | `egregore sync` | Provision labels, merge rule, and workflow file. |
 | `egregore diagnose` | Verify tools, credentials, config, merge rule, and local models. |
 | `egregore tally`, `brief` | Print override and hold rates, or print or `--send` the morning digest. |
-| `egregore update` | Install the head of `main` over the running binary. |
+| `egregore update` | Install the head of `main` over the running binary, and over `oneironautics` if it is installed beside it. |
 
 `hook` and `token` are hidden internal commands for agent lifecycle hooks and GitHub App git credentials.
 

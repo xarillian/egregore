@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::declared_env::{existing_manifest_path, profile_skills};
 use egregore_factory_rules::BETTERLEAKS_MISSING;
+use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
     ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
@@ -300,6 +301,33 @@ pub fn check_github_token(source: std::result::Result<&str, &str>) -> DoctorFind
         Ok(source) => DoctorFinding::pass("github-token", format!("read from {source}")),
         Err(reason) => DoctorFinding::skip("github-token", reason),
     }
+}
+
+/// Checks that the GitHub App's installation holds every permission egregore needs, naming each one it lacks.
+///
+/// `grant` is `None` when the machine has no `[github_app]` table, or the reason GitHub's answer could not be read.
+#[must_use]
+pub fn check_app_permissions(grant: std::result::Result<Option<&AppGrant>, &str>) -> DoctorFinding {
+    let check = "app-permissions";
+    let grant = match grant {
+        Ok(Some(grant)) => grant,
+        Ok(None) => return DoctorFinding::skip(check, "the machine config has no [github_app] table"),
+        Err(reason) => {
+            return DoctorFinding::skip(check, format!("cannot read the GitHub App's granted permissions: {reason}"));
+        }
+    };
+    let lacking = shortfalls(&grant.permissions);
+    if lacking.is_empty() {
+        return DoctorFinding::pass(check, "the GitHub App installation has every permission egregore needs");
+    }
+    DoctorFinding::fail(
+        check,
+        format!(
+            "the GitHub App installation lacks {}. Change them at {}, then approve the change as the installation's owner",
+            lacking.join(", "),
+            grant.settings_page
+        ),
+    )
 }
 
 /// Checks that the secret scanner the agents' secret guard needs runs, failing with how to install it when it is missing.
@@ -773,6 +801,7 @@ fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn 
 mod tests {
     use std::ffi::OsStr;
 
+    use egregore_factory_rules::app_permissions::{AppGrant, REQUIRED_APP_PERMISSIONS};
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::strata::{ServerAnswer, StrataModel};
 
@@ -780,8 +809,8 @@ mod tests {
     use egregore_factory_rules::ports::ScanFailure;
 
     use super::{
-        CheckStatus, check_aeon_config, check_compose_networks, check_issue_statuses, check_secret_scanner,
-        check_strata, check_worktree_stacks,
+        CheckStatus, check_aeon_config, check_app_permissions, check_compose_networks, check_issue_statuses,
+        check_secret_scanner, check_strata, check_worktree_stacks,
     };
     use egregore_factory_rules::compose::ComposeProject;
 
@@ -875,28 +904,95 @@ mod tests {
 
     #[test]
     fn the_secret_scanner_check_fails_with_the_install_message_when_betterleaks_is_missing() {
-        let missing = check_secret_scanner(Err(ScanFailure::NotInstalled));
-        let broken = check_secret_scanner(Err(ScanFailure::Failed("exited with 1".to_owned())));
+        // Setup
+        let failure = ScanFailure::Failed("exited with 1".to_owned());
 
-        assert_eq!(check_secret_scanner(Ok(())).status, CheckStatus::Pass);
+        // Execute
+        let working = check_secret_scanner(Ok(()));
+        let missing = check_secret_scanner(Err(ScanFailure::NotInstalled));
+        let broken = check_secret_scanner(Err(failure));
+
+        // Assert
+        assert_eq!(working.status, CheckStatus::Pass);
         assert_eq!((missing.status, missing.detail.as_str()), (CheckStatus::Fail, BETTERLEAKS_MISSING));
         assert_eq!(broken.status, CheckStatus::Fail);
     }
 
     #[test]
     fn issue_statuses_pass_only_when_every_status_the_daemon_moves_issues_through_exists() {
+        // Setup
         let complete: Vec<String> =
             ["Backlog", "Todo", "In progress", "In review", "Done", "Not planned"].map(str::to_owned).to_vec();
         let without_review: Vec<String> = ["Backlog", "Todo", "In Progress", "Done"].map(str::to_owned).to_vec();
 
+        // Execute
         let passing = check_issue_statuses(Ok(&complete));
         let failing = check_issue_statuses(Ok(&without_review));
         let unread = check_issue_statuses(Err("no GitHub token"));
 
+        // Assert
         assert_eq!(passing.status, CheckStatus::Pass, "{}", passing.detail);
         assert_eq!(failing.status, CheckStatus::Fail);
         assert_eq!(failing.detail, "issues cannot take In review");
         assert_eq!(unread.status, CheckStatus::Skip);
+    }
+
+    fn full_grant() -> AppGrant {
+        AppGrant {
+            permissions: REQUIRED_APP_PERMISSIONS
+                .iter()
+                .map(|permission| (permission.key.to_owned(), permission.level.as_str().to_owned()))
+                .collect(),
+            settings_page: "https://github.com/settings/apps/servitor/permissions".to_owned(),
+        }
+    }
+
+    #[test]
+    fn app_permissions_pass_when_the_installation_holds_every_one() {
+        // Setup
+        let grant = full_grant();
+
+        // Execute
+        let finding = check_app_permissions(Ok(Some(&grant)));
+
+        // Assert
+        assert_eq!((finding.check.as_str(), finding.status), ("app-permissions", CheckStatus::Pass));
+    }
+
+    #[test]
+    fn app_permissions_fail_naming_only_the_shortfalls_and_where_to_fix_them() {
+        // Setup
+        let mut grant = full_grant();
+        grant.permissions.remove("checks");
+        grant.permissions.insert("contents".to_owned(), "read".to_owned());
+
+        // Execute
+        let finding = check_app_permissions(Ok(Some(&grant)));
+
+        // Assert
+        assert_eq!(finding.status, CheckStatus::Fail);
+        assert_eq!(
+            finding.detail,
+            "the GitHub App installation lacks Contents (needs write, has read), Checks (needs read, not granted). \
+             Change them at https://github.com/settings/apps/servitor/permissions, then approve the change as the \
+             installation's owner"
+        );
+    }
+
+    #[test]
+    fn app_permissions_skip_without_an_app_or_when_the_grant_cannot_be_read() {
+        // Setup
+        let unreadable = "connection refused";
+
+        // Execute
+        let without_app = check_app_permissions(Ok(None));
+        let unread = check_app_permissions(Err(unreadable));
+
+        // Assert
+        assert_eq!(without_app.status, CheckStatus::Skip);
+        assert!(without_app.detail.contains("no [github_app] table"), "{}", without_app.detail);
+        assert_eq!(unread.status, CheckStatus::Skip);
+        assert!(unread.detail.contains(unreadable), "{}", unread.detail);
     }
 
     fn strata_entries(serve: &str) -> Vec<StrataModel> {
@@ -907,10 +1003,13 @@ mod tests {
 
     #[test]
     fn a_strata_serve_program_missing_from_path_fails() {
-        let findings = check_strata(&strata_entries("no-such-strata"), Some(OsStr::new("/bin")), Ok(20), |_| {
-            ServerAnswer::NotListening
-        });
+        // Setup
+        let entries = strata_entries("no-such-strata");
 
+        // Execute
+        let findings = check_strata(&entries, Some(OsStr::new("/bin")), Ok(20), |_| ServerAnswer::NotListening);
+
+        // Assert
         assert_eq!(findings[0].check, "strata");
         assert_eq!(findings[0].status, CheckStatus::Fail);
         assert!(findings[0].detail.contains("`no-such-strata` is not on PATH"), "{}", findings[0].detail);
@@ -918,8 +1017,13 @@ mod tests {
 
     #[test]
     fn a_stopped_strata_server_reports_it_starts_on_demand_and_warns_below_the_ram_floor() {
-        let findings = check_strata(&strata_entries("/bin/sh"), None, Ok(8), |_| ServerAnswer::NotListening);
+        // Setup
+        let entries = strata_entries("/bin/sh");
 
+        // Execute
+        let findings = check_strata(&entries, None, Ok(8), |_| ServerAnswer::NotListening);
+
+        // Assert
         assert_eq!(findings[0].status, CheckStatus::Pass);
         assert!(findings[0].detail.contains("starts on demand"), "{}", findings[0].detail);
         assert!(findings[0].detail.contains("8 GiB is below the 12 GiB floor"), "{}", findings[0].detail);
@@ -927,9 +1031,13 @@ mod tests {
 
     #[test]
     fn a_serving_strata_server_reports_its_model_and_ram_without_a_warning() {
-        let findings =
-            check_strata(&strata_entries("/bin/sh"), None, Ok(8), |_| ServerAnswer::Models(vec!["qwen".to_owned()]));
+        // Setup
+        let entries = strata_entries("/bin/sh");
 
+        // Execute
+        let findings = check_strata(&entries, None, Ok(8), |_| ServerAnswer::Models(vec!["qwen".to_owned()]));
+
+        // Assert
         assert_eq!(findings[0].status, CheckStatus::Pass);
         assert!(findings[0].detail.contains("/v1/models serves qwen"), "{}", findings[0].detail);
         assert!(findings[0].detail.contains("MemAvailable 8 GiB (floor 12 GiB)"), "{}", findings[0].detail);
@@ -937,10 +1045,14 @@ mod tests {
 
     #[test]
     fn a_strata_server_on_another_model_is_reported() {
-        let findings = check_strata(&strata_entries("/bin/sh"), None, Err("no /proc"), |_| {
-            ServerAnswer::Models(vec!["other".to_owned()])
-        });
+        // Setup
+        let entries = strata_entries("/bin/sh");
 
+        // Execute
+        let findings =
+            check_strata(&entries, None, Err("no /proc"), |_| ServerAnswer::Models(vec!["other".to_owned()]));
+
+        // Assert
         assert!(findings[0].detail.contains("serves other instead of qwen"), "{}", findings[0].detail);
         assert!(findings[0].detail.contains("MemAvailable unknown (no /proc"), "{}", findings[0].detail);
     }
