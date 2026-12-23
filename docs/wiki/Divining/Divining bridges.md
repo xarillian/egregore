@@ -4,7 +4,7 @@ tags: [egregore/divining]
 ---
 # Divining bridges
 
-`divining/bridge` points the operator at the aeon terminal when a `divining` thread waits on them, without coupling `divining` to agent terminal lifecycles.
+`crates/divining/bridge` points the operator at the aeon terminal when a `divining` thread waits on them, without coupling `divining` to agent terminal lifecycles.
 
 ## Herdr notifications
 

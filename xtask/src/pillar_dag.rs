@@ -18,28 +18,23 @@ enum Pillar {
     Interface,
     App,
     Xtask,
-    LegacyCrates,
     Unknown,
 }
 
 fn classify_package(workspace_root: &Path, manifest_path: &Path) -> Pillar {
     let rel = manifest_path.strip_prefix(workspace_root).unwrap_or(manifest_path);
-    let mut parts = rel.components().filter_map(|c| c.as_os_str().to_str());
-    let Some(top) = parts.next() else {
-        return Pillar::Unknown;
-    };
-    match top {
-        "foundation" if parts.next() == Some("style") => Pillar::FoundationStyle,
-        "foundation" => Pillar::Foundation,
-        "harness" => Pillar::Harness,
-        "oneironautics" => Pillar::Oneironautics,
-        "swarm" => Pillar::Swarm,
-        "divining" => Pillar::Divining,
-        "factory" => Pillar::Factory,
-        "interface" => Pillar::Interface,
-        "apps" => Pillar::App,
-        "xtask" => Pillar::Xtask,
-        "crates" => Pillar::LegacyCrates,
+    let parts: Vec<&str> = rel.components().filter_map(|c| c.as_os_str().to_str()).collect();
+    match parts.as_slice() {
+        ["crates", "foundation", "style", ..] => Pillar::FoundationStyle,
+        ["crates", "foundation", ..] => Pillar::Foundation,
+        ["crates", "harness", ..] => Pillar::Harness,
+        ["crates", "swarm", ..] => Pillar::Swarm,
+        ["crates", "divining", ..] => Pillar::Divining,
+        ["crates", "factory", ..] => Pillar::Factory,
+        ["crates", "interface", ..] => Pillar::Interface,
+        ["crates", "egregore" | "integration", ..] => Pillar::App,
+        ["oneironautics", ..] => Pillar::Oneironautics,
+        ["xtask", ..] => Pillar::Xtask,
         _ => Pillar::Unknown,
     }
 }
@@ -69,8 +64,8 @@ fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
         let Some(name) = pkg.get("name").and_then(Value::as_str) else { continue };
         let Some(manifest) = pkg.get("manifest_path").and_then(Value::as_str) else { continue };
         let pillar = classify_package(workspace_root, Path::new(manifest));
-        if pillar == Pillar::LegacyCrates {
-            violations.push(format!("{name}: legacy crates/* package still exists"));
+        if pillar == Pillar::Unknown {
+            violations.push(format!("{name}: {manifest} is outside every pillar directory"));
         }
         pkg_pillar.insert(name.to_owned(), pillar);
     }
@@ -97,7 +92,7 @@ fn validate_pillar_dag(metadata_json: &str) -> Result<Vec<String>> {
 
 const fn edge_allowed(from: Pillar, to: Pillar) -> bool {
     match from {
-        Pillar::App | Pillar::Unknown | Pillar::LegacyCrates => !matches!(to, Pillar::Xtask),
+        Pillar::App | Pillar::Unknown => !matches!(to, Pillar::Xtask),
         // `cargo xtask setup` must compile on a machine without `capnp`, which `egregore-contracts` needs.
         Pillar::Xtask => false,
         Pillar::Foundation => matches!(to, Pillar::Foundation),
@@ -145,18 +140,18 @@ mod tests {
         // Setup
         let json = metadata(
             &[
-                pkg("egregore-contracts", "foundation/contracts/Cargo.toml", ""),
-                pkg("egregore-style", "foundation/style/Cargo.toml", &dep("egregore-contracts")),
-                pkg("egregore-test-support", "foundation/test-support/Cargo.toml", ""),
-                pkg("egregore-harness-core", "harness/core/Cargo.toml", &dep("egregore-contracts")),
+                pkg("egregore-contracts", "crates/foundation/contracts/Cargo.toml", ""),
+                pkg("egregore-style", "crates/foundation/style/Cargo.toml", &dep("egregore-contracts")),
+                pkg("egregore-test-support", "crates/foundation/test-support/Cargo.toml", ""),
+                pkg("egregore-harness-core", "crates/harness/core/Cargo.toml", &dep("egregore-contracts")),
                 pkg(
                     "egregore-swarm-core",
-                    "swarm/core/Cargo.toml",
+                    "crates/swarm/core/Cargo.toml",
                     &format!("{},{}", dep("egregore-harness-core"), dev_dep("egregore-test-support")),
                 ),
-                pkg("egregore-factory-rules", "factory/rules/Cargo.toml", &dep("egregore-contracts")),
-                pkg("egregore-divining-domain", "divining/domain/Cargo.toml", &dep("egregore-contracts")),
-                pkg("egregore-interface", "interface/Cargo.toml", &dep("egregore-style")),
+                pkg("egregore-factory-rules", "crates/factory/rules/Cargo.toml", &dep("egregore-contracts")),
+                pkg("egregore-divining-domain", "crates/divining/domain/Cargo.toml", &dep("egregore-contracts")),
+                pkg("egregore-interface", "crates/interface/Cargo.toml", &dep("egregore-style")),
                 pkg("oneironautics", "oneironautics/Cargo.toml", &dep("egregore-harness-core")),
             ]
             .join(","),
@@ -174,18 +169,17 @@ mod tests {
         // Setup
         let json = metadata(
             &[
-                pkg("egregore-contracts", "foundation/contracts/Cargo.toml", &dep("egregore-style")),
-                pkg("egregore-style", "foundation/style/Cargo.toml", ""),
-                pkg("egregore-harness-core", "harness/core/Cargo.toml", ""),
+                pkg("egregore-contracts", "crates/foundation/contracts/Cargo.toml", &dep("egregore-style")),
+                pkg("egregore-style", "crates/foundation/style/Cargo.toml", ""),
+                pkg("egregore-harness-core", "crates/harness/core/Cargo.toml", ""),
                 pkg(
                     "egregore-swarm-runtime",
-                    "swarm/runtime/Cargo.toml",
+                    "crates/swarm/runtime/Cargo.toml",
                     &format!("{},{}", dep("rusqlite"), dep("egregore-factory-rules")),
                 ),
-                pkg("egregore-factory-rules", "factory/rules/Cargo.toml", &dep("egregore-harness-core")),
-                pkg("egregore-divining-domain", "divining/domain/Cargo.toml", &dep("egregore-harness-core")),
-                pkg("egregore-interface", "interface/Cargo.toml", &dep("egregore-factory-rules")),
-                pkg("egregore-legacy", "crates/legacy/Cargo.toml", ""),
+                pkg("egregore-factory-rules", "crates/factory/rules/Cargo.toml", &dep("egregore-harness-core")),
+                pkg("egregore-divining-domain", "crates/divining/domain/Cargo.toml", &dep("egregore-harness-core")),
+                pkg("egregore-interface", "crates/interface/Cargo.toml", &dep("egregore-factory-rules")),
             ]
             .join(","),
         );
@@ -212,7 +206,6 @@ mod tests {
             violations.iter().any(|v| v.contains("egregore-interface") && v.contains("egregore-factory-rules")),
             "{violations:?}"
         );
-        assert!(violations.iter().any(|v| v.contains("legacy crates/*")), "{violations:?}");
     }
 
     #[test]
@@ -220,9 +213,9 @@ mod tests {
         // Setup
         let json = metadata(
             &[
-                pkg("egregore-config", "foundation/config/Cargo.toml", ""),
-                pkg("egregore-test-support", "foundation/test-support/Cargo.toml", ""),
-                pkg("egregore", "apps/egregore/Cargo.toml", &dep("xtask")),
+                pkg("egregore-config", "crates/foundation/config/Cargo.toml", ""),
+                pkg("egregore-test-support", "crates/foundation/test-support/Cargo.toml", ""),
+                pkg("egregore", "crates/egregore/Cargo.toml", &dep("xtask")),
                 pkg(
                     "xtask",
                     "xtask/Cargo.toml",
@@ -248,17 +241,47 @@ mod tests {
     }
 
     #[test]
+    fn a_crate_under_crates_without_a_pillar_and_a_pillar_directory_at_the_top_level_are_reported() {
+        // Setup
+        let json = metadata(
+            &[
+                pkg("stray", "crates/stray/Cargo.toml", ""),
+                pkg("egregore-config", "foundation/config/Cargo.toml", ""),
+                pkg("egregore", "crates/egregore/Cargo.toml", ""),
+                pkg("egregore-integration", "crates/integration/Cargo.toml", ""),
+            ]
+            .join(","),
+        );
+
+        // Execute
+        let violations = validate_pillar_dag(&json).expect("valid metadata");
+
+        // Assert
+        assert_eq!(
+            violations,
+            [
+                "stray: /repo/crates/stray/Cargo.toml is outside every pillar directory",
+                "egregore-config: /repo/foundation/config/Cargo.toml is outside every pillar directory",
+            ]
+        );
+    }
+
+    #[test]
     fn violations_and_unreadable_metadata_fail_the_check() {
         // Setup
-        let legacy = metadata(&[pkg("a", "crates/a/Cargo.toml", ""), pkg("b", "crates/b/Cargo.toml", "")].join(","));
-        let violating = FakeRunner::default().answer("cargo metadata", 0, &legacy);
+        let strays = metadata(&[pkg("a", "crates/a/Cargo.toml", ""), pkg("b", "crates/b/Cargo.toml", "")].join(","));
+        let violating = FakeRunner::default().answer("cargo metadata", 0, &strays);
         let broken = FakeRunner::default().answer("cargo metadata", 101, "");
 
         // Execute
         let [violations, unreadable] = [&violating, &broken].map(|runner| check(runner).expect_err("check fails"));
 
         // Assert
-        assert_eq!(violations, "a: legacy crates/* package still exists\nb: legacy crates/* package still exists");
+        assert_eq!(
+            violations,
+            "a: /repo/crates/a/Cargo.toml is outside every pillar directory\n\
+             b: /repo/crates/b/Cargo.toml is outside every pillar directory"
+        );
         assert!(unreadable.contains("exited with 101: fake stderr"), "{unreadable}");
     }
 

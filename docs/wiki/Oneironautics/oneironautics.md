@@ -6,7 +6,7 @@ tags: [egregore/oneironautics]
 
 `oneironautics` keeps a log of every coding agent session on the machine in `~/.agents/insights/memory.db` and lets agents search it with SQL. Agents reach it through the `memory` command. The log records what was said and done. It does not say what is true, because an agent may have been wrong and the code may have changed since.
 
-It runs without the daemon and depends only on `foundation/` crates (`egregore-betterleaks`, `egregore-contracts`, and `egregore-fulltext`) and `harness/` crates (`egregore-harness-core` and `egregore-harness-adapters`). See [[Workspace and distribution]].
+It runs without the daemon and depends only on `crates/foundation/` crates (`egregore-betterleaks`, `egregore-contracts`, and `egregore-fulltext`) and `crates/harness/` crates (`egregore-harness-core` and `egregore-harness-adapters`). See [[Workspace and distribution]].
 
 ## What it does
 
@@ -23,7 +23,7 @@ It runs without the daemon and depends only on `foundation/` crates (`egregore-b
 |---|---|
 | [[Memory data model]] | Every table and view in `memory.db` and how they relate |
 | [[Session ingestion]] | Hooks, watermarks, concurrency, and failure behavior |
-| [[Harness transcripts]] | Shared `harness/adapters` parsers turning Claude Code, pi, and Antigravity transcripts into events |
+| [[Harness transcripts]] | Shared `crates/harness/adapters` parsers turning Claude Code, pi, and Antigravity transcripts into events |
 | [[Secret masking]] | The fail-closed scan with `betterleaks` |
 | [[Searching the log]] | `memory query`, both text indexes, `websearch()`, and the limits on a query |
 | [[Dreams and notes]] | `memory dream` and the notes that it writes |

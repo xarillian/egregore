@@ -55,11 +55,11 @@ class ScoreMutantsTests(unittest.TestCase):
         metadata = {
             "workspace_root": "/repo",
             "packages": [
-                {"name": "egregore-contracts", "manifest_path": "/repo/foundation/contracts/Cargo.toml"},
-                {"name": "egregore-contracts-gen", "manifest_path": "/repo/foundation/contracts-gen/Cargo.toml"},
-                {"name": "egregore-test-support", "manifest_path": "/repo/foundation/test-support/Cargo.toml"},
-                {"name": "egregore", "manifest_path": "/repo/apps/egregore/Cargo.toml"},
-                {"name": "egregore-integration", "manifest_path": "/repo/apps/integration/Cargo.toml"},
+                {"name": "egregore-contracts", "manifest_path": "/repo/crates/foundation/contracts/Cargo.toml"},
+                {"name": "egregore-contracts-gen", "manifest_path": "/repo/crates/foundation/contracts-gen/Cargo.toml"},
+                {"name": "egregore-test-support", "manifest_path": "/repo/crates/foundation/test-support/Cargo.toml"},
+                {"name": "egregore", "manifest_path": "/repo/crates/egregore/Cargo.toml"},
+                {"name": "egregore-integration", "manifest_path": "/repo/crates/integration/Cargo.toml"},
             ],
         }
 
@@ -75,7 +75,7 @@ class ScoreMutantsTests(unittest.TestCase):
         # Setup
         metadata = {
             "workspace_root": "/repo",
-            "packages": [{"name": "egregore-contracts", "manifest_path": "/repo/foundation/contracts/Cargo.toml"}],
+            "packages": [{"name": "egregore-contracts", "manifest_path": "/repo/crates/foundation/contracts/Cargo.toml"}],
         }
         stderr = io.StringIO()
 
@@ -96,7 +96,7 @@ class ScoreMutantsTests(unittest.TestCase):
                 root,
                 "mutants.out",
                 [("egregore-contracts", "CaughtMutant"), ("egregore-contracts", "MissedMutant")],
-                missed=["foundation/contracts/src/lib.rs:10: missed"],
+                missed=["crates/foundation/contracts/src/lib.rs:10: missed"],
             )
 
             # Execute
@@ -105,7 +105,7 @@ class ScoreMutantsTests(unittest.TestCase):
             # Assert
             self.assertTrue(result.passed)
             self.assertIn("Advisory only", result.summary_markdown)
-            self.assertIn("foundation/contracts/src/lib.rs:10: missed", result.summary_markdown)
+            self.assertIn("crates/foundation/contracts/src/lib.rs:10: missed", result.summary_markdown)
 
     def test_pr_enforces_tier1_floor_when_ten_or_more_viable(self) -> None:
         # Setup: 9/10 caught = 90% in a 95% crate
@@ -146,7 +146,7 @@ class ScoreMutantsTests(unittest.TestCase):
         # Setup
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            for pillar in self.policy.pillars[:-1]:
+            for pillar in list(self.policy.pillars)[:-1]:
                 write_results(root, f"mutants-pillar-{pillar}", [("egregore-contracts", "CaughtMutant")])
 
             # Execute

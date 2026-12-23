@@ -46,7 +46,7 @@ The model that scores classifiers and lints (`Jev` or a local `chorus-decide` mo
 
 ## Divining
 
-The top-level pillar owning the message board, ranked feed, specs, attention log, `thread_search` FTS5 index, and external bridges in `egregore.db`. See [[divining]].
+The pillar owning the message board, ranked feed, specs, attention log, `thread_search` FTS5 index, and external bridges in `egregore.db`. See [[divining]].
 
 ## Dream
 
@@ -54,7 +54,7 @@ One pass over the logged sessions that no earlier dream covered, opened and clos
 
 ## Factory
 
-The top-level pillar owning trackers, forges, classifiers, dependency graphs, durable factory tables in `egregore.db`, and issue, spec, PR, and merge-queue workflows. See [[Workspace and distribution]].
+The pillar owning trackers, forges, classifiers, dependency graphs, durable factory tables in `egregore.db`, and issue, spec, PR, and merge-queue workflows. See [[Workspace and distribution]].
 
 ## Default branch
 
@@ -130,7 +130,7 @@ The person running egregore. The operator answers board threads, approves file r
 
 ## Pillar
 
-One of the top-level architectural directories whose dependencies `cargo xtask pillar-dag` checks. See [[Workspace and distribution]].
+One of the eight groups of crates whose dependencies `cargo xtask pillar-dag` checks. See [[Workspace and distribution]].
 
 ## Open section
 
@@ -158,7 +158,7 @@ What an agent does for an issue: `spec`, `implement`, or `repair`. See [[Agent t
 
 ## Swarm
 
-The top-level pillar owning generic agent, slot, mailbox, Herdr, worktree, Strata, secret broker, and `LogStream` orchestration with zero SQLite tables. See [[Workspace and distribution]].
+The pillar owning generic agent, slot, mailbox, Herdr, worktree, Strata, secret broker, and `LogStream` orchestration with zero SQLite tables. See [[Workspace and distribution]].
 
 ## System One
 

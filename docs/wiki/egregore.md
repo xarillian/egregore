@@ -6,7 +6,7 @@ tags: [egregore/home]
 
 egregore is a software factory for agent-driven development across multiple repositories on GitHub, GitLab, or Linear. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
-The repository is a monorepo of eight top-level pillar directories and the `xtask` development crate (31 crates in all). Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
+The repository is a monorepo of eight pillars and the `xtask` development crate (31 crates in all). Seven pillars live under `crates/`, and `oneironautics` sits at the top level. Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
 
 This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbors. Read the note for the area you are changing, then follow its links. When behavior changes, edit the note that describes it in the same pull request.
 
@@ -165,7 +165,7 @@ The standalone memory binary that gives agents recall across sessions.
 - [[oneironautics]]: The standalone memory binary: what it stores, how it works, and a map of its notes.
 - [[Memory data model]]: Every table in `memory.db`, what it holds, and how the tables relate.
 - [[Session ingestion]]: How hooks feed transcripts into the database incrementally, safely, and without ever failing the agent.
-- [[Harness transcripts]]: How shared `harness/adapters` parsers turn Claude Code, pi, and Antigravity transcripts into events.
+- [[Harness transcripts]]: How shared `crates/harness/adapters` parsers turn Claude Code, pi, and Antigravity transcripts into events.
 - [[Secret masking]]: The fail-closed scan that redacts secrets before anything is written to the database.
 - [[Searching the log]]: How agents search `memory.db` with read-only SQL, a word index, and an exact-string index.
 - [[Dreams and notes]]: How a dream covers past sessions and writes the only notes in `memory.db`.

@@ -6,23 +6,23 @@ baseline_floor = 80
 pr_min_viable = 10
 pr_max_mutants = 500
 
-pillars = [
-    "foundation",
-    "harness",
-    "divining",
-    "oneironautics",
-    "swarm",
-    "factory",
-    "interface",
-    "xtask",
-    "apps",
-]
-
 excluded_packages = [
     "egregore-contracts-gen",
     "egregore-integration",
     "egregore-test-support",
 ]
+
+# The directories that hold each pillar's crates.
+[pillars]
+foundation = ["crates/foundation"]
+harness = ["crates/harness"]
+divining = ["crates/divining"]
+oneironautics = ["oneironautics"]
+swarm = ["crates/swarm"]
+factory = ["crates/factory"]
+interface = ["crates/interface"]
+xtask = ["xtask"]
+apps = ["crates/egregore", "crates/integration"]
 
 # Tier 1 raw-logic crates sit at 90 or 95; Tier 2 baseline crates sit at 80.
 [packages]

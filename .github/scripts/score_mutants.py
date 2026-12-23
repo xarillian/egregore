@@ -20,7 +20,7 @@ class Policy:
     baseline_floor: float
     pr_min_viable: int
     pr_max_mutants: int
-    pillars: tuple[str, ...]
+    pillars: dict[str, tuple[str, ...]]
     excluded_packages: frozenset[str]
     packages: dict[str, float]
 
@@ -69,7 +69,7 @@ def load_policy(path: pathlib.Path) -> Policy:
         baseline_floor=float(defaults["baseline_floor"]),
         pr_min_viable=int(defaults["pr_min_viable"]),
         pr_max_mutants=int(defaults["pr_max_mutants"]),
-        pillars=tuple(defaults.get("pillars", [])),
+        pillars={name: tuple(dirs) for name, dirs in raw.get("pillars", {}).items()},
         excluded_packages=frozenset(defaults.get("excluded_packages", [])),
         packages=packages,
     )
@@ -77,7 +77,7 @@ def load_policy(path: pathlib.Path) -> Policy:
 
 def packages_for_pillar(policy: Policy, pillar: str, metadata: dict[str, object]) -> list[str]:
     workspace_root = pathlib.Path(str(metadata["workspace_root"]))
-    target = pillar.lower()
+    directories = policy.pillars.get(pillar.lower(), ())
     matched: list[str] = []
     for pkg in metadata.get("packages", []):
         if not isinstance(pkg, dict):
@@ -90,7 +90,7 @@ def packages_for_pillar(policy: Policy, pillar: str, metadata: dict[str, object]
             rel = manifest.relative_to(workspace_root)
         except ValueError:
             continue
-        if rel.parts and rel.parts[0].lower() == target:
+        if any(rel.is_relative_to(directory) for directory in directories):
             matched.append(name)
     return sorted(matched)
 
@@ -210,7 +210,7 @@ def score_weekly(policy: Policy, results_dir: pathlib.Path) -> ScoreResult:
     failures: list[str] = []
     warnings: list[str] = []
 
-    expected_pillars = [p.lower() for p in policy.pillars]
+    expected_pillars = list(policy.pillars)
     if expected_pillars:
         missing = [p for p in expected_pillars if p not in pillars_found]
         if missing:

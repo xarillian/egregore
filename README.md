@@ -88,15 +88,16 @@ Run `egregore <command> --help` for flags.
 
 ## Layout
 
-- `crates/domain`: Pure domain types, manifest parsing, guardrails, triage rules, reconcilers, and port traits (no HTTP, SQLite, or CLI dependencies).
-- `crates/engine`: Application workflows depending only on `egregore-domain`.
-- `crates/forge`: GitHub, GitLab, and Linear issue tracker and code forge adapters.
-- `crates/ledger`: SQLite ledger for runs, triage, decisions, daemon polling state, and snags.
-- `crates/classify`: Jev, `chorus-decide`, and CLI harness voting classifiers.
-- `crates/harnesses`: Agent environment setup, hooks, usage-limit parsing, and launch command builders.
-- `crates/runtime`: Local runtime adapters for Herdr (`hc`), Strata, git, worktrees, daemon logs, notifications, sleep inhibition, and secret scanning.
-- `crates/cli`: `egregore` binary, command parsing, and adapter wiring.
-- `crates/integration`: Walking-skeleton integration tests against local HTTP servers, temporary repositories, and SQLite.
+- `crates/foundation/`: Leaf crates that the other pillars share, such as config, contracts, IPC, and test fixtures.
+- `crates/harness/`: Stateless support for Claude Code, Antigravity, and pi, such as launch commands, hooks, and transcript parsers.
+- `crates/divining/`: The message board, the ranked feed, and specs.
+- `crates/swarm/`: Agents, slots, worktrees, sandboxes, and secrets.
+- `crates/factory/`: Trackers, forges, classifiers, triage, and the issue and pull request workflows.
+- `crates/interface/`: The daemon's terminal interface.
+- `crates/egregore/`: The `egregore` binary.
+- `crates/integration/`: Integration tests that run the pillars together.
+- `oneironautics/`: The standalone memory log and its `memory.db`.
+- `schemas/`: Generated JSON schemas for the config files, which link to them by URL.
 - `xtask/`: Development commands behind `cargo xtask`, including the pillar DAG check.
 - `skills/`: Shared agent skills.
 
