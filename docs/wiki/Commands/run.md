@@ -44,11 +44,28 @@ Startup refuses to run while any project it would poll has no `[pickup]` section
 
 ## Manifest changes
 
-A looping daemon reads each project's manifest again before every pass. When a setting changed, the daemon rebuilds the project's tracker and forge from the new manifest and logs `Reloaded the manifest of <repo> from <path>.` The next pass runs by it, so a change to `[pickup]`, `[review]`, or any other manifest key takes effect without a restart, and the daemon dispatches the issues that `egregore status` lists. An edit that changes no setting, such as a comment, logs nothing. Agents that are already running keep what they launched with.
+A looping daemon reads each project's manifest again before every pass. When a setting changed, the daemon rebuilds the project's tracker and forge from the new manifest and logs `Reloaded the manifest of <repo> from <path>.` The next pass runs by it, so a change to `[pickup]`, `[review]`, or any other manifest key takes effect without a restart, and the daemon dispatches the issues that `egregore status` lists. An edit that changes no setting, such as a comment, logs nothing. A changed file is applied once two reads 100 ms apart agree, so the daemon does not act on a half-saved one. If the new config turns on a feature whose secret is missing, the daemon also logs a warning that names the secret. Agents that are already running keep what they launched with.
 
 A manifest that does not parse, has no `[pickup]` section, lacks a required Linear `maintainer`, or names a tracker or forge the daemon cannot connect to leaves the project on the last valid manifest. The daemon logs `Kept the last valid manifest of <repo>, because <path> is not valid: <error>` once. It logs the line again only when the error changes, or when the manifest breaks again after it was valid. `egregore status` reads the manifest itself, so it reports the error instead of the queue.
 
-`--once` reads each manifest once. The machine config is read once at startup, so a change to it still needs a restart. A new egregore build also needs a restart, and `egregore status` says when the daemon runs an older build than the one on disk (see [[status]]).
+`--once` reads each manifest once.
+
+## Machine config changes
+
+A looping daemon reads the machine config again before every pass, ahead of the manifests. When a setting changed, the daemon rebuilds what depends on it, such as credentials, sandbox settings, and the project list. It logs `Reloaded the machine config from <path>.`, and the pass that follows runs by the new config. This covers every key except `[aeon] show`, which only picks the pane that bare `egregore` focuses as it starts. An edit that changes no setting, such as a comment, logs nothing. A changed file is applied once two reads 100 ms apart agree, so the daemon does not act on a half-saved one. If the new config turns on a feature whose secret is missing, the daemon also logs a warning that names the secret. A paused daemon runs no passes, so it applies the change before its first pass after it resumes. `--interval-secs` still wins over `poll_interval_secs`.
+
+A change applies as a whole or not at all. The daemon keeps the last valid config when the file does not parse, or when it names something that the daemon cannot use, such as a new project without `[pickup]` or an App key that it cannot read. It then logs `Kept the last valid machine config, because <path> cannot be applied: <error>` once. It logs the line again only when the error changes, or when the file breaks again after it was valid. The daemon tries again before each pass, so a problem outside the file, such as a missing key file, needs no second edit.
+
+Changes affect agents that are already running as follows:
+
+- **Model, harness, and environment:** agents keep what they launched with.
+- **Fewer slots:** a harness with more running agents than slots launches nothing new, and its agents keep running. An idle agent gets no messages until a slot is free, so on a harness with zero slots its messages wait. An agent whose `[harnesses.<name>]` table is gone needs no slot and still gets its messages.
+- **Credentials:** agents ask the daemon for a credential on each call, so they act as the new identity after `identity` or `[github_app]` changes. See [[Secrets#The credential socket]].
+- **Removed projects:** agents keep running and still count against their harness's slots. The daemon does nothing more for the project, which includes hand-overs, the stall watch, and worktree cleanup.
+
+A daemon started inside a project checkout keeps polling that project alone, whatever `[projects]` lists. `--once` reads the machine config once.
+
+A new egregore build still needs a restart, and `egregore status` says when the daemon runs an older build than the one on disk (see [[status]]).
 
 ## See also
 

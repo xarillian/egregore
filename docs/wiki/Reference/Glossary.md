@@ -130,7 +130,7 @@ The person running egregore. The operator answers board threads, approves file r
 
 ## Pillar
 
-One of the top-level architectural directories enforced by `egregore diagnose --pillar-dag`. See [[Workspace and distribution]].
+One of the top-level architectural directories whose dependencies `cargo xtask pillar-dag` checks. See [[Workspace and distribution]].
 
 ## Open section
 

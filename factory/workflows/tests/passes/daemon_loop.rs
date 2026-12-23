@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor as _, Slept};
-use egregore_factory_workflows::daemon::{ControllerOptions, FactoryController, PassContext, ProjectHandle, run_once};
+use egregore_factory_workflows::daemon::{ControllerOptions, FactoryController, FixedRoster, PassContext, run_once};
 use egregore_factory_workflows::digest::DigestDelivery;
 
 use crate::world::{Factory, Inhibitor, TestResult};
@@ -12,11 +12,11 @@ use crate::world::{Factory, Inhibitor, TestResult};
 /// wrote to stderr.
 fn driven(factory: &Factory, drive: impl FnOnce(&mut dyn Controller)) -> TestResult<String> {
     let handles = factory.projects();
-    let mut projects: &[ProjectHandle<'_>] = &handles;
+    let mut projects = FixedRoster { config: &factory.config, projects: &handles };
     let (deps, context) = (factory.deps(), PassContext::default());
     let (mut stderr, mut now) = (Vec::new(), 1_000);
     let options = ControllerOptions {
-        interval: Duration::from_secs(60),
+        interval_override: Some(Duration::from_secs(60)),
         poll_step: Duration::from_secs(5),
         now_epoch_secs: || {
             now += 60;
@@ -25,7 +25,7 @@ fn driven(factory: &Factory, drive: impl FnOnce(&mut dyn Controller)) -> TestRes
         connect_digest: || None::<DigestDelivery>,
         stderr: &mut stderr,
     };
-    drive(&mut FactoryController::new(&factory.config, &mut projects, &deps, &context, options));
+    drive(&mut FactoryController::new(&mut projects, &deps, &context, options));
     Ok(String::from_utf8(stderr)?)
 }
 
@@ -95,6 +95,27 @@ fn a_rest_with_an_agent_at_work_looks_every_step_until_something_interrupts_it()
     // Assert
     assert_eq!(naps, [5, 5, 5]);
     assert!(inhibitor.is_active(), "an agent still works");
+    Ok(())
+}
+
+#[test]
+fn a_rest_with_nothing_at_work_sleeps_the_whole_interval_at_once() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let mut inhibitor = Inhibitor::default();
+    let mut naps = Vec::new();
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.tick(&mut inhibitor);
+        controller.rest(&mut inhibitor, &mut |nap| {
+            naps.push(nap.as_secs());
+            Slept::Through
+        });
+    })?;
+
+    // Assert
+    assert_eq!(naps, [60]);
     Ok(())
 }
 

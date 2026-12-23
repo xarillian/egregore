@@ -46,6 +46,14 @@ pub(crate) async fn list_terminals(list: &TerminalLister) -> Result<Vec<Terminal
     tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))?
 }
 
+/// Finds the terminal of the running agent named `agent`.
+pub(crate) fn terminal_of<'a>(terminals: &'a [TerminalInfo], agent: &str) -> Result<&'a TerminalInfo> {
+    terminals
+        .iter()
+        .find(|terminal| terminal.name.as_deref() == Some(agent))
+        .ok_or_else(|| Error::Config(format!("{agent} is no longer running")))
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;

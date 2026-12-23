@@ -1,0 +1,261 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! `cargo xtask`: the commands for developing egregore itself.
+
+use std::env;
+use std::ffi::OsString;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::builder::{PathBufValueParser, TypedValueParser};
+use clap::{Parser, Subcommand};
+
+mod checks;
+mod mutants;
+mod pillar_dag;
+mod runner;
+mod setup;
+
+use checks::Check;
+use runner::{Invocation, Result, Runner, SystemRunner, run};
+
+/// Development commands for the egregore workspace.
+#[derive(Debug, Parser)]
+#[command(name = "xtask", bin_name = "cargo xtask")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run every check, past failures, and name the ones that failed
+    Check,
+    #[command(flatten)]
+    Single(Check),
+    /// Regenerate the committed config schemas and the config reference in the wiki
+    Schemas,
+    /// Run and score the mutation tests for this branch's diff
+    ///
+    /// The diff runs from the merge base with `--base` to the working tree. It leaves out untracked files until `git
+    /// add -N` lists them. `--base` is not fetched first.
+    Mutants {
+        /// Ref the branch is compared with
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+    },
+    /// Run the mutation tests of one pillar's packages, for the weekly workflow
+    MutantsPillar {
+        /// Top-level directory of the pillar, such as `foundation`
+        pillar: String,
+    },
+    /// Score the mutation results of every pillar, for the weekly workflow
+    MutantsScore {
+        /// Directory that holds the downloaded results
+        #[arg(value_parser = absolute_path())]
+        results_dir: PathBuf,
+    },
+    /// Install the `egregore` binary from this checkout
+    Install {
+        /// Directory whose `bin/` receives the binary [default: cargo's install root]
+        #[arg(long, value_parser = absolute_path())]
+        root: Option<PathBuf>,
+    },
+    /// Turn on the git hooks and report missing development tools
+    Setup,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match workspace_root()
+        .and_then(|root| dispatch(cli.command, &SystemRunner::new(root), &mut io::stdout(), &mut io::stderr()))
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            drop(writeln!(io::stderr().lock(), "{message}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(
+    command: Command,
+    runner: &dyn Runner,
+    stdout: &mut dyn io::Write,
+    stderr: &mut dyn io::Write,
+) -> Result<()> {
+    match command {
+        Command::Check => checks::run_checks(runner, stderr),
+        Command::Single(check) => check.run(runner),
+        Command::Schemas => run(runner, &schemas_invocation()),
+        Command::Mutants { base } => {
+            mutants::run_diff(runner, &base, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref(), stdout)
+        }
+        Command::MutantsPillar { pillar } => mutants::run_pillar(runner, &pillar),
+        Command::MutantsScore { results_dir } => {
+            mutants::score_weekly(runner, &results_dir, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref())
+        }
+        Command::Install { root } => run(runner, &install_invocation(root.as_deref())),
+        Command::Setup => setup::run_setup(runner, stdout),
+    }
+}
+
+/// Returns the root of the checkout whose `cargo xtask` is running.
+///
+/// Cargo sets the variable at run time. `env!` would name the checkout that compiled the binary, which can be another
+/// worktree when worktrees share a target directory.
+fn workspace_root() -> Result<PathBuf> {
+    let manifest_dir =
+        env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR is unset. Run this through `cargo xtask`.")?;
+    Path::new(&manifest_dir)
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "CARGO_MANIFEST_DIR has no parent directory".to_owned())
+}
+
+/// Resolves a path argument against the caller's directory, since every command runs from the workspace root.
+fn absolute_path() -> impl TypedValueParser<Value = PathBuf> {
+    PathBufValueParser::new().try_map(std::path::absolute)
+}
+
+/// Returns the file that `$GITHUB_STEP_SUMMARY` names. GitHub Actions shows it as the job summary.
+fn step_summary(variable: Option<OsString>) -> Option<PathBuf> {
+    variable.filter(|path| !path.is_empty()).map(PathBuf::from)
+}
+
+fn schemas_invocation() -> Invocation {
+    Invocation::new("cargo", ["run", "--locked", "--package", "egregore-config", "--example", "generate_schemas"])
+        .args(["--", "."])
+}
+
+fn install_invocation(root: Option<&Path>) -> Invocation {
+    let install = Invocation::new("cargo", ["install", "--locked", "--path", "apps/egregore"]);
+    match root {
+        Some(root) => install.arg("--root").arg(root),
+        None => install,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::error::ErrorKind;
+    use clap::{CommandFactory as _, Parser as _, ValueEnum as _};
+
+    use super::{Cli, dispatch, install_invocation, step_summary};
+    use crate::checks::Check;
+    use crate::runner::Result;
+    use crate::runner::fake::FakeRunner;
+
+    fn xtask(args: &[&str], runner: &FakeRunner) -> Result<()> {
+        let cli = Cli::parse_from(std::iter::once(&"xtask").chain(args));
+        dispatch(cli.command, runner, &mut Vec::new(), &mut Vec::new())
+    }
+
+    #[test]
+    fn help_describes_every_command_in_one_line() {
+        // Setup
+        let mut cli = Cli::command();
+
+        // Execute
+        cli.clone().debug_assert();
+        cli.build();
+        let abouts: Vec<(String, String)> = cli
+            .get_subcommands()
+            .map(|command| {
+                (command.get_name().to_owned(), command.get_about().map(ToString::to_string).unwrap_or_default())
+            })
+            .collect();
+
+        // Assert
+        assert!(abouts.len() > Check::value_variants().len(), "{abouts:?}");
+        for (name, about) in &abouts {
+            assert!(!about.is_empty() && !about.contains('\n'), "{name}: {about:?}");
+        }
+        for check in Check::value_variants() {
+            assert!(abouts.iter().any(|(name, _)| name == check.name()), "{} in {abouts:?}", check.name());
+        }
+    }
+
+    #[test]
+    fn each_command_line_runs_its_own_command() {
+        // Setup
+        let expected = [
+            ("schemas", "cargo run --locked --package egregore-config --example generate_schemas -- ."),
+            ("clippy", "cargo clippy --workspace --all-targets --locked -- -D warnings"),
+            ("install", "cargo install --locked --path apps/egregore"),
+            ("install --root /opt/tools", "cargo install --locked --path apps/egregore --root /opt/tools"),
+        ];
+
+        for (line, command) in expected {
+            // Execute
+            let runner = FakeRunner::default();
+            xtask(&line.split(' ').collect::<Vec<_>>(), &runner).expect("command passes");
+
+            // Assert
+            assert_eq!(runner.lines(), [command]);
+        }
+    }
+
+    #[test]
+    fn install_resolves_a_relative_root_against_the_callers_directory() {
+        // Setup
+        let runner = FakeRunner::default();
+        let here = std::env::current_dir().expect("current directory");
+
+        // Execute
+        xtask(&["install", "--root", "tools"], &runner).expect("install passes");
+
+        // Assert
+        assert_eq!(runner.lines(), [install_invocation(Some(&here.join("tools"))).to_string()]);
+    }
+
+    #[test]
+    fn check_runs_every_check_and_reports_a_failure() {
+        // Setup
+        let runner = FakeRunner::default().answer("cargo fmt", 1, "");
+
+        // Execute
+        let outcome = xtask(&["check"], &runner);
+
+        // Assert
+        assert!(outcome.expect_err("fmt fails").contains("fmt"));
+        assert_eq!(runner.lines().len(), Check::value_variants().len());
+    }
+
+    #[test]
+    fn no_command_prints_the_help_and_exits_non_zero() {
+        // Setup
+        let line = ["xtask"];
+
+        // Execute
+        let refused = Cli::try_parse_from(line).expect_err("a command is required");
+
+        // Assert
+        assert_eq!(refused.kind(), ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
+        assert_ne!(refused.exit_code(), 0);
+        let help = refused.to_string();
+        assert!(help.contains("check") && help.contains("pillar-dag"), "{help}");
+    }
+
+    #[test]
+    fn the_step_summary_needs_a_variable_that_is_set_and_not_empty() {
+        // Setup
+        let variables = [None, Some("".into()), Some("/summary.md".into())];
+
+        // Execute
+        let files = variables.map(step_summary);
+
+        // Assert
+        assert_eq!(files, [None, None, Some("/summary.md".into())]);
+    }
+
+    #[test]
+    fn the_workspace_root_holds_this_crate() {
+        // Execute
+        let root = super::workspace_root().expect("workspace root");
+
+        // Assert
+        assert!(root.join("xtask/Cargo.toml").is_file(), "{}", root.display());
+    }
+}

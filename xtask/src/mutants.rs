@@ -1,0 +1,333 @@
+//! Mutation testing: runs cargo-mutants and hands its results to `.github/scripts/score_mutants.py`.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::Value;
+
+use crate::runner::{Invocation, Result, Runner, read, run};
+
+const POLICY: &str = ".cargo/mutants-policy.toml";
+const NOTHING_TO_MUTATE: &str = "## Pull request mutation score: no mutable Rust changes";
+
+/// Runs the mutants in the diff between the merge base with `base` and the working tree, and scores them as the pull
+/// request job does. The score goes to the `summary` file, or to stdout without one.
+pub(crate) fn run_diff(runner: &dyn Runner, base: &str, summary: Option<&Path>, stdout: &mut dyn Write) -> Result<()> {
+    let diff = DiffFile::write(&diff_against(runner, base)?)?;
+    let count = count_mutants(runner, &diff)?;
+    let planned = scorer("plan-pr").args(["--mutant-count", &count.to_string()]);
+    let Some(plan) = Plan::parse(&read(runner, &planned)?)? else {
+        return record(NOTHING_TO_MUTATE, summary, stdout);
+    };
+    let mut mutants = cargo_mutants().arg("--in-diff").arg(&diff.0);
+    if !plan.shard.is_empty() {
+        mutants = mutants.args(["--sharding", "round-robin", "--shard", &plan.shard]);
+    }
+    run_mutants(runner, &mutants)?;
+    let score = scorer("score").args(["--mode", "pr", "--results-dir", "mutants.out", "--warning", &plan.warning]);
+    run(runner, &with_summary(score, summary))
+}
+
+/// Runs the mutants of every tracked package in `pillar`.
+pub(crate) fn run_pillar(runner: &dyn Runner, pillar: &str) -> Result<()> {
+    let packages = read(runner, &scorer("pillar-packages").args(["--pillar", pillar]))?;
+    run_mutants(runner, &cargo_mutants().args(packages.split_whitespace()))
+}
+
+/// Scores the weekly results under `results_dir`, which holds one directory for each pillar.
+pub(crate) fn score_weekly(runner: &dyn Runner, results_dir: &Path, summary: Option<&Path>) -> Result<()> {
+    let score = scorer("score").args(["--mode", "weekly", "--results-dir"]).arg(results_dir);
+    run(runner, &with_summary(score, summary))
+}
+
+/// How to run a diff that has mutants.
+#[derive(Debug)]
+struct Plan {
+    /// The `--shard` value when the diff has more mutants than one runner's budget, or empty.
+    shard: String,
+    warning: String,
+}
+
+impl Plan {
+    /// Reads what `score_mutants.py plan-pr` prints. Returns `None` when there is nothing to run.
+    fn parse(json: &str) -> Result<Option<Self>> {
+        let plan: Value =
+            serde_json::from_str(json).map_err(|err| format!("cannot read the plan from score_mutants.py: {err}"))?;
+        let missing = |key: &str| format!("the plan from score_mutants.py has no `{key}`");
+        if !plan.get("run").and_then(Value::as_bool).ok_or_else(|| missing("run"))? {
+            return Ok(None);
+        }
+        let text = |key: &str| plan.get(key).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| missing(key));
+        Ok(Some(Self { shard: text("shard_arg")?, warning: text("capped_warning")? }))
+    }
+}
+
+/// The diff cargo-mutants reads, removed when dropped.
+struct DiffFile(PathBuf);
+
+impl DiffFile {
+    fn write(diff: &str) -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let file = Self(std::env::temp_dir().join(format!("egregore-xtask-{}-{id}.diff", std::process::id())));
+        fs::write(&file.0, diff).map_err(|err| format!("cannot write {}: {err}", file.0.display()))?;
+        Ok(file)
+    }
+}
+
+impl Drop for DiffFile {
+    fn drop(&mut self) {
+        drop(fs::remove_file(&self.0));
+    }
+}
+
+/// Diffs the merge base against the working tree, since cargo-mutants refuses a diff that differs from the source.
+fn diff_against(runner: &dyn Runner, base: &str) -> Result<String> {
+    let merge_base = read(runner, &Invocation::new("git", ["merge-base", base, "HEAD"]))?;
+    let diff = ["diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", merge_base.trim()];
+    read(runner, &Invocation::new("git", diff))
+}
+
+fn count_mutants(runner: &dyn Runner, diff: &DiffFile) -> Result<usize> {
+    let listed = read(runner, &Invocation::new("cargo", ["mutants", "--list", "--json", "--in-diff"]).arg(&diff.0))?;
+    // cargo-mutants prints nothing, not `[]`, for a diff without Rust changes.
+    if listed.trim().is_empty() {
+        return Ok(0);
+    }
+    serde_json::from_str::<Vec<Value>>(&listed)
+        .map(|mutants| mutants.len())
+        .map_err(|err| format!("cannot read the mutants cargo-mutants listed: {err}"))
+}
+
+fn cargo_mutants() -> Invocation {
+    Invocation::new("cargo", ["mutants", "--jobs", "2", "--cargo-arg=--locked"])
+}
+
+/// Runs cargo-mutants and accepts the exit codes that leave results to score: 0 when every mutant was caught, 2 when
+/// some were missed, and 3 when some timed out.
+fn run_mutants(runner: &dyn Runner, invocation: &Invocation) -> Result<()> {
+    match runner.status(invocation)? {
+        0 | 2 | 3 => Ok(()),
+        code => Err(format!("`{invocation}` exited with {code}, so there is nothing to score")),
+    }
+}
+
+fn scorer(command: &str) -> Invocation {
+    Invocation::new("python3", [".github/scripts/score_mutants.py", command, "--policy", POLICY])
+}
+
+fn with_summary(score: Invocation, summary: Option<&Path>) -> Invocation {
+    match summary {
+        Some(file) => score.arg("--summary-file").arg(file),
+        None => score,
+    }
+}
+
+fn record(line: &str, summary: Option<&Path>, stdout: &mut dyn Write) -> Result<()> {
+    let written = match summary {
+        Some(file) => {
+            fs::OpenOptions::new().append(true).create(true).open(file).and_then(|mut file| writeln!(file, "{line}"))
+        }
+        None => writeln!(stdout, "{line}"),
+    };
+    written.map_err(|err| format!("cannot write the mutation summary: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::{DiffFile, NOTHING_TO_MUTATE, run_diff, run_pillar, score_weekly};
+    use crate::runner::Result;
+    use crate::runner::fake::FakeRunner;
+
+    const LIST: &str = "cargo mutants --list";
+    const RUN: &str = "cargo mutants --jobs 2 --cargo-arg=--locked";
+    const PLAN: &str = "python3 .github/scripts/score_mutants.py plan-pr";
+    const SCORE: &str = "python3 .github/scripts/score_mutants.py score";
+    const SKIP: &str = r#"{"run": false, "mutant_count": 0, "shard_arg": "", "capped_warning": ""}"#;
+    const WHOLE: &str = r#"{"run": true, "mutant_count": 2, "shard_arg": "", "capped_warning": ""}"#;
+    const CAPPED: &str = r#"{"run": true, "mutant_count": 900, "shard_arg": "0/2", "capped_warning": "sampling 0/2"}"#;
+
+    fn planned(plan: &str) -> FakeRunner {
+        FakeRunner::default()
+            .answer("git merge-base", 0, "abc123\n")
+            .answer("git diff", 0, "a diff")
+            .answer(PLAN, 0, plan)
+    }
+
+    fn mutate(runner: &FakeRunner, summary: Option<&Path>) -> (Result<()>, String) {
+        let mut stdout = Vec::new();
+        let outcome = run_diff(runner, "origin/main", summary, &mut stdout);
+        (outcome, String::from_utf8(stdout).expect("utf-8"))
+    }
+
+    fn line_starting(runner: &FakeRunner, prefix: &str) -> Option<String> {
+        runner.lines().into_iter().find(|line| line.starts_with(prefix))
+    }
+
+    #[test]
+    fn a_diff_without_rust_changes_plans_zero_mutants_and_runs_none() {
+        // Setup
+        let runner = planned(SKIP).answer(LIST, 0, "");
+
+        // Execute
+        let (outcome, stdout) = mutate(&runner, None);
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(stdout, format!("{NOTHING_TO_MUTATE}\n"));
+        assert!(line_starting(&runner, PLAN).expect("a plan").ends_with("--mutant-count 0"));
+        assert_eq!(line_starting(&runner, RUN), None);
+    }
+
+    #[test]
+    fn a_skipped_run_is_appended_to_the_summary_file() {
+        // Setup
+        let summary = DiffFile::write("earlier\n").expect("summary file");
+        let runner = planned(SKIP).answer(LIST, 0, "");
+
+        // Execute
+        let (outcome, stdout) = mutate(&runner, Some(&summary.0));
+
+        // Assert
+        assert_eq!((outcome, stdout.as_str()), (Ok(()), ""));
+        assert_eq!(fs::read_to_string(&summary.0).expect("summary"), format!("earlier\n{NOTHING_TO_MUTATE}\n"));
+    }
+
+    #[test]
+    fn the_diff_runs_from_the_merge_base_to_the_working_tree_and_its_mutants_are_scored() {
+        // Setup
+        let runner = planned(WHOLE).answer(LIST, 0, "[{}, {}]");
+
+        // Execute
+        let (outcome, _) = mutate(&runner, None);
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        let lines = runner.lines();
+        let [merge_base, diff, _, plan, run, score] = lines.as_slice() else { panic!("six commands, got {lines:?}") };
+        assert_eq!(merge_base, "git merge-base origin/main HEAD");
+        assert_eq!(diff, "git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ abc123");
+        assert_eq!(plan, &format!("{PLAN} --policy .cargo/mutants-policy.toml --mutant-count 2"));
+        assert!(run.starts_with(&format!("{RUN} --in-diff ")) && !run.contains("--shard"), "{run}");
+        assert_eq!(
+            score,
+            &format!("{SCORE} --policy .cargo/mutants-policy.toml --mode pr --results-dir mutants.out --warning \"\"")
+        );
+    }
+
+    #[test]
+    fn a_capped_plan_runs_one_shard_and_warns_in_the_summary() {
+        // Setup
+        let runner = planned(CAPPED).answer(LIST, 0, "[{}]");
+
+        // Execute
+        let (outcome, _) = mutate(&runner, Some(Path::new("/summary.md")));
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        assert!(line_starting(&runner, RUN).expect("a run").ends_with(" --sharding round-robin --shard 0/2"));
+        let score = line_starting(&runner, SCORE).expect("a score");
+        assert!(score.ends_with("--warning \"sampling 0/2\" --summary-file /summary.md"), "{score}");
+    }
+
+    #[test]
+    fn missed_and_timed_out_mutants_are_scored_and_a_failed_baseline_is_not() {
+        for (code, scored) in [(0, true), (2, true), (3, true), (4, false)] {
+            // Setup
+            let runner = planned(WHOLE).answer(LIST, 0, "[{}]").answer(RUN, code, "");
+
+            // Execute
+            let (outcome, _) = mutate(&runner, None);
+
+            // Assert
+            assert_eq!(outcome.is_ok(), scored, "exit {code}: {outcome:?}");
+            assert_eq!(line_starting(&runner, SCORE).is_some(), scored, "exit {code}");
+        }
+    }
+
+    #[test]
+    fn a_score_below_the_floor_fails() {
+        // Setup
+        let runner = planned(WHOLE).answer(LIST, 0, "[{}]").answer(SCORE, 1, "");
+
+        // Execute
+        let (outcome, _) = mutate(&runner, None);
+
+        // Assert
+        assert!(outcome.expect_err("score fails").contains("exited with 1"));
+    }
+
+    #[test]
+    fn a_plan_without_the_expected_keys_is_an_error() {
+        // Setup
+        let runner = planned(r#"{"run": true}"#);
+
+        // Execute
+        let (outcome, _) = mutate(&runner, None);
+
+        // Assert
+        assert!(outcome.expect_err("bad plan").contains("`shard_arg`"));
+    }
+
+    #[test]
+    fn the_diff_file_is_removed_after_use() {
+        // Setup
+        let diff = DiffFile::write("a diff").expect("diff file");
+        let path = diff.0.clone();
+        let written = fs::read_to_string(&path).expect("diff");
+
+        // Execute
+        drop(diff);
+
+        // Assert
+        assert_eq!(written, "a diff");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_pillar_runs_the_packages_the_policy_tracks() {
+        // Setup
+        let runner = FakeRunner::default()
+            .answer("python3 .github/scripts/score_mutants.py pillar-packages", 0, "-p one -p two\n")
+            .answer(RUN, 2, "");
+
+        // Execute
+        let outcome = run_pillar(&runner, "Apps");
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            runner.lines(),
+            [
+                "python3 .github/scripts/score_mutants.py pillar-packages --policy .cargo/mutants-policy.toml \
+                 --pillar Apps"
+                    .to_owned(),
+                format!("{RUN} -p one -p two"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_weekly_score_covers_the_whole_results_directory() {
+        // Setup
+        let runner = FakeRunner::default();
+
+        // Execute
+        let outcome = score_weekly(&runner, Path::new("/pillars"), Some(Path::new("/summary.md")));
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            runner.lines(),
+            [format!(
+                "{SCORE} --policy .cargo/mutants-policy.toml --mode weekly --results-dir /pillars \
+                 --summary-file /summary.md"
+            )]
+        );
+    }
+}

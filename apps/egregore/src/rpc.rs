@@ -1,12 +1,20 @@
 //! Runs one Cap'n Proto session against a pillar's Unix socket from synchronous CLI code.
 
+use std::env;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use capnp::capability::FromClientHook;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
 use tokio::task::LocalSet;
+
+/// Returns the socket the daemon gave the agent this command runs in, or `None` outside an agent. An agent the daemon
+/// launched works only through its own socket, never straight on the database.
+pub(crate) fn agent_socket() -> Option<PathBuf> {
+    env::var_os(BOARD_SOCKET_ENV).filter(|socket| !socket.is_empty()).map(PathBuf::from)
+}
 
 /// Runs `op` against the service at `socket`.
 ///

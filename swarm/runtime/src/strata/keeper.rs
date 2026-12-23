@@ -46,25 +46,41 @@ impl Occasion {
     }
 }
 
+/// Where a [`StrataKeeper`] reads the servers it tends, asked at the start of each round.
+pub trait StrataEntries {
+    /// Returns the entries to tend, at most one for each model, because a model's entries share one marker file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the entries cannot be read.
+    fn entries(&self) -> Result<Vec<StrataModel>>;
+}
+
+impl<const N: usize> StrataEntries for [StrataModel; N] {
+    fn entries(&self) -> Result<Vec<StrataModel>> {
+        Ok(self.to_vec())
+    }
+}
+
 /// Tends the servers behind a machine's `[strata."<model>"]` tables, reading agent terminals from a launcher and
 /// writing what it does to the daemon log.
-pub struct StrataKeeper<'a, L, G> {
+pub struct StrataKeeper<'a, E, L, G> {
     server: &'a StrataServer,
-    entries: &'a [StrataModel],
+    entries: &'a E,
     launcher: &'a L,
     log: &'a G,
 }
 
-impl<L, G> fmt::Debug for StrataKeeper<'_, L, G> {
+impl<E, L, G> fmt::Debug for StrataKeeper<'_, E, L, G> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StrataKeeper").field("server", &self.server).field("entries", &self.entries).finish()
+        f.debug_struct("StrataKeeper").field("server", &self.server).finish_non_exhaustive()
     }
 }
 
-impl<'a, L: HarnessLauncher, G: StructuredLog> StrataKeeper<'a, L, G> {
-    /// Returns a keeper for `entries` that stops servers through `server`.
+impl<'a, E: StrataEntries, L: HarnessLauncher, G: StructuredLog> StrataKeeper<'a, E, L, G> {
+    /// Returns a keeper for the servers `entries` names that stops servers through `server`.
     #[must_use]
-    pub const fn new(server: &'a StrataServer, entries: &'a [StrataModel], launcher: &'a L, log: &'a G) -> Self {
+    pub const fn new(server: &'a StrataServer, entries: &'a E, launcher: &'a L, log: &'a G) -> Self {
         Self { server, entries, launcher, log }
     }
 
@@ -74,15 +90,10 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> StrataKeeper<'a, L, G> {
     ///
     /// # Errors
     ///
-    /// Returns [`egregore_contracts::error::Error::Io`] when a marker file cannot be read, or the first log line that
-    /// cannot be written.
+    /// Returns [`egregore_contracts::error::Error::Io`] when a marker file cannot be read, the error of `entries`, or
+    /// the first log line that cannot be written.
     pub fn tend(&self, occasion: Occasion) -> Result<()> {
-        let mut started = Vec::new();
-        for entry in self.entries {
-            if self.server.started_by_egregore(entry)? {
-                started.push(entry);
-            }
-        }
+        let started = self.server.started_among(self.entries.entries()?)?;
         if started.is_empty() {
             return Ok(());
         }
@@ -178,5 +189,111 @@ fn using(users: &[String]) -> String {
     match users {
         [only] => format!("terminal {only} runs on its model"),
         _ => format!("terminals {} run on its model", users.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use egregore_config::strata::StrataModel;
+    use egregore_contracts::error::{Error, Result};
+    use egregore_contracts::{
+        AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, LogRecord, NamedTab, StructuredLog,
+        TerminalInfo,
+    };
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+    use egregore_test_support::temp_socket_dir;
+
+    use super::{Occasion, StrataKeeper, StrataServer};
+
+    /// Lists no terminals and launches nothing.
+    struct NoAgents;
+
+    impl HarnessLauncher for NoAgents {
+        fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
+            Ok(Vec::new())
+        }
+
+        fn launch(&self, _: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+            Err(Error::Config("not launched here".to_owned()))
+        }
+
+        fn launch_aeon(&self, _: &AeonLaunchSpec) -> Result<LaunchOutcome> {
+            Err(Error::Config("not launched here".to_owned()))
+        }
+
+        fn send(&self, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn kill_and_remove(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[derive(Default)]
+    struct Lines(RefCell<Vec<String>>);
+
+    impl StructuredLog for Lines {
+        fn emit(&self, record: &LogRecord) -> Result<()> {
+            self.0.borrow_mut().push(record.text.clone());
+            Ok(())
+        }
+
+        fn local_time(&self, epoch_secs: u64) -> String {
+            epoch_secs.to_string()
+        }
+
+        fn path(&self) -> Option<&Path> {
+            None
+        }
+    }
+
+    fn entry(served: &str, base_url: &str) -> StrataModel {
+        StrataModel {
+            model: format!("local/{served}"),
+            serve: vec!["true".to_owned()],
+            base_url: base_url.to_owned(),
+            ready_timeout_secs: 1,
+            min_free_ram_gib: 0,
+            stop: Some(vec!["true".to_owned()]),
+            idle_stop_minutes: 30,
+        }
+    }
+
+    #[test]
+    fn a_shutdown_stops_only_the_servers_egregore_started() {
+        // Setup
+        let dir: PathBuf = temp_socket_dir("keeper");
+        fs::create_dir_all(&dir).expect("scratch");
+        let http = MockHttpServer::with_handler(|_| {
+            MockResponse::json(200, r#"{"data":[{"id":"started"},{"id":"foreign"}]}"#)
+        })
+        .expect("server");
+        let entries = ["started", "foreign"].map(|served| entry(served, &http.base_url()));
+        let marker = dir.join("local%2Fstarted.started");
+        fs::write(&marker, "").expect("marker");
+        let server = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::from_millis(1), || Ok(0));
+        let log = Lines::default();
+
+        // Execute
+        let tended = StrataKeeper::new(&server, &entries, &NoAgents, &log).tend(Occasion::Shutdown);
+        let marked = marker.exists();
+        drop(fs::remove_dir_all(&dir));
+
+        // Assert
+        assert!(tended.is_ok(), "{tended:?}");
+        assert!(!marked, "a stopped server loses its marker");
+        let stopped = "Stopped the Strata server for local/started, which egregore started, because the daemon is \
+                       stopping.";
+        assert_eq!(*log.0.borrow(), [stopped]);
     }
 }

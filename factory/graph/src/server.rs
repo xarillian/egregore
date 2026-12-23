@@ -33,6 +33,13 @@ impl GraphRegistry {
         }
     }
 
+    /// Drops the snapshot of every project whose key `keep` turns down.
+    pub fn retain(&self, keep: impl Fn(&str) -> bool) {
+        if let Ok(mut guard) = self.snapshots.write() {
+            guard.retain(|project, _| keep(project));
+        }
+    }
+
     /// Returns the project keys currently stored, sorted alphabetically.
     #[must_use]
     pub fn projects(&self) -> Vec<String> {
@@ -274,4 +281,31 @@ fn read_node(reader: fc::graph_node::Reader<'_>) -> capnp::Result<GraphNode> {
         holds_up: read_texts(reader.get_holds_up()?)?,
         url: if reader.get_has_url() { Some(reader.get_url()?.to_string()?) } else { None },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_contracts::graph::GraphSnapshot;
+
+    use super::GraphRegistry;
+
+    #[test]
+    fn retain_drops_only_the_projects_it_turns_down() {
+        // Setup
+        let registry = GraphRegistry::new();
+        for project in ["acme/app", "acme/gone", "acme/web"] {
+            registry.update(GraphSnapshot {
+                project: project.to_owned(),
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                finished_note: String::new(),
+            });
+        }
+
+        // Execute
+        registry.retain(|project| project != "acme/gone");
+
+        // Assert
+        assert_eq!(registry.projects(), ["acme/app", "acme/web"]);
+    }
 }
