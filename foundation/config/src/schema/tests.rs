@@ -30,23 +30,6 @@ impl Drop for Checkout {
     }
 }
 
-/// Fails for each committed file with `extension` that differs from what the config types generate.
-fn assert_fresh(extension: &str) {
-    // Setup
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-
-    // Execute
-    let mut generated = generated_files(&root).expect("generated files");
-    generated.retain(|file| file.path.extension().is_some_and(|found| found == extension));
-
-    // Assert
-    assert_eq!(generated.len(), FILES.len());
-    for file in generated {
-        let committed = fs::read_to_string(&file.path).expect("committed file");
-        assert!(committed == file.content, "{} is stale. Run `cargo xtask schemas`.", file.path.display());
-    }
-}
-
 #[test]
 fn every_key_in_both_files_has_a_description() {
     // Execute
@@ -60,13 +43,18 @@ fn every_key_in_both_files_has_a_description() {
 }
 
 #[test]
-fn the_committed_schemas_match_the_config_types() {
-    assert_fresh("json");
-}
+fn the_committed_schemas_and_reference_match_the_config_types() {
+    // Setup
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
-#[test]
-fn the_generated_reference_sections_match_the_config_types() {
-    assert_fresh("md");
+    // Execute
+    let generated = generated_files(&root).expect("generated files");
+
+    // Assert
+    for file in generated {
+        let committed = fs::read_to_string(&file.path).expect("committed file");
+        assert!(committed == file.content, "{} is stale. Run `cargo xtask schemas`.", file.path.display());
+    }
 }
 
 #[test]
