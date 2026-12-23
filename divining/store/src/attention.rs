@@ -143,8 +143,7 @@ impl DiviningStore {
         Ok(AttentionSignals::from_tallies(&tallies))
     }
 
-    /// Deletes impressions, skips, and dwell samples older than [`ATTENTION_RETENTION_SECS`], and returns how many it
-    /// deleted.
+    /// Deletes impressions, skips, and dwell samples older than 30 days, and returns how many it deleted.
     ///
     /// # Errors
     ///
