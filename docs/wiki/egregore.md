@@ -104,7 +104,9 @@ One note per `egregore` command.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
 - [[graph]]: Writes each project's dependency graph JSON for `Panel::Graph` in the daemon interface.
 - [[config]]: Rewrites machine configs and manifests (`egregore config migrate`), prints effective keys (`show`), schemas (`schema`), and docs (`explain`).
-- [[hook]]: The uniform hook handler for Claude, Antigravity, and pi: `start`, `guard`, `commit-msg`, `preflight`, `stop`, `secrets`, `filter`.
+- [[hook]]: Lists every hook, handles them for Claude, Antigravity, and pi, and says which ones CI must repeat.
+- [[prompt]]: Lists every prompt Egregore sends to a model, and prints one.
+- [[verify]]: Runs the project's `verify_cmd`, as the `stop` hook and CI do.
 - [[file and open]]: Files an issue (`egregore issue create`) in the configured tracker and opens a pull request (`egregore pr open`) after local checks.
 - [[report]]: Records tool failures, stale docs, and workflow friction (`egregore snag`) in the ledger and files snag issues.
 - [[sync, diagnose, brief, tally]]: Label and ruleset reconciliation, repository health checks (including `--pillar-dag`), the digest, and tuning metrics.

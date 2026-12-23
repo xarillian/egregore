@@ -100,6 +100,8 @@ enum Commands {
     Snag(commands::snag::SnagArgs),
     /// Run commit and repository lint rules against the current branch.
     Lint(commands::lint::LintArgs),
+    /// Run the project's `verify_cmd`, the checks the `stop` hook runs.
+    Verify(commands::verify::VerifyArgs),
     /// Sync the egregore workflow file into a project repository.
     Sync(commands::sync::SyncArgs),
     /// Check tools, credentials, config, and repository health.
@@ -110,9 +112,16 @@ enum Commands {
     Brief(commands::brief::BriefArgs),
     /// Rebuild and install the egregore binary from the source checkout.
     Update,
-    /// Internal agent hook handlers.
-    #[command(hide = true)]
-    Hook(commands::hook::HookArgs),
+    /// List the hooks agents run (list).
+    Hook {
+        #[command(subcommand)]
+        action: commands::hook::HookAction,
+    },
+    /// List the prompts agents read, or print one (list, show).
+    Prompt {
+        #[command(subcommand)]
+        action: commands::prompt::PromptAction,
+    },
     /// Git credential helper for GitHub App installation tokens.
     #[command(hide = true)]
     Token(commands::token::TokenArgs),
@@ -151,12 +160,14 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Triage { target } => commands::triage::handle_triage(target),
         Commands::Snag(args) => commands::snag::handle_snag(args),
         Commands::Lint(args) => Ok(commands::lint::handle_lint(&args)),
+        Commands::Verify(args) => commands::verify::handle_verify(&args),
         Commands::Sync(args) => commands::sync::handle_sync(&args),
         Commands::Diagnose(args) => commands::diagnose::handle_diagnose(&args),
         Commands::Tally(args) => commands::tally::handle_tally(&args),
         Commands::Brief(args) => commands::brief::handle_brief(args),
         Commands::Update => commands::update::handle_update(),
-        Commands::Hook(args) => commands::hook::handle_hook(args),
+        Commands::Hook { action } => commands::hook::handle_hook(action),
+        Commands::Prompt { action } => commands::prompt::handle_prompt(&action),
         Commands::Token(args) => commands::token::handle_token(&args),
     }
 }
@@ -214,6 +225,11 @@ mod tests {
             ],
             &["egregore", "pr", "open", "owner/repo", "--title", "Fix", "--body-file", "body.md", "--head", "feat/x"],
             &["egregore", "snag", "--kind", "repair", "--repo-path", ".", "bug"],
+            &["egregore", "verify"],
+            &["egregore", "hook", "list"],
+            &["egregore", "hook", "pi", "stop"],
+            &["egregore", "hook", "claude", "guard", "{}", "--file", "src/lib.rs"],
+            &["egregore", "prompt", "show", "nudge"],
         ];
 
         // Execute / Assert

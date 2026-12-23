@@ -198,6 +198,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, baseline_skills, resolve_manifest_path};
+    use crate::prompts::PROMPTS;
     use crate::roles::Role;
     use egregore_contracts::declared_env::profile_skills;
 
@@ -600,83 +601,12 @@ mod tests {
         assert!(resolve_manifest_path("skills/a", "skills", None, home).is_err());
     }
 
-    /// The texts each role's agent reads, relative to the repository root. A text sent to more than one role is listed
-    /// under each.
-    const ROLE_PROMPTS: &[(Role, &[&str])] = &[
-        (
-            Role::Spec,
-            &[
-                "factory/workflows/src/prompts/daemon_spec_prompt.md",
-                "factory/workflows/src/prompts/spec_landing.md",
-                "factory/workflows/src/prompts/reporting_section.md",
-                "factory/workflows/src/prompts/aeon_report_instruction.md",
-                "factory/rules/src/daemon/stall/prompts/nudge.md",
-                "factory/rules/src/daemon/stall/prompts/nudge_no_spec.md",
-                "factory/rules/src/daemon/stall/prompts/nudge_same_status.md",
-                "harness/env/src/environment/prompts/herdr_instructions.md",
-            ],
-        ),
-        (
-            Role::Implementation,
-            &[
-                "factory/workflows/src/prompts/daemon_kickoff_prompt.md",
-                "factory/workflows/src/prompts/kickoff_spec_section.md",
-                "factory/workflows/src/prompts/kickoff_review_passes_section.md",
-                "factory/workflows/src/prompts/decisions_prompt.md",
-                "factory/workflows/src/prompts/reporting_section.md",
-                "factory/workflows/src/prompts/aeon_report_instruction.md",
-                "factory/workflows/src/prompts/ci_repair_prompt.md",
-                "factory/workflows/src/prompts/comment_handover_prompt.md",
-                "factory/workflows/src/prompts/conflict_repair_prompt.md",
-                "factory/rules/src/daemon/prompts/verdict_message.md",
-                "factory/rules/src/daemon/prompts/verdict_triage_run.md",
-                "factory/rules/src/daemon/prompts/branch_update_message.md",
-                "factory/rules/src/daemon/prompts/ci_repair_failed_run.md",
-                "factory/rules/src/daemon/prompts/ci_repair_message.md",
-                "factory/rules/src/daemon/prompts/comment_message.md",
-                "factory/rules/src/daemon/prompts/conflict_message.md",
-                "factory/rules/src/daemon/prompts/stack_closed_message.md",
-                "factory/rules/src/daemon/prompts/stack_merged_message.md",
-                "factory/rules/src/daemon/stall/prompts/nudge.md",
-                "factory/rules/src/daemon/stall/prompts/nudge_no_pull_request.md",
-                "factory/rules/src/daemon/stall/prompts/nudge_red_ci.md",
-                "factory/rules/src/daemon/stall/prompts/nudge_same_status.md",
-                "harness/env/src/environment/prompts/herdr_instructions.md",
-            ],
-        ),
-        (
-            Role::Aeon,
-            &[
-                "factory/workflows/src/prompts/aeon_prompt.md",
-                "factory/workflows/src/prompts/aeon_watch_prompt.md",
-                "factory/rules/src/daemon/prompts/spec_review_request_message.md",
-                "harness/env/src/environment/prompts/herdr_instructions.md",
-            ],
-        ),
-    ];
-
-    /// Markdown under `crates/` and `harness/` that no launched agent reads: the classifier's prompt and the snag
-    /// issue body.
-    const NOT_AGENT_PROMPTS: &[&str] =
-        &["factory/classify/src/prompts/classify_prompt.md", "factory/workflows/src/snag_issue_template.md"];
-
     fn repo_root() -> &'static Path {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
     }
 
     fn backticked_words(text: &str) -> impl Iterator<Item = &str> {
         text.split('`').skip(1).step_by(2)
-    }
-
-    fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        for entry in fs::read_dir(dir).expect("read dir") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                collect_markdown_files(&path, out);
-            } else if path.extension().is_some_and(|ext| ext == "md") {
-                out.push(path);
-            }
-        }
     }
 
     fn read(relative: &str) -> String {
@@ -710,46 +640,17 @@ mod tests {
         // Setup
         let repo_skills = repo_skills();
 
-        for (role, prompts) in ROLE_PROMPTS {
-            let texts: Vec<String> = prompts.iter().map(|prompt| read(prompt)).collect();
+        for role in Role::ALL {
+            let texts: Vec<String> =
+                PROMPTS.iter().filter(|prompt| prompt.is_read_by(role)).map(|prompt| prompt.text.to_owned()).collect();
 
             // Execute
             let expected = skills_reached(&texts, &repo_skills);
             let given: BTreeSet<String> =
-                baseline_skills(*role).into_iter().map(|skill| skill.name.to_owned()).collect();
+                baseline_skills(role).into_iter().map(|skill| skill.name.to_owned()).collect();
 
             // Assert
             assert_eq!(given, expected, "the {} role", role.as_str());
         }
-    }
-
-    #[test]
-    fn every_prompt_file_belongs_to_a_role() {
-        // Setup
-        let mut files = Vec::new();
-        for tier in ["factory", "harness"] {
-            for crate_dir in fs::read_dir(repo_root().join(tier)).expect("tier dir") {
-                let src = crate_dir.expect("entry").path().join("src");
-                if src.is_dir() {
-                    collect_markdown_files(&src, &mut files);
-                }
-            }
-        }
-        let listed: BTreeSet<&str> = ROLE_PROMPTS
-            .iter()
-            .flat_map(|(_, prompts)| prompts.iter().copied())
-            .chain(NOT_AGENT_PROMPTS.iter().copied())
-            .collect();
-
-        // Execute
-        let unlisted: Vec<String> = files
-            .iter()
-            .map(|path| path.strip_prefix(repo_root()).expect("under the repository").display().to_string())
-            .filter(|relative| !listed.contains(relative.as_str()))
-            .collect();
-
-        // Assert
-        assert!(unlisted.is_empty(), "prompts no role lists: {unlisted:?}");
-        assert!(files.len() > NOT_AGENT_PROMPTS.len(), "the walk found the prompts");
     }
 }

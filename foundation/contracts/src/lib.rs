@@ -27,7 +27,7 @@ pub mod xdg;
 pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, swarm_capnp};
 pub use email::{DigestEmail, EmailSender};
 pub use error::{Error, Result};
-pub use hooks::{BETTERLEAKS_MISSING, HookVerdict, ScanFailure};
+pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure};
 pub use identity::operator_name;
 pub use ids::{AgentId, BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
 pub use log::{LogBlock, LogRecord, LogTone, StructuredLog};
