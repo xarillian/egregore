@@ -14,8 +14,7 @@ use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, P
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TestResult;
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, recorded,
-    write_standard_classifiers,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, recorded, write_standard_classifiers,
 };
 
 /// Fake `hc`: lists `terminals.json`, records each run, and reports every terminal as working in Herdr space
@@ -97,6 +96,7 @@ impl Factory {
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -142,10 +142,6 @@ impl Factory {
             .into_iter()
             .filter(|call| call.starts_with("do tab.rename"))
             .collect())
-    }
-
-    fn log_messages(&self) -> TestResult<Vec<String>> {
-        Ok(logged_messages(&self.work.path)?)
     }
 }
 
@@ -224,13 +220,6 @@ fn an_agent_launched_with_the_herdr_app_closed_gets_its_tab_named_by_a_later_pas
     assert!(run.contains("--name\n(#11) Fix bug\n"), "claude carries the heading: {run}");
     let calls = recorded(&factory.work.path.join("app_calls"), "\n")?;
     assert_eq!(calls, [format!("do tab.rename --id {tab_id} --name fxbg")], "no agent had a tab to look up yet");
-    let messages = factory.log_messages()?;
-    assert!(
-        messages
-            .iter()
-            .any(|m| m.starts_with("Herdr tab of terminal t42 (fxbg) is not named yet: herdr-app: no Herdr window")),
-        "{messages:?}"
-    );
 
     // Once the app answers and still shows the tab by its position, the next pass names it.
     factory.list_agent(tab_id)?;
@@ -242,7 +231,6 @@ fn an_agent_launched_with_the_herdr_app_closed_gets_its_tab_named_by_a_later_pas
     let renames = factory.renames()?;
     assert_eq!(renames.len(), 2);
     assert_eq!(renames[1], format!("do tab.rename --id {tab_id} --name fxbg"));
-    assert!(factory.log_messages()?.contains(&"Named the Herdr tab of terminal t42 fxbg.".to_owned()));
 
     // A named tab costs no further call.
     factory.open_app_with_tab(tab_id, "fxbg")?;

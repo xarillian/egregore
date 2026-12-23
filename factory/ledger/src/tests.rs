@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 
 use egregore_factory_rules::config::TrackerKind;
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    Approval, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, IssueReadiness, LedgerStore,
-    OverrideRecord, RepoId, Resolution, RunRecord, StackedBase, StatusVerdict, TriageVerdict, TriageVerdictRecord,
+    AgentObservation, AgentStage, Approval, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId,
+    IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, StackedBase, StateStore as _,
+    StatusVerdict, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use rusqlite::Connection;
@@ -82,28 +83,6 @@ fn fingerprints_recorded_under_another_tracker_stay_out_of_the_list() {
 
     // Assert
     assert_eq!(listed, [(IssueId::Linear("OPS-3".to_owned()), linear)]);
-}
-
-#[test]
-fn effects_of_one_kind_list_every_subject_oldest_first() {
-    // Setup
-    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
-    let key = |kind, subject: &str| EffectKey { kind, subject: subject.to_owned(), event: "episode 0".to_owned() };
-    ledger.record_effect(&key(EffectKind::SpecReviewRequest, "acme/app 8"), 300).expect("later");
-    ledger.record_effect(&key(EffectKind::SpecReviewRequest, "acme/app 7"), 100).expect("earlier");
-    ledger.record_effect(&key(EffectKind::Claim, "acme/app 7"), 50).expect("other kind");
-
-    // Execute
-    let effects = ledger.effects_of_kind(EffectKind::SpecReviewRequest).expect("query");
-
-    // Assert
-    assert_eq!(
-        effects,
-        [
-            RecordedEffect { subject: "acme/app 7".to_owned(), event: "episode 0".to_owned(), applied_at: 100 },
-            RecordedEffect { subject: "acme/app 8".to_owned(), event: "episode 0".to_owned(), applied_at: 300 },
-        ]
-    );
 }
 
 #[test]
@@ -282,20 +261,24 @@ fn the_digest_counts_issue_and_review_triages_apart() {
 fn the_digest_counts_runs_started_since_its_cursor() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let run = RunRecord {
+    let run = AgentObservation {
         repo: RepoId::parse("acme/app").expect("repo"),
-        issue_number: 5,
+        work: RunWork::Issue("#5".to_owned()),
+        stage: AgentStage::Implement,
+        agent: "gdpn".to_owned(),
+        terminal: "t1".to_owned(),
         harness: "claude".to_owned(),
-        model: "claude-sonnet".to_owned(),
-        effort: "high".to_owned(),
+        model: Some("claude-sonnet".to_owned()),
+        effort: Some("high".to_owned()),
         worktree: "/tmp/wt".to_owned(),
-        branch: "egregore/issue-5".to_owned(),
-        // 2026-12-04T09:00:00Z
-        started_at: 1_796_374_800,
+        branch: Some("egregore/issue-5".to_owned()),
+        state: "working".to_owned(),
+        status_message: None,
     };
 
     // Execute
-    ledger.record_run_start(&run).expect("run");
+    // 2026-12-04T09:00:00Z
+    ledger.record_run_start(&run, 1_796_374_800).expect("run");
     let count_since = |since| ledger.digest_snapshot(Some(since)).expect("digest").runs_started;
 
     // Assert
@@ -326,6 +309,7 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
     let labels = [
         (EffectKind::AeonLaunch, "aeon-launch"),
         (EffectKind::AeonWatch, "aeon-watch"),
+        (EffectKind::BoardMail, "board-mail"),
         (EffectKind::BranchUpdateNotice, "branch-update-notice"),
         (EffectKind::Claim, "claim"),
         (EffectKind::Comment, "comment"),
@@ -342,6 +326,7 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::Repair, "repair"),
         (EffectKind::Return, "return"),
         (EffectKind::SpecReviewRequest, "spec-review-request"),
+        (EffectKind::SpecReturn, "spec-return"),
         (EffectKind::Stack, "stack"),
         (EffectKind::Stop, "stop"),
         (EffectKind::TriageDispatch, "triage-dispatch"),

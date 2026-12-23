@@ -28,7 +28,7 @@ No stateful pillar may import another stateful pillar's implementation crate. Cr
 - Do not add `#[allow(...)]` attributes or weaken workspace lints in `Cargo.toml` or `clippy.toml`.
 - Keep functions small, single-purpose, and free of duplicated logic.
 - Default to private fields and narrow visibility (`pub(crate)` when internal sharing suffices).
-- Do not edit files listed in `.agents/guardrails` without maintainer authorization. Ask for it with `egregore board post --file <path> <reason>`, one `--file` per file.
+- Do not edit files listed in `.agents/guardrails` without maintainer authorization. Ask for it with `egregore divine approval --file <path> <new file> <reason>`, one `--file` per file.
 - Every library crate root (`src/lib.rs`, except `foundation/contracts-gen/src/lib.rs`) and `apps/egregore/src/main.rs` must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 - Unit tests must be in "Setup", "Execute", "Assert" format. Tests that are not in that format that you encounter should be updated.
 

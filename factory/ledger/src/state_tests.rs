@@ -1,0 +1,340 @@
+use egregore_factory_rules::ports::{
+    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation,
+    RepoId, RunWork, StateStore as _, WaitObservation,
+};
+use rusqlite::Connection;
+
+use super::SqliteLedger;
+use super::schema::init_schema;
+
+/// 2026-12-22T20:00:00Z.
+const T0: u64 = 1_797_969_600;
+
+fn repo() -> RepoId {
+    RepoId::parse("acme/app").expect("repo")
+}
+
+fn agent(terminal: &str, state: &str) -> AgentObservation {
+    AgentObservation {
+        repo: repo(),
+        work: RunWork::Issue("#42".to_owned()),
+        stage: AgentStage::Implement,
+        agent: "ldthmrgp".to_owned(),
+        terminal: terminal.to_owned(),
+        harness: "claude".to_owned(),
+        model: Some("opus".to_owned()),
+        effort: Some("medium".to_owned()),
+        worktree: "/tmp/issue-42".to_owned(),
+        branch: Some("egregore/issue-42".to_owned()),
+        state: state.to_owned(),
+        status_message: None,
+    }
+}
+
+fn pull_request(head_sha: &str, ci: &str) -> PullRequestObservation {
+    PullRequestObservation {
+        number: 51,
+        issue: Some(42),
+        head_sha: head_sha.to_owned(),
+        ci: ci.to_owned(),
+        ci_run: None,
+        review: None,
+    }
+}
+
+fn wait(work: &str, reason: &str) -> WaitObservation {
+    WaitObservation { work: work.to_owned(), reason: reason.to_owned() }
+}
+
+/// Renders changes as `subject field old>new`, with `-` for a missing value.
+fn lines(changes: &[Change]) -> Vec<String> {
+    let text = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".to_owned());
+    changes
+        .iter()
+        .map(|Change { entry, .. }| {
+            format!("{} {} {}>{}", entry.subject, entry.field, text(&entry.old), text(&entry.new))
+        })
+        .collect()
+}
+
+fn column(ledger: &SqliteLedger, sql: &str) -> Vec<Option<String>> {
+    let mut stmt = ledger.conn.prepare(sql).expect("stmt");
+    stmt.query_map([], |row| row.get(0)).expect("rows").map(|row| row.expect("value")).collect()
+}
+
+#[test]
+fn a_run_holds_each_state_its_agent_reaches_and_then_its_outcome() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    // Execute
+    let launched = ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
+    let unchanged = ledger.observe_agents(&[agent("t1", "working")], T0 + 60).expect("same");
+    let idle = ledger.observe_agents(&[agent("t1", "idle")], T0 + 120).expect("idle");
+    let since = column(&ledger, "SELECT state_since FROM runs");
+    let ended = ledger.end_run("t1", "merged", T0 + 180).expect("end").expect("an open run");
+    let again = ledger.end_run("t1", "merged", T0 + 240).expect("already ended");
+
+    // Assert
+    assert_eq!(lines(&[launched]), ["#42/ldthmrgp implement ->working"]);
+    assert_eq!(unchanged, []);
+    assert_eq!(lines(&idle), ["#42/ldthmrgp state working>idle"]);
+    assert_eq!(since, [Some("2026-12-22T20:02:00Z".to_owned())]);
+    assert_eq!(lines(&[ended]), ["#42/ldthmrgp outcome ->merged"]);
+    assert_eq!(again, None);
+    assert_eq!(
+        column(&ledger, "SELECT ended_at || ' ' || outcome FROM runs"),
+        [Some("2026-12-22T20:03:00Z merged".to_owned())]
+    );
+}
+
+#[test]
+fn an_agent_whose_terminal_closed_is_gone_and_one_the_daemon_never_launched_gets_a_run() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
+    let repair = AgentObservation { work: RunWork::PullRequest(51), model: None, ..agent("t2", "working") };
+
+    // Execute
+    let changes = ledger.observe_agents(&[repair], T0 + 60).expect("observe");
+
+    // Assert
+    assert_eq!(lines(&changes), ["#42/ldthmrgp outcome ->gone", "PR 51/ldthmrgp implement ->working"]);
+    assert_eq!(column(&ledger, "SELECT terminal FROM runs WHERE ended_at IS NULL"), [Some("t2".to_owned())]);
+}
+
+#[test]
+fn a_new_status_message_is_stored_without_a_change() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
+    let busy = AgentObservation { status_message: Some("running tests".to_owned()), ..agent("t1", "working") };
+
+    // Execute
+    let changes = ledger.observe_agents(&[busy], T0 + 60).expect("observe");
+
+    // Assert
+    assert_eq!(changes, []);
+    assert_eq!(column(&ledger, "SELECT status_message FROM runs"), [Some("running tests".to_owned())]);
+    assert_eq!(column(&ledger, "SELECT state_since FROM runs"), [Some("2026-12-22T20:00:00Z".to_owned())]);
+}
+
+#[test]
+fn a_pull_request_reports_its_opening_its_ci_and_its_merge_once_each() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let merged = ClosedObservation { number: 51, ending: PullRequestEnding::Merged };
+    let unknown = ClosedObservation { number: 9, ending: PullRequestEnding::Closed };
+
+    // Execute
+    let see = |open: &[PullRequestObservation], closed: &[ClosedObservation], at| {
+        lines(&ledger.observe_pull_requests(&repo(), open, closed, at).expect("observe"))
+    };
+    let opened = see(&[pull_request("a", "unfinished")], &[], T0);
+    let same = see(&[pull_request("a", "unfinished")], &[], T0 + 60);
+    let pushed = see(&[pull_request("b", "failed")], &[], T0 + 120);
+    let closed = see(&[], &[merged, unknown], T0 + 180);
+    let closed_again = see(&[], &[merged], T0 + 240);
+
+    // Assert
+    assert_eq!(opened, ["PR 51 state ->open"]);
+    assert_eq!(same, Vec::<String>::new());
+    assert_eq!(pushed, ["PR 51 head a>b", "PR 51 CI unfinished>failed"]);
+    assert_eq!(closed, ["PR 51 state open>merged"]);
+    assert_eq!(closed_again, Vec::<String>::new());
+}
+
+#[test]
+fn a_wait_is_reported_when_it_starts_changes_its_reason_and_ends() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let see = |waits: &[WaitObservation], at| lines(&ledger.observe_waits(&repo(), waits, at).expect("observe"));
+
+    // Execute
+    let started = see(&[wait("#7", "no slot")], T0);
+    let same = see(&[wait("#7", "no slot")], T0 + 60);
+    let changed = see(&[wait("#7", "blocked by #6")], T0 + 120);
+    let since = column(&ledger, "SELECT since FROM waits");
+    let ended = see(&[], T0 + 180);
+
+    // Assert
+    assert_eq!(started, ["#7 wait ->no slot"]);
+    assert_eq!(same, Vec::<String>::new());
+    assert_eq!(changed, ["#7 wait no slot>blocked by #6"]);
+    assert_eq!(since, [Some("2026-12-22T20:00:00Z".to_owned())]);
+    assert_eq!(ended, ["#7 wait blocked by #6>-"]);
+}
+
+#[test]
+fn a_fault_repeated_over_95_passes_is_reported_once_and_again_when_it_clears() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    // Execute
+    let reported: Vec<Change> = (0..95)
+        .filter_map(|pass| {
+            ledger.record_fault(Some(&repo()), "list comments", "HTTP 404", T0 + pass * 60).expect("fault")
+        })
+        .collect();
+    let still_failing = ledger.clear_faults(T0 + 94 * 60, T0 + 94 * 60).expect("same pass");
+    let cleared = ledger.clear_faults(T0 + 95 * 60, T0 + 95 * 60).expect("next pass");
+    let returned = ledger.record_fault(Some(&repo()), "list comments", "HTTP 404", T0 + 96 * 60).expect("fault");
+
+    // Assert
+    assert_eq!(lines(&reported), ["list comments fault ->HTTP 404"]);
+    assert_eq!(still_failing, []);
+    assert_eq!(lines(&cleared), ["list comments fault failed in 95 passes>-"]);
+    assert!(returned.is_some(), "a cleared fault that returns is a new fault");
+}
+
+#[test]
+fn a_fault_counts_a_pass_once_and_reports_a_different_error() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.record_fault(None, "list terminals", "timed out", T0).expect("fault");
+
+    // Execute
+    let same_pass = ledger.record_fault(None, "list terminals", "timed out", T0).expect("repeat");
+    let other = ledger.record_fault(None, "list terminals", "refused", T0 + 60).expect("other error");
+
+    // Assert
+    assert_eq!(same_pass, None);
+    assert_eq!(lines(other.as_slice()), ["list terminals fault timed out>refused"]);
+    assert_eq!(column(&ledger, "SELECT CAST(count AS TEXT) FROM faults"), [Some("2".to_owned())]);
+}
+
+#[test]
+fn a_write_that_fails_leaves_neither_state_nor_change() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger
+        .conn
+        .execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+        .expect("trigger");
+
+    // Execute
+    let refused = ledger.observe_waits(&repo(), &[wait("#7", "no slot")], T0);
+
+    // Assert
+    assert!(refused.expect_err("refused").to_string().contains("disk full"));
+    assert_eq!(column(&ledger, "SELECT work FROM waits"), []);
+    assert_eq!(ledger.changes_after(0).expect("changes"), []);
+}
+
+#[test]
+fn changes_after_an_id_come_back_as_they_were_recorded() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let entry = |subject: &str| ChangeEntry {
+        repo: Some(repo()),
+        subject: subject.to_owned(),
+        field: "approval 7".to_owned(),
+        old: Some("pending".to_owned()),
+        new: Some("approved".to_owned()),
+        reason: Some("looks right".to_owned()),
+    };
+    let first = ledger.record_change(&entry("#1/a"), T0).expect("first");
+    let second = ledger.record_change(&entry("#2/b"), T0 + 5).expect("second");
+
+    // Execute
+    let after_first = ledger.changes_after(first.id).expect("changes");
+
+    // Assert
+    assert_eq!(after_first, [second]);
+}
+
+#[test]
+fn the_v3_upgrade_ends_runs_earlier_releases_left_open_and_runs_once() {
+    // Setup
+    let conn = Connection::open_in_memory().expect("conn");
+    conn.execute_batch(
+        "CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, issue_number INTEGER NOT NULL,
+             harness TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, worktree TEXT NOT NULL,
+             branch TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, outcome TEXT);
+         INSERT INTO runs (repo, issue_number, harness, model, effort, worktree, branch, started_at) VALUES
+             ('acme/app', 5, 'claude', 'opus', 'high', '/w', 'b', '1797969600'),
+             ('acme/app', 6, 'claude', 'opus', 'high', '/w', 'b', '2026-12-22T21:00:00Z');",
+    )
+    .expect("legacy");
+
+    // Execute
+    init_schema(&conn).expect("upgrade");
+    init_schema(&conn).expect("open again");
+    let ledger = SqliteLedger { conn };
+
+    // Assert
+    assert_eq!(
+        column(&ledger, "SELECT issue || ' ' || started_at || ' ' || outcome FROM runs ORDER BY id"),
+        [Some("#5 2026-12-22T20:00:00Z unknown".to_owned()), Some("#6 2026-12-22T21:00:00Z unknown".to_owned())]
+    );
+    assert_eq!(column(&ledger, "SELECT terminal FROM runs WHERE ended_at IS NULL"), []);
+}
+
+#[test]
+fn each_reader_takes_only_the_changes_since_its_own_last_read() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.observe_waits(&repo(), &[wait("#8", "blocked by #7")], T0).expect("first wait");
+
+    // Execute
+    let first = ledger.take_new_changes("aeon").expect("first read");
+    let quiet = ledger.take_new_changes("aeon").expect("nothing new");
+    ledger.observe_waits(&repo(), &[], T0 + 60).expect("wait ends");
+    let second = ledger.take_new_changes("aeon").expect("second read");
+    let operator = ledger.take_new_changes("operator").expect("another reader");
+
+    // Assert
+    assert_eq!(lines(&first), ["#8 wait ->blocked by #7"]);
+    assert!(quiet.is_empty(), "{quiet:?}");
+    assert_eq!(lines(&second), ["#8 wait blocked by #7>-"]);
+    assert_eq!(operator.len(), 2);
+}
+
+#[test]
+fn what_waits_in_a_repository_is_listed_as_the_daemon_last_saw_it() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let other = RepoId::parse("acme/other").expect("repo");
+    ledger.observe_waits(&repo(), &[wait("#42", "no free slot"), wait("#43", "blocked by #42")], T0).expect("waits");
+    ledger.observe_waits(&other, &[wait("#9", "no free slot")], T0).expect("waits elsewhere");
+
+    // Execute
+    ledger.observe_waits(&repo(), &[wait("#43", "no free slot")], T0 + 60).expect("next pass");
+
+    // Assert
+    assert_eq!(ledger.waits(&repo()).expect("listed"), [wait("#43", "no free slot")]);
+    assert_eq!(ledger.waits(&other).expect("listed"), [wait("#9", "no free slot")]);
+}
+
+#[test]
+fn a_terminal_is_named_after_the_agent_that_last_ran_in_it() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.record_run_start(&agent("t14", "working"), T0).expect("run");
+
+    // Execute
+    let running = ledger.agent_in("t14").expect("query");
+    ledger.end_run("t14", "merged", T0 + 60).expect("ended");
+
+    // Assert
+    assert_eq!(running.as_deref(), Some("#42/ldthmrgp"));
+    assert_eq!(ledger.agent_in("t14").expect("query").as_deref(), Some("#42/ldthmrgp"));
+    assert_eq!(ledger.agent_in("t15").expect("query"), None);
+}
+
+#[test]
+fn a_pull_request_change_says_which_issue_it_is_for_and_which_run_failed() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let run = "ci: https://forge.example/run/9".to_owned();
+    let failed = PullRequestObservation { ci_run: Some(run.clone()), ..pull_request("abc", "failed") };
+
+    // Execute
+    let opened = ledger.observe_pull_requests(&repo(), &[pull_request("abc", "unfinished")], &[], T0).expect("opened");
+    let turned_red = ledger.observe_pull_requests(&repo(), &[failed], &[], T0 + 60).expect("failed");
+
+    // Assert
+    let reasons = |changes: &[Change]| changes.iter().map(|change| change.entry.reason.clone()).collect::<Vec<_>>();
+    assert_eq!(reasons(&opened), [Some("for #42".to_owned())]);
+    assert_eq!(reasons(&turned_red), [Some(run)]);
+}

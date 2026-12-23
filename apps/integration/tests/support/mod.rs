@@ -64,10 +64,6 @@ impl<W: Write> egregore_factory_rules::daemon_log::DaemonLog for TestDaemonLog<W
     fn local_time(&self, epoch_secs: u64) -> String {
         egregore_contracts::StructuredLog::local_time(&self.0, epoch_secs)
     }
-
-    fn path(&self) -> Option<&Path> {
-        egregore_contracts::StructuredLog::path(&self.0)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -403,10 +399,15 @@ pub(crate) fn daemon_log_in(dir: &Path) -> Result<DaemonLogWriter<fs::File>> {
     DaemonLogWriter::new(console, dir.join("state/egregore/daemon.log"))
 }
 
-/// Returns the message after the local time on each line of the `daemon.log` that [`daemon_log_in`] writes under `dir`.
+/// Returns the message after the local time on each line of the `daemon.log` that [`daemon_log_in`] writes under `dir`,
+/// with the padding after its subject collapsed. A daemon that logged nothing wrote no file.
 pub(crate) fn logged_messages(dir: &Path) -> std::io::Result<Vec<String>> {
-    let text = fs::read_to_string(dir.join("state/egregore/daemon.log"))?;
-    Ok(stamped_lines(&text).into_iter().map(|(_, message)| message).collect())
+    let text = match fs::read_to_string(dir.join("state/egregore/daemon.log")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read?,
+    };
+    let one_spaced = |message: String| message.split_whitespace().collect::<Vec<_>>().join(" ");
+    Ok(stamped_lines(&text).into_iter().map(|(_, message)| one_spaced(message)).collect())
 }
 
 /// Splits each line of `text` into its leading local time and the message after it.

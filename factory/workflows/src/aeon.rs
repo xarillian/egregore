@@ -2,28 +2,25 @@
 
 use std::path::Path;
 
+use egregore_contracts::board_name;
 use egregore_factory_rules::aeon::{AEON_TERMINAL_NAME, AeonConfig, due_watch, is_aeon_terminal};
 use egregore_factory_rules::aeon_keys::{launch_key, watch_key};
+use egregore_factory_rules::aeon_mail::question_letter;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::effect::EffectKind;
-use egregore_factory_rules::daemon::world::PassOverlay;
+use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
+use egregore_factory_rules::daemon::reconciler::{join_letters, letter_key};
+use egregore_factory_rules::daemon::world::{HARNESS_LABEL, PassOverlay};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{AeonLaunchSpec, LaunchOutcome, TabNaming, TerminalInfo};
+use egregore_factory_rules::ports::{AeonLaunchSpec, LaunchOutcome, Letter, TabNaming, TerminalInfo};
 use egregore_factory_rules::template::fill;
 
-use crate::daemon::{DaemonDeps, ReadPolicy};
+use crate::daemon::{DaemonDeps, ObservedPass, ReadPolicy};
 
 const AEON_PROMPT_TEMPLATE: &str = include_str!("prompts/aeon_prompt.md");
 
 const AEON_WATCH_PROMPT: &str = include_str!("prompts/aeon_watch_prompt.md").trim_ascii_end();
-
-/// Stands in for the log's path in the watch prompt when the daemon writes no `daemon.log`.
-const UNKNOWN_LOG_PATH: &str = "daemon.log";
-
-/// Instruction appended to servitor prompts and hand-overs while an aeon terminal is live.
-pub(crate) const AEON_REPORT_INSTRUCTION: &str = include_str!("prompts/aeon_report_instruction.md").trim_ascii_end();
 
 /// Machine site and CLI reference supplied when launching the aeon.
 #[derive(Debug, Clone, Copy)]
@@ -199,30 +196,75 @@ pub fn prompt_aeon_watch(
     if deps.check(None, "read aeon watch", deps.ledger.is_effect_applied(&key))? {
         return Ok(());
     }
-    let since = previous_watch_at(deps, address, launched_at)?;
-    let prompt = render_watch_prompt(&deps.log.local_time(since), deps.log.path());
-    if deps.tolerate(None, "send aeon watch prompt", deps.launcher.send(address, &prompt))?.is_none() {
+    if deps.tolerate(None, "send aeon watch prompt", deps.launcher.send(address, AEON_WATCH_PROMPT))?.is_none() {
         return Ok(());
     }
     overlay.message_terminal(address);
-    deps.check(None, "record aeon watch", deps.ledger.record_effect(&key, now_epoch_secs))?;
-    deps.log.record(&DaemonEvent::AeonWatchPrompted { address, watch })
+    deps.check(None, "record aeon watch", deps.ledger.record_effect(&key, now_epoch_secs))
 }
 
-/// Returns when the daemon last sent the aeon launched at `launched_at` a watch prompt, or its launch time before
-/// its first watch.
-fn previous_watch_at(deps: &DaemonDeps<'_>, address: &str, launched_at: u64) -> Result<u64> {
-    let any_watch = watch_key(address, launched_at, 0);
-    let watches =
-        deps.check(None, "read aeon watches", deps.ledger.applied_effects(any_watch.kind, &any_watch.subject))?;
-    Ok(watches.iter().map(|watch| watch.applied_at).max().unwrap_or(launched_at))
+/// Tells the running aeon the questions servitors have put to it and what was said on the threads it started, in one
+/// message.
+///
+/// A failed send is logged and retried on the next pass.
+///
+/// # Errors
+///
+/// Returns an error if a ledger read or write fails, or if writing `daemon.log` fails.
+pub(crate) fn deliver_aeon_mail(
+    config: &DaemonConfig,
+    deps: &DaemonDeps<'_>,
+    observed: &ObservedPass,
+    overlay: &mut PassOverlay,
+) -> Result<()> {
+    let ObservedPass { snapshot, ledger, .. } = observed;
+    let Some(aeon) = snapshot.terminals.iter().find(|terminal| is_aeon_terminal(terminal)) else {
+        return Ok(());
+    };
+    let address = aeon.address.as_str();
+    let mut mail: Vec<(EffectKey, Letter)> = Vec::new();
+    for letter in unheard_questions(config, deps, observed, address)? {
+        // A question is new to each aeon, so one that starts later hears those its predecessor left open.
+        mail.push((letter_key(address, &letter.id), letter));
+    }
+    for letter in ledger.letters.get(AEON_TERMINAL_NAME).into_iter().flatten() {
+        mail.push((letter_key(AEON_TERMINAL_NAME, &letter.id), letter.clone()));
+    }
+    if mail.is_empty() {
+        return Ok(());
+    }
+    let letters: Vec<Letter> = mail.iter().map(|(_, letter)| letter.clone()).collect();
+    if deps.tolerate(None, "send board news to aeon", deps.launcher.send(address, &join_letters(&letters)))?.is_none() {
+        return Ok(());
+    }
+    overlay.message_terminal(address);
+    for (key, letter) in &mail {
+        deps.check(None, "record board news", deps.ledger.record_effect(key, snapshot.now_epoch_secs))?;
+        deps.log.record(&DaemonEvent::LetterDelivered { repo: None, terminal: address, letter })?;
+    }
+    Ok(())
 }
 
-/// Renders the watch prompt naming the time of the previous watch, `since`, and the `daemon.log` to read from then on.
-#[must_use]
-fn render_watch_prompt(since: &str, daemon_log: Option<&Path>) -> String {
-    let log = daemon_log.map_or_else(|| UNKNOWN_LOG_PATH.to_owned(), |path| path.display().to_string());
-    fill(AEON_WATCH_PROMPT, &[("since", since), ("daemon_log", &log)])
+/// Returns the open questions, and the reminders of them, that the aeon at `address` has not heard. Only a question
+/// whose servitor still runs earns reminders.
+fn unheard_questions(
+    config: &DaemonConfig,
+    deps: &DaemonDeps<'_>,
+    observed: &ObservedPass,
+    address: &str,
+) -> Result<Vec<Letter>> {
+    let ObservedPass { snapshot, ledger, .. } = observed;
+    let mut unheard = Vec::new();
+    for request in &ledger.open_requests {
+        let asker = snapshot.terminals.iter().find(|terminal| board_name(terminal) == Some(request.agent.as_str()));
+        let remind = asker.and_then(|asker| asker.labels.get(HARNESS_LABEL)).map(|name| config.stall_minutes(name));
+        let Some(letter) = question_letter(request, remind, snapshot.now_epoch_secs) else { continue };
+        let heard = deps.ledger.is_effect_applied(&letter_key(address, &letter.id));
+        if !deps.check(None, "read board news", heard)? {
+            unheard.push(letter);
+        }
+    }
+    Ok(unheard)
 }
 
 /// Returns when the aeon at `address` last launched, or records first sight as its launch and returns `None`.
@@ -244,9 +286,7 @@ fn record_aeon_launch(deps: &DaemonDeps<'_>, address: &str, launched_at: u64) ->
 mod tests {
     use egregore_factory_rules::daemon::DaemonConfig;
 
-    use std::path::Path;
-
-    use super::{render_aeon_prompt, render_watch_prompt};
+    use super::render_aeon_prompt;
 
     fn rendered_prompt() -> String {
         let cfg = DaemonConfig::parse(
@@ -324,11 +364,12 @@ watch_minutes = 15
         assert!(communication < d1, "{prompt}");
         for servitor_report_rule in [
             "Read routine lifecycle state",
-            "from `daemon.log`",
+            "Servitors do not report it.",
             "Check pull request descriptions and diffs for departures from acceptance criteria",
-            "only when stuck.",
+            "answer with `egregore divine reply <question> <text>`",
+            "egregore divine post --for <question>",
             "would be surprised by what the software does",
-            "shows no `egregore board post` for that issue, raise it with `egregore board post`",
+            "shows no question about it for that issue, raise it with `egregore divine post`",
             "Never raise behavior added beyond the criteria",
         ] {
             assert!(prompt.contains(servitor_report_rule), "{prompt}");
@@ -344,6 +385,8 @@ watch_minutes = 15
 
         for gate_rule in [
             "egregore spec review <issue> --approve",
+            "egregore spec review <issue> --deny \"<reason>\"",
+            "egregore divine post --spec <issue> \"<why>\"",
             "Never call a pull request ready while CI is red",
             "`Review triage` is the gate",
         ] {
@@ -351,9 +394,9 @@ watch_minutes = 15
         }
 
         for watch_rule in [
-            "When the daemon sends a watch prompt (every 15 minutes), inspect only what changed since the timestamp it names",
-            "egregore board list",
-            "never the whole log",
+            "When the daemon sends a watch prompt (every 15 minutes), inspect only what changed since your last watch",
+            "egregore state --new",
+            "egregore divine list",
             "`egregore issue create` (omit `--triage`)",
             "Unstick a servitor only for mechanical faults",
             "When a servitor errors (`AgentErrored`) or dies",
@@ -366,9 +409,9 @@ watch_minutes = 15
             "Decisions apply only to their specific issue and do not carry over across issues.",
             "appear in the daemon's interface in the Herdr pane beside you",
             "Never present a pending decision in chat",
-            "egregore board post --parent-ref <issue> --question ... --why ...",
-            "egregore board verdict <attachment-id>",
-            "Never submit a verdict on an `egregore board post` poll or file approval request on your own.",
+            "egregore divine post --parent-ref <issue> --question ... --why ...",
+            "egregore divine verdict <attachment-id>",
+            "Never submit a verdict on an `egregore divine post` poll, a file approval request, or a spec you sent to the operator on your own.",
             "Never record routine conversational choices into the ledger.",
             "so the operator can decide without opening anything else",
             "Scale the brief to the stakes",
@@ -411,23 +454,13 @@ watch_minutes = 15
     }
 
     #[test]
-    fn the_watch_prompt_names_the_previous_watch_and_the_log_or_a_stand_in_without_one() {
-        let logged = render_watch_prompt("14:05", Some(Path::new("/state/daemon.log")));
-        let unlogged = render_watch_prompt("14:05", None);
-
-        assert!(logged.contains("since your last watch at 14:05: the lines of `/state/daemon.log`"), "{logged}");
-        assert!(unlogged.contains("the lines of `daemon.log`"), "{unlogged}");
-        assert!(!logged.contains("{{") && !unlogged.contains("{{"), "{logged}\n{unlogged}");
-    }
-
-    #[test]
     fn render_aeon_prompt_keeps_board_talk_on_the_board_and_never_counts_it() {
         // Setup
         let prompt = rendered_prompt();
 
         // Execute
         let rules = [
-            "Answer each one on its thread with `egregore board reply <thread> <text>`, not in this session",
+            "Answer each one on its thread with `egregore divine reply <thread> <text>`, not in this session",
             "name it in one line with its ID",
             "Never report how many board items are waiting.",
         ];

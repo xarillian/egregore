@@ -5,15 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 use egregore_divining_domain::{
-    Attachment, AttachmentId, AttachmentKind, AttachmentVerdict, AuthorRole, Board, Message, NewAttachment, NewReply,
-    NewThread, NewVerdict, Reaction, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent, ThreadEventBody,
-    ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, board_tags, validate_author_tags,
+    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board, Message,
+    NewAttachment, NewReply, NewThread, NewVerdict, Reaction, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent,
+    ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, board_tags, validate_author_tags,
     validate_resolver_for_kind, validate_verdict_for_kind,
 };
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
 use rusqlite::{OptionalExtension as _, Row, params, params_from_iter};
 
+use crate::questions::{answer_from_verdict, raise_question};
 use crate::reads::mark_read;
+use crate::specs::{check_postable, settle_from_verdict};
 use crate::tags::{SetBy, insert_tags};
 use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64};
 
@@ -76,6 +78,9 @@ impl DiviningStore {
         }
         for att in &request.attachments {
             att.payload.validate()?;
+            if let AttachmentPayload::SpecDraft { spec_id, .. } = &att.payload {
+                check_postable(&self.conn, spec_id)?;
+            }
         }
         validate_author_tags(&request.tags)?;
 
@@ -117,6 +122,7 @@ impl DiviningStore {
         }
         insert_tags(&tx, &thread_id, &request.tags, SetBy::Author)?;
         insert_tags(&tx, &thread_id, &board_tags(&request.attachments), SetBy::Board)?;
+        raise_question(&tx, request.parent_ref.as_deref(), thread_id.as_str())?;
         if request.author_role == AuthorRole::Operator {
             mark_read(&tx, thread_id.as_str(), created_at)?;
         }
@@ -174,27 +180,6 @@ impl DiviningStore {
             .optional()
             .db()?;
         raw.map(|s| ThreadId::parse(&s)).transpose()
-    }
-
-    /// Lists the `spec_draft` attachments about `repo`'s `issue` in `episode`, with their verdicts, from the most
-    /// recently active thread on.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
-    pub fn spec_draft_attachments(&self, repo: &str, issue: &str, episode: u64) -> Result<Vec<Attachment>> {
-        self.query_attachments(
-            &format!(
-                "{ATTACHMENT_SELECT}
-                 JOIN threads t ON t.id = a.thread_id
-                 WHERE a.kind = 'spec_draft'
-                   AND json_extract(a.payload_json, '$.repo') = ?1
-                   AND json_extract(a.payload_json, '$.issue') = ?2
-                   AND json_extract(a.payload_json, '$.episode') = ?3
-                 ORDER BY t.last_activity_at DESC, t.id ASC, a.id ASC"
-            ),
-            params![repo, issue, to_i64(episode, "episode")?],
-        )
     }
 
     /// Fetches a single thread's summary metadata.
@@ -401,9 +386,7 @@ impl DiviningStore {
             )
             .db()?;
         }
-        tx.commit().db()?;
-
-        Ok(AttachmentVerdict {
+        let verdict = AttachmentVerdict {
             attachment_id: request.attachment_id.clone(),
             seq,
             actor_id: request.actor_id.trim().to_owned(),
@@ -413,7 +396,12 @@ impl DiviningStore {
             note: request.note.trim().to_owned(),
             message_id: request.message_id.clone(),
             resolved_at: request.resolved_at,
-        })
+        };
+        answer_from_verdict(&tx, thread_id.as_str(), &verdict)?;
+        settle_from_verdict(&tx, &verdict)?;
+
+        tx.commit().db()?;
+        Ok(verdict)
     }
 
     /// Reads thread events strictly after `cursor`, ordered by monotonic `seq`.
@@ -422,18 +410,23 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
     pub fn events_since(&self, cursor: Cursor, limit: u32) -> Result<Vec<ThreadEvent>> {
+        self.read_events(cursor, limit, None)
+    }
+
+    /// Reads events with `seq > cursor`, on the threads `started_by` started when it names someone.
+    fn read_events(&self, cursor: Cursor, limit: u32, started_by: Option<&str>) -> Result<Vec<ThreadEvent>> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT seq, thread_id, event_kind, message_id, attachment_id, created_at
                  FROM thread_events
-                 WHERE seq > ?1
+                 WHERE seq > ?1 AND (?3 IS NULL OR thread_id IN (SELECT id FROM threads WHERE author_id = ?3))
                  ORDER BY seq ASC
                  LIMIT ?2",
             )
             .db()?;
         let rows = stmt
-            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, sql_limit(limit)], |r| {
+            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, sql_limit(limit), started_by], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -480,6 +473,21 @@ impl DiviningStore {
             events.push(ThreadEvent { seq, thread_id, created_at, body });
         }
         Ok(events)
+    }
+
+    /// Reads what others said after `cursor` on the threads `author_id` started, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn answers_to(&self, author_id: &str, cursor: Cursor) -> Result<Vec<ThreadEvent>> {
+        let mut said = self.read_events(cursor, 0, Some(author_id))?;
+        said.retain(|event| match &event.body {
+            ThreadEventBody::ThreadPosted(_) => false,
+            ThreadEventBody::ReplyPosted(reply) => reply.author_id != author_id,
+            ThreadEventBody::AttachmentResolved(verdict) => verdict.actor_id != author_id,
+        });
+        Ok(said)
     }
 
     /// Reads verdicts with `seq > cursor`, each with the thread its attachment belongs to, for durable subscriber

@@ -45,7 +45,7 @@ A finished issue shows only when it blocks an open issue. `[graph] finished = tr
 
 ## Daemon
 
-At the end of each pass, `egregore daemon run` rebuilds every project's graph in the default folder and updates `GraphRegistry` served by `GraphViewer`. It logs `Rebuilt the <owner>/<name> dependency graph at <path>.` only when the drawing changed. A failed tracker read logs the failure and leaves the drawing as it was.
+At the end of each pass, `egregore daemon run` rebuilds every project's graph in the default folder and updates `GraphRegistry` served by `GraphViewer`. It writes the drawing only when it changed. A failed tracker read logs a fault and leaves the drawing as it was.
 
 ## See also
 

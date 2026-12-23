@@ -33,7 +33,7 @@ impl Drop for ScratchDir {
 }
 
 #[test]
-fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
+fn run_once_exits_non_zero_and_logs_the_failed_call_when_hc_fails() {
     let dir = ScratchDir::new().expect("scratch");
     let bin_dir = dir.0.join("bin");
     let state_dir = dir.0.join("state");
@@ -63,8 +63,7 @@ fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Error:"), "{stderr}");
     let log = fs::read_to_string(state_dir.join("egregore/daemon.log")).expect("daemon.log");
-    assert!(log.contains("list terminals failed:"), "{log}");
-    assert!(log.contains("Pass failed in ") && log.contains("Stopping."), "{log}");
+    assert!(log.contains("list terminals   fault: Configuration error: `hc ls --json` failed"), "{log}");
 }
 
 /// Runs `egregore run --once` over one GitLab project `acme/billing` whose manifest holds `pickup` after its tables,

@@ -166,6 +166,7 @@ impl Factory {
             runtime_state: &self.swarm,
             mirrors: &self.mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -320,11 +321,8 @@ fn github_merges_a_passing_pull_request_built_on_the_tip_of_main_by_its_head_sha
     let body: serde_json::Value = serde_json::from_str(&merges[0])?;
     assert_eq!(body, serde_json::json!({ "sha": HEAD, "merge_method": "squash" }));
     assert_eq!(writes_to(&server, GITHUB_UPDATE), Vec::<String>::new());
-    let merged = format!(
-        "Merged acme/app pull request #7 at {HEAD} by squash because review triage passed on a head built on the tip \
-         of main."
-    );
-    assert_eq!(count(&factory.log_messages()?, &merged), 1);
+    let merged = "PR 7 merge: squash (review triage passed) [app]";
+    assert_eq!(count(&factory.log_messages()?, merged), 1);
 
     factory.pass(&forge, &ledger)?;
     assert_eq!(writes_to(&server, GITHUB_MERGE).len(), 1, "a merged head is not merged again");
@@ -340,9 +338,7 @@ fn github_leaves_a_pull_request_whose_branch_moved_before_the_merge_for_the_next
 
     factory.pass(&forge, &ledger)?;
 
-    let left = format!(
-        "Left acme/app pull request #7 for the next pass because its branch moved past {HEAD} before the merge."
-    );
+    let left = format!("PR 7 wait: its branch moved past {HEAD} before the merge [app]");
     assert_eq!(count(&factory.log_messages()?, &left), 1);
 
     lock(&pr).facts.remove(&Fact::HeadMovesBeforeMerge);
@@ -369,10 +365,7 @@ fn github_merges_nothing_while_a_review_thread_is_unresolved_or_main_is_red() ->
     factory.pass(&forge, &ledger)?;
 
     assert_eq!(writes_to(&server, GITHUB_MERGE), Vec::<String>::new(), "red CI on main holds the merge");
-    let paused = format!(
-        "Paused dispatch, merges, and branch updates in acme/app because its default branch CI failed in \
-         {FAILED_MAIN_RUN}."
-    );
+    let paused = format!("dispatch state: paused (default branch CI failed in {FAILED_MAIN_RUN}) [app]");
     assert_eq!(count(&factory.log_messages()?, &paused), 1);
     Ok(())
 }
@@ -446,10 +439,7 @@ fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the
     assert_eq!(expected_heads, vec![Some(HEAD.to_owned())]);
     assert_eq!(writes_to(&server, GITHUB_MERGE), Vec::<String>::new());
     assert_eq!(factory.sends()?, Vec::<String>::new(), "the new head has not shown yet");
-    let brought = format!(
-        "Brought main at {TIP} into acme/app pull request #7 at {HEAD} because the pull request fell behind it. It \
-         merges once CI and review triage pass on its new head."
-    );
+    let brought = format!("PR 7 branch: brought main in at {TIP} [app]");
     assert_eq!(count(&factory.log_messages()?, &brought), 1);
 
     land_branch_update(&pr);
@@ -461,9 +451,7 @@ fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the
     for fact in [HEAD, UPDATED_HEAD, "pull request #7", "git pull --no-rebase"] {
         assert!(sends[0].contains(fact), "{fact} missing from {}", sends[0]);
     }
-    let told = format!(
-        "Told terminal t7 that main came into acme/app pull request #7, moving its head from {HEAD} to {UPDATED_HEAD}."
-    );
+    let told = format!("PR 7 told: terminal t7 (main came in at {UPDATED_HEAD}) [app]");
     assert_eq!(count(&factory.log_messages()?, &told), 1);
 
     drop(ledger);
@@ -490,7 +478,7 @@ fn github_hands_a_conflicting_pull_request_to_its_idle_agent_until_its_attempts_
     }
     assert_eq!(factory.launches()?, Vec::<String>::new());
     assert_eq!(writes_to(&server, GITHUB_UPDATE), Vec::<String>::new(), "a conflict cannot be updated");
-    let told = format!("Told terminal t7 that acme/app pull request #7 conflicts with main at {TIP} (attempt 1).");
+    let told = format!("PR 7 told: terminal t7 (conflicts with main at {TIP}, attempt 1) [app]");
     assert_eq!(count(&factory.log_messages()?, &told), 1);
 
     factory.pass(&forge, &factory.ledger()?)?;

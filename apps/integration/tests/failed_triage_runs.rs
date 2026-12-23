@@ -16,9 +16,7 @@ use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle,
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TestResult;
-use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time, logged_messages,
-};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 const PR_HEAD: &str = "sha-151";
 const FORGE_ERROR: &str = "Error: Code forge error: GraphQL errors: Resource not accessible by integration";
@@ -81,6 +79,7 @@ impl Factory {
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -95,14 +94,9 @@ impl Factory {
         Ok(())
     }
 
-    /// Returns the logged lines that report a failed triage run, with the run's local creation time
-    /// written as `<local time>`.
+    /// Returns the logged lines that report a failed triage run.
     fn run_lines(&self) -> TestResult<Vec<String>> {
-        Ok(logged_messages(&self.repo.path)?
-            .into_iter()
-            .filter(|line| line.contains(" triage on acme/app"))
-            .map(|line| mark_local_time(&line))
-            .collect())
+        Ok(logged_messages(&self.repo.path)?.into_iter().filter(|line| line.contains(" triage run: failed ")).collect())
     }
 
     fn requested(&self, path: &str) -> bool {
@@ -128,16 +122,6 @@ fn current<T: Clone>(slot: &Mutex<T>) -> T {
 
 /// Writes the `(created ...)` time in `line` as `<local time>` when it is a local time. The domain's line tests pin which
 /// time the line renders.
-fn mark_local_time(line: &str) -> String {
-    let Some((before, rest)) = line.split_once(" (created ") else {
-        return line.to_owned();
-    };
-    match rest.split_once(')') {
-        Some((stamp, after)) if is_local_time(stamp) => format!("{before} (created <local time>){after}"),
-        _ => line.to_owned(),
-    }
-}
-
 /// Run whose jobs the fake forge fails to list.
 const UNREADABLE_RUN: u64 = 9;
 
@@ -287,8 +271,7 @@ fn a_failed_review_triage_run_after_a_passing_status_says_the_verdict_may_not_ha
     assert_eq!(
         factory.run_lines()?,
         vec![format!(
-            "Review triage on acme/app pull request #151 failed in {} (created <local time>): {FORGE_ERROR}. The Review \
-             triage status on this head (success: May merge on its own) may not have taken full effect.",
+            "PR 151 review triage run: failed ({FORGE_ERROR}, {}, though its status is success: May merge on its own) [app]",
             run_url(48_159_287_168)
         )]
     );
@@ -336,8 +319,7 @@ fn a_failed_review_triage_run_keeps_its_line_when_the_later_status_is_its_own() 
     assert_eq!(
         factory.run_lines()?,
         vec![format!(
-            "Review triage on acme/app pull request #151 failed in {} (created <local time>): {FORGE_ERROR}. The Review \
-             triage status on this head (success: May merge on its own) may not have taken full effect.",
+            "PR 151 review triage run: failed ({FORGE_ERROR}, {}, though its status is success: May merge on its own) [app]",
             run_url(48_159_287_168)
         )]
     );
@@ -354,7 +336,7 @@ fn a_failed_status_read_leaves_the_run_for_the_next_pass_to_decide() -> TestResu
     assert_eq!(factory.run_lines()?, Vec::<String>::new());
     let failed_reads = logged_messages(&factory.repo.path)?
         .into_iter()
-        .filter(|line| line.starts_with("read review triage status failed for acme/app"))
+        .filter(|line| line.starts_with("read review triage status fault:"))
         .count();
     assert_eq!(failed_reads, 1);
 
@@ -404,7 +386,7 @@ fn a_run_on_an_untracked_head_logs_no_line_until_it_matches_a_pull_request() -> 
 
     assert_eq!(
         factory.run_lines()?,
-        vec![format!("Review triage on acme/app pull request #151 failed in {} (created <local time>).", run_url(7))],
+        vec![format!("PR 151 review triage run: failed ({}) [app]", run_url(7))],
         "a run left unrecorded is matched again, and the status on another head is not its verdict"
     );
     Ok(())
@@ -421,11 +403,11 @@ fn a_run_whose_log_cannot_be_read_is_still_logged_once() -> TestResult {
     let lines = logged_messages(&factory.repo.path)?;
     let run_lines = factory.run_lines()?;
     assert_eq!(run_lines.len(), 1, "{run_lines:?}");
-    assert!(run_lines[0].starts_with(&format!(
-        "Review triage on acme/app pull request #151 failed in {} (created <local time>). ",
-        run_url(UNREADABLE_RUN)
-    )));
-    assert_eq!(lines.iter().filter(|line| line.starts_with("read triage run log failed for acme/app")).count(), 1);
+    assert!(
+        run_lines[0].starts_with(&format!("PR 151 review triage run: failed ({}, ", run_url(UNREADABLE_RUN))),
+        "{run_lines:?}"
+    );
+    assert_eq!(lines.iter().filter(|line| line.starts_with("read triage run log fault:")).count(), 1);
     Ok(())
 }
 
@@ -457,6 +439,7 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };

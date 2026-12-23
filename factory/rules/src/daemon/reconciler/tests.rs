@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
+use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, TrackerKind, TriageOnFail};
 use crate::daemon::effect::{
     Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
@@ -10,7 +11,7 @@ use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::roles::Role;
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
-    STAGE_LABEL, SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
@@ -18,12 +19,13 @@ use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
     BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
-    HeldMessage, IssueId, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
+    HeldMessage, IssueId, Letter, OpenPullRequest, PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict,
+    TerminalActivity, TerminalInfo,
 };
 
 use super::{
-    CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover, StackedPullRequests,
-    StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
+    BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover,
+    StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch, handover_issue,
 };
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, WaitingOn, waiting_on};
 use crate::daemon::world::testing::fingerprint_factory_work;
@@ -88,7 +90,6 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
-            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
             ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
@@ -495,7 +496,6 @@ fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_an
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
-            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
             ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
@@ -570,7 +570,6 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
-            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
             ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
@@ -647,7 +646,6 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 repo: red.clone(),
                 maintainer: red.owner.clone(),
                 spec_enabled: false,
-                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
                 ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
@@ -685,7 +683,6 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
-                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
                 ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
@@ -767,7 +764,6 @@ fn plain_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
         repo: repo.clone(),
         maintainer: repo.owner.clone(),
         spec_enabled: false,
-        spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
         ci: crate::config::CiConfig::default(),
         triage_on_fail: crate::config::TriageOnFail::default(),
         default_branch: "main".to_owned(),
@@ -841,6 +837,7 @@ fn dispatch_sends_a_ready_issue_to_a_spec_agent_only_where_the_project_enables_t
             LaunchIntent::Spec(plan) => ("spec", &plan.issue.issue_id),
             LaunchIntent::Implement(plan) => ("implement", &plan.issue.issue_id),
             other @ (LaunchIntent::HandOver { .. }
+            | LaunchIntent::Respec { .. }
             | LaunchIntent::CiRepair { .. }
             | LaunchIntent::Comments { .. }
             | LaunchIntent::ConflictRepair { .. }) => {
@@ -864,7 +861,9 @@ fn a_submitted_spec_goes_to_an_implementing_agent_once_its_spec_agent_stops_work
     let cfg = base_config();
     let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
     let mut ledger = LedgerSnapshot::default();
-    ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 3);
+    ledger
+        .awaiting_handover
+        .insert((green.clone(), IssueId::GitHub(5)), submitted_spec(3, ruled(SpecVerdict::Approved)));
     ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
 
     let working = world("working");
@@ -899,7 +898,9 @@ fn a_spec_waits_for_its_handover_while_its_issue_has_no_fingerprint_or_another_l
     let other = agent_on("t-other", &green, "#5", "implement", "idle");
     let (cfg, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
     let mut ledger = LedgerSnapshot::default();
-    ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 1);
+    ledger
+        .awaiting_handover
+        .insert((green.clone(), IssueId::GitHub(5)), submitted_spec(1, ruled(SpecVerdict::Approved)));
     let reasons = |snapshot: &WorldSnapshot, ledger: &LedgerSnapshot| -> Vec<WaitReason> {
         let view = WorldView { config: &cfg, snapshot, diff: &diff, ledger, overlay: &overlay };
         SpecHandover
@@ -937,7 +938,9 @@ fn a_handover_closes_only_its_own_issues_spec_agent_and_skips_issues_without_a_s
     let cfg = base_config();
     let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
     let mut ledger = LedgerSnapshot::default();
-    ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 0);
+    ledger
+        .awaiting_handover
+        .insert((green.clone(), IssueId::GitHub(5)), submitted_spec(0, ruled(SpecVerdict::Approved)));
     ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
     ledger.fingerprints.insert((green.clone(), IssueId::GitHub(6)), issue_fingerprint("#6"));
     let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
@@ -970,7 +973,6 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 repo: red.clone(),
                 maintainer: red.owner.clone(),
                 spec_enabled: false,
-                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
                 ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
@@ -1008,7 +1010,6 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
-                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
                 ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
@@ -1121,7 +1122,6 @@ fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observe
         repo,
         maintainer,
         spec_enabled: false,
-        spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
         ci: crate::config::CiConfig::default(),
         triage_on_fail: crate::config::TriageOnFail::default(),
         default_branch: "main".to_owned(),
@@ -1975,7 +1975,10 @@ fn free_slots_go_to_pull_request_work_then_spec_handovers_then_the_queue() {
                 daemon_agent("t6", "/repo/.agents/worktrees/issue-6", "#6", "spec", "done"),
             ],
         );
-        world.ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(6)), 1);
+        world
+            .ledger
+            .awaiting_handover
+            .insert((green.clone(), IssueId::GitHub(6)), submitted_spec(1, ruled(SpecVerdict::Approved)));
         world.ledger.fingerprints.insert((green.clone(), IssueId::GitHub(6)), issue_fingerprint("#6"));
         world.pass()
     };
@@ -1985,162 +1988,232 @@ fn free_slots_go_to_pull_request_work_then_spec_handovers_then_the_queue() {
     assert_eq!(pass(3), ["message t5", "hand over #6", "launch #8"]);
 }
 
+/// Issue #5 of a specced project, whose resting spec agent submitted revision 1 of a spec in claim episode 2.
+struct SpecReviewScene {
+    config: DaemonConfig,
+    project: ProjectWorld,
+    terminals: Vec<TerminalInfo>,
+    ledger: LedgerSnapshot,
+    now: u64,
+}
+
+impl SpecReviewScene {
+    fn with(review: SpecReview) -> Self {
+        let green = repo("acme/green");
+        let mut ledger = LedgerSnapshot::default();
+        ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), submitted_spec(2, review));
+        ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
+        Self {
+            config: DaemonConfig::parse(
+                "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
+                 default_model = \"sonnet\"\ndefault_effort = \"high\"\n",
+            )
+            .expect("config"),
+            project: specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)]),
+            terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), aeon_at("t-aeon")],
+            ledger,
+            now: 1_000,
+        }
+    }
+
+    fn denied() -> Self {
+        Self::with(ruled(SpecVerdict::Denied))
+    }
+
+    fn pass(&self) -> Vec<Intent> {
+        let snapshot = WorldSnapshot {
+            projects: vec![self.project.clone()],
+            terminals: self.terminals.clone(),
+            current_hour: 14,
+            now_epoch_secs: self.now,
+        };
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        SpecHandover.reconcile(&WorldView {
+            config: &self.config,
+            snapshot: &snapshot,
+            diff: &diff,
+            ledger: &self.ledger,
+            overlay: &overlay,
+        })
+    }
+
+    /// Records the keys of `intents` as applied, as the mirror reads them back on the next pass.
+    fn apply(&mut self, intents: &[Intent]) {
+        let delivered = intents.iter().filter_map(|intent| intent.key.clone());
+        for spec in self.ledger.awaiting_handover.values_mut() {
+            spec.delivered.extend(delivered.clone());
+        }
+    }
+
+    fn waits(reason: WaitReason) -> Intent {
+        Intent::launch_waiting(repo("acme/green"), "spec hand-over for #5".to_owned(), reason)
+    }
+}
+
+fn submitted_spec(episode: u64, review: SpecReview) -> SubmittedSpec {
+    SubmittedSpec { episode, revision: 1, review, delivered: BTreeSet::new() }
+}
+
+fn ruled(verdict: SpecVerdict) -> SpecReview {
+    SpecReview::Ruled(SpecRuling { verdict, by: "aeon".to_owned(), reason: "It has no tests.".to_owned(), at: 900 })
+}
+
+fn aeon_at(address: &str) -> TerminalInfo {
+    TerminalInfo {
+        address: address.to_owned(),
+        name: Some(AEON_TERMINAL_NAME.to_owned()),
+        cwd: PathBuf::from("/repo"),
+        status_state: "working".to_owned(),
+        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
+        activity: TerminalActivity::default(),
+    }
+}
+
+/// Returns the terminal each message in `intents` goes to, with its text.
+fn messages(intents: &[Intent]) -> Vec<(&str, String)> {
+    intents
+        .iter()
+        .filter_map(|intent| {
+            if let Effect::MessageAgent { terminal, purpose } = &intent.effect {
+                Some((terminal.as_str(), purpose.message()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 #[test]
 fn a_spec_without_a_fingerprint_waits_before_the_aeon_is_asked_to_review_it() {
-    use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-
-    let green = repo("acme/green");
-    let cfg =
-        DaemonConfig::parse("[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
-    let aeon = TerminalInfo {
-        address: "t-aeon".to_owned(),
-        name: Some(AEON_TERMINAL_NAME.to_owned()),
-        cwd: PathBuf::from("/repo"),
-        status_state: "working".to_owned(),
-        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
-        activity: TerminalActivity::default(),
-    };
-    let snapshot = WorldSnapshot {
-        projects: vec![specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)])],
-        terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), aeon],
-        current_hour: 14,
-        now_epoch_secs: 1_000,
-    };
-    let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
-    let mut ledger = LedgerSnapshot::default();
-    ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 2);
-    let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
-
-    let intents = SpecHandover.reconcile(&view);
-
-    assert_eq!(intents, [Intent::launch_waiting(green, "spec hand-over for #5".to_owned(), WaitReason::NoFingerprint)]);
-}
-
-#[test]
-fn spec_handover_gates_on_aeon_review_and_bypasses_when_absent_or_timed_out() {
-    use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-    use crate::daemon::effect::SpecReviewBypass;
-
-    let green = repo("acme/green");
-    let cfg = DaemonConfig::parse(
-        r#"
-[aeon]
-
-[harnesses.claude]
-daytime_slots = 1
-nighttime_slots = 1
-default_model = "sonnet"
-default_effort = "high"
-"#,
-    )
-    .expect("cfg");
-    let aeon = TerminalInfo {
-        address: "t-aeon".to_owned(),
-        name: Some(AEON_TERMINAL_NAME.to_owned()),
-        cwd: PathBuf::from("/repo"),
-        status_state: "working".to_owned(),
-        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
-        activity: TerminalActivity::default(),
-    };
-    let spec_done = agent_on("t-spec", &green, "#5", "spec", "done");
-    let make_snapshot = |terminals, now_epoch_secs| WorldSnapshot {
-        projects: vec![specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)])],
-        terminals,
-        current_hour: 14,
-        now_epoch_secs,
-    };
-    let diff = WorldDiff::default();
-    let overlay = PassOverlay::default();
-
-    // 1. Live aeon, unreviewed, not yet requested -> requests spec review and waits.
-    let mut ledger = LedgerSnapshot::default();
-    ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 2);
-    ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
-    let snap1 = make_snapshot(vec![spec_done.clone(), aeon.clone()], 1_000);
-    let view1 = WorldView { config: &cfg, snapshot: &snap1, diff: &diff, ledger: &ledger, overlay: &overlay };
-    let intents1 = SpecHandover.reconcile(&view1);
-    assert_eq!(intents1.len(), 1);
-    assert!(matches!(intents1[0].effect, Effect::MessageAgent { ref terminal, .. } if terminal == "t-aeon"));
-
-    // 2. Requested at t=1_000, now=1_600 (< 15 min) -> waits silently.
-    ledger.spec_review_requested_at.insert((green.clone(), IssueId::GitHub(5), 2), 1_000);
-    let snap2 = make_snapshot(vec![spec_done.clone(), aeon.clone()], 1_600);
-    let view2 = WorldView { config: &cfg, snapshot: &snap2, diff: &diff, ledger: &ledger, overlay: &overlay };
-    assert!(SpecHandover.reconcile(&view2).is_empty());
-
-    // 3. Timed out at t=1_900 (15 min elapsed) -> hands over with TimedOut bypass.
-    let snap3 = make_snapshot(vec![spec_done.clone(), aeon.clone()], 1_900);
-    let view3 = WorldView { config: &cfg, snapshot: &snap3, diff: &diff, ledger: &ledger, overlay: &overlay };
-    let intents3 = SpecHandover.reconcile(&view3);
-    let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents3)[..] else {
-        panic!("expected handover with timeout bypass: {intents3:?}");
-    };
-    assert_eq!(*bypass, Some(SpecReviewBypass::TimedOut { minutes: 15 }));
-
-    // 4. Reviewed -> hands over with bypass = None.
-    ledger.spec_reviewed.insert((green.clone(), IssueId::GitHub(5), 2));
-    let view4 = WorldView { config: &cfg, snapshot: &snap2, diff: &diff, ledger: &ledger, overlay: &overlay };
-    let intents4 = SpecHandover.reconcile(&view4);
-    let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents4)[..] else {
-        panic!("expected reviewed handover: {intents4:?}");
-    };
-    assert_eq!(*bypass, None);
-
-    // 5. No live aeon -> hands over immediately with NoAeon bypass.
-    ledger.spec_reviewed.clear();
-    ledger.spec_review_requested_at.clear();
-    let snap5 = make_snapshot(vec![spec_done], 1_000);
-    let view5 = WorldView { config: &cfg, snapshot: &snap5, diff: &diff, ledger: &ledger, overlay: &overlay };
-    let intents5 = SpecHandover.reconcile(&view5);
-    let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents5)[..] else {
-        panic!("expected handover with no-aeon bypass: {intents5:?}");
-    };
-    assert_eq!(*bypass, Some(SpecReviewBypass::NoAeon));
-}
-
-#[test]
-fn a_project_with_a_shorter_spec_review_wait_hands_over_when_its_own_wait_ends() {
-    use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-    use crate::daemon::effect::SpecReviewBypass;
-
     // Setup
-    let green = repo("acme/green");
-    let cfg = DaemonConfig::parse(
-        "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
-         default_model = \"sonnet\"\ndefault_effort = \"high\"\n",
-    )
-    .expect("cfg");
-    let aeon = TerminalInfo {
-        address: "t-aeon".to_owned(),
-        name: Some(AEON_TERMINAL_NAME.to_owned()),
-        cwd: PathBuf::from("/repo"),
-        status_state: "working".to_owned(),
-        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
-        activity: TerminalActivity::default(),
-    };
-    let mut project = specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)]);
-    project.spec_review_minutes = 5;
-    let snapshot = WorldSnapshot {
-        projects: vec![project],
-        terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), aeon],
-        current_hour: 14,
-        now_epoch_secs: 1_300,
-    };
-    let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
-    let mut ledger = LedgerSnapshot::default();
-    ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 2);
-    ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
-    ledger.spec_review_requested_at.insert((green, IssueId::GitHub(5), 2), 1_000);
-    let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+    let mut scene = SpecReviewScene::with(SpecReview::WithAeon);
+    scene.ledger.fingerprints.clear();
 
     // Execute
-    let intents = SpecHandover.reconcile(&view);
+    let intents = scene.pass();
 
     // Assert
-    let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents)[..] else {
-        panic!("expected handover with timeout bypass: {intents:?}");
+    assert_eq!(intents, [SpecReviewScene::waits(WaitReason::NoFingerprint)]);
+}
+
+#[test]
+fn a_spec_waits_for_the_aeon_however_long_the_review_takes() {
+    // Setup
+    let mut scene = SpecReviewScene::with(SpecReview::WithAeon);
+
+    // Execute
+    let first = scene.pass();
+    scene.apply(&first);
+    scene.now += 24 * 60 * 60;
+    let a_day_later = scene.pass();
+
+    // Assert
+    let asked = messages(&first);
+    assert_eq!(asked.len(), 1, "{first:?}");
+    assert_eq!(asked[0].0, "t-aeon");
+    assert!(asked[0].1.contains("egregore spec review 5 --deny"), "{}", asked[0].1);
+    assert_eq!(first[1], SpecReviewScene::waits(WaitReason::SpecWithAeon));
+    assert_eq!(a_day_later, [SpecReviewScene::waits(WaitReason::SpecWithAeon)], "asked once, and no hand-over");
+}
+
+#[test]
+fn an_aeon_that_starts_later_is_asked_about_a_spec_the_last_one_left() {
+    // Setup
+    let mut scene = SpecReviewScene::with(SpecReview::WithAeon);
+    let first = scene.pass();
+    scene.apply(&first);
+    scene.terminals.pop();
+
+    // Execute
+    let between_aeons = scene.pass();
+    scene.terminals.push(aeon_at("t-next"));
+    let with_the_next = scene.pass();
+
+    // Assert
+    assert_eq!(between_aeons, [SpecReviewScene::waits(WaitReason::NoLiveAeon)]);
+    assert_eq!(messages(&with_the_next)[0].0, "t-next");
+}
+
+#[test]
+fn a_spec_goes_to_the_operator_when_no_aeon_is_configured_and_waits_there() {
+    // Setup
+    let mut scene = SpecReviewScene::with(SpecReview::WithAeon);
+    scene.config.aeon = None;
+    let mut held = SpecReviewScene::with(SpecReview::WithOperator);
+    held.now += 24 * 60 * 60;
+
+    // Execute
+    let sent = scene.pass();
+    let waiting = held.pass();
+
+    // Assert
+    assert_eq!(sent, [Intent::send_spec_to_operator(repo("acme/green"), IssueId::GitHub(5))]);
+    assert_eq!(waiting, [SpecReviewScene::waits(WaitReason::SpecWithOperator)]);
+}
+
+#[test]
+fn a_denied_spec_goes_back_once_to_the_agent_that_wrote_it() {
+    // Setup
+    let mut scene = SpecReviewScene::denied();
+
+    // Execute
+    let first = scene.pass();
+    scene.apply(&first);
+    let second = scene.pass();
+
+    // Assert
+    let told = messages(&first);
+    assert_eq!(told.len(), 1, "{first:?}");
+    assert_eq!(told[0].0, "t-spec");
+    assert!(told[0].1.contains("denied by aeon") && told[0].1.contains("It has no tests."), "{}", told[0].1);
+    assert!(launches(&first).is_empty(), "a denied spec starts no implementing agent");
+    assert!(second.is_empty(), "{second:?}");
+}
+
+#[test]
+fn a_denied_spec_whose_agent_is_gone_starts_one_new_spec_agent_with_the_reason() {
+    // Setup
+    let mut scene = SpecReviewScene::denied();
+    scene.terminals.remove(0);
+
+    // Execute
+    let first = scene.pass();
+    scene.apply(&first);
+    let second = scene.pass();
+
+    // Assert
+    let [LaunchIntent::Respec { plan, denial }] = launches(&first)[..] else {
+        panic!("expected a new spec agent, got {first:?}");
     };
-    assert_eq!(*bypass, Some(SpecReviewBypass::TimedOut { minutes: 5 }));
+    assert_eq!(plan.issue.issue_id, IssueId::GitHub(5));
+    assert_eq!(denial.reason(), "It has no tests.");
+    assert!(second.is_empty(), "{second:?}");
+}
+
+#[test]
+fn a_denied_spec_waits_while_its_agent_is_in_an_error_state() {
+    // Setup
+    let mut scene = SpecReviewScene::denied();
+    scene.terminals[0].status_state = "error".to_owned();
+
+    // Execute
+    let intents = scene.pass();
+
+    // Assert
+    assert_eq!(intents, [SpecReviewScene::waits(WaitReason::AgentErrored { terminal: "t-spec".to_owned() })]);
+}
+
+#[test]
+fn a_waiting_handover_names_its_issue_and_other_work_names_none() {
+    // Setup
+    let work = "spec hand-over for #5";
+
+    // Execute
+    let handover = handover_issue(work, TrackerKind::GitHub);
+    let other = handover_issue("issue #5", TrackerKind::GitHub);
+
+    // Assert
+    assert_eq!((handover, other), (Some(IssueId::GitHub(5)), None));
 }
 
 #[test]
@@ -2388,7 +2461,6 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
             repo: repo.clone(),
             maintainer: repo.owner.clone(),
             spec_enabled: false,
-            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
             ci: crate::config::CiConfig::default(),
             triage_on_fail: TriageOnFail::default(),
             default_branch: "main".to_owned(),
@@ -2425,4 +2497,48 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
 
     // Assert
     assert_eq!(intents, vec![Intent::dispatch_triage(repo("acme/forgejo"), 12, "sha-12".to_owned())]);
+}
+
+fn letter(subject: &str, about: &str, text: &str) -> Letter {
+    Letter {
+        id: format!("{subject} {about}"),
+        subject: subject.to_owned(),
+        about: about.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+#[test]
+fn board_mail_hands_a_servitor_all_its_news_in_one_message_and_nothing_it_was_already_messaged_beside() {
+    // Setup
+    let app = repo("acme/app");
+    let named = |address: &str, name: &str| TerminalInfo {
+        name: Some(name.to_owned()),
+        ..agent_on(address, &app, "#5", "implement", "working")
+    };
+    let news = vec![letter("q-3", "the answer from aeon", "Use forks."), letter("thr-7", "approved", "Go on.")];
+    let ledger = LedgerSnapshot {
+        letters: BTreeMap::from([("ldthmrgp".to_owned(), news.clone()), ("qwrtzpsd".to_owned(), news)]),
+        ..LedgerSnapshot::default()
+    };
+    let snapshot = WorldSnapshot {
+        projects: vec![plain_project(&app, Vec::new())],
+        terminals: vec![named("t1", "ldthmrgp"), named("t2", "qwrtzpsd"), named("t3", "bcdfghjk")],
+        current_hour: 14,
+        now_epoch_secs: 1_000,
+    };
+    let overlay = PassOverlay { messaged_terminals: BTreeSet::from(["t2".to_owned()]), ..PassOverlay::default() };
+    let (config, diff) = (base_config(), WorldDiff::default());
+    let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+    // Execute
+    let intents = BoardMailDelivery.reconcile(&view);
+
+    // Assert
+    let [Intent { effect: Effect::MessageAgent { terminal, purpose }, .. }] = intents.as_slice() else {
+        panic!("expected one message, got {intents:?}");
+    };
+    assert_eq!(terminal, "t1");
+    assert_eq!(purpose.message(), "Use forks.\n\nGo on.");
+    assert_eq!(purpose.describe(), "q-3 the answer from aeon, thr-7 approved");
 }

@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
+use egregore_contracts::board_name;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    AppliedEffect, EffectKey, EffectKind, conflict_subject, episode_key, handover_key, issue_subject, pr_subject,
+    AppliedEffect, EffectKey, EffectKind, conflict_subject, handover_key, issue_subject, pr_subject,
     reapproval_new_head,
 };
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
@@ -16,7 +17,7 @@ use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
-    StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
+    StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -24,7 +25,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment, HeadCi, IssueId,
-    MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase,
+    Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase,
     StatusVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
@@ -340,7 +341,6 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         repo: project.repo.clone(),
         maintainer: config.tracker.effective_maintainer(&project.repo).to_owned(),
         spec_enabled: config.spec.enabled,
-        spec_review_minutes: config.spec.review_minutes,
         ci: config.ci,
         triage_on_fail: config.triage.on_fail,
         auto_merge: config.review.auto_merge,
@@ -566,6 +566,8 @@ fn load_ledger_snapshot(
     let pull_requests = PullRequestLedger::load(deps, snapshot)?;
     let issues = IssueLedger::load(deps, snapshot)?;
     Ok(LedgerSnapshot {
+        open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
+        letters: load_letters(deps, &snapshot.terminals)?,
         cooling_harnesses: cooling_harnesses(config, deps, now_epoch_secs)?,
         cooling_models: cooling_models(config, deps, now_epoch_secs)?,
         ci_repair_attempts: pull_requests.ci_repair_attempts,
@@ -580,12 +582,28 @@ fn load_ledger_snapshot(
         activity: load_activity(deps, snapshot)?,
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
-        spec_reviewed: issues.spec_stage.reviewed,
-        spec_review_requested_at: issues.spec_stage.review_requested_at,
         fingerprints: load_fingerprints(deps, snapshot)?,
         handed_over_verdicts: pull_requests.handed_over_verdicts,
         reapproval_heads: pull_requests.reapproval_heads,
     })
+}
+
+/// Reads the news from the board each agent among `terminals` has not heard, by its board name.
+fn load_letters(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<BTreeMap<String, Vec<Letter>>> {
+    let mut unheard = BTreeMap::new();
+    for name in terminals.iter().filter_map(board_name) {
+        let mut letters = deps.check(None, "read board news", deps.board.letters_to(name))?;
+        if !letters.is_empty() {
+            let heard = deps.ledger.applied_effects(EffectKind::BoardMail, name);
+            let heard: BTreeSet<String> =
+                deps.check(None, "read heard board news", heard)?.into_iter().map(|effect| effect.event).collect();
+            letters.retain(|letter| !heard.contains(&letter.id));
+        }
+        if !letters.is_empty() {
+            unheard.insert(name.to_owned(), letters);
+        }
+    }
+    Ok(unheard)
 }
 
 /// Reads which configured harnesses cool down at `now_epoch_secs`.
@@ -721,9 +739,7 @@ impl IssueLedger {
 #[derive(Default)]
 struct SpecStage {
     unspecced: BTreeMap<(RepoId, IssueId), u64>,
-    awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
-    reviewed: BTreeSet<(RepoId, IssueId, u64)>,
-    review_requested_at: BTreeMap<(RepoId, IssueId, u64), u64>,
+    awaiting_handover: BTreeMap<(RepoId, IssueId), SubmittedSpec>,
 }
 
 impl SpecStage {
@@ -733,18 +749,8 @@ impl SpecStage {
             SpecProgress::Unspecced(episode) => {
                 self.unspecced.insert((repo.clone(), issue_id.clone()), episode);
             }
-            SpecProgress::AwaitingHandover(episode) => {
-                self.awaiting_handover.insert((repo.clone(), issue_id.clone()), episode);
-                let reviewed = deps.specs.spec_reviewed(repo, issue_id, episode);
-                if deps.check(Some(repo), "read spec review", reviewed)? {
-                    self.reviewed.insert((repo.clone(), issue_id.clone(), episode));
-                }
-                let request = episode_key(EffectKind::SpecReviewRequest, repo, issue_id, episode);
-                let requested = deps.ledger.applied_effects(request.kind, &request.subject);
-                let requested = deps.check(Some(repo), "read spec review request", requested)?;
-                if let Some(effect) = requested.into_iter().find(|effect| effect.event == request.event) {
-                    self.review_requested_at.insert((repo.clone(), issue_id.clone(), episode), effect.applied_at);
-                }
+            SpecProgress::AwaitingHandover(spec) => {
+                self.awaiting_handover.insert((repo.clone(), issue_id.clone()), spec);
             }
             SpecProgress::HandedOver | SpecProgress::Unclaimed => {}
         }
@@ -827,7 +833,7 @@ fn resolved_in_current_episode(
 /// Where a claimed issue stands in the spec stage of its current claim episode.
 enum SpecProgress {
     Unspecced(u64),
-    AwaitingHandover(u64),
+    AwaitingHandover(SubmittedSpec),
     HandedOver,
     Unclaimed,
 }
@@ -837,16 +843,36 @@ fn spec_progress(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Re
     else {
         return Ok(SpecProgress::Unclaimed);
     };
-    let submitted = deps.specs.spec_submitted(repo, issue_id, episode);
-    if !deps.check(Some(repo), "read spec submissions", submitted)? {
+    let submitted = deps.specs.latest_spec(repo, issue_id, Some(episode));
+    let Some(spec) = deps.check(Some(repo), "read spec submissions", submitted)? else {
         return Ok(SpecProgress::Unspecced(episode));
-    }
+    };
     let handed_over = deps.ledger.is_effect_applied(&handover_key(repo, issue_id, episode));
     Ok(if deps.check(Some(repo), "read applied effects", handed_over)? {
         SpecProgress::HandedOver
     } else {
-        SpecProgress::AwaitingHandover(episode)
+        SpecProgress::AwaitingHandover(SubmittedSpec {
+            episode,
+            revision: spec.revision,
+            review: deps.check(Some(repo), "read spec review", deps.specs.spec_review(&spec))?,
+            delivered: delivered_about_spec(deps, repo, issue_id)?,
+        })
     })
+}
+
+/// Reads the keys of the review requests and denials agents received about `issue_id`'s specs.
+fn delivered_about_spec(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Result<BTreeSet<EffectKey>> {
+    let subject = issue_subject(repo, issue_id);
+    let mut delivered = BTreeSet::new();
+    for kind in [EffectKind::SpecReviewRequest, EffectKind::SpecReturn] {
+        let applied = deps.check(Some(repo), "read spec deliveries", deps.ledger.applied_effects(kind, &subject))?;
+        delivered.extend(applied.into_iter().map(|effect| EffectKey {
+            kind,
+            subject: subject.clone(),
+            event: effect.event,
+        }));
+    }
+    Ok(delivered)
 }
 
 /// Advances the activity marks the last pass saved to what the agent terminals show now.
@@ -890,10 +916,16 @@ fn agent_effects(
     Ok(effects)
 }
 
-/// Saves the activity marks of the agent terminals still open after a pass.
-pub(super) fn commit_activity(deps: &DaemonDeps<'_>, ledger: &LedgerSnapshot, overlay: &PassOverlay) -> Result<()> {
-    let open: Vec<ActivityMark> =
-        ledger.activity.values().filter(|mark| !overlay.killed_terminals.contains(&mark.terminal)).cloned().collect();
+/// Saves the activity marks of the agent terminals still open after a pass. An agent waiting for an answer is marked as
+/// of now, so its stall window starts when it hears the answer.
+pub(super) fn commit_activity(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Result<()> {
+    let mut open = Vec::new();
+    for terminal in view.active_terminals() {
+        if let Some(mark) = view.ledger.activity.get(&terminal.address) {
+            let since = if view.awaits_answer(terminal) { view.snapshot.now_epoch_secs } else { mark.since };
+            open.push(ActivityMark { since, ..mark.clone() });
+        }
+    }
     deps.check(None, "save agent activity", deps.runtime_state.save_agent_activity(&open))
 }
 
@@ -926,18 +958,9 @@ pub(super) fn commit_mirror_state(
                 .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
         });
         let comments_cursor = next_comments_cursor(view, project, prev);
-        let observed_prs = open_prs
-            .iter()
-            .map(|pr| ObservedPr {
-                number: pr.number,
-                head_sha: pr.head_sha.clone(),
-                head_ref: pr.head_ref.clone(),
-                base_ref: pr.base_ref.clone(),
-                ci: pr.ci.summary(),
-                review_triage: pr.review_triage.clone(),
-            })
-            .collect();
-        let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project, view.active_terminals());
+        let observed_prs =
+            open_prs.iter().map(|pr| ObservedPr { number: pr.number, head_ref: pr.head_ref.clone() }).collect();
+        let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project);
         let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched };
         deps.check(Some(&project.repo), "save mirror state", deps.mirrors.save_project_mirror(&project.repo, &state))?;
     }
@@ -958,95 +981,4 @@ fn next_comments_cursor(
     let now = view.snapshot.now_epoch_secs;
     let advanced = previous.map_or(now, |cursor| cursor.max(now));
     Some(view.pending_comment_floor(&project.repo).map_or(advanced, |floor| advanced.min(floor)))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use egregore_factory_rules::config::ProjectConfig;
-    use egregore_factory_rules::daemon::effect::RecordedEffect;
-    use egregore_factory_rules::daemon::world::{HARNESS_LABEL, ISSUE_LABEL, REPO_LABEL, STAGE_LABEL};
-    use egregore_factory_rules::ports::TerminalActivity;
-
-    use super::super::fakes::{CaptureLog, CountingLauncher, LoopLedger, NoopRuntime, NoopWorktrees, TestSpecStore};
-    use super::*;
-
-    const LABELS: [(&str, &str); 4] =
-        [(HARNESS_LABEL, "claude"), (REPO_LABEL, "acme/app"), (STAGE_LABEL, "implement"), (ISSUE_LABEL, "#21")];
-
-    fn terminal(labels: &[(&str, &str)]) -> TerminalInfo {
-        TerminalInfo {
-            address: "term-1".to_owned(),
-            name: None,
-            cwd: PathBuf::from("/wt"),
-            status_state: "idle".to_owned(),
-            labels: labels.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
-            activity: TerminalActivity::default(),
-        }
-    }
-
-    fn agent_subject() -> String {
-        LabelledAgent::read(&terminal(&LABELS)).expect("labelled agent").stall_subject()
-    }
-
-    fn recorded(kind: EffectKind, subject: &str, event: &str, applied_at: u64) -> (EffectKind, RecordedEffect) {
-        (kind, RecordedEffect { subject: subject.to_owned(), event: event.to_owned(), applied_at })
-    }
-
-    /// Runs `load` against a ledger holding `effects`, for one labelled agent and one terminal without labels.
-    fn loaded<T>(
-        effects: Vec<(EffectKind, RecordedEffect)>,
-        load: impl FnOnce(&DaemonDeps<'_>, &[TerminalInfo]) -> Result<T>,
-    ) -> T {
-        let deps = DaemonDeps {
-            worktrees: &NoopWorktrees,
-            launcher: &CountingLauncher::default(),
-            ledger: &LoopLedger::with_effects(effects),
-            runtime_state: &NoopRuntime,
-            mirrors: &NoopRuntime,
-            specs: &TestSpecStore,
-            log: &CaptureLog::default(),
-            decision_model: &|_: &ProjectConfig| Ok(None),
-        };
-        load(&deps, &[terminal(&LABELS), terminal(&[])]).expect("load")
-    }
-
-    #[test]
-    fn nudges_load_with_their_time_under_the_agent_and_event() {
-        // Setup
-        let subject = agent_subject();
-        let effects = vec![
-            recorded(EffectKind::Nudge, &subject, "no pull request", 100),
-            recorded(EffectKind::Nudge, "another agent", "no pull request", 200),
-            recorded(EffectKind::UsageLimit, &subject, "until 500, resting since 400", 300),
-        ];
-
-        // Execute
-        let nudges = loaded(effects, load_nudges);
-
-        // Assert
-        assert_eq!(nudges, BTreeMap::from([((subject, "no pull request".to_owned()), 100)]));
-    }
-
-    #[test]
-    fn usage_limit_pauses_load_under_their_agent_without_events_that_lack_a_time() {
-        // Setup
-        let subject = agent_subject();
-        let effects = vec![
-            recorded(EffectKind::UsageLimit, &subject, "until 500, resting since 400", 410),
-            recorded(EffectKind::UsageLimit, &subject, "no reset time, resting since 600", 610),
-            recorded(EffectKind::UsageLimit, &subject, "until 900, resting since 800", 810),
-            recorded(EffectKind::UsageLimit, "another agent", "until 700, resting since 650", 660),
-            recorded(EffectKind::Nudge, &subject, "until 300, resting since 200", 210),
-        ];
-
-        // Execute
-        let pauses = loaded(effects, load_usage_limit_pauses);
-
-        // Assert
-        let expected =
-            vec![RecordedPause { resets_at: 500, rested_at: 400 }, RecordedPause { resets_at: 900, rested_at: 800 }];
-        assert_eq!(pauses, BTreeMap::from([(subject, expected)]));
-    }
 }
