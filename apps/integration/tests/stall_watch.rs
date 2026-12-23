@@ -93,7 +93,7 @@ impl Factory {
     fn launcher(&self) -> HerdrAdapter {
         support::fake_hc_launcher_with(
             &self.work.path.join("fake_hc.sh"),
-            support::TestHarnessBuilder::default().in_time_zone(TimeZone::fixed(tz::offset(-6))),
+            support::TestHarnessBuilder::under(&self.work.path).in_time_zone(TimeZone::fixed(tz::offset(-6))),
         )
     }
 
