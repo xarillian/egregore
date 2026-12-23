@@ -13,6 +13,7 @@ pub mod machine;
 pub mod migration;
 pub mod notify;
 pub mod pickup;
+pub mod prompts;
 pub mod roles;
 pub mod sandbox;
 pub mod schema;

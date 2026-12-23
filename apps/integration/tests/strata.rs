@@ -8,9 +8,10 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -122,14 +123,35 @@ fn little_ram() -> Result<u64> {
     Ok(4)
 }
 
-/// Returns the URL and address of a free port on the loopback address no mock server here binds.
+/// A port below the range the kernel hands out, so only a test that names it listens there.
+const STRATA_PORT: u16 = 29_437;
+
+static NEXT_CLOSED: AtomicU8 = AtomicU8::new(2);
+
+/// Returns the URL and address of a port nothing listens on, on a loopback address that no other test uses.
 ///
-/// A port asked for on `127.0.0.1:0` and freed is the next port the kernel hands a mock server another test thread
-/// starts, which then answers a probe looking for nothing. Binding `127.0.0.2` keeps the port to the same loopback
-/// interface while leaving it apart from the ports mock servers take.
-fn closed_port() -> TestResult<(String, String)> {
-    let addr = TcpListener::bind("127.0.0.2:0")?.local_addr()?.to_string();
-    Ok((format!("http://{addr}"), addr))
+/// Binding a listener to find a free port would not leave it closed: a process that another test forks holds a copy of
+/// the listener until it execs, and a probe in that moment finds a server. The call's number and the process ID make
+/// the address, so tests in one process and test processes side by side stay apart.
+fn closed_port() -> (String, String) {
+    let [_, _, high, low] = std::process::id().to_be_bytes();
+    let address = Ipv4Addr::new(127, NEXT_CLOSED.fetch_add(1, Ordering::Relaxed), high, low);
+    let addr = SocketAddr::from((address, STRATA_PORT)).to_string();
+    (format!("http://{addr}"), addr)
+}
+
+/// Stops `strata` and waits until its port refuses connections, which a process forked by another test can delay.
+fn stop_listening(strata: MockServer) -> TestResult {
+    let addr = strata.base_url.trim_start_matches("http://").to_owned();
+    drop(strata);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(&addr).is_ok() {
+        if Instant::now() > deadline {
+            return Err(format!("{addr} still accepts connections").into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 /// Answers like Strata: `/props` with a thinking chat template, anything else with `ids` at a 256k context.
@@ -244,7 +266,7 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
 fn a_pi_launch_starts_the_server_when_nothing_listens() -> TestResult {
     let machine = Machine::new("strata-start")?;
     machine.list_in_catalog("catalog")?;
-    let (base_url, addr) = closed_port()?;
+    let (base_url, addr) = closed_port();
     let _server = listen_after_serve(&machine, addr);
     let inner = RecordingLauncher::default();
     let launcher = StrataLauncher::new(&inner, vec![machine.entry(&base_url, 10)], machine.server(plenty_of_ram));
@@ -276,7 +298,7 @@ fn a_running_server_on_the_model_is_reused() -> TestResult {
 #[test]
 fn too_little_ram_refuses_the_launch_without_running_serve() -> TestResult {
     let machine = Machine::new("strata-low-ram")?;
-    let (base_url, _addr) = closed_port()?;
+    let (base_url, _addr) = closed_port();
     let inner = RecordingLauncher::default();
     let launcher = StrataLauncher::new(&inner, vec![machine.entry(&base_url, 10)], machine.server(little_ram));
 
@@ -308,7 +330,7 @@ fn a_server_on_another_model_refuses_the_launch_and_is_left_alone() -> TestResul
 #[test]
 fn launches_on_other_models_and_harnesses_skip_the_check() -> TestResult {
     let machine = Machine::new("strata-skip")?;
-    let (base_url, _addr) = closed_port()?;
+    let (base_url, _addr) = closed_port();
     let inner = RecordingLauncher::default();
     let launcher = StrataLauncher::new(&inner, vec![machine.entry(&base_url, 10)], machine.server(little_ram));
 
@@ -375,7 +397,7 @@ fn a_model_pi_still_does_not_list_after_registering_refuses_the_launch() -> Test
 fn concurrent_launches_run_serve_once() -> TestResult {
     let machine = Machine::new("strata-concurrent")?;
     machine.list_in_catalog("catalog")?;
-    let (base_url, addr) = closed_port()?;
+    let (base_url, addr) = closed_port();
     let _server = listen_after_serve(&machine, addr);
     let entry = machine.entry(&base_url, 10);
 
@@ -456,7 +478,7 @@ fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
 /// Starts `entry`'s server through egregore, as a pi launch does, and returns the stand-in that now listens.
 fn start_through_egregore(machine: &Machine, server: &StrataServer) -> TestResult<(StrataModel, MockServer)> {
     machine.list_in_catalog("catalog")?;
-    let (base_url, addr) = closed_port()?;
+    let (base_url, addr) = closed_port();
     let listening = listen_after_serve(machine, addr);
     let entry = machine.entry(&base_url, 10);
     server.ensure_ready(&entry)?;
@@ -695,7 +717,7 @@ fn a_marked_server_that_stopped_answering_loses_its_marker_without_a_stop() -> T
     let machine = Machine::new("strata-gone")?;
     let server = machine.server(plenty_of_ram);
     let (entry, strata) = start_through_egregore(&machine, &server)?;
-    drop(strata);
+    stop_listening(strata)?;
 
     // Execute
     let tended = server.tend(&entry, &[], Tending::Now)?;

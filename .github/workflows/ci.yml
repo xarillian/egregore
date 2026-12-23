@@ -36,19 +36,13 @@ jobs:
       - name: Install Cap'n Proto
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run the pre-commit hook
+        run: .githooks/pre-commit
 
       - name: Check rustdoc
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps
-
-      - name: Check pillar dependency DAG
-        run: cargo run --package egregore --locked -- diagnose --pillar-dag
 
   test:
     name: Test
@@ -65,8 +59,8 @@ jobs:
       - name: Install Cap'n Proto
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
 
-      - name: Run all tests
-        run: cargo test --workspace --all-targets --locked
+      - name: Run the project's verify_cmd
+        run: cargo run --package egregore --locked -- verify
 
       - name: Run mutation scorer tests
         run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v

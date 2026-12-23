@@ -10,7 +10,7 @@ pub mod environment;
 pub mod launch;
 pub mod transcript;
 
-pub use egregore_contracts::{HookVerdict, UsageLimit};
+pub use egregore_contracts::{CiCheck, HookKind, HookVerdict, UsageLimit};
 
 /// Sets the context token limit at which every launched agent session compacts.
 ///
@@ -95,6 +95,57 @@ impl HookEvent {
             Self::Stop => "stop",
             Self::Secrets => "secrets",
             Self::Filter => "filter",
+        }
+    }
+}
+
+/// What `egregore hook list` says about one hook event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookSummary {
+    pub kind: HookKind,
+    pub when: &'static str,
+    pub purpose: &'static str,
+}
+
+impl HookEvent {
+    #[must_use]
+    pub const fn summary(self) -> HookSummary {
+        match self {
+            Self::Start => HookSummary {
+                kind: HookKind::Support,
+                when: "A session starts",
+                purpose: "Points `core.hooksPath` at `.githooks` when that directory exists",
+            },
+            Self::Guard => HookSummary {
+                kind: HookKind::Quality(CiCheck::Guardrails),
+                when: "Before a file edit",
+                purpose: "Refuses an edit to a path in `.agents/guardrails`, then runs the manifest's `guard_cmd`",
+            },
+            Self::Preflight => HookSummary {
+                kind: HookKind::Authoring,
+                when: "`egregore pr open` opens a pull request",
+                purpose: "Checks the pull request description and shows the advisory lint results",
+            },
+            Self::CommitMsg => HookSummary {
+                kind: HookKind::Authoring,
+                when: "A repository's own `commit-msg` git hook calls it",
+                purpose: "Checks the commit message format and refuses model attribution",
+            },
+            Self::Stop => HookSummary {
+                kind: HookKind::Quality(CiCheck::Verify),
+                when: "The agent finishes",
+                purpose: "Runs the manifest's `verify_cmd` when the worktree changed since the last passing run",
+            },
+            Self::Secrets => HookSummary {
+                kind: HookKind::Safety,
+                when: "Before a tool call",
+                purpose: "Refuses a call that would send a secret to a forge or tracker or print a credential",
+            },
+            Self::Filter => HookSummary {
+                kind: HookKind::Support,
+                when: "After a shell command",
+                purpose: "Removes build progress, passing tests, and repeated diagnostics from the output",
+            },
         }
     }
 }

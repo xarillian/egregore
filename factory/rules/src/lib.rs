@@ -15,7 +15,7 @@ pub mod template;
 pub mod triage;
 
 pub use egregore_config::{
-    aeon, compose, config, decision, environment, labels, migration, notify, pickup, roles, schema, secrets, stage,
-    strata,
+    aeon, compose, config, decision, environment, labels, migration, notify, pickup, prompts, roles, schema, secrets,
+    stage, strata,
 };
 pub use egregore_contracts::{BETTERLEAKS_MISSING, error, fingerprint, git as diff, guardrails};

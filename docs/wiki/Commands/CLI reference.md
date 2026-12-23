@@ -19,7 +19,9 @@ tags: [egregore/commands]
 | `egregore triage issue`, `egregore triage review` | [[triage issue]], [[triage review]] |
 | `egregore snag` | [[report]] |
 | `egregore lint` | [[Decision-model lints]] |
+| `egregore verify` | [[verify]] |
 | `egregore sync`, `diagnose [--pillar-dag]`, `brief`, `tally` | [[sync, diagnose, brief, tally]] |
 | `egregore update` | [[update]] |
-| `egregore hook` (hidden) | [[hook]], [[Secret guard]] |
+| `egregore hook list`, `egregore hook <harness> <event>` | [[hook]], [[Secret guard]] |
+| `egregore prompt list`, `egregore prompt show` | [[prompt]] |
 | `egregore token` (hidden) | [[token]] |

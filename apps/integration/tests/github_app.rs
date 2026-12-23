@@ -170,3 +170,28 @@ fn a_rejected_token_is_dropped_and_the_call_retried_once_with_a_fresh_one() -> T
     assert_eq!(token_exchanges(&server).len(), 2);
     Ok(())
 }
+
+#[test]
+fn an_installation_token_from_the_daemon_is_a_bot_and_never_asks_for_the_user() -> TestResult {
+    // Setup
+    let server = MockServer::start(|req| {
+        if req.path == "/graphql" {
+            return (200, r#"{"data":{"viewer":{"login":"egregore-servitor[bot]"}}}"#.to_owned());
+        }
+        (403, r#"{"message":"Resource not accessible by integration"}"#.to_owned())
+    })?;
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("acme/app")?,
+        &server.base_url,
+        format!("{}/graphql", server.base_url),
+        "ghs_from_the_daemon",
+    );
+
+    // Execute
+    let actor = forge.authenticated_actor()?;
+
+    // Assert
+    assert_eq!((actor.login.as_str(), actor.is_bot), ("egregore-servitor[bot]", true));
+    assert!(server.requests().iter().all(|request| request.path != "/user"));
+    Ok(())
+}
