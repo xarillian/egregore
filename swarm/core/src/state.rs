@@ -10,6 +10,9 @@ use crate::mailbox::Mailbox;
 #[derive(Debug, Default)]
 struct Inner {
     polling: DaemonPollingState,
+    /// Whether something asked for a pass that has not started yet.
+    pass_requested: bool,
+
     activity: Vec<ActivityMark>,
     mailbox: Mailbox,
     /// When each harness leaves cooldown, in epoch seconds.
@@ -51,6 +54,35 @@ impl InMemorySwarmState {
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
     pub fn set_polling_state(&self, state: DaemonPollingState) -> Result<()> {
         self.lock()?.polling = state;
+        Ok(())
+    }
+
+    /// Asks for a pass as soon as the loop can start one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn request_pass(&self) -> Result<()> {
+        self.lock()?.pass_requested = true;
+        Ok(())
+    }
+
+    /// Returns whether a requested pass has yet to start.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn pass_requested(&self) -> Result<bool> {
+        Ok(self.lock()?.pass_requested)
+    }
+
+    /// Marks the requested pass, if any, as started.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn start_requested_pass(&self) -> Result<()> {
+        self.lock()?.pass_requested = false;
         Ok(())
     }
 }

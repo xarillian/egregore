@@ -38,7 +38,7 @@ pub fn publish_graph(
     Ok(write_if_changed(drawing, &render_drawing(&graph)?, None)?)
 }
 
-/// Rebuilds each project's graph under `dir` and logs each one that changed. A project whose tracker cannot be read is
+/// Rebuilds each project's graph under `dir`. A project whose tracker cannot be read is
 /// logged and skipped, since the graph is a view of the tracker and must never stop a pass.
 ///
 /// # Errors
@@ -52,16 +52,12 @@ pub(crate) fn refresh_graphs(
 ) -> Result<()> {
     for project in projects {
         let drawing = drawing_path(dir, &project.repo);
-        match publish_graph(project, &drawing, registry) {
-            Ok(Publication::Written) => {
-                log.record(&DaemonEvent::DependencyGraphRebuilt { repo: &project.repo, drawing: &drawing })?;
-            }
-            Ok(Publication::Unchanged) => {}
-            Err(error) => log.record(&DaemonEvent::CallFailed {
+        if let Err(error) = publish_graph(project, &drawing, registry) {
+            log.record(&DaemonEvent::CallFailed {
                 repo: Some(&project.repo),
                 call: "rebuild the dependency graph",
                 error: &error,
-            })?,
+            })?;
         }
     }
     Ok(())

@@ -172,6 +172,16 @@ pub fn is_aeon_terminal(terminal: &TerminalInfo) -> bool {
     by_name || by_label
 }
 
+/// Returns the name the agent in `terminal` goes by on the board: `aeon` for the aeon, whatever its terminal is called,
+/// and its terminal's name for an agent the daemon launched.
+#[must_use]
+pub fn board_name(terminal: &TerminalInfo) -> Option<&str> {
+    if is_aeon_terminal(terminal) {
+        return Some(AEON_TERMINAL_NAME);
+    }
+    terminal.name.as_deref().filter(|_| terminal.labels.contains_key(HARNESS_LABEL))
+}
+
 /// Returns whether `terminal` is the terminal running the egregore daemon interface.
 #[must_use]
 pub fn is_daemon_terminal(terminal: &TerminalInfo) -> bool {
@@ -568,7 +578,31 @@ pub trait SwarmRuntimeState: Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_busy_status, is_known_status};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use super::{HARNESS_LABEL, TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status};
+
+    #[test]
+    fn only_a_terminal_that_runs_an_agent_has_a_board_name() {
+        // Setup
+        let shell = TerminalInfo {
+            address: "t1".to_owned(),
+            name: Some("ldthmrgp".to_owned()),
+            cwd: PathBuf::from("/work"),
+            status_state: "idle".to_owned(),
+            labels: BTreeMap::new(),
+            activity: TerminalActivity::default(),
+        };
+        let labels = BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]);
+        let agent = TerminalInfo { labels, ..shell.clone() };
+
+        // Execute
+        let names = [&shell, &agent].map(board_name);
+
+        // Assert
+        assert_eq!(names, [None, Some("ldthmrgp")]);
+    }
 
     #[test]
     fn working_and_blocked_agents_are_busy_and_resting_ones_are_not() {

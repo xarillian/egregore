@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon_log::{DaemonLog, StructuredDaemonLog};
+use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId};
 use egregore_factory_workflows::resolve::ResolveDesk;
@@ -82,14 +82,15 @@ impl IssueCommand {
         &self.issue
     }
 
-    /// Runs `work` at the spec desk, logging to `log`.
+    /// Runs `work` at the spec desk, recording what it does in the database and then in `log`.
     pub(crate) fn at_spec_desk<T>(
         &self,
         log: &dyn DaemonLog,
         work: impl FnOnce(&SpecDesk<'_>) -> Result<T>,
     ) -> Result<T> {
         let specs = DiviningSpecStore::open(&self.db_path)?;
-        work(&SpecDesk { tracker: self.tracker.as_ref(), ledger: &self.ledger, specs: &specs, log })
+        let log = LedgerLog::new(&self.ledger, log, now_epoch_secs());
+        work(&SpecDesk { tracker: self.tracker.as_ref(), ledger: &self.ledger, specs: &specs, log: &log })
     }
 
     /// Returns the commit a spec is written against: the default branch as the checkout last fetched it.
@@ -104,7 +105,8 @@ impl IssueCommand {
 
     /// Closes the issue as already solved with `comment`, recording that it was solved on `branch`.
     pub(crate) fn resolve(&self, log: &dyn DaemonLog, branch: &str, comment: &str) -> Result<()> {
-        let desk = ResolveDesk { tracker: self.tracker.as_ref(), ledger: &self.ledger, log };
+        let log = LedgerLog::new(&self.ledger, log, now_epoch_secs());
+        let desk = ResolveDesk { tracker: self.tracker.as_ref(), ledger: &self.ledger, log: &log };
         desk.resolve(self.repo(), &self.issue, branch, comment)?;
         Ok(())
     }
@@ -152,7 +154,9 @@ impl IssueRequest {
 
     fn closing_line(&self, issue: &str) -> String {
         match self {
-            Self::SubmitSpec(_) => format!("Stop here: the daemon hands {issue} to an implementing agent."),
+            Self::SubmitSpec(_) => {
+                format!("Stop here: an implementing agent takes {issue} over once the spec is approved.")
+            }
             Self::BlockSpec(_) => format!("Stop here: {issue} waits for the operator."),
             Self::Resolve(_) => format!("Stop here: {issue} is closed as already solved."),
         }

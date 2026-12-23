@@ -7,7 +7,7 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::world::{HARNESS_LABEL, STAGE_LABEL};
+use egregore_factory_rules::daemon::world::{HARNESS_LABEL, ISSUE_LABEL, REPO_LABEL, STAGE_LABEL};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TabNaming, TerminalActivity,
@@ -61,6 +61,8 @@ fn agent_in(worktree: &Path, address: &str, sigil: &str, stage: &str) -> Termina
         labels: BTreeMap::from([
             (HARNESS_LABEL.to_owned(), "claude".to_owned()),
             (STAGE_LABEL.to_owned(), stage.to_owned()),
+            (REPO_LABEL.to_owned(), "xarillian/green".to_owned()),
+            (ISSUE_LABEL.to_owned(), "#131".to_owned()),
         ]),
         activity: TerminalActivity::default(),
     }
@@ -141,6 +143,7 @@ fn clean_up_merged_worktree(
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -152,7 +155,7 @@ fn clean_up_merged_worktree(
 }
 
 #[test]
-fn removing_a_worktree_names_both_terminals_it_closed() {
+fn removing_a_worktree_ends_the_run_of_each_terminal_it_closed() {
     // Execute
     let pass = clean_up_merged_worktree(
         |wt| vec![agent_in(wt, "t13f", "lgbp", "implement"), agent_in(wt, "t13g", "sprtchkn", "spec")],
@@ -163,15 +166,11 @@ fn removing_a_worktree_names_both_terminals_it_closed() {
     let (worktree, messages) = (&pass.worktree, &pass.messages);
 
     // Assert
-    let removal: Vec<&String> = messages.iter().filter(|message| message.starts_with("Removed worktree")).collect();
-    assert_eq!(
-        removal,
-        [&format!(
-            "Removed worktree {} (branch egregore/issue-131) because its pull request merged, closing implement agent \
-             terminal t13f (lgbp) and spec agent terminal t13g (sprtchkn).",
-            worktree.display()
-        )]
-    );
+    let removal =
+        ["131/lgbp outcome: merged", "131/sprtchkn outcome: merged", "egregore/issue-131 worktree: removed (merged)"];
+    for line in removal {
+        assert!(messages.iter().any(|message| message.contains(line)), "no {line:?} in {messages:?}");
+    }
     assert!(!worktree.exists());
 }
 
@@ -187,16 +186,9 @@ fn a_terminal_that_will_not_close_is_named_and_keeps_the_worktree() {
     let (worktree, messages) = (&pass.worktree, &pass.messages);
 
     // Assert
-    let failure: Vec<&String> = messages.iter().filter(|message| message.starts_with("Could not close")).collect();
-    assert_eq!(
-        failure,
-        [&format!(
-            "Could not close spec agent terminal t13g (sprtchkn) in worktree {}: Terminal gone: herdr refused to \
-             close t13g. Leaving the worktree in place. Already closed: implement agent terminal t13f (lgbp).",
-            worktree.display()
-        )]
-    );
-    assert!(messages.iter().all(|message| !message.starts_with("Removed worktree")), "{messages:?}");
+    let failure = "sprtchkn fault: Terminal gone: herdr refused to close t13g";
+    assert!(messages.iter().any(|message| message.starts_with("close ") && message.contains(failure)), "{messages:?}");
+    assert!(messages.iter().all(|message| !message.contains("worktree: removed")), "{messages:?}");
     assert!(worktree.exists());
 }
 
@@ -219,7 +211,7 @@ fn the_teardown_runs_in_the_worktree_before_the_worktree_is_removed() {
     // Assert
     let recorded = std::fs::read_to_string(&ran_in).expect("the teardown ran");
     assert_eq!(recorded.trim(), pass.worktree.display().to_string());
-    assert!(pass.messages.iter().all(|message| !message.starts_with("Could not tear down")), "{:?}", pass.messages);
+    assert!(pass.messages.iter().all(|message| !message.starts_with("tear down ")), "{:?}", pass.messages);
     assert!(!pass.worktree.exists());
 }
 
@@ -232,11 +224,10 @@ fn a_failed_teardown_is_logged_with_its_output_and_the_worktree_is_still_removed
     let pass = clean_up_merged_worktree(|_| Vec::new(), None, Some(command)).expect("pass runs");
 
     // Assert
-    let failure: Vec<&String> =
-        pass.messages.iter().filter(|message| message.starts_with("Could not tear down")).collect();
+    let failure: Vec<&String> = pass.messages.iter().filter(|message| message.starts_with("tear down ")).collect();
     assert_eq!(failure.len(), 1, "{:?}", pass.messages);
     assert!(failure[0].contains("exit status: 3"), "{}", failure[0]);
     assert!(failure[0].contains("network egregore_409_default has active endpoints"), "{}", failure[0]);
-    assert!(pass.messages.iter().any(|message| message.starts_with("Removed worktree")), "{:?}", pass.messages);
+    assert!(pass.messages.iter().any(|message| message.contains("worktree: removed")), "{:?}", pass.messages);
     assert!(!pass.worktree.exists());
 }

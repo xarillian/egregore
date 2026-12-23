@@ -12,9 +12,10 @@ pub use capabilities::{
     service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
 };
 pub use client::{
-    rpc_ack_events, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals, rpc_list_threads,
-    rpc_post_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_resolve_proposal, rpc_revise_spec,
-    rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since,
+    rpc_ack_events, rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals,
+    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_reply,
+    rpc_resolve_proposal, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags,
+    rpc_submit_verdict, rpc_subscribe_since,
 };
 pub use worker::{StoreHandle, compute_ranked_feed};
 
@@ -28,12 +29,12 @@ mod tests {
     use capnp::capability::Rc;
     use egregore_contracts::divining_capnp as dc;
     use egregore_contracts::factory_capnp::issue_desk;
-    use egregore_contracts::ids::{BoardId, Cursor, Seq};
+    use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
     use egregore_contracts::wire::write_cursor;
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewSpec, NewThread,
-        NewVerdict, ProposalDecision, ProposalStatus, RankWeights, RequestedFile, ThreadEvent, ThreadFilter, Urgency,
-        VerdictKind,
+        Answer, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewQuestion,
+        NewReply, NewSpec, NewThread, NewVerdict, ProposalDecision, ProposalStatus, RankWeights, RequestedFile,
+        ThreadEvent, ThreadFilter, Urgency, VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
     use egregore_ipc::rpc::{connect_duplex, connect_uds};
@@ -41,9 +42,10 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{
-        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, board_poster_client, rpc_get_thread,
-        rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_set_tags, rpc_submit_verdict, service_client,
-        spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
+        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, board_poster_client, rpc_answer_question, rpc_ask,
+        rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_reply, rpc_set_tags,
+        rpc_submit_verdict, service_client, spawn_agent_uds_server, spawn_divining_uds_server,
+        thread_subscription_client,
     };
     use crate::wire::{read_event, write_new_thread_request};
 
@@ -224,7 +226,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_agent_socket_posts_as_its_agent_and_reads_the_whole_board() {
+    async fn a_servitor_acts_under_its_own_name_and_sees_only_what_it_started() {
         // Setup
         let dir = temp_socket_dir("div-agent");
         let sock = dir.join("421-ldthmrgp.sock");
@@ -235,7 +237,7 @@ mod tests {
         let local = LocalSet::new();
 
         // Execute
-        let (posted, listed, verdict_refused, heard) = local
+        let (posted, listed, refused) = local
             .run_until(async {
                 let server = spawn_agent_uds_server(
                     &sock,
@@ -255,59 +257,31 @@ mod tests {
                     .iter()
                     .map(|thread| thread.title.clone())
                     .collect();
-                let verdict_refused = rpc_submit_verdict(
-                    &service,
-                    &NewVerdict {
-                        attachment_id: posted.attachments[0].id.clone(),
-                        actor_id: "421-ldthmrgp".to_owned(),
-                        actor_role: AuthorRole::Operator,
-                        verdict: VerdictKind::Approve,
-                        choice: None,
-                        note: String::new(),
-                        message_id: None,
-                        resolved_at: 10_050,
-                    },
-                )
-                .await
-                .is_err();
-                for thread_id in [&posted.summary.id, &other.summary.id] {
-                    let reply = NewReply {
-                        id: None,
-                        thread_id: thread_id.clone(),
-                        parent_message_id: None,
-                        author_id: "operator".to_owned(),
-                        author_role: AuthorRole::Operator,
-                        body: "Answered".to_owned(),
-                        created_at: 10_100,
-                    };
-                    handle.add_reply(reply).await.expect("reply");
-                }
-                let subscription = service
-                    .thread_subscription_request()
-                    .send()
-                    .promise
-                    .await
-                    .expect("subscription")
-                    .get()
-                    .expect("results")
-                    .get_subscription()
-                    .expect("capability");
-                let mut since = subscription.events_since_request();
-                write_cursor(since.get().init_cursor(), Cursor::START);
-                let events = since.send().promise.await.expect("events");
-                let heard: Vec<String> = events
-                    .get()
-                    .expect("results")
-                    .get_events()
-                    .expect("events")
-                    .iter()
-                    .map(|event| read_event(event).expect("event").thread_id.to_string())
-                    .collect();
+                let mut plain = sample_new_thread("acme", "Hello, everyone");
+                plain.attachments.clear();
+                let reply = |thread_id: &ThreadId| NewReply {
+                    id: None,
+                    thread_id: thread_id.clone(),
+                    parent_message_id: None,
+                    author_id: "operator".to_owned(),
+                    author_role: AuthorRole::Operator,
+                    body: "Answered".to_owned(),
+                    created_at: 10_100,
+                };
+                rpc_reply(&service, &reply(&posted.summary.id)).await.expect("reply on its own thread");
+                let approval = NewVerdict::by_operator(posted.attachments[0].id.clone(), VerdictKind::Approve, 10_050);
+                let refused = [
+                    ("a verdict", rpc_submit_verdict(&service, &approval).await.is_err()),
+                    ("a plain post", rpc_post_thread(&service, &plain).await.is_err()),
+                    ("a reply elsewhere", rpc_reply(&service, &reply(&other.summary.id)).await.is_err()),
+                    ("another's thread", rpc_get_thread(&service, &other.summary.id).await.is_err()),
+                    ("every thread's events", service.thread_subscription_request().send().promise.await.is_err()),
+                ];
                 drop(service);
                 task.abort();
                 drop(task.await);
                 server.shutdown().await;
-                (posted, listed, verdict_refused, heard)
+                (posted, listed, refused)
             })
             .await;
 
@@ -316,10 +290,65 @@ mod tests {
             (posted.summary.author_id.as_str(), posted.summary.author_role),
             ("421-ldthmrgp", AuthorRole::Servitor)
         );
-        assert_eq!(listed.len(), 2, "{listed:?}");
-        assert!(verdict_refused, "a servitor cannot approve its own request");
-        let (mine, theirs) = (posted.summary.id.to_string(), other.summary.id.to_string());
-        assert_eq!(heard, [theirs.clone(), mine.clone(), mine, theirs], "both posts, then both replies");
+        assert_eq!(listed, ["May I edit the lockfile?"]);
+        assert!(refused.iter().all(|(_, refused)| *refused), "{refused:?}");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_servitor_asks_and_the_aeon_answers() {
+        // Setup
+        let dir = temp_socket_dir("div-questions");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let asked = NewQuestion {
+            at: 10_000,
+            agent: "operator".to_owned(),
+            repo: "acme/app".to_owned(),
+            issue: "#421".to_owned(),
+            question: "Which pull requests count as external?".to_owned(),
+            why: "The criterion does not say.".to_owned(),
+        };
+        let answer = |text: &str| Answer { text: text.to_owned(), by: "operator".to_owned(), at: 10_060 };
+        let local = LocalSet::new();
+
+        // Execute
+        let (own, seen_by_other, self_answer, aeon_ask, answered) = local
+            .run_until(async {
+                let mut servers = Vec::new();
+                let mut clients = Vec::new();
+                for identity in [
+                    BoardIdentity::servitor("421-ldthmrgp".to_owned()),
+                    BoardIdentity::servitor("7-qrstvwxz".to_owned()),
+                    BoardIdentity::aeon("aeon".to_owned()),
+                ] {
+                    let sock = dir.join(format!("{}.sock", servers.len()));
+                    servers.push(spawn_agent_uds_server(&sock, handle.clone(), identity, None).expect("serve"));
+                    clients.push(connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect"));
+                }
+                let [(asker, _), (other, _), (aeon, _)] = clients.as_slice() else { panic!("three sockets") };
+                let own = rpc_ask(asker, &asked).await.expect("ask");
+                let seen_by_other = rpc_questions(other).await.expect("list");
+                let self_answer = rpc_answer_question(asker, &own.id, &answer("All of them.")).await;
+                let aeon_ask = rpc_ask(aeon, &asked).await;
+                rpc_answer_question(aeon, &own.id, &answer("Those from forks.")).await.expect("answer");
+                let answered = rpc_questions(asker).await.expect("own questions");
+                for (_, task) in &clients {
+                    task.abort();
+                }
+                drop(clients);
+                for server in servers {
+                    server.shutdown().await;
+                }
+                (own, seen_by_other, self_answer, aeon_ask, answered)
+            })
+            .await;
+
+        // Assert
+        assert_eq!(own.agent, "421-ldthmrgp", "a question carries its socket's name");
+        assert!(seen_by_other.is_empty(), "{seen_by_other:?}");
+        assert!(self_answer.is_err() && aeon_ask.is_err());
+        let given = answered.first().and_then(|question| question.answer.as_ref()).expect("answer");
+        assert_eq!((given.text.as_str(), given.by.as_str()), ("Those from forks.", "aeon"));
         drop(fs::remove_dir_all(&dir));
     }
 

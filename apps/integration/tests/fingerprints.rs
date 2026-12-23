@@ -89,6 +89,7 @@ esac
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };

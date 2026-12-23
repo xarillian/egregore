@@ -3,17 +3,37 @@ use std::path::{Path, PathBuf};
 
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
 use crate::daemon::comment_handover::comment_key;
-use crate::daemon::effect::EffectKey;
+use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
 use crate::daemon::{DaemonConfig, WaitReason};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, OpenPullRequest,
-    RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, Letter,
+    OpenPullRequest, OpenRequest, RepoId, SpecReview, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 use super::*;
+use egregore_contracts::board_name;
+
+/// Latest spec submitted in an issue's current claim episode, and where its review stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmittedSpec {
+    pub episode: u64,
+    pub revision: u32,
+    pub review: SpecReview,
+    /// Keys of the review requests and denials agents already received about the issue's specs.
+    pub delivered: BTreeSet<EffectKey>,
+}
+
+impl SubmittedSpec {
+    /// Returns whether this revision was denied and a spec agent has the reason.
+    #[must_use]
+    pub fn is_returned(&self) -> bool {
+        let revision = format!("episode {} revision {} ", self.episode, self.revision);
+        self.delivered.iter().any(|key| key.kind == EffectKind::SpecReturn && key.event.starts_with(&revision))
+    }
+}
 
 /// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -23,9 +43,8 @@ pub struct LedgerSnapshot {
     pub cooling_models: BTreeSet<(String, String)>,
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
-    /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
-    /// agent takes over.
-    pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
+    /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
+    pub awaiting_handover: BTreeMap<(RepoId, IssueId), SubmittedSpec>,
     /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim
     /// episode, leaving out branches with commits beyond the default branch.
     pub resolved_branches: BTreeSet<(RepoId, String)>,
@@ -43,16 +62,25 @@ pub struct LedgerSnapshot {
     pub activity: BTreeMap<String, ActivityMark>,
     /// When the stall watch nudged an agent, by stall subject and event.
     pub nudges: BTreeMap<(String, String), u64>,
-    /// Claim episodes whose submitted spec has been reviewed (`approved` or `revised`) by the aeon.
-    pub spec_reviewed: BTreeSet<(RepoId, IssueId, u64)>,
-    /// When the daemon asked the aeon to review `(repo, issue, episode)` (Unix epoch seconds).
-    pub spec_review_requested_at: BTreeMap<(RepoId, IssueId, u64), u64>,
+
+    /// Approvals and questions no one has answered, oldest first.
+    pub open_requests: Vec<OpenRequest>,
+    /// News from the board each live agent has not heard, by its board name.
+    pub letters: BTreeMap<String, Vec<Letter>>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
     /// `Review triage` verdict last handed to the agent on each open pull request's head.
     pub handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
     /// Open pull request heads a re-approval notice named, which came from updating an approved branch.
     pub reapproval_heads: BTreeSet<(RepoId, u64, String)>,
+}
+
+impl LedgerSnapshot {
+    /// Returns the oldest approval or question `agent` asked for and has no answer to.
+    #[must_use]
+    pub fn open_request_of(&self, agent: &str) -> Option<&OpenRequest> {
+        self.open_requests.iter().find(|request| request.agent == agent)
+    }
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -454,16 +482,10 @@ impl<'a> WorldView<'a> {
         self.project(repo).is_some_and(|project| project.spec_enabled)
     }
 
-    /// Returns how many minutes a spec hand-over in `repo` waits for the aeon's review.
+    /// Returns the submitted spec on `(repo, issue_id)` that no implementing agent has taken over.
     #[must_use]
-    pub fn spec_review_minutes(&self, repo: &RepoId) -> u64 {
-        self.project(repo).map_or(crate::config::DEFAULT_SPEC_REVIEW_MINUTES, |project| project.spec_review_minutes)
-    }
-
-    /// Returns the claim episode whose submitted spec still waits for an implementing agent on `(repo, issue_id)`.
-    #[must_use]
-    pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<u64> {
-        self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone())).copied()
+    pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<&'a SubmittedSpec> {
+        self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone()))
     }
 
     /// Returns whether an agent closed the issue on `branch` in `repo` as already solved in its current claim episode
@@ -497,27 +519,27 @@ impl<'a> WorldView<'a> {
         self.ledger.claim_episodes.get(&(repo.clone(), issue_id.clone())).copied().unwrap_or(0)
     }
 
+    /// Returns the oldest approval or question the agent in `terminal` asked for and has no answer to.
+    #[must_use]
+    pub fn open_request(&self, terminal: &TerminalInfo) -> Option<&'a OpenRequest> {
+        self.ledger.open_request_of(board_name(terminal)?)
+    }
+
+    /// Returns the news from the board the agent in `terminal` has not heard.
+    #[must_use]
+    pub fn letters_for(&self, terminal: &TerminalInfo) -> &'a [Letter] {
+        board_name(terminal).and_then(|name| self.ledger.letters.get(name)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns whether the agent in `terminal` waits for an answer, or for a slot to hear it in.
+    #[must_use]
+    pub fn awaits_answer(&self, terminal: &TerminalInfo) -> bool {
+        self.open_request(terminal).is_some() || !self.letters_for(terminal).is_empty()
+    }
+
     /// Returns the live aeon terminal, if one is running.
     #[must_use]
     pub fn active_aeon(&self) -> Option<&'a TerminalInfo> {
         self.active_terminals().find(|t| is_aeon_terminal(t))
-    }
-
-    /// Returns whether an aeon terminal is currently live.
-    #[must_use]
-    pub fn is_aeon_live(&self) -> bool {
-        self.active_aeon().is_some()
-    }
-
-    /// Returns whether `(repo, issue_id, episode)` has already been reviewed by the aeon.
-    #[must_use]
-    pub fn is_spec_reviewed(&self, repo: &RepoId, issue_id: &IssueId, episode: u64) -> bool {
-        self.ledger.spec_reviewed.contains(&(repo.clone(), issue_id.clone(), episode))
-    }
-
-    /// Returns when the daemon requested an aeon spec review for `(repo, issue_id, episode)`, if it did.
-    #[must_use]
-    pub fn spec_review_requested_at(&self, repo: &RepoId, issue_id: &IssueId, episode: u64) -> Option<u64> {
-        self.ledger.spec_review_requested_at.get(&(repo.clone(), issue_id.clone(), episode)).copied()
     }
 }

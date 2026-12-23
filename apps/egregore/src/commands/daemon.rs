@@ -201,7 +201,7 @@ fn name_aeon(startup: &mut Steps<'_>, herdr: &HerdrAdapter) -> Result<()> {
                 startup.name_aeon(&aeon.address);
                 startup.finish("aeon", &format!("aeon summoned · {}", aeon.address))
             }
-            None => startup.finish("aeon", "no aeon runs, so specs go unreviewed"),
+            None => startup.finish("aeon", "no aeon runs"),
         },
         Err(err) => startup.warn(&format!("Herdr did not list its terminals, so the aeon is unknown: {err}")),
     }
@@ -360,6 +360,7 @@ fn run_foreground(
         runtime_state: &runtime_state,
         mirrors: &mirrors,
         specs: &specs,
+        board: &specs,
         log,
         decision_model: &judge,
     };

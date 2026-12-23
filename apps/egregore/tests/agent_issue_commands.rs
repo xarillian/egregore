@@ -12,14 +12,17 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use egregore_contracts::divining_capnp as dc;
-use egregore_divining_domain::{AttachmentId, NewSpec, NewVerdict, SpecRecord, VerdictKind};
+use egregore_contracts::{SpecReview, divining_capnp as dc};
+use egregore_divining_domain::{
+    AttachmentId, AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewSpec, NewThread, NewVerdict, SpecRecord,
+    Urgency, VerdictKind,
+};
 use egregore_divining_server::{rpc_save_spec, rpc_submit_verdict};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
-use egregore_factory_rules::ports::{IssueId, LedgerStore as _, RepoId, Resolution};
+use egregore_factory_rules::ports::{IssueId, LedgerStore as _, RepoId, Resolution, StateStore as _, WaitObservation};
 use egregore_ipc::rpc::connect_uds;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use egregore_test_support::{temp_socket_dir, write_executable};
@@ -216,20 +219,23 @@ const RESOLVE: [&str; 5] = ["issue", "resolve", "7", "--file", "../sandbox/text.
 fn a_submitted_spec_reaches_the_daemons_database_and_the_pending_list() -> TestResult {
     // Setup
     let factory = Factory::start("submit")?;
-    record(&factory.root, EffectKind::SpecReviewRequest)?;
+    let wait = WaitObservation { work: "spec hand-over for #7".to_owned(), reason: "it waits for review".to_owned() };
+    SqliteLedger::open(&factory.db())?.observe_waits(&RepoId::parse("acme/app")?, &[wait], 10)?;
     let origin_main = git(&factory.root.join("app"), &["rev-parse", "origin/main"])?;
 
     // Execute
     let submitted = factory.servitor("wt", &SUBMIT)?;
     let config = factory.root.join("config.toml").display().to_string();
     let pending = factory.operator(&["spec", "pending", "--config", &config])?;
+    let changes = factory.operator(&["state", "SELECT subject, field, new FROM changes"])?;
 
     // Assert
     assert!(submitted.status.success(), "{}", text(&submitted));
-    assert_eq!(text(&submitted), "Stop here: the daemon hands #7 to an implementing agent.\n");
+    assert_eq!(text(&submitted), "Stop here: an implementing agent takes #7 over once the spec is approved.\n");
     let spec = factory.latest_spec("#7")?.ok_or("no spec stored")?;
     assert_eq!((spec.body.as_str(), spec.commit_sha), ("1. Add `--flag`.", origin_main));
-    assert!(text(&pending).contains("acme/app #7 (episode 0)"), "{}", text(&pending));
+    assert!(text(&pending).contains("acme/app #7 (episode 0"), "{}", text(&pending));
+    assert!(text(&changes).contains("#7\tspec\t"), "{}", text(&changes));
     Ok(())
 }
 
@@ -331,6 +337,26 @@ fn another_issue_and_a_chosen_ledger_are_refused_and_change_nothing() -> TestRes
     Ok(())
 }
 
+/// Returns the board thread that puts `spec` before the operator.
+fn spec_thread(spec: &SpecRecord) -> TestResult<NewThread> {
+    let SpecRecord { id, repo, issue, episode, revision, commit_sha, .. } = spec.clone();
+    let spec_path = String::new();
+    let payload = AttachmentPayload::SpecDraft { repo, issue, episode, spec_id: id, revision, spec_path, commit_sha };
+    Ok(NewThread {
+        id: None,
+        board_id: BoardId::parse("acme-app")?,
+        author_id: "factory".to_owned(),
+        author_role: AuthorRole::Factory,
+        title: "Spec for acme/app #7".to_owned(),
+        body: String::new(),
+        urgency: Urgency::Blocking,
+        parent_ref: None,
+        tags: Vec::new(),
+        attachments: vec![NewAttachment { id: None, payload }],
+        created_at: 5,
+    })
+}
+
 /// Tries each way to approve or replace a spec that the board socket could offer, and returns the calls it granted.
 fn grants_beyond_a_servitor(socket: &Path, attachment: AttachmentId) -> TestResult<Vec<&'static str>> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -362,22 +388,45 @@ fn a_servitor_can_neither_approve_a_spec_nor_replace_an_approved_one() -> TestRe
     let factory = Factory::start("approve")?;
     let submitted = factory.servitor("wt", &SUBMIT)?;
     let store = DiviningStore::open(&factory.db())?;
-    let draft = store.spec_draft_attachments("acme/app", "#7", 0)?.into_iter().next().ok_or("no draft")?;
+    let spec = store.latest_spec("acme/app", "#7", None)?.ok_or("no spec stored")?;
+    let draft = store.post_thread(&spec_thread(&spec)?)?.attachments.into_iter().next().ok_or("no draft")?.id;
 
     // Execute
-    let granted = grants_beyond_a_servitor(&factory.socket(), draft.id)?;
-    let unreviewed = store.spec_draft_attachments("acme/app", "#7", 0)?.iter().all(|draft| draft.verdict.is_none());
-    let approved = factory.operator(&["spec", "review", "7", "--approve"])?;
+    let granted = grants_beyond_a_servitor(&factory.socket(), draft.clone())?;
+    let review = store.spec_review(&spec.id)?;
     fs::write(factory.root.join("sandbox/text.md"), "2. Something else.\n")?;
-    let replaced = factory.servitor("wt", &SUBMIT)?;
+    let while_waiting = factory.servitor("wt", &SUBMIT)?;
+    store.submit_verdict(&NewVerdict::by_operator(draft, VerdictKind::Approve, 10))?;
+    let once_approved = factory.servitor("wt", &SUBMIT)?;
 
     // Assert
     assert!(submitted.status.success(), "{}", text(&submitted));
     assert_eq!(granted, Vec::<&str>::new());
-    assert!(unreviewed, "no call through the socket recorded a verdict");
-    assert!(approved.status.success(), "{}", text(&approved));
-    assert!(!replaced.status.success() && text(&replaced).contains("already reviewed"), "{}", text(&replaced));
+    assert_eq!(review, SpecReview::WithOperator, "no call through the socket recorded a verdict");
+    for (output, why) in [(while_waiting, "waits for the operator"), (once_approved, "already approved")] {
+        assert!(!output.status.success() && text(&output).contains(why), "{}", text(&output));
+    }
     assert_eq!(factory.latest_spec("#7")?.map(|spec| spec.body).as_deref(), Some("1. Add `--flag`."));
+    Ok(())
+}
+
+#[test]
+fn a_servitor_submits_a_new_revision_of_a_denied_spec() -> TestResult {
+    // Setup
+    let factory = Factory::start("deny")?;
+    let submitted = factory.servitor("wt", &SUBMIT)?;
+    let denied = factory.operator(&["spec", "review", "7", "--deny", "Too broad."])?;
+    fs::write(factory.root.join("sandbox/text.md"), "2. Something else.\n")?;
+
+    // Execute
+    let revised = factory.servitor("wt", &SUBMIT)?;
+
+    // Assert
+    for output in [submitted, denied, revised] {
+        assert!(output.status.success(), "{}", text(&output));
+    }
+    let spec = factory.latest_spec("#7")?.ok_or("no spec stored")?;
+    assert_eq!((spec.revision, spec.body.as_str()), (2, "2. Something else."));
     Ok(())
 }
 

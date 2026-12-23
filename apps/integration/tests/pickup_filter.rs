@@ -403,6 +403,7 @@ esac
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -428,6 +429,7 @@ esac
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -603,7 +605,8 @@ fn a_running_daemon_launches_an_issue_its_edited_filter_admits_without_a_restart
     assert_eq!(github_status_moves(&daemon.server.requests()), [(62, "In progress".to_owned())]);
     let messages = logged_messages(&daemon.work.path)?;
     let reloaded = position(&messages, "Reloaded the manifest of acme/app from ").ok_or("no reload line")?;
-    let launched = position(&messages, "Launched").ok_or("no launch line")?;
+    let launched =
+        messages.iter().position(|message| message.contains(" implement: working")).ok_or("no launch line")?;
     assert!(reloaded < launched, "{messages:?}");
     Ok(())
 }
@@ -626,7 +629,7 @@ fn a_running_daemon_keeps_its_last_valid_filter_and_says_so_once_when_the_manife
     let refusals =
         messages.iter().filter(|m| m.starts_with("Kept the last valid manifest of acme/app, because ")).count();
     assert_eq!(refusals, 1, "{messages:?}");
-    assert_eq!(messages.iter().filter(|m| m.starts_with("Pass complete")).count(), 3, "{messages:?}");
+
     assert!(github_status_moves(&daemon.server.requests()).is_empty());
     Ok(())
 }

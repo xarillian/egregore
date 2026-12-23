@@ -3,6 +3,7 @@
 //! Factory domain rules, port traits, reconcilers, stall predicates, and structured factory events.
 
 pub mod aeon_keys;
+pub mod aeon_mail;
 pub mod attribution;
 pub mod daemon;
 pub mod daemon_log;

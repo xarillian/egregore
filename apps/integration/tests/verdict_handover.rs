@@ -129,6 +129,7 @@ impl Factory {
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
+            board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -255,9 +256,9 @@ fn a_bypass_reaches_the_waiting_agent_once_and_a_later_hold_reaches_it_again() -
     );
     let messages = factory.log_messages()?;
     assert!(
-        messages.iter().any(|m| m
-            == "Told terminal t10p that review triage on acme/app pull request #106 is now success: Bypassed by the \
-                maintainer"),
+        messages
+            .iter()
+            .any(|m| m == "PR 106 told: terminal t10p (review triage is success: Bypassed by the maintainer) [app]"),
         "{messages:?}"
     );
 
@@ -320,9 +321,10 @@ fn a_changed_verdict_waits_while_another_agent_holds_the_only_slot_and_goes_out_
     assert_eq!(ledger.handed_over_verdict(&RepoId::parse("acme/app")?, 106, HEAD_SHA)?, None);
     let messages = factory.log_messages()?;
     assert!(
-        messages.iter().any(|m| m
-            == "Held a message for terminal t10p on acme/app: review triage verdict success on pull request #106, \
-                because no free claude slot (1 of 1 held)."),
+        messages
+            .iter()
+            .any(|m| m
+                == "review triage verdict success on pull request #106 wait: no free claude slot (1 of 1 held) [app]"),
         "{messages:?}"
     );
 

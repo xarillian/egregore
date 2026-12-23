@@ -1,0 +1,8 @@
+//! Daemon passes and spec reviews over a factory whose tracker, forge, terminals, and worktrees live in memory.
+
+mod daemon_loop;
+mod daemon_pass;
+mod spec_reviews_pending;
+mod spec_stage;
+mod spec_store;
+mod world;

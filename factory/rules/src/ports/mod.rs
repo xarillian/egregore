@@ -1,26 +1,31 @@
 //! Factory-specific port traits and transfer types, re-exporting shared contracts from `egregore-contracts`.
 
+mod board;
 mod classifier;
 mod forge;
 mod ids;
 mod ledger;
 mod spec_store;
 mod stage;
+mod state;
 mod tracker;
 mod work;
 
+pub use board::*;
 pub use classifier::*;
 pub use egregore_config::stage::{AgentStage, FinishedIssues, Stage};
 pub use egregore_contracts::git::{CommitMessage, GitInspector, RuleRunner};
 pub use egregore_contracts::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, Checkout, DaemonPollingState, DigestEmail, EmailSender,
     HarnessCommandBuilder, HarnessLauncher, HeldMessage, LaunchOutcome, NamedTab, PaneManager, ScanFailure,
-    SleepInhibitor, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WorkRef, WorktreeManager,
+    SleepInhibitor, SpecReview, SpecRuling, SpecVerdict, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo,
+    UsageLimit, WorkRef, WorktreeManager,
 };
 pub use forge::*;
 pub use ids::*;
 pub use ledger::*;
 pub use spec_store::*;
 pub use stage::*;
+pub use state::*;
 pub use tracker::*;
 pub use work::*;

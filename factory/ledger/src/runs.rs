@@ -3,33 +3,11 @@ use rusqlite::{OptionalExtension as _, params};
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{IssueId, RepoId, Resolution, RunRecord};
+use egregore_factory_rules::ports::{IssueId, RepoId, Resolution};
 
 use super::{DbResult as _, SqliteLedger, epoch_to_sql, issue_tracker_kind, pr_number_param};
 
 impl SqliteLedger {
-    pub(crate) fn do_record_run_start(&self, record: &RunRecord) -> Result<()> {
-        let issue_num = i64::try_from(record.issue_number)
-            .map_err(|err| Error::Validation(format!("issue number out of range: {err}")))?;
-        self.conn
-            .execute(
-                "INSERT INTO runs (repo, issue_number, harness, model, effort, worktree, branch, started_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%SZ', ?8, 'unixepoch'))",
-                params![
-                    record.repo.to_string(),
-                    issue_num,
-                    record.harness,
-                    record.model,
-                    record.effort,
-                    record.worktree,
-                    record.branch,
-                    epoch_to_sql(record.started_at)?,
-                ],
-            )
-            .db()?;
-        Ok(())
-    }
-
     pub(crate) fn do_record_fingerprint(
         &self,
         repo: &RepoId,

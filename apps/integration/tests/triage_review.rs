@@ -10,13 +10,14 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind, RecordedEffect};
+use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    BranchUpdate, ClassifierBackend, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore,
-    OverrideRecord, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdict,
-    TriageVerdictRecord,
+    AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
+    DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation, RepoId,
+    Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict, TriageVerdict, TriageVerdictRecord,
+    WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1039,6 +1040,48 @@ fn unused_ledger_method() -> Error {
     Error::Database("not used by review triage on a classifier failure".to_owned())
 }
 
+impl StateStore for VerdictLedger {
+    fn observe_agents(&self, _: &[AgentObservation], _: u64) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_run_start(&self, _: &AgentObservation, _: u64) -> Result<Change, Error> {
+        Err(unused_ledger_method())
+    }
+    fn end_run(&self, _: &str, _: &str, _: u64) -> Result<Option<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn observe_pull_requests(
+        &self,
+        _: &RepoId,
+        _: &[PullRequestObservation],
+        _: &[ClosedObservation],
+        _: u64,
+    ) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn observe_waits(&self, _: &RepoId, _: &[WaitObservation], _: u64) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn waits(&self, _: &RepoId) -> Result<Vec<WaitObservation>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_fault(&self, _: Option<&RepoId>, _: &str, _: &str, _: u64) -> Result<Option<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn clear_faults(&self, _: u64, _: u64) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn agent_in(&self, _: &str) -> Result<Option<String>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_change(&self, _: &ChangeEntry, _: u64) -> Result<Change, Error> {
+        Err(unused_ledger_method())
+    }
+    fn changes_after(&self, _: u64) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+}
+
 impl LedgerStore for VerdictLedger {
     fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<(), Error> {
         if self.fail_writes {
@@ -1070,10 +1113,6 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_run_start(&self, _record: &RunRecord) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 
@@ -1156,10 +1195,6 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn applied_effects(&self, _kind: EffectKind, _subject: &str) -> Result<Vec<AppliedEffect>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn effects_of_kind(&self, _kind: EffectKind) -> Result<Vec<RecordedEffect>, Error> {
         Err(unused_ledger_method())
     }
 

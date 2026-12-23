@@ -21,7 +21,6 @@ use egregore_swarm_server::TerminalLister;
 use crate::board_follow::{list_terminals, terminal_of};
 use crate::issue_command::{IssueCheckout, IssueCommand, IssueRequest};
 use crate::rpc::call_if_live;
-use crate::wiring::now_epoch_secs;
 
 /// How long a command waits for the daemon, which calls git and the tracker before it answers.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
@@ -56,13 +55,7 @@ impl IssueDesks {
         let issue = assignment.authorize(&checkout, asked)?;
         let command = checkout.connect(issue, Some(&self.machine), &self.db_path)?;
         match request {
-            IssueRequest::SubmitSpec(spec) => {
-                let commit = command.spec_commit()?;
-                command.at_spec_desk(&*self.log, |desk| {
-                    desk.submit_unreviewed(command.repo(), command.issue(), spec, &commit, now_epoch_secs())
-                })?;
-            }
-            IssueRequest::BlockSpec(_) => request.run(&command, &*self.log)?,
+            IssueRequest::SubmitSpec(_) | IssueRequest::BlockSpec(_) => request.run(&command, &*self.log)?,
             IssueRequest::Resolve(comment) => command.resolve(&*self.log, &own_branch(&command)?, comment)?,
         }
         Ok(command.issue().to_string())

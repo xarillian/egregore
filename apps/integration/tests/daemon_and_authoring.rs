@@ -329,6 +329,7 @@ default_effort = "high"
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -377,64 +378,29 @@ default_effort = "high"
     assert!(test_swarm.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
 
     let log_file = std::fs::read_to_string(work_green.path.join("state/egregore/daemon.log")).expect("log file");
-    let lines = stamped_lines(&log_file);
-    assert!(lines.iter().all(|(stamp, _)| is_local_time(stamp)), "{log_file}");
-    let console = std::fs::read_to_string(work_green.path.join("stdout")).expect("console");
-    let console_lines: Vec<&str> = console.lines().collect();
-    assert_eq!(console_lines[0], format!("{} Pass started, polling xarillian/green, xarillian/red.", lines[0].0));
-    assert!(console_lines[1..].iter().all(|line| line.is_empty() || line.starts_with("  ")), "{console}");
-    let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
-    assert_eq!(messages.len(), 13, "{log_file}");
-    assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
-    assert_eq!(
-        messages[1],
-        format!(
-            "Removed worktree {} (branch egregore/issue-1) because its pull request merged, closing no agent terminals.",
-            clean_wt.display()
-        )
-    );
-    assert_eq!(messages[2], "Issue triage sent xarillian/green#12 back to the maintainer: has 1 entry under Open.");
-    assert_eq!(messages[3], "Issue triage passed xarillian/green#11.");
-    assert_eq!(
-        messages[4],
-        "Paused dispatch, merges, and branch updates in xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
-    );
+    assert!(stamped_lines(&log_file).iter().all(|(stamp, _)| is_local_time(stamp)), "{log_file}");
     let baseline_only = "implementation agents in xarillian/green get only the baseline: neither the machine config \
                          nor .agents/egregore.toml has [agents.implementation]. Set no_context = true in either to \
                          silence this.";
-    assert_eq!(messages[5], baseline_only);
-    let (until, reason) = messages[6]
-        .strip_prefix("Rate-limited claude until ")
-        .and_then(|rest| rest.split_once(": "))
-        .expect("rate limit line");
-    assert!(is_local_time(until), "{until}");
-    assert_eq!(reason, "429 rate limit exceeded");
-    assert_eq!(messages[7], baseline_only);
+    let messages = logged_messages(&work_green.path).expect("log");
+    let (rate_limit, messages): (Vec<String>, Vec<String>) =
+        messages.into_iter().partition(|message| message.starts_with("claude rate limit: until "));
+    assert_eq!(rate_limit.len(), 1, "{log_file}");
+    assert!(rate_limit[0].ends_with(" (429 rate limit exceeded)"), "{log_file}");
     assert_eq!(
-        messages[8],
-        "Launched xarillian/green#11 \"Eligible p1\" (p1) in terminal t42 (lgbp-2) with antigravity, model \
-         gemini-4-neon, effort high, on branch egregore/issue-11."
-    );
-    assert_eq!(
-        messages[9],
-        "Herdr tab of terminal t42 (lgbp-2) is not named yet: the daemon runs outside a Herdr space."
-    );
-    assert_eq!(messages[10], "Moved xarillian/green#11 to In progress.");
-    assert_eq!(messages[11], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
-    let outlook = messages[12]
-        .strip_prefix(
-            "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
-             active. ",
-        )
-        .and_then(|rest| rest.strip_suffix("No next pass."))
-        .expect("pass end line");
-    let launched_fingerprint = Fingerprint::mint(&green_id, &IssueId::GitHub(11), "Eligible p1");
-    assert_eq!(
-        outlook,
-        format!(
-            "Queue for xarillian/green: #10 Blocked p0: blocked by #99. Agents for xarillian/green: implement #11 in \
-             t42 [{launched_fingerprint}] (working). Nothing queued or in flight for xarillian/red. "
-        )
+        messages,
+        [
+            "egregore/issue-1 worktree: removed (merged) [green]",
+            "#12 issue triage: sent back (has 1 entry under Open) [green]",
+            "#11 issue triage: ready [green]",
+            "dispatch state: paused (default branch CI failed in \
+             https://github.com/xarillian/red/actions/runs/7) [red]",
+            baseline_only,
+            baseline_only,
+            "#11/lgbp-2 implement: working (antigravity gemini-4-neon high) [green]",
+            "#11 stage: In progress [green]",
+            "#10 wait: blocked by #99 [green]",
+        ]
     );
 
     let requests = github_server.requests();
@@ -663,6 +629,7 @@ fn linear_pass(
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -691,10 +658,12 @@ fn daemon_pass_launches_a_linear_issue_the_maintainer_moved_to_ready_and_claims_
     assert_eq!(claim.len(), 1, "{claim:?}");
     assert!(claim[0].contains("st-in-progress"), "claims into the claimed state: {}", claim[0]);
     assert!(pass.requests_naming("commentCreate").is_empty());
-    let launch =
-        pass.messages.iter().find(|m| m.starts_with("Launched acme/billing OPS-7 \"Ready work\"")).expect("launch");
-    assert!(launch.contains("in terminal t5q (rdywk-2)"), "a live terminal already holds rdywk: {launch}");
-    assert!(pass.messages.iter().any(|m| m == "Moved acme/billing OPS-7 to In Progress."), "{:?}", pass.messages);
+    assert!(
+        pass.messages.iter().any(|m| m.starts_with("OPS-7/rdywk-2 implement: working")),
+        "a live terminal already holds rdywk: {:?}",
+        pass.messages
+    );
+    assert!(pass.messages.iter().any(|m| m == "OPS-7 stage: In Progress [billing]"), "{:?}", pass.messages);
 }
 
 #[test]
@@ -711,9 +680,9 @@ fn daemon_pass_reverts_a_linear_issue_the_agent_moved_to_ready_and_launches_noth
     let comments = pass.requests_naming("commentCreate");
     assert!(comments.iter().any(|body| body.contains("egregore-servitor[bot]")), "{comments:?}");
     assert!(
-        pass.messages.iter().any(|m| m
-            == "Reverted acme/billing OPS-7 to under-specified because egregore-servitor[bot], not the maintainer, \
-                moved it to ready."),
+        pass.messages
+            .iter()
+            .any(|m| m == "OPS-7 stage: under-specified (egregore-servitor[bot] is not the maintainer) [billing]"),
         "{:?}",
         pass.messages
     );
@@ -781,7 +750,11 @@ fn daemon_pass_reverts_the_viewers_issue_a_colleague_moved_to_ready_under_the_vi
     assert_eq!(updates.len(), 1, "{updates:?}");
     assert!(updates[0].contains("st-todo"), "moves back to the previous state: {}", updates[0]);
     assert_eq!(pass.requests_naming("commentCreate").len(), 1);
-    assert!(pass.messages.iter().any(|m| m.starts_with("Reverted acme/billing OPS-9")), "{:?}", pass.messages);
+    assert!(
+        pass.messages.iter().any(|m| m == "OPS-9 stage: under-specified (Colleague is not the maintainer) [billing]"),
+        "{:?}",
+        pass.messages
+    );
 }
 
 #[test]
@@ -821,6 +794,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         runtime_state: &test_swarm,
         mirrors: &test_mirrors,
         specs: support::spec_store::empty_specs(),
+        board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -831,7 +805,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
     let messages = logged_messages(&work.path).expect("daemon log");
     assert_eq!(
         messages.last().map(String::as_str),
-        Some(format!("read default branch CI failed for xarillian/green: {error}").as_str()),
+        Some(format!("read default branch CI fault: {error} [green]").as_str()),
         "{messages:?}"
     );
 }
@@ -1072,7 +1046,7 @@ fn a_pause_during_the_wait_ends_it_before_another_poll() {
     );
 
     // Assert
-    assert_eq!(wake, WakeReason::PollingChanged);
+    assert_eq!(wake, WakeReason::Interrupted);
     assert_eq!(sleeps, vec![Duration::from_secs(30)], "the wait slept one step and stopped");
     assert!(failures.is_empty(), "{failures:?}");
 }

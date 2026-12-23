@@ -28,16 +28,12 @@ impl Lines {
 
 impl DaemonLog for Lines {
     fn record(&self, event: &DaemonEvent<'_>) -> DomainResult<()> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(event.describe(&|_| String::new()));
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(event.notice(&|_| String::new()).line);
         Ok(())
     }
 
     fn local_time(&self, epoch_secs: u64) -> String {
         epoch_secs.to_string()
-    }
-
-    fn path(&self) -> Option<&std::path::Path> {
-        None
     }
 }
 
@@ -200,7 +196,7 @@ fn a_failing_verdict_with_none_is_still_written_to_the_daemon_log() -> TestResul
 
     run_logged_issue_triage(&log, &tracker, None, &app, &IssueId::GitHub(12), &repo.path, None)?;
 
-    assert_eq!(log.lines(), ["Issue triage failed acme/app#12 and changed nothing on it: has 1 entry under Open."]);
+    assert_eq!(log.lines(), ["#12              issue triage: not ready, left alone (has 1 entry under Open) [app]"]);
     Ok(())
 }
 

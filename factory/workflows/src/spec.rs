@@ -4,25 +4,22 @@ use std::fmt;
 
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::comment_handover::AgentMarker;
-use egregore_factory_rules::daemon::effect::{EffectKind, parse_episode_event};
+use egregore_factory_rules::daemon::reconciler::handover_issue;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    IssueId, IssueTracker, LedgerStore, NewStoredSpec, RepoId, SentBackBy, SpecReviewOutcome, SpecStore,
+    IssueId, IssueTracker, LedgerStore, NewStoredSpec, RepoId, SentBackBy, SpecReview, SpecReviewOutcome, SpecRuling,
+    SpecStore, SpecVerdict, StoredSpec,
 };
 use egregore_factory_rules::spec::{SpecCheckReport, check_spec_alignment};
 
 use crate::claim::current_episode;
 
-/// Spec the daemon asked the aeon to review, still unreviewed and inside its review window.
+/// Submitted spec whose hand-over waits for a verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSpecReview {
-    pub repo: RepoId,
-    pub issue: IssueId,
-    pub episode: u64,
-    pub requested_at_epoch_secs: u64,
-    /// When the window closes and hand-over goes ahead without a review.
-    pub closes_at_epoch_secs: u64,
+    pub spec: StoredSpec,
+    pub review: SpecReview,
 }
 
 /// A project whose specs `pending_spec_reviews` lists.
@@ -30,12 +27,10 @@ pub struct PendingSpecReview {
 pub struct SpecReviewProject {
     pub repo: RepoId,
     pub tracker: TrackerKind,
-    /// Minutes a spec waits for review, from the manifest's `[spec] review_minutes`.
-    pub window_minutes: u64,
 }
 
-/// Lists the specs of `projects` waiting for review at `now_epoch_secs`, oldest request first. A spec waits from the
-/// daemon's review request until it is reviewed or its project's window passes.
+/// Lists the specs of `projects` that wait for the aeon or the operator to rule on them, oldest first, from the
+/// hand-overs the daemon last saw waiting.
 ///
 /// # Errors
 ///
@@ -44,31 +39,18 @@ pub fn pending_spec_reviews(
     ledger: &dyn LedgerStore,
     specs: &dyn SpecStore,
     projects: &[SpecReviewProject],
-    now_epoch_secs: u64,
 ) -> Result<Vec<PendingSpecReview>> {
     let mut pending = Vec::new();
-    for request in ledger.effects_of_kind(EffectKind::SpecReviewRequest)? {
-        let Some((project, issue)) = projects.iter().find_map(|project| {
-            let issue = request.subject.strip_prefix(&format!("{} ", project.repo))?;
-            Some((project, IssueId::parse_for_tracker(issue, project.tracker).ok()?))
-        }) else {
-            continue;
-        };
-        let Some(episode) = parse_episode_event(&request.event) else {
-            continue;
-        };
-        let closes_at_epoch_secs = request.applied_at.saturating_add(project.window_minutes.saturating_mul(60));
-        if now_epoch_secs >= closes_at_epoch_secs || specs.spec_reviewed(&project.repo, &issue, episode)? {
-            continue;
+    for SpecReviewProject { repo, tracker } in projects {
+        for issue in ledger.waits(repo)?.iter().filter_map(|wait| handover_issue(&wait.work, *tracker)) {
+            let Some(spec) = specs.latest_spec(repo, &issue, None)? else { continue };
+            let review = specs.spec_review(&spec)?;
+            if !matches!(review, SpecReview::Ruled(_)) {
+                pending.push(PendingSpecReview { spec, review });
+            }
         }
-        pending.push(PendingSpecReview {
-            repo: project.repo.clone(),
-            issue,
-            episode,
-            requested_at_epoch_secs: request.applied_at,
-            closes_at_epoch_secs,
-        });
     }
+    pending.sort_by_key(|review| review.spec.created_at);
     Ok(pending)
 }
 
@@ -78,13 +60,6 @@ pub struct SpecReviewResult {
     pub episode: u64,
     pub outcome: SpecReviewOutcome,
     pub check: SpecCheckReport,
-}
-
-/// What a submission does when the claim episode's spec already has a review verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reviewed {
-    Replace,
-    Refuse,
 }
 
 /// Ports a spec submission writes through.
@@ -102,56 +77,20 @@ impl fmt::Debug for SpecDesk<'_> {
 }
 
 impl SpecDesk<'_> {
-    /// Stores `spec` in `divining` (`egregore.db`) against the issue's current claim episode and `commit`, posts a
-    /// `spec_draft` thread onto the board, and returns the episode.
+    /// Stores `spec` in `divining` (`egregore.db`) against the issue's current claim episode and `commit`, and returns
+    /// the episode.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] for an empty spec or an issue the daemon never claimed, and any tracker,
-    /// ledger, spec store, or log failure.
+    /// Returns [`Error::Validation`] for an empty spec, an issue the daemon never claimed, or a spec that is approved or
+    /// waits for the operator, and any ledger, spec store, or log failure.
     pub fn submit(&self, repo: &RepoId, issue: &IssueId, spec: &str, commit: &str, now_epoch_secs: u64) -> Result<u64> {
-        self.store(repo, issue, spec, commit, now_epoch_secs, Reviewed::Replace)
-    }
-
-    /// Submits `spec` as [`SpecDesk::submit`] does, unless the claim episode's spec already has a review verdict, so a
-    /// new submission cannot replace the text a reviewer approved.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] for a reviewed spec, and every error [`SpecDesk::submit`] returns.
-    pub fn submit_unreviewed(
-        &self,
-        repo: &RepoId,
-        issue: &IssueId,
-        spec: &str,
-        commit: &str,
-        now_epoch_secs: u64,
-    ) -> Result<u64> {
-        self.store(repo, issue, spec, commit, now_epoch_secs, Reviewed::Refuse)
-    }
-
-    fn store(
-        &self,
-        repo: &RepoId,
-        issue: &IssueId,
-        spec: &str,
-        commit: &str,
-        now_epoch_secs: u64,
-        reviewed: Reviewed,
-    ) -> Result<u64> {
         if spec.trim().is_empty() {
             return Err(Error::Validation("the spec is empty".to_owned()));
         }
         let episode = current_episode(self.ledger, repo, issue)?;
-        let title = self.tracker.get_issue(issue)?.title;
-        // Check after the slow tracker call, so a verdict given meanwhile still counts.
-        if reviewed == Reviewed::Refuse && self.specs.spec_reviewed(repo, issue, episode)? {
-            return Err(Error::Validation(format!(
-                "the spec for {repo} {issue} was already reviewed in claim episode {episode}, so it takes no new \
-                 submission"
-            )));
-        }
-        let saved = self.specs.save_spec(&NewStoredSpec {
+        self.refuse_replacing(repo, issue, episode)?;
+        self.specs.save_spec(&NewStoredSpec {
             repo: repo.clone(),
             issue: issue.clone(),
             episode,
@@ -160,7 +99,6 @@ impl SpecDesk<'_> {
             body: spec.to_owned(),
             created_at: now_epoch_secs,
         })?;
-        self.specs.post_spec_draft(&saved, &title)?;
         self.log.record(&DaemonEvent::SpecSubmitted { repo, issue_id: issue, episode, commit })?;
         Ok(episode)
     }
@@ -181,72 +119,117 @@ impl SpecDesk<'_> {
         self.log.record(&DaemonEvent::SpecBlocked { repo, issue_id: issue, reason })
     }
 
-    /// Approves the submitted spec for `issue`'s current claim episode after checking alignment against acceptance
-    /// criteria and `## Decided`.
+    /// Approves the submitted spec for `issue`'s current claim episode as `by`, after checking alignment against
+    /// acceptance criteria and `## Decided`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if no spec was submitted, or tracker, ledger, spec store, or log failures.
-    pub fn review_approve(&self, repo: &RepoId, issue: &IssueId, now_epoch_secs: u64) -> Result<SpecReviewResult> {
-        let episode = self.require_submitted_episode(repo, issue)?;
+    /// Returns [`Error::Validation`] if no spec was submitted or it is not this reviewer's to rule on, or tracker, ledger,
+    /// spec store, or log failures.
+    pub fn review_approve(
+        &self,
+        repo: &RepoId,
+        issue: &IssueId,
+        by: &str,
+        now_epoch_secs: u64,
+    ) -> Result<SpecReviewResult> {
+        let spec = self.submitted_spec(repo, issue)?;
         let body = self.tracker.get_issue(issue)?.body.unwrap_or_default();
-        let spec = self
-            .specs
-            .latest_spec(repo, issue, Some(episode))?
-            .ok_or_else(|| {
-                Error::Validation(format!(
-                    "{repo} {issue} has no stored spec in episode {episode}. Pass --revise <file>"
-                ))
-            })?
-            .body;
-        let check = check_spec_alignment(&body, &spec);
-        let outcome = SpecReviewOutcome::Approved;
-        self.specs.record_spec_verdict(repo, issue, episode, outcome, now_epoch_secs)?;
-        self.log.record(&DaemonEvent::SpecReviewed { repo, issue_id: issue, episode, outcome })?;
-        Ok(SpecReviewResult { episode, outcome, check })
+        let check = check_spec_alignment(&body, &spec.body);
+        self.specs.rule_on_spec(&spec, &approval(by, now_epoch_secs))?;
+        self.record_review(&spec, SpecReviewOutcome::Approved, None)?;
+        Ok(SpecReviewResult { episode: spec.episode, outcome: SpecReviewOutcome::Approved, check })
     }
 
-    /// Stores `revised_spec` as a new revision in `egregore.db` and records the spec as reviewed for the current claim
-    /// episode.
+    /// Stores `revised_spec` as a new revision in `egregore.db` and approves it as `by`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if `revised_spec` is empty or no spec was submitted, or tracker, ledger, spec
-    /// store, or log failures.
+    /// Returns [`Error::Validation`] if `revised_spec` is empty, no spec was submitted, or it is approved or waits for the
+    /// operator, or tracker, ledger, spec store, or log failures.
     pub fn review_revise(
         &self,
         repo: &RepoId,
         issue: &IssueId,
         revised_spec: &str,
+        by: &str,
         now_epoch_secs: u64,
     ) -> Result<SpecReviewResult> {
         if revised_spec.trim().is_empty() {
             return Err(Error::Validation("the revised spec is empty".to_owned()));
         }
-        let episode = self.require_submitted_episode(repo, issue)?;
-        let fetched = self.tracker.get_issue(issue)?;
-        let commit_sha = self.specs.latest_spec(repo, issue, Some(episode))?.map(|s| s.commit_sha).unwrap_or_default();
-        let check = check_spec_alignment(fetched.body.as_deref().unwrap_or_default(), revised_spec);
-        self.specs.save_spec(&NewStoredSpec {
+        let submitted = self.submitted_spec(repo, issue)?;
+        self.refuse_replacing(repo, issue, submitted.episode)?;
+        let body = self.tracker.get_issue(issue)?.body.unwrap_or_default();
+        let check = check_spec_alignment(&body, revised_spec);
+        let revised = self.specs.save_spec(&NewStoredSpec {
             repo: repo.clone(),
             issue: issue.clone(),
-            episode,
-            commit_sha,
-            author_id: "maintainer".to_owned(),
+            episode: submitted.episode,
+            commit_sha: submitted.commit_sha,
+            author_id: by.to_owned(),
             body: revised_spec.to_owned(),
             created_at: now_epoch_secs,
         })?;
-        let outcome = SpecReviewOutcome::Revised;
-        self.specs.record_spec_verdict(repo, issue, episode, outcome, now_epoch_secs)?;
-        self.log.record(&DaemonEvent::SpecReviewed { repo, issue_id: issue, episode, outcome })?;
-        Ok(SpecReviewResult { episode, outcome, check })
+        self.specs.rule_on_spec(&revised, &approval(by, now_epoch_secs))?;
+        self.record_review(&revised, SpecReviewOutcome::Revised, None)?;
+        Ok(SpecReviewResult { episode: revised.episode, outcome: SpecReviewOutcome::Revised, check })
     }
 
-    fn require_submitted_episode(&self, repo: &RepoId, issue: &IssueId) -> Result<u64> {
-        let episode = current_episode(self.ledger, repo, issue)?;
-        if !self.specs.spec_submitted(repo, issue, episode)? {
-            return Err(Error::Validation(format!("{repo} {issue} has no submitted spec in claim episode {episode}")));
-        }
-        Ok(episode)
+    /// Denies the submitted spec for `issue`'s current claim episode as `by`, and returns the episode. The daemon takes
+    /// `reason` to the issue's spec agent, which submits a new revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `reason` is empty, no spec was submitted, or it is not this reviewer's to rule on,
+    /// or ledger, spec store, or log failures.
+    pub fn review_deny(
+        &self,
+        repo: &RepoId,
+        issue: &IssueId,
+        reason: &str,
+        by: &str,
+        now_epoch_secs: u64,
+    ) -> Result<u64> {
+        let spec = self.submitted_spec(repo, issue)?;
+        let ruling = SpecRuling {
+            verdict: SpecVerdict::Denied,
+            by: by.to_owned(),
+            reason: reason.trim().to_owned(),
+            at: now_epoch_secs,
+        };
+        self.specs.rule_on_spec(&spec, &ruling)?;
+        self.record_review(&spec, SpecReviewOutcome::Denied, Some(&ruling.reason))?;
+        Ok(spec.episode)
     }
+
+    fn record_review(&self, spec: &StoredSpec, outcome: SpecReviewOutcome, reason: Option<&str>) -> Result<()> {
+        let StoredSpec { repo, issue, episode, .. } = spec;
+        self.log.record(&DaemonEvent::SpecReviewed { repo, issue_id: issue, episode: *episode, outcome, reason })
+    }
+
+    fn submitted_spec(&self, repo: &RepoId, issue: &IssueId) -> Result<StoredSpec> {
+        let episode = current_episode(self.ledger, repo, issue)?;
+        self.specs.latest_spec(repo, issue, Some(episode))?.ok_or_else(|| {
+            Error::Validation(format!("{repo} {issue} has no submitted spec in claim episode {episode}"))
+        })
+    }
+
+    /// Refuses a new revision of a spec that is approved, or that the operator has on the board.
+    fn refuse_replacing(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<()> {
+        let Some(spec) = self.specs.latest_spec(repo, issue, Some(episode))? else { return Ok(()) };
+        match self.specs.spec_review(&spec)? {
+            SpecReview::Ruled(SpecRuling { verdict: SpecVerdict::Approved, by, .. }) => {
+                Err(Error::Validation(format!("{by} already approved the spec for {repo} {issue}")))
+            }
+            SpecReview::WithOperator => {
+                Err(Error::Validation(format!("the spec for {repo} {issue} waits for the operator on the board")))
+            }
+            SpecReview::Ruled(_) | SpecReview::WithAeon => Ok(()),
+        }
+    }
+}
+
+fn approval(by: &str, at: u64) -> SpecRuling {
+    SpecRuling { verdict: SpecVerdict::Approved, by: by.to_owned(), reason: String::new(), at }
 }
