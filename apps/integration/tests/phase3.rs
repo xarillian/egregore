@@ -307,7 +307,7 @@ fn linear_snag_server(project_ids: &'static [&'static str]) -> std::io::Result<M
             let nodes: Vec<_> = project_ids.iter().map(|id| serde_json::json!({ "id": id })).collect();
             serde_json::json!({ "projects": { "nodes": nodes } })
         } else if req.body.contains("teams(filter") {
-            serde_json::json!({ "teams": { "nodes": [{ "id": "team-ops", "states": { "nodes": [
+            serde_json::json!({ "teams": { "nodes": [{ "id": "team-ops", "key": "OPS", "states": { "nodes": [
                 { "id": "st-todo", "name": "Todo", "type": "unstarted" }
             ] } }] } })
         } else if req.body.contains("issueCreate") {

@@ -68,7 +68,7 @@ fn linear_server_with_states(
         } else if req.body.contains("commentCreate") {
             json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("teams(filter") {
-            json!({ "teams": { "nodes": [{ "id": "team-ops", "states": { "nodes": states } }] } })
+            json!({ "teams": { "nodes": [{ "id": "team-ops", "key": "OPS", "states": { "nodes": states } }] } })
         } else if req.body.contains("issueCreate") {
             json!({ "issueCreate": { "success": true, "issue": { "identifier": "OPS-12" } } })
         } else {
@@ -103,6 +103,11 @@ fn tracker_for(manifest: &str, server: &MockServer) -> Result<LinearAdapter> {
 
 fn list(manifest: &str, server: &MockServer) -> Result<Vec<QueuedIssue>> {
     tracker_for(manifest, server)?.list_open_issues()
+}
+
+/// Answers for a team that holds only `states`.
+fn linear_team_with(states: TeamStates) -> std::io::Result<MockServer> {
+    linear_server_with_states(&[], OPEN_ISSUE, None, states)
 }
 
 /// Returns the GraphQL variables a request sent, or its raw body when it is not JSON, so an assertion shows it.
@@ -400,13 +405,8 @@ fn a_snag_is_filed_in_the_not_ready_state() {
 #[test]
 fn a_snag_is_filed_in_a_renamed_not_ready_state() {
     // Setup
-    let linear = linear_server_with_states(
-        &[],
-        OPEN_ISSUE,
-        None,
-        &[("st-todo", "Todo", "unstarted"), ("st-details", "Needs Details", "unstarted")],
-    )
-    .expect("linear mock");
+    let linear = linear_team_with(&[("st-todo", "Todo", "unstarted"), ("st-details", "Needs Details", "unstarted")])
+        .expect("linear mock");
 
     // Execute
     file_snag(&format!("{LINEAR_TEAM}not_ready_state = \"Needs Details\"\n"), &linear).expect("snag");
@@ -418,12 +418,11 @@ fn a_snag_is_filed_in_a_renamed_not_ready_state() {
 #[test]
 fn a_snag_falls_back_to_a_backlog_state_that_no_stage_uses() {
     // Setup
-    let linear = linear_server_with_states(
-        &[],
-        OPEN_ISSUE,
-        None,
-        &[("st-started", "Doing", "started"), ("st-inbox", "Inbox", "backlog"), ("st-icebox", "Icebox", "backlog")],
-    )
+    let linear = linear_team_with(&[
+        ("st-started", "Doing", "started"),
+        ("st-inbox", "Inbox", "backlog"),
+        ("st-icebox", "Icebox", "backlog"),
+    ])
     .expect("linear mock");
 
     // Execute
@@ -436,13 +435,8 @@ fn a_snag_falls_back_to_a_backlog_state_that_no_stage_uses() {
 #[test]
 fn a_snag_is_not_filed_on_a_team_with_nowhere_to_hold_it() {
     // Setup
-    let linear = linear_server_with_states(
-        &[],
-        OPEN_ISSUE,
-        None,
-        &[("st-inbox", "Inbox", "backlog"), ("st-started", "Doing", "started")],
-    )
-    .expect("linear mock");
+    let linear =
+        linear_team_with(&[("st-inbox", "Inbox", "backlog"), ("st-started", "Doing", "started")]).expect("linear mock");
 
     // Execute
     let err = file_snag(&format!("{LINEAR_TEAM}triage_state = \"Inbox\"\n"), &linear).expect_err("no state");

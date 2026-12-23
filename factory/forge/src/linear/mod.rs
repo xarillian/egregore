@@ -536,7 +536,8 @@ impl LinearAdapter {
     }
 
     /// Returns the ID of the state where a new issue waits unqueued: `not_ready`, or else a `backlog` state no stage uses.
-    fn unqueued_state_id<'a>(&self, team_key: &str, states: &'a [RawWorkflowState]) -> Result<&'a str> {
+    fn unqueued_state_id<'a>(&self, team: &'a RawTeam) -> Result<&'a str> {
+        let states = &team.states.nodes;
         let not_ready = &self.states.not_ready;
         states
             .iter()
@@ -547,7 +548,8 @@ impl LinearAdapter {
             .map(|state| state.id.as_str())
             .ok_or_else(|| {
                 Error::Tracker(format!(
-                    "Linear team `{team_key}` has no `{not_ready}` state and no spare backlog state to hold a new issue"
+                    "Linear team `{}` has no `{not_ready}` state and no spare backlog state to hold a new issue",
+                    team.key
                 ))
             })
     }
