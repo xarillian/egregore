@@ -19,10 +19,17 @@ const ONEIRONAUTICS: &str = "oneironautics";
 /// Names the commit this binary was built from, or `unknown` when its source was not a git checkout.
 const BUILD_COMMIT: &str = env!("EGREGORE_COMMIT");
 
-/// A package of this repository that is installed, and the commit its binary was built from.
+/// A package of this repository that is installed, and the commit its binary was built from, when it names one.
 struct Package {
     name: &'static str,
-    commit: String,
+    commit: Option<String>,
+}
+
+impl Package {
+    /// Returns the commit as messages name it.
+    fn built_from(&self) -> &str {
+        self.commit.as_deref().unwrap_or("unknown")
+    }
 }
 
 /// Builds the head of `main` and installs it over each installed binary that is not already that commit. Every build
@@ -47,12 +54,13 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
         }
     }
     // Cargo finds each package already built in the scratch target directory, so these calls only install.
-    for Package { name, commit } in &outdated {
+    for package @ Package { name, .. } in &outdated {
         if !install(name, &head, root, &scratch)?.success() {
             writeln!(io::stderr().lock(), "Could not install {name}; run `egregore update` again to finish.")?;
             return Ok(ExitCode::FAILURE);
         }
-        writeln!(out, "Replaced {commit} with {head} at {}.", binary.with_file_name(name).display())?;
+        let path = binary.with_file_name(name);
+        writeln!(out, "Replaced {} with {head} at {}.", package.built_from(), path.display())?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -61,11 +69,11 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
 fn outdated_packages(out: &mut impl io::Write, binary: &Path, head: &str) -> Result<Vec<Package>> {
     let mut outdated = Vec::new();
     for package in installed_packages(binary) {
-        let Package { name, commit } = &package;
-        if commit == head {
-            writeln!(out, "{name} {commit} is already at the head of main.")?;
+        let name = package.name;
+        if package.commit.as_deref() == Some(head) {
+            writeln!(out, "{name} {head} is already at the head of main.")?;
         } else {
-            writeln!(out, "Updating {name} from {commit} to {head}.")?;
+            writeln!(out, "Updating {name} from {} to {head}.", package.built_from())?;
             outdated.push(package);
         }
     }
@@ -74,7 +82,7 @@ fn outdated_packages(out: &mut impl io::Write, binary: &Path, head: &str) -> Res
 
 /// Returns `egregore`, and `oneironautics` when its binary is beside `binary`.
 fn installed_packages(binary: &Path) -> Vec<Package> {
-    let mut packages = vec![Package { name: EGREGORE, commit: BUILD_COMMIT.to_owned() }];
+    let mut packages = vec![Package { name: EGREGORE, commit: Some(BUILD_COMMIT.to_owned()) }];
     let oneironautics = binary.with_file_name(ONEIRONAUTICS);
     if oneironautics.is_file() {
         packages.push(Package { name: ONEIRONAUTICS, commit: installed_commit(&oneironautics) });
@@ -82,16 +90,15 @@ fn installed_packages(binary: &Path) -> Vec<Package> {
     packages
 }
 
-/// Returns the commit that `binary --version` names, or `unknown` when it cannot run or names none, as a build from
-/// before `oneironautics` recorded its commit does. `unknown` is never the head of `main`.
-fn installed_commit(binary: &Path) -> String {
-    let commit = match Command::new(binary).arg("--version").output() {
+/// Returns the commit that `binary --version` names, or `None` when it cannot run or names none, as a build from
+/// before `oneironautics` recorded its commit does.
+fn installed_commit(binary: &Path) -> Option<String> {
+    match Command::new(binary).arg("--version").output() {
         Ok(output) if output.status.success() => {
             version_commit(&String::from_utf8_lossy(&output.stdout)).map(str::to_owned)
         }
         Ok(_) | Err(_) => None,
-    };
-    commit.unwrap_or_else(|| "unknown".to_owned())
+    }
 }
 
 /// Returns the commit in the closing parentheses of a `--version` line.
