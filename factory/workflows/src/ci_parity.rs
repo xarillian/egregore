@@ -8,7 +8,6 @@ use egregore_contracts::error::{Error, Result};
 use serde_yaml_ng::Value;
 
 use crate::diagnose::DoctorFinding;
-use crate::pillar_dag::is_egregore_workspace;
 
 const GIT_HOOKS_DIR: &str = ".githooks";
 const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -31,6 +30,11 @@ pub fn git_hooks(repo_path: &Path) -> Result<Vec<String>> {
         .collect::<Result<Vec<String>>>()?;
     names.sort();
     Ok(names)
+}
+
+/// Returns whether `repo_path` holds the egregore workspace, the only one this self-hosting check describes.
+fn is_egregore_workspace(repo_path: &Path) -> bool {
+    repo_path.join("Cargo.toml").is_file() && repo_path.join("foundation").is_dir()
 }
 
 /// Checks that the egregore workspace's CI repeats each of `required` and runs the manifest's `guard_cmd`. Returns

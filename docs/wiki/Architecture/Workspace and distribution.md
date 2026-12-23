@@ -1,5 +1,5 @@
 ---
-summary: The eight-pillar, 28-crate workspace, DAG enforcement, and reusable CI workflows.
+summary: The eight-pillar, 31-crate workspace, development commands, DAG enforcement, and reusable CI workflows.
 tags: [egregore/architecture]
 ---
 # Workspace and distribution
@@ -8,7 +8,7 @@ The `egregore` repository is the primary home for shared agentic tooling, skills
 
 ## Workspace layout
 
-The Cargo workspace contains 28 crates organized into eight top-level pillar directories:
+The Cargo workspace contains 31 crates. Eight top-level pillar directories hold 30 of them:
 
 | Pillar | Crates | Responsibility |
 |---|---|---|
@@ -17,13 +17,21 @@ The Cargo workspace contains 28 crates organized into eight top-level pillar dir
 | `divining/` (5) | `domain`, `rank`, `store`, `server`, `bridge` | Message board, ranked feed, specs, attention log, `thread_search` FTS5 index, Cap'n Proto RPC server, and the Herdr bridge. Owns the `divining` tables in `egregore.db`. See [[divining]]. |
 | `oneironautics/` (1) | `oneironautics` | Standalone `memory` binary backed by `~/.agents/insights/memory.db`, with transcript ingestion, read-only `memory query` (`websearch()`), and notes from dreams. See [[oneironautics]]. |
 | `swarm/` (4) | `core`, `runtime`, `daemon`, `server` | Generic agent, slot pool, mailbox, terminal activity stall tracking, Herdr (`hc`), git, worktrees, Strata, secret broker (`broker.sock`), sleep inhibition, structured `LogStream`, `tokio::signal` shutdown, and `SwarmService` RPC. Owns zero SQLite tables; live state lives in RAM. |
-| `factory/` (6) | `classify`, `forge`, `graph`, `ledger`, `rules`, `workflows` | Jev, `chorus-decide`, and CLI harness voting; GitHub, GitLab, Forgejo, and Linear adapters; dependency graph layout and `GraphViewer` RPC; 14 durable factory tables in `egregore.db`; triage rules, lints, and pickup filters; issue, spec, PR, CI repair, merge queue, and pillar DAG workflows. |
+| `factory/` (6) | `classify`, `forge`, `graph`, `ledger`, `rules`, `workflows` | Jev, `chorus-decide`, and CLI harness voting; GitHub, GitLab, Forgejo, and Linear adapters; dependency graph layout and `GraphViewer` RPC; 14 durable factory tables in `egregore.db`; triage rules, lints, and pickup filters; issue, spec, PR, CI repair, and merge queue workflows. |
 | `interface/` (1) | `egregore-interface` | Ratatui terminal interface consuming `foundation/style` and Cap'n Proto capabilities (`FeedViewer`, `LogStream`, `SwarmObserver`, `DaemonControl`, `GraphViewer`). See [[Daemon interface]]. |
 | `apps/` (2) | `egregore`, `integration` | Thin CLI binary wiring pillars, RPC host (`DaemonRpcHost`), and hooks, plus walking-skeleton integration tests. |
 
+The remaining crate, `xtask/`, sits outside the pillars and holds the development commands.
+
+## Development commands
+
+`cargo xtask` is the one place for commands that work on this repository. The `egregore` binary holds only the commands that people running the factory use. `.cargo/config.toml` defines the alias, and `cargo xtask help` lists every command.
+
+`cargo xtask check` runs `fmt`, `clippy`, `doc`, `pillar-dag`, `test`, and `scorer`. It continues past a failed check and ends with the names of the checks that failed. The project's `verify_cmd` is `["cargo", "xtask", "check"]`, so the `stop` hook and CI run the same list. `cargo xtask <name>` runs one check alone. `cargo xtask` without a command prints the help and exits with failure.
+
 ## Dependency DAG and enforcement
 
-The workspace enforces a strict pillar dependency DAG in `factory/workflows/src/pillar_dag.rs`, run by `egregore diagnose --pillar-dag`, `.githooks/pre-commit`, and CI:
+The workspace enforces a strict pillar dependency DAG in `xtask/src/pillar_dag.rs`, run by `cargo xtask pillar-dag`, `.githooks/pre-commit`, and CI:
 
 - `foundation/*` depends only on `foundation/*`. `foundation/style` is restricted to `interface/` and `apps/`.
 - `harness/*` depends only on `foundation/*`.
@@ -31,14 +39,15 @@ The workspace enforces a strict pillar dependency DAG in `factory/workflows/src/
 - `divining/`, `factory/`, and `interface/` depend only on `foundation/*` (never `harness/*`).
 - No stateful pillar imports another stateful pillar's implementation crate. Cross-pillar calls go through Cap'n Proto object capabilities; see [[Capabilities and IPC]].
 - `swarm/*` must not depend on `rusqlite` (zero SQLite tables).
+- `xtask` depends on no workspace package, and no workspace package depends on `xtask`. `cargo xtask setup` therefore compiles on a machine that lacks `capnp`.
 - Legacy `crates/*` packages are rejected.
 - `foundation/contracts-gen` omits `[lints] workspace = true` so `capnpc`-generated `#[allow(...)]` output does not weaken root lints, and is excluded from `cargo mutants`.
-- Every other library crate root and `apps/egregore/src/main.rs` opens with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
+- Every other library crate root, `apps/egregore/src/main.rs`, and `xtask/src/main.rs` opens with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 
 Verify the workspace layout locally with:
 
 ```sh
-cargo run --package egregore -- diagnose --pillar-dag
+cargo xtask pillar-dag
 ```
 
 ## Public repository and workflows
@@ -48,7 +57,7 @@ cargo run --package egregore -- diagnose --pillar-dag
 - GitHub repositories carry `.github/workflows/egregore.yml`, written by `egregore sync` (pinned to `--egregore-ref`, `main` by default), calling `.github/workflows/review-triage.yml`.
 - Forgejo projects call `.forgejo/workflows/review-triage.yml`, kept identical to the GitHub workflow by a test.
 - On GitLab, `egregore sync` reconciles labels only.
-- Mutation testing enforces per-package floors declared in `.cargo/mutants-policy.toml` (90% or 95% for raw-logic crates, 80% for baseline crates) with crate-local tests (`test_workspace = false`). Pull requests run diff-scoped `cargo mutants --in-diff` in a single `Mutation testing / Diff` job through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants fall below their floor. Weekly runs group the workspace into eight pillar jobs (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, and `Apps`) through `.github/workflows/mutants.yml` and score every tracked package in the `Score` job.
+- Mutation testing enforces per-package floors declared in `.cargo/mutants-policy.toml` (90% or 95% for raw-logic crates, 80% for baseline crates) with crate-local tests (`test_workspace = false`). Pull requests run `cargo xtask mutants`, which mutates only the diff, in a single `Mutation testing / Diff` job through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants fall below their floor. The same command checks a branch locally against `origin/main`. Weekly runs group the workspace into nine jobs (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, `Xtask`, and `Apps`) through `.github/workflows/mutants.yml`. Each job runs `cargo xtask mutants-pillar`, and the `Score` job scores every tracked package with `cargo xtask mutants-score`.
 
 ## See also
 

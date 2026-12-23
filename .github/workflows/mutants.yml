@@ -28,6 +28,7 @@ jobs:
           - Swarm
           - Factory
           - Interface
+          - Xtask
           - Apps
     steps:
       - name: Checkout repository
@@ -47,18 +48,7 @@ jobs:
       - name: Run pillar mutants
         env:
           PILLAR: ${{ matrix.pillar }}
-        run: |
-          packages=$(python3 .github/scripts/score_mutants.py pillar-packages \
-            --policy .cargo/mutants-policy.toml \
-            --pillar "$PILLAR")
-          status=0
-          # Word splitting expands the `-p <crate>` arguments returned by pillar-packages.
-          # shellcheck disable=SC2086
-          cargo mutants --jobs 2 $packages || status=$?
-          case "$status" in
-            0 | 2 | 3) ;;
-            *) exit "$status" ;;
-          esac
+        run: cargo xtask mutants-pillar "$PILLAR"
 
       - name: Upload pillar results
         if: always()
@@ -84,9 +74,4 @@ jobs:
           path: pillars
 
       - name: Score workspace against policy
-        run: |
-          python3 .github/scripts/score_mutants.py score \
-            --mode weekly \
-            --policy .cargo/mutants-policy.toml \
-            --results-dir pillars \
-            --summary-file "$GITHUB_STEP_SUMMARY"
+        run: cargo xtask mutants-score pillars
