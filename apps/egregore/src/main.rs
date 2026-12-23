@@ -83,7 +83,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::issue::IssueAction,
     },
-    /// Manage pull or merge requests (open).
+    /// Manage pull or merge requests (open, merge-default).
     Pr {
         #[command(subcommand)]
         action: commands::pr::PrAction,
@@ -227,6 +227,7 @@ mod tests {
                 ".",
             ],
             &["egregore", "pr", "open", "owner/repo", "--title", "Fix", "--body-file", "body.md", "--head", "feat/x"],
+            &["egregore", "pr", "merge-default", "abc1234", "--repo-path", "."],
             &["egregore", "snag", "--kind", "repair", "--repo-path", ".", "bug"],
             &["egregore", "verify"],
             &["egregore", "hook", "list"],

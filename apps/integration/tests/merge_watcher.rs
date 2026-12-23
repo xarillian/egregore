@@ -27,7 +27,6 @@ use support::{
 };
 
 const NOW: u64 = 1_796_385_600;
-const TIP: &str = "tip-main";
 const HEAD: &str = "sha-head";
 const UPDATED_HEAD: &str = "sha-updated";
 const BRANCH: &str = "egregore/issue-7";
@@ -49,6 +48,8 @@ enum Fact {
 }
 
 struct PullRequest {
+    /// The commit `main` points at, which the daemon fetches before it hands over a conflict.
+    tip: String,
     head: String,
     body: String,
     facts: BTreeSet<Fact>,
@@ -76,6 +77,9 @@ fn land_branch_update(pr: &Shared) {
 
 /// A checkout of `acme/app` that merges by squash, with #7's branch in a managed worktree carrying #7's fingerprint.
 struct Factory {
+    /// The remote the daemon fetches `main` from, removed with the factory.
+    _origin: TempRepo,
+    tip: String,
     repo: TempRepo,
     worktree: PathBuf,
     fingerprint: Fingerprint,
@@ -97,7 +101,7 @@ impl Factory {
             ),
         )?;
         repo.write("README.md", "ok\n")?;
-        repo.init_git_with_base("main")?;
+        let tip = repo.init_git_with_base("main")?;
         repo.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
         repo.git(&["push", "--quiet", "-u", "origin", "main"])?;
         write_fake_hc(&repo.path)?;
@@ -109,6 +113,8 @@ impl Factory {
         let fingerprint = Fingerprint::mint(&repo_id, &issue, "Fix #7");
         LocalWorktreeManager.write_fingerprint(&worktree, &fingerprint)?;
         let factory = Self {
+            _origin: origin,
+            tip,
             repo,
             worktree,
             fingerprint,
@@ -123,7 +129,8 @@ impl Factory {
     /// Returns pull request #7 at `HEAD` with `facts`, its body ending with the fingerprint marker.
     fn pull_request(&self, facts: &[Fact]) -> Shared {
         let body = format!("Closes #7\n\n{}", self.fingerprint.marker());
-        Arc::new(Mutex::new(PullRequest { head: HEAD.to_owned(), body, facts: facts.iter().copied().collect() }))
+        let (tip, head, facts) = (self.tip.clone(), HEAD.to_owned(), facts.iter().copied().collect());
+        Arc::new(Mutex::new(PullRequest { tip, head, body, facts }))
     }
 
     /// Puts an agent carrying #7's fingerprint with `status` in #7's worktree, or no agent at all.
@@ -228,9 +235,9 @@ fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (200, github_main_runs(&pr).to_string()),
             ("GET", "/repos/acme/app/branches/main") => {
-                (200, serde_json::json!({ "name": "main", "commit": { "sha": TIP } }).to_string())
+                (200, serde_json::json!({ "name": "main", "commit": { "sha": pr.tip } }).to_string())
             }
-            ("GET", p) if p == format!("/repos/acme/app/compare/{TIP}...{}", pr.head) => {
+            ("GET", p) if p == format!("/repos/acme/app/compare/{}...{}", pr.tip, pr.head) => {
                 (200, serde_json::json!({ "behind_by": if pr.has(Fact::BuiltOnTip) { 0 } else { 3 } }).to_string())
             }
             ("PUT", GITHUB_MERGE) if pr.has(Fact::HeadMovesBeforeMerge) => {
@@ -422,14 +429,17 @@ fn github_ignores_a_passing_review_triage_status_the_agent_identity_posted() -> 
 
 #[test]
 fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the_new_head_shows() -> TestResult {
+    // Setup
     let factory = Factory::new("update-gh", "github")?;
     factory.set_agent(Some("idle"))?;
     let pr = factory.pull_request(&[Fact::TriagePassed]);
     let (server, forge) = github(&pr)?;
     let ledger = factory.ledger()?;
 
+    // Execute
     factory.pass(&forge, &ledger)?;
 
+    // Assert
     let expected_heads: Vec<_> = server
         .requests()
         .iter()
@@ -439,12 +449,14 @@ fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the
     assert_eq!(expected_heads, vec![Some(HEAD.to_owned())]);
     assert_eq!(writes_to(&server, GITHUB_MERGE), Vec::<String>::new());
     assert_eq!(factory.sends()?, Vec::<String>::new(), "the new head has not shown yet");
-    let brought = format!("PR 7 branch: brought main in at {TIP} [app]");
+    let brought = format!("PR 7 branch: brought main in at {} [app]", factory.tip);
     assert_eq!(count(&factory.log_messages()?, &brought), 1);
 
+    // Execute
     land_branch_update(&pr);
     factory.pass(&forge, &ledger)?;
 
+    // Assert
     let sends = factory.sends()?;
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert!(sends[0].starts_with("t7 "), "{}", sends[0]);
@@ -463,22 +475,25 @@ fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the
 
 #[test]
 fn github_hands_a_conflicting_pull_request_to_its_idle_agent_until_its_attempts_run_out() -> TestResult {
+    // Setup
     let factory = Factory::new("conflict-gh", "github")?;
     factory.set_agent(Some("idle"))?;
     let pr = factory.pull_request(&[Fact::TriagePassed, Fact::Conflicting]);
     let (server, forge) = github(&pr)?;
 
+    // Execute
     factory.pass(&forge, &factory.ledger()?)?;
 
+    // Assert
     let sends = factory.sends()?;
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert!(sends[0].starts_with("t7 "), "{}", sends[0]);
-    for fact in ["pull request #7", "conflicts with `main`", TIP, "Do not rebase or force-push"] {
+    for fact in ["pull request #7", "conflicts with `main`", &factory.tip, "Do not rebase or force-push"] {
         assert!(sends[0].contains(fact), "{fact} missing from {}", sends[0]);
     }
     assert_eq!(factory.launches()?, Vec::<String>::new());
     assert_eq!(writes_to(&server, GITHUB_UPDATE), Vec::<String>::new(), "a conflict cannot be updated");
-    let told = format!("PR 7 told: terminal t7 (conflicts with main at {TIP}, attempt 1) [app]");
+    let told = format!("PR 7 told: terminal t7 (conflicts with main at {}, attempt 1) [app]", factory.tip);
     assert_eq!(count(&factory.log_messages()?, &told), 1);
 
     factory.pass(&forge, &factory.ledger()?)?;
@@ -488,18 +503,21 @@ fn github_hands_a_conflicting_pull_request_to_its_idle_agent_until_its_attempts_
 
 #[test]
 fn github_launches_a_conflict_repair_agent_in_the_existing_checkout_when_none_runs() -> TestResult {
+    // Setup
     let factory = Factory::new("conflict-gh-launch", "github")?;
     let pr = factory.pull_request(&[Fact::TriagePassed, Fact::Conflicting]);
     let (_server, forge) = github(&pr)?;
 
+    // Execute
     factory.pass(&forge, &factory.ledger()?)?;
 
+    // Assert
     assert_eq!(factory.sends()?, Vec::<String>::new());
     let launches = factory.launches()?;
     assert_eq!(launches.len(), 1, "{launches:?}");
     for fact in [
         format!("--cwd {}", factory.worktree.display()),
-        format!("conflicts with `main` at `{TIP}`"),
+        format!("conflicts with `main` at `{}`", factory.tip),
         "Do not rebase or force-push".to_owned(),
         "<!-- egregore:agent issue-7 -->".to_owned(),
     ] {
@@ -521,15 +539,15 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
                 (200, gitlab_open_merge_requests(&pr).to_string())
             }
             ("GET", "/projects/acme%2Fapp/repository/branches/main") => {
-                (200, serde_json::json!({ "name": "main", "commit": { "id": TIP } }).to_string())
+                (200, serde_json::json!({ "name": "main", "commit": { "id": pr.tip } }).to_string())
             }
             ("GET", p)
                 if p == format!(
-                    "/projects/acme%2Fapp/repository/merge_base?refs%5B%5D={}&refs%5B%5D={TIP}",
-                    pr.head
+                    "/projects/acme%2Fapp/repository/merge_base?refs%5B%5D={}&refs%5B%5D={}",
+                    pr.head, pr.tip
                 ) =>
             {
-                (200, serde_json::json!({ "id": if pr.has(Fact::BuiltOnTip) { TIP } else { "older-main" } }).to_string())
+                (200, serde_json::json!({ "id": if pr.has(Fact::BuiltOnTip) { pr.tip.as_str() } else { "older-main" } }).to_string())
             }
             ("GET", p) if p.contains("/statuses") && p.contains(&pr.head) && pr.has(Fact::TriagePassed) => (
                 200,
@@ -641,13 +659,16 @@ fn gitlab_rebases_a_merge_request_behind_main_and_tells_its_agent_once_the_new_h
 
 #[test]
 fn gitlab_hands_a_merge_request_with_conflicts_to_its_idle_agent() -> TestResult {
+    // Setup
     let factory = Factory::new("conflict-gl", "gitlab")?;
     factory.set_agent(Some("idle"))?;
     let pr = factory.pull_request(&[Fact::Conflicting]);
     let (server, forge) = gitlab(&pr)?;
 
+    // Execute
     factory.pass(&forge, &factory.ledger()?)?;
 
+    // Assert
     let sends = factory.sends()?;
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert!(sends[0].contains("conflicts with `main`"), "{}", sends[0]);

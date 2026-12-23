@@ -1,4 +1,5 @@
-//! `egregore pr open`: runs preflight body and advisory lint checks, then opens a pull/merge request.
+//! `egregore pr open` runs preflight body and advisory lint checks, then opens a pull/merge request. `egregore pr
+//! merge-default` merges a default branch that changed guarded files, inside a servitor's sandbox.
 
 use std::fs;
 use std::io::{self, Write as _};
@@ -12,6 +13,7 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{PullRequestDraft, RepoId, WorktreeManager as _};
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::lint::LintDeps;
+use egregore_swarm_runtime::guarded_merge::{MergeOutcome, merge_default};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
 use crate::wiring::{build_forge, build_local_git, decision_model, lint_fallback};
@@ -20,6 +22,18 @@ use crate::wiring::{build_forge, build_local_git, decision_model, lint_fallback}
 pub(crate) enum PrAction {
     /// Run the `preflight` body and advisory lint checks, then open a pull request (a merge request on GitLab).
     Open(OpenArgs),
+    /// Merge the default branch into this worktree's branch without writing a guarded file, as the daemon asks a
+    /// servitor to do when its pull request conflicts.
+    MergeDefault(MergeArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct MergeArgs {
+    /// The default branch's commit to merge, as the daemon named it.
+    commit: String,
+    /// Worktree to merge into.
+    #[arg(long, default_value = ".")]
+    repo_path: PathBuf,
 }
 
 #[derive(Args)]
@@ -46,7 +60,47 @@ pub(crate) struct OpenArgs {
 pub(crate) fn handle_pr(action: PrAction) -> Result<ExitCode> {
     match action {
         PrAction::Open(args) => handle_open(args),
+        PrAction::MergeDefault(args) => handle_merge_default(&args),
     }
+}
+
+fn handle_merge_default(args: &MergeArgs) -> Result<ExitCode> {
+    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let outcome = merge_default(&args.repo_path, &config.default_branch, &args.commit)?;
+    let code = match outcome {
+        MergeOutcome::AlreadyContained | MergeOutcome::Merged => ExitCode::SUCCESS,
+        MergeOutcome::Stopped { .. } => ExitCode::FAILURE,
+    };
+    writeln!(io::stdout().lock(), "{}", describe(&outcome, &args.commit))?;
+    Ok(code)
+}
+
+/// Says how the merge ended, and what is left to do when it stopped.
+fn describe(outcome: &MergeOutcome, commit: &str) -> String {
+    let (unmerged, contested) = match outcome {
+        MergeOutcome::AlreadyContained => return format!("The branch already holds {commit}. Nothing to merge."),
+        MergeOutcome::Merged => return format!("Merged {commit} and committed the merge."),
+        MergeOutcome::Stopped { unmerged, contested } => (unmerged, contested),
+    };
+    if unmerged.is_empty() {
+        return "git stopped before committing the merge. Fix what it reported, then run `git commit`.".to_owned();
+    }
+    let mut lines = vec!["The merge stopped. Resolve these files, then run `git commit`:".to_owned()];
+    lines.extend(unmerged.iter().map(|path| format!("  {path}")));
+    if contested.is_empty() {
+        lines.push("To abort instead, run `git merge --abort`.".to_owned());
+        return lines.join("\n");
+    }
+    lines.push(
+        "These are guarded files that both sides changed, so their merged content needs an approval. Write each whole \
+         merged file outside the worktree, run this for them, and end your turn:"
+            .to_owned(),
+    );
+    let files: Vec<String> = contested.iter().map(|path| format!("--file {path} <new file> <reason>")).collect();
+    lines.push(format!("  egregore divine approval {}", files.join(" ")));
+    lines.push(format!("After the approval, run `git add {}`.", contested.join(" ")));
+    lines.push(format!("To abort instead, run `git add {}` and then `git merge --abort`.", contested.join(" ")));
+    lines.join("\n")
 }
 
 fn handle_open(args: OpenArgs) -> Result<ExitCode> {
@@ -72,4 +126,48 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     }
     writeln!(out, "Opened PR #{}: {}", opened.pull_request.number, opened.pull_request.url)?;
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_swarm_runtime::guarded_merge::MergeOutcome;
+
+    use super::describe;
+
+    fn stopped(unmerged: &[&str], contested: &[&str]) -> MergeOutcome {
+        let owned = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect();
+        MergeOutcome::Stopped { unmerged: owned(unmerged), contested: owned(contested) }
+    }
+
+    #[test]
+    fn a_stop_on_guarded_files_says_how_to_get_them_approved_and_how_to_abort() {
+        // Setup
+        let outcome = stopped(&["src/lib.rs", ".agents/egregore.toml"], &[".agents/egregore.toml"]);
+
+        // Execute
+        let text = describe(&outcome, "abc");
+
+        // Assert
+        for line in [
+            "  src/lib.rs",
+            "egregore divine approval --file .agents/egregore.toml <new file> <reason>",
+            "After the approval, run `git add .agents/egregore.toml`.",
+            "run `git add .agents/egregore.toml` and then `git merge --abort`",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_stop_on_other_files_asks_for_no_approval() {
+        // Setup
+        let outcome = stopped(&["src/lib.rs"], &[]);
+
+        // Execute
+        let text = describe(&outcome, "abc");
+
+        // Assert
+        assert!(text.contains("  src/lib.rs") && text.contains("run `git merge --abort`"), "{text}");
+        assert!(!text.contains("approval"), "{text}");
+    }
 }

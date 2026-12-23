@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork};
+use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::{LaunchIntent, MessagePurpose, SpecDenial, StackOutcome};
 use egregore_factory_rules::daemon::reconciler::{BoardMail, letter_key};
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
@@ -12,12 +13,14 @@ use egregore_factory_rules::daemon::world::{PULL_REQUEST_LABEL, PassOverlay, Wor
 use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
+use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, IssueId, JobLog, LaunchOutcome, RepoId, RunWork,
+    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, GuardedFiles, IssueId, JobLog, LaunchOutcome, RepoId,
+    RunWork,
 };
 
-use super::{Applied, Executor, Outcome, PassSummary, ProjectHandle, attempt};
+use super::{Applied, Executor, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 use crate::prompts::{
     KickoffContext, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
     assemble_kickoff_prompt, assemble_spec_prompt,
@@ -100,6 +103,8 @@ impl Executor<'_> {
                     worktree: self.fingerprint_worktree(checkout, &conflict.fingerprint)?,
                     fingerprint: &conflict.fingerprint,
                 };
+                // Before the launch, so the new sandbox mounts what this writes.
+                self.bring_before_launch(conflict, &target.worktree)?;
                 self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
                     assemble_conflict_repair_prompt(conflict, worktree, marker)
                 })?
@@ -230,9 +235,16 @@ impl Executor<'_> {
         &self,
         terminal: &str,
         purpose: &MessagePurpose,
+        snapshot: &WorldSnapshot,
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
+        if let MessagePurpose::Conflict(conflict) = purpose
+            && let Some(worktree) = checkout_of(snapshot, conflict)
+            && let GuardedFiles::NeedsNewSandbox(paths) = self.bring_guarded_files(conflict, worktree)?
+        {
+            return self.replace_sandbox(conflict, terminal, &paths, overlay);
+        }
         attempt("send message to agent", self.deps.launcher.send(terminal, &purpose.message()))?;
         if !matches!(purpose, MessagePurpose::SpecReview(_)) {
             overlay.message_terminal(terminal);
@@ -291,6 +303,48 @@ impl Executor<'_> {
             MessagePurpose::BoardMail(mail) => self.record_letters(mail, terminal)?,
         }
         Ok(Applied::Done)
+    }
+
+    /// Writes the default branch's guarded files into `worktree` before its agent merges, and logs them.
+    fn bring_guarded_files(&self, conflict: &ConflictRepair, worktree: &Path) -> Outcome<GuardedFiles> {
+        let brought =
+            self.deps.worktrees.bring_guarded_files(worktree, &conflict.default_branch, &conflict.default_tip);
+        let brought = attempt("bring guarded files", brought)?;
+        if let GuardedFiles::Brought(paths) = &brought
+            && !paths.is_empty()
+        {
+            self.log(&DaemonEvent::GuardedFilesBrought { conflict, paths })?;
+        }
+        Ok(brought)
+    }
+
+    /// Brings the guarded files into a worktree no agent runs in yet, so a sandbox there is one that should be gone.
+    fn bring_before_launch(&self, conflict: &ConflictRepair, worktree: &Path) -> Outcome<()> {
+        let GuardedFiles::NeedsNewSandbox(paths) = self.bring_guarded_files(conflict, worktree)? else {
+            return Ok(());
+        };
+        let error = Error::Validation(format!(
+            "a sandbox still runs on {} and does not mount {} read-only",
+            worktree.display(),
+            paths.join(", ")
+        ));
+        Err(Failure { call: "bring guarded files", error })
+    }
+
+    /// Closes an agent whose sandbox lacks a mount the merge needs. Nothing is recorded against the hand-over, so the
+    /// next pass launches an agent whose sandbox has it.
+    fn replace_sandbox(
+        &self,
+        conflict: &ConflictRepair,
+        terminal: &str,
+        paths: &[String],
+        overlay: &mut PassOverlay,
+    ) -> Outcome<Applied> {
+        attempt("close agent to replace its sandbox", self.deps.launcher.kill_and_remove(terminal))?;
+        self.end_run(terminal, "sandbox lacks a mount")?;
+        overlay.close_terminals(&[terminal.to_owned()]);
+        self.log(&DaemonEvent::SandboxReplaced { conflict, terminal, paths })?;
+        Ok(Applied::Deferred)
     }
 
     /// Records one effect for each letter of `mail`, so its servitor hears each once.
@@ -487,4 +541,11 @@ fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: 
         .and_then(|world| world.issues.as_ref())
         .map_or(&[][..], Vec::as_slice);
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number).marker()
+}
+
+/// Returns the checkout of the branch in `conflict`, where its agent merges.
+fn checkout_of<'a>(snapshot: &'a WorldSnapshot, conflict: &ConflictRepair) -> Option<&'a Path> {
+    let project = snapshot.projects.iter().find(|project| project.repo == conflict.repo)?;
+    let checkout = project.checkouts.as_ref()?.iter().find(|checkout| checkout.branch == conflict.head_ref)?;
+    Some(&checkout.path)
 }

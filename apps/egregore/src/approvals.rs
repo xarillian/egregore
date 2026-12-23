@@ -13,7 +13,7 @@ use egregore_divining_domain::{
 use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_swarm_runtime::sandbox::{Applied, ApprovedChange, apply_approved};
+use egregore_swarm_runtime::sandbox::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 use egregore_swarm_server::TerminalLister;
 use tokio::sync::oneshot;
 
@@ -128,7 +128,9 @@ fn write_all(worktree: &std::path::Path, files: &[RequestedFile]) -> Result<Stri
             let change = file.change.as_ref().ok_or_else(|| {
                 Error::Validation(format!("the request for `{}` carries no content. Post it again", file.path))
             })?;
-            Ok(ApprovedChange { path: &file.path, before: change.before.as_deref(), after: &change.after })
+            let after = NewContent { bytes: change.after.as_bytes(), mode: FileMode::Keep };
+            let before = change.before.as_deref().map(str::as_bytes);
+            Ok(ApprovedChange { path: &file.path, before, after: Some(after) })
         })
         .collect::<Result<Vec<_>>>()?;
     let applied = apply_approved(worktree, &changes)?;

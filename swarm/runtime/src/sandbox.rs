@@ -17,8 +17,10 @@ use egregore_contracts::guardrails::{covers, listed_patterns};
 use crate::xdg_path;
 
 mod approved;
+pub(crate) mod mounts;
 
-pub use approved::{Applied, ApprovedChange, apply_approved};
+pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
+pub(crate) use approved::{Held, read_beneath};
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -219,23 +221,35 @@ fn named_in(dir: &Path, part: &str) -> Vec<PathBuf> {
     entries(dir).into_iter().filter(|path| path.file_name().is_some_and(|name| covers(part, Path::new(name)))).collect()
 }
 
+/// Where a checkout lists the paths a servitor may not write.
+pub(crate) const GUARDRAILS: &str = ".agents/guardrails";
+
 /// Returns the paths under `worktree` that `.agents/guardrails` covers. A listed directory that does not exist yet is
 /// created, so the agent cannot create it either.
 fn guarded_paths(worktree: &Path) -> Result<Vec<PathBuf>> {
-    let listed = match fs::read_to_string(worktree.join(".agents/guardrails")) {
+    let listed = match fs::read_to_string(worktree.join(GUARDRAILS)) {
         Ok(listed) => listed,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err.into()),
     };
+    let patterns = listed_patterns(&listed);
+    for dir in patterns.iter().filter(|pattern| !pattern.contains('*')).filter_map(|pattern| pattern.strip_suffix('/'))
+    {
+        fs::create_dir_all(worktree.join(dir))?;
+    }
+    paths_named(worktree, &patterns)
+}
+
+/// Returns the paths under `worktree` that guardrail `patterns` cover: each listed directory, each listed file that
+/// exists, and each entry a wildcard matches.
+pub(crate) fn paths_named(worktree: &Path, patterns: &[&str]) -> Result<Vec<PathBuf>> {
     let mut guarded = Vec::new();
     let mut walked = Vec::new();
-    for pattern in listed_patterns(&listed) {
+    for pattern in patterns {
         if pattern.contains('*') {
-            walked.push(pattern);
+            walked.push(*pattern);
         } else if let Some(dir) = pattern.strip_suffix('/') {
-            let dir = worktree.join(dir);
-            fs::create_dir_all(&dir)?;
-            guarded.push(dir);
+            guarded.push(worktree.join(dir));
         } else if worktree.join(pattern).exists() {
             guarded.push(worktree.join(pattern));
         }

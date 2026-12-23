@@ -374,11 +374,19 @@ default_effort = \"high\"
 
     #[test]
     fn the_conflict_message_asks_for_a_merge_and_verification_on_one_line() {
+        // Setup
+        let conflict = repair(1);
+
+        // Execute
+        let message = format_conflict_message(&conflict);
+
+        // Assert
         assert_eq!(
-            format_conflict_message(&repair(1)),
-            "acme/app pull request #7 on branch `egregore/issue-7` conflicts with `main` at tip-sha. Fetch `origin`, \
-             merge `origin/main` into `egregore/issue-7`, resolve the conflicts, run the project's `verify_cmd`, and \
-             push. Do not rebase or force-push."
+            message,
+            "acme/app pull request #7 on branch `egregore/issue-7` conflicts with `main` at tip-sha. Commit your \
+             work, run `egregore pr merge-default tip-sha`, resolve the conflicts it lists, run the project's \
+             `verify_cmd`, commit the merge, and push. Do not use plain `git merge` for this. Do not rebase or \
+             force-push."
         );
     }
 }

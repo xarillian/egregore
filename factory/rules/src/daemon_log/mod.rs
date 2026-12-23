@@ -136,6 +136,17 @@ pub enum DaemonEvent<'a> {
         conflict: &'a ConflictRepair,
         terminal: &'a str,
     },
+    /// The default branch's guarded files were written into the worktree that is about to merge it.
+    GuardedFilesBrought {
+        conflict: &'a ConflictRepair,
+        paths: &'a [String],
+    },
+    /// An agent was closed because its sandbox does not mount paths the merge needs guarded.
+    SandboxReplaced {
+        conflict: &'a ConflictRepair,
+        terminal: &'a str,
+        paths: &'a [String],
+    },
     WorktreeRemoved {
         repo: &'a RepoId,
         branch: &'a str,

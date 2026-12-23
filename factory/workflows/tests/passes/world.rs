@@ -1,9 +1,9 @@
 //! A factory of two projects held in memory, over a real ledger.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_factory_ledger::SqliteLedger;
@@ -44,6 +44,7 @@ pub(crate) struct Factory {
     pub(crate) app: Project,
     other: Project,
     pub(crate) herdr: Herdr,
+    pub(crate) worktrees: Worktrees,
     pub(crate) runtime: Runtime,
     pub(crate) ledger: SqliteLedger,
     pub(crate) specs: MemorySpecStore,
@@ -55,11 +56,14 @@ impl Factory {
     /// Opens a factory whose machine config adds `machine` and whose `acme/app` manifest is `manifest`.
     pub(crate) fn new(machine: &str, manifest: &str) -> TestResult<Self> {
         let projects = "[projects.\"acme/app\"]\npath = \"/app\"\n[projects.\"acme/other\"]\npath = \"/other\"\n";
+        let herdr = Herdr::default();
+        let worktrees = Worktrees { journal: Arc::clone(&herdr.journal), ..Worktrees::default() };
         Ok(Self {
             config: DaemonConfig::parse(&format!("{HARNESS}{projects}{machine}"))?,
             app: Project::new("acme/app", manifest)?,
             other: Project::new("acme/other", "")?,
-            herdr: Herdr::default(),
+            herdr,
+            worktrees,
             runtime: Runtime::default(),
             ledger: SqliteLedger::open_in_memory()?,
             specs: MemorySpecStore::new(),
@@ -74,7 +78,7 @@ impl Factory {
 
     pub(crate) fn deps(&self) -> DaemonDeps<'_> {
         DaemonDeps {
-            worktrees: &Worktrees,
+            worktrees: &self.worktrees,
             launcher: &self.herdr,
             ledger: &self.ledger,
             runtime_state: &self.runtime,
@@ -188,6 +192,14 @@ impl Project {
             approval: Approval::None,
             unresolved_threads: false,
         });
+    }
+
+    /// Makes every open pull request conflict with `main`, its body ending with `marker`.
+    pub(crate) fn conflict_all(&self, marker: &str) {
+        for pr in lock(&self.forge.open).iter_mut() {
+            pr.mergeable = Mergeability::Conflicting;
+            pr.body = format!("{}\n\n{marker}", pr.body);
+        }
     }
 
     /// Merges every open pull request.
@@ -426,6 +438,7 @@ pub(crate) struct Herdr {
     sent: Mutex<Vec<(String, String)>>,
     listings: Mutex<usize>,
     named: Mutex<usize>,
+    journal: Journal,
 }
 
 impl Herdr {
@@ -449,6 +462,13 @@ impl Herdr {
             terminal.activity.status_since_epoch_secs = Some(rested_at);
             terminal.activity.usage_limit = Some(UsageLimit { notice: "Usage limit reached".to_owned(), resets_at });
         }
+    }
+
+    /// Returns the fingerprint of the work the agent named `agent` carries.
+    pub(crate) fn fingerprint(&self, agent: &str) -> Option<Fingerprint> {
+        let terminals = lock(&self.terminals);
+        let terminal = terminals.iter().find(|t| t.name.as_deref() == Some(agent))?;
+        Fingerprint::parse(terminal.labels.get(FINGERPRINT_LABEL)?)
     }
 
     pub(crate) fn close(&self, agent: &str) {
@@ -500,6 +520,7 @@ impl HarnessLauncher for Herdr {
         Ok(lock(&self.terminals).clone())
     }
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+        lock(&self.journal).push(format!("launch {}", spec.work.kind));
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),
             (REPO_LABEL, spec.repo.to_string()),
@@ -513,10 +534,12 @@ impl HarnessLauncher for Herdr {
         Ok(self.open(&spec.name, &spec.cwd, &spec.prompt, BTreeMap::new()))
     }
     fn send(&self, address: &str, text: &str) -> Result<()> {
+        lock(&self.journal).push(format!("send {address}"));
         lock(&self.sent).push((address.to_owned(), text.to_owned()));
         Ok(())
     }
     fn kill_and_remove(&self, address: &str) -> Result<()> {
+        lock(&self.journal).push(format!("close {address}"));
         lock(&self.terminals).retain(|terminal| terminal.address != address);
         Ok(())
     }
@@ -526,15 +549,41 @@ impl HarnessLauncher for Herdr {
     }
 }
 
+/// What was done to terminals and worktrees, in order.
+type Journal = Arc<Mutex<Vec<String>>>;
+
 /// Opens every worktree without touching the disk.
-struct Worktrees;
+#[derive(Default)]
+pub(crate) struct Worktrees {
+    journal: Journal,
+    checkouts: Mutex<Vec<Checkout>>,
+    /// What the next calls to bring guarded files answer, oldest first. With none left, nothing is brought.
+    guarded: Mutex<VecDeque<Result<GuardedFiles>>>,
+}
+
+impl Worktrees {
+    /// Lists `checkout` among the repository's checkouts from now on.
+    pub(crate) fn hold(&self, checkout: Checkout) {
+        lock(&self.checkouts).push(checkout);
+    }
+
+    /// Answers one later call to bring guarded files with `answer`.
+    pub(crate) fn answer_guarded(&self, answer: Result<GuardedFiles>) {
+        lock(&self.guarded).push_back(answer);
+    }
+
+    /// Returns and forgets the journal.
+    pub(crate) fn take_journal(&self) -> Vec<String> {
+        std::mem::take(&mut *lock(&self.journal))
+    }
+}
 
 impl WorktreeManager for Worktrees {
     fn list_managed(&self, _: &Path) -> Result<Vec<Checkout>> {
-        Ok(Vec::new())
+        Ok(lock(&self.checkouts).clone())
     }
     fn list_checkouts(&self, _: &Path) -> Result<Vec<Checkout>> {
-        Ok(Vec::new())
+        Ok(lock(&self.checkouts).clone())
     }
     fn open_or_reuse(&self, _: &Path, _: &str, slug: &str, _: &str) -> Result<PathBuf> {
         Ok(PathBuf::from("/worktrees").join(slug))
@@ -565,6 +614,10 @@ impl WorktreeManager for Worktrees {
     }
     fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
         repo_path.join("target")
+    }
+    fn bring_guarded_files(&self, worktree: &Path, _: &str, tip: &str) -> Result<GuardedFiles> {
+        lock(&self.journal).push(format!("bring {tip} into {}", worktree.display()));
+        lock(&self.guarded).pop_front().unwrap_or_else(|| Ok(GuardedFiles::Brought(Vec::new())))
     }
 }
 

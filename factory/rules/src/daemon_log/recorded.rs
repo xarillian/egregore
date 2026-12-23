@@ -308,6 +308,15 @@ impl DaemonEvent<'_> {
                 let about = format!("conflicts with {default_branch} at {default_tip}, attempt {attempt}");
                 told(&conflict.repo, conflict.pr_number, about, terminal)
             }
+            Self::GuardedFilesBrought { conflict, paths } => {
+                let ConflictRepair { default_branch, default_tip, .. } = conflict;
+                let brought = format!("brought from {default_branch} at {default_tip}");
+                pr(&conflict.repo, conflict.pr_number, "guarded files", brought, Some(paths.join(", ")))
+            }
+            Self::SandboxReplaced { conflict, terminal, paths } => {
+                let why = format!("its sandbox does not mount {} read-only", paths.join(", "));
+                pr(&conflict.repo, conflict.pr_number, "agent", format!("closed {}", agent_in(terminal)), Some(why))
+            }
             Self::CommentsMessaged { batch, terminal } => {
                 change(&batch.repo, batch_subject(batch), "told", agent_in(terminal), Some(comment_links(batch)))
             }
