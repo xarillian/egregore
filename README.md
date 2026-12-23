@@ -29,7 +29,7 @@ Supports GitHub (default), GitLab, and Linear. Triage defaults to Jev, with agen
 Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 
 ```sh
-cargo install --path crates/cli --root ~/.local
+cargo xtask install --root ~/.local
 ```
 
 Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
@@ -37,7 +37,7 @@ Agents run `egregore` commands by name from shells that read no interactive shel
 Egregore gives Claude Code agents the code intelligence plugin of each language a repository uses (see `docs/wiki/Configuration/Agent environments.md`). This repository is Rust, so a machine that runs its agents needs two things:
 
 - The `rust-analyzer-lsp@claude-plugins-official` plugin, installed in Claude Code. `claude plugin list` lists it.
-- The `rust-analyzer` binary for the toolchain in `rust-toolchain.toml`. That toolchain installs only `rustfmt` and `clippy`, so with rustup, run `rustup component add rust-analyzer` in the checkout, and again after the `channel` changes. Without the component, `rust-analyzer` exits with `Unknown binary 'rust-analyzer'`.
+- The `rust-analyzer` binary for the toolchain in `rust-toolchain.toml`. That toolchain installs only `rustfmt` and `clippy`, so run `cargo xtask setup` in the checkout, and again after the `channel` changes. It reports a `rust-analyzer` that does not work and prints the command that installs it.
 
 `egregore update` builds the head of `main` and installs it over the running binary. `egregore --version` prints the commit a binary was built from.
 
@@ -87,16 +87,25 @@ Run `egregore <command> --help` for flags.
 - `crates/runtime`: Local runtime adapters for Herdr (`hc`), Strata, git, worktrees, daemon logs, notifications, sleep inhibition, and secret scanning.
 - `crates/cli`: `egregore` binary, command parsing, and adapter wiring.
 - `crates/integration`: Walking-skeleton integration tests against local HTTP servers, temporary repositories, and SQLite.
+- `xtask/`: Development commands behind `cargo xtask`, including the pillar DAG check.
 - `skills/`: Shared agent skills.
 
 ## Development
 
+Development commands live in `cargo xtask`. Set up a new checkout first. `setup` turns on the git hooks and names each missing tool with the command that installs it:
+
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-cargo test --workspace --all-targets
-cargo run --package egregore -- diagnose
+cargo xtask setup
 ```
+
+Before you push, run the checks that CI runs:
+
+```sh
+cargo xtask                              # every check, past failures
+cargo xtask help                         # every development command, including each check by name
+cargo run --package egregore -- diagnose # machine and factory configuration
+```
+
+`cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.
 
 See [AGENTS.md](AGENTS.md) for crate boundaries and engineering rules not enforced by the checks above.
