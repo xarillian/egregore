@@ -22,7 +22,7 @@ Local dispatch and cleanup daemon. The machine config (`~/.config/egregore/confi
 
 Bare `egregore` runs the daemon in its own terminal behind the [[Daemon interface]], and keeps the daemon in standby with `DaemonPollingState::Paused` in the ledger and performs no polling or agent launches.
 
-- Running `egregore daemon run` when a live `egregore` terminal exists in Herdr (unless `--foreground` is set) sets `DaemonPollingState::Polling` in the ledger and exits 0. The standby daemon begins polling on its next standby check.
+- Running `egregore daemon run` when a live `egregore` terminal exists in Herdr (unless `--foreground` is set) sets `DaemonPollingState::Polling` in the ledger and exits 0. The standby daemon begins polling on its next standby check. A daemon that is already polling runs a pass at once, also while it [[Daemon pass#When no agent can start|waits for a usage limit to reset]].
 - Running `egregore daemon run` without a live `egregore` terminal (or with `--foreground`) sets `DaemonPollingState::Polling` and runs the polling loop in the current terminal.
 - Running `egregore daemon run --once` executes one strict pass in the foreground and exits without reading or changing the standby state.
 - Running `egregore daemon pause`, or pressing `p` in the [[Daemon interface]], sets `DaemonPollingState::Paused` in the ledger. The running daemon reads it before each step of a pass and applies nothing more once it is set. An issue triage verdict that arrives after the pause is dropped before the tracker, the ledger, or the daemon log hears it. The decision model's cost is spent, and the next pass after a resume judges the issue again. Agents already running keep working.
