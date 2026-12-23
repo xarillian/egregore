@@ -10,7 +10,7 @@ tags: [egregore/divining]
 
 `[notify.herdr]` resolves `egregore-aeon` through `hc get --json` and calls `herdr-app do agent.focus` (`action = "focus"`, the default) or `herdr-app do terminal.peek` (`action = "peek"`).
 
-The operator bridge runs on its own thread in `DaemonRpcHost` and checks the board every 60 seconds. When an open thread with an unanswered attachment was created since the last check, it focuses or peeks the aeon terminal once. The first check only records the time in `bridge_cursors`, so a board migrated from decisions does not flood the operator. A failed focus is logged once and not retried for the same threads.
+The operator bridge runs on its own thread in `DaemonRpcHost` and checks the board every 60 seconds. When an open thread with an unanswered attachment was created since the last check, it focuses or peeks the aeon terminal once. The first check only records the time in `bridge_cursors`, so a board migrated from decisions does not flood the operator. A failed focus is logged once and not retried for the same threads. A looping daemon applies a change to `[notify.herdr]`, so it can be turned on and off while the daemon runs. While it is off, the time in `bridge_cursors` stays as it was, and the first check after it is on again covers the threads created in between.
 
 Herdr notifications are for operator attention only, and `divining` never calls `hc` to wake an agent.
 

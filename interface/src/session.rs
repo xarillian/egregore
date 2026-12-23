@@ -21,7 +21,7 @@ use crate::keys::{action, wheel};
 use crate::model::{Action, Command, Model, Notice, Phase, StepState, Update};
 use crate::view::{self, Drawn, Look};
 use egregore_style::kitty;
-use egregore_style::palette::ModeChoice;
+use egregore_style::palette::{ModeChoice, Rgb};
 use egregore_style::probe::{self, Images};
 
 /// How often the interface looks for keys, mouse events, and updates.
@@ -58,6 +58,8 @@ pub struct Interface {
     terminal: DefaultTerminal,
     model: Model,
     look: Look,
+    /// The terminal's background as it answered at startup, which `ModeChoice::Auto` follows.
+    background: Option<Rgb>,
     slot_widget: Box<dyn SlotWidget>,
     frame: Frame,
     /// The composition and pane size of the image the terminal shows, so it is sent again only when one changes.
@@ -81,6 +83,7 @@ impl Interface {
             terminal,
             model: Model::new(),
             look,
+            background: probe.background,
             slot_widget: Box::new(BoardLinkWidget),
             frame: Frame::Stale,
             shown: None,
@@ -193,6 +196,9 @@ impl Interface {
     fn take_updates(&mut self, updates: &Receiver<Update>) -> Vec<Command> {
         let mut asked = Vec::new();
         while let Ok(update) = updates.try_recv() {
+            if let Update::Mode(choice) = &update {
+                self.look = self.look.in_mode(*choice, self.background);
+            }
             asked.extend(self.model.update(update));
             self.frame = Frame::Stale;
         }
