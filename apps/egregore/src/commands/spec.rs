@@ -1,6 +1,5 @@
 //! `egregore spec`: `submit`, `review`, `show`, and `pending` backed by `divining` (`egregore.db`).
 
-use std::env;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -10,22 +9,22 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 
 use egregore_contracts::time::rfc3339_utc;
-use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{AEON_TERMINAL_NAME, operator_name};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work, format_duration};
-use egregore_factory_rules::daemon_log::{LedgerLog, StructuredDaemonLog};
+use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReview, SpecReviewOutcome, SpecStore as _, StoredSpec,
 };
-use egregore_factory_workflows::spec::{SpecDesk, SpecReviewProject, pending_spec_reviews};
-use egregore_swarm_runtime::git::{commit_of, origin_url};
+use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
+use egregore_swarm_runtime::git::origin_url;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 
 use crate::OutputFormat;
 use crate::divining_adapter::DiviningSpecStore;
-use crate::issue_command::IssueCommand;
+use crate::issue_command::{IssueCommand, IssueRequest, command_log};
+use crate::rpc::agent_socket;
 use crate::wiring::{load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
 
 #[derive(Subcommand)]
@@ -253,48 +252,32 @@ struct SpecReviewView {
 
 fn submit(args: SubmitArgs) -> Result<ExitCode> {
     let SubmitArgs { issue, file, blocked, repo_path, ledger } = args;
-    at_desk(&repo_path, &issue, ledger.as_deref(), |desk, IssueCommand { root, repo, config, issue, .. }| {
-        match (file, blocked) {
-            (_, Some(reason)) => {
-                desk.block(repo, issue, &reason)?;
-                writeln!(io::stdout().lock(), "Stop here: {issue} waits for the operator.")?;
-            }
-            (Some(path), None) => {
-                let spec = fs::read_to_string(&path)?;
-                let commit = commit_of(root, &format!("origin/{}", config.default_branch))?;
-                desk.submit(repo, issue, &spec, &commit, now_epoch_secs())?;
-                writeln!(
-                    io::stdout().lock(),
-                    "Stop here: an implementing agent takes {issue} over once the spec is approved."
-                )?;
-            }
-            (None, None) => return Err(Error::Validation("pass --file <path> or --blocked <reason>".to_owned())),
-        }
-        Ok(ExitCode::SUCCESS)
-    })
+    let request = match (file, blocked) {
+        (_, Some(reason)) => IssueRequest::BlockSpec(reason),
+        (Some(path), None) => IssueRequest::SubmitSpec(fs::read_to_string(&path)?),
+        (None, None) => return Err(Error::Validation("pass --file <path> or --blocked <reason>".to_owned())),
+    };
+    let done = request.perform(&repo_path, &issue, ledger.as_deref())?;
+    writeln!(io::stdout().lock(), "{done}")?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn review(args: ReviewArgs) -> Result<ExitCode> {
     let ReviewArgs { issue, approve, revise, deny, repo_path, ledger } = args;
     let (now, by) = (now_epoch_secs(), reviewer_name());
+    let command = IssueCommand::open(&repo_path, &issue, &resolve_ledger_path(ledger.as_deref())?)?;
+    let (repo, issue) = (command.repo(), command.issue());
+    let log = command_log()?;
+    let log = StructuredDaemonLog::new(&log);
     if let Some(reason) = deny {
-        return at_desk(&repo_path, &issue, ledger.as_deref(), |desk, IssueCommand { repo, issue, .. }| {
-            let episode = desk.review_deny(repo, issue, &reason, &by, now)?;
-            writeln!(io::stdout().lock(), "Denied spec for {repo} {issue} (episode {episode}).")?;
-            Ok(ExitCode::SUCCESS)
-        });
+        let episode = command.at_spec_desk(&log, |desk| desk.review_deny(repo, issue, &reason, &by, now))?;
+        writeln!(io::stdout().lock(), "Denied spec for {repo} {issue} (episode {episode}).")?;
+        return Ok(ExitCode::SUCCESS);
     }
-    let (repo, issue, result) = at_desk(&repo_path, &issue, ledger.as_deref(), |desk, command| {
-        let IssueCommand { repo, issue, .. } = command;
-        let result = match (approve, revise) {
-            (true, None) => desk.review_approve(repo, issue, &by, now)?,
-            (false, Some(path)) => {
-                let revised = fs::read_to_string(&path)?;
-                desk.review_revise(repo, issue, &revised, &by, now)?
-            }
-            _ => return Err(Error::Validation("pass --approve, --revise <file>, or --deny <reason>".to_owned())),
-        };
-        Ok((repo.clone(), issue.clone(), result))
+    let result = command.at_spec_desk(&log, |desk| match (approve, revise) {
+        (true, None) => desk.review_approve(repo, issue, &by, now),
+        (false, Some(path)) => desk.review_revise(repo, issue, &fs::read_to_string(&path)?, &by, now),
+        _ => Err(Error::Validation("pass --approve, --revise <file>, or --deny <reason>".to_owned())),
     })?;
     let mut out = io::stdout().lock();
     let verb = match result.outcome {
@@ -319,28 +302,7 @@ fn review(args: ReviewArgs) -> Result<ExitCode> {
 
 /// Returns who runs this command: the aeon in a session the daemon launched, or else the operator.
 fn reviewer_name() -> String {
-    if env::var_os(BOARD_SOCKET_ENV).is_some_and(|socket| !socket.is_empty()) {
-        AEON_TERMINAL_NAME.to_owned()
-    } else {
-        operator_name()
-    }
-}
-
-/// Opens `issue` in the checkout at `repo_path` and runs `work` at the spec desk over it, with the ledger at `ledger`
-/// or its default path.
-fn at_desk<T>(
-    repo_path: &Path,
-    issue: &str,
-    ledger: Option<&Path>,
-    work: impl FnOnce(&SpecDesk<'_>, &IssueCommand) -> Result<T>,
-) -> Result<T> {
-    let ledger_path = resolve_ledger_path(ledger)?;
-    let command = IssueCommand::open(repo_path, issue, Some(&ledger_path))?;
-    let specs = DiviningSpecStore::open(&ledger_path)?;
-    let file_log = StructuredDaemonLog::new(&command.log);
-    let log = LedgerLog::new(&command.ledger, &file_log, now_epoch_secs());
-    let desk = SpecDesk { tracker: command.tracker.as_ref(), ledger: &command.ledger, specs: &specs, log: &log };
-    work(&desk, &command)
+    if agent_socket().is_some() { AEON_TERMINAL_NAME.to_owned() } else { operator_name() }
 }
 
 #[cfg(test)]

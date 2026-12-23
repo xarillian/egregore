@@ -306,7 +306,15 @@ fn run_foreground(
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
-    let rpc_host = DaemonRpcHost::start(&db_path, bridge.clone(), swarm_handle, graph_registry.clone(), &shared_log)?;
+    let issue_config = Live::new(daemon_cfg.clone());
+    let rpc_host = DaemonRpcHost::start(
+        &db_path,
+        issue_config.clone(),
+        bridge.clone(),
+        swarm_handle,
+        graph_registry.clone(),
+        &shared_log,
+    )?;
     startup.finish("ledger", &db_path.display().to_string())?;
     let worktrees = LocalWorktreeManager;
     let aeon_place = match face {
@@ -330,6 +338,7 @@ fn run_foreground(
         scope,
         ledger_path: ledger_path.map(Path::to_path_buf),
         credentials,
+        issue_config,
         bridge,
         strata: strata.clone(),
         interface: (face == Face::Interface).then(|| sender.clone()),

@@ -19,6 +19,7 @@ mod divining_adapter;
 mod github_token;
 mod interface;
 mod issue_command;
+mod issue_desk;
 mod live_machine;
 mod operator_bridge;
 mod projects;
