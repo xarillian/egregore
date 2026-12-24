@@ -113,8 +113,10 @@ fn event_letter(event: &ThreadEvent) -> Option<Letter> {
         ThreadEventBody::ReplyPosted(reply) => (
             format!("a reply from {}", reply.author_id),
             format!(
-                "{} replied on thread {thread}:\n\n{}\n\nReply with `egregore divine reply {thread} <text>`.",
-                reply.author_id, reply.body
+                "{} ({}) replied on thread {thread}:\n\n{}\n\nReply with `egregore divine reply {thread} <text>`.",
+                reply.author_id,
+                reply.author_role.as_str(),
+                reply.body
             ),
         ),
         ThreadEventBody::AttachmentResolved(verdict) => {
@@ -127,7 +129,12 @@ fn event_letter(event: &ThreadEvent) -> Option<Letter> {
 fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
     let choice = verdict.choice.as_ref().map_or_else(String::new, |choice| format!(", choosing \"{choice}\""));
     let note = if verdict.note.is_empty() { String::new() } else { format!("\n\n{}", verdict.note) };
-    format!("{} answered thread {thread} with {}{choice}.{note}", verdict.actor_id, verdict.verdict.as_str())
+    format!(
+        "{} ({}) answered thread {thread} with {}{choice}.{note}\n\nReply with `egregore divine reply {thread} <text>`.",
+        verdict.actor_id,
+        verdict.actor_role.as_str(),
+        verdict.verdict.as_str()
+    )
 }
 
 #[cfg(test)]
@@ -323,5 +330,24 @@ mod tests {
         let letters = specs.letters_to(SERVITOR).expect("letters");
         assert_eq!(letters.len(), 1);
         assert!(letters[0].text.contains("Said since."), "{letters:?}");
+    }
+
+    #[test]
+    fn board_letters_carry_socket_pinned_author_role_and_reply_command() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let asked = specs.with_store(|store| store.post_thread(&approval())).expect("post");
+
+        // Execute
+        reply(&specs, &asked, "xarillian", AuthorRole::Operator, "Please explain the change.");
+        rule(&specs, &asked, VerdictKind::Refuse, "Not needed.");
+
+        // Assert
+        let letters = specs.letters_to(SERVITOR).expect("letters");
+        assert_eq!(letters.len(), 2);
+        assert!(letters[0].text.contains("xarillian (operator) replied on thread thr-1:"), "{:?}", letters[0].text);
+        assert!(letters[0].text.contains("egregore divine reply thr-1 <text>"), "{:?}", letters[0].text);
+        assert!(letters[1].text.contains("(operator) answered thread thr-1 with refuse"), "{:?}", letters[1].text);
+        assert!(letters[1].text.contains("egregore divine reply thr-1 <text>"), "{:?}", letters[1].text);
     }
 }

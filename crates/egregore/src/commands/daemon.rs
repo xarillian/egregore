@@ -14,7 +14,7 @@ use std::time::Duration;
 use clap::{Args, Subcommand};
 
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
 use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig};
@@ -41,7 +41,8 @@ use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataServer};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use egregore_swarm_server::{SwarmHandle, rpc_polling_state, rpc_set_polling_state};
+use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend, rpc_polling_state, rpc_set_polling_state};
+use egregore_swarm_store::SwarmStore;
 
 use crate::commands::workspace::{focus_shown_pane, summon_aeon};
 use crate::credentials::{LocalCredentials, missing_secret, secret, secrets_file, serve_credentials};
@@ -160,7 +161,7 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
 /// daemon and the interface see the change at once. Without a daemon, it writes only the ledger, which the next daemon
 /// starts from. Returns the state before the change.
 fn set_polling_state(state: DaemonPollingState, ledger_path: Option<&Path>) -> Result<DaemonPollingState> {
-    let swarm = runtime_socket_path("swarm")?;
+    let swarm = resolve_swarm_socket_path()?;
     let answered = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let previous = rpc_polling_state(&service).await?;
         rpc_set_polling_state(&service, state, now_epoch_secs()).await?;
@@ -293,6 +294,7 @@ fn run_foreground(
     let resting = shutdown.clone();
     let slots = Live::new(daemon_cfg.clone());
     let (stop_slots, stop_state) = (slots.clone(), runtime_state.clone());
+    let persistent_backend = Arc::new(SwarmStoreBackend::new(SwarmStore::open(&db_path)?));
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub: Arc::clone(&log_hub),
@@ -308,6 +310,7 @@ fn run_foreground(
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         launch_stop: Arc::new(move |now| launch_stop(&stop_slots.current(), &stop_state, now)),
         now_epoch_secs: Arc::new(now_epoch_secs),
+        persistent: Some(persistent_backend),
     };
     let issue_config = Live::new(daemon_cfg.clone());
     let rpc_host = DaemonRpcHost::start(

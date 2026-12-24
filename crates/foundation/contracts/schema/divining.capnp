@@ -11,6 +11,7 @@ enum AuthorRole {
   factory @4;
   bridge @5;
   system @6;
+  persistent @7;
 }
 
 enum ThreadStatus {

@@ -11,6 +11,7 @@ egregore-contracts = { workspace = true }
 egregore-ipc = { workspace = true }
 egregore-swarm-core = { workspace = true }
 egregore-swarm-runtime = { workspace = true }
+egregore-swarm-store = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

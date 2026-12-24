@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 
-use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{ActivityMark, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::Result;
@@ -49,7 +49,7 @@ struct RpcOrMemorySwarmState {
 
 impl RpcOrMemorySwarmState {
     fn open() -> Self {
-        Self { socket: runtime_socket_path("swarm").ok().filter(|p| p.exists()), fallback: InMemorySwarmState::new() }
+        Self { socket: resolve_swarm_socket_path().ok().filter(|p| p.exists()), fallback: InMemorySwarmState::new() }
     }
 
     fn query<T>(&self, op: impl AsyncFnOnce(sc::swarm_service::Client) -> Result<T>) -> Option<T> {

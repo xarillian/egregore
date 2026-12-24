@@ -493,6 +493,7 @@ dependencies = [
  "egregore-swarm-daemon",
  "egregore-swarm-runtime",
  "egregore-swarm-server",
+ "egregore-swarm-store",
  "egregore-test-support",
  "jiff",
  "oneironautics",
@@ -824,6 +825,7 @@ dependencies = [
  "egregore-ipc",
  "egregore-swarm-core",
  "egregore-swarm-runtime",
+ "egregore-swarm-store",
  "tokio",
 ]
 

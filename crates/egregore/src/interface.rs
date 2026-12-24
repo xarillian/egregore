@@ -16,7 +16,7 @@ use std::time::Duration;
 use capnp::capability::Rc;
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::operator_name;
-use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::xdg::{agent_swarm_socket_path, runtime_socket_path};
 use egregore_contracts::{LogBlock, StructuredLog, divining_capnp as dc, factory_capnp as fc, swarm_capnp as sc};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, FileChange, NewEngagementEvent, NewReply, NewVerdict,
@@ -44,8 +44,8 @@ use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{
-    SwarmHandle, SwarmSnapshot, decode_log_record, rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs,
-    rpc_swarm_snapshot, spawn_swarm_uds_server,
+    AgentSwarmIdentity, SwarmHandle, SwarmSnapshot, decode_log_record, rpc_request_shutdown, rpc_set_polling_state,
+    rpc_subscribe_logs, rpc_swarm_snapshot, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
@@ -75,6 +75,7 @@ const DAY_SECS: u64 = 24 * 60 * 60;
 pub(crate) struct RpcSockets {
     pub(crate) divining: PathBuf,
     pub(crate) swarm: PathBuf,
+    pub(crate) aeon_swarm: PathBuf,
     pub(crate) factory: PathBuf,
 }
 
@@ -83,6 +84,7 @@ impl RpcSockets {
         Ok(Self {
             divining: runtime_socket_path("divining")?,
             swarm: runtime_socket_path("swarm")?,
+            aeon_swarm: agent_swarm_socket_path("aeon")?,
             factory: runtime_socket_path("factory")?,
         })
     }
@@ -231,7 +233,8 @@ impl Servers {
         graphs: GraphRegistry,
     ) -> Result<()> {
         self.0.push(spawn_divining_uds_server(&sockets.divining, divining)?);
-        self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm)?);
+        self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm.clone())?);
+        self.0.push(spawn_agent_swarm_uds_server(&sockets.aeon_swarm, swarm, AgentSwarmIdentity::aeon())?);
         self.0.push(spawn_factory_uds_server(&sockets.factory, graphs)?);
         Ok(())
     }

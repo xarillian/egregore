@@ -1,22 +1,30 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Cap'n Proto RPC server implementing `SwarmObserver`, `LogStream`, `DaemonControl`, and `SwarmControl`.
+//! Cap'n Proto RPC server implementing `SwarmObserver`, `LogStream`, `DaemonControl`, `SwarmControl`,
+//! `MailboxIngress`, `PersistentAgentControl`, and per-agent grant attenuation.
 
 mod capabilities;
 mod client;
 mod handle;
+mod persistent;
 mod wire;
 
 pub use capabilities::{
-    daemon_control_client, log_stream_client, service_client, spawn_swarm_uds_server, swarm_control_client,
-    swarm_observer_client,
+    AgentSwarmIdentity, agent_service_client, daemon_control_client, log_stream_client, service_client,
+    spawn_agent_swarm_uds_server, spawn_swarm_uds_server, swarm_control_client, swarm_observer_client,
 };
 pub use client::{
-    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown,
-    rpc_is_model_in_cooldown, rpc_polling_state, rpc_recent_logs, rpc_request_shutdown, rpc_set_polling_state,
-    rpc_subscribe_logs, rpc_swarm_snapshot,
+    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_clear_briefing, rpc_close_mailbox_item,
+    rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages, rpc_is_harness_in_cooldown,
+    rpc_is_model_in_cooldown, rpc_list_persistent_agents, rpc_polling_state, rpc_prepare_attach, rpc_recent_logs,
+    rpc_request_shutdown, rpc_set_briefing, rpc_set_polling_state, rpc_set_quiet, rpc_subscribe_logs,
+    rpc_swarm_snapshot, rpc_trigger_wake,
 };
 pub use handle::{Clock, KillHook, LaunchStopHook, PollingHook, SendHook, SwarmHandle, TerminalLister};
+pub use persistent::{
+    AttachPreparation, PersistentAgentSummary, PersistentSwarmBackend, QuietAction, RpcEnqueueOutcome,
+    RpcMailboxItemRequest, SwarmStoreBackend, WakeTriggerHook,
+};
 
 #[cfg(test)]
 mod tests {
@@ -99,6 +107,7 @@ mod tests {
             kill_terminal: None,
             launch_stop: Arc::new(|now| Ok((now < 200).then_some(200))),
             now_epoch_secs: Arc::new(move || read.load(Ordering::Relaxed)),
+            persistent: None,
         };
 
         // Execute
@@ -163,6 +172,7 @@ mod tests {
             kill_terminal: None,
             launch_stop: Arc::new(|_| Ok(None)),
             now_epoch_secs: Arc::new(|| 150),
+            persistent: None,
         };
         let received = StdRc::new(RefCell::new(Vec::new()));
         let local = LocalSet::new();
@@ -211,6 +221,126 @@ mod tests {
         assert_eq!(paused, DaemonPollingState::Paused);
         assert!(shutdown_after);
         assert_eq!(received.borrow().len(), 2);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn per_agent_swarm_socket_enforces_grants_and_pins_self_mailbox_closure() {
+        // Setup
+        let (dir, observer_sock) = temp_sock("grants");
+        let aeon_sock = dir.join("aeon.swarm.sock");
+        let store = egregore_swarm_store::SwarmStore::open_in_memory().expect("store");
+        store.ensure_agent("delvetown", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure delvetown");
+        store.ensure_agent("aeon", egregore_swarm_core::AgentLifecycle::Resident, 100).expect("ensure aeon");
+        let backend = Arc::new(super::SwarmStoreBackend::new(store));
+        let handle = SwarmHandle {
+            state: InMemorySwarmState::new(),
+            log_hub: Arc::new(LogHub::new(8)),
+            shutdown: ShutdownSignal::detached(),
+            list_terminals: Arc::new(|| Ok(Vec::new())),
+            on_polling_change: None,
+            send_terminal: None,
+            kill_terminal: None,
+            launch_stop: Arc::new(|_| Ok(None)),
+            now_epoch_secs: Arc::new(|| 500),
+            persistent: Some(backend),
+        };
+        let observer_identity = super::AgentSwarmIdentity::persistent(
+            "delvetown".to_owned(),
+            egregore_swarm_core::SwarmGrants::from_capabilities([egregore_swarm_core::SwarmCapability::Observe]),
+        );
+        let aeon_identity = super::AgentSwarmIdentity::aeon();
+        let local = LocalSet::new();
+
+        // Execute
+        let (
+            observer_snap,
+            observer_list,
+            observer_daemon_err,
+            observer_enqueue_err,
+            observer_brief_err,
+            aeon_enqueue,
+            observer_self_close,
+            observer_other_close_err,
+        ) = local
+            .run_until(async {
+                let obs_srv = super::spawn_agent_swarm_uds_server(&observer_sock, handle.clone(), observer_identity)
+                    .expect("obs");
+                let aeon_srv = super::spawn_agent_swarm_uds_server(&aeon_sock, handle, aeon_identity).expect("aeon");
+                let (obs_svc, obs_task) =
+                    connect_uds::<sc::swarm_service::Client>(&observer_sock).await.expect("connect obs");
+                let (aeon_svc, aeon_task) =
+                    connect_uds::<sc::swarm_service::Client>(&aeon_sock).await.expect("connect aeon");
+
+                let observer_snap = rpc_swarm_snapshot(&obs_svc).await;
+                let observer_list = super::rpc_list_persistent_agents(&obs_svc).await;
+                let observer_daemon_err = rpc_request_shutdown(&obs_svc).await;
+                let req = super::RpcMailboxItemRequest {
+                    agent_name: "delvetown".to_owned(),
+                    source: "sensor".to_owned(),
+                    dedupe_key: "evt-1".to_owned(),
+                    priority: egregore_swarm_core::MailboxPriority::Waking,
+                    peer_id: Some("peer-1".to_owned()),
+                    peer_role: Some(egregore_swarm_core::PeerRole::Persistent),
+                    thread_id: Some("thr-1".to_owned()),
+                    reply_channel: None,
+                    title: "Ping".to_owned(),
+                    body: "Hello".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 500,
+                };
+                let observer_enqueue_err = super::rpc_enqueue_mailbox_item(&obs_svc, &req).await;
+                let observer_brief_err =
+                    super::rpc_set_briefing(&obs_svc, "delvetown", "focus", "stay sharp", None).await;
+
+                let aeon_enqueue = super::rpc_enqueue_mailbox_item(&aeon_svc, &req).await.expect("aeon enqueue");
+                let observer_self_close = super::rpc_close_mailbox_item(
+                    &obs_svc,
+                    "",
+                    &aeon_enqueue.1,
+                    egregore_swarm_core::ItemClosure::Declined,
+                    "not relevant",
+                )
+                .await;
+                let observer_other_close_err = super::rpc_close_mailbox_item(
+                    &obs_svc,
+                    "aeon",
+                    &aeon_enqueue.1,
+                    egregore_swarm_core::ItemClosure::Abstained,
+                    "forged",
+                )
+                .await;
+
+                drop(obs_svc);
+                drop(aeon_svc);
+                obs_task.abort();
+                aeon_task.abort();
+                drop(obs_task.await);
+                drop(aeon_task.await);
+                obs_srv.shutdown().await;
+                aeon_srv.shutdown().await;
+                (
+                    observer_snap,
+                    observer_list,
+                    observer_daemon_err,
+                    observer_enqueue_err,
+                    observer_brief_err,
+                    aeon_enqueue,
+                    observer_self_close,
+                    observer_other_close_err,
+                )
+            })
+            .await;
+
+        // Assert
+        assert!(observer_snap.is_ok());
+        assert_eq!(observer_list.expect("list").len(), 2);
+        assert!(observer_daemon_err.is_err());
+        assert!(observer_enqueue_err.is_err());
+        assert!(observer_brief_err.is_err());
+        assert_eq!(aeon_enqueue.0, super::RpcEnqueueOutcome::Queued);
+        assert!(observer_self_close.is_ok());
+        assert!(observer_other_close_err.is_err());
         drop(fs::remove_dir_all(&dir));
     }
 }

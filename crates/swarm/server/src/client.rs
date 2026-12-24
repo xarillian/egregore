@@ -5,10 +5,15 @@ use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogRecord, TerminalInfo,
 };
+use egregore_swarm_core::ItemClosure;
 
+use crate::persistent::{
+    AttachPreparation, PersistentAgentSummary, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
+};
 use crate::wire::{
-    from_capnp_polling, read_activity_mark, read_agent_counts, read_cooldown, read_held_message, read_log_record,
-    read_terminal, to_capnp_polling,
+    from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_counts, read_cooldown,
+    read_held_message, read_log_record, read_persistent_summary, read_terminal, to_capnp_closure, to_capnp_polling,
+    write_mailbox_item_request,
 };
 
 /// Decoded snapshot returned by [`rpc_swarm_snapshot`].
@@ -193,4 +198,163 @@ pub async fn rpc_is_model_in_cooldown(
 /// Returns [`Error::Ipc`] on decode failure.
 pub fn decode_log_record(reader: sc::log_record::Reader<'_>) -> Result<LogRecord> {
     read_log_record(reader).map_err(|err| Error::Ipc(err.to_string()))
+}
+
+/// Enqueues a durable mailbox item via `MailboxIngress`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_enqueue_mailbox_item(
+    service: &sc::swarm_service::Client,
+    item: &RpcMailboxItemRequest,
+) -> Result<(RpcEnqueueOutcome, String)> {
+    let ingress = service.mailbox_ingress_request().send().promise.await?.get()?.get_ingress()?;
+    let mut req = ingress.enqueue_request();
+    write_mailbox_item_request(req.get().init_item(), item);
+    let resp = req.send().promise.await?;
+    let reader = resp.get()?;
+    let item_id = reader.get_item_id()?.to_string().map_err(|err| Error::Ipc(err.to_string()))?;
+    Ok((from_capnp_enqueue_outcome(reader.get_outcome()?), item_id))
+}
+
+/// Closes a mailbox item via `MailboxIngress`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_close_mailbox_item(
+    service: &sc::swarm_service::Client,
+    agent: &str,
+    item_id: &str,
+    closure: ItemClosure,
+    reason: &str,
+) -> Result<()> {
+    let ingress = service.mailbox_ingress_request().send().promise.await?.get()?.get_ingress()?;
+    let mut req = ingress.close_item_request();
+    req.get().set_agent(agent);
+    req.get().set_item_id(item_id);
+    req.get().set_closure(to_capnp_closure(closure));
+    req.get().set_reason(reason);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Lists persistent agent summaries via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_list_persistent_agents(service: &sc::swarm_service::Client) -> Result<Vec<PersistentAgentSummary>> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let resp = ctrl.list_agents_request().send().promise.await?;
+    Ok(resp.get()?.get_agents()?.iter().map(read_persistent_summary).collect::<capnp::Result<_>>()?)
+}
+
+/// Sets a keyed operator briefing via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_set_briefing(
+    service: &sc::swarm_service::Client,
+    agent: &str,
+    key: &str,
+    body: &str,
+    expires_at: Option<u64>,
+) -> Result<()> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.set_briefing_request();
+    req.get().set_agent(agent);
+    req.get().set_key(key);
+    req.get().set_body(body);
+    if let Some(exp) = expires_at {
+        req.get().set_has_expires_at(true);
+        req.get().set_expires_at(exp);
+    } else {
+        req.get().set_has_expires_at(false);
+    }
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Clears a keyed operator briefing via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_clear_briefing(service: &sc::swarm_service::Client, agent: &str, key: &str) -> Result<()> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.clear_briefing_request();
+    req.get().set_agent(agent);
+    req.get().set_key(key);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Adds or removes a peer from an agent's quiet list via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_set_quiet(
+    service: &sc::swarm_service::Client,
+    agent: &str,
+    peer_id: &str,
+    action: QuietAction,
+    reason: &str,
+) -> Result<()> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.set_quiet_request();
+    req.get().set_agent(agent);
+    req.get().set_peer_id(peer_id);
+    req.get().set_muted(action == QuietAction::Mute);
+    req.get().set_reason(reason);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Triggers an immediate manual wake via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_trigger_wake(service: &sc::swarm_service::Client, agent: &str, reason: &str) -> Result<()> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.trigger_wake_request();
+    req.get().set_agent(agent);
+    req.get().set_reason(reason);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Prepares interactive attachment to an agent via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_prepare_attach(service: &sc::swarm_service::Client, agent: &str) -> Result<AttachPreparation> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.prepare_attach_request();
+    req.get().set_agent(agent);
+    let resp = req.send().promise.await?;
+    let r = resp.get()?;
+    Ok(AttachPreparation {
+        session_id: r.get_session_id()?.to_string().map_err(|err| Error::Ipc(err.to_string()))?,
+        harness: r.get_harness()?.to_string().map_err(|err| Error::Ipc(err.to_string()))?,
+        model: r.get_model()?.to_string().map_err(|err| Error::Ipc(err.to_string()))?,
+    })
+}
+
+/// Completes interactive attachment to an agent via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_complete_attach(service: &sc::swarm_service::Client, agent: &str) -> Result<()> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.complete_attach_request();
+    req.get().set_agent(agent);
+    req.send().promise.await?;
+    Ok(())
 }

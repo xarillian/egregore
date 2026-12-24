@@ -10,11 +10,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use egregore_contracts::xdg::SWARM_SOCKET_ENV;
 use egregore_contracts::{DaemonPollingState, LogBlock, LogRecord, LogTone};
-use egregore_swarm_core::InMemorySwarmState;
+use egregore_swarm_core::{InMemorySwarmState, SwarmCapability, SwarmGrants};
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_server::{SwarmHandle, spawn_swarm_uds_server};
+use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
@@ -64,6 +65,7 @@ fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, 
                 kill_terminal: None,
                 launch_stop: Arc::new(|_| Ok(None)),
                 now_epoch_secs: Arc::new(|| 100),
+                persistent: None,
             };
             let server = match spawn_swarm_uds_server(&socket, handle) {
                 Ok(server) => server,
@@ -215,6 +217,69 @@ fn following_the_log_prints_new_lines_without_pass_boundaries_until_the_daemon_s
     assert!(published.is_some_and(|line| line.ends_with("PR 7 merged.")));
     assert_eq!(last.as_deref(), Some("The daemon stopped."));
     assert!(following.wait()?.success());
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("agent-grants")?;
+    let daemon = Daemon::new();
+    daemon.log_hub.publish(record("Agent-visible log."));
+    let agent_socket = home.join(".run/egregore/agents/watcher.swarm.sock");
+    let socket_for_thread = agent_socket.clone();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let (ready, is_ready) = mpsc::channel();
+    let shutdown = daemon.shutdown.clone();
+    let join = thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime,
+            Err(err) => return drop(ready.send(Err(err.to_string()))),
+        };
+        LocalSet::new().block_on(&runtime, async move {
+            let handle = SwarmHandle {
+                state: daemon.state,
+                log_hub: daemon.log_hub,
+                shutdown: daemon.shutdown,
+                list_terminals: Arc::new(|| Ok(Vec::new())),
+                on_polling_change: None,
+                send_terminal: None,
+                kill_terminal: None,
+                launch_stop: Arc::new(|_| Ok(None)),
+                now_epoch_secs: Arc::new(|| 100),
+                persistent: None,
+            };
+            let identity = AgentSwarmIdentity::persistent(
+                "watcher".to_owned(),
+                SwarmGrants::from_capabilities([SwarmCapability::Logs]),
+            );
+            let server = match spawn_agent_swarm_uds_server(&socket_for_thread, handle, identity) {
+                Ok(server) => server,
+                Err(err) => return drop(ready.send(Err(err.to_string()))),
+            };
+            drop(ready.send(Ok(())));
+            drop(stopped.await);
+            server.shutdown().await;
+        });
+    });
+    is_ready.recv_timeout(Duration::from_secs(10)).map_err(io::Error::other)?.map_err(io::Error::other)?;
+
+    // Execute
+    let logged = isolated::egregore(&home)
+        .env(SWARM_SOCKET_ENV, &agent_socket)
+        .args(["daemon", "log", "--limit", "1"])
+        .output()?;
+    let refused_stop =
+        isolated::egregore(&home).env(SWARM_SOCKET_ENV, &agent_socket).args(["daemon", "stop"]).output()?;
+
+    // Assert
+    assert!(logged.status.success(), "{}", String::from_utf8_lossy(&logged.stderr));
+    assert!(String::from_utf8_lossy(&logged.stdout).contains("Agent-visible log."));
+    assert!(!refused_stop.status.success(), "missing daemon_control grant must refuse daemon stop");
+    assert!(!shutdown.requested());
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
     drop(fs::remove_dir_all(&home));
     Ok(())
 }

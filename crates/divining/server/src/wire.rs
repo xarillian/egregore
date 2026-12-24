@@ -43,7 +43,7 @@ macro_rules! capnp_enum {
     };
 }
 
-capnp_enum!(to_capnp_role, from_capnp_role: AuthorRole <-> dc::AuthorRole { Servitor, Aeon, Operator, Swarm, Factory, Bridge, System });
+capnp_enum!(to_capnp_role, from_capnp_role: AuthorRole <-> dc::AuthorRole { Servitor, Aeon, Persistent, Operator, Swarm, Factory, Bridge, System });
 capnp_enum!(to_capnp_status, from_capnp_status: ThreadStatus <-> dc::ThreadStatus { Open, Resolved, Archived });
 capnp_enum!(to_capnp_urgency, from_capnp_urgency: Urgency <-> dc::Urgency { Normal, Blocking, Urgent });
 capnp_enum!(to_capnp_attachment_kind, from_capnp_attachment_kind: AttachmentKind <-> dc::AttachmentKind { FileRequest, SpecDraft, Poll, Note });

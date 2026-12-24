@@ -10,16 +10,53 @@ use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{AgentCounts, LogRecord, RepoId};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
+use egregore_swarm_core::{SwarmCapability, SwarmGrants};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
+use crate::persistent::{PersistentSwarmBackend, QuietAction};
 use crate::wire::{
-    from_capnp_polling, list_len, to_capnp_polling, write_activity_mark, write_agent_counts, write_cooldown,
-    write_held_message, write_log_record, write_terminal,
+    from_capnp_closure, from_capnp_polling, list_len, read_mailbox_item_request, to_capnp_enqueue_outcome,
+    to_capnp_polling, write_activity_mark, write_agent_counts, write_cooldown, write_held_message, write_log_record,
+    write_persistent_summary, write_terminal,
 };
+
+/// Identity and attenuated capability grant bound to a per-agent `swarm` socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSwarmIdentity {
+    pub name: String,
+    pub grants: SwarmGrants,
+}
+
+impl AgentSwarmIdentity {
+    /// Returns the code-fixed identity and grant set for the built-in `aeon` agent.
+    #[must_use]
+    pub fn aeon() -> Self {
+        Self { name: "aeon".to_owned(), grants: SwarmGrants::aeon() }
+    }
+
+    /// Returns an attenuated identity for a configured persistent agent.
+    #[must_use]
+    pub const fn persistent(name: String, grants: SwarmGrants) -> Self {
+        Self { name, grants }
+    }
+}
 
 struct SwarmServiceServer {
     handle: SwarmHandle,
+    identity: Option<AgentSwarmIdentity>,
+}
+
+impl SwarmServiceServer {
+    fn require(&self, cap: SwarmCapability) -> capnp::Result<()> {
+        let Some(identity) = &self.identity else {
+            return Ok(());
+        };
+        if identity.grants.allows(cap) {
+            return Ok(());
+        }
+        Err(capnp::Error::failed(format!("agent `{}` does not hold the `{cap}` swarm capability", identity.name)))
+    }
 }
 
 impl sc::swarm_service::Server for SwarmServiceServer {
@@ -28,6 +65,7 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::ObserverParams,
         mut results: sc::swarm_service::ObserverResults,
     ) -> capnp::Result<()> {
+        self.require(SwarmCapability::Observe)?;
         results.get().set_observer(swarm_observer_client(self.handle.clone()));
         Ok(())
     }
@@ -37,6 +75,7 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::LogStreamParams,
         mut results: sc::swarm_service::LogStreamResults,
     ) -> capnp::Result<()> {
+        self.require(SwarmCapability::Logs)?;
         results.get().set_stream(log_stream_client(self.handle.clone()));
         Ok(())
     }
@@ -46,6 +85,7 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::DaemonControlParams,
         mut results: sc::swarm_service::DaemonControlResults,
     ) -> capnp::Result<()> {
+        self.require(SwarmCapability::DaemonControl)?;
         results.get().set_control(daemon_control_client(self.handle.clone()));
         Ok(())
     }
@@ -55,7 +95,41 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::SwarmControlParams,
         mut results: sc::swarm_service::SwarmControlResults,
     ) -> capnp::Result<()> {
+        self.require(SwarmCapability::SwarmControl)?;
         results.get().set_control(swarm_control_client(self.handle.clone()));
+        Ok(())
+    }
+
+    async fn mailbox_ingress(
+        self: Rc<Self>,
+        _params: sc::swarm_service::MailboxIngressParams,
+        mut results: sc::swarm_service::MailboxIngressResults,
+    ) -> capnp::Result<()> {
+        results.get().set_ingress(capnp_rpc::new_client(MailboxIngressServer {
+            handle: self.handle.clone(),
+            identity: self.identity.clone(),
+        }));
+        Ok(())
+    }
+
+    async fn persistent_control(
+        self: Rc<Self>,
+        _params: sc::swarm_service::PersistentControlParams,
+        mut results: sc::swarm_service::PersistentControlResults,
+    ) -> capnp::Result<()> {
+        if let Some(identity) = &self.identity
+            && !identity.grants.allows(SwarmCapability::Observe)
+            && !identity.grants.allows(SwarmCapability::SwarmControl)
+        {
+            return Err(capnp::Error::failed(format!(
+                "agent `{}` does not hold `observe` or `swarm_control`",
+                identity.name
+            )));
+        }
+        results.get().set_control(capnp_rpc::new_client(PersistentAgentControlServer {
+            handle: self.handle.clone(),
+            identity: self.identity.clone(),
+        }));
         Ok(())
     }
 }
@@ -293,10 +367,215 @@ impl sc::swarm_control::Server for SwarmControlServer {
     }
 }
 
-/// Returns a [`sc::swarm_service::Client`] backed by `handle`.
+struct MailboxIngressServer {
+    handle: SwarmHandle,
+    identity: Option<AgentSwarmIdentity>,
+}
+
+impl MailboxIngressServer {
+    fn backend(&self) -> capnp::Result<Arc<dyn PersistentSwarmBackend>> {
+        self.handle
+            .persistent
+            .clone()
+            .ok_or_else(|| capnp::Error::failed("persistent agent store is not enabled".to_owned()))
+    }
+}
+
+impl sc::mailbox_ingress::Server for MailboxIngressServer {
+    async fn enqueue(
+        self: Rc<Self>,
+        params: sc::mailbox_ingress::EnqueueParams,
+        mut results: sc::mailbox_ingress::EnqueueResults,
+    ) -> capnp::Result<()> {
+        if let Some(identity) = &self.identity
+            && !identity.grants.allows(SwarmCapability::MailboxIngress)
+        {
+            return Err(capnp::Error::failed(format!(
+                "agent `{}` does not hold the `mailbox_ingress` swarm capability",
+                identity.name
+            )));
+        }
+        let backend = self.backend()?;
+        let item = read_mailbox_item_request(params.get()?.get_item()?)?;
+        let (outcome, item_id) = off_thread(move || backend.enqueue(&item)).await?;
+        let mut res = results.get();
+        res.set_outcome(to_capnp_enqueue_outcome(outcome));
+        res.set_item_id(&item_id);
+        Ok(())
+    }
+
+    async fn close_item(
+        self: Rc<Self>,
+        params: sc::mailbox_ingress::CloseItemParams,
+        _results: sc::mailbox_ingress::CloseItemResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let requested_agent = p.get_agent()?.to_str()?;
+        let target_agent = match &self.identity {
+            None => requested_agent.to_owned(),
+            Some(identity) if identity.grants.allows(SwarmCapability::SwarmControl) => {
+                if requested_agent.trim().is_empty() { identity.name.clone() } else { requested_agent.to_owned() }
+            }
+            Some(identity) => {
+                if !requested_agent.trim().is_empty() && requested_agent != identity.name {
+                    return Err(capnp::Error::failed(format!(
+                        "agent `{}` may only close its own mailbox items, not `{requested_agent}`",
+                        identity.name
+                    )));
+                }
+                identity.name.clone()
+            }
+        };
+        let backend = self.backend()?;
+        let item_id = p.get_item_id()?.to_string()?;
+        let closure = from_capnp_closure(p.get_closure()?);
+        let reason = p.get_reason()?.to_string()?;
+        let now = (self.handle.now_epoch_secs)();
+        off_thread(move || backend.close_item(&target_agent, &item_id, closure, &reason, now)).await
+    }
+}
+
+struct PersistentAgentControlServer {
+    handle: SwarmHandle,
+    identity: Option<AgentSwarmIdentity>,
+}
+
+impl PersistentAgentControlServer {
+    fn backend(&self) -> capnp::Result<Arc<dyn PersistentSwarmBackend>> {
+        self.handle
+            .persistent
+            .clone()
+            .ok_or_else(|| capnp::Error::failed("persistent agent store is not enabled".to_owned()))
+    }
+
+    fn require_control(&self) -> capnp::Result<()> {
+        let Some(identity) = &self.identity else {
+            return Ok(());
+        };
+        if identity.grants.allows(SwarmCapability::SwarmControl) {
+            return Ok(());
+        }
+        Err(capnp::Error::failed(format!(
+            "agent `{}` does not hold the `swarm_control` swarm capability",
+            identity.name
+        )))
+    }
+}
+
+impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
+    async fn list_agents(
+        self: Rc<Self>,
+        _params: sc::persistent_agent_control::ListAgentsParams,
+        mut results: sc::persistent_agent_control::ListAgentsResults,
+    ) -> capnp::Result<()> {
+        let backend = self.backend()?;
+        let now = (self.handle.now_epoch_secs)();
+        let agents = off_thread(move || backend.list_agents(now)).await?;
+        let mut out = results.get().init_agents(list_len(agents.len()));
+        for (i, summary) in (0..).zip(&agents) {
+            write_persistent_summary(out.reborrow().get(i), summary);
+        }
+        Ok(())
+    }
+
+    async fn set_briefing(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::SetBriefingParams,
+        _results: sc::persistent_agent_control::SetBriefingResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let p = params.get()?;
+        let backend = self.backend()?;
+        let agent = p.get_agent()?.to_string()?;
+        let key = p.get_key()?.to_string()?;
+        let body = p.get_body()?.to_string()?;
+        let expires_at = p.get_has_expires_at().then_some(p.get_expires_at());
+        let now = (self.handle.now_epoch_secs)();
+        off_thread(move || backend.set_briefing(&agent, &key, &body, expires_at, now)).await
+    }
+
+    async fn clear_briefing(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::ClearBriefingParams,
+        _results: sc::persistent_agent_control::ClearBriefingResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let p = params.get()?;
+        let backend = self.backend()?;
+        let agent = p.get_agent()?.to_string()?;
+        let key = p.get_key()?.to_string()?;
+        off_thread(move || backend.clear_briefing(&agent, &key)).await
+    }
+
+    async fn set_quiet(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::SetQuietParams,
+        _results: sc::persistent_agent_control::SetQuietResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let p = params.get()?;
+        let backend = self.backend()?;
+        let agent = p.get_agent()?.to_string()?;
+        let peer_id = p.get_peer_id()?.to_string()?;
+        let action = if p.get_muted() { QuietAction::Mute } else { QuietAction::Unmute };
+        let reason = p.get_reason()?.to_string()?;
+        let now = (self.handle.now_epoch_secs)();
+        off_thread(move || backend.set_quiet(&agent, &peer_id, action, &reason, now)).await
+    }
+
+    async fn trigger_wake(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::TriggerWakeParams,
+        _results: sc::persistent_agent_control::TriggerWakeResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let p = params.get()?;
+        let backend = self.backend()?;
+        let agent = p.get_agent()?.to_string()?;
+        let reason = p.get_reason()?.to_string()?;
+        off_thread(move || backend.trigger_wake(&agent, &reason)).await
+    }
+
+    async fn prepare_attach(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::PrepareAttachParams,
+        mut results: sc::persistent_agent_control::PrepareAttachResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let backend = self.backend()?;
+        let agent = params.get()?.get_agent()?.to_string()?;
+        let now = (self.handle.now_epoch_secs)();
+        let prep = off_thread(move || backend.prepare_attach(&agent, now)).await?;
+        let mut res = results.get();
+        res.set_session_id(&prep.session_id);
+        res.set_harness(&prep.harness);
+        res.set_model(&prep.model);
+        Ok(())
+    }
+
+    async fn complete_attach(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::CompleteAttachParams,
+        _results: sc::persistent_agent_control::CompleteAttachResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let backend = self.backend()?;
+        let agent = params.get()?.get_agent()?.to_string()?;
+        let now = (self.handle.now_epoch_secs)();
+        off_thread(move || backend.complete_attach(&agent, now)).await
+    }
+}
+
+/// Returns an unrestricted [`sc::swarm_service::Client`] backed by `handle`.
 #[must_use]
 pub fn service_client(handle: SwarmHandle) -> sc::swarm_service::Client {
-    capnp_rpc::new_client(SwarmServiceServer { handle })
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: None })
+}
+
+/// Returns a per-agent attenuated [`sc::swarm_service::Client`] enforcing `identity.grants`.
+#[must_use]
+pub fn agent_service_client(handle: SwarmHandle, identity: AgentSwarmIdentity) -> sc::swarm_service::Client {
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: Some(identity) })
 }
 
 /// Returns a [`sc::swarm_observer::Client`] backed by `handle`.
@@ -331,6 +610,20 @@ pub fn swarm_control_client(handle: SwarmHandle) -> sc::swarm_control::Client {
 pub fn spawn_swarm_uds_server(socket_path: &Path, handle: SwarmHandle) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
     Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
+}
+
+/// Spawns a per-agent attenuated UDS Cap'n Proto RPC server enforcing `identity.grants`.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::error::Error::Io`] or [`egregore_contracts::error::Error::Ipc`] if binding fails.
+pub fn spawn_agent_swarm_uds_server(
+    socket_path: &Path,
+    handle: SwarmHandle,
+    identity: AgentSwarmIdentity,
+) -> Result<UdsServerHandle> {
+    let listener = PrivateUnixListener::bind(socket_path)?;
+    Ok(spawn_uds_server(listener, move |_peer| agent_service_client(handle.clone(), identity.clone()).client))
 }
 
 /// Runs an `hc` hook on the blocking pool, so a slow Herdr call does not stall every other RPC on this thread.
