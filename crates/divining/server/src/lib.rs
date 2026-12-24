@@ -801,7 +801,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn divining_sock_pins_operator_provenance_and_persistent_socket_pins_persistent_role() {
+    async fn divining_sock_pins_operator_provenance_and_archon_socket_pins_archon_role() {
         // Setup
         let dir = temp_socket_dir("div-provenance");
         let op_sock = dir.join("divining.sock");
@@ -816,7 +816,7 @@ mod tests {
                 let agent_srv = spawn_agent_uds_server(
                     &agent_sock,
                     handle,
-                    BoardIdentity::persistent("delvetown".to_owned(), VerdictPermission::Denied),
+                    BoardIdentity::archon("delvetown".to_owned(), VerdictPermission::Denied),
                     None,
                 )
                 .expect("agent server");
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!((op_reply.author_id.as_str(), op_reply.author_role), (expected_op.as_str(), AuthorRole::Operator));
         assert_eq!(
             (agent_thread.summary.author_id.as_str(), agent_thread.summary.author_role),
-            ("delvetown", AuthorRole::Persistent)
+            ("delvetown", AuthorRole::Archon)
         );
         assert!(agent_verdict_err.is_err());
         drop(fs::remove_dir_all(&dir));

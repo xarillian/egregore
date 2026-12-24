@@ -143,7 +143,7 @@ fn sessions_running(event: HookEvent) -> String {
     let roles: Vec<&str> = Role::ALL
         .iter()
         .filter(|role| {
-            let profile = if role.is_persistent() { HookProfile::PersistentAgent } else { HookProfile::TaskBranch };
+            let profile = if role.is_archon() { HookProfile::Archon } else { HookProfile::TaskBranch };
             hook_events(profile).contains(&event)
         })
         .map(Role::as_str)

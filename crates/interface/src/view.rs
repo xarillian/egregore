@@ -185,8 +185,8 @@ pub(crate) fn draw(
             unread_posts: model.unread(),
             working_agents: model.agents.working,
             waiting_agents: model.agents.waiting,
-            persistent_active: model.agents.persistent_active,
-            persistent_total: model.agents.persistent_total,
+            archons_active: model.agents.archons_active,
+            archons_total: model.agents.archons_total,
             aeon: &model.agents.aeon,
             mode: look.mode,
         };
@@ -1521,8 +1521,8 @@ mod tests {
             unread_posts,
             working_agents: 0,
             waiting_agents: 0,
-            persistent_active: 0,
-            persistent_total: 0,
+            archons_active: 0,
+            archons_total: 0,
             aeon: "aeon",
             mode: Mode::Day,
         };
@@ -1540,31 +1540,30 @@ mod tests {
     }
 
     #[test]
-    fn the_board_widget_shows_persistent_agent_counts_only_when_registered() {
+    fn the_board_widget_shows_archon_counts_only_when_registered() {
         // Setup
         let area = Rect::new(0, 0, 50, 4);
-        let with_persistent = crate::board::SlotContext {
+        let with_archons = crate::board::SlotContext {
             unread_posts: 0,
             working_agents: 1,
             waiting_agents: 0,
-            persistent_active: 1,
-            persistent_total: 2,
+            archons_active: 1,
+            archons_total: 2,
             aeon: "aeon",
             mode: Mode::Day,
         };
-        let without_persistent =
-            crate::board::SlotContext { persistent_active: 0, persistent_total: 0, ..with_persistent };
+        let without_archons = crate::board::SlotContext { archons_active: 0, archons_total: 0, ..with_archons };
         let (mut shown, mut hidden) = (Buffer::empty(area), Buffer::empty(area));
 
         // Execute
-        crate::board::SlotWidget::render(&BoardLinkWidget, area, &with_persistent, &mut shown);
-        crate::board::SlotWidget::render(&BoardLinkWidget, area, &without_persistent, &mut hidden);
+        crate::board::SlotWidget::render(&BoardLinkWidget, area, &with_archons, &mut shown);
+        crate::board::SlotWidget::render(&BoardLinkWidget, area, &without_archons, &mut hidden);
 
         // Assert
         let shown_text = text(&shown);
         let hidden_text = text(&hidden);
-        assert!(shown_text.contains("1/2 persistent"), "{shown_text}");
-        assert!(!hidden_text.contains("persistent"), "{hidden_text}");
+        assert!(shown_text.contains("1/2 archons"), "{shown_text}");
+        assert!(!hidden_text.contains("archons"), "{hidden_text}");
     }
 
     #[test]

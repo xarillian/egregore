@@ -1,4 +1,4 @@
-//! Machine-level configuration for `[persistent_agents.<name>]` tables in `~/.config/egregore/config.toml`.
+//! Machine-level configuration for `[archons.<name>]` (long-lived persistent agents) in `~/.config/egregore/config.toml`.
 
 use std::path::PathBuf;
 
@@ -8,13 +8,12 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 use crate::keyed::Keyed;
 
-const RESERVED_PERSISTENT_NAMES: [&str; 7] =
-    ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
+const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
 
-/// Execution lifecycle for a persistent agent.
+/// Execution lifecycle for an archon (a long-lived persistent agent).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum PersistentLifecycleConfig {
+pub enum ArchonLifecycleConfig {
     /// Long-lived interactive pane kept alive in Herdr.
     Resident,
     /// Daemon-owned stdio worker started on demand, held warm for `idle_ttl_secs`, and hibernated when idle.
@@ -22,16 +21,16 @@ pub enum PersistentLifecycleConfig {
     OnDemand,
 }
 
-/// Isolation profile applied when launching a persistent agent.
+/// Isolation profile applied when launching an archon.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxProfileConfig {
-    /// Gives the agent a dedicated writable workspace directory under `$XDG_STATE_HOME/egregore/agents/<name>/`.
-    AgentWorkspace,
-    /// Runs the agent with a read-only filesystem and ephemeral `/tmp`.
+    /// Gives the archon a dedicated writable workspace directory under `$XDG_STATE_HOME/egregore/archons/<name>/`.
+    Workspace,
+    /// Runs the archon with a read-only filesystem and ephemeral `/tmp`.
     #[default]
     ReadOnly,
-    /// Runs the agent with normal user permissions outside `bwrap`.
+    /// Runs the archon with normal user permissions outside `bwrap`.
     Unsandboxed,
 }
 
@@ -50,19 +49,19 @@ pub enum NetworkPolicyConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SwarmCapabilityConfig {
-    /// Read live snapshots and persistent-agent status summaries.
+    /// Read live snapshots and archon status summaries.
     Observe,
     /// Read recent and live daemon log records.
     Logs,
     /// Pause, resume, and request shutdown of the daemon.
     DaemonControl,
-    /// Send messages to terminals, manage briefings and quiet lists, trigger wakes, and attach.
+    /// Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.
     SwarmControl,
-    /// Enqueue items into persistent-agent mailboxes.
+    /// Enqueue items into archon mailboxes.
     MailboxIngress,
 }
 
-/// Factory state transitions a persistent agent can subscribe to via `[persistent_agents.<name>.watch_factory]`.
+/// Factory state transitions an archon can subscribe to via `[archons.<name>.watch.factory]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FactoryWatchEventConfig {
@@ -76,18 +75,18 @@ pub enum FactoryWatchEventConfig {
     RunEnded,
 }
 
-/// Mailbox priority used for factory notifications delivered to a persistent agent.
+/// Mailbox priority used for factory notifications delivered to an archon.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FactoryWatchPriorityConfig {
-    /// Wakes the agent under its normal settle policy.
+    /// Wakes the archon under its normal settle policy.
     #[default]
     Waking,
-    /// Piggybacks onto the agent's next scheduled, alarm, or waking turn.
+    /// Piggybacks onto the archon's next scheduled, alarm, or waking turn.
     Passive,
 }
 
-/// Subscription settings under `[persistent_agents.<name>.watch_factory]`.
+/// Subscription settings under `[archons.<name>.watch.factory]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryWatchConfig {
@@ -112,10 +111,18 @@ impl Default for FactoryWatchConfig {
     }
 }
 
-/// Typed wake schedule under `[persistent_agents.<name>.schedule]`.
+/// Event-source subscriptions under `[archons.<name>.watch]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PersistentScheduleConfig {
+pub struct ArchonWatchConfig {
+    /// Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`).
+    pub factory: Option<FactoryWatchConfig>,
+}
+
+/// Typed wake schedule under `[archons.<name>.schedule]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArchonScheduleConfig {
     /// Fixed interval in minutes between scheduled practice wakes.
     pub every_minutes: Option<u32>,
     /// Local wall-clock hours (0 to 23) when a scheduled wake fires each day.
@@ -123,10 +130,10 @@ pub struct PersistentScheduleConfig {
     pub daily_hours: Vec<u8>,
 }
 
-/// Coalescing, pairwise pacing, retry, and silent-run reoffer settings under `[persistent_agents.<name>.wake]`.
+/// Coalescing, pairwise pacing, retry, and silent-run reoffer settings under `[archons.<name>.wake]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PersistentWakeConfig {
+pub struct ArchonWakeConfig {
     /// Seconds to coalesce incoming non-operator bursts before waking the agent.
     #[serde(default = "default_settle_secs")]
     pub settle_secs: u64,
@@ -153,7 +160,7 @@ pub struct PersistentWakeConfig {
     pub max_reoffers_per_day: u32,
 }
 
-impl Default for PersistentWakeConfig {
+impl Default for ArchonWakeConfig {
     fn default() -> Self {
         Self {
             settle_secs: default_settle_secs(),
@@ -168,10 +175,10 @@ impl Default for PersistentWakeConfig {
     }
 }
 
-/// Per-agent wake, write, turn duration, and spend limits under `[persistent_agents.<name>.budget]`.
+/// Per-archon wake, write, turn duration, and spend limits under `[archons.<name>.budget]`.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PersistentBudgetConfig {
+pub struct ArchonBudgetConfig {
     /// Maximum wakes permitted per UTC day before holding further wakes.
     #[serde(default = "default_max_wakes_per_day")]
     pub max_wakes_per_day: u32,
@@ -185,9 +192,9 @@ pub struct PersistentBudgetConfig {
     pub max_budget_usd: Option<f64>,
 }
 
-impl Eq for PersistentBudgetConfig {}
+impl Eq for ArchonBudgetConfig {}
 
-impl Default for PersistentBudgetConfig {
+impl Default for ArchonBudgetConfig {
     fn default() -> Self {
         Self {
             max_wakes_per_day: default_max_wakes_per_day(),
@@ -198,14 +205,17 @@ impl Default for PersistentBudgetConfig {
     }
 }
 
-/// Fields under one `[persistent_agents.<name>]` table in `~/.config/egregore/config.toml`.
+/// Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.
+///
+/// An archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).
+/// `aeon` is the built-in resident archon configured under `[aeon]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PersistentAgentFields {
+pub(crate) struct ArchonFields {
     /// Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.
     #[serde(default)]
-    lifecycle: PersistentLifecycleConfig,
-    /// Filesystem isolation profile for the agent process. Defaults to `read_only`.
+    lifecycle: ArchonLifecycleConfig,
+    /// Filesystem isolation profile for the archon process. Defaults to `read_only`.
     #[serde(default)]
     sandbox: SandboxProfileConfig,
     /// Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.
@@ -214,23 +224,24 @@ pub(crate) struct PersistentAgentFields {
     /// Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.
     #[serde(default)]
     effort: String,
-    /// Optional path to a markdown file supplying the agent's standing system prompt.
+    /// Optional path to a markdown file supplying the archon's standing system prompt.
     prompt_file: Option<PathBuf>,
     /// Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.
     #[serde(default)]
     read_only_paths: Vec<PathBuf>,
-    /// Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`).
-    watch_factory: Option<FactoryWatchConfig>,
+    /// Optional event-source subscriptions (for example `[archons.<name>.watch.factory]`).
+    #[serde(default)]
+    watch: ArchonWatchConfig,
     /// Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).
     #[serde(default = "default_idle_ttl_secs")]
     idle_ttl_secs: u64,
-    /// Context token threshold at which the wake envelope asks the agent to prepare a handoff note.
+    /// Context token threshold at which the wake envelope asks the archon to prepare a handoff note.
     #[serde(default = "default_handoff_warn_tokens")]
     handoff_warn_tokens: u64,
     /// Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session.
     #[serde(default = "default_handoff_max_tokens")]
     handoff_max_tokens: u64,
-    /// Swarm RPC capabilities granted on this agent's attenuated `EGREGORE_SWARM_SOCKET`.
+    /// Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`.
     #[serde(default)]
     swarm_grants: Vec<SwarmCapabilityConfig>,
     /// Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`).
@@ -240,26 +251,26 @@ pub(crate) struct PersistentAgentFields {
     /// Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`).
     cpu_quota: Option<String>,
     /// Optional typed wake schedule (`every_minutes`, `daily_hours`, or both).
-    schedule: Option<PersistentScheduleConfig>,
+    schedule: Option<ArchonScheduleConfig>,
     /// Coalescing, pairwise pacing, retry, and silent-run reoffer rules.
     #[serde(default)]
-    wake: PersistentWakeConfig,
+    wake: ArchonWakeConfig,
     /// Wake, outbound write, turn duration, and optional spend caps.
     #[serde(default)]
-    budget: PersistentBudgetConfig,
+    budget: ArchonBudgetConfig,
 }
 
-/// Configured persistent agent parsed from `[persistent_agents.<name>]`.
+/// Configured archon (long-lived persistent agent) parsed from `[archons.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PersistentAgentConfig {
+pub struct ArchonConfig {
     pub name: String,
-    pub lifecycle: PersistentLifecycleConfig,
+    pub lifecycle: ArchonLifecycleConfig,
     pub sandbox: SandboxProfileConfig,
     pub network: NetworkPolicyConfig,
     pub effort: String,
     pub prompt_file: Option<PathBuf>,
     pub read_only_paths: Vec<PathBuf>,
-    pub watch_factory: Option<FactoryWatchConfig>,
+    pub watch: ArchonWatchConfig,
     pub idle_ttl_secs: u64,
     pub handoff_warn_tokens: u64,
     pub handoff_max_tokens: u64,
@@ -267,15 +278,15 @@ pub struct PersistentAgentConfig {
     pub memory_max: Option<String>,
     pub tasks_max: Option<u32>,
     pub cpu_quota: Option<String>,
-    pub schedule: Option<PersistentScheduleConfig>,
-    pub wake: PersistentWakeConfig,
-    pub budget: PersistentBudgetConfig,
+    pub schedule: Option<ArchonScheduleConfig>,
+    pub wake: ArchonWakeConfig,
+    pub budget: ArchonBudgetConfig,
 }
 
-impl Keyed for PersistentAgentConfig {
-    type Fields = PersistentAgentFields;
+impl Keyed for ArchonConfig {
+    type Fields = ArchonFields;
 
-    fn from_keyed(name: String, fields: PersistentAgentFields) -> Self {
+    fn from_keyed(name: String, fields: ArchonFields) -> Self {
         Self {
             name,
             lifecycle: fields.lifecycle,
@@ -284,7 +295,7 @@ impl Keyed for PersistentAgentConfig {
             effort: fields.effort,
             prompt_file: fields.prompt_file,
             read_only_paths: fields.read_only_paths,
-            watch_factory: fields.watch_factory,
+            watch: fields.watch,
             idle_ttl_secs: fields.idle_ttl_secs,
             handoff_warn_tokens: fields.handoff_warn_tokens,
             handoff_max_tokens: fields.handoff_max_tokens,
@@ -299,61 +310,61 @@ impl Keyed for PersistentAgentConfig {
     }
 }
 
-impl PersistentAgentConfig {
-    /// Validates agent naming, token thresholds, schedules, wake windows, and budget bounds.
+impl ArchonConfig {
+    /// Validates archon naming, token thresholds, schedules, wake windows, and budget bounds.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] if any invariant fails.
     pub fn validate(&self) -> Result<()> {
-        validate_custom_persistent_name(&self.name)?;
-        if self.lifecycle == PersistentLifecycleConfig::Resident {
+        validate_custom_archon_name(&self.name)?;
+        if self.lifecycle == ArchonLifecycleConfig::Resident {
             return Err(Error::Config(format!(
-                "[persistent_agents.{}] lifecycle = \"resident\" is reserved for the built-in [aeon]; configured persistent agents must use lifecycle = \"on_demand\"",
+                "[archons.{}] lifecycle = \"resident\" is reserved for the built-in [aeon]; configured archons must use lifecycle = \"on_demand\"",
                 self.name
             )));
         }
         if self.handoff_warn_tokens >= self.handoff_max_tokens {
             return Err(Error::Config(format!(
-                "[persistent_agents.{}] handoff_warn_tokens ({}) must be less than handoff_max_tokens ({})",
+                "[archons.{}] handoff_warn_tokens ({}) must be less than handoff_max_tokens ({})",
                 self.name, self.handoff_warn_tokens, self.handoff_max_tokens
             )));
         }
         if self.wake.settle_secs > self.wake.max_wait_secs {
             return Err(Error::Config(format!(
-                "[persistent_agents.{}.wake] settle_secs ({}) must not exceed max_wait_secs ({})",
+                "[archons.{}.wake] settle_secs ({}) must not exceed max_wait_secs ({})",
                 self.name, self.wake.settle_secs, self.wake.max_wait_secs
             )));
         }
         if self.wake.reoffer_after_secs > self.wake.reoffer_window_secs {
             return Err(Error::Config(format!(
-                "[persistent_agents.{}.wake] reoffer_after_secs ({}) must not exceed reoffer_window_secs ({})",
+                "[archons.{}.wake] reoffer_after_secs ({}) must not exceed reoffer_window_secs ({})",
                 self.name, self.wake.reoffer_after_secs, self.wake.reoffer_window_secs
             )));
         }
         if let Some(schedule) = &self.schedule {
             if schedule.every_minutes.is_none() && schedule.daily_hours.is_empty() {
                 return Err(Error::Config(format!(
-                    "[persistent_agents.{}.schedule] must set every_minutes or daily_hours",
+                    "[archons.{}.schedule] must set every_minutes or daily_hours",
                     self.name
                 )));
             }
             if schedule.every_minutes == Some(0) {
                 return Err(Error::Config(format!(
-                    "[persistent_agents.{}.schedule] every_minutes must be greater than zero",
+                    "[archons.{}.schedule] every_minutes must be greater than zero",
                     self.name
                 )));
             }
             if let Some(&bad_hour) = schedule.daily_hours.iter().find(|&&hour| hour > 23) {
                 return Err(Error::Config(format!(
-                    "[persistent_agents.{}.schedule] daily_hours entry {bad_hour} must be in 0..=23",
+                    "[archons.{}.schedule] daily_hours entry {bad_hour} must be in 0..=23",
                     self.name
                 )));
             }
         }
         if self.budget.max_turn_secs == 0 {
             return Err(Error::Config(format!(
-                "[persistent_agents.{}.budget] max_turn_secs must be greater than zero",
+                "[archons.{}.budget] max_turn_secs must be greater than zero",
                 self.name
             )));
         }
@@ -361,7 +372,7 @@ impl PersistentAgentConfig {
             && (!usd.is_finite() || usd <= 0.0)
         {
             return Err(Error::Config(format!(
-                "[persistent_agents.{}.budget] max_budget_usd must be a finite positive number",
+                "[archons.{}.budget] max_budget_usd must be a finite positive number",
                 self.name
             )));
         }
@@ -369,29 +380,26 @@ impl PersistentAgentConfig {
             let raw = path.to_string_lossy();
             if raw.trim().is_empty() {
                 return Err(Error::Config(format!(
-                    "[persistent_agents.{}] read_only_paths entries must not be empty",
+                    "[archons.{}] read_only_paths entries must not be empty",
                     self.name
                 )));
             }
             if !path.is_absolute() && !raw.starts_with("~/") {
                 return Err(Error::Config(format!(
-                    "[persistent_agents.{}] read_only_paths entry `{raw}` must be absolute or start with `~/`",
+                    "[archons.{}] read_only_paths entry `{raw}` must be absolute or start with `~/`",
                     self.name
                 )));
             }
         }
-        if let Some(watch) = &self.watch_factory {
+        if let Some(watch) = &self.watch.factory {
             if watch.events.is_empty() {
-                return Err(Error::Config(format!(
-                    "[persistent_agents.{}.watch_factory] events must not be empty",
-                    self.name
-                )));
+                return Err(Error::Config(format!("[archons.{}.watch.factory] events must not be empty", self.name)));
             }
             for repo in &watch.repos {
                 let parts: Vec<&str> = repo.split('/').collect();
                 if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
                     return Err(Error::Config(format!(
-                        "[persistent_agents.{}.watch_factory] repo `{repo}` must be in `owner/repo` form",
+                        "[archons.{}.watch.factory] repo `{repo}` must be in `owner/repo` form",
                         self.name
                     )));
                 }
@@ -401,32 +409,30 @@ impl PersistentAgentConfig {
     }
 }
 
-/// Checks that `name` is a valid non-reserved custom persistent agent name (`[a-z0-9][a-z0-9_-]{0,31}`).
+/// Checks that `name` is a valid non-reserved custom archon name (`[a-z0-9][a-z0-9_-]{0,31}`).
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
-pub fn validate_custom_persistent_name(name: &str) -> Result<()> {
+pub fn validate_custom_archon_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 32 {
-        return Err(Error::Config(format!("persistent agent name `{name}` must be 1 to 32 characters long")));
+        return Err(Error::Config(format!("archon name `{name}` must be 1 to 32 characters long")));
     }
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
-        return Err(Error::Config("persistent agent name must not be empty".to_owned()));
+        return Err(Error::Config("archon name must not be empty".to_owned()));
     };
     if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return Err(Error::Config(format!(
-            "persistent agent name `{name}` must start with an ASCII lowercase letter or digit"
-        )));
+        return Err(Error::Config(format!("archon name `{name}` must start with an ASCII lowercase letter or digit")));
     }
     if !chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-') {
         return Err(Error::Config(format!(
-            "persistent agent name `{name}` may contain only lowercase ASCII letters, digits, `_`, and `-`"
+            "archon name `{name}` may contain only lowercase ASCII letters, digits, `_`, and `-`"
         )));
     }
-    if RESERVED_PERSISTENT_NAMES.contains(&name) {
+    if RESERVED_ARCHON_NAMES.contains(&name) {
         return Err(Error::Config(format!(
-            "persistent agent name `{name}` is reserved (configure the built-in aeon under `[aeon]`)"
+            "archon name `{name}` is reserved (configure the built-in aeon under `[aeon]`)"
         )));
     }
     Ok(())
@@ -497,38 +503,38 @@ mod tests {
     use crate::machine::DaemonConfig;
 
     use super::{
-        FactoryWatchEventConfig, FactoryWatchPriorityConfig, NetworkPolicyConfig, PersistentLifecycleConfig,
+        ArchonLifecycleConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig, NetworkPolicyConfig,
         SandboxProfileConfig, SwarmCapabilityConfig,
     };
 
     #[test]
-    fn persistent_agent_table_parses_defaults_and_nested_sections() {
+    fn archon_table_parses_defaults_and_nested_sections() {
         // Setup
         let toml = r#"
 [harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 1
 
-[persistent_agents.herald]
+[archons.herald]
 lifecycle = "on_demand"
-sandbox = "agent_workspace"
+sandbox = "workspace"
 network = "host"
 effort = "medium"
 read_only_paths = ["~/dev/projects/egregore"]
 swarm_grants = ["observe", "mailbox_ingress"]
 
-[persistent_agents.herald.watch_factory]
+[archons.herald.watch.factory]
 repos = ["xarillian/egregore"]
 
-[persistent_agents.herald.schedule]
+[archons.herald.schedule]
 every_minutes = 60
 daily_hours = [8, 20]
 
-[persistent_agents.herald.wake]
+[archons.herald.wake]
 settle_secs = 120
 max_wait_secs = 600
 
-[persistent_agents.herald.budget]
+[archons.herald.budget]
 max_wakes_per_day = 24
 max_budget_usd = 2.5
 
@@ -544,18 +550,18 @@ no_context = true
 "#;
 
         // Execute
-        let cfg = DaemonConfig::parse(toml).expect("valid persistent agent config");
+        let cfg = DaemonConfig::parse(toml).expect("valid archon config");
 
         // Assert
-        assert_eq!(cfg.persistent_agents.len(), 1);
-        let herald = &cfg.persistent_agents[0];
+        assert_eq!(cfg.archons.len(), 1);
+        let herald = &cfg.archons[0];
         assert_eq!(herald.name, "herald");
-        assert_eq!(herald.lifecycle, PersistentLifecycleConfig::OnDemand);
-        assert_eq!(herald.sandbox, SandboxProfileConfig::AgentWorkspace);
+        assert_eq!(herald.lifecycle, ArchonLifecycleConfig::OnDemand);
+        assert_eq!(herald.sandbox, SandboxProfileConfig::Workspace);
         assert_eq!(herald.network, NetworkPolicyConfig::Host);
         assert_eq!(herald.swarm_grants, [SwarmCapabilityConfig::Observe, SwarmCapabilityConfig::MailboxIngress]);
         assert_eq!(herald.read_only_paths.len(), 1);
-        let watch = herald.watch_factory.as_ref().expect("watch_factory");
+        let watch = herald.watch.factory.as_ref().expect("watch.factory");
         assert_eq!(watch.repos, ["xarillian/egregore"]);
         assert_eq!(watch.events, [FactoryWatchEventConfig::PrMerged, FactoryWatchEventConfig::PrClosed]);
         assert_eq!(watch.priority, FactoryWatchPriorityConfig::Waking);
@@ -563,11 +569,11 @@ no_context = true
     }
 
     #[test]
-    fn persistent_agent_validation_rejects_reserved_names_and_inverted_thresholds() {
+    fn archon_validation_rejects_reserved_names_and_inverted_thresholds() {
         // Setup
-        let reserved = "[persistent_agents.aeon]\n";
-        let resident = "[persistent_agents.herald]\nlifecycle = \"resident\"\n";
-        let inverted = "[persistent_agents.herald]\nhandoff_warn_tokens = 300000\nhandoff_max_tokens = 250000\n";
+        let reserved = "[archons.aeon]\n";
+        let resident = "[archons.herald]\nlifecycle = \"resident\"\n";
+        let inverted = "[archons.herald]\nhandoff_warn_tokens = 300000\nhandoff_max_tokens = 250000\n";
         let aeon_grants = "[aeon]\nswarm_grants = [\"observe\"]\n";
 
         // Execute / Assert
@@ -575,25 +581,25 @@ no_context = true
         assert!(DaemonConfig::parse(resident).expect_err("resident").to_string().contains("on_demand"));
         assert!(DaemonConfig::parse(inverted).expect_err("inverted").to_string().contains("handoff_warn_tokens"));
         assert!(DaemonConfig::parse(aeon_grants).expect_err("aeon grants").to_string().contains("fixed in code"));
-        let default_net = DaemonConfig::parse("[persistent_agents.herald]\n").expect("default net");
-        assert_eq!(default_net.persistent_agents[0].network, NetworkPolicyConfig::Host);
+        let default_net = DaemonConfig::parse("[archons.herald]\n").expect("default net");
+        assert_eq!(default_net.archons[0].network, NetworkPolicyConfig::Host);
     }
 
     #[test]
-    fn persistent_agent_validation_checks_boundary_values_and_candidates() {
+    fn archon_validation_checks_boundary_values_and_candidates() {
         // Setup
         let equal_windows = r#"
 [harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 1
 
-[persistent_agents.herald]
-[persistent_agents.herald.wake]
+[archons.herald]
+[archons.herald.wake]
 settle_secs = 600
 max_wait_secs = 600
 reoffer_after_secs = 3600
 reoffer_window_secs = 3600
-[persistent_agents.herald.budget]
+[archons.herald.budget]
 max_turn_secs = 60
 max_budget_usd = 1.0
 
@@ -611,24 +617,24 @@ model = "opus"
 daytime_slots = 0
 nighttime_slots = 1
 "#;
-        let bad_settle = "[persistent_agents.h]\n[persistent_agents.h.wake]\nsettle_secs = 700\nmax_wait_secs = 600\n";
-        let bad_reoffer = "[persistent_agents.h]\n[persistent_agents.h.wake]\nreoffer_after_secs = 7201\nreoffer_window_secs = 7200\n";
-        let bad_sched_empty = "[persistent_agents.h]\n[persistent_agents.h.schedule]\n";
-        let bad_sched_zero = "[persistent_agents.h]\n[persistent_agents.h.schedule]\nevery_minutes = 0\n";
-        let bad_sched_hour = "[persistent_agents.h]\n[persistent_agents.h.schedule]\ndaily_hours = [24]\n";
-        let bad_turn = "[persistent_agents.h]\n[persistent_agents.h.budget]\nmax_turn_secs = 0\n";
-        let bad_budget = "[persistent_agents.h]\n[persistent_agents.h.budget]\nmax_budget_usd = 0.0\n";
-        let bad_ro_rel = "[persistent_agents.h]\nread_only_paths = [\"relative/path\"]\n";
-        let bad_watch_events = "[persistent_agents.h]\n[persistent_agents.h.watch_factory]\nevents = []\n";
-        let bad_watch_repo = "[persistent_agents.h]\n[persistent_agents.h.watch_factory]\nrepos = [\"no-slash\"]\n";
-        let exact_32 = format!("[persistent_agents.{}]\n", "a".repeat(32));
-        let over_32 = format!("[persistent_agents.{}]\n", "a".repeat(33));
+        let bad_settle = "[archons.h]\n[archons.h.wake]\nsettle_secs = 700\nmax_wait_secs = 600\n";
+        let bad_reoffer = "[archons.h]\n[archons.h.wake]\nreoffer_after_secs = 7201\nreoffer_window_secs = 7200\n";
+        let bad_sched_empty = "[archons.h]\n[archons.h.schedule]\n";
+        let bad_sched_zero = "[archons.h]\n[archons.h.schedule]\nevery_minutes = 0\n";
+        let bad_sched_hour = "[archons.h]\n[archons.h.schedule]\ndaily_hours = [24]\n";
+        let bad_turn = "[archons.h]\n[archons.h.budget]\nmax_turn_secs = 0\n";
+        let bad_budget = "[archons.h]\n[archons.h.budget]\nmax_budget_usd = 0.0\n";
+        let bad_ro_rel = "[archons.h]\nread_only_paths = [\"relative/path\"]\n";
+        let bad_watch_events = "[archons.h]\n[archons.h.watch.factory]\nevents = []\n";
+        let bad_watch_repo = "[archons.h]\n[archons.h.watch.factory]\nrepos = [\"no-slash\"]\n";
+        let exact_32 = format!("[archons.{}]\n", "a".repeat(32));
+        let over_32 = format!("[archons.{}]\n", "a".repeat(33));
 
         // Execute
         let cfg = DaemonConfig::parse(equal_windows).expect("equal bounds valid");
-        let day = cfg.persistent_candidates("herald", 12);
-        let night = cfg.persistent_candidates("herald", 2);
-        let other = cfg.persistent_candidates("other", 12);
+        let day = cfg.archon_candidates("herald", 12);
+        let night = cfg.archon_candidates("herald", 2);
+        let other = cfg.archon_candidates("other", 12);
 
         // Assert
         assert_eq!(day.len(), 1);

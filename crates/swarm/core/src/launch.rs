@@ -7,12 +7,12 @@ use egregore_harness_core::environment::{CodeIntelligence, EnvironmentSpec, Suba
 use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
 use egregore_harness_core::{HarnessKind, HookEvent};
 
-/// Returns the hook events an agent launched with `profile` runs. Persistent agents skip task-branch start, guard,
+/// Returns the hook events an agent launched with `profile` runs. Archons skip task-branch start, guard,
 /// and stop hooks.
 #[must_use]
 pub fn hook_events(profile: HookProfile) -> Vec<HookEvent> {
     match profile {
-        HookProfile::PersistentAgent => vec![HookEvent::Secrets, HookEvent::Filter],
+        HookProfile::Archon => vec![HookEvent::Secrets, HookEvent::Filter],
         HookProfile::TaskBranch => {
             vec![HookEvent::Start, HookEvent::Guard, HookEvent::Secrets, HookEvent::Filter, HookEvent::Stop]
         }
@@ -103,7 +103,7 @@ mod tests {
             declared: DeclaredEnvironment::default(),
             baseline_skills: Vec::new(),
             include_code_intelligence: false,
-            hook_profile: HookProfile::PersistentAgent,
+            hook_profile: HookProfile::Archon,
             subagent_access,
             claude_disallowed_tools: Vec::new(),
             pi_excluded_tools: Vec::new(),
@@ -118,15 +118,15 @@ mod tests {
     }
 
     #[test]
-    fn persistent_agent_hook_profile_omits_task_branch_hooks() {
+    fn archon_hook_profile_omits_task_branch_hooks() {
         // Setup
         let task_branch_hooks = [HookEvent::Start, HookEvent::Guard, HookEvent::Stop];
 
         // Execute
-        let [persistent, task] = [HookProfile::PersistentAgent, HookProfile::TaskBranch].map(hook_events);
+        let [archon, task] = [HookProfile::Archon, HookProfile::TaskBranch].map(hook_events);
 
         // Assert
-        assert_eq!(persistent, [HookEvent::Secrets, HookEvent::Filter]);
-        assert!(persistent.iter().chain(&task_branch_hooks).all(|event| task.contains(event)));
+        assert_eq!(archon, [HookEvent::Secrets, HookEvent::Filter]);
+        assert!(archon.iter().chain(&task_branch_hooks).all(|event| task.contains(event)));
     }
 }

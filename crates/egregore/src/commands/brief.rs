@@ -85,27 +85,24 @@ pub(crate) fn persistent_digest_section(store: &SwarmStore, now_secs: u64) -> Re
         let batches = store.recent_batches(&agent.name, 200)?;
         let mut wakes = 0_u32;
         let mut answered = 0_u32;
-        let mut declined = 0_u32;
-        let mut abstained = 0_u32;
+        let mut dismissed = 0_u32;
         let mut untouched = 0_u32;
         for batch in batches.iter().filter(|b| b.fired_at >= since) {
             wakes = wakes.saturating_add(1);
             answered = answered.saturating_add(batch.answered_count);
-            declined = declined.saturating_add(batch.declined_count);
-            abstained = abstained.saturating_add(batch.abstained_count);
+            dismissed = dismissed.saturating_add(batch.dismissed_count);
             untouched = untouched.saturating_add(batch.untouched_count);
         }
         let pending = store.count_pending_by_priority(&agent.name)?;
         let held_total = pending.waking.saturating_add(pending.passive);
         let mut line = format!(
-            "{} ({}, {}): {} wakes | {} answered, {} declined, {} abstained, {} untouched | {} pending | {} refused today",
+            "{} ({}, {}): {} wakes | {} answered, {} dismissed, {} untouched | {} pending | {} refused today",
             agent.name,
             agent.lifecycle,
             agent.state,
             wakes,
             answered,
-            declined,
-            abstained,
+            dismissed,
             untouched,
             held_total,
             agent.refused_wakes_today
@@ -123,7 +120,7 @@ pub(crate) fn persistent_digest_section(store: &SwarmStore, now_secs: u64) -> Re
         }
         items.push(line);
     }
-    Ok(Some(DigestSection { heading: "Persistent agents (last 24h)".to_owned(), items }))
+    Ok(Some(DigestSection { heading: "Archons (last 24h)".to_owned(), items }))
 }
 
 fn utc_date(epoch_secs: u64) -> String {
@@ -168,8 +165,7 @@ mod tests {
                         finished_at: now - 580,
                         outcome: BatchOutcome::Completed,
                         answered_count: 2,
-                        declined_count: 1,
-                        abstained_count: 1,
+                        dismissed_count: 2,
                         untouched_count: 0,
                         input_tokens: 1_000,
                         cache_read_tokens: 500,
@@ -216,13 +212,13 @@ mod tests {
         // Assert
         assert!(
             email.text_body.contains(
-                "herald (on_demand, sleeping): 1 wakes | 2 answered, 1 declined, 1 abstained, 0 untouched | 1 pending | 1 refused today"
+                "herald (on_demand, sleeping): 1 wakes | 2 answered, 2 dismissed, 0 untouched | 1 pending | 1 refused today"
             ),
             "{}",
             email.text_body
         );
         assert!(email.text_body.contains("expiring briefing `focus` (until 2026-12-20): watch <PR 476>"));
-        assert!(email.html_body.contains("<h3>Persistent agents (last 24h)</h3>"), "{}", email.html_body);
+        assert!(email.html_body.contains("<h3>Archons (last 24h)</h3>"), "{}", email.html_body);
         assert!(email.html_body.contains("herald (on_demand, sleeping): 1 wakes"), "{}", email.html_body);
         assert!(email.html_body.contains("watch &lt;PR 476&gt;"), "HTML must escape angle brackets");
         assert!(email.html_body.ends_with("</body></html>"));

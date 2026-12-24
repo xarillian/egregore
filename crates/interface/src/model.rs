@@ -74,10 +74,10 @@ pub(crate) enum StepState {
 pub struct Agents {
     pub working: usize,
     pub waiting: usize,
-    /// Persistent agents currently working, starting, warm-idle, or attached.
-    pub persistent_active: usize,
-    /// Total registered persistent agents.
-    pub persistent_total: usize,
+    /// Archons (long-lived persistent agents) currently working, starting, warm-idle, or attached.
+    pub archons_active: usize,
+    /// Total registered archons.
+    pub archons_total: usize,
     /// The aeon's terminal, or empty while no aeon runs.
     pub aeon: String,
 }
@@ -89,8 +89,8 @@ impl Agents {
         Self {
             working: counts.working,
             waiting: counts.waiting,
-            persistent_active: 0,
-            persistent_total: 0,
+            archons_active: 0,
+            archons_total: 0,
             aeon: counts.aeon.clone(),
         }
     }

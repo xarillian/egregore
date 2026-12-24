@@ -17,8 +17,8 @@ use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{
-    PersistentSwarmBackend as _, SwarmStoreBackend, rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown,
-    rpc_is_model_in_cooldown, rpc_list_persistent_agents,
+    ArchonSwarmBackend as _, SwarmStoreBackend, rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown,
+    rpc_is_model_in_cooldown, rpc_list_archons,
 };
 use egregore_swarm_store::SwarmStore;
 
@@ -166,23 +166,20 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
         writeln!(out, "{line}")?;
     }
     let persistent = runtime_state
-        .query(|svc| async move { rpc_list_persistent_agents(&svc).await })
+        .query(|svc| async move { rpc_list_archons(&svc).await })
         .or_else(|| {
-            SwarmStore::open(&ledger_path).ok().and_then(|store| SwarmStoreBackend::new(store).list_agents(now).ok())
+            SwarmStore::open(&ledger_path).ok().and_then(|store| SwarmStoreBackend::new(store).list_archons(now).ok())
         })
         .unwrap_or_default();
-    write_persistent_agents(&mut out, &persistent)?;
+    write_archons(&mut out, &persistent)?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn write_persistent_agents(
-    out: &mut impl io::Write,
-    persistent: &[egregore_swarm_server::PersistentAgentSummary],
-) -> io::Result<()> {
+fn write_archons(out: &mut impl io::Write, persistent: &[egregore_swarm_server::ArchonSummary]) -> io::Result<()> {
     if persistent.is_empty() {
         return Ok(());
     }
-    writeln!(out, "\nPersistent agents:")?;
+    writeln!(out, "\nArchons:")?;
     for agent in persistent {
         let last = if agent.last_batch_outcome.is_empty() { "none" } else { agent.last_batch_outcome.as_str() };
         writeln!(
@@ -204,15 +201,15 @@ fn write_persistent_agents(
 
 #[cfg(test)]
 mod tests {
-    use egregore_swarm_server::PersistentAgentSummary;
+    use egregore_swarm_server::ArchonSummary;
 
-    use super::write_persistent_agents;
+    use super::write_archons;
 
     #[test]
-    fn write_persistent_agents_prints_nothing_when_empty_and_formats_rows_otherwise() {
+    fn write_archons_prints_nothing_when_empty_and_formats_rows_otherwise() {
         // Setup
         let agents = vec![
-            PersistentAgentSummary {
+            ArchonSummary {
                 name: "aeon".to_owned(),
                 lifecycle: "resident".to_owned(),
                 state: "awake".to_owned(),
@@ -224,7 +221,7 @@ mod tests {
                 next_wake_at: None,
                 last_batch_outcome: String::new(),
             },
-            PersistentAgentSummary {
+            ArchonSummary {
                 name: "herald".to_owned(),
                 lifecycle: "on_demand".to_owned(),
                 state: "sleeping".to_owned(),
@@ -241,13 +238,13 @@ mod tests {
         let mut filled_buf = Vec::new();
 
         // Execute
-        write_persistent_agents(&mut empty_buf, &[]).expect("empty");
-        write_persistent_agents(&mut filled_buf, &agents).expect("filled");
+        write_archons(&mut empty_buf, &[]).expect("empty");
+        write_archons(&mut filled_buf, &agents).expect("filled");
 
         // Assert
         assert!(empty_buf.is_empty());
         let rendered = String::from_utf8(filled_buf).expect("utf8");
-        assert!(rendered.contains("Persistent agents:\n"), "{rendered}");
+        assert!(rendered.contains("Archons:\n"), "{rendered}");
         assert!(
             rendered.contains("aeon             (resident, awake) queue=0/0 wakes=3 refused=0 tokens=1200 last=none")
         );

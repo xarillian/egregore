@@ -44,6 +44,42 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `agents.<name>.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
 | `agents.<name>.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
 | `agents.<name>.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
+| `archons` | table of tables |  | User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by archon name. `aeon` is the built-in resident archon. |
+| `archons.<name>.budget` | table |  | Wake, outbound write, turn duration, and optional spend caps. |
+| `archons.<name>.budget.max_budget_usd` | float |  | Optional per-turn spend cap in US dollars forwarded to harnesses that support it. |
+| `archons.<name>.budget.max_turn_secs` | integer | `600` | Maximum duration in seconds allowed for a single turn. |
+| `archons.<name>.budget.max_wakes_per_day` | integer | `48` | Maximum wakes permitted per UTC day before holding further wakes. |
+| `archons.<name>.budget.max_writes_per_hour` | integer | `16` | Maximum outbound writes permitted per hour (0 disables the write cap). |
+| `archons.<name>.cpu_quota` | string |  | Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`). |
+| `archons.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |
+| `archons.<name>.handoff_max_tokens` | integer | `300000` | Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session. |
+| `archons.<name>.handoff_warn_tokens` | integer | `250000` | Context token threshold at which the wake envelope asks the archon to prepare a handoff note. |
+| `archons.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
+| `archons.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
+| `archons.<name>.memory_max` | string |  | Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`). |
+| `archons.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
+| `archons.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the archon's standing system prompt. |
+| `archons.<name>.read_only_paths` | list of strings | `[]` | Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox. |
+| `archons.<name>.sandbox` | string |  | Filesystem isolation profile for the archon process. Defaults to `read_only`. Allowed: `workspace`, `read_only`, `unsandboxed`. |
+| `archons.<name>.schedule` | table |  | Optional typed wake schedule (`every_minutes`, `daily_hours`, or both). |
+| `archons.<name>.schedule.daily_hours` | list of integers | `[]` | Local wall-clock hours (0 to 23) when a scheduled wake fires each day. |
+| `archons.<name>.schedule.every_minutes` | integer |  | Fixed interval in minutes between scheduled practice wakes. |
+| `archons.<name>.swarm_grants` | list of strings |  | Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`. |
+| `archons.<name>.tasks_max` | integer |  | Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`. |
+| `archons.<name>.wake` | table |  | Coalescing, pairwise pacing, retry, and silent-run reoffer rules. |
+| `archons.<name>.wake.max_reoffers_per_day` | integer | `12` | Maximum silent-batch reoffers allowed per UTC day. |
+| `archons.<name>.wake.max_retry_attempts` | integer | `3` | Maximum retry attempts for a failed or rate-limited wake batch. |
+| `archons.<name>.wake.max_wait_secs` | integer | `2700` | Maximum seconds a pending non-operator item waits before forcing a wake. |
+| `archons.<name>.wake.pairwise_base_secs` | integer | `1200` | Base backoff in seconds after replying to the same peer on the same thread. |
+| `archons.<name>.wake.pairwise_reset_secs` | integer | `21600` | Quiet period in seconds after which pairwise reply backoff resets. |
+| `archons.<name>.wake.reoffer_after_secs` | integer | `2700` | Seconds after a silent untouched batch before reoffering it once. |
+| `archons.<name>.wake.reoffer_window_secs` | integer | `7200` | Maximum age in seconds after which a silent batch is no longer eligible for reoffer. |
+| `archons.<name>.wake.settle_secs` | integer | `600` | Seconds to coalesce incoming non-operator bursts before waking the agent. |
+| `archons.<name>.watch` | table |  | Optional event-source subscriptions (for example `[archons.<name>.watch.factory]`). |
+| `archons.<name>.watch.factory` | table |  | Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`). |
+| `archons.<name>.watch.factory.events` | list of strings |  | Factory state changes to deliver. Defaults to `["pr_merged", "pr_closed"]`. |
+| `archons.<name>.watch.factory.priority` | string |  | Mailbox priority for delivered factory notifications. Defaults to `waking`. Allowed: `waking`, `passive`. |
+| `archons.<name>.watch.factory.repos` | list of strings | `[]` | Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon. |
 | `decision` | table |  | Local decision models for triage. |
 | `decision.default` | string |  | Names the model triage uses when neither the command line nor the project chooses one. |
 | `decision.models` | table of tables |  | Local decision models by name, each a model file and the command that serves it. |
@@ -72,41 +108,6 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `notify` | table |  | Where the maintainer hears about pending decisions. |
 | `notify.herdr` | table |  | Points Herdr at the aeon terminal when a thread waits on the operator. |
 | `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
-| `persistent_agents` | table of tables |  | User-defined persistent agents managed by the swarm daemon, keyed by agent name. |
-| `persistent_agents.<name>.budget` | table |  | Wake, outbound write, turn duration, and optional spend caps. |
-| `persistent_agents.<name>.budget.max_budget_usd` | float |  | Optional per-turn spend cap in US dollars forwarded to harnesses that support it. |
-| `persistent_agents.<name>.budget.max_turn_secs` | integer | `600` | Maximum duration in seconds allowed for a single turn. |
-| `persistent_agents.<name>.budget.max_wakes_per_day` | integer | `48` | Maximum wakes permitted per UTC day before holding further wakes. |
-| `persistent_agents.<name>.budget.max_writes_per_hour` | integer | `16` | Maximum outbound writes permitted per hour (0 disables the write cap). |
-| `persistent_agents.<name>.cpu_quota` | string |  | Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`). |
-| `persistent_agents.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |
-| `persistent_agents.<name>.handoff_max_tokens` | integer | `300000` | Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session. |
-| `persistent_agents.<name>.handoff_warn_tokens` | integer | `250000` | Context token threshold at which the wake envelope asks the agent to prepare a handoff note. |
-| `persistent_agents.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
-| `persistent_agents.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
-| `persistent_agents.<name>.memory_max` | string |  | Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`). |
-| `persistent_agents.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
-| `persistent_agents.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the agent's standing system prompt. |
-| `persistent_agents.<name>.read_only_paths` | list of strings | `[]` | Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox. |
-| `persistent_agents.<name>.sandbox` | string |  | Filesystem isolation profile for the agent process. Defaults to `read_only`. Allowed: `agent_workspace`, `read_only`, `unsandboxed`. |
-| `persistent_agents.<name>.schedule` | table |  | Optional typed wake schedule (`every_minutes`, `daily_hours`, or both). |
-| `persistent_agents.<name>.schedule.daily_hours` | list of integers | `[]` | Local wall-clock hours (0 to 23) when a scheduled wake fires each day. |
-| `persistent_agents.<name>.schedule.every_minutes` | integer |  | Fixed interval in minutes between scheduled practice wakes. |
-| `persistent_agents.<name>.swarm_grants` | list of strings |  | Swarm RPC capabilities granted on this agent's attenuated `EGREGORE_SWARM_SOCKET`. |
-| `persistent_agents.<name>.tasks_max` | integer |  | Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`. |
-| `persistent_agents.<name>.wake` | table |  | Coalescing, pairwise pacing, retry, and silent-run reoffer rules. |
-| `persistent_agents.<name>.wake.max_reoffers_per_day` | integer | `12` | Maximum silent-batch reoffers allowed per UTC day. |
-| `persistent_agents.<name>.wake.max_retry_attempts` | integer | `3` | Maximum retry attempts for a failed or rate-limited wake batch. |
-| `persistent_agents.<name>.wake.max_wait_secs` | integer | `2700` | Maximum seconds a pending non-operator item waits before forcing a wake. |
-| `persistent_agents.<name>.wake.pairwise_base_secs` | integer | `1200` | Base backoff in seconds after replying to the same peer on the same thread. |
-| `persistent_agents.<name>.wake.pairwise_reset_secs` | integer | `21600` | Quiet period in seconds after which pairwise reply backoff resets. |
-| `persistent_agents.<name>.wake.reoffer_after_secs` | integer | `2700` | Seconds after a silent untouched batch before reoffering it once. |
-| `persistent_agents.<name>.wake.reoffer_window_secs` | integer | `7200` | Maximum age in seconds after which a silent batch is no longer eligible for reoffer. |
-| `persistent_agents.<name>.wake.settle_secs` | integer | `600` | Seconds to coalesce incoming non-operator bursts before waking the agent. |
-| `persistent_agents.<name>.watch_factory` | table |  | Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`). |
-| `persistent_agents.<name>.watch_factory.events` | list of strings |  | Factory state changes to deliver. Defaults to `["pr_merged", "pr_closed"]`. |
-| `persistent_agents.<name>.watch_factory.priority` | string |  | Mailbox priority for delivered factory notifications. Defaults to `waking`. Allowed: `waking`, `passive`. |
-| `persistent_agents.<name>.watch_factory.repos` | list of strings | `[]` | Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon. |
 | `poll_interval_secs` | integer | `300` | Seconds between daemon passes. |
 | `projects` | table of tables |  | Repositories that `egregore run` manages, one table per `owner/repo`. |
 | `projects.<name>.max_concurrent` | integer |  | Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them. |
@@ -115,7 +116,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `role_slots[].daytime_slots` | integer |  | Agents of the role this entry may run at once during the daytime window. |
 | `role_slots[].effort` | string |  | Reasoning effort the role runs at. Without it, the harness's `default_effort`. |
 | `role_slots[].harness` | string |  | Harness the role runs on. It needs a `[harnesses.<name>]` table. |
-| `role_slots[].mode` | string |  | Harness-specific agent mode. Only persistent agent (`aeon` or `[persistent_agents.<name>]`) entries take one. |
+| `role_slots[].mode` | string |  | Harness-specific agent mode. Only archon (`aeon` or `[archons.<name>]`) entries take one. |
 | `role_slots[].model` | string |  | Model the role runs. Without it, the harness's `default_model`. |
 | `role_slots[].nighttime_slots` | integer |  | Agents of the role this entry may run at once outside the daytime window. |
 | `role_slots[].role` | string |  | Role the entry serves. |

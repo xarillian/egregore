@@ -10,7 +10,7 @@ use egregore_contracts::{
 };
 use egregore_swarm_core::{AgentAlarm, AlarmStatus, ItemClosure, MailboxPriority, PeerRole};
 
-use crate::persistent::{PersistentAgentSummary, RpcEnqueueOutcome, RpcMailboxItemRequest};
+use crate::persistent::{ArchonSummary, RpcEnqueueOutcome, RpcMailboxItemRequest};
 
 /// Returns `len` as the length of a Cap'n Proto list, which counts in `u32`.
 pub(crate) fn list_len(len: usize) -> u32 {
@@ -279,16 +279,14 @@ pub(crate) const fn from_capnp_enqueue_outcome(outcome: sc::EnqueueOutcome) -> R
 pub(crate) const fn to_capnp_closure(closure: ItemClosure) -> sc::ItemClosure {
     match closure {
         ItemClosure::Answered => sc::ItemClosure::Answered,
-        ItemClosure::Declined => sc::ItemClosure::Declined,
-        ItemClosure::Abstained => sc::ItemClosure::Abstained,
+        ItemClosure::Dismissed => sc::ItemClosure::Dismissed,
     }
 }
 
 pub(crate) const fn from_capnp_closure(closure: sc::ItemClosure) -> ItemClosure {
     match closure {
         sc::ItemClosure::Answered => ItemClosure::Answered,
-        sc::ItemClosure::Declined => ItemClosure::Declined,
-        sc::ItemClosure::Abstained => ItemClosure::Abstained,
+        sc::ItemClosure::Dismissed => ItemClosure::Dismissed,
     }
 }
 
@@ -331,10 +329,7 @@ pub(crate) fn read_mailbox_item_request(
     })
 }
 
-pub(crate) fn write_persistent_summary(
-    mut builder: sc::persistent_agent_summary::Builder<'_>,
-    summary: &PersistentAgentSummary,
-) {
+pub(crate) fn write_archon_summary(mut builder: sc::archon_summary::Builder<'_>, summary: &ArchonSummary) {
     builder.set_name(&summary.name);
     builder.set_lifecycle(&summary.lifecycle);
     builder.set_state(&summary.state);
@@ -352,10 +347,8 @@ pub(crate) fn write_persistent_summary(
     builder.set_last_batch_outcome(&summary.last_batch_outcome);
 }
 
-pub(crate) fn read_persistent_summary(
-    reader: sc::persistent_agent_summary::Reader<'_>,
-) -> capnp::Result<PersistentAgentSummary> {
-    Ok(PersistentAgentSummary {
+pub(crate) fn read_archon_summary(reader: sc::archon_summary::Reader<'_>) -> capnp::Result<ArchonSummary> {
+    Ok(ArchonSummary {
         name: reader.get_name()?.to_string()?,
         lifecycle: reader.get_lifecycle()?.to_string()?,
         state: reader.get_state()?.to_string()?,
@@ -369,7 +362,7 @@ pub(crate) fn read_persistent_summary(
     })
 }
 
-pub(crate) fn write_agent_alarm(mut builder: sc::agent_alarm_record::Builder<'_>, alarm: &AgentAlarm) {
+pub(crate) fn write_archon_alarm(mut builder: sc::archon_alarm_record::Builder<'_>, alarm: &AgentAlarm) {
     builder.set_id(&alarm.id);
     builder.set_agent_name(&alarm.agent_name);
     builder.set_fire_at(alarm.fire_at);
@@ -379,7 +372,7 @@ pub(crate) fn write_agent_alarm(mut builder: sc::agent_alarm_record::Builder<'_>
     builder.set_created_at(alarm.created_at);
 }
 
-pub(crate) fn read_agent_alarm(reader: sc::agent_alarm_record::Reader<'_>) -> capnp::Result<AgentAlarm> {
+pub(crate) fn read_archon_alarm(reader: sc::archon_alarm_record::Reader<'_>) -> capnp::Result<AgentAlarm> {
     let status_raw = reader.get_status()?.to_str()?;
     let status = AlarmStatus::parse(status_raw).map_err(|err| capnp::Error::failed(err.to_string()))?;
     Ok(AgentAlarm {

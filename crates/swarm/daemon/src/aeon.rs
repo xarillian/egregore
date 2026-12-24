@@ -10,7 +10,7 @@ use egregore_contracts::{
     AEON_HARNESS_LABEL, AeonLaunchSpec, Error, HarnessLauncher, LaunchOutcome, MODEL_LABEL, PromptSection, RepoId,
     Result, SwarmRuntimeState, TabNaming, TerminalInfo,
 };
-use egregore_swarm_core::{AgentLifecycle, AgentScheduleState, PersistentAgentState, compose_standing_prompt};
+use egregore_swarm_core::{AgentLifecycle, AgentScheduleState, ArchonState, compose_standing_prompt};
 use egregore_swarm_store::{SessionBinding, SwarmStore};
 
 /// Generic orchestrator base prompt for `aeon`, independent of any domain controller.
@@ -181,7 +181,7 @@ pub fn ensure_aeon_running(
 }
 
 /// Sends the live `aeon` a scheduled watch prompt once each `[aeon].watch_minutes` boundary passes,
-/// persisting schedule watermarks in `services.store`'s `agent_schedules` table.
+/// persisting schedule watermarks in `services.store`'s `archon_schedules` table.
 ///
 /// Returns `Ok(Some(address))` when a watch prompt was delivered.
 ///
@@ -221,12 +221,7 @@ pub fn prompt_aeon_watch(
     schedule.last_boundary = watch;
     schedule.next_due_at = Some(next_due);
     services.store.upsert_schedule(&schedule)?;
-    services.store.set_agent_state(
-        AEON_TERMINAL_NAME,
-        PersistentAgentState::Working,
-        Some(now_epoch_secs),
-        now_epoch_secs,
-    )?;
+    services.store.set_agent_state(AEON_TERMINAL_NAME, ArchonState::Working, Some(now_epoch_secs), now_epoch_secs)?;
     on_event(&AeonEvent::WatchPrompted { address, watch })?;
     Ok(Some(address.to_owned()))
 }
@@ -249,7 +244,7 @@ fn record_aeon_launch(
             updated_at: launched_at,
         },
     )?;
-    store.set_agent_state(AEON_TERMINAL_NAME, PersistentAgentState::WarmIdle, Some(launched_at), launched_at)?;
+    store.set_agent_state(AEON_TERMINAL_NAME, ArchonState::WarmIdle, Some(launched_at), launched_at)?;
     let next_due = (watch_minutes > 0).then(|| launched_at.saturating_add(watch_minutes.saturating_mul(60)));
     store.upsert_schedule(&AgentScheduleState {
         agent_name: AEON_TERMINAL_NAME.to_owned(),

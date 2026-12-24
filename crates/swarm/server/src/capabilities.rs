@@ -14,11 +14,11 @@ use egregore_swarm_core::{SwarmCapability, SwarmGrants};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
-use crate::persistent::{PersistentSwarmBackend, QuietAction};
+use crate::persistent::{ArchonSwarmBackend, MuteAction};
 use crate::wire::{
     from_capnp_closure, from_capnp_polling, list_len, read_mailbox_item_request, to_capnp_enqueue_outcome,
-    to_capnp_polling, write_activity_mark, write_agent_alarm, write_agent_counts, write_cooldown, write_held_message,
-    write_log_record, write_persistent_summary, write_terminal,
+    to_capnp_polling, write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary,
+    write_cooldown, write_held_message, write_log_record, write_terminal,
 };
 
 /// Identity and attenuated capability grant bound to a per-agent `swarm` socket.
@@ -35,9 +35,9 @@ impl AgentSwarmIdentity {
         Self { name: "aeon".to_owned(), grants: SwarmGrants::aeon() }
     }
 
-    /// Returns an attenuated identity for a configured persistent agent.
+    /// Returns an attenuated identity for a configured archon (long-lived persistent agent).
     #[must_use]
-    pub const fn persistent(name: String, grants: SwarmGrants) -> Self {
+    pub const fn archon(name: String, grants: SwarmGrants) -> Self {
         Self { name, grants }
     }
 }
@@ -113,12 +113,12 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         Ok(())
     }
 
-    async fn persistent_control(
+    async fn archon_control(
         self: Rc<Self>,
-        _params: sc::swarm_service::PersistentControlParams,
-        mut results: sc::swarm_service::PersistentControlResults,
+        _params: sc::swarm_service::ArchonControlParams,
+        mut results: sc::swarm_service::ArchonControlResults,
     ) -> capnp::Result<()> {
-        results.get().set_control(capnp_rpc::new_client(PersistentAgentControlServer {
+        results.get().set_control(capnp_rpc::new_client(ArchonControlServer {
             handle: self.handle.clone(),
             identity: self.identity.clone(),
             peer_pid: self.peer_pid,
@@ -366,11 +366,8 @@ struct MailboxIngressServer {
 }
 
 impl MailboxIngressServer {
-    fn backend(&self) -> capnp::Result<Arc<dyn PersistentSwarmBackend>> {
-        self.handle
-            .persistent
-            .clone()
-            .ok_or_else(|| capnp::Error::failed("persistent agent store is not enabled".to_owned()))
+    fn backend(&self) -> capnp::Result<Arc<dyn ArchonSwarmBackend>> {
+        self.handle.persistent.clone().ok_or_else(|| capnp::Error::failed("archon store is not enabled".to_owned()))
     }
 }
 
@@ -393,7 +390,7 @@ impl sc::mailbox_ingress::Server for MailboxIngressServer {
         if let Some(identity) = &self.identity {
             // Pin sender provenance to the socket's identity so no agent can forge operator mail.
             item.peer_id = Some(identity.name.clone());
-            item.peer_role = Some(egregore_swarm_core::PeerRole::Persistent);
+            item.peer_role = Some(egregore_swarm_core::PeerRole::Archon);
         }
         let (outcome, item_id) = off_thread(move || backend.enqueue(&item)).await?;
         let mut res = results.get();
@@ -433,18 +430,15 @@ impl sc::mailbox_ingress::Server for MailboxIngressServer {
     }
 }
 
-struct PersistentAgentControlServer {
+struct ArchonControlServer {
     handle: SwarmHandle,
     identity: Option<AgentSwarmIdentity>,
     peer_pid: Option<i32>,
 }
 
-impl PersistentAgentControlServer {
-    fn backend(&self) -> capnp::Result<Arc<dyn PersistentSwarmBackend>> {
-        self.handle
-            .persistent
-            .clone()
-            .ok_or_else(|| capnp::Error::failed("persistent agent store is not enabled".to_owned()))
+impl ArchonControlServer {
+    fn backend(&self) -> capnp::Result<Arc<dyn ArchonSwarmBackend>> {
+        self.handle.persistent.clone().ok_or_else(|| capnp::Error::failed("archon store is not enabled".to_owned()))
     }
 
     fn require_observe_or_control(&self) -> capnp::Result<()> {
@@ -499,27 +493,27 @@ impl PersistentAgentControlServer {
     }
 }
 
-impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
-    async fn list_agents(
+impl sc::archon_control::Server for ArchonControlServer {
+    async fn list_archons(
         self: Rc<Self>,
-        _params: sc::persistent_agent_control::ListAgentsParams,
-        mut results: sc::persistent_agent_control::ListAgentsResults,
+        _params: sc::archon_control::ListArchonsParams,
+        mut results: sc::archon_control::ListArchonsResults,
     ) -> capnp::Result<()> {
         self.require_observe_or_control()?;
         let backend = self.backend()?;
         let now = (self.handle.now_epoch_secs)();
-        let agents = off_thread(move || backend.list_agents(now)).await?;
-        let mut out = results.get().init_agents(list_len(agents.len()));
-        for (i, summary) in (0..).zip(&agents) {
-            write_persistent_summary(out.reborrow().get(i), summary);
+        let archons = off_thread(move || backend.list_archons(now)).await?;
+        let mut out = results.get().init_archons(list_len(archons.len()));
+        for (i, summary) in (0..).zip(&archons) {
+            write_archon_summary(out.reborrow().get(i), summary);
         }
         Ok(())
     }
 
     async fn set_briefing(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::SetBriefingParams,
-        _results: sc::persistent_agent_control::SetBriefingResults,
+        params: sc::archon_control::SetBriefingParams,
+        _results: sc::archon_control::SetBriefingResults,
     ) -> capnp::Result<()> {
         self.require_control()?;
         let p = params.get()?;
@@ -534,8 +528,8 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
 
     async fn clear_briefing(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::ClearBriefingParams,
-        _results: sc::persistent_agent_control::ClearBriefingResults,
+        params: sc::archon_control::ClearBriefingParams,
+        _results: sc::archon_control::ClearBriefingResults,
     ) -> capnp::Result<()> {
         self.require_control()?;
         let p = params.get()?;
@@ -545,26 +539,26 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
         off_thread(move || backend.clear_briefing(&agent, &key)).await
     }
 
-    async fn set_quiet(
+    async fn set_mute(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::SetQuietParams,
-        _results: sc::persistent_agent_control::SetQuietResults,
+        params: sc::archon_control::SetMuteParams,
+        _results: sc::archon_control::SetMuteResults,
     ) -> capnp::Result<()> {
         self.require_control()?;
         let p = params.get()?;
         let backend = self.backend()?;
         let agent = p.get_agent()?.to_string()?;
         let peer_id = p.get_peer_id()?.to_string()?;
-        let action = if p.get_muted() { QuietAction::Mute } else { QuietAction::Unmute };
+        let action = if p.get_muted() { MuteAction::Mute } else { MuteAction::Unmute };
         let reason = p.get_reason()?.to_string()?;
         let now = (self.handle.now_epoch_secs)();
-        off_thread(move || backend.set_quiet(&agent, &peer_id, action, &reason, now)).await
+        off_thread(move || backend.set_mute(&agent, &peer_id, action, &reason, now)).await
     }
 
     async fn trigger_wake(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::TriggerWakeParams,
-        _results: sc::persistent_agent_control::TriggerWakeResults,
+        params: sc::archon_control::TriggerWakeParams,
+        _results: sc::archon_control::TriggerWakeResults,
     ) -> capnp::Result<()> {
         self.require_control()?;
         let p = params.get()?;
@@ -576,8 +570,8 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
 
     async fn prepare_attach(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::PrepareAttachParams,
-        mut results: sc::persistent_agent_control::PrepareAttachResults,
+        params: sc::archon_control::PrepareAttachParams,
+        mut results: sc::archon_control::PrepareAttachResults,
     ) -> capnp::Result<()> {
         self.require_control()?;
         let backend = self.backend()?;
@@ -594,8 +588,8 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
 
     async fn complete_attach(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::CompleteAttachParams,
-        _results: sc::persistent_agent_control::CompleteAttachResults,
+        params: sc::archon_control::CompleteAttachParams,
+        _results: sc::archon_control::CompleteAttachResults,
     ) -> capnp::Result<()> {
         self.require_control()?;
         let backend = self.backend()?;
@@ -606,8 +600,8 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
 
     async fn schedule_alarm(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::ScheduleAlarmParams,
-        mut results: sc::persistent_agent_control::ScheduleAlarmResults,
+        params: sc::archon_control::ScheduleAlarmParams,
+        mut results: sc::archon_control::ScheduleAlarmResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let (target, created_by) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
@@ -616,14 +610,14 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
         let backend = self.backend()?;
         let now = (self.handle.now_epoch_secs)();
         let alarm = off_thread(move || backend.schedule_alarm(&target, fire_at, &reason, &created_by, now)).await?;
-        write_agent_alarm(results.get().init_alarm(), &alarm);
+        write_archon_alarm(results.get().init_alarm(), &alarm);
         Ok(())
     }
 
     async fn cancel_alarm(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::CancelAlarmParams,
-        mut results: sc::persistent_agent_control::CancelAlarmResults,
+        params: sc::archon_control::CancelAlarmParams,
+        mut results: sc::archon_control::CancelAlarmResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let (target, _) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
@@ -636,8 +630,8 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
 
     async fn list_alarms(
         self: Rc<Self>,
-        params: sc::persistent_agent_control::ListAlarmsParams,
-        mut results: sc::persistent_agent_control::ListAlarmsResults,
+        params: sc::archon_control::ListAlarmsParams,
+        mut results: sc::archon_control::ListAlarmsResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let (target, _) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
@@ -645,7 +639,7 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
         let alarms = off_thread(move || backend.list_alarms(&target)).await?;
         let mut out = results.get().init_alarms(list_len(alarms.len()));
         for (i, alarm) in (0..).zip(&alarms) {
-            write_agent_alarm(out.reborrow().get(i), alarm);
+            write_archon_alarm(out.reborrow().get(i), alarm);
         }
         Ok(())
     }

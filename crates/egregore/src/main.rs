@@ -63,8 +63,8 @@ enum Commands {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
     },
-    /// Manage persistent agents, mailboxes, briefings, quiet lists, wakes, and interactive attach.
-    Agent {
+    /// Manage archons (long-lived persistent agents), their mailboxes, alarms, briefings, muted peers, wakes, and attach.
+    Archon {
         #[command(subcommand)]
         action: commands::agent::AgentAction,
     },
@@ -158,7 +158,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
 
     match command {
         Commands::Daemon { action } => commands::daemon::handle_daemon(action),
-        Commands::Agent { action } => commands::agent::handle_agent(action),
+        Commands::Archon { action } => commands::agent::handle_agent(action),
         Commands::Status(args) => commands::status::handle_status(&args),
         Commands::State(args) => commands::state::handle_state(&args),
         Commands::Graph(args) => commands::graph::handle_graph(&args),
@@ -241,32 +241,33 @@ mod tests {
             &["egregore", "hook", "pi", "stop"],
             &["egregore", "hook", "claude", "guard", "{}", "--file", "src/lib.rs"],
             &["egregore", "prompt", "show", "nudge"],
-            &["egregore", "agent", "list"],
-            &["egregore", "agent", "status", "herald"],
+            &["egregore", "archon", "list"],
+            &["egregore", "archon", "status", "herald"],
             &[
                 "egregore",
-                "agent",
+                "archon",
                 "enqueue",
                 "herald",
                 "--source",
                 "sensor",
                 "--dedupe-key",
                 "k1",
-                "--kind",
+                "--priority",
                 "waking",
                 "hello",
             ],
-            &["egregore", "agent", "decline", "mbx-1", "off-topic"],
-            &["egregore", "agent", "abstain", "mbx-2", "uncertain"],
-            &["egregore", "agent", "brief", "herald", "set", "focus", "--until", "2026-12-25", "watch PR 476"],
-            &["egregore", "agent", "brief", "herald", "list"],
-            &["egregore", "agent", "brief", "herald", "clear", "focus"],
-            &["egregore", "agent", "quiet", "herald", "add", "bot-1", "noisy"],
-            &["egregore", "agent", "quiet", "herald", "remove", "bot-1"],
-            &["egregore", "agent", "quiet", "herald", "list"],
-            &["egregore", "agent", "wake", "herald", "manual check"],
-            &["egregore", "agent", "attach", "herald"],
-            &["egregore", "agent", "tail", "herald", "--follow"],
+            &["egregore", "archon", "answer", "mbx-1", "handled"],
+            &["egregore", "archon", "dismiss", "mbx-2", "off-topic"],
+            &["egregore", "archon", "alarm", "set", "--in", "48h", "recheck PR"],
+            &["egregore", "archon", "brief", "herald", "set", "focus", "--until", "2026-12-25", "watch PR 476"],
+            &["egregore", "archon", "brief", "herald", "list"],
+            &["egregore", "archon", "brief", "herald", "clear", "focus"],
+            &["egregore", "archon", "mute", "herald", "add", "bot-1", "noisy"],
+            &["egregore", "archon", "mute", "herald", "remove", "bot-1"],
+            &["egregore", "archon", "mute", "herald", "list"],
+            &["egregore", "archon", "wake", "herald", "manual check"],
+            &["egregore", "archon", "attach", "herald"],
+            &["egregore", "archon", "tail", "herald", "--follow"],
         ];
 
         // Execute / Assert

@@ -570,7 +570,7 @@ mod tests {
             model: "sonnet".to_owned(),
             effort: "medium".to_owned(),
             mode: None,
-            cwd: PathBuf::from("/state/egregore/agents/herald/workspace"),
+            cwd: PathBuf::from("/state/egregore/archons/herald/workspace"),
             system_prompt: Some("You are the herald.".to_owned()),
             environment: EnvironmentSpec {
                 scope_label: "machine".to_owned(),
@@ -584,7 +584,7 @@ mod tests {
                 subagents: Subagents::Unavailable,
             },
             resume_session_id: Some("sess-42".to_owned()),
-            session_dir: Some(PathBuf::from("/state/egregore/agents/herald/sessions")),
+            session_dir: Some(PathBuf::from("/state/egregore/archons/herald/sessions")),
             max_budget_usd: Some(1.5),
             max_turn_secs: Some(300),
             confinement: StdioConfinement::ReadOnlyOffline,
@@ -643,7 +643,7 @@ mod tests {
         // Assert
         assert_eq!(cmd[0], "pi");
         assert!(cmd.windows(2).any(|w| w == ["--mode", "rpc"]));
-        assert!(cmd.windows(2).any(|w| w == ["--session-dir", "/state/egregore/agents/herald/sessions"]));
+        assert!(cmd.windows(2).any(|w| w == ["--session-dir", "/state/egregore/archons/herald/sessions"]));
         assert!(cmd.windows(2).any(|w| w == ["--session", "sess-42"]));
         assert!(cmd.iter().any(|w| w == "--offline"));
         assert!(cmd.windows(2).any(|w| w == ["--tools", "read,grep,find,ls,bash"]));

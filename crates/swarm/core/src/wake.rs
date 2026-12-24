@@ -6,7 +6,7 @@ use std::fmt;
 use egregore_contracts::{Error, Result};
 
 use crate::pacing::{PacingRecord, PairwisePacer};
-use crate::persistent::{AgentLifecycle, BudgetUsage, PersistentAgentSpec, PersistentAgentState, SlotMode};
+use crate::persistent::{AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, SlotMode};
 
 const BUSY_RETRY_SECS: u64 = 30;
 const WRITE_CAP_RETRY_SECS: u64 = 300;
@@ -46,14 +46,13 @@ impl MailboxPriority {
     }
 }
 
-/// Lifecycle state of one mailbox item in `agent_mailbox`.
+/// Lifecycle state of one mailbox item in `archon_mailbox`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MailboxStatus {
     Pending,
     InFlight,
     Answered,
-    Declined,
-    Abstained,
+    Dismissed,
     Expired,
 }
 
@@ -65,8 +64,7 @@ impl MailboxStatus {
             Self::Pending => "pending",
             Self::InFlight => "in_flight",
             Self::Answered => "answered",
-            Self::Declined => "declined",
-            Self::Abstained => "abstained",
+            Self::Dismissed => "dismissed",
             Self::Expired => "expired",
         }
     }
@@ -81,8 +79,7 @@ impl MailboxStatus {
             "pending" => Ok(Self::Pending),
             "in_flight" => Ok(Self::InFlight),
             "answered" => Ok(Self::Answered),
-            "declined" => Ok(Self::Declined),
-            "abstained" => Ok(Self::Abstained),
+            "dismissed" => Ok(Self::Dismissed),
             "expired" => Ok(Self::Expired),
             other => Err(Error::Validation(format!("unknown mailbox status `{other}`"))),
         }
@@ -93,8 +90,7 @@ impl MailboxStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemClosure {
     Answered,
-    Declined,
-    Abstained,
+    Dismissed,
 }
 
 impl ItemClosure {
@@ -103,8 +99,7 @@ impl ItemClosure {
     pub const fn to_status(self) -> MailboxStatus {
         match self {
             Self::Answered => MailboxStatus::Answered,
-            Self::Declined => MailboxStatus::Declined,
-            Self::Abstained => MailboxStatus::Abstained,
+            Self::Dismissed => MailboxStatus::Dismissed,
         }
     }
 
@@ -118,12 +113,11 @@ impl ItemClosure {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if `raw` is not `answered`, `declined`, or `abstained`.
+    /// Returns [`Error::Validation`] if `raw` is not `answered` or `dismissed`.
     pub fn parse(raw: &str) -> Result<Self> {
         match raw {
             "answered" => Ok(Self::Answered),
-            "declined" => Ok(Self::Declined),
-            "abstained" => Ok(Self::Abstained),
+            "dismissed" => Ok(Self::Dismissed),
             other => Err(Error::Validation(format!("unknown item closure `{other}`"))),
         }
     }
@@ -135,7 +129,7 @@ pub enum PeerRole {
     Operator,
     Servitor,
     Aeon,
-    Persistent,
+    Archon,
     Bridge,
     System,
     Unknown,
@@ -149,7 +143,7 @@ impl PeerRole {
             Self::Operator => "operator",
             Self::Servitor => "servitor",
             Self::Aeon => "aeon",
-            Self::Persistent => "persistent",
+            Self::Archon => "archon",
             Self::Bridge => "bridge",
             Self::System => "system",
             Self::Unknown => "unknown",
@@ -163,7 +157,7 @@ impl PeerRole {
             "operator" => Self::Operator,
             "servitor" => Self::Servitor,
             "aeon" => Self::Aeon,
-            "persistent" => Self::Persistent,
+            "archon" => Self::Archon,
             "bridge" => Self::Bridge,
             "system" => Self::System,
             _ => Self::Unknown,
@@ -272,7 +266,7 @@ impl BatchOutcome {
     }
 }
 
-/// Status of a reserved `agent_alarms` row.
+/// Status of an `archon_alarms` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AlarmStatus {
     Pending,
@@ -306,7 +300,7 @@ impl AlarmStatus {
     }
 }
 
-/// Verification status of an outbound action in `agent_action_ledger`.
+/// Verification status of an outbound action in `archon_action_ledger`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionStatus {
     Recorded,
@@ -340,12 +334,12 @@ impl ActionStatus {
     }
 }
 
-/// Durable row stored in `persistent_agents`.
+/// Durable row stored in `archons`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PersistentAgentRecord {
+pub struct ArchonRecord {
     pub name: String,
     pub lifecycle: AgentLifecycle,
-    pub state: PersistentAgentState,
+    pub state: ArchonState,
     pub terminal_address: Option<String>,
     pub active_session_id: Option<String>,
     pub session_harness: Option<String>,
@@ -362,7 +356,7 @@ pub struct PersistentAgentRecord {
     pub updated_at: u64,
 }
 
-/// Durable row stored in `agent_mailbox`.
+/// Durable row stored in `archon_mailbox`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailboxItem {
     pub id: String,
@@ -386,7 +380,7 @@ pub struct MailboxItem {
     pub reoffer_count: u32,
 }
 
-/// Durable row stored in `agent_wake_batches`.
+/// Durable row stored in `archon_wake_batches`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeBatchRecord {
     pub batch_id: String,
@@ -397,8 +391,7 @@ pub struct WakeBatchRecord {
     pub outcome: BatchOutcome,
     pub attempt: u32,
     pub answered_count: u32,
-    pub declined_count: u32,
-    pub abstained_count: u32,
+    pub dismissed_count: u32,
     pub untouched_count: u32,
     pub input_tokens: u64,
     pub cache_read_tokens: u64,
@@ -411,12 +404,12 @@ impl WakeBatchRecord {
     /// Returns whether this batch ran cleanly with waking items left untouched and zero explicit dispositions.
     #[must_use]
     pub const fn is_silent_untouched(&self) -> bool {
-        let acted = self.answered_count.saturating_add(self.declined_count).saturating_add(self.abstained_count);
+        let acted = self.answered_count.saturating_add(self.dismissed_count);
         matches!(self.outcome, BatchOutcome::Silent | BatchOutcome::Completed) && acted == 0 && self.untouched_count > 0
     }
 }
 
-/// Durable row stored in `agent_schedules`.
+/// Durable row stored in `archon_schedules`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentScheduleState {
     pub agent_name: String,
@@ -426,7 +419,7 @@ pub struct AgentScheduleState {
     pub next_due_at: Option<u64>,
 }
 
-/// Durable row stored in reserved `agent_alarms`.
+/// Durable row stored in `archon_alarms`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAlarm {
     pub id: String,
@@ -438,7 +431,7 @@ pub struct AgentAlarm {
     pub created_at: u64,
 }
 
-/// Durable row stored in `agent_briefings`.
+/// Durable row stored in `archon_briefings`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentBriefing {
     pub id: String,
@@ -449,16 +442,16 @@ pub struct AgentBriefing {
     pub created_at: u64,
 }
 
-/// Durable row stored in `agent_quiet_list`.
+/// Durable row stored in `archon_muted_peers`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QuietPeer {
+pub struct MutedPeer {
     pub agent_name: String,
     pub peer_id: String,
     pub reason: String,
     pub created_at: u64,
 }
 
-/// Durable row stored in `agent_action_ledger`.
+/// Durable row stored in `archon_action_ledger`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionLedgerEntry {
     pub id: String,
@@ -492,7 +485,7 @@ pub struct ManualWakeRequest {
     pub reason: String,
 }
 
-/// Whether the wake envelope should instruct the agent to inspect `agent_action_ledger` before writing.
+/// Whether the wake envelope should instruct the archon to inspect `archon_action_ledger` before writing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LedgerCheckHint {
     NotNeeded,
@@ -557,13 +550,13 @@ pub enum WakeDecision {
 /// Pure snapshot of all inputs needed to evaluate whether a persistent agent should wake.
 #[derive(Debug, Clone)]
 pub struct AgentWakeContext<'a> {
-    pub spec: &'a PersistentAgentSpec,
-    pub agent_state: PersistentAgentState,
+    pub spec: &'a ArchonSpec,
+    pub agent_state: ArchonState,
     pub pending_items: &'a [MailboxItem],
     pub schedule_next_due_at: Option<u64>,
     pub pending_alarms: &'a [AgentAlarm],
     pub pacing_records: &'a [PacingRecord],
-    pub quiet_peers: &'a BTreeSet<String>,
+    pub muted_peers: &'a BTreeSet<String>,
     pub latest_batch: Option<&'a WakeBatchRecord>,
     pub slot_availability: SlotAvailability,
     pub cooldown_state: CooldownState,
@@ -844,7 +837,7 @@ fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
         if item.status != MailboxStatus::Pending {
             continue;
         }
-        if item.peer_id.as_deref().is_some_and(|peer| ctx.quiet_peers.contains(peer)) {
+        if item.peer_id.as_deref().is_some_and(|peer| ctx.muted_peers.contains(peer)) {
             out.muted_count = out.muted_count.saturating_add(1);
             continue;
         }
@@ -1002,15 +995,15 @@ mod tests {
     };
     use crate::pacing::{PacingRecord, PairwisePacer};
     use crate::persistent::{
-        AgentBudget, AgentLifecycle, BudgetUsage, NetworkPolicy, PersistentAgentSpec, PersistentAgentState,
-        SandboxProfile, ScheduleSpec, SlotMode, SwarmGrants, WakePolicy,
+        AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, NetworkPolicy, SandboxProfile, ScheduleSpec,
+        SlotMode, SwarmGrants, WakePolicy,
     };
 
-    fn test_spec() -> PersistentAgentSpec {
-        PersistentAgentSpec {
+    fn test_spec() -> ArchonSpec {
+        ArchonSpec {
             name: "delvetown".to_owned(),
             lifecycle: AgentLifecycle::OnDemand,
-            sandbox: SandboxProfile::AgentWorkspace,
+            sandbox: SandboxProfile::Workspace,
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::HoldsSlot,
             idle_ttl_secs: 3_000,
@@ -1048,19 +1041,19 @@ mod tests {
     }
 
     fn base_ctx<'a>(
-        spec: &'a PersistentAgentSpec,
+        spec: &'a ArchonSpec,
         items: &'a [MailboxItem],
         quiet: &'a BTreeSet<String>,
         now: u64,
     ) -> AgentWakeContext<'a> {
         AgentWakeContext {
             spec,
-            agent_state: PersistentAgentState::Sleeping,
+            agent_state: ArchonState::Sleeping,
             pending_items: items,
             schedule_next_due_at: None,
             pending_alarms: &[],
             pacing_records: &[],
-            quiet_peers: quiet,
+            muted_peers: quiet,
             latest_batch: None,
             slot_availability: SlotAvailability::Open,
             cooldown_state: CooldownState::Ready,
@@ -1077,7 +1070,7 @@ mod tests {
         let items = [waking_item("mbx-1", "xarillian", PeerRole::Operator, "thr-1", 1_000)];
         let quiet = BTreeSet::new();
         let mut ctx = base_ctx(&spec, &items, &quiet, 1_000);
-        ctx.agent_state = PersistentAgentState::Working;
+        ctx.agent_state = ArchonState::Working;
 
         // Execute
         let decision = WakeEvaluator::evaluate(&ctx);
@@ -1120,8 +1113,8 @@ mod tests {
         // Setup
         let spec = test_spec();
         let items = [
-            waking_item("mbx-1", "peer-a", PeerRole::Persistent, "thr-1", 1_000),
-            waking_item("mbx-2", "peer-a", PeerRole::Persistent, "thr-1", 1_400),
+            waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000),
+            waking_item("mbx-2", "peer-a", PeerRole::Archon, "thr-1", 1_400),
         ];
         let quiet = BTreeSet::new();
 
@@ -1131,8 +1124,8 @@ mod tests {
 
         // Continuous arrivals past max_wait still wake at oldest + max_wait (3_700)
         let burst = [
-            waking_item("mbx-1", "peer-a", PeerRole::Persistent, "thr-1", 1_000),
-            waking_item("mbx-2", "peer-a", PeerRole::Persistent, "thr-1", 3_500),
+            waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000),
+            waking_item("mbx-2", "peer-a", PeerRole::Archon, "thr-1", 3_500),
         ];
         let bounded = WakeEvaluator::evaluate(&base_ctx(&spec, &burst, &quiet, 3_700));
 
@@ -1143,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn quiet_peers_never_wake_and_are_counted_on_next_real_wake() {
+    fn muted_peers_never_wake_and_are_counted_on_next_real_wake() {
         // Setup
         let spec = test_spec();
         let items = [waking_item("mbx-1", "noisy-bot", PeerRole::Bridge, "thr-9", 1_000)];
@@ -1169,7 +1162,7 @@ mod tests {
     fn pairwise_paced_item_holds_until_backoff_expires() {
         // Setup
         let spec = test_spec();
-        let items = [waking_item("mbx-1", "peer-a", PeerRole::Persistent, "thr-1", 1_000)];
+        let items = [waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000)];
         let quiet = BTreeSet::new();
         let pacing = [PacingRecord {
             agent_name: "delvetown".to_owned(),
@@ -1196,7 +1189,7 @@ mod tests {
     fn failed_batch_retries_with_exponential_backoff_and_requests_ledger_check() {
         // Setup
         let spec = test_spec();
-        let mut item = waking_item("mbx-1", "peer-a", PeerRole::Persistent, "thr-1", 1_000);
+        let mut item = waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000);
         item.batch_id = Some("batch-1".to_owned());
         let items = [item];
         let quiet = BTreeSet::new();
@@ -1209,8 +1202,7 @@ mod tests {
             outcome: BatchOutcome::RateLimited,
             attempt: 2,
             answered_count: 0,
-            declined_count: 0,
-            abstained_count: 0,
+            dismissed_count: 0,
             untouched_count: 1,
             input_tokens: 0,
             cache_read_tokens: 0,
@@ -1241,7 +1233,7 @@ mod tests {
     fn silent_untouched_batch_reoffers_once_within_window_and_respects_daily_cap() {
         // Setup
         let spec = test_spec();
-        let mut item = waking_item("mbx-1", "peer-a", PeerRole::Persistent, "thr-1", 1_000);
+        let mut item = waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000);
         item.batch_id = Some("batch-1".to_owned());
         let items = [item];
         let quiet = BTreeSet::new();
@@ -1254,8 +1246,7 @@ mod tests {
             outcome: BatchOutcome::Silent,
             attempt: 1,
             answered_count: 0,
-            declined_count: 0,
-            abstained_count: 0,
+            dismissed_count: 0,
             untouched_count: 1,
             input_tokens: 100,
             cache_read_tokens: 0,
@@ -1379,7 +1370,7 @@ mod tests {
     fn manual_wake_bypasses_settle_and_carries_reason() {
         // Setup
         let spec = test_spec();
-        let items = [waking_item("mbx-1", "peer-a", PeerRole::Persistent, "thr-1", 10_000)];
+        let items = [waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 10_000)];
         let quiet = BTreeSet::new();
         let manual = ManualWakeRequest { reason: "operator requested check".to_owned() };
         let mut ctx = base_ctx(&spec, &items, &quiet, 10_005);
@@ -1409,15 +1400,14 @@ mod tests {
             MailboxStatus::Pending,
             MailboxStatus::InFlight,
             MailboxStatus::Answered,
-            MailboxStatus::Declined,
-            MailboxStatus::Abstained,
+            MailboxStatus::Dismissed,
             MailboxStatus::Expired,
         ] {
             assert_eq!(MailboxStatus::parse(status.as_str()).expect("parse"), status);
         }
         assert!(MailboxStatus::parse("dropped").is_err());
 
-        for closure in [ItemClosure::Answered, ItemClosure::Declined, ItemClosure::Abstained] {
+        for closure in [ItemClosure::Answered, ItemClosure::Dismissed] {
             assert_eq!(ItemClosure::parse(closure.as_str()).expect("parse"), closure);
         }
         assert!(ItemClosure::parse("pending").is_err());
@@ -1469,8 +1459,7 @@ mod tests {
             outcome: BatchOutcome::Completed,
             attempt: 1,
             answered_count: 0,
-            declined_count: 0,
-            abstained_count: 0,
+            dismissed_count: 0,
             untouched_count: 0,
             input_tokens: 0,
             cache_read_tokens: 0,
@@ -1486,12 +1475,12 @@ mod tests {
         let op_item = waking_item("m-op", "xarillian", PeerRole::Operator, "thr-1", 100);
         let ctx_unlimited = AgentWakeContext {
             spec: &unlimited_spec,
-            agent_state: PersistentAgentState::Sleeping,
+            agent_state: ArchonState::Sleeping,
             pending_items: &[op_item],
             schedule_next_due_at: None,
             pending_alarms: &[],
             pacing_records: &[],
-            quiet_peers: &BTreeSet::new(),
+            muted_peers: &BTreeSet::new(),
             latest_batch: None,
             slot_availability: SlotAvailability::Open,
             cooldown_state: CooldownState::Ready,
@@ -1530,7 +1519,7 @@ mod tests {
         assert!(ActionStatus::parse("queued").is_err());
 
         assert_eq!(PeerRole::parse_lossy("operator"), PeerRole::Operator);
-        assert_eq!(PeerRole::parse_lossy("persistent"), PeerRole::Persistent);
+        assert_eq!(PeerRole::parse_lossy("archon"), PeerRole::Archon);
         assert_eq!(PeerRole::parse_lossy("something-else"), PeerRole::Unknown);
     }
 }

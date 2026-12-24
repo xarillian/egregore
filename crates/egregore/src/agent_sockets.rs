@@ -131,7 +131,7 @@ pub(crate) async fn serve_agent_sockets(
     }
 }
 
-/// Ensures every configured `[persistent_agents.<name>]` has its pinned board socket and its
+/// Ensures every configured `[archons.<name>]` has its pinned board socket and its
 /// attenuated `<name>.swarm.sock` (even with empty grants so `decline`/`abstain`/`answer` stay
 /// reachable), retiring sockets for removed agents.
 async fn sync_persistent_sockets(
@@ -145,7 +145,7 @@ async fn sync_persistent_sockets(
 ) {
     let cfg = services.config.current();
     let mut desired_swarm = BTreeMap::new();
-    for agent in &cfg.persistent_agents {
+    for agent in &cfg.archons {
         if let Err(err) = mint(served_board, services, &agent.name, board_path) {
             report("mint persistent agent board socket", &err);
         }
@@ -167,7 +167,7 @@ async fn sync_persistent_sockets(
             continue;
         }
         match swarm_path(&name).and_then(|path| {
-            let identity = AgentSwarmIdentity::persistent(name.clone(), grants.clone());
+            let identity = AgentSwarmIdentity::archon(name.clone(), grants.clone());
             spawn_agent_swarm_uds_server(&path, swarm.clone(), identity)
         }) {
             Ok(handle) => {
@@ -208,7 +208,7 @@ async fn tidy_sockets(
 ) {
     let cfg = services.config.current();
     let mut live: BTreeSet<String> = live_agents(terminals).into_values().collect();
-    for agent in &cfg.persistent_agents {
+    for agent in &cfg.archons {
         live.insert(agent.name.clone());
     }
     let gone: Vec<String> = served
@@ -244,9 +244,9 @@ pub(crate) fn live_agents(terminals: &[TerminalInfo]) -> BTreeMap<String, String
         .collect()
 }
 
-/// Returns whether `name` is declared under `[persistent_agents.<name>]`.
+/// Returns whether `name` is declared under `[archons.<name>]`.
 fn is_configured_persistent(name: &str, config: &DaemonConfig) -> bool {
-    config.persistent_agents.iter().any(|agent| agent.name == name)
+    config.archons.iter().any(|agent| agent.name == name)
 }
 
 /// Returns who the socket for terminal or persistent agent `name` speaks for.
@@ -254,7 +254,7 @@ fn board_identity(name: &str, config: &DaemonConfig) -> BoardIdentity {
     if is_aeon_name(name) {
         BoardIdentity::aeon(AEON_TERMINAL_NAME.to_owned())
     } else if is_configured_persistent(name, config) {
-        BoardIdentity::persistent(name.to_owned(), VerdictPermission::Denied)
+        BoardIdentity::archon(name.to_owned(), VerdictPermission::Denied)
     } else {
         BoardIdentity::servitor(name.to_owned())
     }
@@ -334,7 +334,7 @@ mod tests {
         let terminals = [agent_terminal("ldthmrgp"), legacy_aeon, shell];
 
         // Execute
-        let cfg = DaemonConfig::parse("[persistent_agents.herald]\n").expect("cfg");
+        let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
         let live = live_agents(&terminals);
         let identities =
             [board_identity("egregore-aeon", &cfg), board_identity("ldthmrgp", &cfg), board_identity("herald", &cfg)];
@@ -348,7 +348,7 @@ mod tests {
             [
                 BoardIdentity::aeon("aeon".to_owned()),
                 BoardIdentity::servitor("ldthmrgp".to_owned()),
-                BoardIdentity::persistent("herald".to_owned(), super::VerdictPermission::Denied),
+                BoardIdentity::archon("herald".to_owned(), super::VerdictPermission::Denied),
             ]
         );
     }
@@ -422,10 +422,8 @@ mod tests {
         let dir = temp_socket_dir("persistent-sync");
         let board_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.sock"))) };
         let swarm_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.swarm.sock"))) };
-        let cfg = DaemonConfig::parse(
-            "[persistent_agents.herald]\nswarm_grants = [\"observe\"]\n[persistent_agents.silent]\n",
-        )
-        .expect("cfg");
+        let cfg =
+            DaemonConfig::parse("[archons.herald]\nswarm_grants = [\"observe\"]\n[archons.silent]\n").expect("cfg");
         let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
         let machine = Live::new(cfg);
         let services = AgentServices {

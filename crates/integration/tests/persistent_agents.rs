@@ -13,17 +13,17 @@ use egregore_harness_core::HarnessKind;
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::{
-    BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority, PeerRole,
-    PersistentAgentSpec, PersistentAgentState, SlotAvailability, SwarmCapability, SwarmGrants, TriggerKind,
+    ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority,
+    PeerRole, SlotAvailability, SwarmCapability, SwarmGrants, TriggerKind,
 };
-use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_persistent_registry};
+use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
 use egregore_swarm_server::{
-    AgentSwarmIdentity, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmHandle, SwarmStoreBackend,
-    rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_persistent_agents, rpc_schedule_alarm,
-    rpc_set_briefing, rpc_set_quiet, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
+    AgentSwarmIdentity, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmHandle, SwarmStoreBackend,
+    rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_archons, rpc_schedule_alarm,
+    rpc_set_briefing, rpc_set_mute, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
 };
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 use egregore_test_support::{temp_socket_dir, write_executable};
@@ -36,7 +36,7 @@ struct PeerEchoExecutor<'a> {
 impl WakeTurnExecutor for PeerEchoExecutor<'_> {
     fn check_availability(
         &self,
-        _spec: &PersistentAgentSpec,
+        _spec: &ArchonSpec,
         _runtime_state: &dyn SwarmRuntimeState,
         _now_secs: u64,
     ) -> Result<(SlotAvailability, CooldownState)> {
@@ -45,7 +45,7 @@ impl WakeTurnExecutor for PeerEchoExecutor<'_> {
 
     fn execute(
         &mut self,
-        spec: &PersistentAgentSpec,
+        spec: &ArchonSpec,
         _envelope: &str,
         _active_session_id: Option<&str>,
         now_secs: u64,
@@ -85,21 +85,21 @@ fn two_agent_config() -> Result<DaemonConfig> {
 daytime_slots = 2
 nighttime_slots = 2
 
-[persistent_agents.alpha]
+[archons.alpha]
 lifecycle = "on_demand"
-sandbox = "agent_workspace"
+sandbox = "workspace"
 
-[persistent_agents.alpha.wake]
+[archons.alpha.wake]
 settle_secs = 0
 max_wait_secs = 60
 pairwise_base_secs = 1200
 pairwise_reset_secs = 21600
 
-[persistent_agents.beta]
+[archons.beta]
 lifecycle = "on_demand"
-sandbox = "agent_workspace"
+sandbox = "workspace"
 
-[persistent_agents.beta.wake]
+[archons.beta.wake]
 settle_secs = 0
 max_wait_secs = 60
 pairwise_base_secs = 1200
@@ -127,7 +127,7 @@ fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses()
     // Setup
     let cfg = two_agent_config().expect("two-agent config");
     let store = SwarmStore::open_in_memory().expect("store");
-    let specs = sync_persistent_registry(&store, &cfg, 10_000, &TimeZone::UTC).expect("sync");
+    let specs = sync_archon_registry(&store, &cfg, 10_000, &TimeZone::UTC).expect("sync");
     let alpha = &specs[0];
     let state = InMemorySwarmState::new();
     let mut router = WakeRouter::new("UTC");
@@ -142,7 +142,7 @@ fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses()
                     dedupe_key: key.to_owned(),
                     priority: MailboxPriority::Waking,
                     peer_id: Some("beta".to_owned()),
-                    peer_role: Some(PeerRole::Persistent),
+                    peer_role: Some(PeerRole::Archon),
                     thread_id: Some("thr-storm".to_owned()),
                     reply_channel: Some("egregore divine reply thr-storm \"...\"".to_owned()),
                     title: "Peer ping".to_owned(),
@@ -219,7 +219,7 @@ struct RealPoolExecutor<'a> {
 impl WakeTurnExecutor for RealPoolExecutor<'_> {
     fn check_availability(
         &self,
-        _spec: &PersistentAgentSpec,
+        _spec: &ArchonSpec,
         _runtime_state: &dyn SwarmRuntimeState,
         _now_secs: u64,
     ) -> Result<(SlotAvailability, CooldownState)> {
@@ -228,7 +228,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
 
     fn execute(
         &mut self,
-        spec: &PersistentAgentSpec,
+        spec: &ArchonSpec,
         envelope: &str,
         _active_session_id: Option<&str>,
         now_secs: u64,
@@ -294,7 +294,7 @@ fn warm_worker_pool_and_wake_router_persist_handoff_note_and_deliver_it_after_ro
     let script = write_handoff_fake_worker(&dir).expect("write script");
     let cfg = two_agent_config().expect("two-agent config");
     let store = SwarmStore::open_in_memory().expect("store");
-    let specs = sync_persistent_registry(&store, &cfg, 5_000, &TimeZone::UTC).expect("sync");
+    let specs = sync_archon_registry(&store, &cfg, 5_000, &TimeZone::UTC).expect("sync");
     let alpha = &specs[0];
     let state = InMemorySwarmState::new();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
@@ -339,7 +339,7 @@ fn warm_worker_pool_and_wake_router_persist_handoff_note_and_deliver_it_after_ro
     // Assert
     assert!(matches!(out1, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
     assert!(matches!(out2, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
-    assert_eq!(mid_agent.state, PersistentAgentState::Sleeping);
+    assert_eq!(mid_agent.state, ArchonState::Sleeping);
     assert_eq!(mid_agent.active_session_id, None);
     assert_eq!(mid_agent.handoff_note.as_deref(), Some("State: watching PR 476; discarded: old lint logs."));
     assert_eq!(mid_agent.handoff_session_id.as_deref(), Some("sess-rot-1"));
@@ -373,7 +373,7 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
         now_epoch_secs: Arc::new(|| 500),
         persistent: Some(backend),
     };
-    let sensor_identity = AgentSwarmIdentity::persistent(
+    let sensor_identity = AgentSwarmIdentity::archon(
         "sensor".to_owned(),
         SwarmGrants::from_capabilities([SwarmCapability::MailboxIngress]),
     );
@@ -408,7 +408,7 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
                     },
                 )
                 .await;
-                let list_denied = rpc_list_persistent_agents(&sensor_client).await;
+                let list_denied = rpc_list_archons(&sensor_client).await;
                 let self_alarm = rpc_schedule_alarm(&sensor_client, "", 900, "check sensor health").await;
                 let self_alarm_ok = match &self_alarm {
                     Ok(alarm) => {
@@ -420,8 +420,8 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
                 };
                 let cross_alarm_denied = rpc_schedule_alarm(&sensor_client, "alpha", 900, "forged").await;
                 let brief_ok = rpc_set_briefing(&op_client, "alpha", "focus", "watch disk", None).await;
-                let quiet_ok = rpc_set_quiet(&op_client, "alpha", "noisy-bot", QuietAction::Mute, "spam").await;
-                let final_list = rpc_list_persistent_agents(&op_client).await.expect("list");
+                let quiet_ok = rpc_set_mute(&op_client, "alpha", "noisy-bot", MuteAction::Mute, "spam").await;
+                let final_list = rpc_list_archons(&op_client).await.expect("list");
 
                 drop(op_client);
                 drop(sensor_client);
@@ -450,7 +450,7 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
 }
 
 #[test]
-fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home_paths_read_only() {
+fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_paths_read_only() {
     // Setup
     let Some(bwrap) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|d| d.join("bwrap"))
@@ -465,8 +465,8 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
     let memory_dir = home.join(".local/state/oneironautics");
     let local_bin = home.join(".local/bin");
     let ro_repo = dir.join("repo");
-    let sibling_secret = state_dir.join("agents/sibling/home/secret.txt");
-    let gardener_cwd = state_dir.join("agents/gardener");
+    let sibling_secret = state_dir.join("archons/sibling/home/secret.txt");
+    let gardener_cwd = state_dir.join("archons/gardener");
     fs::create_dir_all(&memory_dir).expect("memory_dir");
     fs::create_dir_all(&local_bin).expect("local_bin");
     fs::create_dir_all(&ro_repo).expect("ro_repo");
@@ -491,12 +491,12 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
     let sandbox = egregore_swarm_runtime::sandbox::Sandbox::new(host);
 
     // Execute & Assert: both AgentWorkspace and ReadOnly allow WAL writes to memory_dir, refuse writes to .local/bin,
-    // and cannot read another persistent agent's home under state_dir/agents/.
+    // and cannot read another archon's home under state_dir/archons/.
     for (name, profile, cwd) in [
-        ("herald", egregore_swarm_core::SandboxProfile::AgentWorkspace, state_dir.join("agents/herald/workspace")),
+        ("herald", egregore_swarm_core::SandboxProfile::Workspace, state_dir.join("archons/herald/workspace")),
         ("gardener", egregore_swarm_core::SandboxProfile::ReadOnly, gardener_cwd),
     ] {
-        let room = egregore_swarm_runtime::sandbox::PersistentRoom {
+        let room = egregore_swarm_runtime::sandbox::ArchonRoom {
             agent_name: name,
             profile,
             network: egregore_swarm_core::NetworkPolicy::None,
@@ -508,7 +508,7 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
             env_allowlist: BTreeMap::new(),
             limits: egregore_swarm_runtime::sandbox::ResourceLimits::default(),
         };
-        let mut argv = sandbox.wrap_persistent(&room).expect("wrap");
+        let mut argv = sandbox.wrap_archon(&room).expect("wrap");
         let probe = format!(
             "printf 'ok' > '{}/probe-{name}.wal' && test \"$(cat '{}/README.md')\" = 'hello repo' && ! touch '{}/forbidden-{name}' 2>/dev/null && ! touch '{}/.local/bin/forbidden-{name}' 2>/dev/null && ! test -r '{}' 2>/dev/null",
             memory_dir.display(),
@@ -555,7 +555,7 @@ async fn persistent_agent_board_socket_cannot_list_or_answer_servitor_questions(
             let p_srv = spawn_agent_uds_server(
                 &persistent_sock,
                 store.clone(),
-                BoardIdentity::persistent("herald".to_owned(), VerdictPermission::Denied),
+                BoardIdentity::archon("herald".to_owned(), VerdictPermission::Denied),
                 None,
             )
             .expect("p_srv");

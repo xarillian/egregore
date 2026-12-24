@@ -57,7 +57,7 @@ impl ResourceLimits {
 
 /// Runtime room configuration for launching one persistent agent.
 #[derive(Debug, Clone)]
-pub struct PersistentRoom<'a> {
+pub struct ArchonRoom<'a> {
     pub agent_name: &'a str,
     pub profile: SandboxProfile,
     pub network: NetworkPolicy,
@@ -74,14 +74,14 @@ pub struct PersistentRoom<'a> {
 }
 
 /// Builds the full sandbox wrapper prefix (optional `systemd-run`, then `bwrap ... --`).
-pub(super) fn build_persistent_command(host: &SandboxHost, room: &PersistentRoom<'_>) -> Result<Vec<String>> {
+pub(super) fn build_archon_command(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
     let mut command = systemd_prefix(host, &room.limits);
     match room.profile {
         SandboxProfile::Unsandboxed => Ok(command),
         SandboxProfile::Worktree => Err(Error::Config(
             "persistent agent sandbox builder does not wrap `worktree` profiles; use `Sandbox::wrap`".to_owned(),
         )),
-        SandboxProfile::AgentWorkspace | SandboxProfile::ReadOnly => {
+        SandboxProfile::Workspace | SandboxProfile::ReadOnly => {
             let bwrap = host.bwrap.as_ref().ok_or_else(|| {
                 Error::Config(
                     "sandboxed persistent agents run in bubblewrap, and `bwrap` is not on PATH. Install bubblewrap"
@@ -89,7 +89,7 @@ pub(super) fn build_persistent_command(host: &SandboxHost, room: &PersistentRoom
                 )
             })?;
             command.push(bwrap.display().to_string());
-            command.extend(bwrap_persistent_args(host, room)?);
+            command.extend(bwrap_archon_args(host, room)?);
             Ok(command)
         }
     }
@@ -116,7 +116,7 @@ fn systemd_prefix(host: &SandboxHost, limits: &ResourceLimits) -> Vec<String> {
     prefix
 }
 
-fn bwrap_persistent_args(host: &SandboxHost, room: &PersistentRoom<'_>) -> Result<Vec<String>> {
+fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
     let mut args = Args::default();
     args.flags(&[
         "--new-session",
@@ -142,12 +142,12 @@ fn bwrap_persistent_args(host: &SandboxHost, room: &PersistentRoom<'_>) -> Resul
     }
 
     match room.profile {
-        SandboxProfile::AgentWorkspace => {
-            let agent_root = host.state_dir.join("agents").join(room.agent_name);
+        SandboxProfile::Workspace => {
+            let agent_root = host.state_dir.join("archons").join(room.agent_name);
             let agent_home = agent_root.join("home");
-            let agent_workspace = agent_root.join("workspace");
+            let workspace = agent_root.join("workspace");
             fs::create_dir_all(&agent_home)?;
-            fs::create_dir_all(&agent_workspace)?;
+            fs::create_dir_all(&workspace)?;
             args.mount_at("--bind", &agent_home, &host.home);
             args.mount("--ro-bind-try", &host.state_dir.join("environments"));
             args.mount("--ro-bind-try", &host.state_dir.join("pi"));
@@ -200,7 +200,7 @@ fn bwrap_persistent_args(host: &SandboxHost, room: &PersistentRoom<'_>) -> Resul
     Ok(args.0)
 }
 
-fn apply_env_allowlist(args: &mut Args, host: &SandboxHost, room: &PersistentRoom<'_>) {
+fn apply_env_allowlist(args: &mut Args, host: &SandboxHost, room: &ArchonRoom<'_>) {
     let mut merged = BTreeMap::new();
     for key in BASE_ENV_ALLOWLIST {
         if let Ok(value) = env::var(key)
@@ -235,7 +235,7 @@ mod tests {
 
     use egregore_swarm_core::{NetworkPolicy, SandboxProfile};
 
-    use super::{PersistentRoom, ResourceLimits};
+    use super::{ArchonRoom, ResourceLimits};
     use crate::sandbox::{Sandbox, SandboxHost};
 
     fn scratch(label: &str) -> PathBuf {
@@ -263,18 +263,18 @@ mod tests {
     }
 
     #[test]
-    fn agent_workspace_isolates_home_mounts_memory_writable_and_clears_env() {
+    fn workspace_isolates_home_mounts_memory_writable_and_clears_env() {
         // Setup
         let dir = scratch("workspace");
         let host = test_host(&dir);
         let sandbox = Sandbox::new(host.clone());
-        let workspace = host.state_dir.join("agents/herald/workspace");
+        let workspace = host.state_dir.join("archons/herald/workspace");
         let board = PathBuf::from("/run/user/1000/egregore/agents/herald.sock");
         let swarm = PathBuf::from("/run/user/1000/egregore/agents/herald.swarm.sock");
         let repo_mount = dir.join("repo-checkout");
-        let room = PersistentRoom {
+        let room = ArchonRoom {
             agent_name: "herald",
-            profile: SandboxProfile::AgentWorkspace,
+            profile: SandboxProfile::Workspace,
             network: NetworkPolicy::None,
             cwd: &workspace,
             overlay_source: None,
@@ -290,7 +290,7 @@ mod tests {
         };
 
         // Execute
-        let args = sandbox.wrap_persistent(&room).expect("wrap");
+        let args = sandbox.wrap_archon(&room).expect("wrap");
 
         // Assert
         assert_eq!(
@@ -315,7 +315,7 @@ mod tests {
         assert!(args.windows(3).any(|w| w == ["--setenv", "CUSTOM_FLAG", "1"]));
         assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_BOARD_SOCKET", board.to_str().expect("board")]));
         assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_SWARM_SOCKET", swarm.to_str().expect("swarm")]));
-        let agent_home = host.state_dir.join("agents/herald/home");
+        let agent_home = host.state_dir.join("archons/herald/home");
         assert!(agent_home.is_dir());
         assert!(workspace.is_dir());
         assert!(
@@ -379,7 +379,7 @@ mod tests {
         let sandbox = Sandbox::new(host);
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).expect("repo");
-        let room = PersistentRoom {
+        let room = ArchonRoom {
             agent_name: "gardener",
             profile: SandboxProfile::ReadOnly,
             network: NetworkPolicy::Host,
@@ -393,7 +393,7 @@ mod tests {
         };
 
         // Execute
-        let args = sandbox.wrap_persistent(&room).expect("wrap");
+        let args = sandbox.wrap_archon(&room).expect("wrap");
 
         // Assert
         assert_eq!(args[0], "/usr/bin/bwrap");
@@ -410,7 +410,7 @@ mod tests {
         // Setup
         let dir = scratch("unsandboxed");
         let sandbox = Sandbox::new(test_host(&dir));
-        let unsandboxed = PersistentRoom {
+        let unsandboxed = ArchonRoom {
             agent_name: "aeon",
             profile: SandboxProfile::Unsandboxed,
             network: NetworkPolicy::Host,
@@ -422,11 +422,11 @@ mod tests {
             env_allowlist: BTreeMap::new(),
             limits: ResourceLimits::default(),
         };
-        let worktree = PersistentRoom { profile: SandboxProfile::Worktree, ..unsandboxed.clone() };
+        let worktree = ArchonRoom { profile: SandboxProfile::Worktree, ..unsandboxed.clone() };
 
         // Execute
-        let unsandboxed_args = sandbox.wrap_persistent(&unsandboxed).expect("unsandboxed");
-        let worktree_err = sandbox.wrap_persistent(&worktree);
+        let unsandboxed_args = sandbox.wrap_archon(&unsandboxed).expect("unsandboxed");
+        let worktree_err = sandbox.wrap_archon(&worktree);
 
         // Assert
         assert!(unsandboxed_args.is_empty());
@@ -436,13 +436,13 @@ mod tests {
         assert!(!ResourceLimits { tasks_max: Some(32), ..ResourceLimits::default() }.is_empty());
         assert!(!ResourceLimits { cpu_quota: Some("50%".to_owned()), ..ResourceLimits::default() }.is_empty());
 
-        let ro_no_overlay = PersistentRoom {
+        let ro_no_overlay = ArchonRoom {
             profile: SandboxProfile::ReadOnly,
             cwd: Path::new("/srv/egregore-readonly-test"),
             overlay_source: None,
             ..unsandboxed
         };
-        let ro_args = sandbox.wrap_persistent(&ro_no_overlay).expect("ro");
+        let ro_args = sandbox.wrap_archon(&ro_no_overlay).expect("ro");
         assert!(
             ro_args
                 .windows(3)

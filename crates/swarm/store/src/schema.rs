@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     PRIMARY KEY (component, version)
 );
 
-CREATE TABLE IF NOT EXISTS persistent_agents (
+CREATE TABLE IF NOT EXISTS archons (
     name                  TEXT PRIMARY KEY,
     lifecycle             TEXT NOT NULL CHECK (lifecycle IN ('resident', 'on_demand')),
     state                 TEXT NOT NULL CHECK (state IN ('sleeping', 'starting', 'working', 'warm_idle', 'attached', 'error')),
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS persistent_agents (
     updated_at            INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS agent_mailbox (
+CREATE TABLE IF NOT EXISTS archon_mailbox (
     id                    TEXT PRIMARY KEY,
     agent_name            TEXT NOT NULL,
     source                TEXT NOT NULL,
@@ -52,17 +52,17 @@ CREATE TABLE IF NOT EXISTS agent_mailbox (
     arrived_at            INTEGER NOT NULL,
     next_eligible_at      INTEGER NOT NULL,
     batch_id              TEXT,
-    status                TEXT NOT NULL CHECK (status IN ('pending', 'in_flight', 'answered', 'declined', 'abstained', 'expired')),
+    status                TEXT NOT NULL CHECK (status IN ('pending', 'in_flight', 'answered', 'dismissed', 'expired')),
     close_reason          TEXT,
     closed_at             INTEGER,
     reoffer_count         INTEGER NOT NULL DEFAULT 0,
     UNIQUE (agent_name, source, dedupe_key)
 );
 
-CREATE INDEX IF NOT EXISTS idx_agent_mailbox_pending
-    ON agent_mailbox (agent_name, status, priority, next_eligible_at, arrived_at);
+CREATE INDEX IF NOT EXISTS idx_archon_mailbox_pending
+    ON archon_mailbox (agent_name, status, priority, next_eligible_at, arrived_at);
 
-CREATE TABLE IF NOT EXISTS agent_wake_batches (
+CREATE TABLE IF NOT EXISTS archon_wake_batches (
     batch_id              TEXT PRIMARY KEY,
     agent_name            TEXT NOT NULL,
     trigger_kind          TEXT NOT NULL CHECK (trigger_kind IN ('mailbox', 'schedule', 'alarm', 'manual', 'retry', 'reoffer')),
@@ -71,8 +71,7 @@ CREATE TABLE IF NOT EXISTS agent_wake_batches (
     outcome               TEXT NOT NULL CHECK (outcome IN ('running', 'completed', 'failed', 'rate_limited', 'silent')),
     attempt               INTEGER NOT NULL DEFAULT 1,
     answered_count        INTEGER NOT NULL DEFAULT 0,
-    declined_count        INTEGER NOT NULL DEFAULT 0,
-    abstained_count       INTEGER NOT NULL DEFAULT 0,
+    dismissed_count       INTEGER NOT NULL DEFAULT 0,
     untouched_count       INTEGER NOT NULL DEFAULT 0,
     input_tokens          INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
@@ -81,10 +80,10 @@ CREATE TABLE IF NOT EXISTS agent_wake_batches (
     error_text            TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_agent_wake_batches_agent_fired
-    ON agent_wake_batches (agent_name, fired_at DESC);
+CREATE INDEX IF NOT EXISTS idx_archon_wake_batches_agent_fired
+    ON archon_wake_batches (agent_name, fired_at DESC);
 
-CREATE TABLE IF NOT EXISTS agent_schedules (
+CREATE TABLE IF NOT EXISTS archon_schedules (
     agent_name            TEXT PRIMARY KEY,
     launched_at           INTEGER NOT NULL,
     last_fired_at         INTEGER,
@@ -92,7 +91,7 @@ CREATE TABLE IF NOT EXISTS agent_schedules (
     next_due_at           INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS agent_alarms (
+CREATE TABLE IF NOT EXISTS archon_alarms (
     id                    TEXT PRIMARY KEY,
     agent_name            TEXT NOT NULL,
     fire_at               INTEGER NOT NULL,
@@ -102,10 +101,10 @@ CREATE TABLE IF NOT EXISTS agent_alarms (
     created_at            INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_agent_alarms_due
-    ON agent_alarms (status, fire_at);
+CREATE INDEX IF NOT EXISTS idx_archon_alarms_due
+    ON archon_alarms (status, fire_at);
 
-CREATE TABLE IF NOT EXISTS agent_pacing (
+CREATE TABLE IF NOT EXISTS archon_pacing (
     agent_name            TEXT NOT NULL,
     peer_id               TEXT NOT NULL,
     thread_id             TEXT NOT NULL,
@@ -115,7 +114,7 @@ CREATE TABLE IF NOT EXISTS agent_pacing (
     PRIMARY KEY (agent_name, peer_id, thread_id)
 );
 
-CREATE TABLE IF NOT EXISTS agent_quiet_list (
+CREATE TABLE IF NOT EXISTS archon_muted_peers (
     agent_name            TEXT NOT NULL,
     peer_id               TEXT NOT NULL,
     reason                TEXT NOT NULL DEFAULT '',
@@ -123,7 +122,7 @@ CREATE TABLE IF NOT EXISTS agent_quiet_list (
     PRIMARY KEY (agent_name, peer_id)
 );
 
-CREATE TABLE IF NOT EXISTS agent_briefings (
+CREATE TABLE IF NOT EXISTS archon_briefings (
     id                    TEXT PRIMARY KEY,
     agent_name            TEXT NOT NULL,
     brief_key             TEXT NOT NULL,
@@ -133,7 +132,7 @@ CREATE TABLE IF NOT EXISTS agent_briefings (
     UNIQUE (agent_name, brief_key)
 );
 
-CREATE TABLE IF NOT EXISTS agent_action_ledger (
+CREATE TABLE IF NOT EXISTS archon_action_ledger (
     id                    TEXT PRIMARY KEY,
     agent_name            TEXT NOT NULL,
     batch_id              TEXT,
@@ -144,8 +143,8 @@ CREATE TABLE IF NOT EXISTS agent_action_ledger (
     created_at            INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_agent_action_ledger_agent_time
-    ON agent_action_ledger (agent_name, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_archon_action_ledger_agent_time
+    ON archon_action_ledger (agent_name, created_at DESC);
 ";
 
 /// Initializes the `swarm` v1 schema inside `egregore.db`.

@@ -1,15 +1,15 @@
-//! Durable schedules, pairwise pacing, quiet lists, briefings, action ledger, and self-scheduled alarms.
+//! Durable schedules, pairwise pacing, muted peers, briefings, action ledger, and self-scheduled alarms.
 
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{
-    ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AlarmStatus, PacingRecord,
-    QuietPeer,
+    ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AlarmStatus, MutedPeer,
+    PacingRecord,
 };
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
 
-/// Input payload for recording an outbound action in `agent_action_ledger`.
+/// Input payload for recording an outbound action in `archon_action_ledger`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewActionEntry<'a> {
     pub agent_name: &'a str,
@@ -32,7 +32,7 @@ impl SwarmStore {
             .conn
             .query_row(
                 "SELECT agent_name, launched_at, last_fired_at, last_boundary, next_due_at
-                 FROM agent_schedules
+                 FROM archon_schedules
                  WHERE agent_name = ?1",
                 params![agent_name],
                 |r| {
@@ -71,7 +71,7 @@ impl SwarmStore {
         let next_due = schedule.next_due_at.map(|v| to_i64(v, "next_due_at")).transpose()?;
         self.conn
             .execute(
-                "INSERT INTO agent_schedules (agent_name, launched_at, last_fired_at, last_boundary, next_due_at)
+                "INSERT INTO archon_schedules (agent_name, launched_at, last_fired_at, last_boundary, next_due_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(agent_name) DO UPDATE SET
                      launched_at = excluded.launched_at,
@@ -94,7 +94,7 @@ impl SwarmStore {
             .conn
             .query_row(
                 "SELECT agent_name, peer_id, thread_id, consecutive_replies, last_reply_at, next_wake_at
-                 FROM agent_pacing
+                 FROM archon_pacing
                  WHERE agent_name = ?1 AND peer_id = ?2 AND thread_id = ?3",
                 params![agent_name, peer_id, thread_id],
                 |r| {
@@ -133,7 +133,7 @@ impl SwarmStore {
             .conn
             .prepare(
                 "SELECT agent_name, peer_id, thread_id, consecutive_replies, last_reply_at, next_wake_at
-                 FROM agent_pacing
+                 FROM archon_pacing
                  WHERE agent_name = ?1
                  ORDER BY next_wake_at DESC, peer_id ASC, thread_id ASC",
             )
@@ -176,7 +176,7 @@ impl SwarmStore {
         let next_wake = to_i64(record.next_wake_at, "next_wake_at")?;
         self.conn
             .execute(
-                "INSERT INTO agent_pacing (agent_name, peer_id, thread_id, consecutive_replies, last_reply_at, next_wake_at)
+                "INSERT INTO archon_pacing (agent_name, peer_id, thread_id, consecutive_replies, last_reply_at, next_wake_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(agent_name, peer_id, thread_id) DO UPDATE SET
                      consecutive_replies = excluded.consecutive_replies,
@@ -188,19 +188,19 @@ impl SwarmStore {
         Ok(())
     }
 
-    /// Adds or updates a muted peer on `agent_name`'s quiet list.
+    /// Adds or updates a muted peer for `agent_name`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if `peer_id` is empty or [`Error::Database`] on SQLite failure.
-    pub fn add_quiet_peer(&self, agent_name: &str, peer_id: &str, reason: &str, created_at: u64) -> Result<()> {
+    pub fn add_muted_peer(&self, agent_name: &str, peer_id: &str, reason: &str, created_at: u64) -> Result<()> {
         if peer_id.trim().is_empty() {
-            return Err(Error::Validation("quiet peer_id must not be empty".to_owned()));
+            return Err(Error::Validation("muted peer_id must not be empty".to_owned()));
         }
         let created = to_i64(created_at, "created_at")?;
         self.conn
             .execute(
-                "INSERT INTO agent_quiet_list (agent_name, peer_id, reason, created_at)
+                "INSERT INTO archon_muted_peers (agent_name, peer_id, reason, created_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(agent_name, peer_id) DO UPDATE SET
                      reason = excluded.reason,
@@ -211,16 +211,16 @@ impl SwarmStore {
         Ok(())
     }
 
-    /// Removes `peer_id` from `agent_name`'s quiet list.
+    /// Removes `peer_id` from `agent_name`'s muted peers.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure.
-    pub fn remove_quiet_peer(&self, agent_name: &str, peer_id: &str) -> Result<bool> {
+    pub fn remove_muted_peer(&self, agent_name: &str, peer_id: &str) -> Result<bool> {
         let deleted = self
             .conn
             .execute(
-                "DELETE FROM agent_quiet_list WHERE agent_name = ?1 AND peer_id = ?2",
+                "DELETE FROM archon_muted_peers WHERE agent_name = ?1 AND peer_id = ?2",
                 params![agent_name, peer_id],
             )
             .map_err(|err| db_err(&err))?;
@@ -232,12 +232,12 @@ impl SwarmStore {
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure.
-    pub fn list_quiet_peers(&self, agent_name: &str) -> Result<Vec<QuietPeer>> {
+    pub fn list_muted_peers(&self, agent_name: &str) -> Result<Vec<MutedPeer>> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT agent_name, peer_id, reason, created_at
-                 FROM agent_quiet_list
+                 FROM archon_muted_peers
                  WHERE agent_name = ?1
                  ORDER BY peer_id ASC",
             )
@@ -250,7 +250,7 @@ impl SwarmStore {
         let mut peers = Vec::new();
         for row in rows {
             let (agent, peer, reason, created) = row.map_err(|err| db_err(&err))?;
-            peers.push(QuietPeer {
+            peers.push(MutedPeer {
                 agent_name: agent,
                 peer_id: peer,
                 reason,
@@ -276,12 +276,12 @@ impl SwarmStore {
         if brief_key.trim().is_empty() || body.trim().is_empty() {
             return Err(Error::Validation("briefing `brief_key` and `body` must not be empty".to_owned()));
         }
-        let id = self.next_prefixed_id("agent_briefings", "brf")?;
+        let id = self.next_prefixed_id("archon_briefings", "brf")?;
         let expires = expires_at.map(|v| to_i64(v, "expires_at")).transpose()?;
         let created = to_i64(created_at, "created_at")?;
         self.conn
             .execute(
-                "INSERT INTO agent_briefings (id, agent_name, brief_key, body, expires_at, created_at)
+                "INSERT INTO archon_briefings (id, agent_name, brief_key, body, expires_at, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(agent_name, brief_key) DO UPDATE SET
                      body = excluded.body,
@@ -294,7 +294,7 @@ impl SwarmStore {
             .conn
             .query_row(
                 "SELECT id, agent_name, brief_key, body, expires_at, created_at
-                 FROM agent_briefings
+                 FROM archon_briefings
                  WHERE agent_name = ?1 AND brief_key = ?2",
                 params![agent_name, brief_key],
                 |r| {
@@ -328,7 +328,7 @@ impl SwarmStore {
         let deleted = self
             .conn
             .execute(
-                "DELETE FROM agent_briefings WHERE agent_name = ?1 AND brief_key = ?2",
+                "DELETE FROM archon_briefings WHERE agent_name = ?1 AND brief_key = ?2",
                 params![agent_name, brief_key],
             )
             .map_err(|err| db_err(&err))?;
@@ -346,7 +346,7 @@ impl SwarmStore {
             .conn
             .prepare(
                 "SELECT id, agent_name, brief_key, body, expires_at, created_at
-                 FROM agent_briefings
+                 FROM archon_briefings
                  WHERE agent_name = ?1 AND (expires_at IS NULL OR expires_at > ?2)
                  ORDER BY brief_key ASC",
             )
@@ -378,18 +378,18 @@ impl SwarmStore {
         Ok(briefings)
     }
 
-    /// Appends one entry to `agent_action_ledger`.
+    /// Appends one entry to `archon_action_ledger`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn record_action(&self, entry: &NewActionEntry<'_>) -> Result<ActionLedgerEntry> {
-        let id = self.next_prefixed_id("agent_action_ledger", "act")?;
+        let id = self.next_prefixed_id("archon_action_ledger", "act")?;
         let created = to_i64(entry.created_at, "created_at")?;
         let detail = if entry.detail_json.trim().is_empty() { "{}" } else { entry.detail_json };
         self.conn
             .execute(
-                "INSERT INTO agent_action_ledger (id, agent_name, batch_id, action_kind, target_ref, status, detail_json, created_at)
+                "INSERT INTO archon_action_ledger (id, agent_name, batch_id, action_kind, target_ref, status, detail_json, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id,
@@ -426,7 +426,7 @@ impl SwarmStore {
             .conn
             .prepare(
                 "SELECT id, agent_name, batch_id, action_kind, target_ref, status, detail_json, created_at
-                 FROM agent_action_ledger
+                 FROM archon_action_ledger
                  WHERE agent_name = ?1
                  ORDER BY created_at DESC, rowid DESC
                  LIMIT ?2",
@@ -476,11 +476,11 @@ impl SwarmStore {
         let count: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM agent_action_ledger
+                "SELECT COUNT(*) FROM archon_action_ledger
                  WHERE agent_name = ?1
                    AND created_at >= ?2
                    AND status IN ('recorded', 'verified')
-                   AND action_kind NOT IN ('mailbox_declined', 'mailbox_abstained')",
+                   AND action_kind != 'mailbox_dismissed'",
                 params![agent_name, since],
                 |r| r.get(0),
             )
@@ -512,7 +512,7 @@ impl SwarmStore {
         let pending_count: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM agent_alarms WHERE agent_name = ?1 AND status = 'pending'",
+                "SELECT COUNT(*) FROM archon_alarms WHERE agent_name = ?1 AND status = 'pending'",
                 params![agent_name],
                 |r| r.get(0),
             )
@@ -525,12 +525,12 @@ impl SwarmStore {
                 Self::MAX_PENDING_ALARMS_PER_AGENT
             )));
         }
-        let id = self.next_prefixed_id("agent_alarms", "alm")?;
+        let id = self.next_prefixed_id("archon_alarms", "alm")?;
         let fire_i64 = to_i64(fire_at, "fire_at")?;
         let now_i64 = to_i64(now_epoch_secs, "created_at")?;
         self.conn
             .execute(
-                "INSERT INTO agent_alarms (id, agent_name, fire_at, reason, created_by, status, created_at)
+                "INSERT INTO archon_alarms (id, agent_name, fire_at, reason, created_by, status, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
                 params![id, agent_name, fire_i64, trimmed_reason, created_by, now_i64],
             )
@@ -555,7 +555,7 @@ impl SwarmStore {
         let changed = self
             .conn
             .execute(
-                "UPDATE agent_alarms
+                "UPDATE archon_alarms
                  SET status = 'cancelled'
                  WHERE id = ?1 AND agent_name = ?2 AND status = 'pending'",
                 params![alarm_id, agent_name],
@@ -574,14 +574,14 @@ impl SwarmStore {
         for id in alarm_ids {
             let changed = self
                 .conn
-                .execute("UPDATE agent_alarms SET status = 'fired' WHERE id = ?1 AND status = 'pending'", params![id])
+                .execute("UPDATE archon_alarms SET status = 'fired' WHERE id = ?1 AND status = 'pending'", params![id])
                 .map_err(|err| db_err(&err))?;
             updated = updated.saturating_add(changed);
         }
         Ok(updated)
     }
 
-    /// Reads pending rows from `agent_alarms` for `agent_name`, ordered soonest first.
+    /// Reads pending rows from `archon_alarms` for `agent_name`, ordered soonest first.
     ///
     /// # Errors
     ///
@@ -591,7 +591,7 @@ impl SwarmStore {
             .conn
             .prepare(
                 "SELECT id, agent_name, fire_at, reason, created_by, status, created_at
-                 FROM agent_alarms
+                 FROM archon_alarms
                  WHERE agent_name = ?1 AND status = 'pending'
                  ORDER BY fire_at ASC, rowid ASC",
             )

@@ -13,7 +13,7 @@ pub use aeon::{
 };
 pub use wake_router::{
     PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, WakeTurnExecutor,
-    grants_from_config, spec_from_config, sync_persistent_registry,
+    grants_from_config, spec_from_config, sync_archon_registry,
 };
 
 use egregore_contracts::error::Result;

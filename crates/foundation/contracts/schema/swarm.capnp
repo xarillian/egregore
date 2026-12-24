@@ -143,8 +143,7 @@ enum EnqueueOutcome {
 
 enum ItemClosure {
   answered @0;
-  declined @1;
-  abstained @2;
+  dismissed @1;
 }
 
 struct MailboxItemRequest {
@@ -162,7 +161,7 @@ struct MailboxItemRequest {
   arrivedAt @11 :UInt64;
 }
 
-struct PersistentAgentSummary {
+struct ArchonSummary {
   name @0 :Text;
   lifecycle @1 :Text;
   state @2 :Text;
@@ -176,7 +175,7 @@ struct PersistentAgentSummary {
   lastBatchOutcome @10 :Text;
 }
 
-struct AgentAlarmRecord {
+struct ArchonAlarmRecord {
   id @0 :Text;
   agentName @1 :Text;
   fireAt @2 :UInt64;
@@ -191,17 +190,17 @@ interface MailboxIngress {
   closeItem @1 (agent :Text, itemId :Text, closure :ItemClosure, reason :Text) -> ();
 }
 
-interface PersistentAgentControl {
-  listAgents @0 () -> (agents :List(PersistentAgentSummary));
+interface ArchonControl {
+  listArchons @0 () -> (archons :List(ArchonSummary));
   setBriefing @1 (agent :Text, key :Text, body :Text, hasExpiresAt :Bool, expiresAt :UInt64) -> ();
   clearBriefing @2 (agent :Text, key :Text) -> ();
-  setQuiet @3 (agent :Text, peerId :Text, muted :Bool, reason :Text) -> ();
+  setMute @3 (agent :Text, peerId :Text, muted :Bool, reason :Text) -> ();
   triggerWake @4 (agent :Text, reason :Text) -> ();
   prepareAttach @5 (agent :Text) -> (sessionId :Text, harness :Text, model :Text);
   completeAttach @6 (agent :Text) -> ();
-  scheduleAlarm @7 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :AgentAlarmRecord);
+  scheduleAlarm @7 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :ArchonAlarmRecord);
   cancelAlarm @8 (agent :Text, alarmId :Text) -> (cancelled :Bool);
-  listAlarms @9 (agent :Text) -> (alarms :List(AgentAlarmRecord));
+  listAlarms @9 (agent :Text) -> (alarms :List(ArchonAlarmRecord));
 }
 
 interface SwarmService {
@@ -210,5 +209,5 @@ interface SwarmService {
   daemonControl @2 () -> (control :DaemonControl);
   swarmControl @3 () -> (control :SwarmControl);
   mailboxIngress @4 () -> (ingress :MailboxIngress);
-  persistentControl @5 () -> (control :PersistentAgentControl);
+  archonControl @5 () -> (control :ArchonControl);
 }

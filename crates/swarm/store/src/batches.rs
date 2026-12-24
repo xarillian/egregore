@@ -1,4 +1,4 @@
-//! Durable wake batch history backed by `agent_wake_batches`.
+//! Durable wake batch history backed by `archon_wake_batches`.
 
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{BatchOutcome, TriggerKind, WakeBatchRecord};
@@ -21,8 +21,7 @@ pub struct FinishWakeBatch {
     pub finished_at: u64,
     pub outcome: BatchOutcome,
     pub answered_count: u32,
-    pub declined_count: u32,
-    pub abstained_count: u32,
+    pub dismissed_count: u32,
     pub untouched_count: u32,
     pub input_tokens: u64,
     pub cache_read_tokens: u64,
@@ -38,12 +37,12 @@ impl SwarmStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn start_batch(&self, batch: &NewWakeBatch) -> Result<WakeBatchRecord> {
-        let batch_id = self.next_prefixed_id("agent_wake_batches", "batch")?;
+        let batch_id = self.next_prefixed_id("archon_wake_batches", "batch")?;
         let fired = to_i64(batch.fired_at, "fired_at")?;
         let attempt = i64::from(batch.attempt);
         self.conn
             .execute(
-                "INSERT INTO agent_wake_batches (batch_id, agent_name, trigger_kind, fired_at, outcome, attempt)
+                "INSERT INTO archon_wake_batches (batch_id, agent_name, trigger_kind, fired_at, outcome, attempt)
                  VALUES (?1, ?2, ?3, ?4, 'running', ?5)",
                 params![batch_id, batch.agent_name, batch.trigger_kind.as_str(), fired, attempt],
             )
@@ -66,26 +65,24 @@ impl SwarmStore {
         let changed = self
             .conn
             .execute(
-                "UPDATE agent_wake_batches
+                "UPDATE archon_wake_batches
                  SET finished_at = ?2,
                      outcome = ?3,
                      answered_count = ?4,
-                     declined_count = ?5,
-                     abstained_count = ?6,
-                     untouched_count = ?7,
-                     input_tokens = ?8,
-                     cache_read_tokens = ?9,
-                     output_tokens = ?10,
-                     cost_microusd = ?11,
-                     error_text = ?12
+                     dismissed_count = ?5,
+                     untouched_count = ?6,
+                     input_tokens = ?7,
+                     cache_read_tokens = ?8,
+                     output_tokens = ?9,
+                     cost_microusd = ?10,
+                     error_text = ?11
                  WHERE batch_id = ?1",
                 params![
                     batch_id,
                     finished,
                     finish.outcome.as_str(),
                     i64::from(finish.answered_count),
-                    i64::from(finish.declined_count),
-                    i64::from(finish.abstained_count),
+                    i64::from(finish.dismissed_count),
                     i64::from(finish.untouched_count),
                     input_tokens,
                     cache_read_tokens,
@@ -112,9 +109,9 @@ impl SwarmStore {
             .conn
             .query_row(
                 "SELECT batch_id, agent_name, trigger_kind, fired_at, finished_at, outcome, attempt,
-                        answered_count, declined_count, abstained_count, untouched_count,
+                        answered_count, dismissed_count, untouched_count,
                         input_tokens, cache_read_tokens, output_tokens, cost_microusd, error_text
-                 FROM agent_wake_batches
+                 FROM archon_wake_batches
                  WHERE batch_id = ?1",
                 params![batch_id],
                 read_batch_row,
@@ -135,9 +132,9 @@ impl SwarmStore {
             .conn
             .prepare(
                 "SELECT batch_id, agent_name, trigger_kind, fired_at, finished_at, outcome, attempt,
-                        answered_count, declined_count, abstained_count, untouched_count,
+                        answered_count, dismissed_count, untouched_count,
                         input_tokens, cache_read_tokens, output_tokens, cost_microusd, error_text
-                 FROM agent_wake_batches
+                 FROM archon_wake_batches
                  WHERE agent_name = ?1
                  ORDER BY fired_at DESC, rowid DESC
                  LIMIT ?2",
@@ -161,7 +158,7 @@ impl SwarmStore {
         let count: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM agent_wake_batches WHERE agent_name = ?1 AND fired_at >= ?2",
+                "SELECT COUNT(*) FROM archon_wake_batches WHERE agent_name = ?1 AND fired_at >= ?2",
                 params![agent_name, since],
                 |r| r.get(0),
             )
@@ -179,7 +176,7 @@ impl SwarmStore {
         let count: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM agent_wake_batches
+                "SELECT COUNT(*) FROM archon_wake_batches
                  WHERE agent_name = ?1 AND trigger_kind = 'reoffer' AND fired_at >= ?2",
                 params![agent_name, since],
                 |r| r.get(0),
@@ -190,7 +187,7 @@ impl SwarmStore {
 }
 
 type RawBatchRow =
-    (String, String, String, i64, Option<i64>, String, i64, i64, i64, i64, i64, i64, i64, i64, i64, Option<String>);
+    (String, String, String, i64, Option<i64>, String, i64, i64, i64, i64, i64, i64, i64, i64, Option<String>);
 
 fn read_batch_row(r: &Row<'_>) -> rusqlite::Result<RawBatchRow> {
     Ok((
@@ -209,7 +206,6 @@ fn read_batch_row(r: &Row<'_>) -> rusqlite::Result<RawBatchRow> {
         r.get(12)?,
         r.get(13)?,
         r.get(14)?,
-        r.get(15)?,
     ))
 }
 
@@ -223,13 +219,12 @@ fn decode_batch_row(row: RawBatchRow) -> Result<WakeBatchRecord> {
         outcome: BatchOutcome::parse(&row.5)?,
         attempt: to_u32(row.6, "attempt")?,
         answered_count: to_u32(row.7, "answered_count")?,
-        declined_count: to_u32(row.8, "declined_count")?,
-        abstained_count: to_u32(row.9, "abstained_count")?,
-        untouched_count: to_u32(row.10, "untouched_count")?,
-        input_tokens: to_u64(row.11, "input_tokens")?,
-        cache_read_tokens: to_u64(row.12, "cache_read_tokens")?,
-        output_tokens: to_u64(row.13, "output_tokens")?,
-        cost_microusd: to_u64(row.14, "cost_microusd")?,
-        error_text: row.15,
+        dismissed_count: to_u32(row.8, "dismissed_count")?,
+        untouched_count: to_u32(row.9, "untouched_count")?,
+        input_tokens: to_u64(row.10, "input_tokens")?,
+        cache_read_tokens: to_u64(row.11, "cache_read_tokens")?,
+        output_tokens: to_u64(row.12, "output_tokens")?,
+        cost_microusd: to_u64(row.13, "cost_microusd")?,
+        error_text: row.14,
     })
 }

@@ -171,11 +171,11 @@ impl BoardIdentity {
         Self { name, role: AuthorRole::Aeon, verdicts: VerdictPermission::Allowed, specs: SpecPermission::Allowed }
     }
 
-    /// Returns a persistent agent's identity, which posts directly to the board as `AuthorRole::Persistent`
-    /// with explicit verdict permission.
+    /// Returns an archon's (long-lived persistent agent's) identity, which posts directly to the board as
+    /// `AuthorRole::Archon` with explicit verdict permission.
     #[must_use]
-    pub const fn persistent(name: String, verdicts: VerdictPermission) -> Self {
-        Self { name, role: AuthorRole::Persistent, verdicts, specs: SpecPermission::Denied }
+    pub const fn archon(name: String, verdicts: VerdictPermission) -> Self {
+        Self { name, role: AuthorRole::Archon, verdicts, specs: SpecPermission::Denied }
     }
 
     /// Returns the author whose threads and questions are the only ones this agent may read, or `None` for all.

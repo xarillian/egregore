@@ -14,7 +14,7 @@ persisted_enum! {
     pub enum AuthorRole: "author role" {
         Servitor = "servitor",
         Aeon = "aeon",
-        Persistent = "persistent",
+        Archon = "archon",
         Operator = "operator",
         Swarm = "swarm",
         Factory = "factory",
@@ -204,7 +204,7 @@ mod tests {
         let roles = [
             AuthorRole::Servitor,
             AuthorRole::Aeon,
-            AuthorRole::Persistent,
+            AuthorRole::Archon,
             AuthorRole::Operator,
             AuthorRole::Swarm,
             AuthorRole::Factory,

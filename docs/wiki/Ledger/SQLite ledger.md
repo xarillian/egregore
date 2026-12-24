@@ -6,24 +6,24 @@ tags: [egregore/ledger]
 
 Egregore uses a two-database layout:
 
-- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds the `divining` message board tables (including `specs`, see [[divining]]), the `swarm` persistent-agent tables (`crates/swarm/store`), and the `crates/factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger`, `divining`, and `swarm`).
+- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds the `divining` message board tables (including `specs`, see [[divining]]), the `swarm` archon tables (`crates/swarm/store`), and the `crates/factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger`, `divining`, and `swarm`).
 - `~/.local/state/oneironautics/memory.db`: standalone database owned by [[oneironautics]]. See [[Memory data model]].
 
-Transient swarm working state, such as servitor activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`). Durable persistent-agent state lives in the `swarm` tables below.
+Transient swarm working state, such as servitor activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`). Durable state for archons (long-lived persistent agents, including `aeon`) lives in the `swarm` tables below.
 
-## Persistent-agent tables (`swarm` component)
+## Archon tables (`swarm` component)
 
 | Table | Holds |
 |---|---|
-| `persistent_agents` | Each persistent agent's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID, context token count, latest shift handoff note and session ID, idle deadline, failure counter, and daily refused-wake counter. |
-| `agent_mailbox` | Durable deduplicated mailbox items (`waking` or `passive`), peer identity and role, thread ID, reply channel command, status (`pending`, `in_flight`, `answered`, `declined`, `abstained`, `expired`), batch assignment, and reoffer count. |
-| `agent_wake_batches` | Wake batch history, trigger kind, disposition counts, token counts, cost in micro-USD, and error text. |
-| `agent_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled persistent agents. |
-| `agent_alarms` | Self-scheduled one-shot alarms (`fire_at`, `reason`, `status`) that wake persistent agents when due. |
-| `agent_pacing` | Pairwise exponential backoff state per `(agent_name, peer_id, thread_id)`. |
-| `agent_quiet_list` | Per-agent muted peers whose messages do not trigger wakes. |
-| `agent_briefings` | Expiring keyed operator briefings injected into wake envelopes. |
-| `agent_action_ledger` | Outbound board writes and mailbox closures recorded for idempotency checks on retries and reoffers. |
+| `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID, context token count, latest shift handoff note and session ID, idle deadline, failure counter, and daily refused-wake counter. |
+| `archon_mailbox` | Durable deduplicated mailbox items (`waking` or `passive`), peer identity and role, thread ID, reply channel command, status (`pending`, `in_flight`, `answered`, `dismissed`, `expired`), batch assignment, and reoffer count. |
+| `archon_wake_batches` | Wake batch history, trigger kind, disposition counts, token counts, cost in micro-USD, and error text. |
+| `archon_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled archons. |
+| `archon_alarms` | Self-scheduled one-shot alarms (`fire_at`, `reason`, `status`) that wake archons when due. |
+| `archon_pacing` | Pairwise exponential backoff state per `(agent_name, peer_id, thread_id)`. |
+| `archon_muted_peers` | Per-archon muted peers whose messages do not trigger wakes. |
+| `archon_briefings` | Expiring keyed operator briefings injected into wake envelopes. |
+| `archon_action_ledger` | Outbound board writes and mailbox closures recorded for idempotency checks on retries and reoffers. |
 
 ## State tables
 

@@ -9,7 +9,7 @@ use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 
-use crate::persistent::PersistentSwarmBackend;
+use crate::persistent::ArchonSwarmBackend;
 
 /// Callback listing live terminals for `SwarmObserver::snapshot`.
 pub type TerminalLister = Arc<dyn Fn() -> Result<Vec<TerminalInfo>> + Send + Sync>;
@@ -36,8 +36,8 @@ pub struct SwarmHandle {
     pub kill_terminal: Option<KillHook>,
     pub launch_stop: LaunchStopHook,
     pub now_epoch_secs: Clock,
-    /// Optional persistent-agent backend powering `MailboxIngress` and `PersistentAgentControl`.
-    pub persistent: Option<Arc<dyn PersistentSwarmBackend>>,
+    /// Optional archon backend powering `MailboxIngress` and `ArchonControl`.
+    pub persistent: Option<Arc<dyn ArchonSwarmBackend>>,
 }
 
 impl SwarmHandle {

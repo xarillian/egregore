@@ -51,7 +51,7 @@ impl fmt::Display for AgentLifecycle {
 
 /// Durable runtime state of a persistent agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PersistentAgentState {
+pub enum ArchonState {
     Sleeping,
     Starting,
     Working,
@@ -60,7 +60,7 @@ pub enum PersistentAgentState {
     Error,
 }
 
-impl PersistentAgentState {
+impl ArchonState {
     /// Returns the canonical wire and SQLite representation.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -101,7 +101,7 @@ impl PersistentAgentState {
     }
 }
 
-impl fmt::Display for PersistentAgentState {
+impl fmt::Display for ArchonState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -111,7 +111,7 @@ impl fmt::Display for PersistentAgentState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SandboxProfile {
     Worktree,
-    AgentWorkspace,
+    Workspace,
     ReadOnly,
     Unsandboxed,
 }
@@ -122,7 +122,7 @@ impl SandboxProfile {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Worktree => "worktree",
-            Self::AgentWorkspace => "agent_workspace",
+            Self::Workspace => "workspace",
             Self::ReadOnly => "read_only",
             Self::Unsandboxed => "unsandboxed",
         }
@@ -136,7 +136,7 @@ impl SandboxProfile {
     pub fn parse(raw: &str) -> Result<Self> {
         match raw {
             "worktree" => Ok(Self::Worktree),
-            "agent_workspace" => Ok(Self::AgentWorkspace),
+            "workspace" => Ok(Self::Workspace),
             "read_only" => Ok(Self::ReadOnly),
             "unsandboxed" => Ok(Self::Unsandboxed),
             other => Err(Error::Validation(format!("unknown sandbox profile `{other}`"))),
@@ -293,7 +293,7 @@ impl SwarmGrants {
 ///
 /// Returns [`Error::Validation`] if `name` is empty, longer than 32 bytes, contains disallowed
 /// characters, does not start with an ASCII lowercase letter or digit, or collides with a reserved name.
-pub fn validate_persistent_agent_name(name: &str) -> Result<()> {
+pub fn validate_archon_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 32 {
         return Err(Error::Validation(format!("persistent agent name `{name}` must be 1 to 32 characters long")));
     }
@@ -512,7 +512,7 @@ pub struct BudgetUsage {
 
 /// Full runtime specification of one persistent agent.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PersistentAgentSpec {
+pub struct ArchonSpec {
     pub name: String,
     pub lifecycle: AgentLifecycle,
     pub sandbox: SandboxProfile,
@@ -527,7 +527,7 @@ pub struct PersistentAgentSpec {
     pub budget: AgentBudget,
 }
 
-impl PersistentAgentSpec {
+impl ArchonSpec {
     /// Constructs the built-in contractual specification for `aeon`.
     #[must_use]
     pub fn builtin_aeon(watch_minutes: u32) -> Self {
@@ -557,7 +557,7 @@ impl PersistentAgentSpec {
     ///
     /// Returns [`Error::Validation`] on invalid names, token thresholds, schedules, wake windows, or budgets.
     pub fn validate(&self) -> Result<()> {
-        validate_persistent_agent_name(&self.name)?;
+        validate_archon_name(&self.name)?;
         if self.handoff_warn_tokens >= self.handoff_max_tokens {
             return Err(Error::Validation(format!(
                 "agent `{}` `handoff_warn_tokens` ({}) must be strictly less than `handoff_max_tokens` ({})",
@@ -598,9 +598,9 @@ mod tests {
     use jiff::tz::TimeZone;
 
     use super::{
-        AgentBudget, AgentLifecycle, NetworkPolicy, PersistentAgentSpec, PersistentAgentState, PromptSection,
-        SandboxProfile, ScheduleSpec, SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt,
-        validate_persistent_agent_name,
+        AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, PromptSection, SandboxProfile,
+        ScheduleSpec, SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt,
+        validate_archon_name,
     };
 
     #[test]
@@ -625,10 +625,10 @@ mod tests {
 
         // Execute / Assert
         for name in valid {
-            assert!(validate_persistent_agent_name(name).is_ok(), "expected `{name}` to be valid");
+            assert!(validate_archon_name(name).is_ok(), "expected `{name}` to be valid");
         }
         for name in invalid {
-            assert!(validate_persistent_agent_name(name).is_err(), "expected `{name}` to be rejected");
+            assert!(validate_archon_name(name).is_err(), "expected `{name}` to be rejected");
         }
     }
 
@@ -642,30 +642,27 @@ mod tests {
         assert!(AgentLifecycle::parse("ephemeral").is_err());
 
         for state in [
-            PersistentAgentState::Sleeping,
-            PersistentAgentState::Starting,
-            PersistentAgentState::Working,
-            PersistentAgentState::WarmIdle,
-            PersistentAgentState::Attached,
-            PersistentAgentState::Error,
+            ArchonState::Sleeping,
+            ArchonState::Starting,
+            ArchonState::Working,
+            ArchonState::WarmIdle,
+            ArchonState::Attached,
+            ArchonState::Error,
         ] {
-            assert_eq!(PersistentAgentState::parse(state.as_str()).expect("parse"), state);
+            assert_eq!(ArchonState::parse(state.as_str()).expect("parse"), state);
             assert_eq!(state.to_string(), state.as_str());
         }
-        assert!(PersistentAgentState::Starting.is_busy());
-        assert!(PersistentAgentState::Working.is_busy());
-        assert!(PersistentAgentState::Attached.is_busy());
-        assert!(!PersistentAgentState::Sleeping.is_busy());
-        assert!(!PersistentAgentState::WarmIdle.is_busy());
-        assert!(!PersistentAgentState::Error.is_busy());
-        assert!(PersistentAgentState::parse("paused").is_err());
+        assert!(ArchonState::Starting.is_busy());
+        assert!(ArchonState::Working.is_busy());
+        assert!(ArchonState::Attached.is_busy());
+        assert!(!ArchonState::Sleeping.is_busy());
+        assert!(!ArchonState::WarmIdle.is_busy());
+        assert!(!ArchonState::Error.is_busy());
+        assert!(ArchonState::parse("paused").is_err());
 
-        for profile in [
-            SandboxProfile::Worktree,
-            SandboxProfile::AgentWorkspace,
-            SandboxProfile::ReadOnly,
-            SandboxProfile::Unsandboxed,
-        ] {
+        for profile in
+            [SandboxProfile::Worktree, SandboxProfile::Workspace, SandboxProfile::ReadOnly, SandboxProfile::Unsandboxed]
+        {
             assert_eq!(SandboxProfile::parse(profile.as_str()).expect("parse"), profile);
             assert_eq!(profile.to_string(), profile.as_str());
         }
@@ -748,7 +745,7 @@ mod tests {
     #[test]
     fn spec_validation_enforces_token_schedule_wake_and_budget_invariants() {
         // Setup
-        let base = PersistentAgentSpec::builtin_aeon(15);
+        let base = ArchonSpec::builtin_aeon(15);
 
         // Execute / Assert
         assert!(base.validate().is_ok());
@@ -787,7 +784,7 @@ mod tests {
         bad_budget_usd.budget = AgentBudget { max_budget_usd: Some(-1.0), ..AgentBudget::default() };
         assert!(bad_budget_usd.validate().is_err());
 
-        let zero_watch_aeon = PersistentAgentSpec::builtin_aeon(0);
+        let zero_watch_aeon = ArchonSpec::builtin_aeon(0);
         assert!(zero_watch_aeon.schedule.is_none());
         assert_eq!(zero_watch_aeon.slot_mode, SlotMode::Slotless);
         assert_eq!(zero_watch_aeon.budget.max_wakes_per_day, 240);

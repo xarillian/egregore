@@ -295,9 +295,9 @@ impl ProjectConfig {
         let raw: RawProjectConfig =
             toml::from_str(toml_str).map_err(|err| Error::Config(format!("invalid egregore.toml: {err}")))?;
         for role in raw.agents.keys() {
-            if let crate::roles::Role::Persistent(name) = role {
+            if let crate::roles::Role::Archon(name) = role {
                 return Err(Error::Config(format!(
-                    "[agents.{name}] is not allowed in .agents/egregore.toml: persistent agent tables belong in \
+                    "[agents.{name}] is not allowed in .agents/egregore.toml: archon (persistent agent) tables belong in \
                      ~/.config/egregore/config.toml"
                 )));
             }

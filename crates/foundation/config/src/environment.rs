@@ -92,7 +92,7 @@ pub fn baseline_skills(role: &Role) -> Vec<EmbeddedSkill> {
     BASELINE_SKILLS
         .iter()
         .filter(|skill| match role {
-            Role::Persistent(_) => skill.name == "mending",
+            Role::Archon(_) => skill.name == "mending",
             Role::Spec | Role::Implementation | Role::Aeon => skill.roles.contains(role),
         })
         .map(|skill| EmbeddedSkill { name: skill.name, files: skill.files })
@@ -151,10 +151,10 @@ impl AgentEnvironment {
         Self { role: Role::Aeon, repo: None, repo_root: None, declared }
     }
 
-    /// Returns the environment of a machine-level custom persistent agent named `name` from `[agents.<name>]`.
+    /// Returns the environment of a machine-level custom archon (long-lived persistent agent) named `name` from `[agents.<name>]`.
     #[must_use]
-    pub fn for_persistent(name: &str, machine: &AgentsConfig) -> Self {
-        let role = Role::Persistent(name.to_owned());
+    pub fn for_archon(name: &str, machine: &AgentsConfig) -> Self {
+        let role = Role::Archon(name.to_owned());
         let declared = table(machine, &role);
         Self { role, repo: None, repo_root: None, declared }
     }
@@ -166,12 +166,12 @@ impl AgentEnvironment {
             self.repo.as_ref().map_or_else(|| "no-project".to_owned(), |repo| repo.to_string().replace('/', "__"));
         let (claude_disallowed_tools, pi_excluded_tools) = match &self.role {
             Role::Spec => (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()]),
-            Role::Implementation | Role::Aeon | Role::Persistent(_) => (Vec::new(), Vec::new()),
+            Role::Implementation | Role::Aeon | Role::Archon(_) => (Vec::new(), Vec::new()),
         };
         let (hook_profile, subagent_access, include_code_intelligence) = match &self.role {
             Role::Spec | Role::Implementation => (HookProfile::TaskBranch, SubagentAccess::Unavailable, true),
-            Role::Aeon => (HookProfile::PersistentAgent, SubagentAccess::Herdr, false),
-            Role::Persistent(_) => (HookProfile::PersistentAgent, SubagentAccess::Unavailable, false),
+            Role::Aeon => (HookProfile::Archon, SubagentAccess::Herdr, false),
+            Role::Archon(_) => (HookProfile::Archon, SubagentAccess::Unavailable, false),
         };
         EnvironmentBundle {
             scope_label,

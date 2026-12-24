@@ -1,4 +1,4 @@
-//! Durable per-agent mailbox operations backed by `agent_mailbox`.
+//! Durable per-agent mailbox operations backed by `archon_mailbox`.
 
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{ActionStatus, ItemClosure, MailboxItem, MailboxPriority, MailboxStatus, PeerRole};
@@ -46,7 +46,7 @@ pub struct PendingMailboxCounts {
 }
 
 impl SwarmStore {
-    /// Enqueues an item into `agent_mailbox`, deduplicating on `(agent_name, source, dedupe_key)`.
+    /// Enqueues an item into `archon_mailbox`, deduplicating on `(agent_name, source, dedupe_key)`.
     ///
     /// # Errors
     ///
@@ -61,7 +61,7 @@ impl SwarmStore {
         let existing: Option<String> = self
             .conn
             .query_row(
-                "SELECT id FROM agent_mailbox WHERE agent_name = ?1 AND source = ?2 AND dedupe_key = ?3",
+                "SELECT id FROM archon_mailbox WHERE agent_name = ?1 AND source = ?2 AND dedupe_key = ?3",
                 params![item.agent_name, item.source, item.dedupe_key],
                 |r| r.get(0),
             )
@@ -71,13 +71,13 @@ impl SwarmStore {
             return Ok(EnqueueResult::Deduplicated { item_id });
         }
 
-        let item_id = self.next_prefixed_id("agent_mailbox", "mbx")?;
+        let item_id = self.next_prefixed_id("archon_mailbox", "mbx")?;
         let arrived = to_i64(item.arrived_at, "arrived_at")?;
         let eligible = to_i64(item.next_eligible_at, "next_eligible_at")?;
         let payload = if item.payload_json.trim().is_empty() { "{}" } else { item.payload_json.as_str() };
         self.conn
             .execute(
-                "INSERT INTO agent_mailbox (
+                "INSERT INTO archon_mailbox (
                     id, agent_name, source, dedupe_key, priority, peer_id, peer_role, thread_id,
                     reply_channel, title, body, payload_json, arrived_at, next_eligible_at, status
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'pending')",
@@ -114,7 +114,7 @@ impl SwarmStore {
                 "SELECT id, agent_name, source, dedupe_key, priority, peer_id, peer_role, thread_id,
                         reply_channel, title, body, payload_json, arrived_at, next_eligible_at,
                         batch_id, status, close_reason, closed_at, reoffer_count
-                 FROM agent_mailbox
+                 FROM archon_mailbox
                  WHERE id = ?1",
                 params![item_id],
                 read_mailbox_row,
@@ -136,7 +136,7 @@ impl SwarmStore {
                 "SELECT id, agent_name, source, dedupe_key, priority, peer_id, peer_role, thread_id,
                         reply_channel, title, body, payload_json, arrived_at, next_eligible_at,
                         batch_id, status, close_reason, closed_at, reoffer_count
-                 FROM agent_mailbox
+                 FROM archon_mailbox
                  WHERE agent_name = ?1 AND status = 'pending'
                  ORDER BY arrived_at ASC, rowid ASC",
             )
@@ -161,7 +161,7 @@ impl SwarmStore {
                 "SELECT id, agent_name, source, dedupe_key, priority, peer_id, peer_role, thread_id,
                         reply_channel, title, body, payload_json, arrived_at, next_eligible_at,
                         batch_id, status, close_reason, closed_at, reoffer_count
-                 FROM agent_mailbox
+                 FROM archon_mailbox
                  WHERE batch_id = ?1
                  ORDER BY arrived_at ASC, rowid ASC",
             )
@@ -187,7 +187,7 @@ impl SwarmStore {
                 "SELECT id, agent_name, source, dedupe_key, priority, peer_id, peer_role, thread_id,
                         reply_channel, title, body, payload_json, arrived_at, next_eligible_at,
                         batch_id, status, close_reason, closed_at, reoffer_count
-                 FROM agent_mailbox
+                 FROM archon_mailbox
                  WHERE agent_name = ?1
                  ORDER BY arrived_at DESC, rowid DESC
                  LIMIT ?2",
@@ -213,7 +213,7 @@ impl SwarmStore {
         for item_id in item_ids {
             let changed = tx
                 .execute(
-                    "UPDATE agent_mailbox
+                    "UPDATE archon_mailbox
                      SET status = 'in_flight', batch_id = ?2
                      WHERE id = ?1 AND status = 'pending'",
                     params![item_id, batch_id],
@@ -225,8 +225,8 @@ impl SwarmStore {
         Ok(claimed)
     }
 
-    /// Closes a mailbox item with an explicit disposition (`answered`, `declined`, or `abstained`)
-    /// and writes a matching entry into `agent_action_ledger`.
+    /// Closes a mailbox item with an explicit disposition (`answered` or `dismissed`)
+    /// and writes a matching entry into `archon_action_ledger`.
     ///
     /// # Errors
     ///
@@ -252,7 +252,7 @@ impl SwarmStore {
         let closed_i64 = to_i64(closed_at, "closed_at")?;
         self.conn
             .execute(
-                "UPDATE agent_mailbox
+                "UPDATE archon_mailbox
                  SET status = ?2, close_reason = ?3, closed_at = ?4
                  WHERE id = ?1",
                 params![item_id, closure.as_str(), reason, closed_i64],
@@ -290,7 +290,7 @@ impl SwarmStore {
         let changed = self
             .conn
             .execute(
-                "UPDATE agent_mailbox
+                "UPDATE archon_mailbox
                  SET status = 'pending',
                      next_eligible_at = ?2,
                      reoffer_count = reoffer_count + ?3
@@ -311,7 +311,7 @@ impl SwarmStore {
         let now = to_i64(expired_at, "expired_at")?;
         self.conn
             .execute(
-                "UPDATE agent_mailbox
+                "UPDATE archon_mailbox
                  SET status = 'expired', close_reason = 'expired after retention window', closed_at = ?2
                  WHERE status = 'pending' AND arrived_at < ?1",
                 params![cutoff, now],
@@ -329,7 +329,7 @@ impl SwarmStore {
             .conn
             .prepare(
                 "SELECT priority, COUNT(*)
-                 FROM agent_mailbox
+                 FROM archon_mailbox
                  WHERE agent_name = ?1 AND status = 'pending'
                  GROUP BY priority",
             )

@@ -1,5 +1,5 @@
-//! Daemon-side runtime runner for configured `[persistent_agents.<name>]`: ingests `divining` replies
-//! and verdicts into `agent_mailbox`, routes wakes through [`WakeRouter`], reconciles board replies
+//! Daemon-side runtime runner for configured `[archons.<name>]`: ingests `divining` replies
+//! and verdicts into `archon_mailbox`, routes wakes through [`WakeRouter`], reconciles board replies
 //! against in-flight mailbox items, and runs `on_demand` workers asynchronously via [`WarmWorkerPool`].
 
 use std::collections::BTreeMap;
@@ -19,10 +19,10 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::persistent::{
-    FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig, PersistentAgentConfig,
+    ArchonConfig, FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig,
 };
 use egregore_factory_rules::ports::Change;
-use egregore_factory_rules::roles::PersistentModelCandidate;
+use egregore_factory_rules::roles::ArchonModelCandidate;
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::time::regina_hour;
 use egregore_harness_adapters::stdio::build_stdio_command;
@@ -32,13 +32,13 @@ use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::AgentIdentityConfig;
 use egregore_swarm_core::launch::to_environment_spec;
 use egregore_swarm_core::{
-    CooldownState, ItemClosure, MailboxPriority, MailboxStatus, ManualWakeRequest, NetworkPolicy, PeerRole,
-    PersistentAgentSpec, PersistentAgentState, SandboxProfile, SlotAvailability,
+    ArchonSpec, ArchonState, CooldownState, ItemClosure, MailboxPriority, MailboxStatus, ManualWakeRequest,
+    NetworkPolicy, PeerRole, SandboxProfile, SlotAvailability,
 };
 use egregore_swarm_daemon::{
-    PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_persistent_registry,
+    PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
 };
-use egregore_swarm_runtime::sandbox::{PersistentRoom, ResourceLimits, Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::{ArchonRoom, ResourceLimits, Sandbox, SandboxHost};
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::strata::StrataServer;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
@@ -193,12 +193,12 @@ impl PersistentPoolHandle {
 }
 
 struct InFlightTurn {
-    spec: PersistentAgentSpec,
+    spec: ArchonSpec,
     prepared: PreparedWake,
     rx: mpsc::Receiver<WakeTurnDelivery>,
 }
 
-/// Supervises all configured `[persistent_agents.<name>]` alongside the factory controller without
+/// Supervises all configured `[archons.<name>]` alongside the factory controller without
 /// blocking the daemon loop while turns execute.
 pub(crate) struct PersistentRunner {
     router: WakeRouter,
@@ -240,7 +240,7 @@ impl PersistentRunner {
         })
     }
 
-    /// Runs one non-blocking supervision pass across every configured `[persistent_agents.<name>]`:
+    /// Runs one non-blocking supervision pass across every configured `[archons.<name>]`:
     /// reaps dead attaches and completed turns, hibernates idle workers, ingests board events, and
     /// spawns newly eligible turns onto background tasks.
     ///
@@ -262,8 +262,8 @@ impl PersistentRunner {
         let reaped_attaches =
             self.pool_handle.runtime.block_on(async { self.pool_handle.pool.lock().await.reap_dead_attaches() });
         for agent_name in reaped_attaches {
-            if store.get_agent(&agent_name)?.is_some_and(|row| row.state == PersistentAgentState::Attached) {
-                store.set_agent_state(&agent_name, PersistentAgentState::Sleeping, None, now_secs)?;
+            if store.get_agent(&agent_name)?.is_some_and(|row| row.state == ArchonState::Attached) {
+                store.set_agent_state(&agent_name, ArchonState::Sleeping, None, now_secs)?;
             }
         }
 
@@ -277,21 +277,21 @@ impl PersistentRunner {
             .runtime
             .block_on(async { self.pool_handle.pool.lock().await.hibernate_idle(now_secs).await });
         for agent_name in hibernated {
-            if store.get_agent(&agent_name)?.is_some_and(|row| row.state == PersistentAgentState::WarmIdle) {
-                store.set_agent_state(&agent_name, PersistentAgentState::Sleeping, None, now_secs)?;
+            if store.get_agent(&agent_name)?.is_some_and(|row| row.state == ArchonState::WarmIdle) {
+                store.set_agent_state(&agent_name, ArchonState::Sleeping, None, now_secs)?;
             }
         }
 
-        if config.persistent_agents.is_empty() {
+        if config.archons.is_empty() {
             return Ok(outcomes);
         }
-        let specs = sync_persistent_registry(store, config, now_secs, &self.tz)?;
+        let specs = sync_archon_registry(store, config, now_secs, &self.tz)?;
         ingest_board_events(store, divining, config)?;
         let _factory_queued: usize = ingest_factory_events(store, ledger, config, now_secs)?;
 
         // 4. Evaluate each configured agent and launch eligible turns asynchronously.
         let current_hour = regina_hour(now_secs);
-        for (cfg, spec) in config.persistent_agents.iter().zip(&specs) {
+        for (cfg, spec) in config.archons.iter().zip(&specs) {
             if self.in_flight.contains_key(&spec.name) {
                 continue;
             }
@@ -490,8 +490,8 @@ impl PersistentRunner {
 #[derive(Clone, Copy)]
 struct EvalContext<'a> {
     config: &'a DaemonConfig,
-    agent_cfg: &'a PersistentAgentConfig,
-    spec: &'a PersistentAgentSpec,
+    agent_cfg: &'a ArchonConfig,
+    spec: &'a ArchonSpec,
     store: &'a SwarmStore,
     runtime_state: &'a dyn SwarmRuntimeState,
     current_hour: u8,
@@ -615,7 +615,7 @@ fn error_delivery(prepared: &PreparedWake, error_text: String) -> WakeTurnDelive
 }
 
 enum CandidateSelection {
-    Ready(PersistentModelCandidate),
+    Ready(ArchonModelCandidate),
     Blocked((SlotAvailability, CooldownState)),
 }
 
@@ -628,7 +628,7 @@ fn select_persistent_candidate(
     runtime_state: &dyn SwarmRuntimeState,
     now_secs: u64,
 ) -> Result<CandidateSelection> {
-    let candidates = config.persistent_candidates(agent_name, current_hour);
+    let candidates = config.archon_candidates(agent_name, current_hour);
     if candidates.is_empty() {
         return Ok(CandidateSelection::Blocked((
             SlotAvailability::Full { retry_at: now_secs.saturating_add(300) },
@@ -652,9 +652,9 @@ fn select_persistent_candidate(
 
 fn build_worker_spawn_config(
     config: &DaemonConfig,
-    agent_cfg: &PersistentAgentConfig,
-    spec: &PersistentAgentSpec,
-    candidate: &PersistentModelCandidate,
+    agent_cfg: &ArchonConfig,
+    spec: &ArchonSpec,
+    candidate: &ArchonModelCandidate,
     active_session_id: Option<&str>,
     sandbox_host: &SandboxHost,
     machine_env: &Machine,
@@ -669,7 +669,7 @@ fn build_worker_spawn_config(
         .transpose()?;
     let read_only_paths: Vec<PathBuf> =
         agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
-    let agent_env = AgentEnvironment::for_persistent(&spec.name, &config.agents);
+    let agent_env = AgentEnvironment::for_archon(&spec.name, &config.agents);
     let env_spec = to_environment_spec(&agent_env.to_environment_bundle());
     let confinement = match (spec.sandbox, spec.network) {
         (SandboxProfile::ReadOnly, NetworkPolicy::None) => StdioConfinement::ReadOnlyOffline,
@@ -677,8 +677,8 @@ fn build_worker_spawn_config(
         (_, NetworkPolicy::None) => StdioConfinement::Offline,
         (_, NetworkPolicy::Host) => StdioConfinement::Standard,
     };
-    let session_dir = (spec.sandbox == SandboxProfile::AgentWorkspace)
-        .then(|| sandbox_host.state_dir.join("agents").join(&spec.name).join("sessions"));
+    let session_dir = (spec.sandbox == SandboxProfile::Workspace)
+        .then(|| sandbox_host.state_dir.join("archons").join(&spec.name).join("sessions"));
     if let Some(dir) = &session_dir {
         fs::create_dir_all(dir)?;
     }
@@ -702,7 +702,7 @@ fn build_worker_spawn_config(
     // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
     // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
     let swarm_socket = agent_swarm_socket_path(&spec.name)?;
-    let room = PersistentRoom {
+    let room = ArchonRoom {
         agent_name: &spec.name,
         profile: spec.sandbox,
         network: spec.network,
@@ -718,7 +718,7 @@ fn build_worker_spawn_config(
             cpu_quota: agent_cfg.cpu_quota.clone(),
         },
     };
-    let mut argv = Sandbox::new(sandbox_host.clone()).wrap_persistent(&room)?;
+    let mut argv = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
     argv.extend(harness_argv);
 
     let mut env = BTreeMap::new();
@@ -775,14 +775,14 @@ pub(crate) fn reconcile_board_replies(
 }
 
 /// Converts unread `divining` replies and verdicts on threads authored by configured persistent agents
-/// into deduplicated `agent_mailbox` items.
+/// into deduplicated `archon_mailbox` items.
 pub(crate) fn ingest_board_events(
     store: &SwarmStore,
     divining: &DiviningSpecStore,
     config: &DaemonConfig,
 ) -> Result<usize> {
     let mut queued = 0_usize;
-    for agent in &config.persistent_agents {
+    for agent in &config.archons {
         let events = divining.with_store(|board| board.answers_to(&agent.name, Cursor::START))?;
         for event in events {
             let Some(item) = mailbox_item_from_board_event(&agent.name, &event) else {
@@ -838,7 +838,7 @@ fn mailbox_item_from_board_event(agent_name: &str, event: &ThreadEvent) -> Optio
 const fn map_author_role(role: AuthorRole) -> PeerRole {
     match role {
         AuthorRole::Operator => PeerRole::Operator,
-        AuthorRole::Persistent | AuthorRole::Aeon => PeerRole::Persistent,
+        AuthorRole::Archon | AuthorRole::Aeon => PeerRole::Archon,
         AuthorRole::Servitor => PeerRole::Servitor,
         AuthorRole::Bridge => PeerRole::Bridge,
         AuthorRole::Swarm | AuthorRole::Factory | AuthorRole::System => PeerRole::System,
@@ -846,8 +846,8 @@ const fn map_author_role(role: AuthorRole) -> PeerRole {
 }
 
 /// Converts new factory state changes (`PR #N merged`, `PR #N closed`, `PR #N opened`, `run ended`)
-/// matching each persistent agent's `[persistent_agents.<name>.watch_factory]` subscription into
-/// deduplicated `agent_mailbox` items.
+/// matching each archon's `[archons.<name>.watch.factory]` subscription into
+/// deduplicated `archon_mailbox` items.
 pub(crate) fn ingest_factory_events(
     store: &SwarmStore,
     ledger: &SqliteLedger,
@@ -855,11 +855,11 @@ pub(crate) fn ingest_factory_events(
     now_secs: u64,
 ) -> Result<usize> {
     let mut queued = 0_usize;
-    for agent in &config.persistent_agents {
-        let Some(watch) = &agent.watch_factory else {
+    for agent in &config.archons {
+        let Some(watch) = &agent.watch.factory else {
             continue;
         };
-        let reader = format!("persistent:{}", agent.name);
+        let reader = format!("archon:{}", agent.name);
         let changes = ledger.take_new_changes_from_tail(&reader)?;
         for change in changes {
             let Some(item) = mailbox_item_from_factory_change(&agent.name, watch, &change, now_secs) else {
@@ -956,9 +956,9 @@ pub(crate) fn expand_tilde_path(path: &std::path::Path, home: &std::path::Path) 
 /// Returns the working directory for persistent agent `name` under `host.state_dir`, creating it if absent.
 pub(crate) fn persistent_cwd(host: &SandboxHost, name: &str, sandbox: SandboxProfile) -> Result<PathBuf> {
     let dir = match sandbox {
-        SandboxProfile::AgentWorkspace => host.state_dir.join("agents").join(name).join("workspace"),
+        SandboxProfile::Workspace => host.state_dir.join("archons").join(name).join("workspace"),
         SandboxProfile::ReadOnly | SandboxProfile::Unsandboxed | SandboxProfile::Worktree => {
-            host.state_dir.join("agents").join(name)
+            host.state_dir.join("archons").join(name)
         }
     };
     fs::create_dir_all(&dir)?;
@@ -987,7 +987,7 @@ mod tests {
     #[test]
     fn ingest_board_events_enqueues_new_replies_and_reconciles_when_agent_replies() {
         // Setup
-        let cfg = DaemonConfig::parse("[persistent_agents.herald]\n").expect("cfg");
+        let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
         let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
         drop(swarm_store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("ensure"));
         let divining = DiviningSpecStore::in_memory();
@@ -1000,7 +1000,7 @@ mod tests {
                     id: None,
                     board_id: BoardId::parse("general").expect("board"),
                     author_id: "herald".to_owned(),
-                    author_role: AuthorRole::Persistent,
+                    author_role: AuthorRole::Archon,
                     title: "Status".to_owned(),
                     body: "Opening thread".to_owned(),
                     urgency: Urgency::Normal,
@@ -1041,7 +1041,7 @@ mod tests {
                         thread_id: thread.summary.id.clone(),
                         parent_message_id: None,
                         author_id: "herald".to_owned(),
-                        author_role: AuthorRole::Persistent,
+                        author_role: AuthorRole::Archon,
                         body: "Acknowledged.".to_owned(),
                         created_at: 265,
                     })
@@ -1075,7 +1075,7 @@ daytime_slots = 1
 nighttime_slots = 1
 default_effort = "high"
 
-[persistent_agents.herald]
+[archons.herald]
 
 [[role_slots]]
 role = "herald"
@@ -1116,8 +1116,8 @@ nighttime_slots = 1
         // Setup
         let cfg = DaemonConfig::parse(
             r#"
-[persistent_agents.stitch]
-[persistent_agents.stitch.watch_factory]
+[archons.watcher]
+[archons.watcher.watch.factory]
 repos = ["owner/app"]
 events = ["pr_merged", "pr_closed"]
 priority = "waking"
@@ -1125,7 +1125,7 @@ priority = "waking"
         )
         .expect("cfg");
         let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
-        drop(swarm_store.ensure_agent("stitch", AgentLifecycle::OnDemand, 100).expect("ensure"));
+        drop(swarm_store.ensure_agent("watcher", AgentLifecycle::OnDemand, 100).expect("ensure"));
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
         let app = RepoId::parse("owner/app").expect("app");
         let other = RepoId::parse("owner/other").expect("other");
@@ -1220,7 +1220,7 @@ priority = "waking"
 
         let after_merge = ingest_factory_events(&swarm_store, &ledger, &cfg, 220).expect("after merge");
         let after_noop = ingest_factory_events(&swarm_store, &ledger, &cfg, 230).expect("after noop");
-        let pending = swarm_store.list_pending_items("stitch").expect("pending");
+        let pending = swarm_store.list_pending_items("watcher").expect("pending");
 
         // Assert
         assert_eq!(initial, 0, "first ingest anchors at tail without replaying history");

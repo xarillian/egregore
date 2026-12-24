@@ -7,12 +7,10 @@ use egregore_contracts::{
 };
 use egregore_swarm_core::ItemClosure;
 
-use crate::persistent::{
-    AttachPreparation, PersistentAgentSummary, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
-};
+use crate::persistent::{ArchonSummary, AttachPreparation, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest};
 use crate::wire::{
-    from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_alarm, read_agent_counts,
-    read_cooldown, read_held_message, read_log_record, read_persistent_summary, read_terminal, to_capnp_closure,
+    from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_counts, read_archon_alarm,
+    read_archon_summary, read_cooldown, read_held_message, read_log_record, read_terminal, to_capnp_closure,
     to_capnp_polling, write_mailbox_item_request,
 };
 
@@ -245,10 +243,10 @@ pub async fn rpc_close_mailbox_item(
 /// # Errors
 ///
 /// Returns [`Error::Ipc`] on RPC failure or permission denial.
-pub async fn rpc_list_persistent_agents(service: &sc::swarm_service::Client) -> Result<Vec<PersistentAgentSummary>> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
-    let resp = ctrl.list_agents_request().send().promise.await?;
-    Ok(resp.get()?.get_agents()?.iter().map(read_persistent_summary).collect::<capnp::Result<_>>()?)
+pub async fn rpc_list_archons(service: &sc::swarm_service::Client) -> Result<Vec<ArchonSummary>> {
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
+    let resp = ctrl.list_archons_request().send().promise.await?;
+    Ok(resp.get()?.get_archons()?.iter().map(read_archon_summary).collect::<capnp::Result<_>>()?)
 }
 
 /// Sets a keyed operator briefing via `PersistentAgentControl`.
@@ -263,7 +261,7 @@ pub async fn rpc_set_briefing(
     body: &str,
     expires_at: Option<u64>,
 ) -> Result<()> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.set_briefing_request();
     req.get().set_agent(agent);
     req.get().set_key(key);
@@ -284,7 +282,7 @@ pub async fn rpc_set_briefing(
 ///
 /// Returns [`Error::Ipc`] on RPC failure or permission denial.
 pub async fn rpc_clear_briefing(service: &sc::swarm_service::Client, agent: &str, key: &str) -> Result<()> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.clear_briefing_request();
     req.get().set_agent(agent);
     req.get().set_key(key);
@@ -297,18 +295,18 @@ pub async fn rpc_clear_briefing(service: &sc::swarm_service::Client, agent: &str
 /// # Errors
 ///
 /// Returns [`Error::Ipc`] on RPC failure or permission denial.
-pub async fn rpc_set_quiet(
+pub async fn rpc_set_mute(
     service: &sc::swarm_service::Client,
     agent: &str,
     peer_id: &str,
-    action: QuietAction,
+    action: MuteAction,
     reason: &str,
 ) -> Result<()> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
-    let mut req = ctrl.set_quiet_request();
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.set_mute_request();
     req.get().set_agent(agent);
     req.get().set_peer_id(peer_id);
-    req.get().set_muted(action == QuietAction::Mute);
+    req.get().set_muted(action == MuteAction::Mute);
     req.get().set_reason(reason);
     req.send().promise.await?;
     Ok(())
@@ -320,7 +318,7 @@ pub async fn rpc_set_quiet(
 ///
 /// Returns [`Error::Ipc`] on RPC failure or permission denial.
 pub async fn rpc_trigger_wake(service: &sc::swarm_service::Client, agent: &str, reason: &str) -> Result<()> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.trigger_wake_request();
     req.get().set_agent(agent);
     req.get().set_reason(reason);
@@ -334,7 +332,7 @@ pub async fn rpc_trigger_wake(service: &sc::swarm_service::Client, agent: &str, 
 ///
 /// Returns [`Error::Ipc`] on RPC failure or permission denial.
 pub async fn rpc_prepare_attach(service: &sc::swarm_service::Client, agent: &str) -> Result<AttachPreparation> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.prepare_attach_request();
     req.get().set_agent(agent);
     let resp = req.send().promise.await?;
@@ -352,7 +350,7 @@ pub async fn rpc_prepare_attach(service: &sc::swarm_service::Client, agent: &str
 ///
 /// Returns [`Error::Ipc`] on RPC failure or permission denial.
 pub async fn rpc_complete_attach(service: &sc::swarm_service::Client, agent: &str) -> Result<()> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.complete_attach_request();
     req.get().set_agent(agent);
     req.send().promise.await?;
@@ -370,13 +368,13 @@ pub async fn rpc_schedule_alarm(
     fire_at: u64,
     reason: &str,
 ) -> Result<egregore_swarm_core::AgentAlarm> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.schedule_alarm_request();
     req.get().set_agent(agent);
     req.get().set_fire_at(fire_at);
     req.get().set_reason(reason);
     let resp = req.send().promise.await?;
-    read_agent_alarm(resp.get()?.get_alarm()?).map_err(|err| Error::Ipc(err.to_string()))
+    read_archon_alarm(resp.get()?.get_alarm()?).map_err(|err| Error::Ipc(err.to_string()))
 }
 
 /// Cancels a pending alarm via `PersistentAgentControl`, returning whether one was cancelled.
@@ -385,7 +383,7 @@ pub async fn rpc_schedule_alarm(
 ///
 /// Returns [`Error::Ipc`] on RPC failure or permission denial.
 pub async fn rpc_cancel_alarm(service: &sc::swarm_service::Client, agent: &str, alarm_id: &str) -> Result<bool> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.cancel_alarm_request();
     req.get().set_agent(agent);
     req.get().set_alarm_id(alarm_id);
@@ -402,14 +400,14 @@ pub async fn rpc_list_alarms(
     service: &sc::swarm_service::Client,
     agent: &str,
 ) -> Result<Vec<egregore_swarm_core::AgentAlarm>> {
-    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.list_alarms_request();
     req.get().set_agent(agent);
     let resp = req.send().promise.await?;
     let list = resp.get()?.get_alarms()?;
     let mut out = Vec::with_capacity(usize::try_from(list.len()).unwrap_or(0));
     for reader in list {
-        out.push(read_agent_alarm(reader).map_err(|err| Error::Ipc(err.to_string()))?);
+        out.push(read_archon_alarm(reader).map_err(|err| Error::Ipc(err.to_string()))?);
     }
     Ok(out)
 }

@@ -20,16 +20,15 @@ pub use envelope::WakeEnvelope;
 pub use mailbox::Mailbox;
 pub use pacing::{PacingRecord, PairwisePacer};
 pub use persistent::{
-    AgentBudget, AgentLifecycle, BudgetUsage, NetworkPolicy, PersistentAgentSpec, PersistentAgentState, SandboxProfile,
-    ScheduleSpec, SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt,
-    validate_persistent_agent_name,
+    AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, NetworkPolicy, SandboxProfile, ScheduleSpec,
+    SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt, validate_archon_name,
 };
 pub use servitor::Servitor;
 pub use slots::SlotPool;
 pub use state::{InMemorySwarmState, PollingMark};
 pub use wake::{
     ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AgentWakeContext, AlarmStatus,
-    BatchOutcome, CooldownState, HoldReason, ItemClosure, LedgerCheckHint, MailboxItem, MailboxPriority, MailboxStatus,
-    ManualWakeRequest, PeerRole, PersistentAgentRecord, QuietPeer, SlotAvailability, TriggerKind, WakeBatchRecord,
+    ArchonRecord, BatchOutcome, CooldownState, HoldReason, ItemClosure, LedgerCheckHint, MailboxItem, MailboxPriority,
+    MailboxStatus, ManualWakeRequest, MutedPeer, PeerRole, SlotAvailability, TriggerKind, WakeBatchRecord,
     WakeDecision, WakeEvaluator, WakePlan,
 };

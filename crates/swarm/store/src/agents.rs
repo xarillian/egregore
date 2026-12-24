@@ -1,7 +1,7 @@
-//! CRUD operations for the `persistent_agents` table.
+//! CRUD operations for the `archons` table.
 
 use egregore_contracts::Result;
-use egregore_swarm_core::{AgentLifecycle, PersistentAgentRecord, PersistentAgentState};
+use egregore_swarm_core::{AgentLifecycle, ArchonRecord, ArchonState};
 use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
@@ -9,7 +9,7 @@ use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
 /// Parameters recorded when a persistent agent finishes a turn cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnCompletionUpdate {
-    pub state: PersistentAgentState,
+    pub state: ArchonState,
     pub last_context_tokens: u64,
     pub turn_ended_at: u64,
     pub idle_until: Option<u64>,
@@ -31,16 +31,11 @@ impl SwarmStore {
     /// # Errors
     ///
     /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
-    pub fn ensure_agent(
-        &self,
-        name: &str,
-        lifecycle: AgentLifecycle,
-        updated_at: u64,
-    ) -> Result<PersistentAgentRecord> {
+    pub fn ensure_agent(&self, name: &str, lifecycle: AgentLifecycle, updated_at: u64) -> Result<ArchonRecord> {
         let now = to_i64(updated_at, "updated_at")?;
         self.conn
             .execute(
-                "INSERT INTO persistent_agents (name, lifecycle, state, updated_at)
+                "INSERT INTO archons (name, lifecycle, state, updated_at)
                  VALUES (?1, ?2, 'sleeping', ?3)
                  ON CONFLICT(name) DO UPDATE SET lifecycle = excluded.lifecycle, updated_at = excluded.updated_at",
                 params![name, lifecycle.as_str(), now],
@@ -55,7 +50,7 @@ impl SwarmStore {
     /// # Errors
     ///
     /// Returns [`egregore_contracts::Error::Database`] on SQLite failure or invalid stored values.
-    pub fn get_agent(&self, name: &str) -> Result<Option<PersistentAgentRecord>> {
+    pub fn get_agent(&self, name: &str) -> Result<Option<ArchonRecord>> {
         let row = self
             .conn
             .query_row(
@@ -63,7 +58,7 @@ impl SwarmStore {
                         session_model, last_context_tokens, handoff_note, handoff_session_id,
                         last_wake_at, last_turn_ended_at, idle_until,
                         consecutive_failures, refused_wakes_today, refused_day_utc, updated_at
-                 FROM persistent_agents
+                 FROM archons
                  WHERE name = ?1",
                 params![name],
                 read_agent_row,
@@ -78,7 +73,7 @@ impl SwarmStore {
     /// # Errors
     ///
     /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
-    pub fn list_agents(&self) -> Result<Vec<PersistentAgentRecord>> {
+    pub fn list_agents(&self) -> Result<Vec<ArchonRecord>> {
         let mut stmt = self
             .conn
             .prepare(
@@ -86,7 +81,7 @@ impl SwarmStore {
                         session_model, last_context_tokens, handoff_note, handoff_session_id,
                         last_wake_at, last_turn_ended_at, idle_until,
                         consecutive_failures, refused_wakes_today, refused_day_utc, updated_at
-                 FROM persistent_agents
+                 FROM archons
                  ORDER BY name ASC",
             )
             .map_err(|err| db_err(&err))?;
@@ -103,18 +98,12 @@ impl SwarmStore {
     /// # Errors
     ///
     /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
-    pub fn set_agent_state(
-        &self,
-        name: &str,
-        state: PersistentAgentState,
-        wake_at: Option<u64>,
-        updated_at: u64,
-    ) -> Result<()> {
+    pub fn set_agent_state(&self, name: &str, state: ArchonState, wake_at: Option<u64>, updated_at: u64) -> Result<()> {
         let updated = to_i64(updated_at, "updated_at")?;
         let wake = wake_at.map(|ts| to_i64(ts, "last_wake_at")).transpose()?;
         self.conn
             .execute(
-                "UPDATE persistent_agents
+                "UPDATE archons
                  SET state = ?2,
                      last_wake_at = COALESCE(?3, last_wake_at),
                      updated_at = ?4
@@ -134,7 +123,7 @@ impl SwarmStore {
         let updated = to_i64(binding.updated_at, "updated_at")?;
         self.conn
             .execute(
-                "UPDATE persistent_agents
+                "UPDATE archons
                  SET terminal_address = ?2,
                      active_session_id = ?3,
                      session_harness = ?4,
@@ -165,7 +154,7 @@ impl SwarmStore {
         let idle = update.idle_until.map(|ts| to_i64(ts, "idle_until")).transpose()?;
         self.conn
             .execute(
-                "UPDATE persistent_agents
+                "UPDATE archons
                  SET state = ?2,
                      last_context_tokens = ?3,
                      last_turn_ended_at = ?4,
@@ -179,7 +168,7 @@ impl SwarmStore {
         Ok(())
     }
 
-    /// Increments `consecutive_failures` and moves the agent into [`PersistentAgentState::Error`].
+    /// Increments `consecutive_failures` and moves the agent into [`ArchonState::Error`].
     ///
     /// # Errors
     ///
@@ -188,7 +177,7 @@ impl SwarmStore {
         let updated = to_i64(updated_at, "updated_at")?;
         self.conn
             .execute(
-                "UPDATE persistent_agents
+                "UPDATE archons
                  SET state = 'error',
                      consecutive_failures = consecutive_failures + 1,
                      updated_at = ?2
@@ -198,9 +187,7 @@ impl SwarmStore {
             .map_err(|err| db_err(&err))?;
         let failures: i64 = self
             .conn
-            .query_row("SELECT consecutive_failures FROM persistent_agents WHERE name = ?1", params![name], |r| {
-                r.get(0)
-            })
+            .query_row("SELECT consecutive_failures FROM archons WHERE name = ?1", params![name], |r| r.get(0))
             .map_err(|err| db_err(&err))?;
         to_u32(failures, "consecutive_failures")
     }
@@ -214,7 +201,7 @@ impl SwarmStore {
         let updated = to_i64(updated_at, "updated_at")?;
         self.conn
             .execute(
-                "UPDATE persistent_agents
+                "UPDATE archons
                  SET refused_wakes_today = CASE WHEN refused_day_utc = ?2 THEN refused_wakes_today + 1 ELSE 1 END,
                      refused_day_utc = ?2,
                      updated_at = ?3
@@ -224,7 +211,7 @@ impl SwarmStore {
             .map_err(|err| db_err(&err))?;
         let count: i64 = self
             .conn
-            .query_row("SELECT refused_wakes_today FROM persistent_agents WHERE name = ?1", params![name], |r| r.get(0))
+            .query_row("SELECT refused_wakes_today FROM archons WHERE name = ?1", params![name], |r| r.get(0))
             .map_err(|err| db_err(&err))?;
         to_u32(count, "refused_wakes_today")
     }
@@ -238,7 +225,7 @@ impl SwarmStore {
         let updated = to_i64(updated_at, "updated_at")?;
         self.conn
             .execute(
-                "UPDATE persistent_agents
+                "UPDATE archons
                  SET handoff_note = ?2,
                      handoff_session_id = ?3,
                      updated_at = ?4
@@ -262,7 +249,7 @@ impl SwarmStore {
         let now = to_i64(now_epoch_secs, "now_epoch_secs")?;
         self.conn
             .execute(
-                "UPDATE agent_wake_batches
+                "UPDATE archon_wake_batches
                  SET outcome = 'failed',
                      finished_at = ?1,
                      error_text = COALESCE(error_text, 'daemon restarted while turn was in progress')
@@ -272,7 +259,7 @@ impl SwarmStore {
             .map_err(|err| db_err(&err))?;
         self.conn
             .execute(
-                "UPDATE agent_mailbox
+                "UPDATE archon_mailbox
                  SET status = 'pending',
                      batch_id = NULL,
                      next_eligible_at = ?1
@@ -283,7 +270,7 @@ impl SwarmStore {
         let reset = self
             .conn
             .execute(
-                "UPDATE persistent_agents
+                "UPDATE archons
                  SET state = 'sleeping',
                      idle_until = NULL,
                      updated_at = ?1
@@ -303,7 +290,7 @@ impl SwarmStore {
         let updated = to_i64(updated_at, "updated_at")?;
         self.conn
             .execute(
-                "UPDATE persistent_agents
+                "UPDATE archons
                  SET active_session_id = NULL,
                      last_context_tokens = 0,
                      updated_at = ?2
@@ -357,11 +344,11 @@ fn read_agent_row(r: &Row<'_>) -> rusqlite::Result<RawAgentRow> {
     ))
 }
 
-fn decode_agent_row(row: RawAgentRow) -> Result<PersistentAgentRecord> {
-    Ok(PersistentAgentRecord {
+fn decode_agent_row(row: RawAgentRow) -> Result<ArchonRecord> {
+    Ok(ArchonRecord {
         name: row.0,
         lifecycle: AgentLifecycle::parse(&row.1)?,
-        state: PersistentAgentState::parse(&row.2)?,
+        state: ArchonState::parse(&row.2)?,
         terminal_address: row.3,
         active_session_id: row.4,
         session_harness: row.5,

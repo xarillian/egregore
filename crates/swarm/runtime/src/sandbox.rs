@@ -22,7 +22,7 @@ mod persistent;
 
 pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 pub(crate) use approved::{Held, read_beneath};
-pub use persistent::{PersistentRoom, ResourceLimits};
+pub use persistent::{ArchonRoom, ResourceLimits};
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -199,7 +199,7 @@ impl Sandbox {
         Ok(command)
     }
 
-    /// Returns the wrapper argv (optional `systemd-run` plus `bwrap` through `--`) for a persistent agent.
+    /// Returns the wrapper argv (optional `systemd-run` plus `bwrap` through `--`) for an archon (long-lived persistent agent).
     ///
     /// Returns an empty vector when `room.profile` is [`egregore_swarm_core::SandboxProfile::Unsandboxed`] and no
     /// resource limits are configured.
@@ -207,9 +207,9 @@ impl Sandbox {
     /// # Errors
     ///
     /// Returns [`Error::Config`] if `bwrap` is missing for a sandboxed profile or if `Worktree` is passed here, and
-    /// [`Error::Io`] if an `AgentWorkspace` directory cannot be created.
-    pub fn wrap_persistent(&self, room: &PersistentRoom<'_>) -> Result<Vec<String>> {
-        persistent::build_persistent_command(&self.host, room)
+    /// [`Error::Io`] if a `Workspace` directory cannot be created.
+    pub fn wrap_archon(&self, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
+        persistent::build_archon_command(&self.host, room)
     }
 }
 

@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::aeon::{AeonConfig, AeonModelCandidate, is_aeon_terminal};
 use crate::error::{Error, Result};
 use crate::machine::{DaemonConfig, HarnessPoolEntry, ScheduleConfig};
-use crate::persistent::validate_custom_persistent_name;
+use crate::persistent::validate_custom_archon_name;
 use crate::stage::AgentStage;
 use egregore_contracts::TerminalInfo;
 use egregore_contracts::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
@@ -21,7 +21,7 @@ pub enum Role {
     Spec,
     Implementation,
     Aeon,
-    Persistent(String),
+    Archon(String),
 }
 
 impl Role {
@@ -42,8 +42,8 @@ impl Role {
             "implementation" => Ok(Self::Implementation),
             "aeon" => Ok(Self::Aeon),
             other => {
-                validate_custom_persistent_name(other)?;
-                Ok(Self::Persistent(other.to_owned()))
+                validate_custom_archon_name(other)?;
+                Ok(Self::Archon(other.to_owned()))
             }
         }
     }
@@ -55,14 +55,14 @@ impl Role {
             Self::Spec => "spec",
             Self::Implementation => "implementation",
             Self::Aeon => "aeon",
-            Self::Persistent(name) => name.as_str(),
+            Self::Archon(name) => name.as_str(),
         }
     }
 
-    /// Returns whether this role is a persistent agent (`aeon` or a configured `[persistent_agents.<name>]`).
+    /// Returns whether this role is an archon (`aeon` or a configured `[archons.<name>]`).
     #[must_use]
-    pub const fn is_persistent(&self) -> bool {
-        matches!(self, Self::Aeon | Self::Persistent(_))
+    pub const fn is_archon(&self) -> bool {
+        matches!(self, Self::Aeon | Self::Archon(_))
     }
 
     /// Returns the role `terminal` launched with, read from its stage label, or `None` for a terminal the daemon did
@@ -106,7 +106,7 @@ impl JsonSchema for Role {
     fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            "description": "Built-in role (`spec`, `implementation`, `aeon`) or the name of a configured `[persistent_agents.<name>]` table."
+            "description": "Built-in role (`spec`, `implementation`, `aeon`) or the name of a configured `[archons.<name>]` table."
         })
     }
 }
@@ -129,7 +129,7 @@ pub struct RoleSlotEntry {
     pub model: Option<String>,
     /// Reasoning effort the role runs at. Without it, the harness's `default_effort`.
     pub effort: Option<String>,
-    /// Harness-specific agent mode. Only persistent agent (`aeon` or `[persistent_agents.<name>]`) entries take one.
+    /// Harness-specific agent mode. Only archon (`aeon` or `[archons.<name>]`) entries take one.
     pub mode: Option<String>,
     /// Agents of the role this entry may run at once during the daytime window.
     pub daytime_slots: usize,
@@ -213,9 +213,9 @@ fn or_default(value: Option<&str>, default: &str) -> String {
     value.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(default).to_owned()
 }
 
-/// One resolved launch candidate for a configured `[persistent_agents.<name>]`.
+/// One resolved launch candidate for a configured `[archons.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PersistentModelCandidate {
+pub struct ArchonModelCandidate {
     pub harness: String,
     pub model: String,
     pub effort: String,
@@ -226,7 +226,7 @@ impl DaemonConfig {
     /// Returns `role`'s pool in config order: its `[[role_slots]]` entries, or one implicit entry per
     /// `[harnesses.<name>]` table when it has none.
     ///
-    /// Persistent roles (`aeon` and `[persistent_agents.<name>]`) have no implicit entries. Without `aeon` entries,
+    /// Archon roles (`aeon` and `[archons.<name>]`) have no implicit entries. Without `aeon` entries,
     /// the aeon runs [`AeonConfig::default_chain`].
     #[must_use]
     pub fn role_pool(&self, role: &Role) -> Vec<PoolEntry> {
@@ -236,24 +236,24 @@ impl DaemonConfig {
             .filter(|entry| &entry.role == role)
             .filter_map(|entry| Some(PoolEntry::configured(entry, self.harness(&entry.harness)?)))
             .collect();
-        if !configured.is_empty() || role.is_persistent() {
+        if !configured.is_empty() || role.is_archon() {
             return configured;
         }
         self.harnesses.iter().map(|harness| PoolEntry::implicit(role, harness)).collect()
     }
 
-    /// Returns the configured launch candidates for a custom persistent agent `name` open at `hour`, falling back to
+    /// Returns the configured launch candidates for a custom archon `name` open at `hour`, falling back to
     /// the configured `[harnesses.<name>]` defaults when no `[[role_slots]]` entry names `name`.
     ///
-    /// Effort precedence is `[[role_slots]].effort`, then `[persistent_agents.<name>].effort`, then the harness's
+    /// Effort precedence is `[[role_slots]].effort`, then `[archons.<name>].effort`, then the harness's
     /// `default_effort`.
     #[must_use]
-    pub fn persistent_candidates(&self, name: &str, hour: u8) -> Vec<PersistentModelCandidate> {
-        let Some(agent) = self.persistent_agents.iter().find(|agent| agent.name == name) else {
+    pub fn archon_candidates(&self, name: &str, hour: u8) -> Vec<ArchonModelCandidate> {
+        let Some(agent) = self.archons.iter().find(|agent| agent.name == name) else {
             return Vec::new();
         };
         let agent_effort = agent.effort.trim();
-        let role = Role::Persistent(name.to_owned());
+        let role = Role::Archon(name.to_owned());
         let configured: Vec<(&RoleSlotEntry, &HarnessPoolEntry)> = self
             .role_slots
             .iter()
@@ -273,7 +273,7 @@ impl DaemonConfig {
                         .or_else(|| (!agent_effort.is_empty()).then_some(agent_effort))
                         .unwrap_or(&harness.default_effort)
                         .to_owned();
-                    PersistentModelCandidate {
+                    ArchonModelCandidate {
                         harness: entry.harness.clone(),
                         model: or_default(entry.model.as_deref(), &harness.default_model),
                         effort,
@@ -288,7 +288,7 @@ impl DaemonConfig {
             .map(|harness| {
                 let effort =
                     if agent_effort.is_empty() { harness.default_effort.clone() } else { agent_effort.to_owned() };
-                PersistentModelCandidate {
+                ArchonModelCandidate {
                     harness: harness.name.clone(),
                     model: harness.default_model.clone(),
                     effort,
@@ -328,7 +328,7 @@ impl DaemonConfig {
     }
 }
 
-/// Checks every `[[role_slots]]` entry against the harnesses, the other entries, `[aeon]`, and `[persistent_agents]`.
+/// Checks every `[[role_slots]]` entry against the harnesses, the other entries, `[aeon]`, and `[archons]`.
 pub(crate) fn validate_role_slots(config: &DaemonConfig) -> Result<()> {
     for entry in &config.role_slots {
         require_known_role(config, &entry.role)?;
@@ -347,23 +347,20 @@ pub(crate) fn validate_role_slots(config: &DaemonConfig) -> Result<()> {
 }
 
 pub(crate) fn require_known_role(config: &DaemonConfig, role: &Role) -> Result<()> {
-    let Role::Persistent(name) = role else {
+    let Role::Archon(name) = role else {
         return Ok(());
     };
-    if config.persistent_agents.iter().any(|agent| agent.name == *name) {
+    if config.archons.iter().any(|agent| agent.name == *name) {
         return Ok(());
     }
     Err(Error::Config(format!(
-        "unknown role `{name}`: expected `spec`, `implementation`, `aeon`, or a declared [persistent_agents.{name}] \
+        "unknown role `{name}`: expected `spec`, `implementation`, `aeon`, or a declared [archons.{name}] \
          table"
     )))
 }
 
 fn all_known_roles(config: &DaemonConfig) -> Vec<Role> {
-    Role::ALL
-        .into_iter()
-        .chain(config.persistent_agents.iter().map(|agent| Role::Persistent(agent.name.clone())))
-        .collect()
+    Role::ALL.into_iter().chain(config.archons.iter().map(|agent| Role::Archon(agent.name.clone()))).collect()
 }
 
 fn require_listed_harness(config: &DaemonConfig, entry: &RoleSlotEntry) -> Result<()> {
@@ -382,9 +379,9 @@ fn require_role_options(entry: &RoleSlotEntry) -> Result<()> {
             "[[role_slots]] entry for role aeon sets effort. Set it in [aeon] instead".to_owned(),
         ));
     }
-    if !entry.role.is_persistent() && entry.mode.is_some() {
+    if !entry.role.is_archon() && entry.mode.is_some() {
         return Err(Error::Config(format!(
-            "[[role_slots]] entry for role {} sets mode, which only persistent agent entries take",
+            "[[role_slots]] entry for role {} sets mode, which only archon entries take",
             entry.role
         )));
     }
@@ -514,7 +511,7 @@ nighttime_slots = 2
 
         assert!(error.contains("reviewer"), "{error}");
         assert!(error.contains("implementation"), "the error lists the roles: {error}");
-        assert!(error.contains("persistent_agents.reviewer"), "the error names the missing table: {error}");
+        assert!(error.contains("archons.reviewer"), "the error names the missing table: {error}");
     }
 
     #[test]

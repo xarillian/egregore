@@ -237,8 +237,8 @@ pub enum HookProfile {
     /// Full task-branch hook set (`Start`, `Guard`, `Secrets`, `Filter`, `Stop`) for coding servitors.
     #[default]
     TaskBranch,
-    /// Persistent-agent hook set (`Secrets`, `Filter`) without task-branch guard or stop gates.
-    PersistentAgent,
+    /// Archon (long-lived persistent agent) hook set (`Secrets`, `Filter`) without task-branch guard or stop gates.
+    Archon,
 }
 
 /// Whether an agent receives Herdr subagent orchestration instructions.

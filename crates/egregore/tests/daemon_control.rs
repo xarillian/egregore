@@ -250,7 +250,7 @@ fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()
                 now_epoch_secs: Arc::new(|| 100),
                 persistent: None,
             };
-            let identity = AgentSwarmIdentity::persistent(
+            let identity = AgentSwarmIdentity::archon(
                 "watcher".to_owned(),
                 SwarmGrants::from_capabilities([SwarmCapability::Logs]),
             );
@@ -285,7 +285,7 @@ fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()
 }
 
 #[test]
-fn agent_cli_manages_quiet_list_briefings_and_mailbox_enqueue_over_swarm_socket() -> io::Result<()> {
+fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socket() -> io::Result<()> {
     // Setup
     let home = scratch_home("agent-cli")?;
     let db_path = home.join("egregore.db");
@@ -328,10 +328,21 @@ fn agent_cli_manages_quiet_list_briefings_and_mailbox_enqueue_over_swarm_socket(
 
     // Execute
     let enq = isolated::egregore(&home)
-        .args(["agent", "enqueue", "herald", "--source", "sensor", "--dedupe-key", "k1", "literal body"])
+        .args([
+            "archon",
+            "enqueue",
+            "herald",
+            "--source",
+            "sensor",
+            "--dedupe-key",
+            "k1",
+            "--priority",
+            "waking",
+            "literal body",
+        ])
         .output()?;
     let mut enq_stdin_child = isolated::egregore(&home)
-        .args(["agent", "enqueue", "herald", "--source", "sensor", "--dedupe-key", "k2", "-"])
+        .args(["archon", "enqueue", "herald", "--source", "sensor", "--dedupe-key", "k2", "-"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -342,10 +353,10 @@ fn agent_cli_manages_quiet_list_briefings_and_mailbox_enqueue_over_swarm_socket(
         stdin.write_all(b"stdin body")?;
     }
     let enq_stdin = enq_stdin_child.wait_with_output()?;
-    let quiet_add = isolated::egregore(&home).args(["agent", "quiet", "herald", "add", "bot-1", "noisy"]).output()?;
-    let list = isolated::egregore(&home).args(["agent", "list"]).output()?;
+    let mute_add = isolated::egregore(&home).args(["archon", "mute", "herald", "add", "bot-1", "noisy"]).output()?;
+    let list = isolated::egregore(&home).args(["archon", "list"]).output()?;
     let status = isolated::egregore(&home)
-        .args(["agent", "status", "herald", "--ledger", &db_path.display().to_string()])
+        .args(["archon", "status", "herald", "--ledger", &db_path.display().to_string()])
         .output()?;
 
     // Assert
@@ -356,7 +367,7 @@ fn agent_cli_manages_quiet_list_briefings_and_mailbox_enqueue_over_swarm_socket(
     let queued = verify_store.list_pending_items("herald").map_err(io::Error::other)?;
     let bodies: Vec<&str> = queued.iter().map(|item| item.body.as_str()).collect();
     assert_eq!(bodies, vec!["literal body", "stdin body"]);
-    assert!(quiet_add.status.success(), "{}", String::from_utf8_lossy(&quiet_add.stderr));
+    assert!(mute_add.status.success(), "{}", String::from_utf8_lossy(&mute_add.stderr));
     assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
     assert!(String::from_utf8_lossy(&list.stdout).contains("herald"));
     assert!(String::from_utf8_lossy(&list.stdout).contains("queue=2/0"));

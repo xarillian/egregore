@@ -80,17 +80,17 @@ If git fails partway, the command resets the worktree and removes the files that
 
 The content of such a file still needs an approval. The command gives the file a merge driver that always fails, so git reports a conflict and leaves the file as it was. The servitor writes the whole merged file outside the worktree, requests an [[#Approvals|approval]], and runs `git add <path>` after the daemon writes it. To abort instead, it runs `git add <path>` and then `git merge --abort`.
 
-## Persistent agent profiles
+## Archon profiles
 
-Configured `[persistent_agents.<name>]` select one of three profiles in `crates/swarm/runtime/src/sandbox/persistent.rs`:
+Configured `[archons.<name>]` (long-lived persistent agents tending a domain) select one of three profiles in `crates/swarm/runtime/src/sandbox/persistent.rs`:
 
 | Profile | Writable paths | Network | Home and auth |
 |---|---|---|---|
-| `agent_workspace` | `$XDG_STATE_HOME/egregore/agents/<name>/` and the `memory.db` directory | `host` by default, or `none` (`--unshare-net`) | Isolated home at `agents/<name>/home`, host auth and Pi `models.json`/`settings.json` mounted read-only |
+| `workspace` | `$XDG_STATE_HOME/egregore/archons/<name>/` and the `memory.db` directory | `host` by default, or `none` (`--unshare-net`) | Isolated home at `archons/<name>/home`, host auth and Pi `models.json`/`settings.json` mounted read-only |
 | `read_only` | `/tmp` tmpfs and the `memory.db` directory (plus optional `--overlay-src` and `--tmp-overlay` scratch) | `host` by default, or `none` (`--unshare-net`) | Ephemeral tmpfs home, host auth and Pi `models.json`/`settings.json` mounted read-only |
 | `unsandboxed` | Host user permissions | Host | Host |
 
-All sandboxed persistent profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, individual read-only socket mounts for `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling agent homes hidden), optional read-only directory mounts from `read_only_paths` (such as local repository checkouts), and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
+All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, individual read-only socket mounts for `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), optional read-only directory mounts from `read_only_paths` (such as local repository checkouts), and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
 
 ## Without bubblewrap
 

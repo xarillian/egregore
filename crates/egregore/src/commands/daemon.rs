@@ -618,15 +618,15 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
     }
 }
 
-/// Publishes persistent-agent wake and hold events to the daemon log so `Panel::Log` and
-/// `egregore agent tail` display them live.
+/// Publishes archon wake and hold events to the daemon log so `Panel::Log` and
+/// `egregore archon tail` display them live.
 fn emit_persistent_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutcome, now: u64) {
     let (verb, tone, text) = match outcome {
         RouteOutcome::Slept { .. } => return,
         RouteOutcome::Held { reason, retry_at } if reason.is_refusal() => (
             "agent-held",
             LogTone::Warning,
-            format!("persistent agent `{agent_name}` wake held ({reason:?}, retry at {retry_at})"),
+            format!("archon `{agent_name}` wake held ({reason:?}, retry at {retry_at})"),
         ),
         RouteOutcome::Held { .. } => return,
         RouteOutcome::Dispatched { batch_id, trigger, outcome } => {
@@ -641,7 +641,7 @@ fn emit_persistent_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutco
             (
                 "agent-wake",
                 tone,
-                format!("persistent agent `{agent_name}` {trigger} batch {batch_id} finished: {}", outcome.as_str()),
+                format!("archon `{agent_name}` {trigger} batch {batch_id} finished: {}", outcome.as_str()),
             )
         }
     };

@@ -5,15 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_config::DaemonConfig;
 use egregore_config::persistent::{
-    NetworkPolicyConfig, PersistentAgentConfig, PersistentLifecycleConfig, SandboxProfileConfig, SwarmCapabilityConfig,
+    ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SandboxProfileConfig, SwarmCapabilityConfig,
 };
 use egregore_contracts::{Result, SwarmRuntimeState};
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
-    AgentBudget, AgentLifecycle, AgentScheduleState, AgentWakeContext, BatchOutcome, BudgetUsage, CooldownState,
-    HoldReason, MailboxStatus, ManualWakeRequest, NetworkPolicy, PairwisePacer, PeerRole, PersistentAgentSpec,
-    PersistentAgentState, SandboxProfile, ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants,
-    TriggerKind, WakeDecision, WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy,
+    AgentBudget, AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome,
+    BudgetUsage, CooldownState, HoldReason, MailboxStatus, ManualWakeRequest, NetworkPolicy, PairwisePacer, PeerRole,
+    SandboxProfile, ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants, TriggerKind, WakeDecision,
+    WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy,
 };
 use egregore_swarm_runtime::worker_pool::HandoffCapture;
 use egregore_swarm_store::{
@@ -28,15 +28,15 @@ const SECONDS_PER_HOUR: u64 = 3_600;
 const MAILBOX_RETENTION_SECS: u64 = 14 * SECONDS_PER_DAY;
 const BASE_RETRY_DELAY_SECS: u64 = 300;
 
-/// Converts a `[persistent_agents.<name>]` config table into a domain [`PersistentAgentSpec`].
+/// Converts an `[archons.<name>]` config table into a domain [`ArchonSpec`].
 #[must_use]
-pub fn spec_from_config(cfg: &PersistentAgentConfig) -> PersistentAgentSpec {
+pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
     let lifecycle = match cfg.lifecycle {
-        PersistentLifecycleConfig::Resident => AgentLifecycle::Resident,
-        PersistentLifecycleConfig::OnDemand => AgentLifecycle::OnDemand,
+        ArchonLifecycleConfig::Resident => AgentLifecycle::Resident,
+        ArchonLifecycleConfig::OnDemand => AgentLifecycle::OnDemand,
     };
     let sandbox = match cfg.sandbox {
-        SandboxProfileConfig::AgentWorkspace => SandboxProfile::AgentWorkspace,
+        SandboxProfileConfig::Workspace => SandboxProfile::Workspace,
         SandboxProfileConfig::ReadOnly => SandboxProfile::ReadOnly,
         SandboxProfileConfig::Unsandboxed => SandboxProfile::Unsandboxed,
     };
@@ -52,7 +52,7 @@ pub fn spec_from_config(cfg: &PersistentAgentConfig) -> PersistentAgentSpec {
         .schedule
         .as_ref()
         .map(|s| ScheduleSpec { every_minutes: s.every_minutes, daily_hours: s.daily_hours.clone() });
-    PersistentAgentSpec {
+    ArchonSpec {
         name: cfg.name.clone(),
         lifecycle,
         sandbox,
@@ -94,20 +94,20 @@ pub fn grants_from_config(capabilities: &[SwarmCapabilityConfig]) -> SwarmGrants
     }))
 }
 
-/// Ensures every `[persistent_agents.<name>]` in `config` has a row in `persistent_agents` and an
-/// initial `agent_schedules` cursor when scheduled, preserving existing watermarks across reloads.
+/// Ensures every `[archons.<name>]` in `config` has a row in `archons` and an
+/// initial `archon_schedules` cursor when scheduled, preserving existing watermarks across reloads.
 ///
 /// # Errors
 ///
 /// Returns an error if SQLite reads or writes fail.
-pub fn sync_persistent_registry(
+pub fn sync_archon_registry(
     store: &SwarmStore,
     config: &DaemonConfig,
     now_secs: u64,
     tz: &TimeZone,
-) -> Result<Vec<PersistentAgentSpec>> {
-    let mut specs = Vec::with_capacity(config.persistent_agents.len());
-    for cfg in &config.persistent_agents {
+) -> Result<Vec<ArchonSpec>> {
+    let mut specs = Vec::with_capacity(config.archons.len());
+    for cfg in &config.archons {
         let spec = spec_from_config(cfg);
         drop(store.ensure_agent(&spec.name, spec.lifecycle, now_secs)?);
         if let Some(schedule) = &spec.schedule
@@ -149,7 +149,7 @@ pub struct PreparedWake {
     pub batch_id: String,
     pub fired_at: u64,
     pub plan: WakePlan,
-    pub agent: egregore_swarm_core::PersistentAgentRecord,
+    pub agent: egregore_swarm_core::ArchonRecord,
     pub envelope: String,
     pub resumed_session_id: Option<String>,
 }
@@ -179,7 +179,7 @@ pub trait WakeTurnExecutor {
     /// Returns an error if querying runtime cooldowns or slots fails.
     fn check_availability(
         &self,
-        spec: &PersistentAgentSpec,
+        spec: &ArchonSpec,
         runtime_state: &dyn SwarmRuntimeState,
         now_secs: u64,
     ) -> Result<(SlotAvailability, CooldownState)>;
@@ -191,7 +191,7 @@ pub trait WakeTurnExecutor {
     /// Returns an error if launching or communicating with the worker fails before a turn completes.
     fn execute(
         &mut self,
-        spec: &PersistentAgentSpec,
+        spec: &ArchonSpec,
         envelope: &str,
         active_session_id: Option<&str>,
         now_secs: u64,
@@ -219,8 +219,8 @@ pub struct WakeRouter {
 #[derive(Clone, Copy)]
 struct DispatchContext<'a> {
     store: &'a SwarmStore,
-    spec: &'a PersistentAgentSpec,
-    agent: &'a egregore_swarm_core::PersistentAgentRecord,
+    spec: &'a ArchonSpec,
+    agent: &'a egregore_swarm_core::ArchonRecord,
     plan: &'a WakePlan,
     budget_usage: BudgetUsage,
     schedule: Option<&'a AgentScheduleState>,
@@ -264,7 +264,7 @@ impl WakeRouter {
     pub fn prepare_agent(
         &mut self,
         store: &SwarmStore,
-        spec: &PersistentAgentSpec,
+        spec: &ArchonSpec,
         availability: (SlotAvailability, CooldownState),
         chosen_harness: Option<&str>,
         manual_wake: Option<&ManualWakeRequest>,
@@ -275,8 +275,8 @@ impl WakeRouter {
         let schedule = store.get_schedule(&spec.name)?;
         let pending_alarms = store.list_pending_alarms(&spec.name)?;
         let pacing_records = store.list_pacing(&spec.name)?;
-        let quiet_peers: BTreeSet<String> =
-            store.list_quiet_peers(&spec.name)?.into_iter().map(|q| q.peer_id).collect();
+        let muted_peers: BTreeSet<String> =
+            store.list_muted_peers(&spec.name)?.into_iter().map(|m| m.peer_id).collect();
         let recent_batches = store.recent_batches(&spec.name, 1)?;
         let latest_batch = recent_batches.first();
         let (slot_availability, cooldown_state) = availability;
@@ -289,7 +289,7 @@ impl WakeRouter {
             schedule_next_due_at: schedule.as_ref().and_then(|s| s.next_due_at),
             pending_alarms: &pending_alarms,
             pacing_records: &pacing_records,
-            quiet_peers: &quiet_peers,
+            muted_peers: &muted_peers,
             latest_batch,
             slot_availability,
             cooldown_state,
@@ -342,7 +342,7 @@ impl WakeRouter {
     pub fn settle_prepared(
         &self,
         store: &SwarmStore,
-        spec: &PersistentAgentSpec,
+        spec: &ArchonSpec,
         prepared: &PreparedWake,
         delivery: &WakeTurnDelivery,
         runtime_state: &dyn SwarmRuntimeState,
@@ -365,7 +365,7 @@ impl WakeRouter {
     pub fn route_agent(
         &mut self,
         store: &SwarmStore,
-        spec: &PersistentAgentSpec,
+        spec: &ArchonSpec,
         runtime_state: &dyn SwarmRuntimeState,
         executor: &mut dyn WakeTurnExecutor,
         manual_wake: Option<&ManualWakeRequest>,
@@ -443,11 +443,10 @@ impl WakeRouter {
                 next_due_at,
             })?;
         }
-        store.set_agent_state(&spec.name, PersistentAgentState::Working, Some(now_secs), now_secs)?;
+        store.set_agent_state(&spec.name, ArchonState::Working, Some(now_secs), now_secs)?;
 
         let briefings = store.list_active_briefings(&spec.name, now_secs)?;
-        let ephemeral_hibernated =
-            spec.sandbox == SandboxProfile::ReadOnly && agent.state != PersistentAgentState::WarmIdle;
+        let ephemeral_hibernated = spec.sandbox == SandboxProfile::ReadOnly && agent.state != ArchonState::WarmIdle;
         let harness_changed =
             chosen_harness.is_some_and(|h| agent.session_harness.as_deref().is_some_and(|prev| prev != h));
         let starting_fresh = agent.active_session_id.is_none()
@@ -484,7 +483,7 @@ impl WakeRouter {
 
 fn settle_batch(
     store: &SwarmStore,
-    spec: &PersistentAgentSpec,
+    spec: &ArchonSpec,
     prepared: &PreparedWake,
     delivery: &WakeTurnDelivery,
     runtime_state: &dyn SwarmRuntimeState,
@@ -496,16 +495,14 @@ fn settle_batch(
     let agent = &prepared.agent;
     let items = store.list_items_for_batch(batch_id)?;
     let mut answered = 0_u32;
-    let mut declined = 0_u32;
-    let mut abstained = 0_u32;
+    let mut dismissed = 0_u32;
     for item in &items {
         match item.status {
             MailboxStatus::Answered => {
                 answered = answered.saturating_add(1);
                 record_reply_pacing(store, spec, item, now_secs)?;
             }
-            MailboxStatus::Declined => declined = declined.saturating_add(1),
-            MailboxStatus::Abstained => abstained = abstained.saturating_add(1),
+            MailboxStatus::Dismissed => dismissed = dismissed.saturating_add(1),
             MailboxStatus::Pending | MailboxStatus::InFlight | MailboxStatus::Expired => {}
         }
     }
@@ -522,7 +519,7 @@ fn settle_batch(
             };
             let next_eligible = now_secs.saturating_add(spec.wake.reoffer_after_secs);
             let untouched = store.release_untouched_batch_items(batch_id, next_eligible, reoffer_update)?;
-            let acted = answered.saturating_add(declined).saturating_add(abstained);
+            let acted = answered.saturating_add(dismissed);
             let outcome = if untouched > 0 && acted == 0 { BatchOutcome::Silent } else { BatchOutcome::Completed };
             (outcome, untouched)
         }
@@ -557,8 +554,7 @@ fn settle_batch(
             finished_at: now_secs,
             outcome: batch_outcome,
             answered_count: answered,
-            declined_count: declined,
-            abstained_count: abstained,
+            dismissed_count: dismissed,
             untouched_count: untouched,
             input_tokens: delivery.usage.input_tokens,
             cache_read_tokens: delivery.usage.cache_read_tokens,
@@ -585,7 +581,7 @@ fn settle_batch(
                 store.record_turn_completion(
                     &spec.name,
                     &TurnCompletionUpdate {
-                        state: PersistentAgentState::Sleeping,
+                        state: ArchonState::Sleeping,
                         last_context_tokens: 0,
                         turn_ended_at: now_secs,
                         idle_until: None,
@@ -603,11 +599,11 @@ fn settle_batch(
                     },
                 )?;
                 let (next_state, idle_until) = match spec.lifecycle {
-                    AgentLifecycle::Resident => (PersistentAgentState::WarmIdle, None),
+                    AgentLifecycle::Resident => (ArchonState::WarmIdle, None),
                     AgentLifecycle::OnDemand if spec.idle_ttl_secs > 0 => {
-                        (PersistentAgentState::WarmIdle, Some(now_secs.saturating_add(spec.idle_ttl_secs)))
+                        (ArchonState::WarmIdle, Some(now_secs.saturating_add(spec.idle_ttl_secs)))
                     }
-                    AgentLifecycle::OnDemand => (PersistentAgentState::Sleeping, None),
+                    AgentLifecycle::OnDemand => (ArchonState::Sleeping, None),
                 };
                 store.record_turn_completion(
                     &spec.name,
@@ -637,7 +633,7 @@ fn settle_batch(
 
 fn record_reply_pacing(
     store: &SwarmStore,
-    spec: &PersistentAgentSpec,
+    spec: &ArchonSpec,
     item: &egregore_swarm_core::MailboxItem,
     now_secs: u64,
 ) -> Result<()> {
@@ -689,14 +685,14 @@ mod tests {
     use egregore_contracts::{Result, SwarmRuntimeState};
     use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
     use egregore_swarm_core::{
-        BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority, PeerRole,
-        PersistentAgentSpec, PersistentAgentState, SlotAvailability, TriggerKind,
+        ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure,
+        MailboxPriority, PeerRole, SlotAvailability, TriggerKind,
     };
     use egregore_swarm_runtime::worker_pool::HandoffCapture;
     use egregore_swarm_store::{NewMailboxItem, SwarmStore};
     use jiff::tz::TimeZone;
 
-    use super::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_persistent_registry};
+    use super::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
 
     struct ScriptedExecutor<'a> {
         store: &'a SwarmStore,
@@ -710,7 +706,7 @@ mod tests {
     impl WakeTurnExecutor for ScriptedExecutor<'_> {
         fn check_availability(
             &self,
-            _spec: &PersistentAgentSpec,
+            _spec: &ArchonSpec,
             _runtime_state: &dyn SwarmRuntimeState,
             _now_secs: u64,
         ) -> Result<(SlotAvailability, CooldownState)> {
@@ -719,7 +715,7 @@ mod tests {
 
         fn execute(
             &mut self,
-            spec: &PersistentAgentSpec,
+            spec: &ArchonSpec,
             envelope: &str,
             active_session_id: Option<&str>,
             now_secs: u64,
@@ -762,12 +758,12 @@ mod tests {
 daytime_slots = 1
 nighttime_slots = 1
 
-[persistent_agents.herald]
+[archons.herald]
 lifecycle = "on_demand"
-sandbox = "agent_workspace"
+sandbox = "workspace"
 idle_ttl_secs = 300
 
-[persistent_agents.herald.wake]
+[archons.herald.wake]
 settle_secs = 60
 max_wait_secs = 300
 pairwise_base_secs = 1200
@@ -791,7 +787,7 @@ nighttime_slots = 1
         // Setup
         let cfg = herald_config();
         let store = SwarmStore::open_in_memory().expect("store");
-        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
         drop(
@@ -846,7 +842,7 @@ nighttime_slots = 1
         // Setup
         let cfg = herald_config();
         let store = SwarmStore::open_in_memory().expect("store");
-        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
         drop(
@@ -900,7 +896,7 @@ nighttime_slots = 1
         // Setup
         let cfg = herald_config();
         let store = SwarmStore::open_in_memory().expect("store");
-        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
         for (idx, key) in ["msg-1", "msg-2"].into_iter().enumerate() {
@@ -944,7 +940,7 @@ nighttime_slots = 1
         let _second = router.route_agent(&store, spec, &state, &mut exec, None, 2_000).expect("second");
 
         // Assert
-        assert_eq!(after_handoff.state, PersistentAgentState::Sleeping);
+        assert_eq!(after_handoff.state, ArchonState::Sleeping);
         assert_eq!(after_handoff.active_session_id, None);
         assert_eq!(after_handoff.handoff_note.as_deref(), Some("Open: review queue; discarded: old CI logs."));
         assert_eq!(after_handoff.handoff_session_id.as_deref(), Some("sess-1"));
@@ -962,15 +958,15 @@ nighttime_slots = 1
 daytime_slots = 1
 nighttime_slots = 1
 
-[persistent_agents.herald]
+[archons.herald]
 lifecycle = "on_demand"
 idle_ttl_secs = 0
 swarm_grants = ["observe", "logs", "daemon_control", "swarm_control", "mailbox_ingress"]
 
-[persistent_agents.herald.schedule]
+[archons.herald.schedule]
 every_minutes = 15
 
-[persistent_agents.herald.wake]
+[archons.herald.wake]
 settle_secs = 0
 max_wait_secs = 60
 pairwise_base_secs = 1200
@@ -986,7 +982,7 @@ nighttime_slots = 1
         )
         .expect("cfg");
         let store = SwarmStore::open_in_memory().expect("store");
-        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
         drop(
@@ -997,7 +993,7 @@ nighttime_slots = 1
                     dedupe_key: "peer-1".to_owned(),
                     priority: MailboxPriority::Waking,
                     peer_id: Some("peer-bot".to_owned()),
-                    peer_role: Some(PeerRole::Persistent),
+                    peer_role: Some(PeerRole::Archon),
                     thread_id: Some("thr-p".to_owned()),
                     reply_channel: None,
                     title: "Peer".to_owned(),
@@ -1019,7 +1015,7 @@ nighttime_slots = 1
         };
 
         // Execute
-        let grants = super::grants_from_config(&cfg.persistent_agents[0].swarm_grants);
+        let grants = super::grants_from_config(&cfg.archons[0].swarm_grants);
         let peer_wake = router.route_agent(&store, spec, &state, &mut exec, None, 1_000).expect("peer wake");
         let after_cold = store.get_agent("herald").expect("agent").expect("present");
         let pacing = store.get_pacing("herald", "peer-bot", "thr-p").expect("pacing");
@@ -1029,7 +1025,7 @@ nighttime_slots = 1
         // Assert
         assert_eq!(grants.len(), 5);
         assert!(matches!(peer_wake, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
-        assert_eq!(after_cold.state, PersistentAgentState::Sleeping, "idle_ttl_secs=0 transitions to Sleeping");
+        assert_eq!(after_cold.state, ArchonState::Sleeping, "idle_ttl_secs=0 transitions to Sleeping");
         assert!(pacing.is_some_and(|p| p.next_wake_at == 2_200));
         assert!(matches!(sched_wake, RouteOutcome::Dispatched { trigger: TriggerKind::Schedule, .. }));
         assert_eq!(sched.last_fired_at, Some(1_900));
@@ -1120,12 +1116,12 @@ nighttime_slots = 1
 daytime_slots = 1
 nighttime_slots = 1
 
-[persistent_agents.herald]
+[archons.herald]
 lifecycle = "on_demand"
-sandbox = "agent_workspace"
+sandbox = "workspace"
 idle_ttl_secs = 300
 
-[persistent_agents.herald.schedule]
+[archons.herald.schedule]
 every_minutes = 60
 
 [[role_slots]]
@@ -1138,7 +1134,7 @@ nighttime_slots = 1
         )
         .expect("cfg");
         let store = SwarmStore::open_in_memory().expect("store");
-        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
         let mut router = WakeRouter::new("UTC");
@@ -1156,7 +1152,7 @@ nighttime_slots = 1
         let recovered = router.recover_interrupted_turns(&store, 4_650).expect("recover");
         let agent_after_recover = store.get_agent("herald").expect("agent").expect("present");
         assert_eq!(recovered, 1);
-        assert_eq!(agent_after_recover.state, PersistentAgentState::Sleeping);
+        assert_eq!(agent_after_recover.state, ArchonState::Sleeping);
 
         // Execute 2: settle a rate-limited turn with resets_at = 9_000 and verify claude enters harness cooldown.
         let rate_limited_delivery = WakeTurnDelivery {
@@ -1194,7 +1190,7 @@ nighttime_slots = 1
         // Setup
         let cfg = herald_config();
         let store = SwarmStore::open_in_memory().expect("store");
-        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
         let alarm = store.schedule_alarm("herald", 2_000, "check factory PR #99", "herald", 1_000).expect("alarm");

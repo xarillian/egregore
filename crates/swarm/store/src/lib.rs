@@ -1,8 +1,8 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! SQLite WAL persistence layer for `swarm` persistent-agent tables in `egregore.db`:
-//! agent state, durable mailboxes, wake batch receipts, schedules, self-scheduled alarms,
-//! pairwise pacing, quiet lists, operator briefings, and the outbound action ledger.
+//! SQLite WAL persistence layer for `swarm` archon (long-lived persistent agent) tables in `egregore.db`:
+//! archon state, durable mailboxes, wake batch receipts, schedules, self-scheduled alarms,
+//! pairwise pacing, muted peers, operator briefings, and the outbound action ledger.
 
 mod agents;
 mod batches;
@@ -73,11 +73,11 @@ impl SwarmStore {
 
     pub(crate) fn next_prefixed_id(&self, table: &str, prefix: &str) -> Result<String> {
         let sql = match table {
-            "agent_mailbox" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_mailbox",
-            "agent_wake_batches" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_wake_batches",
-            "agent_briefings" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_briefings",
-            "agent_action_ledger" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_action_ledger",
-            "agent_alarms" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_alarms",
+            "archon_mailbox" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_mailbox",
+            "archon_wake_batches" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_wake_batches",
+            "archon_briefings" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_briefings",
+            "archon_action_ledger" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_action_ledger",
+            "archon_alarms" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_alarms",
             other => return Err(Error::Database(format!("unsupported ID table `{other}`"))),
         };
         let next: i64 = self.conn.query_row(sql, [], |r| r.get(0)).map_err(|err| db_err(&err))?;
@@ -104,8 +104,8 @@ pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use egregore_swarm_core::{
-        ActionStatus, AgentLifecycle, AgentScheduleState, BatchOutcome, ItemClosure, MailboxPriority, MailboxStatus,
-        PacingRecord, PeerRole, PersistentAgentState, TriggerKind,
+        ActionStatus, AgentLifecycle, AgentScheduleState, ArchonState, BatchOutcome, ItemClosure, MailboxPriority,
+        MailboxStatus, PacingRecord, PeerRole, TriggerKind,
     };
 
     use super::{
@@ -138,7 +138,7 @@ mod tests {
 
         // Execute
         let created = store.ensure_agent("delvetown", AgentLifecycle::OnDemand, 1_000).expect("ensure");
-        store.set_agent_state("delvetown", PersistentAgentState::Working, Some(1_100), 1_100).expect("working");
+        store.set_agent_state("delvetown", ArchonState::Working, Some(1_100), 1_100).expect("working");
         store
             .update_session(
                 "delvetown",
@@ -159,7 +159,7 @@ mod tests {
             .record_turn_completion(
                 "delvetown",
                 &TurnCompletionUpdate {
-                    state: PersistentAgentState::WarmIdle,
+                    state: ArchonState::WarmIdle,
                     last_context_tokens: 42_000,
                     turn_ended_at: 1_200,
                     idle_until: Some(4_200),
@@ -177,10 +177,10 @@ mod tests {
 
         // Assert
         assert_eq!(version, 1);
-        assert_eq!(created.state, PersistentAgentState::Sleeping);
+        assert_eq!(created.state, ArchonState::Sleeping);
         assert_eq!(failures, 1);
         assert_eq!((refused_day1_a, refused_day1_b, refused_day2), (1, 2, 1));
-        assert_eq!(final_row.state, PersistentAgentState::WarmIdle);
+        assert_eq!(final_row.state, ArchonState::WarmIdle);
         assert_eq!(final_row.active_session_id.as_deref(), Some("sess-1"));
         assert_eq!(final_row.last_context_tokens, 42_000);
         assert_eq!(final_row.handoff_note.as_deref(), Some("Checked latency trends; discarded: flaky bench."));
@@ -217,7 +217,7 @@ mod tests {
             })
             .expect("start batch");
         let claimed = store.claim_items_for_batch(&[id1.clone(), id2.clone()], &batch.batch_id).expect("claim");
-        let closed = store.close_item("delvetown", &id1, ItemClosure::Declined, "off-topic", 1_520).expect("decline");
+        let closed = store.close_item("delvetown", &id1, ItemClosure::Dismissed, "off-topic", 1_520).expect("dismiss");
         let released = store
             .release_untouched_batch_items(&batch.batch_id, 4_200, ReofferCountUpdate::Increment)
             .expect("release");
@@ -228,8 +228,7 @@ mod tests {
                     finished_at: 1_530,
                     outcome: BatchOutcome::Completed,
                     answered_count: 0,
-                    declined_count: 1,
-                    abstained_count: 0,
+                    dismissed_count: 1,
                     untouched_count: released,
                     input_tokens: 1_000,
                     cache_read_tokens: 700,
@@ -247,12 +246,12 @@ mod tests {
         assert_eq!(dup, EnqueueResult::Deduplicated { item_id: id1.clone() });
         assert_eq!(counts_before, PendingMailboxCounts { waking: 2, passive: 1 });
         assert_eq!(claimed, 2);
-        assert_eq!(closed.status, MailboxStatus::Declined);
+        assert_eq!(closed.status, MailboxStatus::Dismissed);
         assert_eq!(released, 1);
         assert_eq!(id2_after.status, MailboxStatus::Pending);
         assert_eq!(id2_after.next_eligible_at, 4_200);
         assert_eq!(id2_after.reoffer_count, 1);
-        assert_eq!(finished.declined_count, 1);
+        assert_eq!(finished.dismissed_count, 1);
         assert_eq!(finished.untouched_count, 1);
         assert_eq!(expired, 1);
         assert_eq!(id3_after.status, MailboxStatus::Expired);
@@ -263,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn schedules_pacing_quiet_list_briefings_and_action_ledger_round_trip() {
+    fn schedules_pacing_muted_peers_briefings_and_action_ledger_round_trip() {
         // Setup
         let store = SwarmStore::open_in_memory().expect("open store");
         let schedule = AgentScheduleState {
@@ -285,7 +284,7 @@ mod tests {
         // Execute
         store.upsert_schedule(&schedule).expect("upsert schedule");
         store.upsert_pacing(&pacing).expect("upsert pacing");
-        store.add_quiet_peer("delvetown", "bot-9", "noisy loop", 5_100).expect("add quiet");
+        store.add_muted_peer("delvetown", "bot-9", "noisy loop", 5_100).expect("add muted");
         let brief_a = store.set_briefing("delvetown", "focus", "stay concise", Some(6_000), 5_200).expect("brief a");
         store.set_briefing("delvetown", "permanent", "always verify", None, 5_200).expect("brief b");
         store
@@ -303,7 +302,7 @@ mod tests {
             .record_action(&NewActionEntry {
                 agent_name: "delvetown",
                 batch_id: Some("batch-1"),
-                action_kind: "mailbox_declined",
+                action_kind: "mailbox_dismissed",
                 target_ref: "mbx-9",
                 status: ActionStatus::Recorded,
                 detail_json: "{}",
@@ -313,10 +312,10 @@ mod tests {
 
         let active_at_5500 = store.list_active_briefings("delvetown", 5_500).expect("active 5500");
         let active_at_6000 = store.list_active_briefings("delvetown", 6_000).expect("active 6000");
-        let quiet_before_remove = store.list_quiet_peers("delvetown").expect("quiet before remove");
+        let muted_before_remove = store.list_muted_peers("delvetown").expect("muted before remove");
         let writes = store.count_writes_since("delvetown", 5_000).expect("writes");
         let writes_future = store.count_writes_since("delvetown", 9_000).expect("writes future");
-        let removed_quiet = store.remove_quiet_peer("delvetown", "bot-9").expect("remove quiet");
+        let removed_muted = store.remove_muted_peer("delvetown", "bot-9").expect("remove muted");
         let cleared_brief = store.clear_briefing("delvetown", "permanent").expect("clear brief");
         let bad_brief_key = store.set_briefing("delvetown", "  ", "body", None, 5_200);
         let bad_brief_body = store.set_briefing("delvetown", "k", "   ", None, 5_200);
@@ -324,8 +323,8 @@ mod tests {
 
         // Assert
         assert_eq!(default_db.file_name().and_then(|n| n.to_str()), Some("egregore.db"));
-        assert_eq!(quiet_before_remove.len(), 1);
-        assert_eq!(quiet_before_remove[0].peer_id, "bot-9");
+        assert_eq!(muted_before_remove.len(), 1);
+        assert_eq!(muted_before_remove[0].peer_id, "bot-9");
         assert!(bad_brief_key.is_err());
         assert!(bad_brief_body.is_err());
         assert_eq!(writes_future, 0);
@@ -335,10 +334,10 @@ mod tests {
         assert_eq!(brief_a.brief_key, "focus");
         assert_eq!(active_at_5500.len(), 2);
         assert_eq!(active_at_6000.len(), 1);
-        assert_eq!(writes, 1, "declines do not count toward outbound write cap");
+        assert_eq!(writes, 1, "dismissals do not count toward outbound write cap");
         assert_eq!(store.list_recent_actions("delvetown", 5).expect("actions").len(), 2);
-        assert!(removed_quiet);
-        assert!(store.list_quiet_peers("delvetown").expect("quiet empty").is_empty());
+        assert!(removed_muted);
+        assert!(store.list_muted_peers("delvetown").expect("muted empty").is_empty());
         assert!(cleared_brief);
         assert!(store.list_pending_alarms("delvetown").expect("alarms").is_empty());
     }
@@ -347,25 +346,25 @@ mod tests {
     fn alarms_schedule_list_cancel_fire_and_enforce_per_agent_pending_cap() {
         // Setup
         let store = SwarmStore::open_in_memory().expect("open store");
-        let empty_reason = store.schedule_alarm("stitch", 2_000, "   ", "stitch", 1_000);
+        let empty_reason = store.schedule_alarm("watcher", 2_000, "   ", "watcher", 1_000);
 
         // Execute
-        let first = store.schedule_alarm("stitch", 3_000, "check PR #12", "stitch", 1_000).expect("first");
-        let second = store.schedule_alarm("stitch", 2_000, "check CI status", "stitch", 1_005).expect("second");
-        let pending_before = store.list_pending_alarms("stitch").expect("pending before");
+        let first = store.schedule_alarm("watcher", 3_000, "check PR #12", "watcher", 1_000).expect("first");
+        let second = store.schedule_alarm("watcher", 2_000, "check CI status", "watcher", 1_005).expect("second");
+        let pending_before = store.list_pending_alarms("watcher").expect("pending before");
         let wrong_owner_cancel = store.cancel_alarm("other", &first.id).expect("wrong owner");
-        let cancelled = store.cancel_alarm("stitch", &first.id).expect("cancel");
+        let cancelled = store.cancel_alarm("watcher", &first.id).expect("cancel");
         let fired = store.mark_alarms_fired(std::slice::from_ref(&second.id)).expect("fire");
-        let pending_after = store.list_pending_alarms("stitch").expect("pending after");
+        let pending_after = store.list_pending_alarms("watcher").expect("pending after");
 
         for i in 0..SwarmStore::MAX_PENDING_ALARMS_PER_AGENT {
             drop(
                 store
-                    .schedule_alarm("stitch", 10_000 + u64::try_from(i).expect("idx"), "follow up", "stitch", 5_000)
+                    .schedule_alarm("watcher", 10_000 + u64::try_from(i).expect("idx"), "follow up", "watcher", 5_000)
                     .expect("within cap"),
             );
         }
-        let over_cap = store.schedule_alarm("stitch", 20_000, "one too many", "stitch", 5_000);
+        let over_cap = store.schedule_alarm("watcher", 20_000, "one too many", "watcher", 5_000);
 
         // Assert
         assert!(empty_reason.is_err());

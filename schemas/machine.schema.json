@@ -186,6 +186,363 @@
       "description": "Paths and servers on this machine that each role receives in every project, under the manifest's tables.",
       "type": "object"
     },
+    "archons": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.\n\nAn archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).\n`aeon` is the built-in resident archon configured under `[aeon]`.",
+        "properties": {
+          "budget": {
+            "additionalProperties": false,
+            "description": "Wake, outbound write, turn duration, and optional spend caps.",
+            "properties": {
+              "max_budget_usd": {
+                "description": "Optional per-turn spend cap in US dollars forwarded to harnesses that support it.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "max_turn_secs": {
+                "default": 600,
+                "description": "Maximum duration in seconds allowed for a single turn.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_wakes_per_day": {
+                "default": 48,
+                "description": "Maximum wakes permitted per UTC day before holding further wakes.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_writes_per_hour": {
+                "default": 16,
+                "description": "Maximum outbound writes permitted per hour (0 disables the write cap).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "cpu_quota": {
+            "description": "Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "default": "",
+            "description": "Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.",
+            "type": "string"
+          },
+          "handoff_max_tokens": {
+            "default": 300000,
+            "description": "Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "handoff_warn_tokens": {
+            "default": 250000,
+            "description": "Context token threshold at which the wake envelope asks the archon to prepare a handoff note.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "idle_ttl_secs": {
+            "default": 3000,
+            "description": "Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lifecycle": {
+            "description": "Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.",
+            "oneOf": [
+              {
+                "const": "resident",
+                "description": "Long-lived interactive pane kept alive in Herdr.",
+                "type": "string"
+              },
+              {
+                "const": "on_demand",
+                "description": "Daemon-owned stdio worker started on demand, held warm for `idle_ttl_secs`, and hibernated when idle.",
+                "type": "string"
+              }
+            ]
+          },
+          "memory_max": {
+            "description": "Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network": {
+            "description": "Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Isolates the sandbox from network access with `--unshare-net` (blocks remote model APIs and host localhost).",
+                "type": "string"
+              },
+              {
+                "const": "host",
+                "description": "Shares the host network namespace so harnesses can reach model APIs and local Strata servers.",
+                "type": "string"
+              }
+            ]
+          },
+          "prompt_file": {
+            "description": "Optional path to a markdown file supplying the archon's standing system prompt.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read_only_paths": {
+            "default": [],
+            "description": "Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sandbox": {
+            "description": "Filesystem isolation profile for the archon process. Defaults to `read_only`.",
+            "oneOf": [
+              {
+                "const": "workspace",
+                "description": "Gives the archon a dedicated writable workspace directory under `$XDG_STATE_HOME/egregore/archons/<name>/`.",
+                "type": "string"
+              },
+              {
+                "const": "read_only",
+                "description": "Runs the archon with a read-only filesystem and ephemeral `/tmp`.",
+                "type": "string"
+              },
+              {
+                "const": "unsandboxed",
+                "description": "Runs the archon with normal user permissions outside `bwrap`.",
+                "type": "string"
+              }
+            ]
+          },
+          "schedule": {
+            "additionalProperties": false,
+            "description": "Optional typed wake schedule (`every_minutes`, `daily_hours`, or both).",
+            "properties": {
+              "daily_hours": {
+                "default": [],
+                "description": "Local wall-clock hours (0 to 23) when a scheduled wake fires each day.",
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "every_minutes": {
+                "description": "Fixed interval in minutes between scheduled practice wakes.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "swarm_grants": {
+            "description": "Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`.",
+            "items": {
+              "description": "Individual RPC capability granted on a persistent agent's attenuated `swarm` socket.",
+              "oneOf": [
+                {
+                  "const": "observe",
+                  "description": "Read live snapshots and archon status summaries.",
+                  "type": "string"
+                },
+                {
+                  "const": "logs",
+                  "description": "Read recent and live daemon log records.",
+                  "type": "string"
+                },
+                {
+                  "const": "daemon_control",
+                  "description": "Pause, resume, and request shutdown of the daemon.",
+                  "type": "string"
+                },
+                {
+                  "const": "swarm_control",
+                  "description": "Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.",
+                  "type": "string"
+                },
+                {
+                  "const": "mailbox_ingress",
+                  "description": "Enqueue items into archon mailboxes.",
+                  "type": "string"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "tasks_max": {
+            "description": "Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "wake": {
+            "additionalProperties": false,
+            "description": "Coalescing, pairwise pacing, retry, and silent-run reoffer rules.",
+            "properties": {
+              "max_reoffers_per_day": {
+                "default": 12,
+                "description": "Maximum silent-batch reoffers allowed per UTC day.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_retry_attempts": {
+                "default": 3,
+                "description": "Maximum retry attempts for a failed or rate-limited wake batch.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_wait_secs": {
+                "default": 2700,
+                "description": "Maximum seconds a pending non-operator item waits before forcing a wake.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pairwise_base_secs": {
+                "default": 1200,
+                "description": "Base backoff in seconds after replying to the same peer on the same thread.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pairwise_reset_secs": {
+                "default": 21600,
+                "description": "Quiet period in seconds after which pairwise reply backoff resets.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reoffer_after_secs": {
+                "default": 2700,
+                "description": "Seconds after a silent untouched batch before reoffering it once.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reoffer_window_secs": {
+                "default": 7200,
+                "description": "Maximum age in seconds after which a silent batch is no longer eligible for reoffer.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "settle_secs": {
+                "default": 600,
+                "description": "Seconds to coalesce incoming non-operator bursts before waking the agent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "watch": {
+            "additionalProperties": false,
+            "description": "Optional event-source subscriptions (for example `[archons.<name>.watch.factory]`).",
+            "properties": {
+              "factory": {
+                "additionalProperties": false,
+                "description": "Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`).",
+                "properties": {
+                  "events": {
+                    "description": "Factory state changes to deliver. Defaults to `[\"pr_merged\", \"pr_closed\"]`.",
+                    "items": {
+                      "description": "Factory state transitions an archon can subscribe to via `[archons.<name>.watch.factory]`.",
+                      "oneOf": [
+                        {
+                          "const": "pr_merged",
+                          "description": "A factory pull request merged into the default branch.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "pr_closed",
+                          "description": "A factory pull request closed without merging.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "pr_opened",
+                          "description": "A new factory pull request opened.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "run_ended",
+                          "description": "A factory servitor run ended.",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  "priority": {
+                    "description": "Mailbox priority for delivered factory notifications. Defaults to `waking`.",
+                    "oneOf": [
+                      {
+                        "const": "waking",
+                        "description": "Wakes the archon under its normal settle policy.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "passive",
+                        "description": "Piggybacks onto the archon's next scheduled, alarm, or waking turn.",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "repos": {
+                    "default": [],
+                    "description": "Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "description": "User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by\narchon name. `aeon` is the built-in resident archon.",
+      "type": "object"
+    },
     "decision": {
       "additionalProperties": false,
       "description": "Local decision models for triage.",
@@ -434,356 +791,6 @@
         "null"
       ]
     },
-    "persistent_agents": {
-      "additionalProperties": {
-        "additionalProperties": false,
-        "description": "Fields under one `[persistent_agents.<name>]` table in `~/.config/egregore/config.toml`.",
-        "properties": {
-          "budget": {
-            "additionalProperties": false,
-            "description": "Wake, outbound write, turn duration, and optional spend caps.",
-            "properties": {
-              "max_budget_usd": {
-                "description": "Optional per-turn spend cap in US dollars forwarded to harnesses that support it.",
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "max_turn_secs": {
-                "default": 600,
-                "description": "Maximum duration in seconds allowed for a single turn.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_wakes_per_day": {
-                "default": 48,
-                "description": "Maximum wakes permitted per UTC day before holding further wakes.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_writes_per_hour": {
-                "default": 16,
-                "description": "Maximum outbound writes permitted per hour (0 disables the write cap).",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "type": "object"
-          },
-          "cpu_quota": {
-            "description": "Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`).",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "effort": {
-            "default": "",
-            "description": "Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.",
-            "type": "string"
-          },
-          "handoff_max_tokens": {
-            "default": 300000,
-            "description": "Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "handoff_warn_tokens": {
-            "default": 250000,
-            "description": "Context token threshold at which the wake envelope asks the agent to prepare a handoff note.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "idle_ttl_secs": {
-            "default": 3000,
-            "description": "Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "lifecycle": {
-            "description": "Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.",
-            "oneOf": [
-              {
-                "const": "resident",
-                "description": "Long-lived interactive pane kept alive in Herdr.",
-                "type": "string"
-              },
-              {
-                "const": "on_demand",
-                "description": "Daemon-owned stdio worker started on demand, held warm for `idle_ttl_secs`, and hibernated when idle.",
-                "type": "string"
-              }
-            ]
-          },
-          "memory_max": {
-            "description": "Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`).",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "network": {
-            "description": "Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.",
-            "oneOf": [
-              {
-                "const": "none",
-                "description": "Isolates the sandbox from network access with `--unshare-net` (blocks remote model APIs and host localhost).",
-                "type": "string"
-              },
-              {
-                "const": "host",
-                "description": "Shares the host network namespace so harnesses can reach model APIs and local Strata servers.",
-                "type": "string"
-              }
-            ]
-          },
-          "prompt_file": {
-            "description": "Optional path to a markdown file supplying the agent's standing system prompt.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "read_only_paths": {
-            "default": [],
-            "description": "Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "sandbox": {
-            "description": "Filesystem isolation profile for the agent process. Defaults to `read_only`.",
-            "oneOf": [
-              {
-                "const": "agent_workspace",
-                "description": "Gives the agent a dedicated writable workspace directory under `$XDG_STATE_HOME/egregore/agents/<name>/`.",
-                "type": "string"
-              },
-              {
-                "const": "read_only",
-                "description": "Runs the agent with a read-only filesystem and ephemeral `/tmp`.",
-                "type": "string"
-              },
-              {
-                "const": "unsandboxed",
-                "description": "Runs the agent with normal user permissions outside `bwrap`.",
-                "type": "string"
-              }
-            ]
-          },
-          "schedule": {
-            "additionalProperties": false,
-            "description": "Optional typed wake schedule (`every_minutes`, `daily_hours`, or both).",
-            "properties": {
-              "daily_hours": {
-                "default": [],
-                "description": "Local wall-clock hours (0 to 23) when a scheduled wake fires each day.",
-                "items": {
-                  "format": "uint8",
-                  "maximum": 255,
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              "every_minutes": {
-                "description": "Fixed interval in minutes between scheduled practice wakes.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              }
-            },
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "swarm_grants": {
-            "description": "Swarm RPC capabilities granted on this agent's attenuated `EGREGORE_SWARM_SOCKET`.",
-            "items": {
-              "description": "Individual RPC capability granted on a persistent agent's attenuated `swarm` socket.",
-              "oneOf": [
-                {
-                  "const": "observe",
-                  "description": "Read live snapshots and persistent-agent status summaries.",
-                  "type": "string"
-                },
-                {
-                  "const": "logs",
-                  "description": "Read recent and live daemon log records.",
-                  "type": "string"
-                },
-                {
-                  "const": "daemon_control",
-                  "description": "Pause, resume, and request shutdown of the daemon.",
-                  "type": "string"
-                },
-                {
-                  "const": "swarm_control",
-                  "description": "Send messages to terminals, manage briefings and quiet lists, trigger wakes, and attach.",
-                  "type": "string"
-                },
-                {
-                  "const": "mailbox_ingress",
-                  "description": "Enqueue items into persistent-agent mailboxes.",
-                  "type": "string"
-                }
-              ]
-            },
-            "type": "array"
-          },
-          "tasks_max": {
-            "description": "Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "wake": {
-            "additionalProperties": false,
-            "description": "Coalescing, pairwise pacing, retry, and silent-run reoffer rules.",
-            "properties": {
-              "max_reoffers_per_day": {
-                "default": 12,
-                "description": "Maximum silent-batch reoffers allowed per UTC day.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_retry_attempts": {
-                "default": 3,
-                "description": "Maximum retry attempts for a failed or rate-limited wake batch.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_wait_secs": {
-                "default": 2700,
-                "description": "Maximum seconds a pending non-operator item waits before forcing a wake.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "pairwise_base_secs": {
-                "default": 1200,
-                "description": "Base backoff in seconds after replying to the same peer on the same thread.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "pairwise_reset_secs": {
-                "default": 21600,
-                "description": "Quiet period in seconds after which pairwise reply backoff resets.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "reoffer_after_secs": {
-                "default": 2700,
-                "description": "Seconds after a silent untouched batch before reoffering it once.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "reoffer_window_secs": {
-                "default": 7200,
-                "description": "Maximum age in seconds after which a silent batch is no longer eligible for reoffer.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "settle_secs": {
-                "default": 600,
-                "description": "Seconds to coalesce incoming non-operator bursts before waking the agent.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "type": "object"
-          },
-          "watch_factory": {
-            "additionalProperties": false,
-            "description": "Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`).",
-            "properties": {
-              "events": {
-                "description": "Factory state changes to deliver. Defaults to `[\"pr_merged\", \"pr_closed\"]`.",
-                "items": {
-                  "description": "Factory state transitions a persistent agent can subscribe to via `[persistent_agents.<name>.watch_factory]`.",
-                  "oneOf": [
-                    {
-                      "const": "pr_merged",
-                      "description": "A factory pull request merged into the default branch.",
-                      "type": "string"
-                    },
-                    {
-                      "const": "pr_closed",
-                      "description": "A factory pull request closed without merging.",
-                      "type": "string"
-                    },
-                    {
-                      "const": "pr_opened",
-                      "description": "A new factory pull request opened.",
-                      "type": "string"
-                    },
-                    {
-                      "const": "run_ended",
-                      "description": "A factory servitor run ended.",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "type": "array"
-              },
-              "priority": {
-                "description": "Mailbox priority for delivered factory notifications. Defaults to `waking`.",
-                "oneOf": [
-                  {
-                    "const": "waking",
-                    "description": "Wakes the agent under its normal settle policy.",
-                    "type": "string"
-                  },
-                  {
-                    "const": "passive",
-                    "description": "Piggybacks onto the agent's next scheduled, alarm, or waking turn.",
-                    "type": "string"
-                  }
-                ]
-              },
-              "repos": {
-                "default": [],
-                "description": "Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            },
-            "type": [
-              "object",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "description": "User-defined persistent agents managed by the swarm daemon, keyed by agent name.",
-      "type": "object"
-    },
     "poll_interval_secs": {
       "default": 300,
       "description": "Seconds between daemon passes.",
@@ -842,7 +849,7 @@
             "type": "string"
           },
           "mode": {
-            "description": "Harness-specific agent mode. Only persistent agent (`aeon` or `[persistent_agents.<name>]`) entries take one.",
+            "description": "Harness-specific agent mode. Only archon (`aeon` or `[archons.<name>]`) entries take one.",
             "type": [
               "string",
               "null"

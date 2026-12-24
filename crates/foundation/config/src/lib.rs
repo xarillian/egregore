@@ -28,4 +28,4 @@ pub use machine::{
     DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
     ScheduleConfig,
 };
-pub use persistent::PersistentAgentConfig;
+pub use persistent::ArchonConfig;

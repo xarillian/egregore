@@ -18,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::keyed::{Keyed, keyed};
 use crate::migration::{ConfigFile, reject_removed};
 use crate::notify::NotifyConfig;
-use crate::persistent::PersistentAgentConfig;
+use crate::persistent::ArchonConfig;
 use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
 use crate::strata::{StrataModel, validate_entries};
 
@@ -258,10 +258,11 @@ pub struct DaemonConfig {
     /// Terminal interface presentation settings (`show` and `interface_mode`).
     #[serde(default)]
     pub interface: InterfaceConfig,
-    /// User-defined persistent agents managed by the swarm daemon, keyed by agent name.
+    /// User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by
+    /// archon name. `aeon` is the built-in resident archon.
     #[serde(default, deserialize_with = "keyed")]
-    #[schemars(with = "BTreeMap<String, crate::persistent::PersistentAgentFields>")]
-    pub persistent_agents: Vec<PersistentAgentConfig>,
+    #[schemars(with = "BTreeMap<String, crate::persistent::ArchonFields>")]
+    pub archons: Vec<ArchonConfig>,
     /// Where the maintainer hears about pending decisions.
     pub notify: Option<NotifyConfig>,
     /// The GitHub App that agents act as when the machine runs as the servitor.
@@ -316,7 +317,7 @@ impl DaemonConfig {
         }
         let config: Self = toml::from_str(toml_str).map_err(invalid)?;
         require_machine_paths(&config.agents)?;
-        for agent in &config.persistent_agents {
+        for agent in &config.archons {
             agent.validate()?;
         }
         for role in config.agents.keys() {

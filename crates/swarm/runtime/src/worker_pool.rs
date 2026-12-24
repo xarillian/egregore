@@ -101,7 +101,7 @@ pub struct WorkerTurnOutput {
     pub handoff_captured: Option<HandoffCapture>,
 }
 
-/// Structured live event broadcast for `egregore agent tail`.
+/// Structured live event broadcast for `egregore archon tail`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerLogEvent {
     pub agent_name: String,

@@ -1,5 +1,6 @@
-//! `egregore agent`: manage persistent agents, durable mailboxes, briefings, quiet lists, manual
-//! wakes, interactive attach, and log tailing over `EGREGORE_SWARM_SOCKET` or `swarm.sock`.
+//! `egregore archon`: manage archons (long-lived persistent agents), durable mailboxes, alarms,
+//! briefings, muted peers, manual wakes, interactive attach, and log tailing over
+//! `EGREGORE_SWARM_SOCKET` or `swarm.sock`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
@@ -13,15 +14,15 @@ use egregore_contracts::xdg::{
     BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
 };
 use egregore_contracts::{Error, LogBlock, LogRecord, Result};
-use egregore_factory_rules::persistent::PersistentAgentConfig;
+use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole, SandboxProfile};
 use egregore_swarm_daemon::spec_from_config;
-use egregore_swarm_runtime::sandbox::{PersistentRoom, ResourceLimits, Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::{ArchonRoom, ResourceLimits, Sandbox, SandboxHost};
 use egregore_swarm_server::{
-    PersistentAgentSummary, PersistentSwarmBackend as _, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
-    SwarmStoreBackend, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach,
-    rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_persistent_agents, rpc_prepare_attach, rpc_recent_logs,
-    rpc_schedule_alarm, rpc_set_briefing, rpc_set_quiet, rpc_trigger_wake,
+    ArchonSummary, ArchonSwarmBackend as _, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend,
+    rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
+    rpc_list_alarms, rpc_list_archons, rpc_prepare_attach, rpc_recent_logs, rpc_schedule_alarm, rpc_set_briefing,
+    rpc_set_mute, rpc_trigger_wake,
 };
 use egregore_swarm_store::SwarmStore;
 use jiff::Timestamp;
@@ -38,29 +39,27 @@ const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum AgentAction {
-    /// List configured and registered persistent agents with mailbox and budget counts.
+    /// List configured and registered archons (long-lived persistent agents) with mailbox and budget counts.
     List(AgentListArgs),
-    /// Show detailed mailbox items, pacing, quiet list, briefings, and recent wake batches for one agent.
+    /// Show detailed mailbox items, alarms, pacing, muted peers, briefings, and recent wake batches for one archon.
     Status(AgentStatusArgs),
-    /// Enqueue a durable mailbox item for a persistent agent.
+    /// Enqueue a durable mailbox item for an archon.
     Enqueue(AgentEnqueueArgs),
     /// Close a mailbox item as answered with a logged summary (for non-divining sources).
     Answer(AgentCloseArgs),
-    /// Close a mailbox item as declined with a logged reason.
-    Decline(AgentCloseArgs),
-    /// Close a mailbox item as abstained with a logged reason.
-    Abstain(AgentCloseArgs),
-    /// Manage expiring operator briefings injected into a persistent agent's wake envelope.
+    /// Close a mailbox item as dismissed with a logged reason without replying.
+    Dismiss(AgentCloseArgs),
+    /// Manage expiring operator briefings injected into an archon's wake envelope.
     Brief(AgentBriefArgs),
-    /// Manage a persistent agent's muted peer list.
-    Quiet(AgentQuietArgs),
-    /// Force an immediate manual wake for a persistent agent.
+    /// Manage an archon's muted peer list.
+    Mute(AgentMuteArgs),
+    /// Force an immediate manual wake for an archon.
     Wake(AgentWakeArgs),
-    /// Schedule, list, or cancel one-shot wake alarms for a persistent agent.
+    /// Schedule, list, or cancel one-shot wake alarms for an archon.
     Alarm(AgentAlarmArgs),
     /// Pause an `on_demand` worker and attach interactively to its session.
     Attach(AgentAttachArgs),
-    /// Stream recent or live log lines mentioning one persistent agent.
+    /// Stream recent or live log lines mentioning one archon.
     Tail(AgentTailArgs),
 }
 
@@ -91,7 +90,7 @@ enum EnqueuePriorityArg {
 #[derive(Clone, Copy, ValueEnum)]
 enum PeerRoleArg {
     Operator,
-    Persistent,
+    Archon,
     Servitor,
     Bridge,
     System,
@@ -99,21 +98,21 @@ enum PeerRoleArg {
 
 #[derive(Args)]
 pub(crate) struct AgentEnqueueArgs {
-    /// Target persistent agent name.
+    /// Target archon name.
     name: String,
-    /// Origin system name (for example `divining`, `cron`, `sensor`).
+    /// Origin system name (for example `divining`, `factory`, `sensor`).
     #[arg(long)]
     source: String,
     /// Deduplication key scoped to `(agent, source, dedupe_key)`.
     #[arg(long)]
     dedupe_key: String,
-    /// Wake priority class.
+    /// Wake priority class (`waking` or `passive`).
     #[arg(long, value_enum, default_value_t = EnqueuePriorityArg::Waking)]
-    kind: EnqueuePriorityArg,
-    /// Sender peer identifier used for quiet-list and pairwise pacing checks.
+    priority: EnqueuePriorityArg,
+    /// Sender peer identifier used for muted-peer and pairwise pacing checks.
     #[arg(long)]
     peer: Option<String>,
-    /// Sender role (`operator`, `persistent`, `servitor`, `bridge`, `system`).
+    /// Sender role (`operator`, `archon`, `servitor`, `bridge`, `system`).
     #[arg(long, value_enum)]
     peer_role: Option<PeerRoleArg>,
     /// Optional thread identifier for pairwise pacing and reply correlation.
@@ -133,7 +132,7 @@ pub(crate) struct AgentEnqueueArgs {
 pub(crate) struct AgentCloseArgs {
     /// Mailbox item ID (`mbx-...`).
     item_id: String,
-    /// Short reason recorded alongside the disposition in `agent_action_ledger`.
+    /// Short reason recorded alongside the disposition in `archon_action_ledger`.
     reason: String,
     /// Explicit persistent agent name (optional when running over an agent's own `EGREGORE_SWARM_SOCKET`).
     #[arg(long)]
@@ -167,17 +166,17 @@ enum BriefAction {
 }
 
 #[derive(Args)]
-pub(crate) struct AgentQuietArgs {
-    /// Persistent agent name.
+pub(crate) struct AgentMuteArgs {
+    /// Archon name.
     name: String,
     #[command(subcommand)]
-    action: QuietSubcommand,
+    action: MuteSubcommand,
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
-enum QuietSubcommand {
+enum MuteSubcommand {
     /// Mute wakes from `peer_id`.
     Add {
         peer_id: String,
@@ -256,10 +255,9 @@ pub(crate) fn handle_agent(action: AgentAction) -> Result<ExitCode> {
         AgentAction::Status(args) => handle_status(&args),
         AgentAction::Enqueue(args) => handle_enqueue(args),
         AgentAction::Answer(args) => handle_close(args, ItemClosure::Answered),
-        AgentAction::Decline(args) => handle_close(args, ItemClosure::Declined),
-        AgentAction::Abstain(args) => handle_close(args, ItemClosure::Abstained),
+        AgentAction::Dismiss(args) => handle_close(args, ItemClosure::Dismissed),
         AgentAction::Brief(args) => handle_brief(args),
-        AgentAction::Quiet(args) => handle_quiet(args),
+        AgentAction::Mute(args) => handle_mute(args),
         AgentAction::Wake(args) => handle_wake(&args),
         AgentAction::Alarm(args) => handle_alarm(args),
         AgentAction::Attach(args) => handle_attach(&args),
@@ -283,14 +281,16 @@ struct AgentSummaryJson<'a> {
 
 fn handle_list(args: &AgentListArgs) -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
-    let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
-        rpc_list_persistent_agents(&service).await
-    })?;
+    let live =
+        call_if_live::<sc::swarm_service::Client, _>(
+            &swarm,
+            |service| async move { rpc_list_archons(&service).await },
+        )?;
     let summaries = match live {
         Some(agents) => agents,
         None => {
             let store = open_swarm_store(args.ledger.as_deref())?;
-            SwarmStoreBackend::new(store).list_agents(now_epoch_secs())?
+            SwarmStoreBackend::new(store).list_archons(now_epoch_secs())?
         }
     };
 
@@ -317,7 +317,7 @@ fn handle_list(args: &AgentListArgs) -> Result<ExitCode> {
         }
         OutputFormat::Text => {
             if summaries.is_empty() {
-                writeln!(out, "No persistent agents registered.")?;
+                writeln!(out, "No archons registered.")?;
             } else {
                 for row in &summaries {
                     writeln!(out, "{}", format_summary_line(row))?;
@@ -328,7 +328,7 @@ fn handle_list(args: &AgentListArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn format_summary_line(row: &PersistentAgentSummary) -> String {
+fn format_summary_line(row: &ArchonSummary) -> String {
     let batch = if row.last_batch_outcome.is_empty() { "none" } else { row.last_batch_outcome.as_str() };
     format!(
         "{:<16} {:<10} {:<10} queue={}/{} wakes={} refused={} tokens={} last={}",
@@ -347,13 +347,13 @@ fn format_summary_line(row: &PersistentAgentSummary) -> String {
 fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
     let store = open_swarm_store(args.ledger.as_deref())?;
     let Some(agent) = store.get_agent(&args.name)? else {
-        writeln!(io::stderr().lock(), "Persistent agent `{}` is not registered.", args.name)?;
+        writeln!(io::stderr().lock(), "Archon `{}` is not registered.", args.name)?;
         return Ok(ExitCode::FAILURE);
     };
     let now = now_epoch_secs();
     let pending = store.list_pending_items(&args.name)?;
     let pacing = store.list_pacing(&args.name)?;
-    let quiet = store.list_quiet_peers(&args.name)?;
+    let muted = store.list_muted_peers(&args.name)?;
     let briefings = store.list_active_briefings(&args.name, now)?;
     let alarms = store.list_pending_alarms(&args.name)?;
     let batches = store.recent_batches(&args.name, 5)?;
@@ -380,15 +380,14 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
                     "created_by": a.created_by,
                 })).collect::<Vec<_>>(),
                 "pacing_entries": pacing.len(),
-                "quiet_peers": quiet.iter().map(|q| &q.peer_id).collect::<Vec<_>>(),
+                "muted_peers": muted.iter().map(|m| &m.peer_id).collect::<Vec<_>>(),
                 "active_briefings": briefings.iter().map(|b| &b.brief_key).collect::<Vec<_>>(),
                 "recent_batches": batches.iter().map(|b| serde_json::json!({
                     "batch_id": b.batch_id,
                     "trigger": b.trigger_kind.as_str(),
                     "outcome": b.outcome.as_str(),
                     "answered": b.answered_count,
-                    "declined": b.declined_count,
-                    "abstained": b.abstained_count,
+                    "dismissed": b.dismissed_count,
                     "untouched": b.untouched_count,
                 })).collect::<Vec<_>>(),
             });
@@ -396,7 +395,7 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
             writeln!(out, "{json}")?;
         }
         OutputFormat::Text => {
-            writeln!(out, "Agent: {} ({}, {})", agent.name, agent.lifecycle, agent.state)?;
+            writeln!(out, "Archon: {} ({}, {})", agent.name, agent.lifecycle, agent.state)?;
             if let Some(session) = &agent.active_session_id {
                 writeln!(out, "Session: {session}")?;
             }
@@ -422,8 +421,8 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
             for alarm in &alarms {
                 writeln!(out, "  - [{}] at {}: {}", alarm.id, alarm.fire_at, alarm.reason)?;
             }
-            writeln!(out, "\nQuiet peers ({}):", quiet.len())?;
-            for peer in &quiet {
+            writeln!(out, "\nMuted peers ({}):", muted.len())?;
+            for peer in &muted {
                 writeln!(out, "  - {} ({})", peer.peer_id, peer.reason)?;
             }
             writeln!(out, "\nPacing entries ({}):", pacing.len())?;
@@ -438,13 +437,12 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
             for batch in &batches {
                 writeln!(
                     out,
-                    "  - {} [{}] {} (answered={}, declined={}, abstained={}, untouched={})",
+                    "  - {} [{}] {} (answered={}, dismissed={}, untouched={})",
                     batch.batch_id,
                     batch.trigger_kind,
                     batch.outcome.as_str(),
                     batch.answered_count,
-                    batch.declined_count,
-                    batch.abstained_count,
+                    batch.dismissed_count,
                     batch.untouched_count
                 )?;
             }
@@ -461,13 +459,13 @@ fn handle_enqueue(args: AgentEnqueueArgs) -> Result<ExitCode> {
     } else {
         args.body
     };
-    let priority = match args.kind {
+    let priority = match args.priority {
         EnqueuePriorityArg::Waking => MailboxPriority::Waking,
         EnqueuePriorityArg::Passive => MailboxPriority::Passive,
     };
     let peer_role = args.peer_role.map(|r| match r {
         PeerRoleArg::Operator => PeerRole::Operator,
-        PeerRoleArg::Persistent => PeerRole::Persistent,
+        PeerRoleArg::Archon => PeerRole::Archon,
         PeerRoleArg::Servitor => PeerRole::Servitor,
         PeerRoleArg::Bridge => PeerRole::Bridge,
         PeerRoleArg::System => PeerRole::System,
@@ -572,49 +570,49 @@ fn handle_brief(args: AgentBriefArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn handle_quiet(args: AgentQuietArgs) -> Result<ExitCode> {
+fn handle_mute(args: AgentMuteArgs) -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
     match args.action {
-        QuietSubcommand::Add { peer_id, reason } => {
+        MuteSubcommand::Add { peer_id, reason } => {
             let agent = args.name.clone();
             let peer = peer_id.clone();
             let r = reason.clone();
             let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
-                rpc_set_quiet(&service, &agent, &peer, QuietAction::Mute, &r).await
+                rpc_set_mute(&service, &agent, &peer, MuteAction::Mute, &r).await
             })?;
             if live.is_none() {
                 let store = open_swarm_store(args.ledger.as_deref())?;
-                SwarmStoreBackend::new(store).set_quiet(
+                SwarmStoreBackend::new(store).set_mute(
                     &args.name,
                     &peer_id,
-                    QuietAction::Mute,
+                    MuteAction::Mute,
                     &reason,
                     now_epoch_secs(),
                 )?;
             }
             writeln!(io::stdout().lock(), "Muted `{peer_id}` for `{}`.", args.name)?;
         }
-        QuietSubcommand::Remove { peer_id } => {
+        MuteSubcommand::Remove { peer_id } => {
             let agent = args.name.clone();
             let peer = peer_id.clone();
             let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
-                rpc_set_quiet(&service, &agent, &peer, QuietAction::Unmute, "").await
+                rpc_set_mute(&service, &agent, &peer, MuteAction::Unmute, "").await
             })?;
             if live.is_none() {
                 let store = open_swarm_store(args.ledger.as_deref())?;
-                SwarmStoreBackend::new(store).set_quiet(
+                SwarmStoreBackend::new(store).set_mute(
                     &args.name,
                     &peer_id,
-                    QuietAction::Unmute,
+                    MuteAction::Unmute,
                     "",
                     now_epoch_secs(),
                 )?;
             }
             writeln!(io::stdout().lock(), "Unmuted `{peer_id}` for `{}`.", args.name)?;
         }
-        QuietSubcommand::List => {
+        MuteSubcommand::List => {
             let store = open_swarm_store(args.ledger.as_deref())?;
-            let peers = store.list_quiet_peers(&args.name)?;
+            let peers = store.list_muted_peers(&args.name)?;
             let mut out = io::stdout().lock();
             if peers.is_empty() {
                 writeln!(out, "No muted peers for `{}`.", args.name)?;
@@ -776,7 +774,7 @@ fn parse_absolute_timestamp(raw: &str) -> Result<u64> {
 fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
     let daemon_cfg = load_optional_daemon_config(args.config.as_deref())?;
-    let agent_cfg = daemon_cfg.as_ref().and_then(|cfg| cfg.persistent_agents.iter().find(|a| a.name == args.name));
+    let agent_cfg = daemon_cfg.as_ref().and_then(|cfg| cfg.archons.iter().find(|a| a.name == args.name));
     let agent = args.name.clone();
     let prep = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         rpc_prepare_attach(&service, &agent).await
@@ -799,7 +797,7 @@ fn run_interactive_resume(
     agent_name: &str,
     harness: &str,
     session_id: &str,
-    agent_cfg: Option<&PersistentAgentConfig>,
+    agent_cfg: Option<&ArchonConfig>,
 ) -> Result<()> {
     let sandbox_host = SandboxHost::for_machine()?;
     let (argv, cwd, env) = build_attach_command(agent_name, harness, session_id, agent_cfg, &sandbox_host)?;
@@ -816,7 +814,7 @@ fn build_attach_command(
     agent_name: &str,
     harness: &str,
     session_id: &str,
-    agent_cfg: Option<&PersistentAgentConfig>,
+    agent_cfg: Option<&ArchonConfig>,
     sandbox_host: &SandboxHost,
 ) -> Result<(Vec<String>, PathBuf, BTreeMap<String, String>)> {
     if session_id.trim().is_empty() {
@@ -829,8 +827,8 @@ fn build_attach_command(
     } else {
         std::env::current_dir()?
     };
-    let session_dir = (sandbox_profile == SandboxProfile::AgentWorkspace)
-        .then(|| sandbox_host.state_dir.join("agents").join(agent_name).join("sessions"));
+    let session_dir = (sandbox_profile == SandboxProfile::Workspace)
+        .then(|| sandbox_host.state_dir.join("archons").join(agent_name).join("sessions"));
     let mut harness_argv = match harness {
         "claude" | "" => vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()],
         "antigravity" => vec!["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()],
@@ -854,7 +852,7 @@ fn build_attach_command(
     let argv = if let (Some(cfg), Some(spec)) = (agent_cfg, spec.as_ref())
         && spec.sandbox != SandboxProfile::Unsandboxed
     {
-        let room = PersistentRoom {
+        let room = ArchonRoom {
             agent_name,
             profile: spec.sandbox,
             network: spec.network,
@@ -870,7 +868,7 @@ fn build_attach_command(
                 cpu_quota: cfg.cpu_quota.clone(),
             },
         };
-        let mut wrapped = Sandbox::new(sandbox_host.clone()).wrap_persistent(&room)?;
+        let mut wrapped = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
         wrapped.append(&mut harness_argv);
         wrapped
     } else {
@@ -947,7 +945,7 @@ fn parse_until_date(raw: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use egregore_contracts::{LogBlock, LogRecord, LogTone};
-    use egregore_swarm_server::PersistentAgentSummary;
+    use egregore_swarm_server::ArchonSummary;
 
     use super::{build_attach_command, format_summary_line, matches_agent, parse_alarm_time, parse_until_date};
 
@@ -979,7 +977,7 @@ mod tests {
     #[test]
     fn format_summary_line_and_matches_agent_and_resume_validation_behave_as_expected() {
         // Setup
-        let summary = PersistentAgentSummary {
+        let summary = ArchonSummary {
             name: "herald".to_owned(),
             lifecycle: "on_demand".to_owned(),
             state: "warm_idle".to_owned(),
@@ -1023,14 +1021,12 @@ mod tests {
             locked: Vec::new(),
             masked: Vec::new(),
         };
-        let cfg = egregore_factory_rules::daemon::DaemonConfig::parse(
-            "[persistent_agents.herald]\nsandbox = \"agent_workspace\"\n",
-        )
-        .expect("cfg");
+        let cfg = egregore_factory_rules::daemon::DaemonConfig::parse("[archons.herald]\nsandbox = \"workspace\"\n")
+            .expect("cfg");
         let empty_resume = build_attach_command("herald", "claude", "", None, &host);
         let bad_harness = build_attach_command("herald", "unknown", "sess-1", None, &host);
         let (pi_argv, pi_cwd, _) =
-            build_attach_command("herald", "pi", "sess-1", Some(&cfg.persistent_agents[0]), &host).expect("pi attach");
+            build_attach_command("herald", "pi", "sess-1", Some(&cfg.archons[0]), &host).expect("pi attach");
 
         // Assert
         assert!(line.contains("herald") && line.contains("queue=2/1") && line.contains("last=completed"), "{line}");
@@ -1044,10 +1040,10 @@ mod tests {
         assert!(
             pi_argv
                 .windows(2)
-                .any(|w| w == ["--session-dir", &dir.join("state/agents/herald/sessions").display().to_string()])
+                .any(|w| w == ["--session-dir", &dir.join("state/archons/herald/sessions").display().to_string()])
         );
         assert!(pi_argv.windows(2).any(|w| w == ["--session", "sess-1"]));
-        assert_eq!(pi_cwd, dir.join("state/agents/herald/workspace"));
+        assert_eq!(pi_cwd, dir.join("state/archons/herald/workspace"));
         drop(std::fs::remove_dir_all(&dir));
     }
 }

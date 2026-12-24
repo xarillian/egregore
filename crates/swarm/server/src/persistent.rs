@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use egregore_contracts::{Error, Result};
-use egregore_swarm_core::{AgentAlarm, ItemClosure, MailboxPriority, PeerRole, PersistentAgentState};
+use egregore_swarm_core::{AgentAlarm, ArchonState, ItemClosure, MailboxPriority, PeerRole};
 use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
 
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -36,7 +36,7 @@ pub enum RpcEnqueueOutcome {
 
 /// Summary row returned by `PersistentAgentControl::listAgents`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PersistentAgentSummary {
+pub struct ArchonSummary {
     pub name: String,
     pub lifecycle: String,
     pub state: String,
@@ -57,9 +57,9 @@ pub struct AttachPreparation {
     pub model: String,
 }
 
-/// Whether `set_quiet` adds or removes a peer from the quiet list.
+/// Whether `set_mute` adds or removes a peer from the quiet list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QuietAction {
+pub enum MuteAction {
     Mute,
     Unmute,
 }
@@ -74,7 +74,7 @@ pub type PrepareAttachHook = Arc<dyn Fn(&str, Option<i32>) -> Result<()> + Send 
 pub type CompleteAttachHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
 /// Thread-safe backend serving `MailboxIngress` and `PersistentAgentControl` RPC calls.
-pub trait PersistentSwarmBackend: Send + Sync {
+pub trait ArchonSwarmBackend: Send + Sync {
     /// Enqueues a mailbox item for a registered persistent agent.
     ///
     /// # Errors
@@ -82,7 +82,7 @@ pub trait PersistentSwarmBackend: Send + Sync {
     /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or storage failure.
     fn enqueue(&self, item: &RpcMailboxItemRequest) -> Result<(RpcEnqueueOutcome, String)>;
 
-    /// Marks one mailbox item as `answered`, `declined`, or `abstained`.
+    /// Marks one mailbox item as `answered` or `dismissed`.
     ///
     /// # Errors
     ///
@@ -101,7 +101,7 @@ pub trait PersistentSwarmBackend: Send + Sync {
     /// # Errors
     ///
     /// Returns [`Error::Database`] on storage failure.
-    fn list_agents(&self, now_epoch_secs: u64) -> Result<Vec<PersistentAgentSummary>>;
+    fn list_archons(&self, now_epoch_secs: u64) -> Result<Vec<ArchonSummary>>;
 
     /// Creates or replaces a keyed operator briefing.
     ///
@@ -129,14 +129,8 @@ pub trait PersistentSwarmBackend: Send + Sync {
     /// # Errors
     ///
     /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or storage failure.
-    fn set_quiet(
-        &self,
-        agent: &str,
-        peer_id: &str,
-        action: QuietAction,
-        reason: &str,
-        now_epoch_secs: u64,
-    ) -> Result<()>;
+    fn set_mute(&self, agent: &str, peer_id: &str, action: MuteAction, reason: &str, now_epoch_secs: u64)
+    -> Result<()>;
 
     /// Requests an immediate manual wake for `agent`.
     ///
@@ -189,7 +183,7 @@ pub trait PersistentSwarmBackend: Send + Sync {
     fn list_alarms(&self, agent: &str) -> Result<Vec<AgentAlarm>>;
 }
 
-/// Default [`PersistentSwarmBackend`] backed directly by [`SwarmStore`] inside a mutex.
+/// Default [`ArchonSwarmBackend`] backed directly by [`SwarmStore`] inside a mutex.
 pub struct SwarmStoreBackend {
     store: Mutex<SwarmStore>,
     on_trigger_wake: Option<WakeTriggerHook>,
@@ -230,7 +224,7 @@ impl SwarmStoreBackend {
     }
 }
 
-impl PersistentSwarmBackend for SwarmStoreBackend {
+impl ArchonSwarmBackend for SwarmStoreBackend {
     fn enqueue(&self, item: &RpcMailboxItemRequest) -> Result<(RpcEnqueueOutcome, String)> {
         let store = self.lock()?;
         if store.get_agent(&item.agent_name)?.is_none() {
@@ -270,7 +264,7 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
         Ok(())
     }
 
-    fn list_agents(&self, now_epoch_secs: u64) -> Result<Vec<PersistentAgentSummary>> {
+    fn list_archons(&self, now_epoch_secs: u64) -> Result<Vec<ArchonSummary>> {
         let store = self.lock()?;
         let day_start = (now_epoch_secs / SECONDS_PER_DAY).saturating_mul(SECONDS_PER_DAY);
         let agents = store.list_agents()?;
@@ -283,7 +277,7 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
                 .recent_batches(&agent.name, 1)?
                 .first()
                 .map_or_else(String::new, |batch| batch.outcome.as_str().to_owned());
-            out.push(PersistentAgentSummary {
+            out.push(ArchonSummary {
                 name: agent.name,
                 lifecycle: agent.lifecycle.as_str().to_owned(),
                 state: agent.state.as_str().to_owned(),
@@ -320,20 +314,20 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
         Ok(())
     }
 
-    fn set_quiet(
+    fn set_mute(
         &self,
         agent: &str,
         peer_id: &str,
-        action: QuietAction,
+        action: MuteAction,
         reason: &str,
         now_epoch_secs: u64,
     ) -> Result<()> {
         let store = self.lock()?;
         require_known_agent(&store, agent)?;
         match action {
-            QuietAction::Mute => store.add_quiet_peer(agent, peer_id, reason, now_epoch_secs)?,
-            QuietAction::Unmute => {
-                let _removed: bool = store.remove_quiet_peer(agent, peer_id)?;
+            MuteAction::Mute => store.add_muted_peer(agent, peer_id, reason, now_epoch_secs)?,
+            MuteAction::Unmute => {
+                let _removed: bool = store.remove_muted_peer(agent, peer_id)?;
             }
         }
         Ok(())
@@ -356,7 +350,7 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
             let row = store
                 .get_agent(agent)?
                 .ok_or_else(|| Error::Validation(format!("persistent agent `{agent}` not found")))?;
-            if row.state == PersistentAgentState::Working {
+            if row.state == ArchonState::Working {
                 return Err(Error::Validation(format!(
                     "persistent agent `{agent}` is currently working; wait for the turn to finish before attaching"
                 )));
@@ -370,7 +364,7 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
         let row = store
             .get_agent(agent)?
             .ok_or_else(|| Error::Validation(format!("persistent agent `{agent}` not found")))?;
-        if row.state == PersistentAgentState::Working {
+        if row.state == ArchonState::Working {
             if let Some(release) = &self.on_complete_attach {
                 drop(release(agent));
             }
@@ -378,7 +372,7 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
                 "persistent agent `{agent}` is currently working; wait for the turn to finish before attaching"
             )));
         }
-        store.set_agent_state(agent, PersistentAgentState::Attached, None, now_epoch_secs)?;
+        store.set_agent_state(agent, ArchonState::Attached, None, now_epoch_secs)?;
         Ok(AttachPreparation {
             session_id: row.active_session_id.unwrap_or_default(),
             harness: row.session_harness.unwrap_or_default(),
@@ -392,7 +386,7 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
         }
         let store = self.lock()?;
         require_known_agent(&store, agent)?;
-        store.set_agent_state(agent, PersistentAgentState::Sleeping, None, now_epoch_secs)
+        store.set_agent_state(agent, ArchonState::Sleeping, None, now_epoch_secs)
     }
 
     fn schedule_alarm(
