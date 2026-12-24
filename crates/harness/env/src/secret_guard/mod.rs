@@ -176,8 +176,8 @@ pub fn check_shell_command(command: &str, project_forge_host: Option<&str>) -> S
         Ok(script) => script,
         Err(err) => {
             return ShellVerdict::Refuse(format!(
-                "{REFUSED} (unreadable-command): could not read this command because {err}. The shell would reject \
-                 it too. Fix it and try again."
+                "{REFUSED} (unreadable-command): could not read this command because {err}. Fix it and try \
+                 again."
             ));
         }
     };
@@ -354,6 +354,27 @@ mod tests {
             other @ (HookVerdict::Allow | HookVerdict::AllowWithNotice(_)) => {
                 panic!("expected a refusal, got {other:?}")
             }
+        }
+    }
+
+    #[test]
+    fn a_command_nested_too_deeply_to_read_is_refused_instead_of_crashing_the_guard() {
+        // Setup
+        let depth = 100_000;
+        let commands = [
+            format!("{}gh auth token{}", "(".repeat(depth), ")".repeat(depth)),
+            format!("echo {}gh auth token{}", "$(".repeat(depth), ")".repeat(depth)),
+            format!("echo {}gh auth token{}", "\"$(".repeat(depth), ")\"".repeat(depth)),
+            format!("cat {}gh auth token{}", "<(".repeat(depth), ")".repeat(depth)),
+            format!("{}gh auth token", "eval ".repeat(depth)),
+        ];
+
+        for command in commands {
+            // Execute
+            let verdict = check_shell_command(&command, None);
+
+            // Assert
+            assert!(matches!(verdict, ShellVerdict::Refuse(reason) if reason.contains("too deeply")));
         }
     }
 

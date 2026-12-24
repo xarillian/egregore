@@ -55,6 +55,7 @@ pub(super) enum ParseError {
     UnclosedSubstitution,
     UnmatchedParenthesis,
     SubstitutionInArithmetic,
+    NestedTooDeep,
 }
 
 impl fmt::Display for ParseError {
@@ -66,9 +67,14 @@ impl fmt::Display for ParseError {
             Self::SubstitutionInArithmetic => {
                 "arithmetic `$(( ))` holds a substitution or variable the guard cannot read"
             }
+            Self::NestedTooDeep => "it nests subshells, substitutions, or scripts too deeply",
         })
     }
 }
+
+/// Deepest nesting of subshells, substitutions, and handed scripts the parser follows. Deeper input could overflow the
+/// stack, and a harness runs a command whose hook crashed.
+const MAX_DEPTH: usize = 64;
 
 /// Reads `source` as a shell script.
 pub(super) fn parse(source: &str) -> Result<Script, ParseError> {
@@ -260,12 +266,19 @@ enum HeredocBody {
 struct Parser {
     chars: Vec<char>,
     pos: usize,
+    /// How many scripts enclose the cursor.
+    depth: usize,
     pending: Vec<PendingHeredoc>,
 }
 
 impl Parser {
     fn new(source: &str) -> Self {
-        Self { chars: source.chars().collect(), pos: 0, pending: Vec::new() }
+        Self { chars: source.chars().collect(), pos: 0, depth: 0, pending: Vec::new() }
+    }
+
+    /// Returns a parser for `source`, text of this script that the shell reads as a script of its own.
+    fn nested(&self, source: &str) -> Self {
+        Self { depth: self.depth, ..Self::new(source) }
     }
 
     fn peek(&self) -> Option<char> {
@@ -283,6 +296,16 @@ impl Parser {
     }
 
     fn script(&mut self, closer: Closer) -> Result<Script, ParseError> {
+        if self.depth == MAX_DEPTH {
+            return Err(ParseError::NestedTooDeep);
+        }
+        self.depth += 1;
+        let script = self.commands_until(closer);
+        self.depth -= 1;
+        script
+    }
+
+    fn commands_until(&mut self, closer: Closer) -> Result<Script, ParseError> {
         let mut script = Script::default();
         let mut current = Command::default();
         loop {
@@ -348,11 +371,11 @@ impl Parser {
             return Ok(());
         }
         if let Some(handed) = command.handed_script() {
-            command.nested.push(parse(&handed)?);
+            command.nested.push(self.nested(&handed).script(Closer::End)?);
         }
         if command.is_shell_reading_stdin() {
             for here_string in &command.here_strings {
-                command.nested.push(parse(&here_string.text)?);
+                command.nested.push(self.nested(&here_string.text).script(Closer::End)?);
             }
         }
         script.commands.push(command);
@@ -445,14 +468,14 @@ impl Parser {
                 body.push('\n');
             }
             if heredoc.body == HeredocBody::Expanding {
-                let expanded = Parser::new(&body).expanding_text()?;
+                let expanded = self.nested(&body).expanding_text()?;
                 script.heredoc_substitutions.extend(expanded.substitutions);
                 script.heredoc_expands |= expanded.expansions > 0;
             }
             if let Some(shell) =
                 script.commands.get_mut(heredoc.command).filter(|command| command.is_shell_reading_stdin())
             {
-                shell.nested.push(parse(&body)?);
+                shell.nested.push(self.nested(&body).script(Closer::End)?);
             }
         }
         Ok(())
@@ -654,7 +677,7 @@ impl Parser {
                 Some(ch) => body.push(ch),
             }
         }
-        word.substitutions.push(Substitution { script: parse(&body)? });
+        word.substitutions.push(Substitution { script: self.nested(&body).script(Closer::End)? });
         Ok(())
     }
 }
