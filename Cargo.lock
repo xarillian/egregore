@@ -787,6 +787,7 @@ dependencies = [
  "egregore-config",
  "egregore-contracts",
  "egregore-harness-core",
+ "jiff",
  "proptest",
 ]
 
@@ -824,6 +825,15 @@ dependencies = [
  "egregore-swarm-core",
  "egregore-swarm-runtime",
  "tokio",
+]
+
+[[package]]
+name = "egregore-swarm-store"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "egregore-swarm-core",
+ "rusqlite",
 ]
 
 [[package]]

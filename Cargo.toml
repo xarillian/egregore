@@ -46,6 +46,7 @@ egregore-swarm-core = { path = "crates/swarm/core" }
 egregore-swarm-daemon = { path = "crates/swarm/daemon" }
 egregore-swarm-runtime = { path = "crates/swarm/runtime" }
 egregore-swarm-server = { path = "crates/swarm/server" }
+egregore-swarm-store = { path = "crates/swarm/store" }
 egregore-test-support = { path = "crates/foundation/test-support" }
 oneironautics = { path = "oneironautics" }
 
