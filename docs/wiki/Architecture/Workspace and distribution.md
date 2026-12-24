@@ -37,7 +37,9 @@ Each file in `fuzz/fuzz_targets/` is a `cargo fuzz` target for functions that pa
 cargo xtask fuzz shell_command --seconds 300
 ```
 
-`cargo xtask setup` names the install commands for `cargo-fuzz` and nightly when they are missing. A run saves an input that fails under `fuzz/artifacts/<target>/`. When you fix what it found, add the input to `fuzz/corpus/<target>/` under a name with an extension. Git ignores the inputs without one, which are those that runs add. A seed never holds a real secret, token, or private path.
+`cargo xtask setup` names the install commands for `cargo-fuzz` and nightly when they are missing. `.github/workflows/fuzz.yml` fuzzes every target for an hour each week, when the weekly mutation run starts, and uploads an input that fails.
+
+A run saves an input that fails under `fuzz/artifacts/<target>/`. When you fix what it found, add the input to `fuzz/corpus/<target>/` under a name with an extension. Git ignores the inputs without one, which are those that runs add. A seed never holds a real secret, token, or private path.
 
 ## Dependency DAG and enforcement
 
