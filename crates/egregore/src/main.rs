@@ -22,6 +22,7 @@ mod issue_command;
 mod issue_desk;
 mod live_machine;
 mod operator_bridge;
+mod persistent_runner;
 mod projects;
 mod rpc;
 mod wiring;
@@ -61,6 +62,11 @@ enum Commands {
     Daemon {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
+    },
+    /// Manage persistent agents, mailboxes, briefings, quiet lists, wakes, and interactive attach.
+    Agent {
+        #[command(subcommand)]
+        action: commands::agent::AgentAction,
     },
     /// Show factory status, active runs, and daemon state.
     Status(commands::status::StatusArgs),
@@ -152,6 +158,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
 
     match command {
         Commands::Daemon { action } => commands::daemon::handle_daemon(action),
+        Commands::Agent { action } => commands::agent::handle_agent(action),
         Commands::Status(args) => commands::status::handle_status(&args),
         Commands::State(args) => commands::state::handle_state(&args),
         Commands::Graph(args) => commands::graph::handle_graph(&args),
@@ -234,6 +241,32 @@ mod tests {
             &["egregore", "hook", "pi", "stop"],
             &["egregore", "hook", "claude", "guard", "{}", "--file", "src/lib.rs"],
             &["egregore", "prompt", "show", "nudge"],
+            &["egregore", "agent", "list"],
+            &["egregore", "agent", "status", "herald"],
+            &[
+                "egregore",
+                "agent",
+                "enqueue",
+                "herald",
+                "--source",
+                "sensor",
+                "--dedupe-key",
+                "k1",
+                "--kind",
+                "waking",
+                "hello",
+            ],
+            &["egregore", "agent", "decline", "mbx-1", "off-topic"],
+            &["egregore", "agent", "abstain", "mbx-2", "uncertain"],
+            &["egregore", "agent", "brief", "herald", "set", "focus", "--until", "2026-12-25", "watch PR 476"],
+            &["egregore", "agent", "brief", "herald", "list"],
+            &["egregore", "agent", "brief", "herald", "clear", "focus"],
+            &["egregore", "agent", "quiet", "herald", "add", "bot-1", "noisy"],
+            &["egregore", "agent", "quiet", "herald", "remove", "bot-1"],
+            &["egregore", "agent", "quiet", "herald", "list"],
+            &["egregore", "agent", "wake", "herald", "manual check"],
+            &["egregore", "agent", "attach", "herald"],
+            &["egregore", "agent", "tail", "herald", "--follow"],
         ];
 
         // Execute / Assert

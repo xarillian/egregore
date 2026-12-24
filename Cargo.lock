@@ -799,8 +799,11 @@ version = "0.1.0"
 dependencies = [
  "egregore-config",
  "egregore-contracts",
+ "egregore-harness-core",
  "egregore-swarm-core",
+ "egregore-swarm-runtime",
  "egregore-swarm-store",
+ "jiff",
 ]
 
 [[package]]

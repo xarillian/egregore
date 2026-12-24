@@ -135,12 +135,20 @@ impl DaemonRpcHost {
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let desks = Arc::new(IssueDesks::new(
             db_path.to_path_buf(),
-            issue_config,
+            issue_config.clone(),
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
-        let host =
-            RpcThread { sockets: sockets.clone(), divining, desks, swarm, graphs, mint_requests, log: Arc::clone(log) };
+        let host = RpcThread {
+            sockets: sockets.clone(),
+            divining,
+            desks,
+            config: issue_config,
+            swarm,
+            graphs,
+            mint_requests,
+            log: Arc::clone(log),
+        };
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
         let join = thread::Builder::new()
@@ -182,6 +190,7 @@ struct RpcThread {
     sockets: RpcSockets,
     divining: StoreHandle,
     desks: Arc<IssueDesks>,
+    config: Live<DaemonConfig>,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
     mint_requests: UnboundedReceiver<MintRequest>,
@@ -200,7 +209,7 @@ impl RpcThread {
             }
         };
         LocalSet::new().block_on(&rt, async move {
-            let services = AgentServices { store: self.divining.clone(), desks: self.desks };
+            let services = AgentServices { store: self.divining.clone(), desks: self.desks, config: self.config };
             let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
             let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
@@ -269,7 +278,7 @@ impl Workers {
         workers.abortable.push(tokio::task::spawn_local(prune_attention(divining.clone(), Arc::clone(log))));
         workers.abortable.push(tokio::task::spawn_local(learn_from_attention(divining.clone(), Arc::clone(log))));
         workers.spawn_stoppable(|stopped| {
-            serve_agent_sockets(services, Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
+            serve_agent_sockets(services, swarm.clone(), mint_requests, stopped, Arc::clone(log))
         });
         workers.abortable.push(tokio::task::spawn_local(deliver_news(
             divining.clone(),

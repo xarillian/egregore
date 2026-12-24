@@ -57,6 +57,7 @@ use crate::interface::{
 };
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
 use crate::operator_bridge::OperatorBridge;
+use crate::persistent_runner::{ManualWakeQueue, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::wiring::{
@@ -299,7 +300,10 @@ fn run_foreground(
     let resting = shutdown.clone();
     let slots = Live::new(daemon_cfg.clone());
     let (stop_slots, stop_state) = (slots.clone(), runtime_state.clone());
-    let persistent_backend = Arc::new(SwarmStoreBackend::new(SwarmStore::open(&db_path)?));
+    let manual_wakes = ManualWakeQueue::default();
+    let persistent_backend = Arc::new(
+        SwarmStoreBackend::new(SwarmStore::open(&db_path)?).with_wake_hook(manual_wakes.hook(shutdown.clone())),
+    );
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub: Arc::clone(&log_hub),
@@ -333,9 +337,11 @@ fn run_foreground(
         Face::Console => AeonPlace::OwnTab,
     };
     let own_egregore = env::current_exe()?;
+    let sandbox = sandbox_host(&mut startup, &own_egregore)?;
+    let mut persistent_runner = PersistentRunner::new(sandbox.clone(), manual_wakes)?;
     let builder = MachineBuilder {
         config_path: config_path.map(Path::to_path_buf),
-        sandbox: sandbox_host(&mut startup, &own_egregore)?,
+        sandbox,
         aeon_place,
         board_sockets: rpc_host.board_sockets(),
         own_egregore,
@@ -422,16 +428,10 @@ fn run_foreground(
     let drawn = log_hub.last_seq();
     let ran = match mode {
         RunMode::Once => {
-            supervise_aeon(
-                &daemon_cfg,
-                &aeon_store,
-                &deps,
-                &start_dir,
-                &cli_help,
-                now_epoch_secs(),
-                AeonLaunchPolicy::Strict,
-            )?;
-            run_once(
+            let now = now_epoch_secs();
+            supervise_aeon(&daemon_cfg, &aeon_store, &deps, &start_dir, &cli_help, now, AeonLaunchPolicy::Strict)?;
+            drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &runtime_state, &launcher, now)?);
+            let once_result = run_once(
                 &daemon_cfg,
                 &projects.handles(),
                 &deps,
@@ -440,7 +440,9 @@ fn run_foreground(
                 || live.digest_delivery(),
                 &context,
             )
-            .map(drop)
+            .map(drop);
+            persistent_runner.shutdown();
+            once_result
         }
         RunMode::Loop(interval_override) => thread::scope(|scope| {
             let kept = scope.spawn(|| {
@@ -474,6 +476,8 @@ fn run_foreground(
                 factory,
                 config: slots.clone(),
                 store: &aeon_store,
+                specs: &specs,
+                persistent_runner: &mut persistent_runner,
                 deps: &deps,
                 cwd: &start_dir,
                 cli_help: &cli_help,
@@ -486,6 +490,7 @@ fn run_foreground(
                 |duration| shutdown.sleep(duration),
                 || !shutdown.requested(),
             );
+            controller.persistent_runner.shutdown();
             shutdown.request();
             let joined = |what: &str| Error::Config(format!("the thread that {what} panicked"));
             if let Some(log_sub) = log_sub {
@@ -508,11 +513,13 @@ fn run_foreground(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Composite controller that supervises the `aeon` persistent agent in `swarm` beside the factory pass loop.
+/// Composite controller that supervises `aeon` and configured persistent agents beside the factory pass loop.
 struct SwarmAeonController<'a, C> {
     factory: C,
     config: Live<DaemonConfig>,
     store: &'a SwarmStore,
+    specs: &'a DiviningSpecStore,
+    persistent_runner: &'a mut PersistentRunner,
     deps: &'a DaemonDeps<'a>,
     cwd: &'a Path,
     cli_help: &'a str,
@@ -521,16 +528,20 @@ struct SwarmAeonController<'a, C> {
 impl<C: Controller> Controller for SwarmAeonController<'_, C> {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
         let cfg = self.config.current();
-        if let Err(err) = supervise_aeon(
-            &cfg,
-            self.store,
-            self.deps,
-            self.cwd,
-            self.cli_help,
-            now_epoch_secs(),
-            AeonLaunchPolicy::BestEffort,
-        ) {
+        let now = now_epoch_secs();
+        if let Err(err) =
+            supervise_aeon(&cfg, self.store, self.deps, self.cwd, self.cli_help, now, AeonLaunchPolicy::BestEffort)
+        {
             drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
+        }
+        if let Err(err) =
+            self.persistent_runner.tick(&cfg, self.store, self.specs, self.deps.runtime_state, self.deps.launcher, now)
+        {
+            drop(self.deps.log.record(&DaemonEvent::CallFailed {
+                repo: None,
+                call: "route persistent agents",
+                error: &err,
+            }));
         }
         self.factory.tick(inhibitor);
     }

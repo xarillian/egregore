@@ -1,0 +1,701 @@
+//! `egregore agent`: manage persistent agents, durable mailboxes, briefings, quiet lists, manual
+//! wakes, interactive attach, and log tailing over `EGREGORE_SWARM_SOCKET` or `swarm.sock`.
+
+use std::io::{self, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command as Process, ExitCode};
+use std::time::Duration;
+
+use clap::{Args, Subcommand, ValueEnum};
+use egregore_contracts::swarm_capnp as sc;
+use egregore_contracts::xdg::resolve_swarm_socket_path;
+use egregore_contracts::{Error, LogBlock, LogRecord, Result};
+use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole};
+use egregore_swarm_server::{
+    PersistentAgentSummary, PersistentSwarmBackend as _, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
+    SwarmStoreBackend, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
+    rpc_list_persistent_agents, rpc_prepare_attach, rpc_recent_logs, rpc_set_briefing, rpc_set_quiet, rpc_trigger_wake,
+};
+use egregore_swarm_store::SwarmStore;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use serde::Serialize;
+
+use crate::OutputFormat;
+use crate::rpc::call_if_live;
+use crate::wiring::{now_epoch_secs, resolve_ledger_path};
+
+const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Subcommand)]
+pub(crate) enum AgentAction {
+    /// List configured and registered persistent agents with mailbox and budget counts.
+    List(AgentListArgs),
+    /// Show detailed mailbox items, pacing, quiet list, briefings, and recent wake batches for one agent.
+    Status(AgentStatusArgs),
+    /// Enqueue a durable mailbox item for a persistent agent.
+    Enqueue(AgentEnqueueArgs),
+    /// Close a mailbox item as declined with a logged reason.
+    Decline(AgentCloseArgs),
+    /// Close a mailbox item as abstained with a logged reason.
+    Abstain(AgentCloseArgs),
+    /// Manage expiring operator briefings injected into a persistent agent's wake envelope.
+    Brief(AgentBriefArgs),
+    /// Manage a persistent agent's muted peer list.
+    Quiet(AgentQuietArgs),
+    /// Force an immediate manual wake for a persistent agent.
+    Wake(AgentWakeArgs),
+    /// Pause an `on_demand` worker and attach interactively to its session.
+    Attach(AgentAttachArgs),
+    /// Stream recent or live log lines mentioning one persistent agent.
+    Tail(AgentTailArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct AgentListArgs {
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct AgentStatusArgs {
+    /// Persistent agent name.
+    name: String,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum EnqueuePriorityArg {
+    Waking,
+    Passive,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PeerRoleArg {
+    Operator,
+    Persistent,
+    Servitor,
+    Bridge,
+    System,
+}
+
+#[derive(Args)]
+pub(crate) struct AgentEnqueueArgs {
+    /// Target persistent agent name.
+    name: String,
+    /// Origin system name (for example `divining`, `cron`, `sensor`).
+    #[arg(long)]
+    source: String,
+    /// Deduplication key scoped to `(agent, source, dedupe_key)`.
+    #[arg(long)]
+    dedupe_key: String,
+    /// Wake priority class.
+    #[arg(long, value_enum, default_value_t = EnqueuePriorityArg::Waking)]
+    kind: EnqueuePriorityArg,
+    /// Sender peer identifier used for quiet-list and pairwise pacing checks.
+    #[arg(long)]
+    peer: Option<String>,
+    /// Sender role (`operator`, `persistent`, `servitor`, `bridge`, `system`).
+    #[arg(long, value_enum)]
+    peer_role: Option<PeerRoleArg>,
+    /// Optional thread identifier for pairwise pacing and reply correlation.
+    #[arg(long)]
+    thread: Option<String>,
+    /// Explicit CLI command showing the agent how to answer this item.
+    #[arg(long)]
+    reply_channel: Option<String>,
+    /// Short subject line for the item.
+    #[arg(long, default_value = "")]
+    title: String,
+    /// Body text, or `-` to read from standard input.
+    body: String,
+}
+
+#[derive(Args)]
+pub(crate) struct AgentCloseArgs {
+    /// Mailbox item ID (`mbx-...`).
+    item_id: String,
+    /// Short reason recorded alongside the disposition in `agent_action_ledger`.
+    reason: String,
+    /// Explicit persistent agent name (optional when running over an agent's own `EGREGORE_SWARM_SOCKET`).
+    #[arg(long)]
+    agent: Option<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct AgentBriefArgs {
+    /// Persistent agent name.
+    name: String,
+    #[command(subcommand)]
+    action: BriefAction,
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum BriefAction {
+    /// Create or replace a keyed briefing.
+    Set {
+        key: String,
+        /// Optional expiration date in `YYYY-MM-DD` (UTC end of day).
+        #[arg(long)]
+        until: Option<String>,
+        text: String,
+    },
+    /// List active briefings for the agent.
+    List,
+    /// Remove a keyed briefing.
+    Clear { key: String },
+}
+
+#[derive(Args)]
+pub(crate) struct AgentQuietArgs {
+    /// Persistent agent name.
+    name: String,
+    #[command(subcommand)]
+    action: QuietSubcommand,
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum QuietSubcommand {
+    /// Mute wakes from `peer_id`.
+    Add {
+        peer_id: String,
+        #[arg(default_value = "")]
+        reason: String,
+    },
+    /// Unmute `peer_id`.
+    Remove { peer_id: String },
+    /// List muted peers.
+    List,
+}
+
+#[derive(Args)]
+pub(crate) struct AgentWakeArgs {
+    /// Persistent agent name.
+    name: String,
+    /// Optional reason included in the `[egregore-wake]` envelope.
+    #[arg(default_value = "manual wake")]
+    reason: String,
+}
+
+#[derive(Args)]
+pub(crate) struct AgentAttachArgs {
+    /// Persistent agent name.
+    name: String,
+}
+
+#[derive(Args)]
+pub(crate) struct AgentTailArgs {
+    /// Persistent agent name.
+    name: String,
+    /// Print at most this many matching recent log lines before following.
+    #[arg(long, default_value_t = 50)]
+    limit: usize,
+    /// Continue printing new matching records until the daemon stops.
+    #[arg(long)]
+    follow: bool,
+}
+
+pub(crate) fn handle_agent(action: AgentAction) -> Result<ExitCode> {
+    match action {
+        AgentAction::List(args) => handle_list(&args),
+        AgentAction::Status(args) => handle_status(&args),
+        AgentAction::Enqueue(args) => handle_enqueue(args),
+        AgentAction::Decline(args) => handle_close(args, ItemClosure::Declined),
+        AgentAction::Abstain(args) => handle_close(args, ItemClosure::Abstained),
+        AgentAction::Brief(args) => handle_brief(args),
+        AgentAction::Quiet(args) => handle_quiet(args),
+        AgentAction::Wake(args) => handle_wake(&args),
+        AgentAction::Attach(args) => handle_attach(&args),
+        AgentAction::Tail(args) => handle_tail(&args),
+    }
+}
+
+#[derive(Serialize)]
+struct AgentSummaryJson<'a> {
+    name: &'a str,
+    lifecycle: &'a str,
+    state: &'a str,
+    queued_waking: u32,
+    queued_passive: u32,
+    next_wake_at: Option<u64>,
+    last_context_tokens: u64,
+    wakes_today: u32,
+    refused_wakes_today: u32,
+    last_batch_outcome: &'a str,
+}
+
+fn handle_list(args: &AgentListArgs) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        rpc_list_persistent_agents(&service).await
+    })?;
+    let summaries = match live {
+        Some(agents) => agents,
+        None => {
+            let store = open_swarm_store(args.ledger.as_deref())?;
+            SwarmStoreBackend::new(store).list_agents(now_epoch_secs())?
+        }
+    };
+
+    let mut out = io::stdout().lock();
+    match args.format {
+        OutputFormat::Json => {
+            let rows: Vec<AgentSummaryJson<'_>> = summaries
+                .iter()
+                .map(|a| AgentSummaryJson {
+                    name: &a.name,
+                    lifecycle: &a.lifecycle,
+                    state: &a.state,
+                    queued_waking: a.queued_waking,
+                    queued_passive: a.queued_passive,
+                    next_wake_at: a.next_wake_at,
+                    last_context_tokens: a.last_context_tokens,
+                    wakes_today: a.wakes_today,
+                    refused_wakes_today: a.refused_wakes_today,
+                    last_batch_outcome: &a.last_batch_outcome,
+                })
+                .collect();
+            let json = serde_json::to_string_pretty(&rows).map_err(|err| Error::Validation(err.to_string()))?;
+            writeln!(out, "{json}")?;
+        }
+        OutputFormat::Text => {
+            if summaries.is_empty() {
+                writeln!(out, "No persistent agents registered.")?;
+            } else {
+                for row in &summaries {
+                    writeln!(out, "{}", format_summary_line(row))?;
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn format_summary_line(row: &PersistentAgentSummary) -> String {
+    let batch = if row.last_batch_outcome.is_empty() { "none" } else { row.last_batch_outcome.as_str() };
+    format!(
+        "{:<16} {:<10} {:<10} queue={}/{} wakes={} refused={} tokens={} last={}",
+        row.name,
+        row.lifecycle,
+        row.state,
+        row.queued_waking,
+        row.queued_passive,
+        row.wakes_today,
+        row.refused_wakes_today,
+        row.last_context_tokens,
+        batch
+    )
+}
+
+fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
+    let store = open_swarm_store(args.ledger.as_deref())?;
+    let Some(agent) = store.get_agent(&args.name)? else {
+        writeln!(io::stderr().lock(), "Persistent agent `{}` is not registered.", args.name)?;
+        return Ok(ExitCode::FAILURE);
+    };
+    let now = now_epoch_secs();
+    let pending = store.list_pending_items(&args.name)?;
+    let pacing = store.list_pacing(&args.name)?;
+    let quiet = store.list_quiet_peers(&args.name)?;
+    let briefings = store.list_active_briefings(&args.name, now)?;
+    let batches = store.recent_batches(&args.name, 5)?;
+
+    let mut out = io::stdout().lock();
+    match args.format {
+        OutputFormat::Json => {
+            let payload = serde_json::json!({
+                "name": agent.name,
+                "lifecycle": agent.lifecycle.as_str(),
+                "state": agent.state.as_str(),
+                "terminal_address": agent.terminal_address,
+                "active_session_id": agent.active_session_id,
+                "session_harness": agent.session_harness,
+                "session_model": agent.session_model,
+                "last_context_tokens": agent.last_context_tokens,
+                "has_handoff_note": agent.handoff_note.is_some(),
+                "refused_wakes_today": agent.refused_wakes_today,
+                "pending_items": pending.len(),
+                "pacing_entries": pacing.len(),
+                "quiet_peers": quiet.iter().map(|q| &q.peer_id).collect::<Vec<_>>(),
+                "active_briefings": briefings.iter().map(|b| &b.brief_key).collect::<Vec<_>>(),
+                "recent_batches": batches.iter().map(|b| serde_json::json!({
+                    "batch_id": b.batch_id,
+                    "trigger": b.trigger_kind.as_str(),
+                    "outcome": b.outcome.as_str(),
+                    "answered": b.answered_count,
+                    "declined": b.declined_count,
+                    "abstained": b.abstained_count,
+                    "untouched": b.untouched_count,
+                })).collect::<Vec<_>>(),
+            });
+            let json = serde_json::to_string_pretty(&payload).map_err(|err| Error::Validation(err.to_string()))?;
+            writeln!(out, "{json}")?;
+        }
+        OutputFormat::Text => {
+            writeln!(out, "Agent: {} ({}, {})", agent.name, agent.lifecycle, agent.state)?;
+            if let Some(session) = &agent.active_session_id {
+                writeln!(out, "Session: {session}")?;
+            }
+            if let Some(terminal) = &agent.terminal_address {
+                writeln!(out, "Terminal: {terminal}")?;
+            }
+            writeln!(
+                out,
+                "Context tokens: {} | Refused wakes today: {} | Handoff note: {}",
+                agent.last_context_tokens,
+                agent.refused_wakes_today,
+                if agent.handoff_note.is_some() { "present" } else { "none" }
+            )?;
+            writeln!(out, "\nPending mailbox items ({}):", pending.len())?;
+            for item in &pending {
+                writeln!(out, "  - [{}] ({}, {}) {}", item.id, item.priority.as_str(), item.source, item.title)?;
+            }
+            writeln!(out, "\nActive briefings ({}):", briefings.len())?;
+            for brief in &briefings {
+                writeln!(out, "  - {}: {}", brief.brief_key, brief.body)?;
+            }
+            writeln!(out, "\nQuiet peers ({}):", quiet.len())?;
+            for peer in &quiet {
+                writeln!(out, "  - {} ({})", peer.peer_id, peer.reason)?;
+            }
+            writeln!(out, "\nPacing entries ({}):", pacing.len())?;
+            for entry in &pacing {
+                writeln!(
+                    out,
+                    "  - {} on {} (replies={}, next_wake_at={})",
+                    entry.peer_id, entry.thread_id, entry.consecutive_replies, entry.next_wake_at
+                )?;
+            }
+            writeln!(out, "\nRecent wake batches ({}):", batches.len())?;
+            for batch in &batches {
+                writeln!(
+                    out,
+                    "  - {} [{}] {} (answered={}, declined={}, abstained={}, untouched={})",
+                    batch.batch_id,
+                    batch.trigger_kind,
+                    batch.outcome.as_str(),
+                    batch.answered_count,
+                    batch.declined_count,
+                    batch.abstained_count,
+                    batch.untouched_count
+                )?;
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_enqueue(args: AgentEnqueueArgs) -> Result<ExitCode> {
+    let body = if args.body == "-" {
+        let mut buf = String::new();
+        io::stdin().read_to_string(&mut buf)?;
+        buf
+    } else {
+        args.body
+    };
+    let priority = match args.kind {
+        EnqueuePriorityArg::Waking => MailboxPriority::Waking,
+        EnqueuePriorityArg::Passive => MailboxPriority::Passive,
+    };
+    let peer_role = args.peer_role.map(|r| match r {
+        PeerRoleArg::Operator => PeerRole::Operator,
+        PeerRoleArg::Persistent => PeerRole::Persistent,
+        PeerRoleArg::Servitor => PeerRole::Servitor,
+        PeerRoleArg::Bridge => PeerRole::Bridge,
+        PeerRoleArg::System => PeerRole::System,
+    });
+    let req = RpcMailboxItemRequest {
+        agent_name: args.name,
+        source: args.source,
+        dedupe_key: args.dedupe_key,
+        priority,
+        peer_id: args.peer,
+        peer_role,
+        thread_id: args.thread,
+        reply_channel: args.reply_channel,
+        title: args.title,
+        body,
+        payload_json: "{}".to_owned(),
+        arrived_at: now_epoch_secs(),
+    };
+    let swarm = resolve_swarm_socket_path()?;
+    let result = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        rpc_enqueue_mailbox_item(&service, &req).await
+    })?;
+    let Some((outcome, item_id)) = result else {
+        writeln!(io::stderr().lock(), "No daemon is running.")?;
+        return Ok(ExitCode::FAILURE);
+    };
+    let mut out = io::stdout().lock();
+    match outcome {
+        RpcEnqueueOutcome::Queued => {
+            writeln!(out, "Queued {item_id}")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        RpcEnqueueOutcome::Deduplicated => {
+            writeln!(out, "Deduplicated {item_id}")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        RpcEnqueueOutcome::UnknownAgent => {
+            writeln!(io::stderr().lock(), "Unknown persistent agent.")?;
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn handle_close(args: AgentCloseArgs, closure: ItemClosure) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    let agent = args.agent.unwrap_or_default();
+    let item_id = args.item_id;
+    let reason = args.reason;
+    let done = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        rpc_close_mailbox_item(&service, &agent, &item_id, closure, &reason).await
+    })?;
+    if done.is_none() {
+        writeln!(io::stderr().lock(), "No daemon is running.")?;
+        return Ok(ExitCode::FAILURE);
+    }
+    writeln!(io::stdout().lock(), "Marked item as {}.", closure.as_str())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_brief(args: AgentBriefArgs) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    match args.action {
+        BriefAction::Set { key, until, text } => {
+            let expires_at = until.as_deref().map(parse_until_date).transpose()?;
+            let agent = args.name.clone();
+            let k = key.clone();
+            let body = text.clone();
+            let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+                rpc_set_briefing(&service, &agent, &k, &body, expires_at).await
+            })?;
+            if live.is_none() {
+                let store = open_swarm_store(args.ledger.as_deref())?;
+                SwarmStoreBackend::new(store).set_briefing(&args.name, &key, &text, expires_at, now_epoch_secs())?;
+            }
+            writeln!(io::stdout().lock(), "Set briefing `{key}` for `{}`.", args.name)?;
+        }
+        BriefAction::Clear { key } => {
+            let agent = args.name.clone();
+            let k = key.clone();
+            let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+                rpc_clear_briefing(&service, &agent, &k).await
+            })?;
+            if live.is_none() {
+                let store = open_swarm_store(args.ledger.as_deref())?;
+                SwarmStoreBackend::new(store).clear_briefing(&args.name, &key)?;
+            }
+            writeln!(io::stdout().lock(), "Cleared briefing `{key}` for `{}`.", args.name)?;
+        }
+        BriefAction::List => {
+            let store = open_swarm_store(args.ledger.as_deref())?;
+            let briefings = store.list_active_briefings(&args.name, now_epoch_secs())?;
+            let mut out = io::stdout().lock();
+            if briefings.is_empty() {
+                writeln!(out, "No active briefings for `{}`.", args.name)?;
+            } else {
+                for brief in briefings {
+                    writeln!(out, "{}: {}", brief.brief_key, brief.body)?;
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_quiet(args: AgentQuietArgs) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    match args.action {
+        QuietSubcommand::Add { peer_id, reason } => {
+            let agent = args.name.clone();
+            let peer = peer_id.clone();
+            let r = reason.clone();
+            let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+                rpc_set_quiet(&service, &agent, &peer, QuietAction::Mute, &r).await
+            })?;
+            if live.is_none() {
+                let store = open_swarm_store(args.ledger.as_deref())?;
+                SwarmStoreBackend::new(store).set_quiet(
+                    &args.name,
+                    &peer_id,
+                    QuietAction::Mute,
+                    &reason,
+                    now_epoch_secs(),
+                )?;
+            }
+            writeln!(io::stdout().lock(), "Muted `{peer_id}` for `{}`.", args.name)?;
+        }
+        QuietSubcommand::Remove { peer_id } => {
+            let agent = args.name.clone();
+            let peer = peer_id.clone();
+            let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+                rpc_set_quiet(&service, &agent, &peer, QuietAction::Unmute, "").await
+            })?;
+            if live.is_none() {
+                let store = open_swarm_store(args.ledger.as_deref())?;
+                SwarmStoreBackend::new(store).set_quiet(
+                    &args.name,
+                    &peer_id,
+                    QuietAction::Unmute,
+                    "",
+                    now_epoch_secs(),
+                )?;
+            }
+            writeln!(io::stdout().lock(), "Unmuted `{peer_id}` for `{}`.", args.name)?;
+        }
+        QuietSubcommand::List => {
+            let store = open_swarm_store(args.ledger.as_deref())?;
+            let peers = store.list_quiet_peers(&args.name)?;
+            let mut out = io::stdout().lock();
+            if peers.is_empty() {
+                writeln!(out, "No muted peers for `{}`.", args.name)?;
+            } else {
+                for peer in peers {
+                    writeln!(out, "{} ({})", peer.peer_id, peer.reason)?;
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_wake(args: &AgentWakeArgs) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    let agent = args.name.clone();
+    let reason = args.reason.clone();
+    let done = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        rpc_trigger_wake(&service, &agent, &reason).await
+    })?;
+    if done.is_none() {
+        writeln!(io::stderr().lock(), "No daemon is running.")?;
+        return Ok(ExitCode::FAILURE);
+    }
+    writeln!(io::stdout().lock(), "Triggered wake for `{}`.", args.name)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    let agent = args.name.clone();
+    let prep = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        rpc_prepare_attach(&service, &agent).await
+    })?;
+    let Some(prep) = prep else {
+        writeln!(io::stderr().lock(), "No daemon is running.")?;
+        return Ok(ExitCode::FAILURE);
+    };
+
+    let resume_result = run_interactive_resume(&prep.harness, &prep.session_id);
+    let agent_done = args.name.clone();
+    drop(call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        rpc_complete_attach(&service, &agent_done).await
+    }));
+    resume_result?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_interactive_resume(harness: &str, session_id: &str) -> Result<()> {
+    if session_id.trim().is_empty() {
+        return Err(Error::Config("agent has no active session ID to resume yet".to_owned()));
+    }
+    let (program, args): (&str, Vec<&str>) = match harness {
+        "claude" | "" => ("claude", vec!["--resume", session_id]),
+        "antigravity" => ("agy", vec!["--resume", session_id]),
+        "pi" => ("pi", vec!["--session", session_id]),
+        other => return Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
+    };
+    let status = Process::new(program).args(args).status()?;
+    if !status.success() {
+        return Err(Error::Config(format!("interactive attach `{program}` exited with {status}")));
+    }
+    Ok(())
+}
+
+fn handle_tail(args: &AgentTailArgs) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    let name = args.name.clone();
+    let limit = args.limit;
+    let follow = args.follow;
+    let read = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        let records = rpc_recent_logs(&service, 0, u32::MAX).await?;
+        let matched: Vec<&LogRecord> = records.iter().filter(|r| matches_agent(r, &name)).collect();
+        print_records(matched.iter().skip(matched.len().saturating_sub(limit)).copied())?;
+        if follow {
+            let mut after = records.iter().map(|r| r.seq).fold(0, u64::max);
+            loop {
+                tokio::time::sleep(TAIL_POLL_INTERVAL).await;
+                let Ok(more) = rpc_recent_logs(&service, after, u32::MAX).await else {
+                    writeln!(io::stdout().lock(), "The daemon stopped.")?;
+                    break;
+                };
+                print_records(more.iter().filter(|r| matches_agent(r, &name)))?;
+                after = more.iter().map(|r| r.seq).fold(after, u64::max);
+            }
+        }
+        Ok(())
+    })?;
+    if read.is_none() {
+        writeln!(io::stderr().lock(), "No daemon is running.")?;
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn matches_agent(record: &LogRecord, name: &str) -> bool {
+    if record.block != LogBlock::None {
+        return false;
+    }
+    record.text.contains(name) || record.sentences.iter().any(|s| s.contains(name))
+}
+
+fn print_records<'a>(records: impl Iterator<Item = &'a LogRecord>) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    for record in records {
+        let body = if record.sentences.is_empty() { record.text.clone() } else { record.sentences.join(" ") };
+        writeln!(out, "{} {} {body}", record.timestamp, record.verb)?;
+    }
+    Ok(())
+}
+
+fn open_swarm_store(ledger_path: Option<&Path>) -> Result<SwarmStore> {
+    let path = resolve_ledger_path(ledger_path)?;
+    SwarmStore::open(&path)
+}
+
+fn parse_until_date(raw: &str) -> Result<u64> {
+    let date: Date = raw
+        .parse()
+        .map_err(|err| Error::Validation(format!("invalid --until date `{raw}` (expected YYYY-MM-DD): {err}")))?;
+    let dt = date.at(23, 59, 59, 0);
+    let ts = TimeZone::UTC
+        .to_timestamp(dt)
+        .map_err(|err| Error::Validation(format!("invalid UTC timestamp for `{raw}`: {err}")))?;
+    u64::try_from(ts.as_second())
+        .map_err(|err| Error::Validation(format!("--until date `{raw}` precedes Unix epoch: {err}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_until_date;
+
+    #[test]
+    fn parse_until_date_accepts_iso_date_at_end_of_utc_day_and_rejects_malformed() {
+        // Setup & Execute
+        let valid = parse_until_date("2026-12-25").expect("valid date");
+        let invalid = parse_until_date("25/12/2026");
+
+        // Assert
+        assert_eq!(valid, 1_798_243_199);
+        assert!(invalid.is_err());
+    }
+}

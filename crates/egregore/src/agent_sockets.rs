@@ -8,20 +8,23 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use egregore_contracts::xdg::agent_socket_path;
+use egregore_contracts::xdg::{agent_socket_path, agent_swarm_socket_path};
 use egregore_contracts::{AEON_TERMINAL_NAME, HARNESS_LABEL, TerminalInfo, is_aeon_name, is_aeon_terminal};
-use egregore_divining_server::{BoardIdentity, StoreHandle, spawn_agent_uds_server};
+use egregore_divining_server::{BoardIdentity, StoreHandle, VerdictPermission, spawn_agent_uds_server};
+use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_ipc::rpc::UdsServerHandle;
+use egregore_swarm_daemon::grants_from_config;
 use egregore_swarm_runtime::herdr::BoardSockets;
-use egregore_swarm_server::TerminalLister;
+use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::board_follow::list_terminals;
 use crate::interface::FaceLog;
 use crate::issue_desk::IssueDesks;
+use crate::live_machine::Live;
 
 /// How often the daemon matches agent sockets to live agent terminals.
 const TIDY_EVERY: Duration = Duration::from_secs(30);
@@ -56,6 +59,7 @@ pub(crate) fn channel() -> (BoardSockets, tokio_mpsc::UnboundedReceiver<MintRequ
 pub(crate) struct AgentServices {
     pub(crate) store: StoreHandle,
     pub(crate) desks: Arc<IssueDesks>,
+    pub(crate) config: Live<DaemonConfig>,
 }
 
 /// One bound agent socket.
@@ -70,18 +74,29 @@ type SocketPath<'a> = dyn Fn(&str) -> Result<PathBuf> + 'a;
 /// Serves agent sockets on the RPC `LocalSet` until `stop` fires, then unlinks every one.
 pub(crate) async fn serve_agent_sockets(
     services: AgentServices,
-    lister: TerminalLister,
+    swarm: SwarmHandle,
     mut requests: tokio_mpsc::UnboundedReceiver<MintRequest>,
     mut stop: oneshot::Receiver<()>,
     log: Arc<FaceLog>,
 ) {
     let mut served: BTreeMap<String, Served> = BTreeMap::new();
+    let mut served_swarm: BTreeMap<String, (egregore_swarm_core::SwarmGrants, UdsServerHandle)> = BTreeMap::new();
     let mut tidy = tokio::time::interval(TIDY_EVERY);
     tidy.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let report = |call: &'static str, error: &Error| {
         // A log that cannot record has nowhere left to report to.
         drop(log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
     };
+    sync_persistent_sockets(
+        &mut served,
+        &mut served_swarm,
+        &services,
+        &swarm,
+        &agent_socket_path,
+        &agent_swarm_socket_path,
+        &report,
+    )
+    .await;
     loop {
         tokio::select! {
             _ = &mut stop => break,
@@ -91,15 +106,76 @@ pub(crate) async fn serve_agent_sockets(
                 drop(reply.send(mint(&mut served, &services, &agent_id, &agent_socket_path)));
             }
             _ = tidy.tick() => {
-                match list_terminals(&lister).await {
+                sync_persistent_sockets(
+                    &mut served,
+                    &mut served_swarm,
+                    &services,
+                    &swarm,
+                    &agent_socket_path,
+                    &agent_swarm_socket_path,
+                    &report,
+                )
+                .await;
+                match list_terminals(&swarm.list_terminals).await {
                     Ok(terminals) => tidy_sockets(&mut served, &services, &terminals, &agent_socket_path, &report).await,
                     Err(err) => report("list terminals for agent sockets", &err),
                 }
             }
         }
     }
+    for (_, (_, socket)) in served_swarm {
+        socket.shutdown().await;
+    }
     for (_, socket) in served {
         socket.server.shutdown().await;
+    }
+}
+
+/// Ensures every configured `[persistent_agents.<name>]` has its pinned board socket and, when
+/// `swarm_grants` is non-empty, its attenuated `<name>.swarm.sock`, retiring sockets for removed agents.
+async fn sync_persistent_sockets(
+    served_board: &mut BTreeMap<String, Served>,
+    served_swarm: &mut BTreeMap<String, (egregore_swarm_core::SwarmGrants, UdsServerHandle)>,
+    services: &AgentServices,
+    swarm: &SwarmHandle,
+    board_path: &SocketPath<'_>,
+    swarm_path: &SocketPath<'_>,
+    report: &dyn Fn(&'static str, &Error),
+) {
+    let cfg = services.config.current();
+    let mut desired_swarm = BTreeMap::new();
+    for agent in &cfg.persistent_agents {
+        if let Err(err) = mint(served_board, services, &agent.name, board_path) {
+            report("mint persistent agent board socket", &err);
+        }
+        let grants = grants_from_config(&agent.swarm_grants);
+        if !grants.is_empty() {
+            desired_swarm.insert(agent.name.clone(), grants);
+        }
+    }
+    let stale_swarm: Vec<String> = served_swarm
+        .iter()
+        .filter(|(name, (grants, _))| desired_swarm.get(*name) != Some(grants))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in stale_swarm {
+        if let Some((_, handle)) = served_swarm.remove(&name) {
+            handle.shutdown().await;
+        }
+    }
+    for (name, grants) in desired_swarm {
+        if served_swarm.contains_key(&name) {
+            continue;
+        }
+        match swarm_path(&name).and_then(|path| {
+            let identity = AgentSwarmIdentity::persistent(name.clone(), grants.clone());
+            spawn_agent_swarm_uds_server(&path, swarm.clone(), identity)
+        }) {
+            Ok(handle) => {
+                served_swarm.insert(name, (grants, handle));
+            }
+            Err(err) => report("mint persistent agent swarm socket", &err),
+        }
     }
 }
 
@@ -112,9 +188,11 @@ fn mint(
 ) -> Result<PathBuf> {
     let path = socket_path(agent_id)?;
     if !served.contains_key(agent_id) {
-        // The aeon was launched for no issue, so its socket has no desk.
-        let desk = (!is_aeon_name(agent_id)).then(|| services.desks.desk_for(agent_id));
-        let server = spawn_agent_uds_server(&path, services.store.clone(), board_identity(agent_id), desk)?;
+        let cfg = services.config.current();
+        let is_persistent = is_configured_persistent(agent_id, &cfg);
+        // The aeon and configured persistent agents were not launched for a single issue, so they get no desk.
+        let desk = (!is_aeon_name(agent_id) && !is_persistent).then(|| services.desks.desk_for(agent_id));
+        let server = spawn_agent_uds_server(&path, services.store.clone(), board_identity(agent_id, &cfg), desk)?;
         served.insert(agent_id.to_owned(), Served { server, minted_at: Instant::now() });
     }
     Ok(path)
@@ -129,7 +207,11 @@ async fn tidy_sockets(
     socket_path: &SocketPath<'_>,
     report: &dyn Fn(&'static str, &Error),
 ) {
-    let live: BTreeSet<String> = live_agents(terminals).into_values().collect();
+    let cfg = services.config.current();
+    let mut live: BTreeSet<String> = live_agents(terminals).into_values().collect();
+    for agent in &cfg.persistent_agents {
+        live.insert(agent.name.clone());
+    }
     let gone: Vec<String> = served
         .iter()
         .filter(|(agent_id, socket)| !live.contains(*agent_id) && socket.minted_at.elapsed() >= START_GRACE)
@@ -163,10 +245,17 @@ pub(crate) fn live_agents(terminals: &[TerminalInfo]) -> BTreeMap<String, String
         .collect()
 }
 
-/// Returns who the socket for terminal `name` speaks for.
-fn board_identity(name: &str) -> BoardIdentity {
+/// Returns whether `name` is declared under `[persistent_agents.<name>]`.
+fn is_configured_persistent(name: &str, config: &DaemonConfig) -> bool {
+    config.persistent_agents.iter().any(|agent| agent.name == name)
+}
+
+/// Returns who the socket for terminal or persistent agent `name` speaks for.
+fn board_identity(name: &str, config: &DaemonConfig) -> BoardIdentity {
     if is_aeon_name(name) {
         BoardIdentity::aeon(AEON_TERMINAL_NAME.to_owned())
+    } else if is_configured_persistent(name, config) {
+        BoardIdentity::persistent(name.to_owned(), VerdictPermission::Denied)
     } else {
         BoardIdentity::servitor(name.to_owned())
     }
@@ -218,10 +307,11 @@ mod tests {
             store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
             desks: Arc::new(IssueDesks::new(
                 PathBuf::from("egregore.db"),
-                machine,
+                machine.clone(),
                 Arc::new(|| Ok(Vec::new())),
                 Arc::new(log),
             )),
+            config: machine,
         }
     }
 
@@ -245,8 +335,9 @@ mod tests {
         let terminals = [agent_terminal("ldthmrgp"), legacy_aeon, shell];
 
         // Execute
+        let cfg = DaemonConfig::parse("").expect("cfg");
         let live = live_agents(&terminals);
-        let identities = [board_identity("egregore-aeon"), board_identity("ldthmrgp")];
+        let identities = [board_identity("egregore-aeon", &cfg), board_identity("ldthmrgp", &cfg)];
 
         // Assert
         let by_board: Vec<(&str, &str)> =

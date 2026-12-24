@@ -1,0 +1,826 @@
+//! Durable wake router connecting `SwarmStore`, `WakeEvaluator`, `WakeEnvelope`, and `OnDemand` / `Resident`
+//! persistent-agent executors.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use egregore_config::DaemonConfig;
+use egregore_config::persistent::{
+    NetworkPolicyConfig, PersistentAgentConfig, PersistentLifecycleConfig, SandboxProfileConfig, SwarmCapabilityConfig,
+};
+use egregore_contracts::{Result, SwarmRuntimeState};
+use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
+use egregore_swarm_core::{
+    AgentBudget, AgentLifecycle, AgentScheduleState, AgentWakeContext, BatchOutcome, BudgetUsage, CooldownState,
+    HoldReason, MailboxStatus, ManualWakeRequest, NetworkPolicy, PairwisePacer, PeerRole, PersistentAgentSpec,
+    PersistentAgentState, SandboxProfile, ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants,
+    TriggerKind, WakeDecision, WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy,
+};
+use egregore_swarm_runtime::worker_pool::HandoffCapture;
+use egregore_swarm_store::{
+    FinishWakeBatch, NewWakeBatch, ReofferCountUpdate, SessionBinding, SwarmStore, TurnCompletionUpdate,
+};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+const SECONDS_PER_DAY: u64 = 86_400;
+const SECONDS_PER_HOUR: u64 = 3_600;
+/// Pending mailbox items older than 14 days expire cleanly so dead queues do not accumulate forever.
+const MAILBOX_RETENTION_SECS: u64 = 14 * SECONDS_PER_DAY;
+const BASE_RETRY_DELAY_SECS: u64 = 300;
+
+/// Converts a `[persistent_agents.<name>]` config table into a domain [`PersistentAgentSpec`].
+#[must_use]
+pub fn spec_from_config(cfg: &PersistentAgentConfig) -> PersistentAgentSpec {
+    let lifecycle = match cfg.lifecycle {
+        PersistentLifecycleConfig::Resident => AgentLifecycle::Resident,
+        PersistentLifecycleConfig::OnDemand => AgentLifecycle::OnDemand,
+    };
+    let sandbox = match cfg.sandbox {
+        SandboxProfileConfig::AgentWorkspace => SandboxProfile::AgentWorkspace,
+        SandboxProfileConfig::ReadOnly => SandboxProfile::ReadOnly,
+        SandboxProfileConfig::Unsandboxed => SandboxProfile::Unsandboxed,
+    };
+    let network = match cfg.network {
+        NetworkPolicyConfig::None => NetworkPolicy::None,
+        NetworkPolicyConfig::Host => NetworkPolicy::Host,
+    };
+    let slot_mode = match lifecycle {
+        AgentLifecycle::Resident => SlotMode::Slotless,
+        AgentLifecycle::OnDemand => SlotMode::HoldsSlot,
+    };
+    let schedule = cfg
+        .schedule
+        .as_ref()
+        .map(|s| ScheduleSpec { every_minutes: s.every_minutes, daily_hours: s.daily_hours.clone() });
+    PersistentAgentSpec {
+        name: cfg.name.clone(),
+        lifecycle,
+        sandbox,
+        network,
+        slot_mode,
+        idle_ttl_secs: cfg.idle_ttl_secs,
+        handoff_warn_tokens: cfg.handoff_warn_tokens,
+        handoff_max_tokens: cfg.handoff_max_tokens,
+        grants: grants_from_config(&cfg.swarm_grants),
+        schedule,
+        wake: WakePolicy {
+            settle_secs: cfg.wake.settle_secs,
+            max_wait_secs: cfg.wake.max_wait_secs,
+            pairwise_base_secs: cfg.wake.pairwise_base_secs,
+            pairwise_reset_secs: cfg.wake.pairwise_reset_secs,
+            max_retry_attempts: cfg.wake.max_retry_attempts,
+            reoffer_after_secs: cfg.wake.reoffer_after_secs,
+            reoffer_window_secs: cfg.wake.reoffer_window_secs,
+            max_reoffers_per_day: cfg.wake.max_reoffers_per_day,
+        },
+        budget: AgentBudget {
+            max_wakes_per_day: cfg.budget.max_wakes_per_day,
+            max_writes_per_hour: cfg.budget.max_writes_per_hour,
+            max_turn_secs: cfg.budget.max_turn_secs,
+            max_budget_usd: cfg.budget.max_budget_usd,
+        },
+    }
+}
+
+/// Converts configured capability names into a [`SwarmGrants`] set.
+#[must_use]
+pub fn grants_from_config(capabilities: &[SwarmCapabilityConfig]) -> SwarmGrants {
+    SwarmGrants::from_capabilities(capabilities.iter().map(|cap| match cap {
+        SwarmCapabilityConfig::Observe => SwarmCapability::Observe,
+        SwarmCapabilityConfig::Logs => SwarmCapability::Logs,
+        SwarmCapabilityConfig::DaemonControl => SwarmCapability::DaemonControl,
+        SwarmCapabilityConfig::SwarmControl => SwarmCapability::SwarmControl,
+        SwarmCapabilityConfig::MailboxIngress => SwarmCapability::MailboxIngress,
+    }))
+}
+
+/// Ensures every `[persistent_agents.<name>]` in `config` has a row in `persistent_agents` and an
+/// initial `agent_schedules` cursor when scheduled, preserving existing watermarks across reloads.
+///
+/// # Errors
+///
+/// Returns an error if SQLite reads or writes fail.
+pub fn sync_persistent_registry(
+    store: &SwarmStore,
+    config: &DaemonConfig,
+    now_secs: u64,
+    tz: &TimeZone,
+) -> Result<Vec<PersistentAgentSpec>> {
+    let mut specs = Vec::with_capacity(config.persistent_agents.len());
+    for cfg in &config.persistent_agents {
+        let spec = spec_from_config(cfg);
+        drop(store.ensure_agent(&spec.name, spec.lifecycle, now_secs)?);
+        if let Some(schedule) = &spec.schedule
+            && store.get_schedule(&spec.name)?.is_none()
+        {
+            let next_due_at = schedule.next_due_at(now_secs, now_secs, tz);
+            store.upsert_schedule(&AgentScheduleState {
+                agent_name: spec.name.clone(),
+                launched_at: now_secs,
+                last_fired_at: None,
+                last_boundary: 0,
+                next_due_at,
+            })?;
+        }
+        specs.push(spec);
+    }
+    Ok(specs)
+}
+
+/// Result returned by a [`WakeTurnExecutor`] after delivering one wake envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeTurnDelivery {
+    pub session_id: Option<String>,
+    pub terminal_address: Option<String>,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub usage: TurnUsage,
+    pub context_tokens: u64,
+    pub cost_microusd: u64,
+    pub outcome: TurnOutcome,
+    pub error_text: Option<String>,
+    pub handoff_captured: Option<HandoffCapture>,
+}
+
+/// Execution port translating a rendered `[egregore-wake]` envelope into a worker or pane turn.
+pub trait WakeTurnExecutor {
+    /// Checks slot and cooldown availability for `spec` before starting a wake batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if querying runtime cooldowns or slots fails.
+    fn check_availability(
+        &self,
+        spec: &PersistentAgentSpec,
+        runtime_state: &dyn SwarmRuntimeState,
+        now_secs: u64,
+    ) -> Result<(SlotAvailability, CooldownState)>;
+
+    /// Delivers `envelope` for `spec` and returns the completed turn metrics and disposition.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if launching or communicating with the worker fails before a turn completes.
+    fn execute(
+        &mut self,
+        spec: &PersistentAgentSpec,
+        envelope: &str,
+        active_session_id: Option<&str>,
+        now_secs: u64,
+    ) -> Result<WakeTurnDelivery>;
+}
+
+/// Outcome of routing one persistent agent on a single pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteOutcome {
+    Slept { next_check_at: Option<u64> },
+    Held { reason: HoldReason, retry_at: u64 },
+    Dispatched { batch_id: String, trigger: TriggerKind, outcome: BatchOutcome },
+}
+
+/// Coordinates durable wake evaluation, refusal deduplication, envelope rendering, and batch settlement.
+#[derive(Debug, Clone)]
+pub struct WakeRouter {
+    timezone_name: String,
+    tz: TimeZone,
+    /// Tracks the last recorded refusal window `(reason, retry_at)` per agent so one cooldown/cap window
+    /// increments `refused_wakes_today` once rather than on every polling tick.
+    last_refusal: BTreeMap<String, (HoldReason, u64)>,
+}
+
+#[derive(Clone, Copy)]
+struct DispatchContext<'a> {
+    store: &'a SwarmStore,
+    spec: &'a PersistentAgentSpec,
+    agent: &'a egregore_swarm_core::PersistentAgentRecord,
+    plan: &'a WakePlan,
+    budget_usage: BudgetUsage,
+    schedule: Option<&'a AgentScheduleState>,
+    now_secs: u64,
+}
+
+impl WakeRouter {
+    /// Creates a wake router formatting envelopes in `timezone_name` (falling back to UTC if unknown).
+    #[must_use]
+    pub fn new(timezone_name: impl Into<String>) -> Self {
+        let name = timezone_name.into();
+        let tz = TimeZone::get(&name).unwrap_or(TimeZone::UTC);
+        Self { timezone_name: name, tz, last_refusal: BTreeMap::new() }
+    }
+
+    /// Expires stale pending mailbox items older than 14 days.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if updating SQLite fails.
+    pub fn expire_stale(&self, store: &SwarmStore, now_secs: u64) -> Result<usize> {
+        let cutoff = now_secs.saturating_sub(MAILBOX_RETENTION_SECS);
+        store.expire_stale_pending_items(cutoff, now_secs)
+    }
+
+    /// Evaluates one persistent agent and dispatches a wake turn when [`WakeEvaluator`] emits [`WakeDecision::Wake`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading or updating `store` fails.
+    pub fn route_agent(
+        &mut self,
+        store: &SwarmStore,
+        spec: &PersistentAgentSpec,
+        runtime_state: &dyn SwarmRuntimeState,
+        executor: &mut dyn WakeTurnExecutor,
+        manual_wake: Option<&ManualWakeRequest>,
+        now_secs: u64,
+    ) -> Result<RouteOutcome> {
+        let agent = store.ensure_agent(&spec.name, spec.lifecycle, now_secs)?;
+        let pending_items = store.list_pending_items(&spec.name)?;
+        let schedule = store.get_schedule(&spec.name)?;
+        let pending_alarms = store.list_pending_alarms(&spec.name)?;
+        let pacing_records = store.list_pacing(&spec.name)?;
+        let quiet_peers: BTreeSet<String> =
+            store.list_quiet_peers(&spec.name)?.into_iter().map(|q| q.peer_id).collect();
+        let recent_batches = store.recent_batches(&spec.name, 1)?;
+        let latest_batch = recent_batches.first();
+        let (slot_availability, cooldown_state) = executor.check_availability(spec, runtime_state, now_secs)?;
+        let budget_usage = load_budget_usage(store, &agent.name, agent.refused_wakes_today, now_secs)?;
+
+        let ctx = AgentWakeContext {
+            spec,
+            agent_state: agent.state,
+            pending_items: &pending_items,
+            schedule_next_due_at: schedule.as_ref().and_then(|s| s.next_due_at),
+            pending_alarms: &pending_alarms,
+            pacing_records: &pacing_records,
+            quiet_peers: &quiet_peers,
+            latest_batch,
+            slot_availability,
+            cooldown_state,
+            budget_usage,
+            manual_wake,
+            now_epoch_secs: now_secs,
+        };
+
+        match WakeEvaluator::evaluate(&ctx) {
+            WakeDecision::Sleep { next_check_at } => {
+                self.last_refusal.remove(&spec.name);
+                Ok(RouteOutcome::Slept { next_check_at })
+            }
+            WakeDecision::Hold { reason, retry_at } => {
+                if reason.is_refusal() {
+                    let window = (reason, retry_at);
+                    if self.last_refusal.get(&spec.name) != Some(&window) {
+                        let day_utc = utc_day_label(now_secs);
+                        let _refusals: u32 = store.record_refused_wake(&spec.name, &day_utc, now_secs)?;
+                        self.last_refusal.insert(spec.name.clone(), window);
+                    }
+                }
+                Ok(RouteOutcome::Held { reason, retry_at })
+            }
+            WakeDecision::Wake(plan) => {
+                self.last_refusal.remove(&spec.name);
+                let (batch_id, outcome) = self.dispatch_plan(
+                    DispatchContext {
+                        store,
+                        spec,
+                        agent: &agent,
+                        plan: &plan,
+                        budget_usage,
+                        schedule: schedule.as_ref(),
+                        now_secs,
+                    },
+                    executor,
+                )?;
+                Ok(RouteOutcome::Dispatched { batch_id, trigger: plan.trigger, outcome })
+            }
+        }
+    }
+
+    fn dispatch_plan(
+        &self,
+        ctx: DispatchContext<'_>,
+        executor: &mut dyn WakeTurnExecutor,
+    ) -> Result<(String, BatchOutcome)> {
+        let DispatchContext { store, spec, agent, plan, budget_usage, schedule, now_secs } = ctx;
+        let batch = store.start_batch(&NewWakeBatch {
+            agent_name: spec.name.clone(),
+            trigger_kind: plan.trigger,
+            fired_at: now_secs,
+            attempt: plan.retry_attempt,
+        })?;
+        let item_ids: Vec<String> =
+            plan.waking_items.iter().chain(plan.passive_items.iter()).map(|item| item.id.clone()).collect();
+        if !item_ids.is_empty() {
+            let _claimed: usize = store.claim_items_for_batch(&item_ids, &batch.batch_id)?;
+        }
+        store.set_agent_state(&spec.name, PersistentAgentState::Working, Some(now_secs), now_secs)?;
+
+        let briefings = store.list_active_briefings(&spec.name, now_secs)?;
+        let starting_fresh = agent.active_session_id.is_none() || agent.last_context_tokens >= spec.handoff_max_tokens;
+        let handoff_note = if starting_fresh { agent.handoff_note.as_deref() } else { None };
+        let envelope = WakeEnvelope {
+            agent_name: &spec.name,
+            now_epoch_secs: now_secs,
+            timezone_name: &self.timezone_name,
+            plan,
+            budget: &spec.budget,
+            budget_usage,
+            briefings: &briefings,
+            handoff_note,
+            last_context_tokens: if starting_fresh { 0 } else { agent.last_context_tokens },
+            handoff_warn_tokens: spec.handoff_warn_tokens,
+            handoff_max_tokens: spec.handoff_max_tokens,
+        }
+        .render();
+
+        let active_session = if starting_fresh { None } else { agent.active_session_id.as_deref() };
+        let delivery = match executor.execute(spec, &envelope, active_session, now_secs) {
+            Ok(delivery) => delivery,
+            Err(err) => WakeTurnDelivery {
+                session_id: agent.active_session_id.clone(),
+                terminal_address: agent.terminal_address.clone(),
+                harness: agent.session_harness.clone(),
+                model: agent.session_model.clone(),
+                usage: TurnUsage::default(),
+                context_tokens: agent.last_context_tokens,
+                cost_microusd: 0,
+                outcome: TurnOutcome::Error,
+                error_text: Some(err.to_string()),
+                handoff_captured: None,
+            },
+        };
+
+        let batch_outcome = settle_batch(store, spec, agent, plan, &batch.batch_id, &delivery, now_secs)?;
+        if plan.trigger == TriggerKind::Schedule
+            && matches!(batch_outcome, BatchOutcome::Completed | BatchOutcome::Silent)
+            && let Some(sched_spec) = &spec.schedule
+        {
+            let launched_at = schedule.map_or(now_secs, |s| s.launched_at);
+            let last_boundary = schedule.map_or(0, |s| s.last_boundary.saturating_add(1));
+            let next_due_at = sched_spec.next_due_at(now_secs, now_secs, &self.tz);
+            store.upsert_schedule(&AgentScheduleState {
+                agent_name: spec.name.clone(),
+                launched_at,
+                last_fired_at: Some(now_secs),
+                last_boundary,
+                next_due_at,
+            })?;
+        }
+        Ok((batch.batch_id, batch_outcome))
+    }
+}
+
+fn settle_batch(
+    store: &SwarmStore,
+    spec: &PersistentAgentSpec,
+    agent: &egregore_swarm_core::PersistentAgentRecord,
+    plan: &WakePlan,
+    batch_id: &str,
+    delivery: &WakeTurnDelivery,
+    now_secs: u64,
+) -> Result<BatchOutcome> {
+    let items = store.list_items_for_batch(batch_id)?;
+    let mut answered = 0_u32;
+    let mut declined = 0_u32;
+    let mut abstained = 0_u32;
+    for item in &items {
+        match item.status {
+            MailboxStatus::Answered => {
+                answered = answered.saturating_add(1);
+                record_reply_pacing(store, spec, item, now_secs)?;
+            }
+            MailboxStatus::Declined => declined = declined.saturating_add(1),
+            MailboxStatus::Abstained => abstained = abstained.saturating_add(1),
+            MailboxStatus::Pending | MailboxStatus::InFlight | MailboxStatus::Expired => {}
+        }
+    }
+
+    let (batch_outcome, untouched) = match delivery.outcome {
+        TurnOutcome::Success => {
+            let reoffer_update = match plan.trigger {
+                TriggerKind::Reoffer => ReofferCountUpdate::Increment,
+                TriggerKind::Mailbox
+                | TriggerKind::Schedule
+                | TriggerKind::Alarm
+                | TriggerKind::Manual
+                | TriggerKind::Retry => ReofferCountUpdate::Keep,
+            };
+            let next_eligible = now_secs.saturating_add(spec.wake.reoffer_after_secs);
+            let untouched = store.release_untouched_batch_items(batch_id, next_eligible, reoffer_update)?;
+            let acted = answered.saturating_add(declined).saturating_add(abstained);
+            let outcome = if untouched > 0 && acted == 0 { BatchOutcome::Silent } else { BatchOutcome::Completed };
+            (outcome, untouched)
+        }
+        TurnOutcome::Error => {
+            let retry_delay = retry_backoff_secs(plan.retry_attempt);
+            let untouched = store.release_untouched_batch_items(
+                batch_id,
+                now_secs.saturating_add(retry_delay),
+                ReofferCountUpdate::Keep,
+            )?;
+            (BatchOutcome::Failed, untouched)
+        }
+        TurnOutcome::RateLimited => {
+            let retry_delay = retry_backoff_secs(plan.retry_attempt);
+            let untouched = store.release_untouched_batch_items(
+                batch_id,
+                now_secs.saturating_add(retry_delay),
+                ReofferCountUpdate::Keep,
+            )?;
+            (BatchOutcome::RateLimited, untouched)
+        }
+    };
+
+    drop(store.finish_batch(
+        batch_id,
+        &FinishWakeBatch {
+            finished_at: now_secs,
+            outcome: batch_outcome,
+            answered_count: answered,
+            declined_count: declined,
+            abstained_count: abstained,
+            untouched_count: untouched,
+            input_tokens: delivery.usage.input_tokens,
+            cache_read_tokens: delivery.usage.cache_read_tokens,
+            output_tokens: delivery.usage.output_tokens,
+            cost_microusd: delivery.cost_microusd,
+            error_text: delivery.error_text.clone(),
+        },
+    )?);
+
+    match delivery.outcome {
+        TurnOutcome::Success => {
+            if let Some(handoff) = &delivery.handoff_captured {
+                store.save_handoff_note(&spec.name, &handoff.note, handoff.session_id.as_deref(), now_secs)?;
+                store.update_session(
+                    &spec.name,
+                    &SessionBinding {
+                        terminal_address: delivery.terminal_address.clone().or_else(|| agent.terminal_address.clone()),
+                        session_id: None,
+                        harness: delivery.harness.clone().or_else(|| agent.session_harness.clone()),
+                        model: delivery.model.clone().or_else(|| agent.session_model.clone()),
+                        updated_at: now_secs,
+                    },
+                )?;
+                store.record_turn_completion(
+                    &spec.name,
+                    &TurnCompletionUpdate {
+                        state: PersistentAgentState::Sleeping,
+                        last_context_tokens: 0,
+                        turn_ended_at: now_secs,
+                        idle_until: None,
+                    },
+                )?;
+            } else {
+                store.update_session(
+                    &spec.name,
+                    &SessionBinding {
+                        terminal_address: delivery.terminal_address.clone().or_else(|| agent.terminal_address.clone()),
+                        session_id: delivery.session_id.clone().or_else(|| agent.active_session_id.clone()),
+                        harness: delivery.harness.clone().or_else(|| agent.session_harness.clone()),
+                        model: delivery.model.clone().or_else(|| agent.session_model.clone()),
+                        updated_at: now_secs,
+                    },
+                )?;
+                let (next_state, idle_until) = match spec.lifecycle {
+                    AgentLifecycle::Resident => (PersistentAgentState::WarmIdle, None),
+                    AgentLifecycle::OnDemand if spec.idle_ttl_secs > 0 => {
+                        (PersistentAgentState::WarmIdle, Some(now_secs.saturating_add(spec.idle_ttl_secs)))
+                    }
+                    AgentLifecycle::OnDemand => (PersistentAgentState::Sleeping, None),
+                };
+                store.record_turn_completion(
+                    &spec.name,
+                    &TurnCompletionUpdate {
+                        state: next_state,
+                        last_context_tokens: delivery.context_tokens,
+                        turn_ended_at: now_secs,
+                        idle_until,
+                    },
+                )?;
+            }
+        }
+        TurnOutcome::Error | TurnOutcome::RateLimited => {
+            let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
+        }
+    }
+
+    Ok(batch_outcome)
+}
+
+fn record_reply_pacing(
+    store: &SwarmStore,
+    spec: &PersistentAgentSpec,
+    item: &egregore_swarm_core::MailboxItem,
+    now_secs: u64,
+) -> Result<()> {
+    if item.peer_role == Some(PeerRole::Operator) {
+        return Ok(());
+    }
+    let (Some(peer_id), Some(thread_id)) = (item.peer_id.as_deref(), item.thread_id.as_deref()) else {
+        return Ok(());
+    };
+    let existing = store.get_pacing(&spec.name, peer_id, thread_id)?;
+    let updated = PairwisePacer::record_reply(existing.as_ref(), &spec.name, peer_id, thread_id, &spec.wake, now_secs);
+    store.upsert_pacing(&updated)
+}
+
+fn load_budget_usage(
+    store: &SwarmStore,
+    agent_name: &str,
+    refused_wakes_today: u32,
+    now_secs: u64,
+) -> Result<BudgetUsage> {
+    let day_start = (now_secs / SECONDS_PER_DAY).saturating_mul(SECONDS_PER_DAY);
+    let hour_start = now_secs.saturating_sub(SECONDS_PER_HOUR);
+    Ok(BudgetUsage {
+        wakes_today: store.count_wakes_since(agent_name, day_start)?,
+        writes_this_hour: store.count_writes_since(agent_name, hour_start)?,
+        reoffers_today: store.count_reoffers_since(agent_name, day_start)?,
+        refused_wakes_today,
+    })
+}
+
+fn retry_backoff_secs(attempt: u32) -> u64 {
+    let shift = attempt.saturating_sub(1).min(10);
+    BASE_RETRY_DELAY_SECS.saturating_mul(1_u64 << shift)
+}
+
+fn utc_day_label(epoch_secs: u64) -> String {
+    let Ok(secs) = i64::try_from(epoch_secs) else {
+        return "1970-01-01".to_owned();
+    };
+    let Ok(ts) = Timestamp::from_second(secs) else {
+        return "1970-01-01".to_owned();
+    };
+    TimeZone::UTC.to_datetime(ts).date().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_config::DaemonConfig;
+    use egregore_contracts::{Result, SwarmRuntimeState};
+    use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
+    use egregore_swarm_core::{
+        BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority, PeerRole,
+        PersistentAgentSpec, PersistentAgentState, SlotAvailability, TriggerKind,
+    };
+    use egregore_swarm_runtime::worker_pool::HandoffCapture;
+    use egregore_swarm_store::{NewMailboxItem, SwarmStore};
+    use jiff::tz::TimeZone;
+
+    use super::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_persistent_registry};
+
+    struct ScriptedExecutor<'a> {
+        store: &'a SwarmStore,
+        availability: (SlotAvailability, CooldownState),
+        close_items: bool,
+        handoff: Option<HandoffCapture>,
+        seen_envelopes: Vec<String>,
+        seen_sessions: Vec<Option<String>>,
+    }
+
+    impl WakeTurnExecutor for ScriptedExecutor<'_> {
+        fn check_availability(
+            &self,
+            _spec: &PersistentAgentSpec,
+            _runtime_state: &dyn SwarmRuntimeState,
+            _now_secs: u64,
+        ) -> Result<(SlotAvailability, CooldownState)> {
+            Ok(self.availability)
+        }
+
+        fn execute(
+            &mut self,
+            spec: &PersistentAgentSpec,
+            envelope: &str,
+            active_session_id: Option<&str>,
+            now_secs: u64,
+        ) -> Result<WakeTurnDelivery> {
+            self.seen_envelopes.push(envelope.to_owned());
+            self.seen_sessions.push(active_session_id.map(str::to_owned));
+            if self.close_items
+                && let Some(batch) = self.store.recent_batches(&spec.name, 1)?.first()
+            {
+                for item in self.store.list_items_for_batch(&batch.batch_id)? {
+                    drop(self.store.close_item(&spec.name, &item.id, ItemClosure::Answered, "replied", now_secs)?);
+                }
+            }
+            Ok(WakeTurnDelivery {
+                session_id: Some("sess-1".to_owned()),
+                terminal_address: None,
+                harness: Some("claude".to_owned()),
+                model: Some("sonnet".to_owned()),
+                usage: TurnUsage {
+                    input_tokens: 1_000,
+                    cache_creation_tokens: 0,
+                    cache_read_tokens: 500,
+                    output_tokens: 100,
+                    thinking_tokens: 0,
+                },
+                context_tokens: 1_600,
+                cost_microusd: 50,
+                outcome: TurnOutcome::Success,
+                error_text: None,
+                handoff_captured: self.handoff.take(),
+            })
+        }
+    }
+
+    fn herald_config() -> DaemonConfig {
+        DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+
+[persistent_agents.herald]
+lifecycle = "on_demand"
+sandbox = "agent_workspace"
+idle_ttl_secs = 300
+
+[persistent_agents.herald.wake]
+settle_secs = 60
+max_wait_secs = 300
+pairwise_base_secs = 1200
+pairwise_reset_secs = 21600
+reoffer_after_secs = 600
+reoffer_window_secs = 3600
+
+[[role_slots]]
+role = "herald"
+harness = "claude"
+model = "sonnet"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+        )
+        .expect("config")
+    }
+
+    #[test]
+    fn holds_during_cooldown_records_single_refusal_and_delivers_after_cooldown() {
+        // Setup
+        let cfg = herald_config();
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "op-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-1".to_owned()),
+                    reply_channel: Some("egregore divine reply thr-1 \"...\"".to_owned()),
+                    title: "Ping".to_owned(),
+                    body: "Please inspect.".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 1_000,
+                    next_eligible_at: 1_000,
+                })
+                .expect("enqueue"),
+        );
+        let mut router = WakeRouter::new("UTC");
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::HarnessCooling { until: 2_000 }),
+            close_items: true,
+            handoff: None,
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+
+        // Execute
+        let held1 = router.route_agent(&store, spec, &state, &mut exec, None, 1_010).expect("hold 1");
+        let held2 = router.route_agent(&store, spec, &state, &mut exec, None, 1_020).expect("hold 2");
+        exec.availability = (SlotAvailability::Open, CooldownState::Ready);
+        let woke = router.route_agent(&store, spec, &state, &mut exec, None, 2_050).expect("wake");
+        let agent = store.get_agent("herald").expect("agent").expect("present");
+
+        // Assert
+        assert!(matches!(held1, RouteOutcome::Held { reason: HoldReason::HarnessCooling, .. }));
+        assert!(matches!(held2, RouteOutcome::Held { reason: HoldReason::HarnessCooling, .. }));
+        assert_eq!(agent.refused_wakes_today, 1, "one cooldown window counts as one refusal");
+        assert!(matches!(
+            woke,
+            RouteOutcome::Dispatched { trigger: TriggerKind::Mailbox, outcome: BatchOutcome::Completed, .. }
+        ));
+        assert_eq!(store.list_pending_items("herald").expect("pending").len(), 0);
+    }
+
+    #[test]
+    fn silent_run_reoffers_once_and_never_twice() {
+        // Setup
+        let cfg = herald_config();
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "op-silent".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-2".to_owned()),
+                    reply_channel: None,
+                    title: "Check".to_owned(),
+                    body: "Silent test".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 1_000,
+                    next_eligible_at: 1_000,
+                })
+                .expect("enqueue"),
+        );
+        let mut router = WakeRouter::new("UTC");
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::Ready),
+            close_items: false,
+            handoff: None,
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+
+        // Execute
+        let first = router.route_agent(&store, spec, &state, &mut exec, None, 1_000).expect("first");
+        let too_early = router.route_agent(&store, spec, &state, &mut exec, None, 1_500).expect("early");
+        let reoffer = router.route_agent(&store, spec, &state, &mut exec, None, 1_650).expect("reoffer");
+        let no_second = router.route_agent(&store, spec, &state, &mut exec, None, 2_500).expect("no second");
+
+        // Assert
+        assert!(matches!(first, RouteOutcome::Dispatched { outcome: BatchOutcome::Silent, .. }));
+        assert!(matches!(too_early, RouteOutcome::Slept { .. }));
+        assert!(matches!(
+            reoffer,
+            RouteOutcome::Dispatched { trigger: TriggerKind::Reoffer, outcome: BatchOutcome::Silent, .. }
+        ));
+        assert!(matches!(no_second, RouteOutcome::Slept { .. }));
+        assert_eq!(exec.seen_envelopes.len(), 2);
+    }
+
+    #[test]
+    fn handoff_capture_clears_session_and_delivers_handoff_note_on_next_fresh_wake() {
+        // Setup
+        let cfg = herald_config();
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        for (idx, key) in ["msg-1", "msg-2"].into_iter().enumerate() {
+            let ts = 1_000 + u64::try_from(idx).expect("idx") * 1_000;
+            drop(
+                store
+                    .enqueue_item(&NewMailboxItem {
+                        agent_name: "herald".to_owned(),
+                        source: "divining".to_owned(),
+                        dedupe_key: key.to_owned(),
+                        priority: MailboxPriority::Waking,
+                        peer_id: Some("xarillian".to_owned()),
+                        peer_role: Some(PeerRole::Operator),
+                        thread_id: Some("thr-3".to_owned()),
+                        reply_channel: None,
+                        title: key.to_owned(),
+                        body: "Hello".to_owned(),
+                        payload_json: "{}".to_owned(),
+                        arrived_at: ts,
+                        next_eligible_at: ts,
+                    })
+                    .expect("enqueue"),
+            );
+        }
+        let mut router = WakeRouter::new("UTC");
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::Ready),
+            close_items: true,
+            handoff: Some(HandoffCapture {
+                note: "Open: review queue; discarded: old CI logs.".to_owned(),
+                session_id: Some("sess-1".to_owned()),
+            }),
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+
+        // Execute: first wake hits handoff and retires session; second wake starts fresh with handoff_note.
+        let _first = router.route_agent(&store, spec, &state, &mut exec, None, 1_000).expect("first");
+        let after_handoff = store.get_agent("herald").expect("agent").expect("present");
+        let _second = router.route_agent(&store, spec, &state, &mut exec, None, 2_000).expect("second");
+
+        // Assert
+        assert_eq!(after_handoff.state, PersistentAgentState::Sleeping);
+        assert_eq!(after_handoff.active_session_id, None);
+        assert_eq!(after_handoff.handoff_note.as_deref(), Some("Open: review queue; discarded: old CI logs."));
+        assert_eq!(after_handoff.handoff_session_id.as_deref(), Some("sess-1"));
+        assert_eq!(exec.seen_sessions, vec![None, None]);
+        assert!(exec.seen_envelopes[1].contains("--- handoff_note ---"));
+        assert!(exec.seen_envelopes[1].contains("Open: review queue; discarded: old CI logs."));
+    }
+}

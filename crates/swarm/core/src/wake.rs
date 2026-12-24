@@ -826,6 +826,17 @@ fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
             out.earliest_deferred_at = min_opt(out.earliest_deferred_at, Some(item.next_eligible_at));
             continue;
         }
+        if item.batch_id.is_some() {
+            if !item.peer_role.is_some_and(PeerRole::is_operator)
+                && let Some(until) = active_pacing_until(ctx.pacing_records, item, ctx.now_epoch_secs)
+            {
+                out.paced_count = out.paced_count.saturating_add(1);
+                out.next_paced_at = min_opt(out.next_paced_at, Some(until));
+                continue;
+            }
+            out.reoffered_or_retried.push(item.clone());
+            continue;
+        }
         if item.peer_role.is_some_and(PeerRole::is_operator) {
             out.operator_items.push(item.clone());
             continue;
@@ -835,11 +846,7 @@ fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
             out.next_paced_at = min_opt(out.next_paced_at, Some(until));
             continue;
         }
-        if item.batch_id.is_some() {
-            out.reoffered_or_retried.push(item.clone());
-        } else {
-            out.fresh_non_operator.push(item.clone());
-        }
+        out.fresh_non_operator.push(item.clone());
     }
     out
 }

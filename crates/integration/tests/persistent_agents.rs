@@ -1,0 +1,432 @@
+//! End-to-end integration tests for persistent agents: multi-agent anti-storm pacing,
+//! operator bypass, `WarmWorkerPool` proactive context-handoff rotation, and `SwarmGrants` RPC attenuation.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use egregore_config::DaemonConfig;
+use egregore_contracts::swarm_capnp as sc;
+use egregore_contracts::{Result, SwarmRuntimeState};
+use egregore_harness_core::HarnessKind;
+use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
+use egregore_ipc::rpc::connect_uds;
+use egregore_swarm_core::{
+    BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority, PeerRole,
+    PersistentAgentSpec, PersistentAgentState, SlotAvailability, SwarmCapability, SwarmGrants, TriggerKind,
+};
+use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_persistent_registry};
+use egregore_swarm_runtime::daemon_log::LogHub;
+use egregore_swarm_runtime::shutdown::ShutdownSignal;
+use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
+use egregore_swarm_server::{
+    AgentSwarmIdentity, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmHandle, SwarmStoreBackend,
+    rpc_enqueue_mailbox_item, rpc_list_persistent_agents, rpc_set_briefing, rpc_set_quiet,
+    spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
+};
+use egregore_swarm_store::{NewMailboxItem, SwarmStore};
+use egregore_test_support::{temp_socket_dir, write_executable};
+use jiff::tz::TimeZone;
+
+struct PeerEchoExecutor<'a> {
+    store: &'a SwarmStore,
+}
+
+impl WakeTurnExecutor for PeerEchoExecutor<'_> {
+    fn check_availability(
+        &self,
+        _spec: &PersistentAgentSpec,
+        _runtime_state: &dyn SwarmRuntimeState,
+        _now_secs: u64,
+    ) -> Result<(SlotAvailability, CooldownState)> {
+        Ok((SlotAvailability::Open, CooldownState::Ready))
+    }
+
+    fn execute(
+        &mut self,
+        spec: &PersistentAgentSpec,
+        _envelope: &str,
+        _active_session_id: Option<&str>,
+        now_secs: u64,
+    ) -> Result<WakeTurnDelivery> {
+        // Close every item in the current batch as Answered so pairwise pacing advances.
+        if let Some(batch) = self.store.recent_batches(&spec.name, 1)?.first() {
+            for item in self.store.list_items_for_batch(&batch.batch_id)? {
+                drop(self.store.close_item(&spec.name, &item.id, ItemClosure::Answered, "replied", now_secs)?);
+            }
+        }
+        Ok(WakeTurnDelivery {
+            session_id: Some(format!("sess-{}", spec.name)),
+            terminal_address: None,
+            harness: Some("claude".to_owned()),
+            model: Some("sonnet".to_owned()),
+            usage: TurnUsage {
+                input_tokens: 400,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 200,
+                output_tokens: 50,
+                thinking_tokens: 0,
+            },
+            context_tokens: 650,
+            cost_microusd: 10,
+            outcome: TurnOutcome::Success,
+            error_text: None,
+            handoff_captured: None,
+        })
+    }
+}
+
+fn two_agent_config() -> Result<DaemonConfig> {
+    DaemonConfig::parse(
+        r#"
+[harnesses.claude]
+daytime_slots = 2
+nighttime_slots = 2
+
+[persistent_agents.alpha]
+lifecycle = "on_demand"
+sandbox = "agent_workspace"
+
+[persistent_agents.alpha.wake]
+settle_secs = 0
+max_wait_secs = 60
+pairwise_base_secs = 1200
+pairwise_reset_secs = 21600
+
+[persistent_agents.beta]
+lifecycle = "on_demand"
+sandbox = "agent_workspace"
+
+[persistent_agents.beta.wake]
+settle_secs = 0
+max_wait_secs = 60
+pairwise_base_secs = 1200
+pairwise_reset_secs = 21600
+
+[[role_slots]]
+role = "alpha"
+harness = "claude"
+model = "sonnet"
+daytime_slots = 1
+nighttime_slots = 1
+
+[[role_slots]]
+role = "beta"
+harness = "claude"
+model = "sonnet"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+    )
+}
+
+#[test]
+fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses() {
+    // Setup
+    let cfg = two_agent_config().expect("two-agent config");
+    let store = SwarmStore::open_in_memory().expect("store");
+    let specs = sync_persistent_registry(&store, &cfg, 10_000, &TimeZone::UTC).expect("sync");
+    let alpha = &specs[0];
+    let state = InMemorySwarmState::new();
+    let mut router = WakeRouter::new("UTC");
+    let mut exec = PeerEchoExecutor { store: &store };
+
+    let send_from_beta = |key: &str, ts: u64| {
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "alpha".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: key.to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("beta".to_owned()),
+                    peer_role: Some(PeerRole::Persistent),
+                    thread_id: Some("thr-storm".to_owned()),
+                    reply_channel: Some("egregore divine reply thr-storm \"...\"".to_owned()),
+                    title: "Peer ping".to_owned(),
+                    body: "Continuing debate".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: ts,
+                    next_eligible_at: ts,
+                })
+                .expect("enqueue peer"),
+        );
+    };
+
+    // Execute: 1st reply from alpha to beta sets 1200s (20m) backoff.
+    send_from_beta("turn-1", 10_000);
+    let r1 = router.route_agent(&store, alpha, &state, &mut exec, None, 10_000).expect("r1");
+
+    // 2nd message 5m later is held by pairwise pacing until 11_200.
+    send_from_beta("turn-2", 10_300);
+    let r2_held = router.route_agent(&store, alpha, &state, &mut exec, None, 10_300).expect("r2 held");
+
+    // Operator reply on the same thread bypasses pacing immediately.
+    drop(
+        store
+            .enqueue_item(&NewMailboxItem {
+                agent_name: "alpha".to_owned(),
+                source: "divining".to_owned(),
+                dedupe_key: "op-interject".to_owned(),
+                priority: MailboxPriority::Waking,
+                peer_id: Some("xarillian".to_owned()),
+                peer_role: Some(PeerRole::Operator),
+                thread_id: Some("thr-storm".to_owned()),
+                reply_channel: Some("egregore divine reply thr-storm \"...\"".to_owned()),
+                title: "Operator note".to_owned(),
+                body: "Pause this thread".to_owned(),
+                payload_json: "{}".to_owned(),
+                arrived_at: 10_400,
+                next_eligible_at: 10_400,
+            })
+            .expect("enqueue op"),
+    );
+    let r_op = router.route_agent(&store, alpha, &state, &mut exec, None, 10_400).expect("op wake");
+
+    // Once 20m elapses (at 11_200), turn-2 wakes alpha and sets 2400s (40m) backoff.
+    let r2_wake = router.route_agent(&store, alpha, &state, &mut exec, None, 11_200).expect("r2 wake");
+    send_from_beta("turn-3", 12_500);
+    let r3_held = router.route_agent(&store, alpha, &state, &mut exec, None, 12_500).expect("r3 held");
+
+    // Assert
+    assert!(matches!(
+        r1,
+        RouteOutcome::Dispatched { trigger: TriggerKind::Mailbox, outcome: BatchOutcome::Completed, .. }
+    ));
+    assert_eq!(r2_held, RouteOutcome::Held { reason: HoldReason::Paced, retry_at: 11_200 });
+    assert!(matches!(
+        r_op,
+        RouteOutcome::Dispatched { trigger: TriggerKind::Mailbox, outcome: BatchOutcome::Completed, .. }
+    ));
+    assert!(matches!(
+        r2_wake,
+        RouteOutcome::Dispatched { trigger: TriggerKind::Mailbox, outcome: BatchOutcome::Completed, .. }
+    ));
+    assert_eq!(r3_held, RouteOutcome::Held { reason: HoldReason::Paced, retry_at: 13_600 });
+}
+
+struct RealPoolExecutor<'a> {
+    store: &'a SwarmStore,
+    pool: &'a mut WarmWorkerPool,
+    rt: &'a tokio::runtime::Runtime,
+    script: PathBuf,
+    cwd: PathBuf,
+    captured_envelopes: Vec<String>,
+}
+
+impl WakeTurnExecutor for RealPoolExecutor<'_> {
+    fn check_availability(
+        &self,
+        _spec: &PersistentAgentSpec,
+        _runtime_state: &dyn SwarmRuntimeState,
+        _now_secs: u64,
+    ) -> Result<(SlotAvailability, CooldownState)> {
+        Ok((SlotAvailability::Open, CooldownState::Ready))
+    }
+
+    fn execute(
+        &mut self,
+        spec: &PersistentAgentSpec,
+        envelope: &str,
+        _active_session_id: Option<&str>,
+        now_secs: u64,
+    ) -> Result<WakeTurnDelivery> {
+        self.captured_envelopes.push(envelope.to_owned());
+        let spawn = WorkerSpawnConfig {
+            agent_name: spec.name.clone(),
+            harness: HarnessKind::Claude,
+            argv: vec![self.script.display().to_string()],
+            cwd: self.cwd.clone(),
+            env: BTreeMap::new(),
+            idle_ttl_secs: spec.idle_ttl_secs,
+            max_turn_secs: 10,
+            handoff_max_tokens: spec.handoff_max_tokens,
+        };
+        let out = self.rt.block_on(self.pool.run_turn(&spawn, envelope, now_secs))?;
+        if let Some(batch) = self.store.recent_batches(&spec.name, 1)?.first() {
+            for item in self.store.list_items_for_batch(&batch.batch_id)? {
+                drop(self.store.close_item(&spec.name, &item.id, ItemClosure::Answered, "handled", now_secs)?);
+            }
+        }
+        Ok(WakeTurnDelivery {
+            session_id: out.session_id,
+            terminal_address: None,
+            harness: Some("claude".to_owned()),
+            model: Some("sonnet".to_owned()),
+            usage: out.usage,
+            context_tokens: out.context_tokens,
+            cost_microusd: out.cost_microusd,
+            outcome: out.outcome,
+            error_text: out.error_text,
+            handoff_captured: out.handoff_captured,
+        })
+    }
+}
+
+fn write_handoff_fake_worker(dir: &Path) -> Result<PathBuf> {
+    let script = dir.join("fake-handoff-worker.sh");
+    let body = "#!/bin/sh\n\
+        printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-rot-1\"}'\n\
+        while IFS= read -r line; do\n\
+          case \"$line\" in\n\
+            *\"Context budget reached\"*)\n\
+              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"State: watching PR 476; discarded: old lint logs.\",\"total_cost_usd\":0.002,\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}'\n\
+              ;;\n\
+            *)\n\
+              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"Processed wake\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":300000,\"output_tokens\":50}}'\n\
+              ;;\n\
+          esac\n\
+        done\n";
+    write_executable(&script, body)?;
+    Ok(script)
+}
+
+#[test]
+fn warm_worker_pool_and_wake_router_persist_handoff_note_and_deliver_it_after_rotation() {
+    // Setup
+    let dir = std::env::temp_dir().join(format!("egregore-it-handoff-{}", std::process::id()));
+    drop(fs::remove_dir_all(&dir));
+    fs::create_dir_all(&dir).expect("dir");
+    let script = write_handoff_fake_worker(&dir).expect("write script");
+    let cfg = two_agent_config().expect("two-agent config");
+    let store = SwarmStore::open_in_memory().expect("store");
+    let specs = sync_persistent_registry(&store, &cfg, 5_000, &TimeZone::UTC).expect("sync");
+    let alpha = &specs[0];
+    let state = InMemorySwarmState::new();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+    let mut pool = WarmWorkerPool::new();
+    let mut router = WakeRouter::new("UTC");
+    let mut exec = RealPoolExecutor {
+        store: &store,
+        pool: &mut pool,
+        rt: &rt,
+        script,
+        cwd: dir.clone(),
+        captured_envelopes: Vec::new(),
+    };
+
+    for (key, ts) in [("first", 5_000), ("second", 6_000)] {
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "alpha".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: key.to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-rot".to_owned()),
+                    reply_channel: Some("egregore divine reply thr-rot \"...\"".to_owned()),
+                    title: key.to_owned(),
+                    body: format!("Wake {key}"),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: ts,
+                    next_eligible_at: ts,
+                })
+                .expect("enqueue"),
+        );
+    }
+
+    // Execute
+    let out1 = router.route_agent(&store, alpha, &state, &mut exec, None, 5_000).expect("turn 1");
+    let mid_agent = store.get_agent("alpha").expect("agent").expect("present");
+    let out2 = router.route_agent(&store, alpha, &state, &mut exec, None, 6_000).expect("turn 2");
+
+    // Assert
+    assert!(matches!(out1, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
+    assert!(matches!(out2, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
+    assert_eq!(mid_agent.state, PersistentAgentState::Sleeping);
+    assert_eq!(mid_agent.active_session_id, None);
+    assert_eq!(mid_agent.handoff_note.as_deref(), Some("State: watching PR 476; discarded: old lint logs."));
+    assert_eq!(mid_agent.handoff_session_id.as_deref(), Some("sess-rot-1"));
+    assert_eq!(exec.captured_envelopes.len(), 2);
+    assert!(!exec.captured_envelopes[0].contains("--- handoff_note ---"));
+    assert!(exec.captured_envelopes[1].contains("State: watching PR 476; discarded: old lint logs."));
+
+    rt.block_on(pool.shutdown_all());
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_over_uds() {
+    // Setup
+    let dir = temp_socket_dir("persistent-grants");
+    let operator_sock = dir.join("swarm.sock");
+    let ingress_only_sock = dir.join("sensor.swarm.sock");
+    let store = SwarmStore::open_in_memory().expect("store");
+    drop(store.ensure_agent("alpha", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure"));
+    let backend = Arc::new(SwarmStoreBackend::new(store));
+    let handle = SwarmHandle {
+        state: InMemorySwarmState::new(),
+        log_hub: Arc::new(LogHub::new(8)),
+        shutdown: ShutdownSignal::detached(),
+        list_terminals: Arc::new(|| Ok(Vec::new())),
+        on_polling_change: None,
+        send_terminal: None,
+        kill_terminal: None,
+        launch_stop: Arc::new(|_| Ok(None)),
+        now_epoch_secs: Arc::new(|| 500),
+        persistent: Some(backend),
+    };
+    let sensor_identity = AgentSwarmIdentity::persistent(
+        "sensor".to_owned(),
+        SwarmGrants::from_capabilities([SwarmCapability::MailboxIngress]),
+    );
+
+    // Execute
+    let (enq_ok, list_denied, brief_ok, quiet_ok, final_list) = tokio::task::LocalSet::new()
+        .run_until(async {
+            let op_srv = spawn_swarm_uds_server(&operator_sock, handle.clone()).expect("op srv");
+            let sensor_srv =
+                spawn_agent_swarm_uds_server(&ingress_only_sock, handle, sensor_identity).expect("sensor srv");
+
+            let (op_client, op_task) = connect_uds::<sc::swarm_service::Client>(&operator_sock).await.expect("op");
+            let (sensor_client, sensor_task) =
+                connect_uds::<sc::swarm_service::Client>(&ingress_only_sock).await.expect("sensor");
+
+            let enq = rpc_enqueue_mailbox_item(
+                &sensor_client,
+                &RpcMailboxItemRequest {
+                    agent_name: "alpha".to_owned(),
+                    source: "sensor".to_owned(),
+                    dedupe_key: "alert-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("sensor".to_owned()),
+                    peer_role: Some(PeerRole::System),
+                    thread_id: None,
+                    reply_channel: None,
+                    title: "Alert".to_owned(),
+                    body: "Disk at 85%".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 500,
+                },
+            )
+            .await;
+            let list_denied = rpc_list_persistent_agents(&sensor_client).await;
+            let brief_ok = rpc_set_briefing(&op_client, "alpha", "focus", "watch disk", None).await;
+            let quiet_ok = rpc_set_quiet(&op_client, "alpha", "noisy-bot", QuietAction::Mute, "spam").await;
+            let final_list = rpc_list_persistent_agents(&op_client).await.expect("list");
+
+            drop(op_client);
+            drop(sensor_client);
+            op_task.abort();
+            sensor_task.abort();
+            drop(op_task.await);
+            drop(sensor_task.await);
+            op_srv.shutdown().await;
+            sensor_srv.shutdown().await;
+            (enq, list_denied, brief_ok, quiet_ok, final_list)
+        })
+        .await;
+
+    // Assert
+    assert!(matches!(enq_ok, Ok((RpcEnqueueOutcome::Queued, _))));
+    assert!(list_denied.is_err(), "mailbox_ingress-only agent must not read persistent agent list");
+    assert!(brief_ok.is_ok());
+    assert!(quiet_ok.is_ok());
+    assert_eq!(final_list.len(), 1);
+    assert_eq!(final_list[0].queued_waking, 1);
+
+    drop(fs::remove_dir_all(&dir));
+}
