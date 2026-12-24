@@ -296,7 +296,7 @@ impl Parser {
     }
 
     fn script(&mut self, closer: Closer) -> Result<Script, ParseError> {
-        if self.depth == MAX_DEPTH {
+        if self.depth >= MAX_DEPTH {
             return Err(ParseError::NestedTooDeep);
         }
         self.depth += 1;
