@@ -20,7 +20,7 @@ use egregore_harness_adapters::hooks::{
     extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply, format_hook_reply,
     format_tool_failure_note,
 };
-use egregore_harness_adapters::transcript::{quiet_reply, session_start_reply};
+use egregore_harness_adapters::transcript::{antigravity, quiet_reply, session_start_reply};
 use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 use egregore_harness_env::environment::{MENDING_NUDGE, herdr_instructions};
 use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
@@ -238,7 +238,7 @@ fn answer_hook(harness: HarnessKind, args: HookArgs) -> Result<ExitCode> {
     match event {
         HookEvent::Filter => return filter_hook(harness, args.payload),
         HookEvent::Herdr => return print_reply(&herdr_reply(harness, env::var("HC_TERMINAL_ID").ok().as_deref())),
-        HookEvent::Mending => return print_reply(&mending_reply(harness)?),
+        HookEvent::Mending => return mending_hook(harness, args.payload),
         HookEvent::Start
         | HookEvent::Guard
         | HookEvent::Preflight
@@ -294,14 +294,31 @@ fn herdr_reply(harness: HarnessKind, terminal: Option<&str>) -> String {
     session_start_reply(harness, herdr_instructions(harness).trim_end())
 }
 
-/// Answers `mending`.
-fn mending_reply(harness: HarnessKind) -> Result<String> {
-    match harness {
-        HarnessKind::Claude => Ok(format_tool_failure_note(MENDING_NUDGE)),
-        HarnessKind::Antigravity | HarnessKind::Pi => Err(Error::Validation(format!(
-            "the `mending` hook answers Claude Code's failed tool calls, not {harness}'s"
-        ))),
+fn mending_hook(harness: HarnessKind, payload_arg: Option<String>) -> Result<ExitCode> {
+    let payload = parse_payload(&payload_arg.map_or_else(read_stdin, Ok)?)?;
+    print_reply(&mending_reply(harness, &payload)?)
+}
+
+/// Answers `mending`. Claude Code and Egregore's pi package run it only when a tool call failed. agy has no such event,
+/// and it drops what a `PostToolUse` hook says about a call that errored. Its hook therefore runs before each model
+/// call and looks for the failure in the transcript.
+fn mending_reply(harness: HarnessKind, payload: &serde_json::Value) -> Result<String> {
+    Ok(match harness {
+        HarnessKind::Claude => format_tool_failure_note(MENDING_NUDGE),
+        HarnessKind::Pi => MENDING_NUDGE.trim_end().to_owned(),
+        HarnessKind::Antigravity if antigravity::tool_call_failed(payload)? => {
+            session_start_reply(harness, MENDING_NUDGE.trim_end())
+        }
+        HarnessKind::Antigravity => quiet_reply(harness, payload),
+    })
+}
+
+/// Parses a hook's JSON payload. An empty one is an empty object.
+fn parse_payload(raw: &str) -> Result<serde_json::Value> {
+    if raw.trim().is_empty() {
+        return Ok(serde_json::json!({}));
     }
+    serde_json::from_str(raw).map_err(|err| Error::Validation(format!("invalid hook JSON payload: {err}")))
 }
 
 fn read_stdin() -> io::Result<String> {
@@ -325,11 +342,7 @@ fn hook_verdict(
         None => read_stdin()?,
     };
 
-    let payload: serde_json::Value = if raw.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        serde_json::from_str(&raw).map_err(|err| Error::Validation(format!("invalid hook JSON payload: {err}")))?
-    };
+    let payload = parse_payload(&raw)?;
 
     let directory = extract_hook_directory(harness, &payload);
     // Harnesses report the session's current directory, which follows a `cd`, so the project is found above it.
@@ -547,16 +560,26 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_claude_tool_call_brings_up_the_mending_skill() {
+    fn a_failed_tool_call_brings_up_the_mending_skill_in_every_harness() {
+        // Setup
+        let project = Project::new("");
+        project.write("failed.jsonl", r#"{"type":"GENERIC","status":"ERROR","error":"file does not exist"}"#);
+        project.write("passed.jsonl", r#"{"type":"GENERIC","status":"DONE","exit_code":0}"#);
+        let after = |transcript| serde_json::json!({ "transcriptPath": project.root.join(transcript) });
+
         // Execute
-        let [claude, agy, pi] = HarnessKind::ALL.map(mending_reply);
+        let [claude, agy, pi] =
+            HarnessKind::ALL.map(|harness| mending_reply(harness, &after("failed.jsonl")).expect("a reply"));
+        let agy_after_a_pass = mending_reply(HarnessKind::Antigravity, &after("passed.jsonl")).expect("a reply");
 
         // Assert
-        let reply: serde_json::Value = serde_json::from_str(&claude.expect("a reply")).expect("JSON");
-        let output = &reply["hookSpecificOutput"];
-        assert_eq!(output["hookEventName"], "PostToolUseFailure");
-        assert!(output["additionalContext"].as_str().is_some_and(|note| note.contains("`egregore snag`")), "{reply}");
-        assert!(agy.is_err() && pi.is_err(), "neither reports a failed tool call to a hook");
+        let claude: serde_json::Value = serde_json::from_str(&claude).expect("JSON");
+        let agy: serde_json::Value = serde_json::from_str(&agy).expect("JSON");
+        assert_eq!(claude["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure");
+        assert_eq!(claude["hookSpecificOutput"]["additionalContext"], pi);
+        assert_eq!(agy["injectSteps"][0]["systemMessage"]["systemMessage"], pi);
+        assert!(pi.contains("`egregore snag`"), "{pi}");
+        assert_eq!(agy_after_a_pass, "{}");
     }
 
     #[test]

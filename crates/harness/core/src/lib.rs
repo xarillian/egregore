@@ -159,7 +159,7 @@ impl HookEvent {
             },
             Self::Mending => HookSummary {
                 kind: HookKind::Support,
-                when: "A tool call fails, on Claude Code only",
+                when: "A tool call fails",
                 purpose: "Asks the session to record the failure when it is a snag",
             },
         }

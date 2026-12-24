@@ -92,6 +92,7 @@ fn verify_outside_a_project_fails_and_names_the_manifest() {
 
 /// Every event a pi extension handles, and the listed hook that covers it.
 const PI_HANDLERS: &[(&str, &str, &str)] = &[
+    ("crates/egregore/pi/index.ts", "tool_result", "mending"),
     ("crates/harness/adapters/src/pi_heading.ts", "session_start", "pi heading"),
     ("crates/harness/adapters/src/pi_heading.ts", "session_info_changed", "pi heading"),
     ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "session_start", "start"),
@@ -125,7 +126,7 @@ fn typescript_files(dir: &Path) -> io::Result<Vec<(String, String)>> {
 #[test]
 fn every_event_a_pi_extension_handles_belongs_to_a_listed_hook() {
     // Setup
-    let extensions = typescript_files(&Path::new(REPO).join("crates/harness")).expect("pi extensions");
+    let extensions = typescript_files(&Path::new(REPO).join("crates")).expect("pi extensions");
     let listed = listed_hooks().expect("hook list");
 
     // Execute

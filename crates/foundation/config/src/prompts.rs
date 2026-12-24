@@ -246,7 +246,7 @@ pub const PROMPTS: &[Prompt] = &[
     prompt!(
         "crates/harness/env/src/environment/prompts/mending_nudge.md",
         Reader::SessionsWithHook("mending"),
-        "A tool call fails on Claude Code",
+        "A tool call fails",
         "Asks whether the failure is a snag, and to record it when it is"
     ),
     prompt!(

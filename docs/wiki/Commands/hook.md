@@ -44,13 +44,27 @@ Spec and implementation agents run `start`, `guard`, `secrets`, `filter`, and `s
 
 `herdr` and `mending` serve sessions that Egregore did not launch. The operator registers them in the harness's own settings:
 
-- `herdr` runs when a session starts. In a Herdr terminal, which sets `HC_TERMINAL_ID`, it explains how to start, wait for, and clean up sub-agents with `hc`. Anywhere else it adds nothing to the session.
-- `mending` runs on Claude Code's `PostToolUseFailure`. It asks the session to judge whether the failure is a snag under the `mending` skill. Register it for Claude Code only. On agy and pi it exits with an error.
+- `herdr` runs when a session starts. In a Herdr terminal, which sets `HC_TERMINAL_ID`, it explains how to start, wait for, and clean up sub-agents with `hc`, and how to get help with `hc`. Anywhere else it adds nothing to the session.
+- `mending` runs after a tool call fails. It asks the session to judge whether the failure is a snag under the `mending` skill. Each harness needs its own registration:
+  - Claude Code runs it on `PostToolUseFailure`.
+  - agy runs it on `PreInvocation`, before each model call. The hook reads the transcript and answers `{}` unless a tool call has failed since the model last spoke. Several failures in one step get one reminder. agy's `PostToolUse` does not work here, because agy ignores `overwriteResult` when the tool itself returns an error.
+  - pi loads the package in `crates/egregore/pi/`, which adds the reminder to the failed call's result. Add it to `packages` in `~/.pi/agent/settings.json`.
+
+Claude Code's settings:
 
 ```json
 {
 	"SessionStart": [{ "hooks": [{ "type": "command", "command": "egregore hook claude herdr" }] }],
 	"PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "egregore hook claude mending" }] }]
+}
+```
+
+agy's `~/.gemini/config/hooks.json`:
+
+```json
+{
+	"herdr": { "SessionStart": [{ "type": "command", "command": "egregore hook antigravity herdr" }] },
+	"mending": { "PreInvocation": [{ "type": "command", "command": "egregore hook antigravity mending" }] }
 }
 ```
 
