@@ -1,6 +1,6 @@
 The environment is Herdr, a terminal multiplexer. Your ID is `$HC_TERMINAL_ID`.
 
-Herdr is the operator's plane of visibility. Start subagents with `hc` exclusively, so they stay visible to the operator.
+Herdr is the operator's plane of visibility. Start subagents and commands with `hc` exclusively, so they stay visible to the operator.
 
 - Help: `hc --help`
 - List terminals: `hc ls`
