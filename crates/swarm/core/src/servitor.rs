@@ -94,3 +94,36 @@ mod tests {
         assert_eq!(keyed.name, "vcm-123");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+
+    use super::Servitor;
+
+    proptest! {
+        #[test]
+        fn a_servitor_never_gets_a_taken_name(
+            number in any::<u64>(),
+            title in "[a-zA-Z .]{0,30}",
+            collisions in 0_u32..6,
+            others in prop::collection::btree_set("[a-z-]{1,10}", 0..6),
+        ) {
+            // Setup
+            let work_key = format!("#{number}");
+            let base = Servitor::for_work(&work_key, &title, &BTreeSet::new()).name;
+            let mut taken = others;
+            taken.insert(base.clone());
+            taken.extend((2..=collisions + 1).map(|suffix| format!("{base}-{suffix}")));
+
+            // Execute
+            let name = Servitor::for_work(&work_key, &title, &taken).name;
+
+            // Assert
+            prop_assert!(!name.is_empty());
+            prop_assert!(!taken.contains(&name), "{name} is taken");
+        }
+    }
+}

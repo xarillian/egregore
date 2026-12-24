@@ -231,3 +231,42 @@ mod tests {
         assert_eq!(result, "");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::tail;
+
+    fn log_lines() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec("[a-zé][a-zé ]{0,20}", 1..12)
+    }
+
+    proptest! {
+        #[test]
+        fn a_tail_is_the_end_of_the_log_within_the_limit(lines in log_lines(), max_chars in 1_usize..200) {
+            // Setup
+            let log = lines.join("\n");
+
+            // Execute
+            let tail = tail(&log, max_chars);
+
+            // Assert
+            prop_assert!(tail.chars().count() <= max_chars, "{tail:?}");
+            prop_assert!(!tail.is_empty() && log.ends_with(&tail), "{tail:?}");
+        }
+
+        #[test]
+        fn the_stamps_and_colours_github_adds_never_change_the_tail(lines in log_lines(), max_chars in 1_usize..200) {
+            // Setup
+            let decorated: Vec<String> =
+                lines.iter().map(|line| format!("2026-12-08T20:56:22.7490096Z \u{1b}[36;1m{line}\u{1b}[0m")).collect();
+
+            // Execute
+            let tail_of_decorated = tail(&decorated.join("\n"), max_chars);
+
+            // Assert
+            prop_assert_eq!(tail_of_decorated, tail(&lines.join("\n"), max_chars));
+        }
+    }
+}
