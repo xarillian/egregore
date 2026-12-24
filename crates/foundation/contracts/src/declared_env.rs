@@ -330,7 +330,6 @@ pub fn resolve_manifest_path(raw: &str, key: &str, repo_root: Option<&Path>, hom
 pub struct EmbeddedSkillFile {
     pub path: &'static str,
     pub content: &'static str,
-    pub executable: bool,
 }
 
 /// A baseline skill compiled into a caller binary and handed to the environment builder.
