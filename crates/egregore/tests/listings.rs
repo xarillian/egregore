@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Output, Stdio};
 
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -66,6 +66,20 @@ fn the_herdr_hook_prints_instructions_only_in_a_herdr_terminal() {
     assert!(outside.status.success() && inside.status.success());
     assert_eq!(stdout(&outside), "");
     assert!(stdout(&inside).contains("hc run --bg"), "{}", stdout(&inside));
+}
+
+#[test]
+fn the_mending_hook_prints_the_reminder_the_pi_package_adds_to_a_failed_call() {
+    // Setup
+    let mut hook = isolated::egregore(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    hook.args(["hook", "pi", "mending"]).stdin(Stdio::null());
+
+    // Execute
+    let output = hook.output().expect("egregore runs");
+
+    // Assert
+    assert!(output.status.success());
+    assert!(stdout(&output).starts_with("SYSTEM INTERRUPT: A tool call just failed."), "{}", stdout(&output));
 }
 
 #[test]
