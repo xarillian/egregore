@@ -1,7 +1,6 @@
 //! Pattern matching for `.agents/guardrails` and `.agents/protected`.
 
 use std::ffi::OsStr;
-use std::iter;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -56,15 +55,24 @@ fn component_matches(pattern: &OsStr, name: &OsStr) -> bool {
 }
 
 /// Matches `name` against `pattern`, where each `*` stands for any run of characters.
+///
+/// Takes the first place each piece between two stars fits. A later place leaves less of the name for the pieces after
+/// it, so trying one would only cost time.
 fn wildcard_matches(pattern: &str, name: &str) -> bool {
-    let Some((head, tail)) = pattern.split_once('*') else {
+    let Some((head, rest)) = pattern.split_once('*') else {
         return pattern == name;
     };
-    let Some(rest) = name.strip_prefix(head) else {
+    let (pieces, tail) = rest.rsplit_once('*').unwrap_or(("", rest));
+    let Some(mut unmatched) = name.strip_prefix(head).and_then(|name| name.strip_suffix(tail)) else {
         return false;
     };
-    let starts = rest.char_indices().map(|(index, _)| index).chain(iter::once(rest.len()));
-    starts.filter_map(|start| rest.get(start..)).any(|remainder| wildcard_matches(tail, remainder))
+    pieces.split('*').all(|piece| match unmatched.split_once(piece) {
+        Some((_, after)) => {
+            unmatched = after;
+            true
+        }
+        None => false,
+    })
 }
 
 /// Checks that `path` names one file in the checkout, as an approval request must. `is_dir` reports whether a path
@@ -102,6 +110,33 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{covered_paths, covers, listed_patterns, validate_requested_file};
+
+    #[test]
+    fn stars_match_their_pieces_in_order_without_sharing_characters() {
+        // Setup
+        let name = Path::new("abcabc");
+
+        // Execute
+        let matching = ["a*c", "*bc*bc", "a*b*c*", "**", "abc*abc"].map(|pattern| covers(pattern, name));
+        let other = ["a*b", "*c*c*c*", "abca*cabc", "*ca*ab*"].map(|pattern| covers(pattern, name));
+
+        // Assert
+        assert_eq!(matching, [true; 5]);
+        assert_eq!(other, [false; 4]);
+    }
+
+    #[test]
+    fn a_pattern_of_many_stars_is_decided_without_trying_every_split() {
+        // Setup
+        let pattern = format!("{}z", "*a".repeat(40));
+        let name = "a".repeat(200);
+
+        // Execute
+        let covered = covers(&pattern, Path::new(&name));
+
+        // Assert
+        assert!(!covered);
+    }
 
     #[test]
     fn listed_patterns_skips_comments_and_blank_lines() {
