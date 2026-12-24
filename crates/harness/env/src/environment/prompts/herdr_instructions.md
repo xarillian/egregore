@@ -7,3 +7,4 @@ Herdr is the operator's plane of visibility. Start subagents and commands with `
 - Wait: `hc wait --children all`, never `sleep`.
 - Collect: `hc read review`.
 - Clean up what you started: `hc kill review; hc rm review`.
+- Help: `hc --help` lists the commands, `hc <command> --help` gives a command's options, and `hc --skill` prints the manual. To list terminals, run `hc ls`. There is no `hc list`.

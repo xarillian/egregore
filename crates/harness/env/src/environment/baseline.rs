@@ -37,6 +37,7 @@ mod tests {
         for (text, start) in texts.iter().zip(starts) {
             assert!(text.contains("hc send $HC_TERMINAL_ID"), "{text}");
             assert!(text.contains(&format!("/path/to/repo {start}")), "{text}");
+            assert!(text.contains("`hc --help`") && text.contains("`hc ls`"), "{text}");
             assert!(!text.contains("{{"), "{text}");
         }
     }
