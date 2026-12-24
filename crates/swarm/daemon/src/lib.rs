@@ -12,8 +12,8 @@ pub use aeon::{
     prompt_aeon_watch, render_aeon_standing_prompt,
 };
 pub use wake_router::{
-    RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, grants_from_config, spec_from_config,
-    sync_persistent_registry,
+    PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, WakeTurnExecutor,
+    grants_from_config, spec_from_config, sync_persistent_registry,
 };
 
 use egregore_contracts::error::Result;

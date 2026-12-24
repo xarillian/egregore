@@ -39,10 +39,10 @@ pub enum SandboxProfileConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkPolicyConfig {
-    /// Isolates the sandbox from network access with `--unshare-net`.
-    #[default]
+    /// Isolates the sandbox from network access with `--unshare-net` (blocks remote model APIs and host localhost).
     None,
-    /// Shares the host network namespace.
+    /// Shares the host network namespace so harnesses can reach model APIs and local Strata servers.
+    #[default]
     Host,
 }
 
@@ -152,13 +152,13 @@ impl Default for PersistentBudgetConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PersistentAgentFields {
-    /// Execution lifecycle: `resident` (Herdr pane) or `on_demand` (warm daemon-owned stdio worker).
+    /// Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.
     #[serde(default)]
     lifecycle: PersistentLifecycleConfig,
     /// Filesystem isolation profile for the agent process. Defaults to `read_only`.
     #[serde(default)]
     sandbox: SandboxProfileConfig,
-    /// Network namespace policy for sandboxed runs. Defaults to `none`.
+    /// Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.
     #[serde(default)]
     network: NetworkPolicyConfig,
     /// Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.
@@ -248,6 +248,12 @@ impl PersistentAgentConfig {
     /// Returns [`Error::Config`] if any invariant fails.
     pub fn validate(&self) -> Result<()> {
         validate_custom_persistent_name(&self.name)?;
+        if self.lifecycle == PersistentLifecycleConfig::Resident {
+            return Err(Error::Config(format!(
+                "[persistent_agents.{}] lifecycle = \"resident\" is reserved for the built-in [aeon]; configured persistent agents must use lifecycle = \"on_demand\"",
+                self.name
+            )));
+        }
         if self.handoff_warn_tokens >= self.handoff_max_tokens {
             return Err(Error::Config(format!(
                 "[persistent_agents.{}] handoff_warn_tokens ({}) must be less than handoff_max_tokens ({})",
@@ -453,13 +459,17 @@ no_context = true
     fn persistent_agent_validation_rejects_reserved_names_and_inverted_thresholds() {
         // Setup
         let reserved = "[persistent_agents.aeon]\n";
+        let resident = "[persistent_agents.herald]\nlifecycle = \"resident\"\n";
         let inverted = "[persistent_agents.herald]\nhandoff_warn_tokens = 300000\nhandoff_max_tokens = 250000\n";
         let aeon_grants = "[aeon]\nswarm_grants = [\"observe\"]\n";
 
         // Execute / Assert
         assert!(DaemonConfig::parse(reserved).expect_err("reserved").to_string().contains("reserved"));
+        assert!(DaemonConfig::parse(resident).expect_err("resident").to_string().contains("on_demand"));
         assert!(DaemonConfig::parse(inverted).expect_err("inverted").to_string().contains("handoff_warn_tokens"));
         assert!(DaemonConfig::parse(aeon_grants).expect_err("aeon grants").to_string().contains("fixed in code"));
+        let default_net = DaemonConfig::parse("[persistent_agents.herald]\n").expect("default net");
+        assert_eq!(default_net.persistent_agents[0].network, NetworkPolicyConfig::Host);
     }
 
     #[test]

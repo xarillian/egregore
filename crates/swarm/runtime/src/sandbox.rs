@@ -393,7 +393,8 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     for relative in HOME_WRITABLE {
         args.home_mount("--bind-try", &host.home, relative);
     }
-    args.mount("--ro-bind-try", &host.state_dir);
+    args.mount("--ro-bind-try", &host.state_dir.join("environments"));
+    args.mount("--ro-bind-try", &host.state_dir.join("pi"));
     args.mount("--ro-bind-try", &host.broker_socket);
     if let Some(socket) = room.board_socket {
         args.mount("--ro-bind-try", socket);

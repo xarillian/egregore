@@ -248,6 +248,71 @@ impl SwarmStore {
             .map_err(|err| db_err(&err))?;
         Ok(())
     }
+
+    /// Recovers turns interrupted by a daemon crash or restart: closes `running` batches as `failed`,
+    /// releases `in_flight` mailbox items back to `pending` at `now_epoch_secs`, and returns
+    /// `working`/`starting`/`warm_idle`/`attached` agents to `sleeping`.
+    ///
+    /// Returns the number of agent rows reset to `sleeping`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
+    pub fn recover_interrupted_turns(&self, now_epoch_secs: u64) -> Result<usize> {
+        let now = to_i64(now_epoch_secs, "now_epoch_secs")?;
+        self.conn
+            .execute(
+                "UPDATE agent_wake_batches
+                 SET outcome = 'failed',
+                     finished_at = ?1,
+                     error_text = COALESCE(error_text, 'daemon restarted while turn was in progress')
+                 WHERE outcome = 'running'",
+                params![now],
+            )
+            .map_err(|err| db_err(&err))?;
+        self.conn
+            .execute(
+                "UPDATE agent_mailbox
+                 SET status = 'pending',
+                     batch_id = NULL,
+                     next_eligible_at = ?1
+                 WHERE status = 'in_flight'",
+                params![now],
+            )
+            .map_err(|err| db_err(&err))?;
+        let reset = self
+            .conn
+            .execute(
+                "UPDATE persistent_agents
+                 SET state = 'sleeping',
+                     idle_until = NULL,
+                     updated_at = ?1
+                 WHERE state IN ('working', 'starting', 'warm_idle', 'attached')",
+                params![now],
+            )
+            .map_err(|err| db_err(&err))?;
+        Ok(reset)
+    }
+
+    /// Clears `active_session_id` for `name` so the next wake starts a fresh harness session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
+    pub fn clear_active_session(&self, name: &str, updated_at: u64) -> Result<()> {
+        let updated = to_i64(updated_at, "updated_at")?;
+        self.conn
+            .execute(
+                "UPDATE persistent_agents
+                 SET active_session_id = NULL,
+                     last_context_tokens = 0,
+                     updated_at = ?2
+                 WHERE name = ?1",
+                params![name, updated],
+            )
+            .map_err(|err| db_err(&err))?;
+        Ok(())
+    }
 }
 
 type RawAgentRow = (

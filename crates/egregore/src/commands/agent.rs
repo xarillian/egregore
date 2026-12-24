@@ -1,6 +1,7 @@
 //! `egregore agent`: manage persistent agents, durable mailboxes, briefings, quiet lists, manual
 //! wakes, interactive attach, and log tailing over `EGREGORE_SWARM_SOCKET` or `swarm.sock`.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitCode};
@@ -8,9 +9,14 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::xdg::resolve_swarm_socket_path;
+use egregore_contracts::xdg::{
+    BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
+};
 use egregore_contracts::{Error, LogBlock, LogRecord, Result};
-use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole};
+use egregore_factory_rules::persistent::PersistentAgentConfig;
+use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole, SandboxProfile};
+use egregore_swarm_daemon::spec_from_config;
+use egregore_swarm_runtime::sandbox::{PersistentRoom, ResourceLimits, Sandbox, SandboxHost};
 use egregore_swarm_server::{
     PersistentAgentSummary, PersistentSwarmBackend as _, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
     SwarmStoreBackend, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
@@ -22,8 +28,9 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 
 use crate::OutputFormat;
+use crate::persistent_runner::persistent_cwd;
 use crate::rpc::call_if_live;
-use crate::wiring::{now_epoch_secs, resolve_ledger_path};
+use crate::wiring::{load_optional_daemon_config, now_epoch_secs, resolve_ledger_path};
 
 const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -35,6 +42,8 @@ pub(crate) enum AgentAction {
     Status(AgentStatusArgs),
     /// Enqueue a durable mailbox item for a persistent agent.
     Enqueue(AgentEnqueueArgs),
+    /// Close a mailbox item as answered with a logged summary (for non-divining sources).
+    Answer(AgentCloseArgs),
     /// Close a mailbox item as declined with a logged reason.
     Decline(AgentCloseArgs),
     /// Close a mailbox item as abstained with a logged reason.
@@ -190,6 +199,9 @@ pub(crate) struct AgentWakeArgs {
 pub(crate) struct AgentAttachArgs {
     /// Persistent agent name.
     name: String,
+    /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
+    #[arg(long)]
+    config: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -209,6 +221,7 @@ pub(crate) fn handle_agent(action: AgentAction) -> Result<ExitCode> {
         AgentAction::List(args) => handle_list(&args),
         AgentAction::Status(args) => handle_status(&args),
         AgentAction::Enqueue(args) => handle_enqueue(args),
+        AgentAction::Answer(args) => handle_close(args, ItemClosure::Answered),
         AgentAction::Decline(args) => handle_close(args, ItemClosure::Declined),
         AgentAction::Abstain(args) => handle_close(args, ItemClosure::Abstained),
         AgentAction::Brief(args) => handle_brief(args),
@@ -586,6 +599,8 @@ fn handle_wake(args: &AgentWakeArgs) -> Result<ExitCode> {
 
 fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
+    let daemon_cfg = load_optional_daemon_config(args.config.as_deref())?;
+    let agent_cfg = daemon_cfg.as_ref().and_then(|cfg| cfg.persistent_agents.iter().find(|a| a.name == args.name));
     let agent = args.name.clone();
     let prep = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         rpc_prepare_attach(&service, &agent).await
@@ -595,7 +610,7 @@ fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     };
 
-    let resume_result = run_interactive_resume(&prep.harness, &prep.session_id);
+    let resume_result = run_interactive_resume(&args.name, &prep.harness, &prep.session_id, agent_cfg);
     let agent_done = args.name.clone();
     drop(call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         rpc_complete_attach(&service, &agent_done).await
@@ -604,21 +619,86 @@ fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_interactive_resume(harness: &str, session_id: &str) -> Result<()> {
-    if session_id.trim().is_empty() {
-        return Err(Error::Config("agent has no active session ID to resume yet".to_owned()));
-    }
-    let (program, args): (&str, Vec<&str>) = match harness {
-        "claude" | "" => ("claude", vec!["--resume", session_id]),
-        "antigravity" => ("agy", vec!["--resume", session_id]),
-        "pi" => ("pi", vec!["--session", session_id]),
-        other => return Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
-    };
-    let status = Process::new(program).args(args).status()?;
+fn run_interactive_resume(
+    agent_name: &str,
+    harness: &str,
+    session_id: &str,
+    agent_cfg: Option<&PersistentAgentConfig>,
+) -> Result<()> {
+    let sandbox_host = SandboxHost::for_machine()?;
+    let (argv, cwd, env) = build_attach_command(agent_name, harness, session_id, agent_cfg, &sandbox_host)?;
+    let (program, rest) =
+        argv.split_first().ok_or_else(|| Error::Config("interactive attach command is empty".to_owned()))?;
+    let status = Process::new(program).args(rest).current_dir(&cwd).envs(&env).status()?;
     if !status.success() {
         return Err(Error::Config(format!("interactive attach `{program}` exited with {status}")));
     }
     Ok(())
+}
+
+fn build_attach_command(
+    agent_name: &str,
+    harness: &str,
+    session_id: &str,
+    agent_cfg: Option<&PersistentAgentConfig>,
+    sandbox_host: &SandboxHost,
+) -> Result<(Vec<String>, PathBuf, BTreeMap<String, String>)> {
+    if session_id.trim().is_empty() {
+        return Err(Error::Config("agent has no active session ID to resume yet".to_owned()));
+    }
+    let spec = agent_cfg.map(spec_from_config);
+    let sandbox_profile = spec.as_ref().map_or(SandboxProfile::Unsandboxed, |s| s.sandbox);
+    let cwd = if spec.is_some() {
+        persistent_cwd(sandbox_host, agent_name, sandbox_profile)?
+    } else {
+        std::env::current_dir()?
+    };
+    let session_dir = (sandbox_profile == SandboxProfile::AgentWorkspace)
+        .then(|| sandbox_host.state_dir.join("agents").join(agent_name).join("sessions"));
+    let mut harness_argv = match harness {
+        "claude" | "" => vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()],
+        "antigravity" => vec!["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()],
+        "pi" => {
+            let mut cmd = vec!["pi".to_owned()];
+            if let Some(dir) = &session_dir {
+                cmd.extend(["--session-dir".to_owned(), dir.display().to_string()]);
+            }
+            cmd.extend(["--session".to_owned(), session_id.to_owned()]);
+            cmd
+        }
+        other => return Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
+    };
+
+    let board_socket = agent_socket_path(agent_name)?;
+    let swarm_socket = agent_swarm_socket_path(agent_name)?;
+    let mut env = BTreeMap::new();
+    let argv = if let (Some(cfg), Some(spec)) = (agent_cfg, spec.as_ref())
+        && spec.sandbox != SandboxProfile::Unsandboxed
+    {
+        let room = PersistentRoom {
+            agent_name,
+            profile: spec.sandbox,
+            network: spec.network,
+            cwd: &cwd,
+            overlay_source: None,
+            board_socket: Some(&board_socket),
+            swarm_socket: Some(&swarm_socket),
+            env_allowlist: BTreeMap::new(),
+            limits: ResourceLimits {
+                memory_max: cfg.memory_max.clone(),
+                tasks_max: cfg.tasks_max,
+                cpu_quota: cfg.cpu_quota.clone(),
+            },
+        };
+        let mut wrapped = Sandbox::new(sandbox_host.clone()).wrap_persistent(&room)?;
+        wrapped.append(&mut harness_argv);
+        wrapped
+    } else {
+        env.insert(BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
+        env.insert(SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
+        harness_argv
+    };
+    Ok((argv, cwd, env))
 }
 
 fn handle_tail(args: &AgentTailArgs) -> Result<ExitCode> {
@@ -689,7 +769,7 @@ mod tests {
     use egregore_contracts::{LogBlock, LogRecord, LogTone};
     use egregore_swarm_server::PersistentAgentSummary;
 
-    use super::{format_summary_line, matches_agent, parse_until_date, run_interactive_resume};
+    use super::{build_attach_command, format_summary_line, matches_agent, parse_until_date};
 
     #[test]
     fn parse_until_date_accepts_iso_date_at_end_of_utc_day_and_rejects_malformed() {
@@ -734,8 +814,29 @@ mod tests {
 
         // Execute
         let line = format_summary_line(&summary);
-        let empty_resume = run_interactive_resume("claude", "");
-        let bad_harness = run_interactive_resume("unknown", "sess-1");
+        let dir = std::env::temp_dir().join(format!("egregore-attach-test-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let host = egregore_swarm_runtime::sandbox::SandboxHost {
+            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
+            systemd_run: None,
+            home: dir.join("home"),
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        let cfg = egregore_factory_rules::daemon::DaemonConfig::parse(
+            "[persistent_agents.herald]\nsandbox = \"agent_workspace\"\n",
+        )
+        .expect("cfg");
+        let empty_resume = build_attach_command("herald", "claude", "", None, &host);
+        let bad_harness = build_attach_command("herald", "unknown", "sess-1", None, &host);
+        let (pi_argv, pi_cwd, _) =
+            build_attach_command("herald", "pi", "sess-1", Some(&cfg.persistent_agents[0]), &host).expect("pi attach");
 
         // Assert
         assert!(line.contains("herald") && line.contains("queue=2/1") && line.contains("last=completed"), "{line}");
@@ -745,5 +846,14 @@ mod tests {
         assert!(!matches_agent(&block_record, "herald"));
         assert!(empty_resume.is_err());
         assert!(bad_harness.is_err());
+        assert_eq!(pi_argv[0], "/usr/bin/bwrap");
+        assert!(
+            pi_argv
+                .windows(2)
+                .any(|w| w == ["--session-dir", &dir.join("state/agents/herald/sessions").display().to_string()])
+        );
+        assert!(pi_argv.windows(2).any(|w| w == ["--session", "sess-1"]));
+        assert_eq!(pi_cwd, dir.join("state/agents/herald/workspace"));
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

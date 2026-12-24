@@ -58,7 +58,7 @@ use crate::interface::{
 };
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
 use crate::operator_bridge::OperatorBridge;
-use crate::persistent_runner::{ManualWakeQueue, PersistentRunner};
+use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::wiring::{
@@ -302,8 +302,12 @@ fn run_foreground(
     let slots = Live::new(daemon_cfg.clone());
     let (stop_slots, stop_state) = (slots.clone(), runtime_state.clone());
     let manual_wakes = ManualWakeQueue::default();
+    let persistent_pool = PersistentPoolHandle::new()?;
+    let (on_prepare_attach, on_complete_attach) = persistent_pool.attach_hooks();
     let persistent_backend = Arc::new(
-        SwarmStoreBackend::new(SwarmStore::open(&db_path)?).with_wake_hook(manual_wakes.hook(shutdown.clone())),
+        SwarmStoreBackend::new(SwarmStore::open(&db_path)?)
+            .with_wake_hook(manual_wakes.hook(shutdown.clone()))
+            .with_attach_hooks(on_prepare_attach, on_complete_attach),
     );
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
@@ -339,16 +343,17 @@ fn run_foreground(
     };
     let own_egregore = env::current_exe()?;
     let sandbox = sandbox_host(&mut startup, &own_egregore)?;
-    let mut persistent_runner = PersistentRunner::new(sandbox.clone(), manual_wakes)?;
     let builder = MachineBuilder {
         config_path: config_path.map(Path::to_path_buf),
-        sandbox,
+        sandbox: sandbox.clone(),
         aeon_place,
         board_sockets: rpc_host.board_sockets(),
         own_egregore,
     };
     let machine = Live::new(builder.build(&daemon_cfg)?);
     let strata_server = StrataServer::for_machine()?;
+    let mut persistent_runner =
+        PersistentRunner::new(persistent_pool.clone(), sandbox, manual_wakes, strata_server.clone(), shutdown.clone())?;
     let strata = LiveStrata::new(machine.clone(), strata_server.clone());
     let launcher = LiveLauncher::new(strata.clone());
     let live = LiveMachine {
@@ -381,7 +386,8 @@ fn run_foreground(
         ..PassContext::default()
     };
 
-    let keeper = StrataKeeper::new(&strata_server, &strata, &launcher, log);
+    let keeper_launcher = StrataUserLauncher { inner: &launcher, persistent_pool };
+    let keeper = StrataKeeper::new(&strata_server, &strata, &keeper_launcher, log);
     startup.begin("strata", "looking for idle Strata servers")?;
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
@@ -398,6 +404,8 @@ fn run_foreground(
         decision_model: &judge,
     };
     let aeon_store = SwarmStore::open(&db_path)?;
+    // Recover any turns interrupted by a previous daemon crash before evaluating persistent agents.
+    let _recovered: usize = aeon_store.recover_interrupted_turns(now_epoch_secs())?;
     startup.begin("aeon", "summoning aeon")?;
     // Release this machine before the loop, which may replace it.
     {
@@ -431,7 +439,7 @@ fn run_foreground(
         RunMode::Once => {
             let now = now_epoch_secs();
             supervise_aeon(&daemon_cfg, &aeon_store, &deps, &start_dir, &cli_help, now, AeonLaunchPolicy::Strict)?;
-            drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &runtime_state, &launcher, now)?);
+            drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &runtime_state, now)?);
             let once_result = run_once(
                 &daemon_cfg,
                 &projects.handles(),
@@ -442,6 +450,13 @@ fn run_foreground(
                 &context,
             )
             .map(drop);
+            drop(persistent_runner.drain_in_flight(
+                &daemon_cfg,
+                &aeon_store,
+                &specs,
+                &runtime_state,
+                now_epoch_secs,
+            )?);
             persistent_runner.shutdown();
             once_result
         }
@@ -515,6 +530,44 @@ fn run_foreground(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Wraps the host [`egregore_contracts::HarnessLauncher`] for [`StrataKeeper`] so warm and in-flight persistent
+/// workers are counted as active users of their Strata models without altering factory slot counts.
+struct StrataUserLauncher<'a, L> {
+    inner: &'a L,
+    persistent_pool: PersistentPoolHandle,
+}
+
+impl<L: egregore_contracts::HarnessLauncher> egregore_contracts::HarnessLauncher for StrataUserLauncher<'_, L> {
+    fn list_terminals(&self) -> Result<Vec<egregore_contracts::TerminalInfo>> {
+        let mut terminals = self.inner.list_terminals()?;
+        terminals.extend(self.persistent_pool.active_worker_terminals());
+        Ok(terminals)
+    }
+
+    fn launch(&self, spec: &egregore_contracts::AgentLaunchSpec) -> Result<egregore_contracts::LaunchOutcome> {
+        self.inner.launch(spec)
+    }
+
+    fn launch_aeon(&self, spec: &egregore_contracts::AeonLaunchSpec) -> Result<egregore_contracts::LaunchOutcome> {
+        self.inner.launch_aeon(spec)
+    }
+
+    fn send(&self, address: &str, text: &str) -> Result<()> {
+        self.inner.send(address, text)
+    }
+
+    fn kill_and_remove(&self, address: &str) -> Result<()> {
+        self.inner.kill_and_remove(address)
+    }
+
+    fn name_pending_tabs(
+        &self,
+        terminals: &[egregore_contracts::TerminalInfo],
+    ) -> Result<Vec<egregore_contracts::NamedTab>> {
+        self.inner.name_pending_tabs(terminals)
+    }
+}
+
 /// Composite controller that supervises `aeon` and configured persistent agents beside the factory pass loop.
 struct SwarmAeonController<'a, C> {
     factory: C,
@@ -537,14 +590,7 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         {
             drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
         }
-        match self.persistent_runner.tick(
-            &cfg,
-            self.store,
-            self.specs,
-            self.deps.runtime_state,
-            self.deps.launcher,
-            now,
-        ) {
+        match self.persistent_runner.tick(&cfg, self.store, self.specs, self.deps.runtime_state, now) {
             Ok(outcomes) => {
                 for (agent_name, outcome) in outcomes {
                     emit_persistent_outcome(self.structured_log, &agent_name, &outcome, now);

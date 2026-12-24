@@ -2,10 +2,10 @@
 //! timeouts, proactive context-handoff rotation, live event streaming, and interactive attach
 //! pause/resume.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -36,6 +36,7 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 pub struct WorkerSpawnConfig {
     pub agent_name: String,
     pub harness: HarnessKind,
+    pub model: String,
     /// Full command line (optional sandbox wrapper followed by harness stdio command).
     pub argv: Vec<String>,
     pub cwd: PathBuf,
@@ -43,6 +44,38 @@ pub struct WorkerSpawnConfig {
     pub idle_ttl_secs: u64,
     pub max_turn_secs: u64,
     pub handoff_max_tokens: u64,
+}
+
+/// Normalized spawn signature used to detect live config reloads (sandbox, model, prompt, sockets,
+/// or harness changes) while ignoring session-resume flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkerFingerprint {
+    harness: HarnessKind,
+    model: String,
+    argv_without_resume: Vec<String>,
+    cwd: PathBuf,
+    env: BTreeMap<String, String>,
+}
+
+impl WorkerFingerprint {
+    fn from_config(config: &WorkerSpawnConfig) -> Self {
+        let mut normalized = Vec::with_capacity(config.argv.len());
+        let mut iter = config.argv.iter();
+        while let Some(arg) = iter.next() {
+            if matches!(arg.as_str(), "--resume" | "--session") {
+                let _skipped: Option<&String> = iter.next();
+                continue;
+            }
+            normalized.push(arg.clone());
+        }
+        Self {
+            harness: config.harness,
+            model: config.model.clone(),
+            argv_without_resume: normalized,
+            cwd: config.cwd.clone(),
+            env: config.env.clone(),
+        }
+    }
 }
 
 /// Captured handoff note produced right before retiring a session at `handoff_max_tokens`.
@@ -62,6 +95,7 @@ pub struct WorkerTurnOutput {
     pub cost_microusd: u64,
     pub outcome: TurnOutcome,
     pub error_text: Option<String>,
+    pub rate_limit_resets_at: Option<u64>,
     pub handoff_captured: Option<HandoffCapture>,
 }
 
@@ -82,12 +116,112 @@ pub struct WorkerStateSnapshot {
     pub idle_until: Option<u64>,
 }
 
+/// Checked-out worker handle allowing a turn to run without holding the pool lock.
+pub struct CheckedOutWorker {
+    worker: Option<WarmWorker>,
+    stale_to_shutdown: Option<WarmWorker>,
+    events_tx: broadcast::Sender<WorkerLogEvent>,
+}
+
+impl fmt::Debug for CheckedOutWorker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CheckedOutWorker").field("warm", &self.worker.is_some()).finish_non_exhaustive()
+    }
+}
+
+/// Result of running a checked-out worker turn, returned to [`WarmWorkerPool::checkin_worker`].
+pub struct CompletedWorkerTurn {
+    pub output: Result<WorkerTurnOutput>,
+    worker: Option<WarmWorker>,
+}
+
+impl fmt::Debug for CompletedWorkerTurn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompletedWorkerTurn").field("kept_warm", &self.worker.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl CheckedOutWorker {
+    /// Executes one prompt (and an optional handoff turn at `handoff_max_tokens`) without holding the pool lock.
+    pub async fn run_turn(mut self, config: &WorkerSpawnConfig, prompt: &str, now_secs: u64) -> CompletedWorkerTurn {
+        if let Some(stale) = self.stale_to_shutdown.take() {
+            drop(stale.shutdown().await);
+        }
+        let mut worker = match self.worker.take() {
+            Some(existing) => existing,
+            None => match WarmWorker::spawn(config, &self.events_tx).await {
+                Ok(spawned) => spawned,
+                Err(err) => return CompletedWorkerTurn { output: Err(err), worker: None },
+            },
+        };
+        worker.idle_until = None;
+        let raw = match worker.execute_prompt(&config.agent_name, prompt, config.max_turn_secs, &self.events_tx).await {
+            Ok(raw) => raw,
+            Err(err) => {
+                drop(worker.shutdown().await);
+                return CompletedWorkerTurn { output: Err(err), worker: None };
+            }
+        };
+        let context_tokens = raw.context_usage.context_tokens();
+        if context_tokens > 0 {
+            worker.last_context_tokens = context_tokens;
+        }
+        let observed_tokens = worker.last_context_tokens;
+
+        let mut handoff_captured = None;
+        let mut must_hibernate = raw.stream_closed || raw.outcome != TurnOutcome::Success || config.idle_ttl_secs == 0;
+
+        if !raw.stream_closed
+            && raw.outcome == TurnOutcome::Success
+            && config.handoff_max_tokens > 0
+            && observed_tokens >= config.handoff_max_tokens
+        {
+            if let Ok(handoff) = worker
+                .execute_prompt(&config.agent_name, HANDOFF_TURN_PROMPT, config.max_turn_secs, &self.events_tx)
+                .await
+                && handoff.outcome == TurnOutcome::Success
+                && !handoff.final_text.trim().is_empty()
+            {
+                handoff_captured = Some(HandoffCapture {
+                    note: handoff.final_text.trim().to_owned(),
+                    session_id: handoff.session_id.or_else(|| raw.session_id.clone()),
+                });
+            }
+            must_hibernate = true;
+        }
+
+        let kept_worker = if must_hibernate {
+            drop(worker.shutdown().await);
+            None
+        } else {
+            worker.idle_until = Some(now_secs.saturating_add(config.idle_ttl_secs));
+            Some(worker)
+        };
+
+        CompletedWorkerTurn {
+            output: Ok(WorkerTurnOutput {
+                session_id: raw.session_id,
+                final_text: raw.final_text,
+                usage: raw.usage,
+                context_tokens: observed_tokens,
+                cost_microusd: raw.cost_microusd,
+                outcome: raw.outcome,
+                error_text: raw.error_text,
+                rate_limit_resets_at: raw.rate_limit_resets_at,
+                handoff_captured,
+            }),
+            worker: kept_worker,
+        }
+    }
+}
+
 struct WarmWorker {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: Lines<BufReader<ChildStdout>>,
     stderr_drain: JoinHandle<()>,
     codec: Box<dyn StdioCodec>,
+    fingerprint: WorkerFingerprint,
     session_id: Option<String>,
     last_context_tokens: u64,
     idle_until: Option<u64>,
@@ -126,6 +260,7 @@ impl WarmWorker {
             stdout: BufReader::new(stdout).lines(),
             stderr_drain,
             codec,
+            fingerprint: WorkerFingerprint::from_config(config),
             session_id: None,
             last_context_tokens: 0,
             idle_until: None,
@@ -184,9 +319,11 @@ impl WarmWorker {
                     session_id: self.session_id.clone(),
                     final_text: String::new(),
                     usage: TurnUsage::default(),
+                    context_usage: TurnUsage::default(),
                     cost_microusd: 0,
                     outcome: TurnOutcome::Error,
                     error_text: Some(format!("turn exceeded max_turn_secs ({max_turn_secs}s)")),
+                    rate_limit_resets_at: None,
                     stream_closed: true,
                 })
             }
@@ -201,6 +338,7 @@ impl WarmWorker {
         let mut streamed_text = String::new();
         let mut latest_usage = TurnUsage::default();
         let mut saw_rate_limit = None::<String>;
+        let mut rate_limit_resets_at = None::<u64>;
 
         while let Some(line) = self.stdout.next_line().await? {
             let events = self.codec.decode_line(&line);
@@ -216,8 +354,11 @@ impl WarmWorker {
                     WorkerEvent::Usage { usage } => {
                         latest_usage = usage;
                     }
-                    WorkerEvent::RateLimited { detail, .. } => {
+                    WorkerEvent::RateLimited { resets_at, detail } => {
                         saw_rate_limit = Some(detail);
+                        if resets_at.is_some() {
+                            rate_limit_resets_at = resets_at;
+                        }
                     }
                     WorkerEvent::TurnStarted | WorkerEvent::ToolCall { .. } => {}
                     WorkerEvent::TurnCompleted {
@@ -231,7 +372,10 @@ impl WarmWorker {
                         if let Some(id) = session_id {
                             self.session_id = Some(id);
                         }
-                        let effective_usage = if usage.is_empty() { latest_usage } else { usage };
+                        // Total turn usage comes from `result.usage` (cumulative billing across tool calls), while
+                        // current context window size comes from the last per-message assistant usage when present.
+                        let total_usage = if usage.is_empty() { latest_usage } else { usage };
+                        let context_usage = if latest_usage.is_empty() { usage } else { latest_usage };
                         let effective_text = if final_text.is_empty() { streamed_text } else { final_text };
                         let (effective_outcome, effective_error) = match (outcome, saw_rate_limit) {
                             (TurnOutcome::Success, Some(detail)) if effective_text.is_empty() => {
@@ -242,10 +386,12 @@ impl WarmWorker {
                         return Ok(RawTurnResult {
                             session_id: self.session_id.clone(),
                             final_text: effective_text,
-                            usage: effective_usage,
+                            usage: total_usage,
+                            context_usage,
                             cost_microusd,
                             outcome: effective_outcome,
                             error_text: effective_error,
+                            rate_limit_resets_at,
                             stream_closed: false,
                         });
                     }
@@ -257,9 +403,11 @@ impl WarmWorker {
             session_id: self.session_id.clone(),
             final_text: streamed_text,
             usage: latest_usage,
+            context_usage: latest_usage,
             cost_microusd: 0,
             outcome: TurnOutcome::Error,
             error_text: Some("worker closed stdout before completing turn".to_owned()),
+            rate_limit_resets_at,
             stream_closed: true,
         })
     }
@@ -282,16 +430,19 @@ struct RawTurnResult {
     session_id: Option<String>,
     final_text: String,
     usage: TurnUsage,
+    context_usage: TurnUsage,
     cost_microusd: u64,
     outcome: TurnOutcome,
     error_text: Option<String>,
+    rate_limit_resets_at: Option<u64>,
     stream_closed: bool,
 }
 
 /// Pool of warm daemon-owned stdio workers keyed by persistent agent name.
 pub struct WarmWorkerPool {
     workers: HashMap<String, WarmWorker>,
-    attached: HashSet<String>,
+    in_flight: HashMap<String, (HarnessKind, String)>,
+    attached: HashMap<String, Option<i32>>,
     events_tx: broadcast::Sender<WorkerLogEvent>,
 }
 
@@ -299,6 +450,7 @@ impl fmt::Debug for WarmWorkerPool {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WarmWorkerPool")
             .field("active_workers", &self.workers.len())
+            .field("in_flight", &self.in_flight.len())
             .field("attached_agents", &self.attached)
             .finish_non_exhaustive()
     }
@@ -315,7 +467,7 @@ impl WarmWorkerPool {
     #[must_use]
     pub fn new() -> Self {
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
-        Self { workers: HashMap::new(), attached: HashSet::new(), events_tx }
+        Self { workers: HashMap::new(), in_flight: HashMap::new(), attached: HashMap::new(), events_tx }
     }
 
     /// Subscribes to live [`WorkerLogEvent`] frames across all managed workers.
@@ -338,6 +490,78 @@ impl WarmWorkerPool {
         })
     }
 
+    /// Returns `(agent_name, harness, model)` for every live warm or in-flight worker so Strata
+    /// server tending keeps models in use alive.
+    #[must_use]
+    pub fn active_models(&mut self) -> Vec<(String, HarnessKind, String)> {
+        let mut active = Vec::new();
+        for (name, worker) in &mut self.workers {
+            if worker.is_alive() {
+                active.push((name.clone(), worker.fingerprint.harness, worker.fingerprint.model.clone()));
+            }
+        }
+        for (name, (harness, model)) in &self.in_flight {
+            active.push((name.clone(), *harness, model.clone()));
+        }
+        active
+    }
+
+    /// Checks out a worker for `config.agent_name` so the turn can run without holding the pool lock.
+    ///
+    /// Restarts an existing warm worker if its spawn configuration changed (for example after a live
+    /// config reload or day/night slot switch).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the agent is currently attached or already running a turn.
+    pub fn checkout_worker(&mut self, config: &WorkerSpawnConfig) -> Result<CheckedOutWorker> {
+        if self.attached.contains_key(&config.agent_name) {
+            return Err(Error::Validation(format!(
+                "persistent agent `{}` is attached interactively and cannot accept background turns",
+                config.agent_name
+            )));
+        }
+        if self.in_flight.contains_key(&config.agent_name) {
+            return Err(Error::Validation(format!(
+                "persistent agent `{}` already has a turn in flight",
+                config.agent_name
+            )));
+        }
+        let wanted = WorkerFingerprint::from_config(config);
+        let mut reusable = None;
+        let mut stale = None;
+        if let Some(mut existing) = self.workers.remove(&config.agent_name) {
+            if existing.is_alive() && existing.fingerprint == wanted {
+                reusable = Some(existing);
+            } else {
+                stale = Some(existing);
+            }
+        }
+        self.in_flight.insert(config.agent_name.clone(), (config.harness, config.model.clone()));
+        Ok(CheckedOutWorker { worker: reusable, stale_to_shutdown: stale, events_tx: self.events_tx.clone() })
+    }
+
+    /// Returns a completed worker turn to the pool and releases its in-flight mark.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from [`CompletedWorkerTurn::output`] if the turn failed to spawn or read output.
+    pub async fn checkin_worker(
+        &mut self,
+        agent_name: &str,
+        completed: CompletedWorkerTurn,
+    ) -> Result<WorkerTurnOutput> {
+        self.in_flight.remove(agent_name);
+        if let Some(worker) = completed.worker {
+            if self.attached.contains_key(agent_name) {
+                drop(worker.shutdown().await);
+            } else {
+                self.workers.insert(agent_name.to_owned(), worker);
+            }
+        }
+        completed.output
+    }
+
     /// Executes one wake turn for `config.agent_name`, reusing a warm worker when alive and
     /// performing proactive context rotation when `context_tokens >= config.handoff_max_tokens`.
     ///
@@ -351,72 +575,9 @@ impl WarmWorkerPool {
         prompt: &str,
         now_secs: u64,
     ) -> Result<WorkerTurnOutput> {
-        if self.attached.contains(&config.agent_name) {
-            return Err(Error::Validation(format!(
-                "persistent agent `{}` is attached interactively and cannot accept background turns",
-                config.agent_name
-            )));
-        }
-        let is_alive = self.workers.get_mut(&config.agent_name).is_some_and(WarmWorker::is_alive);
-        if !is_alive {
-            if let Some(dead) = self.workers.remove(&config.agent_name) {
-                drop(dead.shutdown().await);
-            }
-            let spawned = WarmWorker::spawn(config, &self.events_tx).await?;
-            self.workers.insert(config.agent_name.clone(), spawned);
-        }
-
-        let Some(worker) = self.workers.get_mut(&config.agent_name) else {
-            return Err(Error::Io(io::Error::other(format!("worker `{}` missing after spawn", config.agent_name))));
-        };
-        worker.idle_until = None;
-        let raw = worker.execute_prompt(&config.agent_name, prompt, config.max_turn_secs, &self.events_tx).await?;
-        let context_tokens = raw.usage.context_tokens();
-        if context_tokens > 0 {
-            worker.last_context_tokens = context_tokens;
-        }
-        let observed_tokens = worker.last_context_tokens;
-
-        let mut handoff_captured = None;
-        let mut must_hibernate = raw.stream_closed || raw.outcome != TurnOutcome::Success || config.idle_ttl_secs == 0;
-
-        if !raw.stream_closed
-            && raw.outcome == TurnOutcome::Success
-            && config.handoff_max_tokens > 0
-            && observed_tokens >= config.handoff_max_tokens
-        {
-            if let Ok(handoff) = worker
-                .execute_prompt(&config.agent_name, HANDOFF_TURN_PROMPT, config.max_turn_secs, &self.events_tx)
-                .await
-                && handoff.outcome == TurnOutcome::Success
-                && !handoff.final_text.trim().is_empty()
-            {
-                handoff_captured = Some(HandoffCapture {
-                    note: handoff.final_text.trim().to_owned(),
-                    session_id: handoff.session_id.or_else(|| raw.session_id.clone()),
-                });
-            }
-            must_hibernate = true;
-        }
-
-        if must_hibernate {
-            if let Some(closing) = self.workers.remove(&config.agent_name) {
-                drop(closing.shutdown().await);
-            }
-        } else if let Some(worker) = self.workers.get_mut(&config.agent_name) {
-            worker.idle_until = Some(now_secs.saturating_add(config.idle_ttl_secs));
-        }
-
-        Ok(WorkerTurnOutput {
-            session_id: raw.session_id,
-            final_text: raw.final_text,
-            usage: raw.usage,
-            context_tokens: observed_tokens,
-            cost_microusd: raw.cost_microusd,
-            outcome: raw.outcome,
-            error_text: raw.error_text,
-            handoff_captured,
-        })
+        let checked_out = self.checkout_worker(config)?;
+        let completed = checked_out.run_turn(config, prompt, now_secs).await;
+        self.checkin_worker(&config.agent_name, completed).await
     }
 
     /// Hibernates every warm worker whose `idle_until` has expired at `now_secs` and returns their names.
@@ -425,7 +586,11 @@ impl WarmWorkerPool {
             .workers
             .iter()
             .filter_map(|(name, worker)| {
-                worker.idle_until.filter(|&deadline| now_secs >= deadline).map(|_| name.clone())
+                (!self.attached.contains_key(name))
+                    .then_some(worker.idle_until)
+                    .flatten()
+                    .filter(|&deadline| now_secs >= deadline)
+                    .map(|_| name.clone())
             })
             .collect();
         for name in &expired {
@@ -443,9 +608,18 @@ impl WarmWorkerPool {
     }
 
     /// Hibernates any warm worker for `agent_name` and marks it attached so background turns wait.
-    pub async fn prepare_attach(&mut self, agent_name: &str) -> Option<String> {
-        self.attached.insert(agent_name.to_owned());
-        self.hibernate(agent_name).await
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if a background turn is currently in flight for `agent_name`.
+    pub async fn prepare_attach(&mut self, agent_name: &str, caller_pid: Option<i32>) -> Result<Option<String>> {
+        if self.in_flight.contains_key(agent_name) {
+            return Err(Error::Validation(format!(
+                "persistent agent `{agent_name}` is currently working; wait for the turn to finish before attaching"
+            )));
+        }
+        self.attached.insert(agent_name.to_owned(), caller_pid);
+        Ok(self.hibernate(agent_name).await)
     }
 
     /// Releases the interactive attach lock for `agent_name`.
@@ -453,10 +627,31 @@ impl WarmWorkerPool {
         self.attached.remove(agent_name);
     }
 
+    /// Releases attach locks whose owning CLI process (`caller_pid`) is no longer alive, returning the
+    /// agent names released.
+    pub fn reap_dead_attaches(&mut self) -> Vec<String> {
+        let dead: Vec<String> = self
+            .attached
+            .iter()
+            .filter_map(|(name, pid)| {
+                let pid = (*pid)?;
+                if pid <= 0 {
+                    return None;
+                }
+                let proc_entry = format!("/proc/{pid}");
+                (!Path::new(&proc_entry).exists()).then(|| name.clone())
+            })
+            .collect();
+        for name in &dead {
+            self.attached.remove(name);
+        }
+        dead
+    }
+
     /// Returns whether `agent_name` is currently locked for interactive attach.
     #[must_use]
     pub fn is_attached(&self, agent_name: &str) -> bool {
-        self.attached.contains(agent_name)
+        self.attached.contains_key(agent_name)
     }
 
     /// Cleanly terminates all warm workers on daemon shutdown.
@@ -516,6 +711,7 @@ mod tests {
         WorkerSpawnConfig {
             agent_name: agent.to_owned(),
             harness: HarnessKind::Claude,
+            model: "sonnet".to_owned(),
             argv: vec![script.display().to_string()],
             cwd: cwd.to_path_buf(),
             env: BTreeMap::new(),
@@ -537,6 +733,7 @@ mod tests {
         // Execute
         let turn1 = pool.run_turn(&cfg, "first wake", 1_000).await.expect("turn 1");
         let turn2 = pool.run_turn(&cfg, "second wake", 1_010).await.expect("turn 2");
+        let active = pool.active_models();
         let still_warm = pool.hibernate_idle(1_050).await;
         let hibernated = pool.hibernate_idle(1_070).await;
 
@@ -545,16 +742,69 @@ mod tests {
         assert_eq!(turn1.session_id.as_deref(), Some("sess-fake-1"));
         assert!(turn1.final_text.starts_with("turn-1-pid-"));
         assert!(turn2.final_text.starts_with("turn-2-pid-"));
-        // Same PID proves warm reuse across turns without respawning.
         let pid1 = turn1.final_text.split("pid-").nth(1).expect("pid1");
         let pid2 = turn2.final_text.split("pid-").nth(1).expect("pid2");
         assert_eq!(pid1, pid2);
+        assert_eq!(active, vec![("herald".to_owned(), HarnessKind::Claude, "sonnet".to_owned())]);
         assert!(still_warm.is_empty());
         assert_eq!(hibernated, vec!["herald".to_owned()]);
         assert!(pool.snapshot("herald").is_none());
         let first_event = rx.try_recv().expect("broadcast event");
         assert_eq!(first_event.agent_name, "herald");
         assert!(matches!(first_event.event, WorkerEvent::SessionStarted { .. }));
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn config_change_restarts_warm_worker_with_new_process() {
+        // Setup
+        let dir = scratch("reload");
+        let script = fake_claude_worker(&dir, 1_000);
+        let cfg1 = spawn_config("herald", &script, &dir, 600, 300_000);
+        let mut cfg2 = cfg1.clone();
+        cfg2.model = "opus".to_owned();
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let turn1 = pool.run_turn(&cfg1, "before reload", 100).await.expect("turn 1");
+        let turn2 = pool.run_turn(&cfg2, "after reload", 110).await.expect("turn 2");
+        pool.shutdown_all().await;
+
+        // Assert
+        let pid1 = turn1.final_text.split("pid-").nth(1).expect("pid1");
+        let pid2 = turn2.final_text.split("pid-").nth(1).expect("pid2");
+        assert_ne!(pid1, pid2, "changing model/config must respawn the warm worker");
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn multi_tool_claude_turn_uses_last_assistant_usage_for_context_and_result_for_totals() {
+        // Setup: 5 assistant calls of 40k context each, result sums to 200k (> handoff_max 150k).
+        let dir = scratch("multi-tool");
+        let script = dir.join("fake-multitool.sh");
+        let body = "#!/bin/sh\n\
+            printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-mt\"}'\n\
+            while IFS= read -r line; do\n\
+              printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\"}],\"usage\":{\"input_tokens\":40000,\"output_tokens\":100}}}'\n\
+              printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}],\"usage\":{\"input_tokens\":42000,\"output_tokens\":120}}}'\n\
+              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-mt\",\"result\":\"done\",\"total_cost_usd\":0.02,\"usage\":{\"input_tokens\":200000,\"output_tokens\":500}}'\n\
+            done\n";
+        write_executable(&script, body).expect("write");
+        let cfg = spawn_config("herald", &script, &dir, 600, 150_000);
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let out = pool.run_turn(&cfg, "multi tool", 500).await.expect("turn");
+        let still_warm = pool.snapshot("herald").is_some();
+        pool.shutdown_all().await;
+
+        // Assert
+        assert_eq!(out.context_tokens, 42_120, "context window reflects last assistant call, not summed result");
+        assert_eq!(out.usage.input_tokens, 200_000, "batch totals keep cumulative result usage");
+        assert!(out.handoff_captured.is_none(), "must not prematurely rotate below real context cap");
+        assert!(still_warm);
 
         drop(fs::remove_dir_all(&dir));
     }
@@ -583,7 +833,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_attach_hibernates_and_blocks_turns_until_complete_attach() {
+    async fn prepare_attach_hibernates_blocks_turns_and_reaps_dead_attach_pids() {
         // Setup
         let dir = scratch("attach");
         let script = fake_claude_worker(&dir, 500);
@@ -593,17 +843,18 @@ mod tests {
 
         // Execute
         let before_attach = pool.is_attached("herald");
-        let session = pool.prepare_attach("herald").await;
+        let session = pool.prepare_attach("herald", Some(i32::MAX)).await.expect("prepare");
         let during_attach = pool.is_attached("herald");
         let blocked = pool.run_turn(&cfg, "while attached", 110).await;
-        pool.complete_attach("herald");
-        let after_attach = pool.is_attached("herald");
+        let reaped = pool.reap_dead_attaches();
+        let after_reap = pool.is_attached("herald");
         let resumed = pool.run_turn(&cfg, "after detach", 120).await.expect("after detach");
 
         // Assert
         assert!(!before_attach);
         assert!(during_attach);
-        assert!(!after_attach);
+        assert_eq!(reaped, vec!["herald".to_owned()]);
+        assert!(!after_reap);
         assert_eq!(session.as_deref(), Some("sess-fake-1"));
         assert!(blocked.is_err());
         assert_eq!(resumed.outcome, TurnOutcome::Success);

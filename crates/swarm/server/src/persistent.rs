@@ -67,6 +67,12 @@ pub enum QuietAction {
 /// Callback invoked when `triggerWake` requests an immediate manual wake.
 pub type WakeTriggerHook = Arc<dyn Fn(&str, &str) -> Result<()> + Send + Sync>;
 
+/// Callback invoked when `prepareAttach` requests hibernating any warm worker and taking the attach lock.
+pub type PrepareAttachHook = Arc<dyn Fn(&str, Option<i32>) -> Result<()> + Send + Sync>;
+
+/// Callback invoked when `completeAttach` releases the attach lock.
+pub type CompleteAttachHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+
 /// Thread-safe backend serving `MailboxIngress` and `PersistentAgentControl` RPC calls.
 pub trait PersistentSwarmBackend: Send + Sync {
     /// Enqueues a mailbox item for a registered persistent agent.
@@ -143,8 +149,8 @@ pub trait PersistentSwarmBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if the agent does not exist or has no resumable session.
-    fn prepare_attach(&self, agent: &str, now_epoch_secs: u64) -> Result<AttachPreparation>;
+    /// Returns [`Error::Validation`] if the agent does not exist or is currently working.
+    fn prepare_attach(&self, agent: &str, caller_pid: Option<i32>, now_epoch_secs: u64) -> Result<AttachPreparation>;
 
     /// Restores an attached agent to `sleeping` so automated wake delivery resumes.
     ///
@@ -158,6 +164,8 @@ pub trait PersistentSwarmBackend: Send + Sync {
 pub struct SwarmStoreBackend {
     store: Mutex<SwarmStore>,
     on_trigger_wake: Option<WakeTriggerHook>,
+    on_prepare_attach: Option<PrepareAttachHook>,
+    on_complete_attach: Option<CompleteAttachHook>,
 }
 
 impl fmt::Debug for SwarmStoreBackend {
@@ -170,13 +178,21 @@ impl SwarmStoreBackend {
     /// Wraps `store` as a thread-safe persistent-agent backend.
     #[must_use]
     pub fn new(store: SwarmStore) -> Self {
-        Self { store: Mutex::new(store), on_trigger_wake: None }
+        Self { store: Mutex::new(store), on_trigger_wake: None, on_prepare_attach: None, on_complete_attach: None }
     }
 
     /// Attaches a hook invoked whenever `triggerWake` is called.
     #[must_use]
     pub fn with_wake_hook(mut self, hook: WakeTriggerHook) -> Self {
         self.on_trigger_wake = Some(hook);
+        self
+    }
+
+    /// Attaches hooks that hibernate warm workers and manage attach locks in the runtime worker pool.
+    #[must_use]
+    pub fn with_attach_hooks(mut self, on_prepare: PrepareAttachHook, on_complete: CompleteAttachHook) -> Self {
+        self.on_prepare_attach = Some(on_prepare);
+        self.on_complete_attach = Some(on_complete);
         self
     }
 
@@ -305,12 +321,30 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
         Ok(())
     }
 
-    fn prepare_attach(&self, agent: &str, now_epoch_secs: u64) -> Result<AttachPreparation> {
+    fn prepare_attach(&self, agent: &str, caller_pid: Option<i32>, now_epoch_secs: u64) -> Result<AttachPreparation> {
+        {
+            let store = self.lock()?;
+            let row = store
+                .get_agent(agent)?
+                .ok_or_else(|| Error::Validation(format!("persistent agent `{agent}` not found")))?;
+            if row.state == PersistentAgentState::Working {
+                return Err(Error::Validation(format!(
+                    "persistent agent `{agent}` is currently working; wait for the turn to finish before attaching"
+                )));
+            }
+        }
+        // Hibernate any live warm worker and lock the pool before marking the store row attached.
+        if let Some(hook) = &self.on_prepare_attach {
+            hook(agent, caller_pid)?;
+        }
         let store = self.lock()?;
         let row = store
             .get_agent(agent)?
             .ok_or_else(|| Error::Validation(format!("persistent agent `{agent}` not found")))?;
         if row.state == PersistentAgentState::Working {
+            if let Some(release) = &self.on_complete_attach {
+                drop(release(agent));
+            }
             return Err(Error::Validation(format!(
                 "persistent agent `{agent}` is currently working; wait for the turn to finish before attaching"
             )));
@@ -324,6 +358,9 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
     }
 
     fn complete_attach(&self, agent: &str, now_epoch_secs: u64) -> Result<()> {
+        if let Some(hook) = &self.on_complete_attach {
+            hook(agent)?;
+        }
         let store = self.lock()?;
         require_known_agent(&store, agent)?;
         store.set_agent_state(agent, PersistentAgentState::Sleeping, None, now_epoch_secs)

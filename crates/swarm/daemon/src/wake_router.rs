@@ -139,7 +139,35 @@ pub struct WakeTurnDelivery {
     pub cost_microusd: u64,
     pub outcome: TurnOutcome,
     pub error_text: Option<String>,
+    pub rate_limit_resets_at: Option<u64>,
     pub handoff_captured: Option<HandoffCapture>,
+}
+
+/// Claimed wake batch ready for background execution and later settlement via [`WakeRouter::settle_prepared`].
+#[derive(Debug, Clone)]
+pub struct PreparedWake {
+    pub batch_id: String,
+    pub fired_at: u64,
+    pub plan: WakePlan,
+    pub agent: egregore_swarm_core::PersistentAgentRecord,
+    pub envelope: String,
+    pub resumed_session_id: Option<String>,
+}
+
+/// Timestamps passed to [`WakeRouter::settle_prepared`] so callers cannot swap `now_secs` and
+/// `default_cooldown_end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettleTiming {
+    pub now_secs: u64,
+    pub default_cooldown_end: u64,
+}
+
+/// Result of evaluating and claiming one persistent agent without running the turn yet.
+#[derive(Debug, Clone)]
+pub enum PrepareOutcome {
+    Slept { next_check_at: Option<u64> },
+    Held { reason: HoldReason, retry_at: u64 },
+    Ready(Box<PreparedWake>),
 }
 
 /// Execution port translating a rendered `[egregore-wake]` envelope into a worker or pane turn.
@@ -218,20 +246,30 @@ impl WakeRouter {
         store.expire_stale_pending_items(cutoff, now_secs)
     }
 
-    /// Evaluates one persistent agent and dispatches a wake turn when [`WakeEvaluator`] emits [`WakeDecision::Wake`].
+    /// Recovers turns interrupted by a previous daemon crash or restart.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if updating SQLite fails.
+    pub fn recover_interrupted_turns(&self, store: &SwarmStore, now_secs: u64) -> Result<usize> {
+        store.recover_interrupted_turns(now_secs)
+    }
+
+    /// Evaluates one persistent agent, claims its batch and items when ready, advances any due
+    /// schedule cursor, and returns a [`PreparedWake`] for synchronous or asynchronous execution.
     ///
     /// # Errors
     ///
     /// Returns an error if reading or updating `store` fails.
-    pub fn route_agent(
+    pub fn prepare_agent(
         &mut self,
         store: &SwarmStore,
         spec: &PersistentAgentSpec,
-        runtime_state: &dyn SwarmRuntimeState,
-        executor: &mut dyn WakeTurnExecutor,
+        availability: (SlotAvailability, CooldownState),
+        chosen_harness: Option<&str>,
         manual_wake: Option<&ManualWakeRequest>,
         now_secs: u64,
-    ) -> Result<RouteOutcome> {
+    ) -> Result<PrepareOutcome> {
         let agent = store.ensure_agent(&spec.name, spec.lifecycle, now_secs)?;
         let pending_items = store.list_pending_items(&spec.name)?;
         let schedule = store.get_schedule(&spec.name)?;
@@ -241,7 +279,7 @@ impl WakeRouter {
             store.list_quiet_peers(&spec.name)?.into_iter().map(|q| q.peer_id).collect();
         let recent_batches = store.recent_batches(&spec.name, 1)?;
         let latest_batch = recent_batches.first();
-        let (slot_availability, cooldown_state) = executor.check_availability(spec, runtime_state, now_secs)?;
+        let (slot_availability, cooldown_state) = availability;
         let budget_usage = load_budget_usage(store, &agent.name, agent.refused_wakes_today, now_secs)?;
 
         let ctx = AgentWakeContext {
@@ -263,7 +301,7 @@ impl WakeRouter {
         match WakeEvaluator::evaluate(&ctx) {
             WakeDecision::Sleep { next_check_at } => {
                 self.last_refusal.remove(&spec.name);
-                Ok(RouteOutcome::Slept { next_check_at })
+                Ok(PrepareOutcome::Slept { next_check_at })
             }
             WakeDecision::Hold { reason, retry_at } => {
                 if reason.is_refusal() {
@@ -274,11 +312,11 @@ impl WakeRouter {
                         self.last_refusal.insert(spec.name.clone(), window);
                     }
                 }
-                Ok(RouteOutcome::Held { reason, retry_at })
+                Ok(PrepareOutcome::Held { reason, retry_at })
             }
             WakeDecision::Wake(plan) => {
                 self.last_refusal.remove(&spec.name);
-                let (batch_id, outcome) = self.dispatch_plan(
+                let prepared = self.claim_plan(
                     DispatchContext {
                         store,
                         spec,
@@ -288,18 +326,90 @@ impl WakeRouter {
                         schedule: schedule.as_ref(),
                         now_secs,
                     },
-                    executor,
+                    chosen_harness,
                 )?;
-                Ok(RouteOutcome::Dispatched { batch_id, trigger: plan.trigger, outcome })
+                Ok(PrepareOutcome::Ready(Box::new(prepared)))
             }
         }
     }
 
-    fn dispatch_plan(
+    /// Settles a previously prepared wake after its turn finishes, updating batch metrics, pacing,
+    /// cooldowns, and session state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if updating `store` or `runtime_state` fails.
+    pub fn settle_prepared(
         &self,
-        ctx: DispatchContext<'_>,
+        store: &SwarmStore,
+        spec: &PersistentAgentSpec,
+        prepared: &PreparedWake,
+        delivery: &WakeTurnDelivery,
+        runtime_state: &dyn SwarmRuntimeState,
+        timing: SettleTiming,
+    ) -> Result<RouteOutcome> {
+        let batch_outcome = settle_batch(store, spec, prepared, delivery, runtime_state, timing)?;
+        Ok(RouteOutcome::Dispatched {
+            batch_id: prepared.batch_id.clone(),
+            trigger: prepared.plan.trigger,
+            outcome: batch_outcome,
+        })
+    }
+
+    /// Evaluates one persistent agent and dispatches a wake turn synchronously when [`WakeEvaluator`] emits
+    /// [`WakeDecision::Wake`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading or updating `store` fails.
+    pub fn route_agent(
+        &mut self,
+        store: &SwarmStore,
+        spec: &PersistentAgentSpec,
+        runtime_state: &dyn SwarmRuntimeState,
         executor: &mut dyn WakeTurnExecutor,
-    ) -> Result<(String, BatchOutcome)> {
+        manual_wake: Option<&ManualWakeRequest>,
+        now_secs: u64,
+    ) -> Result<RouteOutcome> {
+        let availability = executor.check_availability(spec, runtime_state, now_secs)?;
+        match self.prepare_agent(store, spec, availability, None, manual_wake, now_secs)? {
+            PrepareOutcome::Slept { next_check_at } => Ok(RouteOutcome::Slept { next_check_at }),
+            PrepareOutcome::Held { reason, retry_at } => Ok(RouteOutcome::Held { reason, retry_at }),
+            PrepareOutcome::Ready(prepared) => {
+                let delivery = match executor.execute(
+                    spec,
+                    &prepared.envelope,
+                    prepared.resumed_session_id.as_deref(),
+                    now_secs,
+                ) {
+                    Ok(delivery) => delivery,
+                    Err(err) => WakeTurnDelivery {
+                        session_id: prepared.agent.active_session_id.clone(),
+                        terminal_address: prepared.agent.terminal_address.clone(),
+                        harness: prepared.agent.session_harness.clone(),
+                        model: prepared.agent.session_model.clone(),
+                        usage: TurnUsage::default(),
+                        context_tokens: prepared.agent.last_context_tokens,
+                        cost_microusd: 0,
+                        outcome: TurnOutcome::Error,
+                        error_text: Some(err.to_string()),
+                        rate_limit_resets_at: None,
+                        handoff_captured: None,
+                    },
+                };
+                self.settle_prepared(
+                    store,
+                    spec,
+                    &prepared,
+                    &delivery,
+                    runtime_state,
+                    SettleTiming { now_secs, default_cooldown_end: now_secs.saturating_add(BASE_RETRY_DELAY_SECS) },
+                )
+            }
+        }
+    }
+
+    fn claim_plan(&self, ctx: DispatchContext<'_>, chosen_harness: Option<&str>) -> Result<PreparedWake> {
         let DispatchContext { store, spec, agent, plan, budget_usage, schedule, now_secs } = ctx;
         let batch = store.start_batch(&NewWakeBatch {
             agent_name: spec.name.clone(),
@@ -312,10 +422,33 @@ impl WakeRouter {
         if !item_ids.is_empty() {
             let _claimed: usize = store.claim_items_for_batch(&item_ids, &batch.batch_id)?;
         }
+        // Advance the schedule cursor when the schedule fires so a failed run retries under the retry policy
+        // rather than re-triggering `Schedule` on every daemon pass.
+        if plan.trigger == TriggerKind::Schedule
+            && let Some(sched_spec) = &spec.schedule
+        {
+            let launched_at = schedule.map_or(now_secs, |s| s.launched_at);
+            let last_boundary = schedule.map_or(0, |s| s.last_boundary.saturating_add(1));
+            let next_due_at = sched_spec.next_due_at(now_secs, now_secs, &self.tz);
+            store.upsert_schedule(&AgentScheduleState {
+                agent_name: spec.name.clone(),
+                launched_at,
+                last_fired_at: Some(now_secs),
+                last_boundary,
+                next_due_at,
+            })?;
+        }
         store.set_agent_state(&spec.name, PersistentAgentState::Working, Some(now_secs), now_secs)?;
 
         let briefings = store.list_active_briefings(&spec.name, now_secs)?;
-        let starting_fresh = agent.active_session_id.is_none() || agent.last_context_tokens >= spec.handoff_max_tokens;
+        let ephemeral_hibernated =
+            spec.sandbox == SandboxProfile::ReadOnly && agent.state != PersistentAgentState::WarmIdle;
+        let harness_changed =
+            chosen_harness.is_some_and(|h| agent.session_harness.as_deref().is_some_and(|prev| prev != h));
+        let starting_fresh = agent.active_session_id.is_none()
+            || agent.last_context_tokens >= spec.handoff_max_tokens
+            || ephemeral_hibernated
+            || harness_changed;
         let handoff_note = if starting_fresh { agent.handoff_note.as_deref() } else { None };
         let envelope = WakeEnvelope {
             agent_name: &spec.name,
@@ -332,52 +465,30 @@ impl WakeRouter {
         }
         .render();
 
-        let active_session = if starting_fresh { None } else { agent.active_session_id.as_deref() };
-        let delivery = match executor.execute(spec, &envelope, active_session, now_secs) {
-            Ok(delivery) => delivery,
-            Err(err) => WakeTurnDelivery {
-                session_id: agent.active_session_id.clone(),
-                terminal_address: agent.terminal_address.clone(),
-                harness: agent.session_harness.clone(),
-                model: agent.session_model.clone(),
-                usage: TurnUsage::default(),
-                context_tokens: agent.last_context_tokens,
-                cost_microusd: 0,
-                outcome: TurnOutcome::Error,
-                error_text: Some(err.to_string()),
-                handoff_captured: None,
-            },
-        };
-
-        let batch_outcome = settle_batch(store, spec, agent, plan, &batch.batch_id, &delivery, now_secs)?;
-        if plan.trigger == TriggerKind::Schedule
-            && matches!(batch_outcome, BatchOutcome::Completed | BatchOutcome::Silent)
-            && let Some(sched_spec) = &spec.schedule
-        {
-            let launched_at = schedule.map_or(now_secs, |s| s.launched_at);
-            let last_boundary = schedule.map_or(0, |s| s.last_boundary.saturating_add(1));
-            let next_due_at = sched_spec.next_due_at(now_secs, now_secs, &self.tz);
-            store.upsert_schedule(&AgentScheduleState {
-                agent_name: spec.name.clone(),
-                launched_at,
-                last_fired_at: Some(now_secs),
-                last_boundary,
-                next_due_at,
-            })?;
-        }
-        Ok((batch.batch_id, batch_outcome))
+        let resumed_session_id = if starting_fresh { None } else { agent.active_session_id.clone() };
+        Ok(PreparedWake {
+            batch_id: batch.batch_id,
+            fired_at: now_secs,
+            plan: plan.clone(),
+            agent: agent.clone(),
+            envelope,
+            resumed_session_id,
+        })
     }
 }
 
 fn settle_batch(
     store: &SwarmStore,
     spec: &PersistentAgentSpec,
-    agent: &egregore_swarm_core::PersistentAgentRecord,
-    plan: &WakePlan,
-    batch_id: &str,
+    prepared: &PreparedWake,
     delivery: &WakeTurnDelivery,
-    now_secs: u64,
+    runtime_state: &dyn SwarmRuntimeState,
+    timing: SettleTiming,
 ) -> Result<BatchOutcome> {
+    let SettleTiming { now_secs, default_cooldown_end } = timing;
+    let batch_id = prepared.batch_id.as_str();
+    let plan = &prepared.plan;
+    let agent = &prepared.agent;
     let items = store.list_items_for_batch(batch_id)?;
     let mut answered = 0_u32;
     let mut declined = 0_u32;
@@ -420,12 +531,17 @@ fn settle_batch(
             (BatchOutcome::Failed, untouched)
         }
         TurnOutcome::RateLimited => {
-            let retry_delay = retry_backoff_secs(plan.retry_attempt);
-            let untouched = store.release_untouched_batch_items(
-                batch_id,
-                now_secs.saturating_add(retry_delay),
-                ReofferCountUpdate::Keep,
-            )?;
+            let cooldown_until =
+                delivery.rate_limit_resets_at.filter(|&until| until > now_secs).unwrap_or(default_cooldown_end);
+            if let Some(harness) = delivery.harness.as_deref() {
+                if harness == "claude" || delivery.model.as_deref().is_none_or(str::is_empty) {
+                    runtime_state.set_harness_cooldown(harness, cooldown_until)?;
+                } else if let Some(model) = delivery.model.as_deref() {
+                    runtime_state.set_model_cooldown(harness, model, cooldown_until)?;
+                }
+            }
+            let retry_at = now_secs.saturating_add(retry_backoff_secs(plan.retry_attempt)).max(cooldown_until);
+            let untouched = store.release_untouched_batch_items(batch_id, retry_at, ReofferCountUpdate::Keep)?;
             (BatchOutcome::RateLimited, untouched)
         }
     };
@@ -499,7 +615,14 @@ fn settle_batch(
                 )?;
             }
         }
-        TurnOutcome::Error | TurnOutcome::RateLimited => {
+        TurnOutcome::Error => {
+            // Drop a broken session ID after a failed resume so retries start cleanly instead of failing forever.
+            if prepared.resumed_session_id.is_some() {
+                store.clear_active_session(&spec.name, now_secs)?;
+            }
+            let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
+        }
+        TurnOutcome::RateLimited => {
             let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
         }
     }
@@ -621,6 +744,7 @@ mod tests {
                 cost_microusd: 50,
                 outcome: TurnOutcome::Success,
                 error_text: None,
+                rate_limit_resets_at: None,
                 handoff_captured: self.handoff.take(),
             })
         }
@@ -820,7 +944,7 @@ nighttime_slots = 1
         assert_eq!(after_handoff.handoff_note.as_deref(), Some("Open: review queue; discarded: old CI logs."));
         assert_eq!(after_handoff.handoff_session_id.as_deref(), Some("sess-1"));
         assert_eq!(exec.seen_sessions, vec![None, None]);
-        assert!(exec.seen_envelopes[1].contains("--- handoff_note ---"));
+        assert!(exec.seen_envelopes[1].contains("<<<HANDOFF:"));
         assert!(exec.seen_envelopes[1].contains("Open: review queue; discarded: old CI logs."));
     }
 
@@ -980,5 +1104,83 @@ nighttime_slots = 1
         assert_eq!(exec.seen_sessions.last().and_then(|s| s.as_deref()), Some("sess-1"));
         let usage = super::load_budget_usage(&store, "herald", 0, day_two + 120).expect("budget usage");
         assert_eq!(usage.wakes_today, 2, "only wakes since UTC midnight count toward wakes_today");
+    }
+
+    #[test]
+    fn interrupted_turn_recovery_failed_schedule_backoff_and_rate_limit_cooldown_work() {
+        // Setup
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+
+[persistent_agents.herald]
+lifecycle = "on_demand"
+sandbox = "agent_workspace"
+idle_ttl_secs = 300
+
+[persistent_agents.herald.schedule]
+every_minutes = 60
+
+[[role_slots]]
+role = "herald"
+harness = "claude"
+model = "sonnet"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+        )
+        .expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        let mut router = WakeRouter::new("UTC");
+
+        // Execute 1: prepare a scheduled wake (at 1000 + 3600 = 4600), simulate crash before settlement, recover.
+        let prep = router
+            .prepare_agent(&store, spec, (SlotAvailability::Open, CooldownState::Ready), Some("claude"), None, 4_600)
+            .expect("prep");
+        let super::PrepareOutcome::Ready(prepared) = prep else {
+            panic!("expected schedule ready");
+        };
+        let sched_after_fire = store.get_schedule("herald").expect("sched").expect("present");
+        assert_eq!(sched_after_fire.next_due_at, Some(8_200), "schedule cursor advances immediately on fire");
+
+        let recovered = router.recover_interrupted_turns(&store, 4_650).expect("recover");
+        let agent_after_recover = store.get_agent("herald").expect("agent").expect("present");
+        assert_eq!(recovered, 1);
+        assert_eq!(agent_after_recover.state, PersistentAgentState::Sleeping);
+
+        // Execute 2: settle a rate-limited turn with resets_at = 9_000 and verify claude enters harness cooldown.
+        let rate_limited_delivery = WakeTurnDelivery {
+            session_id: Some("sess-1".to_owned()),
+            terminal_address: None,
+            harness: Some("claude".to_owned()),
+            model: Some("sonnet".to_owned()),
+            usage: TurnUsage::default(),
+            context_tokens: 0,
+            cost_microusd: 0,
+            outcome: TurnOutcome::RateLimited,
+            error_text: Some("five_hour limit".to_owned()),
+            rate_limit_resets_at: Some(9_000),
+            handoff_captured: None,
+        };
+        let outcome = router
+            .settle_prepared(
+                &store,
+                spec,
+                &prepared,
+                &rate_limited_delivery,
+                &state,
+                super::SettleTiming { now_secs: 4_700, default_cooldown_end: 5_000 },
+            )
+            .expect("settle");
+
+        // Assert
+        assert!(matches!(outcome, RouteOutcome::Dispatched { outcome: BatchOutcome::RateLimited, .. }));
+        assert!(state.is_harness_in_cooldown("claude", 4_750).expect("cooling"));
+        assert!(!state.is_harness_in_cooldown("claude", 9_001).expect("cleared after reset"));
     }
 }

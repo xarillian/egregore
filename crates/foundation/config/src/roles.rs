@@ -213,6 +213,15 @@ fn or_default(value: Option<&str>, default: &str) -> String {
     value.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(default).to_owned()
 }
 
+/// One resolved launch candidate for a configured `[persistent_agents.<name>]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistentModelCandidate {
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub mode: Option<String>,
+}
+
 impl DaemonConfig {
     /// Returns `role`'s pool in config order: its `[[role_slots]]` entries, or one implicit entry per
     /// `[harnesses.<name>]` table when it has none.
@@ -235,26 +244,56 @@ impl DaemonConfig {
 
     /// Returns the configured launch candidates for a custom persistent agent `name` open at `hour`, falling back to
     /// the configured `[harnesses.<name>]` defaults when no `[[role_slots]]` entry names `name`.
+    ///
+    /// Effort precedence is `[[role_slots]].effort`, then `[persistent_agents.<name>].effort`, then the harness's
+    /// `default_effort`.
     #[must_use]
-    pub fn persistent_candidates(&self, name: &str, hour: u8) -> Vec<AeonModelCandidate> {
-        if !self.persistent_agents.iter().any(|agent| agent.name == name) {
+    pub fn persistent_candidates(&self, name: &str, hour: u8) -> Vec<PersistentModelCandidate> {
+        let Some(agent) = self.persistent_agents.iter().find(|agent| agent.name == name) else {
             return Vec::new();
-        }
-        let pool = self.role_pool(&Role::Persistent(name.to_owned()));
-        if !pool.is_empty() {
-            return pool
-                .iter()
-                .filter(|entry| entry.slot_limit(self.schedule, hour) > 0)
-                .map(PoolEntry::aeon_candidate)
+        };
+        let agent_effort = agent.effort.trim();
+        let role = Role::Persistent(name.to_owned());
+        let configured: Vec<(&RoleSlotEntry, &HarnessPoolEntry)> = self
+            .role_slots
+            .iter()
+            .filter(|entry| entry.role == role)
+            .filter_map(|entry| Some((entry, self.harness(&entry.harness)?)))
+            .collect();
+        if !configured.is_empty() {
+            return configured
+                .into_iter()
+                .filter(|(entry, _)| self.schedule.slots_at(hour, entry.daytime_slots, entry.nighttime_slots) > 0)
+                .map(|(entry, harness)| {
+                    let effort = entry
+                        .effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .or_else(|| (!agent_effort.is_empty()).then_some(agent_effort))
+                        .unwrap_or(&harness.default_effort)
+                        .to_owned();
+                    PersistentModelCandidate {
+                        harness: entry.harness.clone(),
+                        model: or_default(entry.model.as_deref(), &harness.default_model),
+                        effort,
+                        mode: entry.mode.clone(),
+                    }
+                })
                 .collect();
         }
         self.harnesses
             .iter()
             .filter(|harness| harness.slot_limit(self.schedule, hour) > 0)
-            .map(|harness| AeonModelCandidate {
-                harness: harness.name.clone(),
-                model: harness.default_model.clone(),
-                mode: None,
+            .map(|harness| {
+                let effort =
+                    if agent_effort.is_empty() { harness.default_effort.clone() } else { agent_effort.to_owned() };
+                PersistentModelCandidate {
+                    harness: harness.name.clone(),
+                    model: harness.default_model.clone(),
+                    effort,
+                    mode: None,
+                }
             })
             .collect()
     }

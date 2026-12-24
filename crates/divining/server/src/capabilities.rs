@@ -182,6 +182,16 @@ impl BoardIdentity {
     fn only_from(&self) -> Option<String> {
         (self.role == AuthorRole::Servitor).then(|| self.name.clone())
     }
+
+    /// Returns whether this identity may answer servitors' questions on `QuestionDesk`.
+    const fn can_answer_questions(&self) -> bool {
+        matches!(self.role, AuthorRole::Aeon)
+    }
+
+    /// Returns whether this identity may read servitors' questions on `QuestionDesk`.
+    const fn can_read_questions(&self) -> bool {
+        matches!(self.role, AuthorRole::Aeon | AuthorRole::Servitor)
+    }
 }
 
 /// The `DiviningService` behind an agent's own socket. It acts only as its identity, and a servitor reads only what it
@@ -559,11 +569,13 @@ impl dc::question_desk::Server for QuestionDeskServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let by = match &self.identity {
-            Some(identity) if identity.only_from().is_some() => {
-                return Err(capnp::Error::from(Error::Validation(
+            Some(identity) if !identity.can_answer_questions() => {
+                let message = if identity.only_from().is_some() {
                     "the aeon answers questions. To add to one of yours, ask again with `egregore divine ask`"
-                        .to_owned(),
-                )));
+                } else {
+                    "only the aeon or the operator may answer servitor questions"
+                };
+                return Err(capnp::Error::from(Error::Validation(message.to_owned())));
             }
             Some(identity) => identity.name.clone(),
             None => operator_name(),
@@ -579,6 +591,13 @@ impl dc::question_desk::Server for QuestionDeskServer {
         _params: dc::question_desk::ListParams,
         mut results: dc::question_desk::ListResults,
     ) -> capnp::Result<()> {
+        if let Some(identity) = &self.identity
+            && !identity.can_read_questions()
+        {
+            return Err(capnp::Error::from(Error::Validation(
+                "only the aeon, the operator, or the asking servitor may list servitor questions".to_owned(),
+            )));
+        }
         let mut questions = self.handle.questions().await?;
         if let Some(agent) = self.identity.as_ref().and_then(BoardIdentity::only_from) {
             questions.retain(|question| question.agent == agent);

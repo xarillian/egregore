@@ -13,10 +13,12 @@ use egregore_swarm_core::{NetworkPolicy, SandboxProfile};
 use super::{Args, HOME_READ_ONLY, SandboxHost};
 
 /// Harness authentication and extension paths mounted read-only into isolated persistent-agent homes.
-const HARNESS_AUTH_READ_ONLY: [&str; 8] = [
+const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
     ".claude/.credentials.json",
     ".claude.json",
     ".pi/agent/auth.json",
+    ".pi/agent/models.json",
+    ".pi/agent/settings.json",
     ".pi/agent/extensions",
     ".pi/agent/packages",
     ".gemini/oauth_creds.json",
@@ -145,12 +147,14 @@ fn bwrap_persistent_args(host: &SandboxHost, room: &PersistentRoom<'_>) -> Resul
             fs::create_dir_all(&agent_home)?;
             fs::create_dir_all(&agent_workspace)?;
             args.mount_at("--bind", &agent_home, &host.home);
-            args.mount("--ro-bind-try", &host.state_dir);
+            args.mount("--ro-bind-try", &host.state_dir.join("environments"));
+            args.mount("--ro-bind-try", &host.state_dir.join("pi"));
             args.mount("--bind", &agent_root);
         }
         SandboxProfile::ReadOnly => {
             args.at("--tmpfs", &host.home);
-            args.mount("--ro-bind-try", &host.state_dir);
+            args.mount("--ro-bind-try", &host.state_dir.join("environments"));
+            args.mount("--ro-bind-try", &host.state_dir.join("pi"));
             if let Some(source) = room.overlay_source {
                 args.at("--overlay-src", source);
                 args.at("--tmp-overlay", room.cwd);
@@ -321,6 +325,28 @@ mod tests {
             !args.iter().any(|a| a.ends_with("/.agents")),
             "~/.agents should not be mounted into persistent sandboxes"
         );
+        assert!(
+            !args
+                .windows(3)
+                .any(|w| w
+                    == ["--ro-bind-try", host.state_dir.to_str().expect("s"), host.state_dir.to_str().expect("s")]),
+            "whole state_dir must not be mounted RO (would expose sibling agent homes)"
+        );
+        assert!(args.windows(3).any(|w| {
+            let env_dir = host.state_dir.join("environments");
+            let s = env_dir.to_str().expect("env");
+            w == ["--ro-bind-try", s, s]
+        }));
+        assert!(args.windows(3).any(|w| {
+            let models = host.home.join(".pi/agent/models.json");
+            let s = models.to_str().expect("models");
+            w == ["--ro-bind-try", s, s]
+        }));
+        assert!(args.windows(3).any(|w| {
+            let settings = host.home.join(".pi/agent/settings.json");
+            let s = settings.to_str().expect("settings");
+            w == ["--ro-bind-try", s, s]
+        }));
         assert!(
             args.windows(3).any(|w| w == ["--ro-bind-try", board.to_str().expect("b"), board.to_str().expect("b")])
         );

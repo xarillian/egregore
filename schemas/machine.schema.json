@@ -509,7 +509,7 @@
             "type": "integer"
           },
           "lifecycle": {
-            "description": "Execution lifecycle: `resident` (Herdr pane) or `on_demand` (warm daemon-owned stdio worker).",
+            "description": "Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.",
             "oneOf": [
               {
                 "const": "resident",
@@ -531,16 +531,16 @@
             ]
           },
           "network": {
-            "description": "Network namespace policy for sandboxed runs. Defaults to `none`.",
+            "description": "Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.",
             "oneOf": [
               {
                 "const": "none",
-                "description": "Isolates the sandbox from network access with `--unshare-net`.",
+                "description": "Isolates the sandbox from network access with `--unshare-net` (blocks remote model APIs and host localhost).",
                 "type": "string"
               },
               {
                 "const": "host",
-                "description": "Shares the host network namespace.",
+                "description": "Shares the host network namespace so harnesses can reach model APIs and local Strata servers.",
                 "type": "string"
               }
             ]

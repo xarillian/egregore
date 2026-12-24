@@ -527,7 +527,7 @@ pub(crate) fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDeliver
     let (Some(to), from) = digest_addresses(Some(daemon_cfg), None, None) else {
         return None;
     };
-    Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from })
+    Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from, extra_sections: Vec::new() })
 }
 
 #[cfg(test)]

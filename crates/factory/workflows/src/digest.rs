@@ -7,11 +7,19 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{DigestEmail, DigestSnapshot, EmailSender, LedgerStore};
 
+/// Additional zero-token section appended to both plain-text and HTML morning digests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DigestSection {
+    pub heading: String,
+    pub items: Vec<String>,
+}
+
 /// Resolved email transport and addresses for sending a morning digest.
 pub struct DigestDelivery {
     pub sender: Box<dyn EmailSender>,
     pub to: String,
     pub from: String,
+    pub extra_sections: Vec<DigestSection>,
 }
 
 impl fmt::Debug for DigestDelivery {
@@ -46,7 +54,15 @@ pub fn send_due_digest(
     let Some(delivery) = connect() else {
         return Ok(None);
     };
-    send_digest(ledger, delivery.sender.as_ref(), &delivery.to, &delivery.from, &now_iso).map(Some)
+    send_digest_with_sections(
+        ledger,
+        delivery.sender.as_ref(),
+        &delivery.to,
+        &delivery.from,
+        &now_iso,
+        &delivery.extra_sections,
+    )
+    .map(Some)
 }
 
 /// Builds plain-text and HTML morning digest bodies from the ledger without advancing the cursor.
@@ -55,6 +71,22 @@ pub fn send_due_digest(
 ///
 /// Returns [`egregore_factory_rules::error::Error::Database`] if querying ledger metrics fails.
 pub fn build_digest(ledger: &dyn LedgerStore, to: &str, from: &str, now_iso: &str) -> Result<DigestEmail> {
+    build_digest_with_sections(ledger, to, from, now_iso, &[])
+}
+
+/// Builds plain-text and HTML morning digest bodies from the ledger and appends `extra_sections` to
+/// both formats without advancing the cursor.
+///
+/// # Errors
+///
+/// Returns [`egregore_factory_rules::error::Error::Database`] if querying ledger metrics fails.
+pub fn build_digest_with_sections(
+    ledger: &dyn LedgerStore,
+    to: &str,
+    from: &str,
+    now_iso: &str,
+    extra_sections: &[DigestSection],
+) -> Result<DigestEmail> {
     let since = ledger.last_digest_cursor()?;
     let snapshot = ledger.digest_snapshot(since.as_deref())?;
     let date_label = now_iso.get(..10).unwrap_or(now_iso);
@@ -65,8 +97,8 @@ pub fn build_digest(ledger: &dyn LedgerStore, to: &str, from: &str, now_iso: &st
         snapshot.override_stats.iter().map(|s| s.overrides).sum::<u64>()
     );
 
-    let text_body = render_text_digest(&snapshot);
-    let html_body = render_html_digest(&snapshot);
+    let text_body = render_text_digest(&snapshot, extra_sections);
+    let html_body = render_html_digest(&snapshot, extra_sections);
     Ok(DigestEmail { to: to.to_owned(), from: from.to_owned(), subject, text_body, html_body })
 }
 
@@ -82,13 +114,29 @@ pub fn send_digest(
     from: &str,
     now_iso: &str,
 ) -> Result<DigestEmail> {
-    let email = build_digest(ledger, to, from, now_iso)?;
+    send_digest_with_sections(ledger, sender, to, from, now_iso, &[])
+}
+
+/// Builds, delivers, and records a morning digest email with `extra_sections` in `ledger`.
+///
+/// # Errors
+///
+/// Returns an error if querying `ledger`, sending email, or updating the digest cursor fails.
+pub fn send_digest_with_sections(
+    ledger: &dyn LedgerStore,
+    sender: &dyn EmailSender,
+    to: &str,
+    from: &str,
+    now_iso: &str,
+    extra_sections: &[DigestSection],
+) -> Result<DigestEmail> {
+    let email = build_digest_with_sections(ledger, to, from, now_iso, extra_sections)?;
     sender.send(&email)?;
     ledger.record_digest_sent(now_iso, now_iso)?;
     Ok(email)
 }
 
-fn render_text_digest(snap: &DigestSnapshot) -> String {
+fn render_text_digest(snap: &DigestSnapshot, extra_sections: &[DigestSection]) -> String {
     let window = snap.since.as_deref().unwrap_or("all time");
     let mut out = format!(
         "Egregore Morning Digest (since {window})\n\n\
@@ -130,10 +178,24 @@ Factory Tuning (most overridden classifiers)\n",
             ));
         }
     }
+
+    for section in extra_sections {
+        if section.items.is_empty() {
+            continue;
+        }
+        out.push('\n');
+        out.push_str(&section.heading);
+        out.push('\n');
+        for item in &section.items {
+            out.push_str("- ");
+            out.push_str(item);
+            out.push('\n');
+        }
+    }
     out
 }
 
-fn render_html_digest(snap: &DigestSnapshot) -> String {
+fn render_html_digest(snap: &DigestSnapshot, extra_sections: &[DigestSection]) -> String {
     let window = escape_html(snap.since.as_deref().unwrap_or("all time"));
     let mut out = format!(
         "<html><body style=\"font-family:sans-serif;max-width:720px;margin:auto;\">\
@@ -177,6 +239,16 @@ fn render_html_digest(snap: &DigestSnapshot) -> String {
                 issue_str,
                 escape_html(&s.summary)
             ));
+        }
+        out.push_str("</ul>");
+    }
+    for section in extra_sections {
+        if section.items.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("<h3>{}</h3><ul>", escape_html(&section.heading)));
+        for item in &section.items {
+            out.push_str(&format!("<li>{}</li>", escape_html(item).replace('\n', "<br>")));
         }
         out.push_str("</ul>");
     }

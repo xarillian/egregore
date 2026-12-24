@@ -22,8 +22,8 @@ pub use client::{
 };
 pub use handle::{Clock, KillHook, LaunchStopHook, PollingHook, SendHook, SwarmHandle, TerminalLister};
 pub use persistent::{
-    AttachPreparation, PersistentAgentSummary, PersistentSwarmBackend, QuietAction, RpcEnqueueOutcome,
-    RpcMailboxItemRequest, SwarmStoreBackend, WakeTriggerHook,
+    AttachPreparation, CompleteAttachHook, PersistentAgentSummary, PersistentSwarmBackend, PrepareAttachHook,
+    QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend, WakeTriggerHook,
 };
 
 #[cfg(test)]
@@ -299,8 +299,8 @@ mod tests {
                     source: "sensor".to_owned(),
                     dedupe_key: "evt-1".to_owned(),
                     priority: egregore_swarm_core::MailboxPriority::Waking,
-                    peer_id: Some("peer-1".to_owned()),
-                    peer_role: Some(egregore_swarm_core::PeerRole::Persistent),
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(egregore_swarm_core::PeerRole::Operator),
                     thread_id: Some("thr-1".to_owned()),
                     reply_channel: None,
                     title: "Ping".to_owned(),
@@ -416,9 +416,16 @@ mod tests {
         let inspect = egregore_swarm_store::SwarmStore::open(&db_path).expect("inspect final");
         let item1 = inspect.get_mailbox_item(&aeon_enqueue.1).expect("item1").expect("present");
         assert_eq!(item1.status, egregore_swarm_core::MailboxStatus::Declined);
+        assert_eq!(item1.peer_id.as_deref(), Some("aeon"), "agent socket must pin sender peer_id");
+        assert_eq!(
+            item1.peer_role,
+            Some(egregore_swarm_core::PeerRole::Persistent),
+            "agent socket must not allow forging operator peer_role"
+        );
         let item2 = inspect.get_mailbox_item(&aeon_enqueue_empty_fields.1).expect("item2").expect("present");
         assert_eq!(item2.status, egregore_swarm_core::MailboxStatus::Abstained);
-        assert_eq!(item2.peer_id, None);
+        assert_eq!(item2.peer_id.as_deref(), Some("aeon"));
+        assert_eq!(item2.peer_role, Some(egregore_swarm_core::PeerRole::Persistent));
         assert_eq!(item2.thread_id, None);
         drop(fs::remove_dir_all(&dir));
     }

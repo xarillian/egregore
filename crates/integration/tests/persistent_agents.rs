@@ -72,6 +72,7 @@ impl WakeTurnExecutor for PeerEchoExecutor<'_> {
             cost_microusd: 10,
             outcome: TurnOutcome::Success,
             error_text: None,
+            rate_limit_resets_at: None,
             handoff_captured: None,
         })
     }
@@ -236,6 +237,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
         let spawn = WorkerSpawnConfig {
             agent_name: spec.name.clone(),
             harness: HarnessKind::Claude,
+            model: "sonnet".to_owned(),
             argv: vec![self.script.display().to_string()],
             cwd: self.cwd.clone(),
             env: BTreeMap::new(),
@@ -259,6 +261,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             cost_microusd: out.cost_microusd,
             outcome: out.outcome,
             error_text: out.error_text,
+            rate_limit_resets_at: out.rate_limit_resets_at,
             handoff_captured: out.handoff_captured,
         })
     }
@@ -341,7 +344,7 @@ fn warm_worker_pool_and_wake_router_persist_handoff_note_and_deliver_it_after_ro
     assert_eq!(mid_agent.handoff_note.as_deref(), Some("State: watching PR 476; discarded: old lint logs."));
     assert_eq!(mid_agent.handoff_session_id.as_deref(), Some("sess-rot-1"));
     assert_eq!(exec.captured_envelopes.len(), 2);
-    assert!(!exec.captured_envelopes[0].contains("--- handoff_note ---"));
+    assert!(!exec.captured_envelopes[0].contains("<<<HANDOFF:"));
     assert!(exec.captured_envelopes[1].contains("State: watching PR 476; discarded: old lint logs."));
 
     rt.block_on(pool.shutdown_all());
@@ -446,9 +449,12 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
     let state_dir = dir.join("state");
     let memory_dir = home.join(".local/state/oneironautics");
     let local_bin = home.join(".local/bin");
+    let sibling_secret = state_dir.join("agents/sibling/home/secret.txt");
     fs::create_dir_all(&memory_dir).expect("memory_dir");
     fs::create_dir_all(&local_bin).expect("local_bin");
     fs::create_dir_all(&state_dir).expect("state_dir");
+    fs::create_dir_all(sibling_secret.parent().expect("parent")).expect("sibling");
+    fs::write(&sibling_secret, "top-secret").expect("secret");
     let host = egregore_swarm_runtime::sandbox::SandboxHost {
         bwrap: Some(bwrap),
         systemd_run: None,
@@ -464,7 +470,8 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
     };
     let sandbox = egregore_swarm_runtime::sandbox::Sandbox::new(host);
 
-    // Execute & Assert: both AgentWorkspace and ReadOnly allow WAL writes to memory_dir and refuse writes to .local/bin.
+    // Execute & Assert: both AgentWorkspace and ReadOnly allow WAL writes to memory_dir, refuse writes to .local/bin,
+    // and cannot read another persistent agent's home under state_dir/agents/.
     for (name, profile, cwd) in [
         ("herald", egregore_swarm_core::SandboxProfile::AgentWorkspace, state_dir.join("agents/herald/workspace")),
         ("gardener", egregore_swarm_core::SandboxProfile::ReadOnly, PathBuf::from("/tmp")),
@@ -482,17 +489,150 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
         };
         let mut argv = sandbox.wrap_persistent(&room).expect("wrap");
         let probe = format!(
-            "printf 'ok' > '{}/probe-{name}.wal' && ! touch '{}/.local/bin/forbidden-{name}' 2>/dev/null",
+            "printf 'ok' > '{}/probe-{name}.wal' && ! touch '{}/.local/bin/forbidden-{name}' 2>/dev/null && ! test -r '{}' 2>/dev/null",
             memory_dir.display(),
-            home.display()
+            home.display(),
+            sibling_secret.display(),
         );
         argv.extend(["sh".to_owned(), "-c".to_owned(), probe]);
         let (prog, args) = argv.split_first().expect("prog");
         let status = std::process::Command::new(prog).args(args).status().expect("run bwrap");
-        assert!(status.success(), "profile {profile} failed memory.db write or .local/bin RO check");
+        assert!(
+            status.success(),
+            "profile {profile} failed memory.db write, .local/bin RO, or sibling isolation check"
+        );
         assert!(memory_dir.join(format!("probe-{name}.wal")).is_file());
         assert!(!local_bin.join(format!("forbidden-{name}")).exists());
     }
 
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn persistent_agent_board_socket_cannot_list_or_answer_servitor_questions() {
+    // Setup
+    use egregore_contracts::divining_capnp as dc;
+    use egregore_divining_server::{BoardIdentity, StoreHandle, VerdictPermission, spawn_agent_uds_server};
+    use egregore_divining_store::DiviningStore;
+    use tokio::task::LocalSet;
+
+    let dir = temp_socket_dir("persistent-qdesk");
+    let servitor_sock = dir.join("servitor.sock");
+    let persistent_sock = dir.join("herald.sock");
+    let aeon_sock = dir.join("aeon.sock");
+    let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("divining store"));
+
+    // Execute
+    let (persistent_list_err, persistent_answer_err, aeon_list_count, aeon_answer_ok) = LocalSet::new()
+        .run_until(async {
+            let s_srv =
+                spawn_agent_uds_server(&servitor_sock, store.clone(), BoardIdentity::servitor("s1".to_owned()), None)
+                    .expect("s_srv");
+            let p_srv = spawn_agent_uds_server(
+                &persistent_sock,
+                store.clone(),
+                BoardIdentity::persistent("herald".to_owned(), VerdictPermission::Denied),
+                None,
+            )
+            .expect("p_srv");
+            let a_srv = spawn_agent_uds_server(&aeon_sock, store.clone(), BoardIdentity::aeon("aeon".to_owned()), None)
+                .expect("a_srv");
+
+            let (s_svc, s_task) = connect_uds::<dc::divining_service::Client>(&servitor_sock).await.expect("s");
+            let (p_svc, p_task) = connect_uds::<dc::divining_service::Client>(&persistent_sock).await.expect("p");
+            let (a_svc, a_task) = connect_uds::<dc::divining_service::Client>(&aeon_sock).await.expect("a");
+
+            let s_desk = s_svc
+                .question_desk_request()
+                .send()
+                .promise
+                .await
+                .expect("s desk")
+                .get()
+                .expect("g")
+                .get_desk()
+                .expect("d");
+            let mut ask_req = s_desk.ask_request();
+            ask_req.get().set_at(100);
+            ask_req.get().set_repo("o/r");
+            ask_req.get().set_issue("1");
+            ask_req.get().set_question("May I change the schema?");
+            ask_req.get().set_why("Needed for PR");
+            let qid = ask_req
+                .send()
+                .promise
+                .await
+                .expect("ask")
+                .get()
+                .expect("g")
+                .get_question()
+                .expect("q")
+                .get_id()
+                .expect("id")
+                .to_str()
+                .expect("str")
+                .to_owned();
+
+            let p_desk = p_svc
+                .question_desk_request()
+                .send()
+                .promise
+                .await
+                .expect("p desk")
+                .get()
+                .expect("g")
+                .get_desk()
+                .expect("d");
+            let persistent_list_err = p_desk.list_request().send().promise.await.is_err();
+            let mut p_ans = p_desk.answer_request();
+            p_ans.get().set_id(&qid);
+            p_ans.get().set_text("Yes, go ahead");
+            p_ans.get().set_at(101);
+            let persistent_answer_err = p_ans.send().promise.await.is_err();
+
+            let a_desk = a_svc
+                .question_desk_request()
+                .send()
+                .promise
+                .await
+                .expect("a desk")
+                .get()
+                .expect("g")
+                .get_desk()
+                .expect("d");
+            let aeon_list_count = a_desk
+                .list_request()
+                .send()
+                .promise
+                .await
+                .expect("a list")
+                .get()
+                .expect("g")
+                .get_questions()
+                .expect("qs")
+                .len();
+            let mut a_ans = a_desk.answer_request();
+            a_ans.get().set_id(&qid);
+            a_ans.get().set_text("No, keep schema");
+            a_ans.get().set_at(102);
+            let aeon_answer_ok = a_ans.send().promise.await.is_ok();
+
+            drop((s_desk, p_desk, a_desk, s_svc, p_svc, a_svc));
+            s_task.abort();
+            p_task.abort();
+            a_task.abort();
+            drop((s_task.await, p_task.await, a_task.await));
+            s_srv.shutdown().await;
+            p_srv.shutdown().await;
+            a_srv.shutdown().await;
+            (persistent_list_err, persistent_answer_err, aeon_list_count, aeon_answer_ok)
+        })
+        .await;
+
+    // Assert
+    assert!(persistent_list_err, "persistent agent must not list servitor questions");
+    assert!(persistent_answer_err, "persistent agent must not answer servitor questions");
+    assert_eq!(aeon_list_count, 1);
+    assert!(aeon_answer_ok);
     drop(fs::remove_dir_all(&dir));
 }

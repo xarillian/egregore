@@ -647,6 +647,12 @@ impl WakeEvaluator {
         if candidate_plan.is_none() && !classified.operator_items.is_empty() {
             let mut waking = classified.operator_items.clone();
             waking.extend(classified.fresh_non_operator.iter().cloned());
+            waking.extend(classified.reoffered_or_retried.iter().cloned());
+            let ledger_check = if waking.iter().any(|item| item.batch_id.is_some()) {
+                LedgerCheckHint::CheckBeforeWriting
+            } else {
+                LedgerCheckHint::NotNeeded
+            };
             candidate_plan = Some(build_plan(
                 ctx,
                 &classified,
@@ -657,7 +663,7 @@ impl WakeEvaluator {
                     reoffer_batch_id: None,
                     alarm_ids: Vec::new(),
                     manual_reason: None,
-                    ledger_check: LedgerCheckHint::NotNeeded,
+                    ledger_check,
                 },
             ));
         }
@@ -667,17 +673,24 @@ impl WakeEvaluator {
             && let Some(ready_at) = settle_ready_at
             && ctx.now_epoch_secs >= ready_at
         {
+            let mut waking = classified.fresh_non_operator.clone();
+            waking.extend(classified.reoffered_or_retried.iter().cloned());
+            let ledger_check = if waking.iter().any(|item| item.batch_id.is_some()) {
+                LedgerCheckHint::CheckBeforeWriting
+            } else {
+                LedgerCheckHint::NotNeeded
+            };
             candidate_plan = Some(build_plan(
                 ctx,
                 &classified,
                 PlanSeed {
                     trigger: TriggerKind::Mailbox,
-                    waking_items: classified.fresh_non_operator.clone(),
+                    waking_items: waking,
                     retry_attempt: 1,
                     reoffer_batch_id: None,
                     alarm_ids: Vec::new(),
                     manual_reason: None,
-                    ledger_check: LedgerCheckHint::NotNeeded,
+                    ledger_check,
                 },
             ));
         }
@@ -750,17 +763,23 @@ impl WakeEvaluator {
             && let Some(due_at) = ctx.schedule_next_due_at
         {
             if ctx.now_epoch_secs >= due_at {
+                // Piggyback previously failed/released items (with reoffer_count == 0) onto a scheduled wake so they
+                // are not stranded after retry exhaustion.
+                let waking: Vec<MailboxItem> =
+                    classified.reoffered_or_retried.iter().filter(|item| item.reoffer_count == 0).cloned().collect();
+                let ledger_check =
+                    if waking.is_empty() { LedgerCheckHint::NotNeeded } else { LedgerCheckHint::CheckBeforeWriting };
                 candidate_plan = Some(build_plan(
                     ctx,
                     &classified,
                     PlanSeed {
                         trigger: TriggerKind::Schedule,
-                        waking_items: Vec::new(),
+                        waking_items: waking,
                         retry_attempt: 1,
                         reoffer_batch_id: None,
                         alarm_ids: Vec::new(),
                         manual_reason: None,
-                        ledger_check: LedgerCheckHint::NotNeeded,
+                        ledger_check,
                     },
                 ));
             } else {
@@ -827,15 +846,24 @@ fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
             continue;
         }
         if item.batch_id.is_some() {
-            if !item.peer_role.is_some_and(PeerRole::is_operator)
-                && let Some(until) = active_pacing_until(ctx.pacing_records, item, ctx.now_epoch_secs)
-            {
-                out.paced_count = out.paced_count.saturating_add(1);
-                out.next_paced_at = min_opt(out.next_paced_at, Some(until));
+            let owned_by_latest_gated_batch = ctx.latest_batch.is_some_and(|batch| {
+                item.batch_id.as_deref() == Some(batch.batch_id.as_str())
+                    && (matches!(batch.outcome, BatchOutcome::Failed | BatchOutcome::RateLimited)
+                        || batch.is_silent_untouched())
+            });
+            if item.reoffer_count > 0 || owned_by_latest_gated_batch {
+                if !item.peer_role.is_some_and(PeerRole::is_operator)
+                    && let Some(until) = active_pacing_until(ctx.pacing_records, item, ctx.now_epoch_secs)
+                {
+                    out.paced_count = out.paced_count.saturating_add(1);
+                    out.next_paced_at = min_opt(out.next_paced_at, Some(until));
+                    continue;
+                }
+                out.reoffered_or_retried.push(item.clone());
                 continue;
             }
-            out.reoffered_or_retried.push(item.clone());
-            continue;
+            // Items released from a completed partial batch or superseded by a newer batch return to ordinary mailbox
+            // eligibility once `next_eligible_at` passes.
         }
         if item.peer_role.is_some_and(PeerRole::is_operator) {
             out.operator_items.push(item.clone());

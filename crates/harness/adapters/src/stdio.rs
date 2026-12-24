@@ -74,7 +74,8 @@ fn claude_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment) -> V
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     if spec.confinement.is_read_only() {
-        cmd.push("--restricted".to_owned());
+        // Keep Bash available so the agent can run `egregore` CLI commands; `bwrap` enforces read-only mounts.
+        cmd.extend(["--disallowedTools".to_owned(), "Edit,Write,NotebookEdit".to_owned()]);
     }
     if let Some(usd) = spec.max_budget_usd
         && usd.is_finite()
@@ -138,7 +139,8 @@ fn pi_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment) -> Vec<S
         cmd.push("--offline".to_owned());
     }
     if spec.confinement.is_read_only() {
-        cmd.extend(["--tools".to_owned(), "read,grep,find,ls".to_owned()]);
+        // Keep `bash` so the agent can run `egregore` CLI commands while omitting file-editing tools.
+        cmd.extend(["--tools".to_owned(), "read,grep,find,ls,bash".to_owned()]);
     }
     cmd
 }
@@ -604,7 +606,8 @@ mod tests {
         assert!(cmd.iter().any(|w| w == "--verbose"));
         assert!(cmd.windows(2).any(|w| w == ["--permission-prompts", "none"]));
         assert!(cmd.windows(2).any(|w| w == ["--system-prompt-snapshot", "on"]));
-        assert!(cmd.iter().any(|w| w == "--restricted"));
+        assert!(cmd.windows(2).any(|w| w == ["--disallowedTools", "Edit,Write,NotebookEdit"]));
+        assert!(!cmd.iter().any(|w| w == "--restricted"));
         assert!(cmd.windows(2).any(|w| w == ["--max-budget-usd", "1.5"]));
         assert!(cmd.windows(2).any(|w| w == ["--resume", "sess-42"]));
         assert!(cmd.windows(2).any(|w| w == ["--append-system-prompt", "You are the herald."]));
@@ -643,7 +646,7 @@ mod tests {
         assert!(cmd.windows(2).any(|w| w == ["--session-dir", "/state/egregore/agents/herald/sessions"]));
         assert!(cmd.windows(2).any(|w| w == ["--session", "sess-42"]));
         assert!(cmd.iter().any(|w| w == "--offline"));
-        assert!(cmd.windows(2).any(|w| w == ["--tools", "read,grep,find,ls"]));
+        assert!(cmd.windows(2).any(|w| w == ["--tools", "read,grep,find,ls,bash"]));
     }
 
     #[test]

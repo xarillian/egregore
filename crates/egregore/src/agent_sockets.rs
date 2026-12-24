@@ -131,8 +131,9 @@ pub(crate) async fn serve_agent_sockets(
     }
 }
 
-/// Ensures every configured `[persistent_agents.<name>]` has its pinned board socket and, when
-/// `swarm_grants` is non-empty, its attenuated `<name>.swarm.sock`, retiring sockets for removed agents.
+/// Ensures every configured `[persistent_agents.<name>]` has its pinned board socket and its
+/// attenuated `<name>.swarm.sock` (even with empty grants so `decline`/`abstain`/`answer` stay
+/// reachable), retiring sockets for removed agents.
 async fn sync_persistent_sockets(
     served_board: &mut BTreeMap<String, Served>,
     served_swarm: &mut BTreeMap<String, (egregore_swarm_core::SwarmGrants, UdsServerHandle)>,
@@ -149,9 +150,7 @@ async fn sync_persistent_sockets(
             report("mint persistent agent board socket", &err);
         }
         let grants = grants_from_config(&agent.swarm_grants);
-        if !grants.is_empty() {
-            desired_swarm.insert(agent.name.clone(), grants);
-        }
+        desired_swarm.insert(agent.name.clone(), grants);
     }
     let stale_swarm: Vec<String> = served_swarm
         .iter()
@@ -487,7 +486,7 @@ mod tests {
         assert!(herald_board);
         assert!(herald_swarm);
         assert!(silent_board);
-        assert!(!silent_swarm, "agent with empty swarm_grants gets no swarm socket");
+        assert!(silent_swarm, "every persistent agent gets an attenuated swarm socket even with empty grants");
         drop(fs::remove_dir_all(&dir));
     }
 }

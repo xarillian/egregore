@@ -45,6 +45,7 @@ impl AgentSwarmIdentity {
 struct SwarmServiceServer {
     handle: SwarmHandle,
     identity: Option<AgentSwarmIdentity>,
+    peer_pid: Option<i32>,
 }
 
 impl SwarmServiceServer {
@@ -129,6 +130,7 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         results.get().set_control(capnp_rpc::new_client(PersistentAgentControlServer {
             handle: self.handle.clone(),
             identity: self.identity.clone(),
+            peer_pid: self.peer_pid,
         }));
         Ok(())
     }
@@ -396,7 +398,12 @@ impl sc::mailbox_ingress::Server for MailboxIngressServer {
             )));
         }
         let backend = self.backend()?;
-        let item = read_mailbox_item_request(params.get()?.get_item()?)?;
+        let mut item = read_mailbox_item_request(params.get()?.get_item()?)?;
+        if let Some(identity) = &self.identity {
+            // Pin sender provenance to the socket's identity so no agent can forge operator mail.
+            item.peer_id = Some(identity.name.clone());
+            item.peer_role = Some(egregore_swarm_core::PeerRole::Persistent);
+        }
         let (outcome, item_id) = off_thread(move || backend.enqueue(&item)).await?;
         let mut res = results.get();
         res.set_outcome(to_capnp_enqueue_outcome(outcome));
@@ -438,6 +445,7 @@ impl sc::mailbox_ingress::Server for MailboxIngressServer {
 struct PersistentAgentControlServer {
     handle: SwarmHandle,
     identity: Option<AgentSwarmIdentity>,
+    peer_pid: Option<i32>,
 }
 
 impl PersistentAgentControlServer {
@@ -544,8 +552,9 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
         self.require_control()?;
         let backend = self.backend()?;
         let agent = params.get()?.get_agent()?.to_string()?;
+        let peer_pid = self.peer_pid;
         let now = (self.handle.now_epoch_secs)();
-        let prep = off_thread(move || backend.prepare_attach(&agent, now)).await?;
+        let prep = off_thread(move || backend.prepare_attach(&agent, peer_pid, now)).await?;
         let mut res = results.get();
         res.set_session_id(&prep.session_id);
         res.set_harness(&prep.harness);
@@ -569,13 +578,13 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
 /// Returns an unrestricted [`sc::swarm_service::Client`] backed by `handle`.
 #[must_use]
 pub fn service_client(handle: SwarmHandle) -> sc::swarm_service::Client {
-    capnp_rpc::new_client(SwarmServiceServer { handle, identity: None })
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: None, peer_pid: None })
 }
 
 /// Returns a per-agent attenuated [`sc::swarm_service::Client`] enforcing `identity.grants`.
 #[must_use]
 pub fn agent_service_client(handle: SwarmHandle, identity: AgentSwarmIdentity) -> sc::swarm_service::Client {
-    capnp_rpc::new_client(SwarmServiceServer { handle, identity: Some(identity) })
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: Some(identity), peer_pid: None })
 }
 
 /// Returns a [`sc::swarm_observer::Client`] backed by `handle`.
@@ -609,7 +618,11 @@ pub fn swarm_control_client(handle: SwarmHandle) -> sc::swarm_control::Client {
 /// Returns [`egregore_contracts::error::Error::Io`] or [`egregore_contracts::error::Error::Ipc`] if binding fails.
 pub fn spawn_swarm_uds_server(socket_path: &Path, handle: SwarmHandle) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
+    Ok(spawn_uds_server(listener, move |peer| {
+        let client: sc::swarm_service::Client =
+            capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: None, peer_pid: peer.pid });
+        client.client
+    }))
 }
 
 /// Spawns a per-agent attenuated UDS Cap'n Proto RPC server enforcing `identity.grants`.
@@ -623,7 +636,14 @@ pub fn spawn_agent_swarm_uds_server(
     identity: AgentSwarmIdentity,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| agent_service_client(handle.clone(), identity.clone()).client))
+    Ok(spawn_uds_server(listener, move |peer| {
+        let client: sc::swarm_service::Client = capnp_rpc::new_client(SwarmServiceServer {
+            handle: handle.clone(),
+            identity: Some(identity.clone()),
+            peer_pid: peer.pid,
+        });
+        client.client
+    }))
 }
 
 /// Runs an `hc` hook on the blocking pool, so a slow Herdr call does not stall every other RPC on this thread.

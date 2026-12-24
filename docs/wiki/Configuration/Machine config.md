@@ -83,9 +83,9 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `persistent_agents.<name>.handoff_max_tokens` | integer | `300000` | Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session. |
 | `persistent_agents.<name>.handoff_warn_tokens` | integer | `250000` | Context token threshold at which the wake envelope asks the agent to prepare a handoff note. |
 | `persistent_agents.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
-| `persistent_agents.<name>.lifecycle` | string |  | Execution lifecycle: `resident` (Herdr pane) or `on_demand` (warm daemon-owned stdio worker). Allowed: `resident`, `on_demand`. |
+| `persistent_agents.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
 | `persistent_agents.<name>.memory_max` | string |  | Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`). |
-| `persistent_agents.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `none`. Allowed: `none`, `host`. |
+| `persistent_agents.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
 | `persistent_agents.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the agent's standing system prompt. |
 | `persistent_agents.<name>.sandbox` | string |  | Filesystem isolation profile for the agent process. Defaults to `read_only`. Allowed: `agent_workspace`, `read_only`, `unsandboxed`. |
 | `persistent_agents.<name>.schedule` | table |  | Optional typed wake schedule (`every_minutes`, `daily_hours`, or both). |

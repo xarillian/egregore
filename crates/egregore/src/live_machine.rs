@@ -265,7 +265,15 @@ impl LiveMachine {
     }
 
     pub(crate) fn digest_delivery(&self) -> Option<DigestDelivery> {
-        digest_delivery(&self.strata.machine.current().config)
+        let mut delivery = digest_delivery(&self.strata.machine.current().config)?;
+        if let Ok(db_path) = crate::wiring::resolve_ledger_path(self.ledger_path.as_deref())
+            && let Ok(store) = egregore_swarm_store::SwarmStore::open(&db_path)
+            && let Ok(Some(section)) =
+                crate::commands::brief::persistent_digest_section(&store, crate::wiring::now_epoch_secs())
+        {
+            delivery.extra_sections.push(section);
+        }
+        Some(delivery)
     }
 }
 
