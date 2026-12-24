@@ -29,8 +29,10 @@ fn hook_list_names_every_hook_whoever_answers_it() {
         "stop",
         "secrets",
         "filter",
-        "memory context",
-        "memory ingest",
+        "herdr",
+        "mending",
+        "oneironautics context",
+        "oneironautics ingest",
         "pi compaction",
         "pi heading",
         "pre-commit",
@@ -124,14 +126,14 @@ fn every_memory_command_that_answers_a_hook_is_listed() {
     // Setup
     let cli = fs::read_to_string(Path::new(REPO).join("oneironautics/src/cli.rs")).expect("memory CLI");
     let listed: BTreeSet<String> =
-        listed_hooks().expect("hook list").into_iter().filter(|hook| hook.starts_with("memory ")).collect();
+        listed_hooks().expect("hook list").into_iter().filter(|hook| hook.starts_with("oneironautics ")).collect();
 
     // Execute
     let answering: BTreeSet<String> = cli
         .split("/// Hook handler:")
         .skip(1)
         .filter_map(|rest| rest.lines().nth(1)?.trim().split([' ', '{', ',']).next())
-        .map(|variant| format!("memory {}", variant.to_lowercase()))
+        .map(|variant| format!("oneironautics {}", variant.to_lowercase()))
         .collect();
 
     // Assert

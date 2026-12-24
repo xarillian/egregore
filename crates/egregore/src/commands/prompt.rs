@@ -39,7 +39,7 @@ fn template(name: &str) -> Result<&'static str> {
 fn describe(prompt: &Prompt) -> String {
     let reader = match prompt.reader {
         Reader::Roles(roles) => roles.iter().map(|role| role.as_str()).collect::<Vec<_>>().join(", "),
-        Reader::MemorySessions => "every session with the `memory context` hook".to_owned(),
+        Reader::SessionsWithHook(hook) => format!("every session with the `{hook}` hook"),
         Reader::DecisionModel => "the model that judges classifiers and lints".to_owned(),
     };
     entry(

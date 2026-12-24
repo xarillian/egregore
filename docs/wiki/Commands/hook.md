@@ -1,12 +1,12 @@
 ---
-summary: "Lists every hook (`egregore hook list`), and handles start, guard, commit-msg, preflight, stop, secrets, and filter for Claude, Antigravity, and pi."
+summary: "Lists every hook (`egregore hook list`), and handles start, guard, commit-msg, preflight, stop, secrets, filter, herdr, and mending for Claude, Antigravity, and pi."
 tags: [egregore/commands]
 ---
 # hook
 
-Usage: `egregore hook list [--repo-path <path>]`, or `egregore hook <claude|antigravity|pi> <start|guard|preflight|commit-msg|stop|secrets|filter>`
+Usage: `egregore hook list [--repo-path <path>]`, or `egregore hook <claude|antigravity|pi> <start|guard|preflight|commit-msg|stop|secrets|filter|herdr|mending>`
 
-`list` prints every hook event, the two hooks the `memory` binary answers (see [[Session ingestion]]), the two that Egregore's pi extensions handle themselves, and every git hook in `.githooks/`. Each entry gives the hook's kind, when it runs, what it does, which roles run it, and where CI repeats it. The roles come from `hook_events`, the function that the launcher uses. The memory and pi extension hooks are described by hand. A test fails when a pi extension handles a new event, or when a `memory` command documented as a hook handler is missing from the list.
+`list` prints every hook event, the two hooks `oneironautics` answers (see [[Session ingestion]]), the two that Egregore's pi extensions handle themselves, and every git hook in `.githooks/`. Each entry gives the hook's kind, when it runs, what it does, which roles run it, and where CI repeats it. The roles come from `hook_events`, the function that the launcher uses. The `oneironautics` and pi extension hooks are described by hand. A test fails when a pi extension handles a new event, or when an `oneironautics` command documented as a hook handler is missing from the list.
 
 ## CI repeats every quality hook
 
@@ -17,7 +17,7 @@ A session that Egregore did not launch runs none of its hooks, so CI has to repe
 | Quality | `guard`, `stop`, and each script in `.githooks/` | Yes, it must |
 | Safety | `secrets` | No. By the time CI runs, the secret has left the machine |
 | Authoring | `preflight`, `commit-msg` | It need not |
-| Support | `start`, `filter`, `memory context`, `memory ingest`, `pi compaction`, `pi heading` | It need not |
+| Support | `start`, `filter`, `herdr`, `mending`, `oneironautics context`, `oneironautics ingest`, `pi compaction`, `pi heading` | It need not |
 
 CI runs the hook's own source instead of a copy of its commands. A step in `ci.yml` runs `.githooks/pre-commit`, another runs [[verify]], and review triage holds a pull request that changes a path in `.agents/guardrails`. A check added to `pre-commit` or to `verify_cmd` therefore reaches CI with no other edit.
 
@@ -41,6 +41,18 @@ Spec and implementation agents run `start`, `guard`, `secrets`, `filter`, and `s
   - Diagnostics that repeat an earlier one word for word. The first copy stays, followed by a line such as `(this diagnostic occurred 2 times)`. Each later copy becomes one line, `(repeat of an earlier diagnostic: <its first line>)`, so the output still shows where it occurred.
 
   It never changes a failing test's captured output, apart from removing escape sequences. Under libtest that output runs from its `---- <name> stdout ----` header to the next `failures:`, `test result:`, or `---- ` header. Under nextest it runs from a `--- STDOUT: <name> ---` or `--- STDERR: <name> ---` header to the next status row, summary, or separator. A compiler error or a clippy warning that occurs once reaches the agent unchanged. A filtered result ends with `[egregore filtered this output: removed N lines]`. When the filter changes nothing, the harness keeps the original result. `filter` fails open, the opposite of `secrets`: a payload it cannot read leaves the original result in place. File reads are not filtered, since an agent needs a file's text as it is. That covers a shell command that prints a file: one run by `cat`, `head`, `tail`, `sed`, `bat`, `nl`, `less`, `more`, `tac`, `git show`, or `git cat-file`.
+
+`herdr` and `mending` serve sessions that Egregore did not launch. The operator registers them in the harness's own settings:
+
+- `herdr` runs when a session starts. In a Herdr terminal, which sets `HC_TERMINAL_ID`, it explains how to start, wait for, and clean up sub-agents with `hc`. Anywhere else it adds nothing to the session.
+- `mending` runs on Claude Code's `PostToolUseFailure`. It asks the session to judge whether the failure is a snag under the `mending` skill. Register it for Claude Code only. On agy and pi it exits with an error.
+
+```json
+{
+	"SessionStart": [{ "hooks": [{ "type": "command", "command": "egregore hook claude herdr" }] }],
+	"PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "egregore hook claude mending" }] }]
+}
+```
 
 On agy, `start`, `guard`, and `secrets` answer `{}` instead of `allow` when they let a session or call through, since agy reads an explicit allow as permission to skip its own checks. `filter` answers agy with `{"overwriteResult": ...}`, or `{}` when it keeps the result, and answers Claude Code with `updatedToolOutput`, a copy of the `Bash` result whose `stdout` and `stderr` are filtered.
 

@@ -1,5 +1,6 @@
 //! `egregore hook`: lists the hooks, and handles them for Claude Code, Antigravity, and Pi.
 
+use std::env;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -17,8 +18,11 @@ use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_harness_adapters::hooks::{
     extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply, format_hook_reply,
+    format_tool_failure_note,
 };
+use egregore_harness_adapters::transcript::{quiet_reply, session_start_reply};
 use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
+use egregore_harness_env::environment::{herdr_instructions, mending_nudge};
 use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
 use egregore_harness_env::secret_guard::{BetterleaksScanner, ToolCall, ToolInput, run_secrets, unchecked_refusal};
 use egregore_swarm_core::launch::hook_events;
@@ -69,6 +73,8 @@ enum CliHookEvent {
     Stop,
     Secrets,
     Filter,
+    Herdr,
+    Mending,
 }
 
 impl From<CliHookEvent> for HookEvent {
@@ -81,6 +87,8 @@ impl From<CliHookEvent> for HookEvent {
             CliHookEvent::Stop => Self::Stop,
             CliHookEvent::Secrets => Self::Secrets,
             CliHookEvent::Filter => Self::Filter,
+            CliHookEvent::Herdr => Self::Herdr,
+            CliHookEvent::Mending => Self::Mending,
         }
     }
 }
@@ -117,9 +125,7 @@ pub(crate) fn checks_ci_must_repeat() -> Vec<CiCheck> {
 
 fn describe_event(event: HookEvent) -> String {
     let summary = event.summary();
-    let roles: Vec<&str> =
-        Role::ALL.iter().map(|role| role.as_str()).filter(|role| hook_events(role).contains(&event)).collect();
-    let roles = if roles.is_empty() { "none, since no agent session runs it".to_owned() } else { roles.join(", ") };
+    let roles = sessions_running(event);
     entry(
         event.name(),
         &[
@@ -132,10 +138,23 @@ fn describe_event(event: HookEvent) -> String {
     )
 }
 
+/// Returns the roles whose launch wires `event`, or which other sessions run it.
+fn sessions_running(event: HookEvent) -> String {
+    let roles: Vec<&str> =
+        Role::ALL.iter().map(|role| role.as_str()).filter(|role| hook_events(role).contains(&event)).collect();
+    if matches!(event, HookEvent::Herdr | HookEvent::Mending) {
+        REGISTERED_BY_OPERATOR.to_owned()
+    } else if roles.is_empty() {
+        "none, since no agent session runs it".to_owned()
+    } else {
+        roles.join(", ")
+    }
+}
+
 const REGISTERED_BY_OPERATOR: &str = "every session whose harness config registers it";
 const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, aeon, on pi only";
 
-/// Describes the session hooks that `egregore hook` does not answer: two that the `memory` binary answers, which the
+/// Describes the session hooks that `egregore hook` does not answer: two that `oneironautics` answers, which the
 /// operator's harness config registers, and two that Egregore's pi extensions handle themselves.
 fn describe_other_session_hooks() -> [String; 4] {
     let describe = |name, when, purpose, roles| {
@@ -152,13 +171,13 @@ fn describe_other_session_hooks() -> [String; 4] {
     };
     [
         describe(
-            "memory context",
+            "oneironautics context",
             "A session starts",
             "Gives the session the memory instructions",
             REGISTERED_BY_OPERATOR,
         ),
         describe(
-            "memory ingest",
+            "oneironautics ingest",
             "The agent finishes",
             "Saves the session's transcript to `memory.db` with secrets masked",
             REGISTERED_BY_OPERATOR,
@@ -216,8 +235,16 @@ const fn ci_repeat(kind: HookKind) -> &'static str {
 
 fn answer_hook(harness: HarnessKind, args: HookArgs) -> Result<ExitCode> {
     let event: HookEvent = args.event.into();
-    if event == HookEvent::Filter {
-        return filter_hook(harness, args.payload);
+    match event {
+        HookEvent::Filter => return filter_hook(harness, args.payload),
+        HookEvent::Herdr => return print_reply(&herdr_reply(harness, env::var("HC_TERMINAL_ID").ok().as_deref())),
+        HookEvent::Mending => return print_reply(&mending_reply(harness)?),
+        HookEvent::Start
+        | HookEvent::Guard
+        | HookEvent::Preflight
+        | HookEvent::CommitMsg
+        | HookEvent::Stop
+        | HookEvent::Secrets => {}
     }
     let verdict = match hook_verdict(harness, event, args.payload, args.file.as_deref(), &args.head_ref) {
         // Harnesses run a tool call whose hook exits 1, so the secret guard refuses whatever went wrong.
@@ -249,6 +276,32 @@ fn filter_hook(harness: HarnessKind, payload_arg: Option<String>) -> Result<Exit
 /// Returns the `filter` reply to the raw payload `raw`, or `None` when it is not JSON.
 fn filter_reply(harness: HarnessKind, raw: &str) -> Option<String> {
     serde_json::from_str(raw).ok().and_then(|payload| format_filter_reply(harness, payload))
+}
+
+fn print_reply(reply: &str) -> Result<ExitCode> {
+    if !reply.is_empty() {
+        writeln!(io::stdout().lock(), "{reply}")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Answers `herdr` for a session in the Herdr terminal `terminal`. A session outside Herdr has no `hc` to use, so it
+/// hears nothing of it.
+fn herdr_reply(harness: HarnessKind, terminal: Option<&str>) -> String {
+    if terminal.is_none_or(str::is_empty) {
+        return quiet_reply(harness, &serde_json::json!({}));
+    }
+    session_start_reply(harness, herdr_instructions(harness).trim_end())
+}
+
+/// Answers `mending`.
+fn mending_reply(harness: HarnessKind) -> Result<String> {
+    match harness {
+        HarnessKind::Claude => Ok(format_tool_failure_note(mending_nudge())),
+        HarnessKind::Antigravity | HarnessKind::Pi => Err(Error::Validation(format!(
+            "the `mending` hook answers Claude Code's failed tool calls, not {harness}'s"
+        ))),
+    }
 }
 
 fn read_stdin() -> io::Result<String> {
@@ -313,8 +366,8 @@ fn hook_verdict(
             _ => HookVerdict::Allow,
         },
         HookEvent::Secrets => secrets_verdict(harness, &payload),
-        // `handle_hook` answers `filter` before asking for a verdict, and an allow keeps the command's output.
-        HookEvent::Filter => HookVerdict::Allow,
+        // `answer_hook` answers these before asking for a verdict, and an allow changes nothing in the session.
+        HookEvent::Filter | HookEvent::Herdr | HookEvent::Mending => HookVerdict::Allow,
     };
     Ok(verdict)
 }
@@ -369,7 +422,10 @@ mod tests {
     use egregore_contracts::CiCheck;
     use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 
-    use super::{checks_ci_must_repeat, describe_event, describe_git_hook, filter_reply, hook_verdict};
+    use super::{
+        checks_ci_must_repeat, describe_event, describe_git_hook, filter_reply, herdr_reply, hook_verdict,
+        mending_reply,
+    };
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -472,6 +528,35 @@ mod tests {
 
         // Assert
         assert_eq!(replies, [None, None, None]);
+    }
+
+    #[test]
+    fn a_session_in_a_herdr_terminal_learns_to_start_subagents_and_any_other_hears_nothing() {
+        // Execute
+        let [inside, outside, unset] =
+            [Some("t1"), None, Some("")].map(|terminal| HarnessKind::ALL.map(|harness| herdr_reply(harness, terminal)));
+
+        // Assert
+        let claude: serde_json::Value = serde_json::from_str(&inside[0]).expect("JSON");
+        let context = claude["hookSpecificOutput"]["additionalContext"].as_str().expect("context");
+        assert!(context.starts_with("The environment is Herdr"), "{context}");
+        assert!(inside[1].contains("injectSteps") && inside[1].contains("agy -i"), "{}", inside[1]);
+        assert!(inside[2].contains("hc run --bg"), "{}", inside[2]);
+        assert_eq!(outside, ["", "{}", ""]);
+        assert_eq!(unset, outside);
+    }
+
+    #[test]
+    fn a_failed_claude_tool_call_brings_up_the_mending_skill() {
+        // Execute
+        let [claude, agy, pi] = HarnessKind::ALL.map(mending_reply);
+
+        // Assert
+        let reply: serde_json::Value = serde_json::from_str(&claude.expect("a reply")).expect("JSON");
+        let output = &reply["hookSpecificOutput"];
+        assert_eq!(output["hookEventName"], "PostToolUseFailure");
+        assert!(output["additionalContext"].as_str().is_some_and(|note| note.contains("`egregore snag`")), "{reply}");
+        assert!(agy.is_err() && pi.is_err(), "neither reports a failed tool call to a hook");
     }
 
     #[test]

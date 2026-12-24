@@ -29,6 +29,7 @@ use egregore_harness_core::environment::{
     profile_skills,
 };
 
+pub use baseline::{herdr_instructions, mending_nudge};
 use egregore_hooks::EgregoreHooks;
 
 /// The words a harness launch gains from its environment.
@@ -240,9 +241,9 @@ impl<'a> Contents<'a> {
 
     /// Returns the Herdr instructions when the user's hooks do not already give them, then `repo_files`, then the
     /// manifest's context files, and then any extra context from Egregore.
-    fn context(&self, user_hooks: &Value, program: &str, repo_files: &[&ContextSection]) -> String {
+    fn context(&self, user_hooks: &Value, harness: HarnessKind, repo_files: &[&ContextSection]) -> String {
         let herdr = (self.spec.subagents == Subagents::Herdr && !mentions_herdr(user_hooks))
-            .then(|| ContextSection { source: "Herdr".to_owned(), text: baseline::herdr_instructions(program) });
+            .then(|| ContextSection { source: "Herdr".to_owned(), text: herdr_instructions(harness) });
         let sections =
             herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files).chain(&self.extra_context);
         sections
@@ -310,11 +311,7 @@ impl<'a> Contents<'a> {
         let mut names = Vec::new();
         for skill in &self.spec.baseline_skills {
             for file in skill.files {
-                let path = target.join(skill.name).join(file.path);
-                write_file(&path, file.content)?;
-                if file.executable {
-                    make_executable(&path)?;
-                }
+                write_file(&target.join(skill.name).join(file.path), file.content)?;
             }
             names.push(skill.name.to_owned());
         }
@@ -525,12 +522,6 @@ fn clear_for_writing(path: &Path) -> Result<()> {
     }
     // A link to the user's own file may sit at `path`; writing through it would overwrite their file.
     remove_if_present(path)
-}
-
-fn make_executable(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    Ok(fs::set_permissions(path, fs::Permissions::from_mode(0o755))?)
 }
 
 /// Reads the JSON object at `path`, or an empty one when the file is absent.

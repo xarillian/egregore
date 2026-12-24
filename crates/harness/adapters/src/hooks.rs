@@ -57,6 +57,18 @@ pub fn extract_already_sent_back(harness: HarnessKind, payload: &serde_json::Val
     }
 }
 
+/// Formats `note` as text Claude Code adds to the session after a tool call fails.
+#[must_use]
+pub fn format_tool_failure_note(note: &str) -> String {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUseFailure",
+            "additionalContext": note.trim_end(),
+        }
+    })
+    .to_string()
+}
+
 /// Formats `verdict` into the stdout/stderr text and exit code expected by `harness` for `event`.
 #[must_use]
 pub fn format_hook_reply(harness: HarnessKind, event: HookEvent, verdict: &HookVerdict) -> HookReply {
