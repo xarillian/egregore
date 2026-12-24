@@ -1,0 +1,4 @@
+default_branch = "main"
+
+[review]
+max_diff_lines = 1500

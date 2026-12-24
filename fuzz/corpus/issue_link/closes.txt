@@ -1,0 +1,4 @@
+egregore/220-fuzz-parsers
+Adds fuzz targets.
+
+Closes: (#220).

@@ -99,6 +99,7 @@ Run `egregore <command> --help` for flags.
 - `oneironautics/`: The standalone memory log and its `memory.db`.
 - `schemas/`: Generated JSON schemas for the config files, which link to them by URL.
 - `xtask/`: Development commands behind `cargo xtask`, including the subsystem DAG check.
+- `fuzz/`: Fuzz targets for the parsers of outside text, kept out of the workspace.
 - `skills/`: Shared agent skills.
 
 ## Development
@@ -113,6 +114,7 @@ Before you push, run the checks that CI runs:
 
 ```sh
 cargo xtask check                        # every check, past failures
+cargo xtask fuzz shell_command           # one target in fuzz/fuzz_targets/, on nightly
 cargo xtask help                         # every development command, including each check by name
 cargo run --package egregore -- diagnose # machine and factory configuration
 ```

@@ -1,0 +1,38 @@
+#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json
+default_branch = "main"
+verify_cmd = ["cargo", "xtask", "check"]
+
+[tracker]
+kind = "github"
+
+[spec]
+enabled = true
+
+[classifier]
+backend = "jev"
+model = "jev-1.14.0"
+
+[review]
+max_diff_lines = 1500
+min_probability = 0.8
+auto_merge = "squash"
+
+[lint]
+# Benched on 12 past pull requests: no clean one fell below 0.69, and most planted restating comments did.
+min_probability = 0.6
+fallback = "local"
+
+[worktree]
+shared_target_dir = true
+
+[pickup]
+assignee = ["@daemon", "@maintainer", "@none"]
+
+[agents.spec]
+skills = ["skills/truesight"]
+
+[agents.implementation]
+skills = ["skills/truesight"]
+
+[ci]
+repair_delay_minutes = 20

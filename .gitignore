@@ -12,3 +12,7 @@ __pycache__/
 oneironautics/embed/chorus-embed
 target/
 
+# Inputs that a fuzz run finds have no extension. Seeds do.
+fuzz/corpus/*/*
+!fuzz/corpus/*/*.*
+fuzz/artifacts/

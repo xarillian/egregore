@@ -1,0 +1,5 @@
+docs: show the refused trailer
+
+```text
+Co-Authored-By: Claude
+```
