@@ -15,22 +15,27 @@ use clap::{Args, Subcommand};
 
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
+use egregore_contracts::{Controller, Rested, SleepInhibitor, Slept};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
 use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon_log::DaemonLog as _;
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog as _};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_factory_rules::secrets::Secret;
+use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
     PassContext, ProjectRoster as _, launch_stop, run_once,
 };
+use egregore_factory_workflows::time::regina_hour;
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
-use egregore_swarm_daemon::run_supervision_loop;
+use egregore_swarm_daemon::{
+    AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, ensure_aeon_running, prompt_aeon_watch, run_supervision_loop,
+};
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -44,7 +49,7 @@ use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend, rpc_polling_state, rpc_set_polling_state};
 use egregore_swarm_store::SwarmStore;
 
-use crate::commands::workspace::{focus_shown_pane, summon_aeon};
+use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
 use crate::credentials::{LocalCredentials, missing_secret, secret, secrets_file, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
@@ -346,7 +351,7 @@ fn run_foreground(
         credentials,
         issue_config,
         bridge,
-        slots,
+        slots: slots.clone(),
         strata: strata.clone(),
         interface: (face == Face::Interface).then(|| sender.clone()),
     };
@@ -385,13 +390,14 @@ fn run_foreground(
         log,
         decision_model: &judge,
     };
+    let aeon_store = SwarmStore::open(&db_path)?;
     startup.begin("aeon", "summoning aeon")?;
     // Release this machine before the loop, which may replace it.
     {
         let current = machine.current();
         let herdr = &current.herdr;
         if face == Face::Interface {
-            match summon_aeon(&daemon_cfg, &deps, herdr, &start_dir, &cli_help) {
+            match summon_aeon(&daemon_cfg, &deps, &aeon_store, herdr, &start_dir, &cli_help) {
                 Err(err) => startup.warn(&format!("the aeon did not start: {err}"))?,
                 Ok(()) => {
                     if let Err(err) = focus_shown_pane(&daemon_cfg, herdr) {
@@ -415,16 +421,27 @@ fn run_foreground(
     // The interface drew every startup record itself, so its log follows only what comes after them.
     let drawn = log_hub.last_seq();
     let ran = match mode {
-        RunMode::Once => run_once(
-            &daemon_cfg,
-            &projects.handles(),
-            &deps,
-            &mut inhibitor,
-            now_epoch_secs,
-            || live.digest_delivery(),
-            &context,
-        )
-        .map(drop),
+        RunMode::Once => {
+            supervise_aeon(
+                &daemon_cfg,
+                &aeon_store,
+                &deps,
+                &start_dir,
+                &cli_help,
+                now_epoch_secs(),
+                AeonLaunchPolicy::Strict,
+            )?;
+            run_once(
+                &daemon_cfg,
+                &projects.handles(),
+                &deps,
+                &mut inhibitor,
+                now_epoch_secs,
+                || live.digest_delivery(),
+                &context,
+            )
+            .map(drop)
+        }
         RunMode::Loop(interval_override) => thread::scope(|scope| {
             let kept = scope.spawn(|| {
                 keeper.keep(STRATA_TENDING_INTERVAL, |duration| shutdown.sleep(duration), || !shutdown.requested());
@@ -452,9 +469,17 @@ fn run_foreground(
                 connect_digest: || live.digest_delivery(),
                 stderr,
             };
-            let mut factory = FactoryController::new(&mut projects, &deps, &context, options);
+            let factory = FactoryController::new(&mut projects, &deps, &context, options);
+            let mut controller = SwarmAeonController {
+                factory,
+                config: slots.clone(),
+                store: &aeon_store,
+                deps: &deps,
+                cwd: &start_dir,
+                cli_help: &cli_help,
+            };
             let supervised = run_supervision_loop(
-                &mut factory,
+                &mut controller,
                 &runtime_state,
                 &mut inhibitor,
                 STANDBY_STEP,
@@ -481,6 +506,76 @@ fn run_foreground(
     ran?;
     tended?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Composite controller that supervises the `aeon` persistent agent in `swarm` beside the factory pass loop.
+struct SwarmAeonController<'a, C> {
+    factory: C,
+    config: Live<DaemonConfig>,
+    store: &'a SwarmStore,
+    deps: &'a DaemonDeps<'a>,
+    cwd: &'a Path,
+    cli_help: &'a str,
+}
+
+impl<C: Controller> Controller for SwarmAeonController<'_, C> {
+    fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
+        let cfg = self.config.current();
+        if let Err(err) = supervise_aeon(
+            &cfg,
+            self.store,
+            self.deps,
+            self.cwd,
+            self.cli_help,
+            now_epoch_secs(),
+            AeonLaunchPolicy::BestEffort,
+        ) {
+            drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
+        }
+        self.factory.tick(inhibitor);
+    }
+
+    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration) -> Slept) -> Rested {
+        self.factory.rest(inhibitor, sleep)
+    }
+
+    fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
+        self.factory.polling_changed(state, inhibitor);
+    }
+}
+
+/// Ensures the `aeon` terminal is running and delivers any due scheduled watch prompt via `swarm/daemon`.
+fn supervise_aeon(
+    daemon_cfg: &DaemonConfig,
+    store: &SwarmStore,
+    deps: &DaemonDeps<'_>,
+    cwd: &Path,
+    cli_help: &str,
+    now: u64,
+    policy: AeonLaunchPolicy,
+) -> Result<()> {
+    let Some(aeon_cfg) = &daemon_cfg.aeon else {
+        return Ok(());
+    };
+    let terminals = deps.launcher.list_terminals()?;
+    let environment = aeon_environment(daemon_cfg, cwd)?;
+    let sections = [factory_aeon_section(daemon_cfg, aeon_cfg)];
+    let services = AeonServices { store, runtime_state: deps.runtime_state, launcher: deps.launcher };
+    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.log, event);
+    let launched = ensure_aeon_running(
+        daemon_cfg,
+        &services,
+        &terminals,
+        AeonSite { cwd, environment: &environment, sections: &sections, cli_help },
+        (regina_hour(now), now),
+        policy,
+        &mut record,
+    )?;
+    if launched.is_none() {
+        let aeon = terminals.iter().find(|terminal| is_aeon_terminal(terminal));
+        let _sent = prompt_aeon_watch(daemon_cfg, &services, aeon, now, factory_aeon_watch_prompt(), &mut record)?;
+    }
+    Ok(())
 }
 
 /// Returns what this machine offers every servitor's sandbox, warning when bubblewrap is not installed.

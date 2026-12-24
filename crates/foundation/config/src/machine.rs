@@ -11,14 +11,15 @@ use serde::Deserialize;
 use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::xdg_path;
 
-use crate::aeon::AeonConfig;
+use crate::aeon::{AeonConfig, InterfaceConfig};
 use crate::decision::DecisionConfig;
 use crate::environment::{AgentsConfig, require_machine_paths};
 use crate::error::{Error, Result};
 use crate::keyed::{Keyed, keyed};
 use crate::migration::{ConfigFile, reject_removed};
 use crate::notify::NotifyConfig;
-use crate::roles::{RoleSlotEntry, validate_role_slots};
+use crate::persistent::PersistentAgentConfig;
+use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
 use crate::strata::{StrataModel, validate_entries};
 
 /// Stall window for a harness whose `[harnesses.<name>]` table sets no `stall_minutes`.
@@ -254,6 +255,13 @@ pub struct DaemonConfig {
     pub decision: Option<DecisionConfig>,
     /// Turns the aeon on and sets its effort and watch interval.
     pub aeon: Option<AeonConfig>,
+    /// Terminal interface presentation settings (`show` and `interface_mode`).
+    #[serde(default)]
+    pub interface: InterfaceConfig,
+    /// User-defined persistent agents managed by the swarm daemon, keyed by agent name.
+    #[serde(default, deserialize_with = "keyed")]
+    #[schemars(with = "BTreeMap<String, crate::persistent::PersistentAgentFields>")]
+    pub persistent_agents: Vec<PersistentAgentConfig>,
     /// Where the maintainer hears about pending decisions.
     pub notify: Option<NotifyConfig>,
     /// The GitHub App that agents act as when the machine runs as the servitor.
@@ -301,8 +309,19 @@ impl DaemonConfig {
         let invalid = |err: toml::de::Error| Error::Config(format!("invalid daemon config: {err}"));
         let table: toml::Table = toml::from_str(toml_str).map_err(invalid)?;
         reject_removed(ConfigFile::Machine, &table)?;
+        if table.get("aeon").and_then(toml::Value::as_table).is_some_and(|aeon| aeon.contains_key("swarm_grants")) {
+            return Err(Error::Config(
+                "[aeon] does not accept swarm_grants: the aeon's swarm capability grants are fixed in code".to_owned(),
+            ));
+        }
         let config: Self = toml::from_str(toml_str).map_err(invalid)?;
         require_machine_paths(&config.agents)?;
+        for agent in &config.persistent_agents {
+            agent.validate()?;
+        }
+        for role in config.agents.keys() {
+            require_known_role(&config, role)?;
+        }
         for project in &config.projects {
             let _repo = RepoId::parse(&project.repo)?;
         }

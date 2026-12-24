@@ -44,7 +44,7 @@ impl Reconciler for Dispatch {
             let episode = world.claim_episode(&repo, &issue_id);
             let launch = match plan.entry.role {
                 Role::Spec => LaunchIntent::Spec(plan),
-                Role::Implementation | Role::Aeon => LaunchIntent::Implement(plan),
+                Role::Implementation | Role::Aeon | Role::Persistent(_) => LaunchIntent::Implement(plan),
             };
             intents.push(Intent::launch_issue(repo.clone(), &issue_id, launch, episode));
             intents.push(Intent::claim_issue(repo, issue_id, episode));

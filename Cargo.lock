@@ -742,6 +742,7 @@ dependencies = [
  "egregore-swarm-daemon",
  "egregore-swarm-runtime",
  "egregore-swarm-server",
+ "egregore-swarm-store",
  "egregore-test-support",
  "jiff",
  "rusqlite",
@@ -796,8 +797,10 @@ dependencies = [
 name = "egregore-swarm-daemon"
 version = "0.1.0"
 dependencies = [
+ "egregore-config",
  "egregore-contracts",
  "egregore-swarm-core",
+ "egregore-swarm-store",
 ]
 
 [[package]]

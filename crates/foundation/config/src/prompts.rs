@@ -45,8 +45,8 @@ impl Prompt {
     }
 
     #[must_use]
-    pub fn is_read_by(&self, role: Role) -> bool {
-        matches!(self.reader, Reader::Roles(roles) if roles.contains(&role))
+    pub fn is_read_by(&self, role: &Role) -> bool {
+        matches!(self.reader, Reader::Roles(roles) if roles.contains(role))
     }
 }
 
@@ -214,10 +214,16 @@ pub const PROMPTS: &[Prompt] = &[
         "Suggests a change of approach unless the step really runs that long"
     ),
     prompt!(
-        "crates/factory/workflows/src/prompts/aeon_prompt.md",
+        "crates/swarm/daemon/src/prompts/aeon_base.md",
         Reader::Roles(AEON),
         "The aeon launches",
-        "Sets the aeon's duties, its voice, and what the daemon owns"
+        "Sets the aeon's orchestrator voice, truesight, board discipline, and swarm supervision"
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/aeon_factory.md",
+        Reader::Roles(AEON),
+        "In the aeon's standing prompt when the factory controller is enabled",
+        "Sets the aeon's factory duties, spec and pull request gates, issue shaping, and guardrails"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/aeon_watch_prompt.md",
@@ -288,7 +294,7 @@ mod tests {
     fn every_prompt_file_is_listed() {
         // Setup
         let mut files = Vec::new();
-        for tier in ["factory", "harness"] {
+        for tier in ["factory", "harness", "swarm"] {
             for crate_dir in fs::read_dir(repo_root().join("crates").join(tier)).expect("tier dir") {
                 let src = crate_dir.expect("entry").path().join("src");
                 if src.is_dir() {
@@ -342,7 +348,7 @@ mod tests {
         let memory = Prompt::named("MEMORY_INSTRUCTIONS").expect("memory instructions");
 
         // Execute
-        let readers = [nudge, memory].map(|prompt| Role::ALL.map(|role| prompt.is_read_by(role)));
+        let readers = [nudge, memory].map(|prompt| Role::ALL.map(|role| prompt.is_read_by(&role)));
 
         // Assert
         assert_eq!(readers, [[true, true, false], [false, false, false]]);

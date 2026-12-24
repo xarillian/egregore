@@ -15,12 +15,13 @@ pub mod stall;
 pub mod state;
 pub mod wake;
 
+pub use egregore_contracts::PromptSection;
 pub use envelope::WakeEnvelope;
 pub use mailbox::Mailbox;
 pub use pacing::{PacingRecord, PairwisePacer};
 pub use persistent::{
-    AgentBudget, AgentLifecycle, BudgetUsage, NetworkPolicy, PersistentAgentSpec, PersistentAgentState, PromptSection,
-    SandboxProfile, ScheduleSpec, SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt,
+    AgentBudget, AgentLifecycle, BudgetUsage, NetworkPolicy, PersistentAgentSpec, PersistentAgentState, SandboxProfile,
+    ScheduleSpec, SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt,
     validate_persistent_agent_name,
 };
 pub use servitor::Servitor;

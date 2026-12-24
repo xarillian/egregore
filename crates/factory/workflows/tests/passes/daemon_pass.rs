@@ -286,25 +286,6 @@ fn the_aeon_hears_a_question_once_and_again_only_while_its_agent_still_waits() -
 }
 
 #[test]
-fn the_aeon_is_told_to_check_what_is_new_once_each_interval() -> TestResult {
-    // Setup
-    let factory = Factory::new("[aeon]\n", MANIFEST)?;
-    factory.pass(1_000)?;
-
-    // Execute
-    factory.pass(1_000 + 14 * 60)?;
-    let early = factory.herdr.take_sent("aeon");
-    factory.pass(1_000 + 15 * 60)?;
-    factory.pass(1_000 + 16 * 60)?;
-    let due = factory.herdr.take_sent("aeon");
-
-    // Assert
-    assert!(early.is_empty(), "{early:?}");
-    assert!(due.len() == 1 && due[0].contains("egregore state --new"), "{due:?}");
-    Ok(())
-}
-
-#[test]
 fn a_pass_draws_the_dependency_graph() -> TestResult {
     // Setup
     let factory = Factory::new("", MANIFEST)?;

@@ -396,7 +396,8 @@ mod tests {
     fn an_applied_config_replaces_every_live_value_and_tells_the_interface_its_mode() {
         // Setup
         let fixture = Fixture::started_on("");
-        let changed = "[notify.herdr]\n[aeon]\ninterface_mode = \"night\"\n[sandbox]\nread_only = [\"kept.lock\"]\n";
+        let changed =
+            "[notify.herdr]\n[interface]\ninterface_mode = \"night\"\n[sandbox]\nread_only = [\"kept.lock\"]\n";
 
         // Execute
         fixture.apply(changed);

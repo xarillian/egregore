@@ -806,6 +806,6 @@ fn a_machine_config_with_an_unknown_role_fails_diagnose_naming_it() -> TestResul
     )?;
 
     assert_eq!((finding.check.as_str(), finding.status), ("machine-config", CheckStatus::Fail));
-    assert!(finding.detail.contains("unknown variant `reviewer`"), "{}", finding.detail);
+    assert!(finding.detail.contains("unknown role `reviewer`"), "{}", finding.detail);
     Ok(())
 }

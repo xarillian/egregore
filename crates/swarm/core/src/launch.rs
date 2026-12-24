@@ -1,25 +1,31 @@
 //! Converts decoupled [`AgentLaunchSpec`] and [`AeonLaunchSpec`] requests into `crates/harness/core` launch specs.
 
-use egregore_contracts::{AeonLaunchSpec, AgentLaunchSpec, EnvironmentBundle, Error, Result};
+use egregore_contracts::{
+    AeonLaunchSpec, AgentLaunchSpec, EnvironmentBundle, Error, HookProfile, Result, SubagentAccess,
+};
 use egregore_harness_core::environment::{CodeIntelligence, EnvironmentSpec, Subagents, ToolRestrictions};
 use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
 use egregore_harness_core::{HarnessKind, HookEvent};
 
-/// Returns the hook events an agent launched under `profile_label` runs. The aeon works in the operator's own checkout,
-/// so it runs none of the hooks meant for a task branch.
+/// Returns the hook events an agent launched with `profile` runs. Persistent agents skip task-branch start, guard,
+/// and stop hooks.
 #[must_use]
-pub fn hook_events(profile_label: &str) -> Vec<HookEvent> {
-    if profile_label == "aeon" {
-        vec![HookEvent::Secrets, HookEvent::Filter]
-    } else {
-        vec![HookEvent::Start, HookEvent::Guard, HookEvent::Secrets, HookEvent::Filter, HookEvent::Stop]
+pub fn hook_events(profile: HookProfile) -> Vec<HookEvent> {
+    match profile {
+        HookProfile::PersistentAgent => vec![HookEvent::Secrets, HookEvent::Filter],
+        HookProfile::TaskBranch => {
+            vec![HookEvent::Start, HookEvent::Guard, HookEvent::Secrets, HookEvent::Filter, HookEvent::Stop]
+        }
     }
 }
 
 /// Converts an [`EnvironmentBundle`] into a `crates/harness/core` [`EnvironmentSpec`].
 #[must_use]
 pub fn to_environment_spec(bundle: &EnvironmentBundle) -> EnvironmentSpec {
-    let subagents = if bundle.profile_label == "aeon" { Subagents::Herdr } else { Subagents::Unavailable };
+    let subagents = match bundle.subagent_access {
+        SubagentAccess::Herdr => Subagents::Herdr,
+        SubagentAccess::Unavailable => Subagents::Unavailable,
+    };
     let code_intelligence =
         if bundle.include_code_intelligence { CodeIntelligence::Enabled } else { CodeIntelligence::Disabled };
     EnvironmentSpec {
@@ -28,7 +34,7 @@ pub fn to_environment_spec(bundle: &EnvironmentBundle) -> EnvironmentSpec {
         repo_root: bundle.repo_root.clone(),
         declared: bundle.declared.clone(),
         baseline_skills: bundle.baseline_skills.clone(),
-        hook_events: hook_events(&bundle.profile_label),
+        hook_events: hook_events(bundle.hook_profile),
         removed_tools: ToolRestrictions {
             claude: bundle.claude_disallowed_tools.clone(),
             pi: bundle.pi_excluded_tools.clone(),
@@ -80,44 +86,47 @@ fn harness_named(name: &str) -> Result<HarnessKind> {
 
 #[cfg(test)]
 mod tests {
-    use egregore_contracts::EnvironmentBundle;
     use egregore_contracts::declared_env::DeclaredEnvironment;
+    use egregore_contracts::{EnvironmentBundle, HookProfile, SubagentAccess};
     use egregore_harness_core::HookEvent;
     use egregore_harness_core::environment::Subagents;
 
     use super::{hook_events, to_environment_spec};
 
     #[test]
-    fn only_the_aeon_is_told_how_to_start_subagents_in_herdr() {
+    fn subagent_access_controls_herdr_instructions_independently_of_profile_label() {
         // Setup
-        let bundle = |profile: &str| EnvironmentBundle {
+        let bundle = |subagent_access: SubagentAccess| EnvironmentBundle {
             scope_label: "acme__app".to_owned(),
-            profile_label: profile.to_owned(),
+            profile_label: "custom".to_owned(),
             repo_root: None,
             declared: DeclaredEnvironment::default(),
             baseline_skills: Vec::new(),
             include_code_intelligence: false,
+            hook_profile: HookProfile::PersistentAgent,
+            subagent_access,
             claude_disallowed_tools: Vec::new(),
             pi_excluded_tools: Vec::new(),
         };
 
         // Execute
-        let subagents = ["aeon", "implementation"].map(|profile| to_environment_spec(&bundle(profile)).subagents);
+        let subagents = [SubagentAccess::Herdr, SubagentAccess::Unavailable]
+            .map(|access| to_environment_spec(&bundle(access)).subagents);
 
         // Assert
         assert_eq!(subagents, [Subagents::Herdr, Subagents::Unavailable]);
     }
 
     #[test]
-    fn the_aeon_runs_none_of_the_task_branch_hooks_that_servitors_run() {
+    fn persistent_agent_hook_profile_omits_task_branch_hooks() {
         // Setup
         let task_branch_hooks = [HookEvent::Start, HookEvent::Guard, HookEvent::Stop];
 
         // Execute
-        let [aeon, implementation] = ["aeon", "implementation"].map(hook_events);
+        let [persistent, task] = [HookProfile::PersistentAgent, HookProfile::TaskBranch].map(hook_events);
 
         // Assert
-        assert_eq!(aeon, [HookEvent::Secrets, HookEvent::Filter]);
-        assert!(aeon.iter().chain(&task_branch_hooks).all(|event| implementation.contains(event)));
+        assert_eq!(persistent, [HookEvent::Secrets, HookEvent::Filter]);
+        assert!(persistent.iter().chain(&task_branch_hooks).all(|event| task.contains(event)));
     }
 }

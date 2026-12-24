@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use egregore_contracts::{CiCheck, HookKind};
+use egregore_contracts::{CiCheck, HookKind, HookProfile};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
@@ -117,8 +117,14 @@ pub(crate) fn checks_ci_must_repeat() -> Vec<CiCheck> {
 
 fn describe_event(event: HookEvent) -> String {
     let summary = event.summary();
-    let roles: Vec<&str> =
-        Role::ALL.iter().map(|role| role.as_str()).filter(|role| hook_events(role).contains(&event)).collect();
+    let roles: Vec<&str> = Role::ALL
+        .iter()
+        .filter(|role| {
+            let profile = if role.is_persistent() { HookProfile::PersistentAgent } else { HookProfile::TaskBranch };
+            hook_events(profile).contains(&event)
+        })
+        .map(Role::as_str)
+        .collect();
     let roles = if roles.is_empty() { "none, since no agent session runs it".to_owned() } else { roles.join(", ") };
     entry(
         event.name(),

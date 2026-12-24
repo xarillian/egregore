@@ -1,8 +1,15 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Generic supervision loop hosting a [`Controller`] such as the factory.
+//! Generic supervision loop hosting a [`Controller`] such as the factory, plus `aeon` lifecycle supervision.
+
+pub mod aeon;
 
 use std::time::Duration;
+
+pub use aeon::{
+    AEON_BASE_PROMPT, AeonEvent, AeonLaunchPolicy, AeonLaunched, AeonServices, AeonSite, ensure_aeon_running,
+    prompt_aeon_watch, render_aeon_standing_prompt,
+};
 
 use egregore_contracts::error::Result;
 use egregore_contracts::{Controller, DaemonPollingState, Rested, SleepInhibitor, Slept};

@@ -353,9 +353,9 @@ pub(crate) enum Face {
     Interface,
 }
 
-/// Returns the day or night choice `[aeon] interface_mode` makes.
+/// Returns the day or night choice `[interface] interface_mode` makes.
 pub(crate) fn mode_choice(daemon_cfg: &DaemonConfig) -> ModeChoice {
-    match daemon_cfg.aeon.as_ref().map(|aeon| aeon.interface_mode).unwrap_or_default() {
+    match daemon_cfg.interface.interface_mode {
         InterfaceMode::Auto => ModeChoice::Auto,
         InterfaceMode::Day => ModeChoice::Day,
         InterfaceMode::Night => ModeChoice::Night,

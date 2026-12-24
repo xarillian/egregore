@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use egregore_contracts::{Error, Result};
+use egregore_contracts::{Error, PromptSection, Result};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -571,14 +571,6 @@ impl PersistentAgentSpec {
         self.budget.validate()?;
         Ok(())
     }
-}
-
-/// Ordered domain section appended to a persistent agent's standing prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PromptSection {
-    pub id: String,
-    pub order: u32,
-    pub body: String,
 }
 
 /// Composes a standing prompt from a base template, sorted domain sections, and optional CLI help text.

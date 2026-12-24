@@ -12,6 +12,7 @@ pub mod labels;
 pub mod machine;
 pub mod migration;
 pub mod notify;
+pub mod persistent;
 pub mod pickup;
 pub mod prompts;
 pub mod roles;
@@ -21,8 +22,10 @@ pub mod secrets;
 pub mod stage;
 pub mod strata;
 
+pub use aeon::InterfaceConfig;
 pub use egregore_contracts::error::{self, Error, Result};
 pub use machine::{
     DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
     ScheduleConfig,
 };
+pub use persistent::PersistentAgentConfig;

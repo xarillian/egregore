@@ -294,7 +294,7 @@ fn a_demiurge_without_a_harness_keeps_the_antigravity_then_claude_chain_with_its
         ]
     );
     assert_eq!(config.aeon.as_ref().expect("[aeon]").effort, "high");
-    assert_eq!(config.role_pool(Role::Aeon).len(), 3);
+    assert_eq!(config.role_pool(&Role::Aeon).len(), 3);
 }
 
 #[test]
@@ -830,15 +830,33 @@ fn demiurge_table_and_show_rename_to_aeon_preserving_comments_and_bare_header() 
 
     // Assert
     let loaded = DaemonConfig::parse(&migrated_old.text).expect("loads");
-    assert_eq!(loaded.aeon.as_ref().expect("[aeon]").show, crate::aeon::ShownPane::Aeon);
+    assert_eq!(loaded.interface.show, crate::aeon::ShownPane::Aeon);
     assert!(migrated_old.text.contains("# Aeon settings.\n[aeon]"), "{}", migrated_old.text);
+    assert!(migrated_old.text.contains("[interface]"), "{}", migrated_old.text);
     assert!(migrated_old.text.contains("show = \"aeon\" # focus agent"), "{}", migrated_old.text);
     assert!(migrated_bare.text.contains("[aeon]"), "{}", migrated_bare.text);
     assert!(DaemonConfig::parse(&migrated_bare.text).expect("bare loads").aeon.is_some());
     assert_eq!(
-        DaemonConfig::parse(&migrated_show.text).expect("show loads").aeon.as_ref().expect("[aeon]").show,
+        DaemonConfig::parse(&migrated_show.text).expect("show loads").interface.show,
         crate::aeon::ShownPane::Aeon
     );
+}
+
+#[test]
+fn aeon_interface_settings_migrate_into_interface_table_keeping_bare_aeon() {
+    // Setup
+    let old = "[aeon]\nshow = \"aeon\"\ninterface_mode = \"night\"\n";
+
+    // Execute
+    let refused = DaemonConfig::parse(old).expect_err("removed").to_string();
+    let migrated = migrate(ConfigFile::Machine, old).expect("migrate");
+    let loaded = DaemonConfig::parse(&migrated.text).expect("loads");
+
+    // Assert
+    assert!(refused.contains("[aeon].show") && refused.contains("[interface]"), "{refused}");
+    assert!(loaded.aeon.is_some());
+    assert_eq!(loaded.interface.show, crate::aeon::ShownPane::Aeon);
+    assert_eq!(loaded.interface.interface_mode, crate::aeon::InterfaceMode::Night);
 }
 
 #[test]
@@ -854,8 +872,8 @@ fn role_slots_with_demiurge_role_migrate_to_aeon_in_both_table_and_inline_forms(
     let migrated_inline = migrate(ConfigFile::Machine, inline).expect("inline");
 
     // Assert
-    assert_eq!(DaemonConfig::parse(&migrated_tables.text).expect("tables load").role_pool(Role::Aeon).len(), 1);
-    assert_eq!(DaemonConfig::parse(&migrated_inline.text).expect("inline loads").role_pool(Role::Aeon).len(), 1);
+    assert_eq!(DaemonConfig::parse(&migrated_tables.text).expect("tables load").role_pool(&Role::Aeon).len(), 1);
+    assert_eq!(DaemonConfig::parse(&migrated_inline.text).expect("inline loads").role_pool(&Role::Aeon).len(), 1);
     assert!(migrated_tables.text.contains("role = \"aeon\""), "{}", migrated_tables.text);
     assert!(migrated_inline.text.contains("role = \"aeon\""), "{}", migrated_inline.text);
 }

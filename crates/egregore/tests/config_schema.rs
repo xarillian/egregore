@@ -17,8 +17,8 @@ fn explain_prints_a_key_from_each_file_that_has_it() {
     // Assert
     let skills_out = String::from_utf8_lossy(&skills.stdout);
     assert!(skills.status.success(), "{skills_out}");
-    assert!(skills_out.contains("agents.spec.skills (machine config, list of strings)"), "{skills_out}");
-    assert!(skills_out.contains("agents.spec.skills (project manifest, list of strings)"), "{skills_out}");
+    assert!(skills_out.contains("agents.<name>.skills (machine config, list of strings)"), "{skills_out}");
+    assert!(skills_out.contains("agents.<name>.skills (project manifest, list of strings)"), "{skills_out}");
     let auto_merge_out = String::from_utf8_lossy(&auto_merge.stdout);
     assert!(auto_merge_out.contains("Default: \"off\"\n  Allowed:\n    off\n    merge"), "{auto_merge_out}");
 }

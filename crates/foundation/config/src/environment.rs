@@ -13,7 +13,7 @@ pub use egregore_contracts::declared_env::{
     DeclaredEnvironment as RoleEnvironment, DeclaredPath, EXCLUDE_SKILLS, EmbeddedSkill, EmbeddedSkillFile, McpServer,
     PI_EXTENSIONS, PathKind, PiEnvironment, SKILLS, is_machine_path, resolve_manifest_path,
 };
-use egregore_contracts::swarm::EnvironmentBundle;
+use egregore_contracts::swarm::{EnvironmentBundle, HookProfile, SubagentAccess};
 
 use crate::error::{Error, Result};
 use crate::roles::Role;
@@ -43,7 +43,7 @@ pub(crate) fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
 
 /// Returns the sentence telling the maintainer a role has no table and how to silence the warning.
 #[must_use]
-pub fn missing_table_notice(role: Role) -> String {
+pub fn missing_table_notice(role: &Role) -> String {
     format!(
         "neither the machine config nor .agents/egregore.toml has [agents.{role}]. Set no_context = true in either to \
          silence this."
@@ -100,10 +100,13 @@ const BASELINE_SKILLS: &[RoleBaselineSkill] = &[
 
 /// Returns the embedded baseline skills `role` receives.
 #[must_use]
-pub fn baseline_skills(role: Role) -> Vec<EmbeddedSkill> {
+pub fn baseline_skills(role: &Role) -> Vec<EmbeddedSkill> {
     BASELINE_SKILLS
         .iter()
-        .filter(|skill| skill.roles.contains(&role))
+        .filter(|skill| match role {
+            Role::Persistent(_) => skill.name == "mending",
+            Role::Spec | Role::Implementation | Role::Aeon => skill.roles.contains(role),
+        })
         .map(|skill| EmbeddedSkill { name: skill.name, files: skill.files })
         .collect()
 }
@@ -130,12 +133,8 @@ impl AgentEnvironment {
         machine: &AgentsConfig,
         manifest: &AgentsConfig,
     ) -> Self {
-        Self {
-            role,
-            repo: Some(repo.clone()),
-            repo_root: Some(repo_root.to_path_buf()),
-            declared: RoleEnvironment::layered(&table(machine, role), &table(manifest, role)),
-        }
+        let declared = RoleEnvironment::layered(&table(machine, &role), &table(manifest, &role));
+        Self { role, repo: Some(repo.clone()), repo_root: Some(repo_root.to_path_buf()), declared }
     }
 
     /// Returns the aeon's environment in the project whose checkout holds `daemon_cwd`, or the machine config's
@@ -160,7 +159,16 @@ impl AgentEnvironment {
     /// `[agents.aeon]` alone.
     #[must_use]
     pub fn aeon_outside_projects(machine: &AgentsConfig) -> Self {
-        Self { role: Role::Aeon, repo: None, repo_root: None, declared: table(machine, Role::Aeon) }
+        let declared = table(machine, &Role::Aeon);
+        Self { role: Role::Aeon, repo: None, repo_root: None, declared }
+    }
+
+    /// Returns the environment of a machine-level custom persistent agent named `name` from `[agents.<name>]`.
+    #[must_use]
+    pub fn for_persistent(name: &str, machine: &AgentsConfig) -> Self {
+        let role = Role::Persistent(name.to_owned());
+        let declared = table(machine, &role);
+        Self { role, repo: None, repo_root: None, declared }
     }
 
     /// Converts this role-aware environment request into the decoupled [`EnvironmentBundle`].
@@ -168,25 +176,32 @@ impl AgentEnvironment {
     pub fn to_environment_bundle(&self) -> EnvironmentBundle {
         let scope_label =
             self.repo.as_ref().map_or_else(|| "no-project".to_owned(), |repo| repo.to_string().replace('/', "__"));
-        let (claude_disallowed_tools, pi_excluded_tools) = match self.role {
+        let (claude_disallowed_tools, pi_excluded_tools) = match &self.role {
             Role::Spec => (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()]),
-            Role::Implementation | Role::Aeon => (Vec::new(), Vec::new()),
+            Role::Implementation | Role::Aeon | Role::Persistent(_) => (Vec::new(), Vec::new()),
+        };
+        let (hook_profile, subagent_access, include_code_intelligence) = match &self.role {
+            Role::Spec | Role::Implementation => (HookProfile::TaskBranch, SubagentAccess::Unavailable, true),
+            Role::Aeon => (HookProfile::PersistentAgent, SubagentAccess::Herdr, false),
+            Role::Persistent(_) => (HookProfile::PersistentAgent, SubagentAccess::Unavailable, false),
         };
         EnvironmentBundle {
             scope_label,
             profile_label: self.role.as_str().to_owned(),
             repo_root: self.repo_root.clone(),
             declared: self.declared.clone(),
-            baseline_skills: baseline_skills(self.role),
-            include_code_intelligence: self.role != Role::Aeon,
+            baseline_skills: baseline_skills(&self.role),
+            include_code_intelligence,
+            hook_profile,
+            subagent_access,
             claude_disallowed_tools,
             pi_excluded_tools,
         }
     }
 }
 
-fn table(agents: &AgentsConfig, role: Role) -> RoleEnvironment {
-    agents.get(&role).cloned().unwrap_or_default()
+fn table(agents: &AgentsConfig, role: &Role) -> RoleEnvironment {
+    agents.get(role).cloned().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -266,9 +281,15 @@ mod tests {
 
     #[test]
     fn a_role_the_daemon_does_not_launch_is_refused() {
-        let err = agents("[agents.reviewer]\nskills = []\n").expect_err("unknown role");
+        let machine_err = crate::machine::DaemonConfig::parse("[agents.reviewer]\nskills = []\n")
+            .expect_err("undeclared persistent role in machine config")
+            .to_string();
+        let manifest_err = crate::config::ProjectConfig::parse("[agents.reviewer]\nskills = []\n")
+            .expect_err("persistent role in project manifest")
+            .to_string();
 
-        assert!(err.contains("reviewer"), "{err}");
+        assert!(machine_err.contains("reviewer"), "{machine_err}");
+        assert!(manifest_err.contains("reviewer"), "{manifest_err}");
     }
 
     #[test]
@@ -642,12 +663,12 @@ mod tests {
 
         for role in Role::ALL {
             let texts: Vec<String> =
-                PROMPTS.iter().filter(|prompt| prompt.is_read_by(role)).map(|prompt| prompt.text.to_owned()).collect();
+                PROMPTS.iter().filter(|prompt| prompt.is_read_by(&role)).map(|prompt| prompt.text.to_owned()).collect();
 
             // Execute
             let expected = skills_reached(&texts, &repo_skills);
             let given: BTreeSet<String> =
-                baseline_skills(role).into_iter().map(|skill| skill.name.to_owned()).collect();
+                baseline_skills(&role).into_iter().map(|skill| skill.name.to_owned()).collect();
 
             // Assert
             assert_eq!(given, expected, "the {} role", role.as_str());
