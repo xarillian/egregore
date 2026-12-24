@@ -1,0 +1,13 @@
+{
+  "name": "oneironautics",
+  "description": "Logs each session to the shared memory log and tells a starting session how to search it.",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "extensions": ["./index.ts"]
+  }
+}

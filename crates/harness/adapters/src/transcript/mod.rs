@@ -123,6 +123,22 @@ pub(crate) fn text_event(kind: &str, content: &str, at: &str) -> Vec<NormalizedE
     }]
 }
 
+/// Returns a `skill` event when the file read at `path` is a skill's `SKILL.md`. Pi and Antigravity load a skill by
+/// reading its file, while Claude Code injects the text itself.
+pub(crate) fn skill_read(path: &str, at: &str) -> Option<NormalizedEvent> {
+    let skill = Path::new(path.strip_suffix("/SKILL.md")?);
+    if skill.parent()?.file_name()? != "skills" {
+        return None;
+    }
+    Some(NormalizedEvent {
+        kind: "skill".to_owned(),
+        tool: Some(skill.file_name()?.to_str()?.to_owned()),
+        call_id: None,
+        content: path.to_owned(),
+        at: at.to_owned(),
+    })
+}
+
 pub(crate) fn text_of_value(value: &serde_json::Value) -> String {
     if let Some(s) = value.as_str() {
         return s.to_owned();

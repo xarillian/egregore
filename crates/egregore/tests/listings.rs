@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Output, Stdio};
 
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -29,8 +29,10 @@ fn hook_list_names_every_hook_whoever_answers_it() {
         "stop",
         "secrets",
         "filter",
-        "memory context",
-        "memory ingest",
+        "herdr",
+        "mending",
+        "oneironautics context",
+        "oneironautics ingest",
         "pi compaction",
         "pi heading",
         "pre-commit",
@@ -44,6 +46,40 @@ fn hook_list_names_every_hook_whoever_answers_it() {
     let listed: Vec<&str> = text.lines().filter(|line| !line.is_empty() && !line.starts_with(' ')).collect();
     assert!(output.status.success());
     assert_eq!(listed, hooks);
+}
+
+#[test]
+fn the_herdr_hook_prints_instructions_only_in_a_herdr_terminal() {
+    // Setup
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let hook = || {
+        let mut command = isolated::egregore(home);
+        command.args(["hook", "claude", "herdr"]).env_remove("HC_TERMINAL_ID");
+        command
+    };
+
+    // Execute
+    let outside = hook().output().expect("egregore runs");
+    let inside = hook().env("HC_TERMINAL_ID", "t1").output().expect("egregore runs");
+
+    // Assert
+    assert!(outside.status.success() && inside.status.success());
+    assert_eq!(stdout(&outside), "");
+    assert!(stdout(&inside).contains("hc run --bg"), "{}", stdout(&inside));
+}
+
+#[test]
+fn the_mending_hook_prints_the_reminder_the_pi_package_adds_to_a_failed_call() {
+    // Setup
+    let mut hook = isolated::egregore(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    hook.args(["hook", "pi", "mending"]).stdin(Stdio::null());
+
+    // Execute
+    let output = hook.output().expect("egregore runs");
+
+    // Assert
+    assert!(output.status.success());
+    assert!(stdout(&output).starts_with("SYSTEM INTERRUPT: A tool call just failed."), "{}", stdout(&output));
 }
 
 #[test]
@@ -70,6 +106,7 @@ fn verify_outside_a_project_fails_and_names_the_manifest() {
 
 /// Every event a pi extension handles, and the listed hook that covers it.
 const PI_HANDLERS: &[(&str, &str, &str)] = &[
+    ("crates/egregore/pi/index.ts", "tool_result", "mending"),
     ("crates/harness/adapters/src/pi_heading.ts", "session_start", "pi heading"),
     ("crates/harness/adapters/src/pi_heading.ts", "session_info_changed", "pi heading"),
     ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "session_start", "start"),
@@ -103,7 +140,7 @@ fn typescript_files(dir: &Path) -> io::Result<Vec<(String, String)>> {
 #[test]
 fn every_event_a_pi_extension_handles_belongs_to_a_listed_hook() {
     // Setup
-    let extensions = typescript_files(&Path::new(REPO).join("crates/harness")).expect("pi extensions");
+    let extensions = typescript_files(&Path::new(REPO).join("crates")).expect("pi extensions");
     let listed = listed_hooks().expect("hook list");
 
     // Execute
@@ -124,14 +161,14 @@ fn every_memory_command_that_answers_a_hook_is_listed() {
     // Setup
     let cli = fs::read_to_string(Path::new(REPO).join("oneironautics/src/cli.rs")).expect("memory CLI");
     let listed: BTreeSet<String> =
-        listed_hooks().expect("hook list").into_iter().filter(|hook| hook.starts_with("memory ")).collect();
+        listed_hooks().expect("hook list").into_iter().filter(|hook| hook.starts_with("oneironautics ")).collect();
 
     // Execute
     let answering: BTreeSet<String> = cli
         .split("/// Hook handler:")
         .skip(1)
         .filter_map(|rest| rest.lines().nth(1)?.trim().split([' ', '{', ',']).next())
-        .map(|variant| format!("memory {}", variant.to_lowercase()))
+        .map(|variant| format!("oneironautics {}", variant.to_lowercase()))
         .collect();
 
     // Assert

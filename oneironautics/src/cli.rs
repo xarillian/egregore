@@ -29,7 +29,7 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_CO
 #[derive(Debug, Parser)]
 #[command(name = "oneironautics", version = VERSION, about = "The log of every past agent session, queried with SQL")]
 struct Cli {
-    /// Path to SQLite memory database (defaults to `$ONEIRONAUTICS_DB` or `~/.agents/insights/memory.db`).
+    /// Path to SQLite memory database (defaults to `$ONEIRONAUTICS_DB` or `~/.local/state/oneironautics/memory.db`).
     #[arg(long, global = true)]
     db: Option<PathBuf>,
 
@@ -94,7 +94,7 @@ pub fn run() -> ExitCode {
     match dispatch(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            let _res = writeln!(io::stderr().lock(), "memory: {err}");
+            let _res = writeln!(io::stderr().lock(), "oneironautics: {err}");
             ExitCode::FAILURE
         }
     }
@@ -195,7 +195,8 @@ fn record_hook_error(db: &Path, hook: &str, harness: HarnessKind, session: &Hook
     let errors = db.with_file_name(HOOK_ERRORS);
     let report = format!("{hook} {} {}: {err}", harness.as_str(), session.session_id);
     if let Err(unwritten) = append_line(&errors, &report) {
-        let _res = writeln!(io::stderr().lock(), "memory: {report}\nmemory: {}: {unwritten}", errors.display());
+        let _res =
+            writeln!(io::stderr().lock(), "oneironautics: {report}\noneironautics: {}: {unwritten}", errors.display());
     }
 }
 

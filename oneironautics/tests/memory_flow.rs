@@ -58,20 +58,27 @@ impl Machine {
     }
 
     fn memory(&self, args: &[&str], stdin: &str) -> io::Result<Output> {
+        self.run(self.command()?.arg("--db").arg(self.db()).args(args), stdin)
+    }
+
+    /// Returns the binary's command, whose default log would sit in this machine's directory.
+    fn command(&self) -> io::Result<Command> {
         let search = env::var_os("PATH").ok_or_else(|| io::Error::other("PATH is not set"))?;
         let path = env::join_paths(iter::once(self.dir.join("bin")).chain(env::split_paths(&search)))
             .map_err(io::Error::other)?;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_oneironautics"))
-            .arg("--db")
-            .arg(self.db())
-            .args(args)
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oneironautics"));
+        command
             .env("PATH", path)
+            .env("HOME", &self.dir)
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("ONEIRONAUTICS_DB")
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("PI_SESSION_ID")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .env_remove("PI_SESSION_ID");
+        Ok(command)
+    }
+
+    fn run(&self, command: &mut Command, stdin: &str) -> io::Result<Output> {
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         if let Some(mut input) = child.stdin.take() {
             // A command that reads no input may exit first, which closes the pipe.
             drop(input.write_all(stdin.as_bytes()));
@@ -204,7 +211,7 @@ fn a_starting_session_gets_the_instructions_even_when_the_log_cannot_be_opened()
     // Assert
     let reply: Value = serde_json::from_str(&stdout(&context)).expect("hook reply");
     let text = reply["hookSpecificOutput"]["additionalContext"].as_str().expect("context");
-    assert!(text.contains("memory query"), "{text}");
+    assert!(text.contains("oneironautics query"), "{text}");
     assert!(text.contains(&format!("The current project is `{}`", machine.dir.display())), "{text}");
     assert!(machine.hook_errors().contains(" context claude s1: "), "{}", machine.hook_errors());
 }
@@ -222,8 +229,24 @@ fn an_unwritable_error_file_does_not_cost_a_session_its_instructions() {
 
     // Assert
     assert!(context.status.success(), "{}", stderr(&context));
-    assert!(stdout(&context).contains("memory query"), "{}", stdout(&context));
+    assert!(stdout(&context).contains("oneironautics query"), "{}", stdout(&context));
     assert!(stderr(&context).contains("memory-errors.log"), "{}", stderr(&context));
+}
+
+#[test]
+fn a_hook_that_names_no_log_writes_to_the_state_directory() {
+    // Setup
+    let machine = Machine::new("default-log").expect("machine");
+    let payload = json!({ "session_id": "s1", "cwd": machine.dir }).to_string();
+
+    // Execute
+    let mut hook = machine.command().expect("command");
+    let context = machine.run(hook.env("ONEIRONAUTICS_DB", "").args(["context", "claude"]), &payload).expect("run");
+
+    // Assert
+    assert!(context.status.success(), "{}", stderr(&context));
+    assert!(machine.dir.join(".local/state/oneironautics/memory.db").is_file(), "{}", stderr(&context));
+    assert!(!machine.db().exists());
 }
 
 #[test]

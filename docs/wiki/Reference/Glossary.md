@@ -50,7 +50,7 @@ The subsystem owning the message board, ranked feed, specs, attention log, `thre
 
 ## Dream
 
-One pass over the logged sessions that no earlier dream covered, opened and closed with `memory dream`. Only a dream writes notes. See [[Dreams and notes]].
+One pass over the logged sessions that no earlier dream covered, opened and closed with `oneironautics dream`. Only a dream writes notes. See [[Dreams and notes]].
 
 ## Factory
 
@@ -118,11 +118,11 @@ A repository's `.agents/egregore.toml`. See [[Project manifest]].
 
 ## Note
 
-A statement that a dream saves in `memory.db` with `memory dream note`, citing one or more transcript events. See [[Dreams and notes]].
+A statement that a dream saves in `memory.db` with `oneironautics dream note`, citing one or more transcript events. See [[Dreams and notes]].
 
 ## oneironautics
 
-The standalone memory binary and its `memory` command. See [[oneironautics]].
+The standalone memory binary, which logs agent sessions and searches them. See [[oneironautics]].
 
 ## Operator
 
@@ -174,7 +174,7 @@ The result of review triage, posted as the `Review triage` commit status. See [[
 
 ## websearch
 
-The `egregore_fulltext::websearch` function (and SQL function in `memory query`) that converts web-search query syntax (`"phrase"`, `or`, `-word`, `word*`) into safe SQLite FTS5 `MATCH` expressions. See [[divining]] and [[Searching the log]].
+The `egregore_fulltext::websearch` function (and SQL function in `oneironautics query`) that converts web-search query syntax (`"phrase"`, `or`, `-word`, `word*`) into safe SQLite FTS5 `MATCH` expressions. See [[divining]] and [[Searching the log]].
 
 ## Worktree
 

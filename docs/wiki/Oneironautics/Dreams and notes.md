@@ -9,9 +9,9 @@ A **dream** is one pass over the sessions that no earlier dream covered. Notes c
 ## Running a dream
 
 ```sh
-memory dream start
-memory dream note "<text>" --from <event ids...>
-memory dream end
+oneironautics dream start
+oneironautics dream note "<text>" --from <event ids...>
+oneironautics dream end
 ```
 
 - `start` opens a dream and lists the sessions to cover, oldest first. It leaves out the dreamer's own session and any session still logging after the dream started. Only one dream can be open.
@@ -23,7 +23,7 @@ A dream that is never ended covers nothing, so its sessions come back in the nex
 ## Reading notes
 
 ```sh
-memory query "SELECT n.note, s.event_id FROM notes n JOIN note_sources s ON s.note_id = n.id"
+oneironautics query "SELECT n.note, s.event_id FROM notes n JOIN note_sources s ON s.note_id = n.id"
 ```
 
 A starting session is not shown any notes. It receives only the instructions for searching the log. See [[Searching the log]].

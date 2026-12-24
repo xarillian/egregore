@@ -81,6 +81,10 @@ pub enum HookEvent {
     Secrets,
     /// Replaces a shell command's output with a filtered copy after it runs.
     Filter,
+    /// Tells a session inside Herdr how to start sub-agents.
+    Herdr,
+    /// Asks a session whether a failed tool call is a snag.
+    Mending,
 }
 
 impl HookEvent {
@@ -95,6 +99,8 @@ impl HookEvent {
             Self::Stop => "stop",
             Self::Secrets => "secrets",
             Self::Filter => "filter",
+            Self::Herdr => "herdr",
+            Self::Mending => "mending",
         }
     }
 }
@@ -145,6 +151,16 @@ impl HookEvent {
                 kind: HookKind::Support,
                 when: "After a shell command",
                 purpose: "Removes build progress, passing tests, and repeated diagnostics from the output",
+            },
+            Self::Herdr => HookSummary {
+                kind: HookKind::Support,
+                when: "A session starts",
+                purpose: "Explains how to start sub-agents with `hc` when the session runs inside Herdr",
+            },
+            Self::Mending => HookSummary {
+                kind: HookKind::Support,
+                when: "A tool call fails",
+                purpose: "Asks the session to record the failure when it is a snag",
             },
         }
     }

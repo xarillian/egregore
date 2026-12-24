@@ -15,7 +15,7 @@ Goal: Write a daily standup in enough detail to be useful, but concise enough to
    - Google Calendar CLI or MCP
    - GitHub and/or GitLab CLI or MCPs
 2. Resolve the user's input. See: "## Input".
-3. Run the `~/.agents/skills/standup/evidence.sh <start> <end>` script.
+3. Run `evidence.sh <start> <end>` from this skill's directory.
    - `<start>` is the first day in the window, in local time.
    - `<end>` is the day after the window ends, in local time.
 4. Inspect the output of the script. It'll give you:

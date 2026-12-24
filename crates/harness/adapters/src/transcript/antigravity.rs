@@ -1,12 +1,13 @@
 //! Antigravity transcript parser, `.pbtxt` annotation title extractor, and hook adapter.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use egregore_harness_core::antigravity;
 use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
 
-use super::{str_at, text_event, tokens_at};
+use super::{skill_read, str_at, text_event, tokens_at};
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
@@ -44,6 +45,11 @@ pub fn sources(transcript: &Path, session_id: &str, is_logged: &dyn Fn(&Path) ->
     vec![TranscriptSource { file: selected, session_id: session_id.to_owned(), parent_session_id: None }]
 }
 
+/// Returns the file a `read_file` call reads.
+fn read_path(call: &serde_json::Value) -> Option<&str> {
+    (str_at(call, "name") == "read_file").then(|| call.get("args")?.get("Path")?.as_str())?
+}
+
 #[must_use]
 pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
     let source = str_at(record, "source");
@@ -72,6 +78,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                         content: args,
                         at: at.to_owned(),
                     });
+                    out.extend(read_path(call).and_then(|path| skill_read(path, at)));
                 }
             }
             out
@@ -155,6 +162,28 @@ fn extract_pbtxt_title(raw: &str) -> Option<String> {
     None
 }
 
+/// Returns whether a tool call failed since the model last spoke, from the transcript a hook's `payload` names. A
+/// session whose transcript does not exist yet has had no failure.
+///
+/// # Errors
+///
+/// Returns an error when the transcript exists and cannot be read.
+pub fn tool_call_failed(payload: &serde_json::Value) -> io::Result<bool> {
+    let transcript = match fs::read_to_string(from_hook(payload).transcript) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        read => read?,
+    };
+    Ok(transcript
+        .lines()
+        .rev()
+        .map_while(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .take_while(|step| str_at(step, "type") != "PLANNER_RESPONSE")
+        .any(|step| {
+            let exit_code = step.get("exit_code").and_then(serde_json::Value::as_i64);
+            str_at(&step, "status") == "ERROR" || exit_code.is_some_and(|code| code != 0)
+        }))
+}
+
 #[must_use]
 pub fn session_start_reply(context: &str) -> String {
     serde_json::json!({ "injectSteps": [{ "systemMessage": { "systemMessage": context } }] }).to_string()
@@ -198,6 +227,63 @@ mod tests {
             logged,
             [("assistant", None, None, "on it"), ("tool_call", Some("Bash"), Some("8"), r#"{"command":"ls"}"#)]
         );
+    }
+
+    #[test]
+    fn reading_a_skills_file_is_a_skill_event_and_editing_it_is_not() {
+        // Setup
+        let args = serde_json::json!({ "Path": "/home/me/.gemini/config/skills/humanize/SKILL.md" });
+        let record = serde_json::json!({
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{ "name": "read_file", "args": args }, { "name": "edit_file", "args": args }]
+        });
+
+        // Execute
+        let events = events(&record);
+
+        // Assert
+        let logged: Vec<_> = events.iter().map(|event| (event.kind.as_str(), event.tool.as_deref())).collect();
+        assert_eq!(
+            logged,
+            [("tool_call", Some("read_file")), ("skill", Some("humanize")), ("tool_call", Some("edit_file"))]
+        );
+    }
+
+    /// Writes `steps` as a transcript and asks whether the hook that agy runs before its next model call sees a failure.
+    fn failed_after(name: &str, steps: &[serde_json::Value]) -> bool {
+        let transcript = std::env::temp_dir().join(format!("egregore-agy-{}-{name}.jsonl", std::process::id()));
+        let lines: Vec<String> = steps.iter().map(ToString::to_string).collect();
+        fs::write(&transcript, lines.join("\n")).expect("transcript");
+        let failed = tool_call_failed(&serde_json::json!({ "transcriptPath": transcript })).expect("readable");
+        drop(fs::remove_file(&transcript));
+        failed
+    }
+
+    #[test]
+    fn a_tool_error_or_a_failed_command_since_the_model_last_spoke_is_a_failed_call() {
+        // Setup
+        let spoke = serde_json::json!({ "type": "PLANNER_RESPONSE", "status": "DONE" });
+        let tool_error = serde_json::json!({ "type": "GENERIC", "status": "ERROR", "error": "file does not exist" });
+        let failed_command = serde_json::json!({ "type": "GENERIC", "status": "DONE", "exit_code": 2 });
+        let passed_command = serde_json::json!({ "type": "GENERIC", "status": "DONE", "exit_code": 0 });
+
+        // Execute
+        let errored = failed_after("errored", &[spoke.clone(), tool_error.clone()]);
+        let one_of_two = failed_after("one-of-two", &[spoke.clone(), failed_command.clone(), passed_command.clone()]);
+        let recovered = failed_after("recovered", &[tool_error, failed_command, spoke, passed_command]);
+
+        // Assert
+        assert_eq!([errored, one_of_two, recovered], [true, true, false]);
+    }
+
+    #[test]
+    fn a_missing_transcript_is_no_failed_call_and_an_unreadable_one_is_an_error() {
+        let [missing, directory] = [Path::new("/nonexistent/transcript.jsonl").to_path_buf(), std::env::temp_dir()]
+            .map(|path| tool_call_failed(&serde_json::json!({ "transcriptPath": path })));
+
+        assert!(!missing.expect("no transcript yet"));
+        assert!(directory.is_err());
     }
 
     #[test]

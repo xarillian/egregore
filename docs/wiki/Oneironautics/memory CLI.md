@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # memory CLI
 
-`~/.agents/bin/memory` links to the `oneironautics` binary. Every command accepts `--db <path>` to target another database file. Errors print as `memory: <reason>` with a non-zero exit code. `memory --version` prints the commit the binary was built from.
+Every `oneironautics` command accepts `--db <path>` to target another database file. Errors print as `oneironautics: <reason>` with a non-zero exit code. `oneironautics --version` prints the commit the binary was built from.
 
 | Command | Does |
 |---|---|
@@ -18,11 +18,11 @@ tags: [egregore/oneironautics]
 ## Token usage examples
 
 ```sh
-memory query "SELECT * FROM usage_by_role WHERE project = '/home/me/dev/projects/egregore' ORDER BY cache_read_tokens DESC"
+oneironautics query "SELECT * FROM usage_by_role WHERE project = '/home/me/dev/projects/egregore' ORDER BY cache_read_tokens DESC"
 ```
 
 ```sh
-memory query "SELECT session_id, role, harness, requests, first_context, max_context FROM session_context WHERE project = '/home/me/dev/projects/egregore' ORDER BY max_context DESC"
+oneironautics query "SELECT session_id, role, harness, requests, first_context, max_context FROM session_context WHERE project = '/home/me/dev/projects/egregore' ORDER BY max_context DESC"
 ```
 
 ## See also

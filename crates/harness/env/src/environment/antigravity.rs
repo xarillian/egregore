@@ -7,6 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use egregore_contracts::error::{Error, Result};
+use egregore_harness_core::HarnessKind;
 use egregore_harness_core::environment::{ANTIGRAVITY_HOOKS, PathKind};
 
 use super::egregore_hooks::EgregoreHooks;
@@ -39,7 +40,7 @@ pub(super) fn write(
     // agy reads the workspace's AGENTS.md itself, so only a CLAUDE.md the repository has instead needs passing on.
     let repo_files: Vec<_> =
         if contents.agents_md.is_some() { Vec::new() } else { contents.claude_md.iter().collect() };
-    let instructions = contents.context(&Value::Object(hooks.clone()), "agy -i", &repo_files);
+    let instructions = contents.context(&Value::Object(hooks.clone()), HarnessKind::Antigravity, &repo_files);
     let flags = if contents.extra_context.is_some() {
         // Pass an isolated directory holding only AGENTS.md via --add-dir because agy 1.5.32 ignores ANTIGRAVITY_CONFIG_REL_DIR.
         write_file(&staging.join("context/AGENTS.md"), &instructions)?;

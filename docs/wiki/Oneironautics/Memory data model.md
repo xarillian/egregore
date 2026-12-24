@@ -44,7 +44,7 @@ See [[Dreams and notes]].
 ## Schema rules
 
 - `events` and `requests` are append-only in practice: ingestion only inserts.
-- `memory query` writes nothing. Notes come only from `memory dream`.
+- `oneironautics query` writes nothing. Notes come only from `oneironautics dream`.
 
 ## See also
 

@@ -12,8 +12,8 @@ const AEON: &[Role] = &[Role::Aeon];
 pub enum Reader {
     /// The agents Egregore launches in these roles.
     Roles(&'static [Role]),
-    /// Every session with the `memory context` hook, whether or not Egregore launched it.
-    MemorySessions,
+    /// Every session whose harness config registers this hook, whether or not Egregore launched it.
+    SessionsWithHook(&'static str),
     /// The model that judges classifiers and lints.
     DecisionModel,
 }
@@ -240,13 +240,19 @@ pub const PROMPTS: &[Prompt] = &[
     prompt!(
         "crates/harness/env/src/environment/prompts/herdr_instructions.md",
         Reader::Roles(EVERY_ROLE),
-        "At launch, unless one of the operator's hooks already gives Herdr instructions",
+        "At launch, unless one of the operator's hooks already gives them, and when the `herdr` hook runs in a Herdr terminal",
         "Explains how to start, wait for, and clean up subagents with `hc`"
     ),
     prompt!(
+        "crates/harness/env/src/environment/prompts/mending_nudge.md",
+        Reader::SessionsWithHook("mending"),
+        "A tool call fails",
+        "Asks whether the failure is a snag, and to record it when it is"
+    ),
+    prompt!(
         "oneironautics/src/prompts/MEMORY_INSTRUCTIONS.md",
-        Reader::MemorySessions,
-        "The `memory context` hook runs at session start",
+        Reader::SessionsWithHook("oneironautics context"),
+        "The `oneironautics context` hook runs at session start",
         "Explains how to search the memory log"
     ),
     prompt!(

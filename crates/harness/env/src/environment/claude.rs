@@ -36,7 +36,8 @@ pub(super) fn write(
 
     let mut settings = settings(contents, machine)?;
     // With the user and project setting sources off, Claude reads neither CLAUDE.md nor AGENTS.md itself.
-    let context = contents.context(settings.get("hooks").unwrap_or(&Value::Null), "claude", &contents.repo_files());
+    let context =
+        contents.context(settings.get("hooks").unwrap_or(&Value::Null), HarnessKind::Claude, &contents.repo_files());
     hooks.join_claude_settings(&mut settings)?;
     write_file(&staging.join("context.md"), &context)?;
     write_json(&staging.join("settings.json"), &Value::Object(settings))?;

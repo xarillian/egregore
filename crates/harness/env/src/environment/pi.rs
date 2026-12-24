@@ -29,7 +29,7 @@ pub(super) fn write(
     let skills = contents.write_skills(&staging.join("skills"))?;
     contents.write_commands(&staging.join("prompts"))?;
     // pi's hooks are code, so there is no user hook to find the Herdr instructions in.
-    let context = contents.context(&Value::Null, "pi", &contents.repo_files());
+    let context = contents.context(&Value::Null, HarnessKind::Pi, &contents.repo_files());
     write_file(&staging.join("context.md"), &context)?;
     let mcp = contents.mcp_config(&machine.pi_agent_dir.join("mcp.json"), "url", None)?;
     let no_mcp = mcp["mcpServers"].as_object().is_none_or(serde_json::Map::is_empty);
