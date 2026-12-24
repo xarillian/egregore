@@ -809,6 +809,9 @@ version = "0.1.0"
 dependencies = [
  "egregore-config",
  "egregore-contracts",
+ "egregore-harness-adapters",
+ "egregore-harness-core",
+ "egregore-swarm-core",
  "egregore-test-support",
  "jiff",
  "rustix",

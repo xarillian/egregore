@@ -21,9 +21,11 @@ fn write(path: &Path, text: &str) {
 fn host(home: &Path) -> SandboxHost {
     SandboxHost {
         bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
+        systemd_run: None,
         home: home.to_path_buf(),
         runtime_dir: Some(PathBuf::from("/run/user/1000")),
         state_dir: home.join(".local/state/egregore"),
+        memory_dir: home.join(".agents/insights"),
         broker_socket: PathBuf::from("/run/user/1000/egregore/broker.sock"),
         read_only: vec![home.join("dotfiles/AGENTS.md")],
         writable: Vec::new(),

@@ -43,8 +43,10 @@ impl Lab {
         let home = self.dir.path.join("home");
         let host = SandboxHost {
             bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
+            systemd_run: None,
             runtime_dir: None,
             state_dir: home.join(".local/state/egregore"),
+            memory_dir: home.join(".agents/insights"),
             broker_socket: home.join("broker.sock"),
             read_only: Vec::new(),
             writable: Vec::new(),

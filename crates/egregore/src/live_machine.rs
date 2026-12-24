@@ -365,9 +365,11 @@ mod tests {
     fn sandbox_host(dir: &Path) -> SandboxHost {
         SandboxHost {
             bwrap: None,
+            systemd_run: None,
             home: dir.to_path_buf(),
             runtime_dir: None,
             state_dir: dir.to_path_buf(),
+            memory_dir: dir.join(".agents/insights"),
             broker_socket: dir.join("broker.sock"),
             read_only: Vec::new(),
             writable: Vec::new(),

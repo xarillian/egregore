@@ -1,0 +1,626 @@
+//! Manages warm `on_demand` persistent-agent stdio workers with idle-TTL hibernation, turn
+//! timeouts, proactive context-handoff rotation, live event streaming, and interactive attach
+//! pause/resume.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use egregore_contracts::error::{Error, Result};
+use egregore_harness_adapters::stdio::codec_for;
+use egregore_harness_core::HarnessKind;
+use egregore_harness_core::stdio::{StdioCodec, TurnOutcome, TurnUsage, WorkerEvent};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+use tokio::time::{self, timeout};
+
+/// Dedicated prompt sent before rotating a session that reached `handoff_max_tokens`.
+pub const HANDOFF_TURN_PROMPT: &str = "\
+Context budget reached. Write a compact, state-only handoff note for your next fresh session:\n\
+1. Active goals, open threads, and pending commitments.\n\
+2. Key facts or IDs needed immediately on the next wake.\n\
+3. A single line listing discarded topics that are no longer active.\n\
+Output only the handoff note text.";
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(500);
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+/// Spawn command and lifecycle limits for one persistent-agent stdio worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerSpawnConfig {
+    pub agent_name: String,
+    pub harness: HarnessKind,
+    /// Full command line (optional sandbox wrapper followed by harness stdio command).
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub idle_ttl_secs: u64,
+    pub max_turn_secs: u64,
+    pub handoff_max_tokens: u64,
+}
+
+/// Captured handoff note produced right before retiring a session at `handoff_max_tokens`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffCapture {
+    pub note: String,
+    pub session_id: Option<String>,
+}
+
+/// Completed output of one turn executed by [`WarmWorkerPool`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerTurnOutput {
+    pub session_id: Option<String>,
+    pub final_text: String,
+    pub usage: TurnUsage,
+    pub context_tokens: u64,
+    pub cost_microusd: u64,
+    pub outcome: TurnOutcome,
+    pub error_text: Option<String>,
+    pub handoff_captured: Option<HandoffCapture>,
+}
+
+/// Structured live event broadcast for `egregore agent tail`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerLogEvent {
+    pub agent_name: String,
+    pub event: WorkerEvent,
+}
+
+/// Point-in-time status of one warm worker tracked in [`WarmWorkerPool`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerStateSnapshot {
+    pub agent_name: String,
+    pub is_running: bool,
+    pub session_id: Option<String>,
+    pub last_context_tokens: u64,
+    pub idle_until: Option<u64>,
+}
+
+struct WarmWorker {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: Lines<BufReader<ChildStdout>>,
+    stderr_drain: JoinHandle<()>,
+    codec: Box<dyn StdioCodec>,
+    session_id: Option<String>,
+    last_context_tokens: u64,
+    idle_until: Option<u64>,
+}
+
+impl WarmWorker {
+    async fn spawn(config: &WorkerSpawnConfig, events_tx: &broadcast::Sender<WorkerLogEvent>) -> Result<Self> {
+        let (program, args) = config.argv.split_first().ok_or_else(|| {
+            Error::Config(format!("persistent agent `{}` has an empty worker command", config.agent_name))
+        })?;
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(&config.cwd)
+            .envs(&config.env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn()?;
+        let stdin =
+            child.stdin.take().ok_or_else(|| Error::Io(io::Error::other("worker child missing piped stdin")))?;
+        let stdout =
+            child.stdout.take().ok_or_else(|| Error::Io(io::Error::other("worker child missing piped stdout")))?;
+        let stderr =
+            child.stderr.take().ok_or_else(|| Error::Io(io::Error::other("worker child missing piped stderr")))?;
+        // Drain stderr continuously so verbose harness logs never fill the OS pipe buffer and stall stdout.
+        let stderr_drain = tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(_)) = lines.next_line().await {}
+        });
+        let codec = codec_for(config.harness);
+        let mut worker = Self {
+            child,
+            stdin: Some(stdin),
+            stdout: BufReader::new(stdout).lines(),
+            stderr_drain,
+            codec,
+            session_id: None,
+            last_context_tokens: 0,
+            idle_until: None,
+        };
+        if let Some(handshake) = worker.codec.initial_handshake() {
+            worker.write_line(&handshake).await?;
+            drop(timeout(HANDSHAKE_TIMEOUT, worker.read_handshake(&config.agent_name, events_tx)).await);
+        }
+        Ok(worker)
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    async fn write_line(&mut self, line: &str) -> Result<()> {
+        let stdin = self.stdin.as_mut().ok_or_else(|| Error::Io(io::Error::other("worker stdin is already closed")))?;
+        stdin.write_all(line.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        stdin.flush().await?;
+        Ok(())
+    }
+
+    async fn read_handshake(&mut self, agent_name: &str, events_tx: &broadcast::Sender<WorkerLogEvent>) {
+        while let Ok(Some(line)) = self.stdout.next_line().await {
+            let events = self.codec.decode_line(&line);
+            for event in events {
+                if let WorkerEvent::SessionStarted { ref session_id } = event {
+                    self.session_id = Some(session_id.clone());
+                    drop(events_tx.send(WorkerLogEvent { agent_name: agent_name.to_owned(), event }));
+                    return;
+                }
+                drop(events_tx.send(WorkerLogEvent { agent_name: agent_name.to_owned(), event }));
+            }
+        }
+    }
+
+    async fn execute_prompt(
+        &mut self,
+        agent_name: &str,
+        prompt: &str,
+        max_turn_secs: u64,
+        events_tx: &broadcast::Sender<WorkerLogEvent>,
+    ) -> Result<RawTurnResult> {
+        let encoded = self.codec.encode_turn(prompt);
+        self.write_line(&encoded).await?;
+
+        let read_fut = self.read_turn_events(agent_name, events_tx);
+        match timeout(Duration::from_secs(max_turn_secs.max(1)), read_fut).await {
+            Ok(result) => result,
+            Err(_) => {
+                if let Some(abort) = self.codec.encode_abort() {
+                    drop(self.write_line(&abort).await);
+                }
+                Ok(RawTurnResult {
+                    session_id: self.session_id.clone(),
+                    final_text: String::new(),
+                    usage: TurnUsage::default(),
+                    cost_microusd: 0,
+                    outcome: TurnOutcome::Error,
+                    error_text: Some(format!("turn exceeded max_turn_secs ({max_turn_secs}s)")),
+                    stream_closed: true,
+                })
+            }
+        }
+    }
+
+    async fn read_turn_events(
+        &mut self,
+        agent_name: &str,
+        events_tx: &broadcast::Sender<WorkerLogEvent>,
+    ) -> Result<RawTurnResult> {
+        let mut streamed_text = String::new();
+        let mut latest_usage = TurnUsage::default();
+        let mut saw_rate_limit = None::<String>;
+
+        while let Some(line) = self.stdout.next_line().await? {
+            let events = self.codec.decode_line(&line);
+            for event in events {
+                drop(events_tx.send(WorkerLogEvent { agent_name: agent_name.to_owned(), event: event.clone() }));
+                match event {
+                    WorkerEvent::SessionStarted { session_id } => {
+                        self.session_id = Some(session_id);
+                    }
+                    WorkerEvent::TextDelta { text } => {
+                        streamed_text.push_str(&text);
+                    }
+                    WorkerEvent::Usage { usage } => {
+                        latest_usage = usage;
+                    }
+                    WorkerEvent::RateLimited { detail, .. } => {
+                        saw_rate_limit = Some(detail);
+                    }
+                    WorkerEvent::TurnStarted | WorkerEvent::ToolCall { .. } => {}
+                    WorkerEvent::TurnCompleted {
+                        session_id,
+                        final_text,
+                        usage,
+                        cost_microusd,
+                        outcome,
+                        error_text,
+                    } => {
+                        if let Some(id) = session_id {
+                            self.session_id = Some(id);
+                        }
+                        let effective_usage = if usage.is_empty() { latest_usage } else { usage };
+                        let effective_text = if final_text.is_empty() { streamed_text } else { final_text };
+                        let (effective_outcome, effective_error) = match (outcome, saw_rate_limit) {
+                            (TurnOutcome::Success, Some(detail)) if effective_text.is_empty() => {
+                                (TurnOutcome::RateLimited, Some(detail))
+                            }
+                            (out, _) => (out, error_text),
+                        };
+                        return Ok(RawTurnResult {
+                            session_id: self.session_id.clone(),
+                            final_text: effective_text,
+                            usage: effective_usage,
+                            cost_microusd,
+                            outcome: effective_outcome,
+                            error_text: effective_error,
+                            stream_closed: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(RawTurnResult {
+            session_id: self.session_id.clone(),
+            final_text: streamed_text,
+            usage: latest_usage,
+            cost_microusd: 0,
+            outcome: TurnOutcome::Error,
+            error_text: Some("worker closed stdout before completing turn".to_owned()),
+            stream_closed: true,
+        })
+    }
+
+    async fn shutdown(mut self) -> Option<String> {
+        // Close stdin first so harnesses that exit on EOF flush their session files cleanly.
+        drop(self.stdin.take());
+        let exited = timeout(GRACEFUL_EXIT_TIMEOUT, self.child.wait()).await;
+        if !matches!(exited, Ok(Ok(_))) {
+            drop(self.child.kill().await);
+            drop(self.child.wait().await);
+        }
+        self.stderr_drain.abort();
+        drop(time::timeout(Duration::from_millis(50), self.stderr_drain).await);
+        self.session_id
+    }
+}
+
+struct RawTurnResult {
+    session_id: Option<String>,
+    final_text: String,
+    usage: TurnUsage,
+    cost_microusd: u64,
+    outcome: TurnOutcome,
+    error_text: Option<String>,
+    stream_closed: bool,
+}
+
+/// Pool of warm daemon-owned stdio workers keyed by persistent agent name.
+pub struct WarmWorkerPool {
+    workers: HashMap<String, WarmWorker>,
+    attached: HashSet<String>,
+    events_tx: broadcast::Sender<WorkerLogEvent>,
+}
+
+impl fmt::Debug for WarmWorkerPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WarmWorkerPool")
+            .field("active_workers", &self.workers.len())
+            .field("attached_agents", &self.attached)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for WarmWorkerPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WarmWorkerPool {
+    /// Creates an empty pool with a live event broadcast channel.
+    #[must_use]
+    pub fn new() -> Self {
+        let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Self { workers: HashMap::new(), attached: HashSet::new(), events_tx }
+    }
+
+    /// Subscribes to live [`WorkerLogEvent`] frames across all managed workers.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<WorkerLogEvent> {
+        self.events_tx.subscribe()
+    }
+
+    /// Returns a point-in-time snapshot for `agent_name`, if a worker handle exists.
+    #[must_use]
+    pub fn snapshot(&mut self, agent_name: &str) -> Option<WorkerStateSnapshot> {
+        let worker = self.workers.get_mut(agent_name)?;
+        let is_running = worker.is_alive();
+        Some(WorkerStateSnapshot {
+            agent_name: agent_name.to_owned(),
+            is_running,
+            session_id: worker.session_id.clone(),
+            last_context_tokens: worker.last_context_tokens,
+            idle_until: worker.idle_until,
+        })
+    }
+
+    /// Executes one wake turn for `config.agent_name`, reusing a warm worker when alive and
+    /// performing proactive context rotation when `context_tokens >= config.handoff_max_tokens`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the agent is currently attached interactively, or an error
+    /// if spawning or writing to the worker fails.
+    pub async fn run_turn(
+        &mut self,
+        config: &WorkerSpawnConfig,
+        prompt: &str,
+        now_secs: u64,
+    ) -> Result<WorkerTurnOutput> {
+        if self.attached.contains(&config.agent_name) {
+            return Err(Error::Validation(format!(
+                "persistent agent `{}` is attached interactively and cannot accept background turns",
+                config.agent_name
+            )));
+        }
+        let is_alive = self.workers.get_mut(&config.agent_name).is_some_and(WarmWorker::is_alive);
+        if !is_alive {
+            if let Some(dead) = self.workers.remove(&config.agent_name) {
+                drop(dead.shutdown().await);
+            }
+            let spawned = WarmWorker::spawn(config, &self.events_tx).await?;
+            self.workers.insert(config.agent_name.clone(), spawned);
+        }
+
+        let Some(worker) = self.workers.get_mut(&config.agent_name) else {
+            return Err(Error::Io(io::Error::other(format!("worker `{}` missing after spawn", config.agent_name))));
+        };
+        worker.idle_until = None;
+        let raw = worker.execute_prompt(&config.agent_name, prompt, config.max_turn_secs, &self.events_tx).await?;
+        let context_tokens = raw.usage.context_tokens();
+        if context_tokens > 0 {
+            worker.last_context_tokens = context_tokens;
+        }
+        let observed_tokens = worker.last_context_tokens;
+
+        let mut handoff_captured = None;
+        let mut must_hibernate = raw.stream_closed || raw.outcome != TurnOutcome::Success || config.idle_ttl_secs == 0;
+
+        if !raw.stream_closed
+            && raw.outcome == TurnOutcome::Success
+            && config.handoff_max_tokens > 0
+            && observed_tokens >= config.handoff_max_tokens
+        {
+            if let Ok(handoff) = worker
+                .execute_prompt(&config.agent_name, HANDOFF_TURN_PROMPT, config.max_turn_secs, &self.events_tx)
+                .await
+                && handoff.outcome == TurnOutcome::Success
+                && !handoff.final_text.trim().is_empty()
+            {
+                handoff_captured = Some(HandoffCapture {
+                    note: handoff.final_text.trim().to_owned(),
+                    session_id: handoff.session_id.or_else(|| raw.session_id.clone()),
+                });
+            }
+            must_hibernate = true;
+        }
+
+        if must_hibernate {
+            if let Some(closing) = self.workers.remove(&config.agent_name) {
+                drop(closing.shutdown().await);
+            }
+        } else if let Some(worker) = self.workers.get_mut(&config.agent_name) {
+            worker.idle_until = Some(now_secs.saturating_add(config.idle_ttl_secs));
+        }
+
+        Ok(WorkerTurnOutput {
+            session_id: raw.session_id,
+            final_text: raw.final_text,
+            usage: raw.usage,
+            context_tokens: observed_tokens,
+            cost_microusd: raw.cost_microusd,
+            outcome: raw.outcome,
+            error_text: raw.error_text,
+            handoff_captured,
+        })
+    }
+
+    /// Hibernates every warm worker whose `idle_until` has expired at `now_secs` and returns their names.
+    pub async fn hibernate_idle(&mut self, now_secs: u64) -> Vec<String> {
+        let expired: Vec<String> = self
+            .workers
+            .iter()
+            .filter_map(|(name, worker)| {
+                worker.idle_until.filter(|&deadline| now_secs >= deadline).map(|_| name.clone())
+            })
+            .collect();
+        for name in &expired {
+            if let Some(worker) = self.workers.remove(name) {
+                drop(worker.shutdown().await);
+            }
+        }
+        expired
+    }
+
+    /// Hibernates one named worker cleanly and returns its last known session ID.
+    pub async fn hibernate(&mut self, agent_name: &str) -> Option<String> {
+        let worker = self.workers.remove(agent_name)?;
+        worker.shutdown().await
+    }
+
+    /// Hibernates any warm worker for `agent_name` and marks it attached so background turns wait.
+    pub async fn prepare_attach(&mut self, agent_name: &str) -> Option<String> {
+        self.attached.insert(agent_name.to_owned());
+        self.hibernate(agent_name).await
+    }
+
+    /// Releases the interactive attach lock for `agent_name`.
+    pub fn complete_attach(&mut self, agent_name: &str) {
+        self.attached.remove(agent_name);
+    }
+
+    /// Returns whether `agent_name` is currently locked for interactive attach.
+    #[must_use]
+    pub fn is_attached(&self, agent_name: &str) -> bool {
+        self.attached.contains(agent_name)
+    }
+
+    /// Cleanly terminates all warm workers on daemon shutdown.
+    pub async fn shutdown_all(&mut self) {
+        let names: Vec<String> = self.workers.keys().cloned().collect();
+        for name in names {
+            if let Some(worker) = self.workers.remove(&name) {
+                drop(worker.shutdown().await);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use egregore_harness_core::HarnessKind;
+    use egregore_harness_core::stdio::{TurnOutcome, WorkerEvent};
+    use egregore_test_support::write_executable;
+
+    use super::{HANDOFF_TURN_PROMPT, WarmWorkerPool, WorkerSpawnConfig};
+
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("egregore-worker-pool-{label}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    fn fake_claude_worker(dir: &Path, input_tokens: u64) -> PathBuf {
+        let script = dir.join("fake-claude.sh");
+        let body = format!(
+            "#!/bin/sh\n\
+             count=0\n\
+             printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-fake-1\"}}'\n\
+             while IFS= read -r line; do\n\
+               count=$((count + 1))\n\
+               case \"$line\" in\n\
+                 *\"Context budget reached\"*)\n\
+                   printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-fake-1\",\"result\":\"Handoff: thread 7 open; discarded: stale alerts.\",\"total_cost_usd\":0.001,\"usage\":{{\"input_tokens\":50,\"output_tokens\":10}}}}'\n\
+                   ;;\n\
+                 *)\n\
+                   printf '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"turn-%d-pid-%d\"}}],\"usage\":{{\"input_tokens\":{input_tokens},\"output_tokens\":10}}}}}}\\n' \"$count\" \"$$\"\n\
+                   printf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-fake-1\",\"result\":\"turn-%d-pid-%d\",\"total_cost_usd\":0.005,\"usage\":{{\"input_tokens\":{input_tokens},\"output_tokens\":10}}}}\\n' \"$count\" \"$$\"\n\
+                   ;;\n\
+               esac\n\
+             done\n"
+        );
+        write_executable(&script, &body).expect("write fake script");
+        script
+    }
+
+    fn spawn_config(agent: &str, script: &Path, cwd: &Path, idle_ttl_secs: u64, handoff_max: u64) -> WorkerSpawnConfig {
+        WorkerSpawnConfig {
+            agent_name: agent.to_owned(),
+            harness: HarnessKind::Claude,
+            argv: vec![script.display().to_string()],
+            cwd: cwd.to_path_buf(),
+            env: BTreeMap::new(),
+            idle_ttl_secs,
+            max_turn_secs: 10,
+            handoff_max_tokens: handoff_max,
+        }
+    }
+
+    #[tokio::test]
+    async fn reuses_warm_worker_across_turns_and_hibernates_after_idle_ttl() {
+        // Setup
+        let dir = scratch("warm-reuse");
+        let script = fake_claude_worker(&dir, 1_000);
+        let cfg = spawn_config("herald", &script, &dir, 60, 300_000);
+        let mut pool = WarmWorkerPool::new();
+        let mut rx = pool.subscribe();
+
+        // Execute
+        let turn1 = pool.run_turn(&cfg, "first wake", 1_000).await.expect("turn 1");
+        let turn2 = pool.run_turn(&cfg, "second wake", 1_010).await.expect("turn 2");
+        let still_warm = pool.hibernate_idle(1_050).await;
+        let hibernated = pool.hibernate_idle(1_070).await;
+
+        // Assert
+        assert_eq!(turn1.outcome, TurnOutcome::Success);
+        assert_eq!(turn1.session_id.as_deref(), Some("sess-fake-1"));
+        assert!(turn1.final_text.starts_with("turn-1-pid-"));
+        assert!(turn2.final_text.starts_with("turn-2-pid-"));
+        // Same PID proves warm reuse across turns without respawning.
+        let pid1 = turn1.final_text.split("pid-").nth(1).expect("pid1");
+        let pid2 = turn2.final_text.split("pid-").nth(1).expect("pid2");
+        assert_eq!(pid1, pid2);
+        assert!(still_warm.is_empty());
+        assert_eq!(hibernated, vec!["herald".to_owned()]);
+        assert!(pool.snapshot("herald").is_none());
+        let first_event = rx.try_recv().expect("broadcast event");
+        assert_eq!(first_event.agent_name, "herald");
+        assert!(matches!(first_event.event, WorkerEvent::SessionStarted { .. }));
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn triggers_proactive_handoff_turn_and_retires_worker_at_max_tokens() {
+        // Setup
+        let dir = scratch("handoff");
+        let script = fake_claude_worker(&dir, 300_000);
+        let cfg = spawn_config("herald", &script, &dir, 600, 300_000);
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let result = pool.run_turn(&cfg, "big wake", 2_000).await.expect("turn");
+
+        // Assert
+        assert!(HANDOFF_TURN_PROMPT.contains("Context budget reached"));
+        assert_eq!(result.outcome, TurnOutcome::Success);
+        assert_eq!(result.context_tokens, 300_010);
+        let handoff = result.handoff_captured.expect("handoff captured");
+        assert_eq!(handoff.note, "Handoff: thread 7 open; discarded: stale alerts.");
+        assert_eq!(handoff.session_id.as_deref(), Some("sess-fake-1"));
+        assert!(pool.snapshot("herald").is_none(), "worker must retire after handoff rotation");
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn prepare_attach_hibernates_and_blocks_turns_until_complete_attach() {
+        // Setup
+        let dir = scratch("attach");
+        let script = fake_claude_worker(&dir, 500);
+        let cfg = spawn_config("herald", &script, &dir, 600, 300_000);
+        let mut pool = WarmWorkerPool::new();
+        drop(pool.run_turn(&cfg, "initial", 100).await.expect("initial"));
+
+        // Execute
+        let session = pool.prepare_attach("herald").await;
+        let blocked = pool.run_turn(&cfg, "while attached", 110).await;
+        pool.complete_attach("herald");
+        let resumed = pool.run_turn(&cfg, "after detach", 120).await.expect("after detach");
+
+        // Assert
+        assert_eq!(session.as_deref(), Some("sess-fake-1"));
+        assert!(blocked.is_err());
+        assert_eq!(resumed.outcome, TurnOutcome::Success);
+        pool.shutdown_all().await;
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn cold_single_turn_worker_hibernates_immediately_when_idle_ttl_is_zero() {
+        // Setup
+        let dir = scratch("cold");
+        let script = fake_claude_worker(&dir, 500);
+        let cfg = spawn_config("herald", &script, &dir, 0, 300_000);
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let out = pool.run_turn(&cfg, "one shot", 500).await.expect("turn");
+
+        // Assert
+        assert_eq!(out.outcome, TurnOutcome::Success);
+        assert!(pool.snapshot("herald").is_none());
+
+        drop(fs::remove_dir_all(&dir));
+    }
+}
