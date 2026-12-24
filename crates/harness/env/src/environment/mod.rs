@@ -29,7 +29,7 @@ use egregore_harness_core::environment::{
     profile_skills,
 };
 
-pub use baseline::{herdr_instructions, mending_nudge};
+pub use baseline::{MENDING_NUDGE, herdr_instructions};
 use egregore_hooks::EgregoreHooks;
 
 /// The words a harness launch gains from its environment.

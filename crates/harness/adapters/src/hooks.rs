@@ -154,7 +154,7 @@ mod tests {
     use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
     use serde_json::{Value, json};
 
-    use super::{format_filter_reply, format_hook_reply};
+    use super::{format_filter_reply, format_hook_reply, format_tool_failure_note};
 
     /// agy 1.5.32's `PostToolUse` input for `run_command`, captured from a live run, with paths shortened and the
     /// output changed to cargo's.
@@ -168,6 +168,16 @@ mod tests {
 
     fn antigravity_reply(event: HookEvent, verdict: &HookVerdict) -> String {
         format_hook_reply(HarnessKind::Antigravity, event, verdict).stdout.expect("agy always gets a reply")
+    }
+
+    #[test]
+    fn claude_adds_a_note_to_the_session_after_a_failed_tool_call() {
+        // Execute
+        let reply: Value = serde_json::from_str(&format_tool_failure_note("Is this a snag?\n")).expect("JSON");
+
+        // Assert
+        let expected = json!({ "hookEventName": "PostToolUseFailure", "additionalContext": "Is this a snag?" });
+        assert_eq!(reply["hookSpecificOutput"], expected);
     }
 
     #[test]

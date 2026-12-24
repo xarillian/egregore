@@ -22,7 +22,7 @@ use egregore_harness_adapters::hooks::{
 };
 use egregore_harness_adapters::transcript::{quiet_reply, session_start_reply};
 use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
-use egregore_harness_env::environment::{herdr_instructions, mending_nudge};
+use egregore_harness_env::environment::{MENDING_NUDGE, herdr_instructions};
 use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
 use egregore_harness_env::secret_guard::{BetterleaksScanner, ToolCall, ToolInput, run_secrets, unchecked_refusal};
 use egregore_swarm_core::launch::hook_events;
@@ -297,7 +297,7 @@ fn herdr_reply(harness: HarnessKind, terminal: Option<&str>) -> String {
 /// Answers `mending`.
 fn mending_reply(harness: HarnessKind) -> Result<String> {
     match harness {
-        HarnessKind::Claude => Ok(format_tool_failure_note(mending_nudge())),
+        HarnessKind::Claude => Ok(format_tool_failure_note(MENDING_NUDGE)),
         HarnessKind::Antigravity | HarnessKind::Pi => Err(Error::Validation(format!(
             "the `mending` hook answers Claude Code's failed tool calls, not {harness}'s"
         ))),

@@ -3,7 +3,8 @@
 use egregore_harness_core::HarnessKind;
 
 const HERDR_INSTRUCTIONS: &str = include_str!("prompts/herdr_instructions.md");
-const MENDING_NUDGE: &str = include_str!("prompts/mending_nudge.md");
+/// The text that asks a session to judge whether a failed tool call is a snag.
+pub const MENDING_NUDGE: &str = include_str!("prompts/mending_nudge.md");
 
 /// Returns the Herdr instructions, with sub-agent examples that start `harness`.
 #[must_use]
@@ -16,12 +17,6 @@ pub fn herdr_instructions(harness: HarnessKind) -> String {
         HarnessKind::Pi => ("pi", "pi --model <model> --thinking <low|medium|high|xhigh|max>"),
     };
     HERDR_INSTRUCTIONS.replace("{{program}}", program).replace("{{program_with_model}}", program_with_model)
-}
-
-/// Returns the text that asks a session to judge whether a failed tool call is a snag.
-#[must_use]
-pub const fn mending_nudge() -> &'static str {
-    MENDING_NUDGE
 }
 
 #[cfg(test)]

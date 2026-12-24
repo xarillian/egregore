@@ -49,6 +49,26 @@ fn hook_list_names_every_hook_whoever_answers_it() {
 }
 
 #[test]
+fn the_herdr_hook_prints_instructions_only_in_a_herdr_terminal() {
+    // Setup
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let hook = || {
+        let mut command = isolated::egregore(home);
+        command.args(["hook", "claude", "herdr"]).env_remove("HC_TERMINAL_ID");
+        command
+    };
+
+    // Execute
+    let outside = hook().output().expect("egregore runs");
+    let inside = hook().env("HC_TERMINAL_ID", "t1").output().expect("egregore runs");
+
+    // Assert
+    assert!(outside.status.success() && inside.status.success());
+    assert_eq!(stdout(&outside), "");
+    assert!(stdout(&inside).contains("hc run --bg"), "{}", stdout(&inside));
+}
+
+#[test]
 fn prompt_show_prints_the_template() {
     // Execute
     let output = egregore(Path::new(REPO), &["prompt", "show", "ci_repair_failed_run"]).expect("egregore runs");
