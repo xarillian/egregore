@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, TranscriptSource};
 
-use super::{last_title, str_at, text_event, text_of_value, tokens_at};
+use super::{last_title, skill_read, str_at, text_event, text_of_value, tokens_at};
 
 #[must_use]
 pub fn current_from_env() -> Option<(String, PathBuf)> {
@@ -20,6 +20,11 @@ pub fn sources(transcript: &Path, session_id: &str) -> Vec<TranscriptSource> {
         session_id: session_id.to_owned(),
         parent_session_id: None,
     }]
+}
+
+/// Returns the file a `read` call reads.
+fn read_path(call: &serde_json::Value) -> Option<&str> {
+    (str_at(call, "name") == "read").then(|| call.get("arguments")?.get("path")?.as_str())?
 }
 
 #[must_use]
@@ -61,6 +66,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                             content: args,
                             at: at.to_owned(),
                         });
+                        out.extend(read_path(block).and_then(|path| skill_read(path, at)));
                     }
                     _ => {}
                 }
@@ -186,6 +192,30 @@ mod tests {
                 output_tokens: 12,
             })
         );
+    }
+
+    #[test]
+    fn reading_a_skills_file_is_a_skill_event_beside_its_tool_call() {
+        // Setup
+        let read = |path: &str| {
+            serde_json::json!({
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "toolCall", "id": "c1", "name": "read", "arguments": {"path": path}}]
+                }
+            })
+        };
+        let records = [read("/home/me/.pi/agent/skills/truesight/SKILL.md"), read("/work/docs/SKILL.md")];
+
+        // Execute
+        let [skill, document] = records.each_ref().map(events);
+
+        // Assert
+        let logged: Vec<_> = skill.iter().map(|event| (event.kind.as_str(), event.tool.as_deref())).collect();
+        assert_eq!(logged, [("tool_call", Some("read")), ("skill", Some("truesight"))]);
+        assert_eq!(skill[1].content, "/home/me/.pi/agent/skills/truesight/SKILL.md");
+        assert_eq!(document.len(), 1, "a SKILL.md outside a skills directory is an ordinary file");
     }
 
     #[test]

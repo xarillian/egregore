@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use egregore_harness_core::antigravity;
 use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
 
-use super::{str_at, text_event, tokens_at};
+use super::{skill_read, str_at, text_event, tokens_at};
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
@@ -44,6 +44,11 @@ pub fn sources(transcript: &Path, session_id: &str, is_logged: &dyn Fn(&Path) ->
     vec![TranscriptSource { file: selected, session_id: session_id.to_owned(), parent_session_id: None }]
 }
 
+/// Returns the file a `read_file` call reads.
+fn read_path(call: &serde_json::Value) -> Option<&str> {
+    (str_at(call, "name") == "read_file").then(|| call.get("args")?.get("Path")?.as_str())?
+}
+
 #[must_use]
 pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
     let source = str_at(record, "source");
@@ -72,6 +77,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                         content: args,
                         at: at.to_owned(),
                     });
+                    out.extend(read_path(call).and_then(|path| skill_read(path, at)));
                 }
             }
             out
@@ -197,6 +203,27 @@ mod tests {
         assert_eq!(
             logged,
             [("assistant", None, None, "on it"), ("tool_call", Some("Bash"), Some("8"), r#"{"command":"ls"}"#)]
+        );
+    }
+
+    #[test]
+    fn reading_a_skills_file_is_a_skill_event_and_editing_it_is_not() {
+        // Setup
+        let args = serde_json::json!({ "Path": "/home/me/.gemini/config/skills/humanize/SKILL.md" });
+        let record = serde_json::json!({
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{ "name": "read_file", "args": args }, { "name": "edit_file", "args": args }]
+        });
+
+        // Execute
+        let events = events(&record);
+
+        // Assert
+        let logged: Vec<_> = events.iter().map(|event| (event.kind.as_str(), event.tool.as_deref())).collect();
+        assert_eq!(
+            logged,
+            [("tool_call", Some("read_file")), ("skill", Some("humanize")), ("tool_call", Some("edit_file"))]
         );
     }
 
