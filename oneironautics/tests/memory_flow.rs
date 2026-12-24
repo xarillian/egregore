@@ -204,7 +204,7 @@ fn a_starting_session_gets_the_instructions_even_when_the_log_cannot_be_opened()
     // Assert
     let reply: Value = serde_json::from_str(&stdout(&context)).expect("hook reply");
     let text = reply["hookSpecificOutput"]["additionalContext"].as_str().expect("context");
-    assert!(text.contains("memory query"), "{text}");
+    assert!(text.contains("oneironautics query"), "{text}");
     assert!(text.contains(&format!("The current project is `{}`", machine.dir.display())), "{text}");
     assert!(machine.hook_errors().contains(" context claude s1: "), "{}", machine.hook_errors());
 }
@@ -222,7 +222,7 @@ fn an_unwritable_error_file_does_not_cost_a_session_its_instructions() {
 
     // Assert
     assert!(context.status.success(), "{}", stderr(&context));
-    assert!(stdout(&context).contains("memory query"), "{}", stdout(&context));
+    assert!(stdout(&context).contains("oneironautics query"), "{}", stdout(&context));
     assert!(stderr(&context).contains("memory-errors.log"), "{}", stderr(&context));
 }
 

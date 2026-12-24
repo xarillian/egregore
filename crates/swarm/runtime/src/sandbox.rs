@@ -28,10 +28,8 @@ const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"
 const UNWALKED: [&str; 3] = [".git", "target", "node_modules"];
 /// Top-level directories that are symlinks into `/usr` on merged-usr systems and real directories elsewhere.
 const SYSTEM_ROOTS: [&str; 4] = ["/bin", "/sbin", "/lib", "/lib64"];
-/// Paths under the home directory a harness or its tools only read. `~/.agents` holds the hooks a user's harness
-/// settings run by path.
-const HOME_READ_ONLY: [&str; 9] = [
-    ".agents",
+/// Paths under the home directory a harness or its tools only read.
+const HOME_READ_ONLY: [&str; 8] = [
     ".local/bin",
     ".local/share/claude",
     ".cargo/bin",

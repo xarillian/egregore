@@ -5,7 +5,7 @@ Every past agent session on this machine is logged, across Claude Code, Antigrav
 Search it with read-only SQL when earlier work may bear on yours, and before you ask the user about something an earlier session may have settled:
 
 ```sh
-~/.agents/bin/memory query "<sql>"
+oneironautics query "<sql>"
 ```
 
 A query without a `LIMIT` returns 10 rows. The log fills itself, so there is nothing for you to save. The current project is `{{project}}`.

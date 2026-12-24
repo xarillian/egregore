@@ -44,7 +44,7 @@ pub struct EndedDream {
 pub fn start_dream(conn: &mut Connection, dreamer: Option<&str>) -> Result<OpenDream> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(open) = open_dream(&tx)? {
-        return Err(Error::Validation(format!("dream {open} is still open. End it with `memory dream end`")));
+        return Err(Error::Validation(format!("dream {open} is still open. End it with `oneironautics dream end`")));
     }
     let id = tx.query_row("INSERT INTO dreams (session_id) VALUES (?1) RETURNING id", [dreamer], |r| r.get(0))?;
     let sessions = uncovered_sessions(&tx, id)?;
@@ -113,7 +113,7 @@ fn open_dream(conn: &Connection) -> Result<Option<i64>> {
 
 fn require_open_dream(conn: &Connection) -> Result<i64> {
     open_dream(conn)?
-        .ok_or_else(|| Error::Validation("no dream is open. Start one with `memory dream start`".to_owned()))
+        .ok_or_else(|| Error::Validation("no dream is open. Start one with `oneironautics dream start`".to_owned()))
 }
 
 fn uncovered_sessions(conn: &Connection, dream: i64) -> Result<Vec<UncoveredSession>> {
