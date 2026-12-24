@@ -17,8 +17,8 @@ use crate::handle::SwarmHandle;
 use crate::persistent::{PersistentSwarmBackend, QuietAction};
 use crate::wire::{
     from_capnp_closure, from_capnp_polling, list_len, read_mailbox_item_request, to_capnp_enqueue_outcome,
-    to_capnp_polling, write_activity_mark, write_agent_counts, write_cooldown, write_held_message, write_log_record,
-    write_persistent_summary, write_terminal,
+    to_capnp_polling, write_activity_mark, write_agent_alarm, write_agent_counts, write_cooldown, write_held_message,
+    write_log_record, write_persistent_summary, write_terminal,
 };
 
 /// Identity and attenuated capability grant bound to a per-agent `swarm` socket.
@@ -118,15 +118,6 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::PersistentControlParams,
         mut results: sc::swarm_service::PersistentControlResults,
     ) -> capnp::Result<()> {
-        if let Some(identity) = &self.identity
-            && !identity.grants.allows(SwarmCapability::Observe)
-            && !identity.grants.allows(SwarmCapability::SwarmControl)
-        {
-            return Err(capnp::Error::failed(format!(
-                "agent `{}` does not hold `observe` or `swarm_control`",
-                identity.name
-            )));
-        }
         results.get().set_control(capnp_rpc::new_client(PersistentAgentControlServer {
             handle: self.handle.clone(),
             identity: self.identity.clone(),
@@ -456,6 +447,16 @@ impl PersistentAgentControlServer {
             .ok_or_else(|| capnp::Error::failed("persistent agent store is not enabled".to_owned()))
     }
 
+    fn require_observe_or_control(&self) -> capnp::Result<()> {
+        let Some(identity) = &self.identity else {
+            return Ok(());
+        };
+        if identity.grants.allows(SwarmCapability::Observe) || identity.grants.allows(SwarmCapability::SwarmControl) {
+            return Ok(());
+        }
+        Err(capnp::Error::failed(format!("agent `{}` does not hold `observe` or `swarm_control`", identity.name)))
+    }
+
     fn require_control(&self) -> capnp::Result<()> {
         let Some(identity) = &self.identity else {
             return Ok(());
@@ -468,6 +469,34 @@ impl PersistentAgentControlServer {
             identity.name
         )))
     }
+
+    /// Resolves `(target_agent, actor)` for alarm operations: every persistent agent may manage its
+    /// own alarms without extra `swarm_grants`; only the operator or `swarm_control` may manage
+    /// another agent's alarms.
+    fn resolve_alarm_target(&self, requested_agent: &str) -> capnp::Result<(String, String)> {
+        let trimmed = requested_agent.trim();
+        match &self.identity {
+            None => {
+                if trimmed.is_empty() {
+                    return Err(capnp::Error::failed("alarm operation requires an agent name".to_owned()));
+                }
+                Ok((trimmed.to_owned(), "operator".to_owned()))
+            }
+            Some(identity) if identity.grants.allows(SwarmCapability::SwarmControl) => {
+                let target = if trimmed.is_empty() { identity.name.clone() } else { trimmed.to_owned() };
+                Ok((target, identity.name.clone()))
+            }
+            Some(identity) => {
+                if !trimmed.is_empty() && trimmed != identity.name {
+                    return Err(capnp::Error::failed(format!(
+                        "agent `{}` may only manage its own alarms, not `{trimmed}`",
+                        identity.name
+                    )));
+                }
+                Ok((identity.name.clone(), identity.name.clone()))
+            }
+        }
+    }
 }
 
 impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
@@ -476,6 +505,7 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
         _params: sc::persistent_agent_control::ListAgentsParams,
         mut results: sc::persistent_agent_control::ListAgentsResults,
     ) -> capnp::Result<()> {
+        self.require_observe_or_control()?;
         let backend = self.backend()?;
         let now = (self.handle.now_epoch_secs)();
         let agents = off_thread(move || backend.list_agents(now)).await?;
@@ -572,6 +602,52 @@ impl sc::persistent_agent_control::Server for PersistentAgentControlServer {
         let agent = params.get()?.get_agent()?.to_string()?;
         let now = (self.handle.now_epoch_secs)();
         off_thread(move || backend.complete_attach(&agent, now)).await
+    }
+
+    async fn schedule_alarm(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::ScheduleAlarmParams,
+        mut results: sc::persistent_agent_control::ScheduleAlarmResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (target, created_by) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
+        let fire_at = p.get_fire_at();
+        let reason = p.get_reason()?.to_string()?;
+        let backend = self.backend()?;
+        let now = (self.handle.now_epoch_secs)();
+        let alarm = off_thread(move || backend.schedule_alarm(&target, fire_at, &reason, &created_by, now)).await?;
+        write_agent_alarm(results.get().init_alarm(), &alarm);
+        Ok(())
+    }
+
+    async fn cancel_alarm(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::CancelAlarmParams,
+        mut results: sc::persistent_agent_control::CancelAlarmResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (target, _) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
+        let alarm_id = p.get_alarm_id()?.to_string()?;
+        let backend = self.backend()?;
+        let cancelled = off_thread(move || backend.cancel_alarm(&target, &alarm_id)).await?;
+        results.get().set_cancelled(cancelled);
+        Ok(())
+    }
+
+    async fn list_alarms(
+        self: Rc<Self>,
+        params: sc::persistent_agent_control::ListAlarmsParams,
+        mut results: sc::persistent_agent_control::ListAlarmsResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (target, _) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
+        let backend = self.backend()?;
+        let alarms = off_thread(move || backend.list_alarms(&target)).await?;
+        let mut out = results.get().init_alarms(list_len(alarms.len()));
+        for (i, alarm) in (0..).zip(&alarms) {
+            write_agent_alarm(out.reborrow().get(i), alarm);
+        }
+        Ok(())
     }
 }
 

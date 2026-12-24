@@ -19,16 +19,18 @@ use egregore_swarm_daemon::spec_from_config;
 use egregore_swarm_runtime::sandbox::{PersistentRoom, ResourceLimits, Sandbox, SandboxHost};
 use egregore_swarm_server::{
     PersistentAgentSummary, PersistentSwarmBackend as _, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
-    SwarmStoreBackend, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
-    rpc_list_persistent_agents, rpc_prepare_attach, rpc_recent_logs, rpc_set_briefing, rpc_set_quiet, rpc_trigger_wake,
+    SwarmStoreBackend, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach,
+    rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_persistent_agents, rpc_prepare_attach, rpc_recent_logs,
+    rpc_schedule_alarm, rpc_set_briefing, rpc_set_quiet, rpc_trigger_wake,
 };
 use egregore_swarm_store::SwarmStore;
+use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
 use crate::OutputFormat;
-use crate::persistent_runner::persistent_cwd;
+use crate::persistent_runner::{expand_tilde_path, persistent_cwd};
 use crate::rpc::call_if_live;
 use crate::wiring::{load_optional_daemon_config, now_epoch_secs, resolve_ledger_path};
 
@@ -54,6 +56,8 @@ pub(crate) enum AgentAction {
     Quiet(AgentQuietArgs),
     /// Force an immediate manual wake for a persistent agent.
     Wake(AgentWakeArgs),
+    /// Schedule, list, or cancel one-shot wake alarms for a persistent agent.
+    Alarm(AgentAlarmArgs),
     /// Pause an `on_demand` worker and attach interactively to its session.
     Attach(AgentAttachArgs),
     /// Stream recent or live log lines mentioning one persistent agent.
@@ -196,6 +200,36 @@ pub(crate) struct AgentWakeArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct AgentAlarmArgs {
+    #[command(subcommand)]
+    action: AlarmSubcommand,
+    /// Persistent agent name (optional when running over an agent's own `EGREGORE_SWARM_SOCKET`).
+    #[arg(long)]
+    agent: Option<String>,
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum AlarmSubcommand {
+    /// Schedule a one-shot wake alarm after a relative delay (`--in 48h`) or at a timestamp (`--at`).
+    Set {
+        /// Relative delay such as `30m`, `48h`, `7d`, or `90s`.
+        #[arg(long = "in", value_name = "DURATION", conflicts_with = "at")]
+        delay: Option<String>,
+        /// Absolute UTC RFC 3339 timestamp (`2026-12-26T14:00:00Z`) or Unix epoch seconds.
+        #[arg(long, conflicts_with = "delay")]
+        at: Option<String>,
+        /// Reason delivered back to the agent in `[egregore-wake]` when the alarm fires.
+        reason: String,
+    },
+    /// List pending alarms for the agent.
+    List,
+    /// Cancel a pending alarm by ID (`alm-...`).
+    Cancel { alarm_id: String },
+}
+
+#[derive(Args)]
 pub(crate) struct AgentAttachArgs {
     /// Persistent agent name.
     name: String,
@@ -227,6 +261,7 @@ pub(crate) fn handle_agent(action: AgentAction) -> Result<ExitCode> {
         AgentAction::Brief(args) => handle_brief(args),
         AgentAction::Quiet(args) => handle_quiet(args),
         AgentAction::Wake(args) => handle_wake(&args),
+        AgentAction::Alarm(args) => handle_alarm(args),
         AgentAction::Attach(args) => handle_attach(&args),
         AgentAction::Tail(args) => handle_tail(&args),
     }
@@ -320,6 +355,7 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
     let pacing = store.list_pacing(&args.name)?;
     let quiet = store.list_quiet_peers(&args.name)?;
     let briefings = store.list_active_briefings(&args.name, now)?;
+    let alarms = store.list_pending_alarms(&args.name)?;
     let batches = store.recent_batches(&args.name, 5)?;
 
     let mut out = io::stdout().lock();
@@ -337,6 +373,12 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
                 "has_handoff_note": agent.handoff_note.is_some(),
                 "refused_wakes_today": agent.refused_wakes_today,
                 "pending_items": pending.len(),
+                "pending_alarms": alarms.iter().map(|a| serde_json::json!({
+                    "id": a.id,
+                    "fire_at": a.fire_at,
+                    "reason": a.reason,
+                    "created_by": a.created_by,
+                })).collect::<Vec<_>>(),
                 "pacing_entries": pacing.len(),
                 "quiet_peers": quiet.iter().map(|q| &q.peer_id).collect::<Vec<_>>(),
                 "active_briefings": briefings.iter().map(|b| &b.brief_key).collect::<Vec<_>>(),
@@ -375,6 +417,10 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
             writeln!(out, "\nActive briefings ({}):", briefings.len())?;
             for brief in &briefings {
                 writeln!(out, "  - {}: {}", brief.brief_key, brief.body)?;
+            }
+            writeln!(out, "\nPending alarms ({}):", alarms.len())?;
+            for alarm in &alarms {
+                writeln!(out, "  - [{}] at {}: {}", alarm.id, alarm.fire_at, alarm.reason)?;
             }
             writeln!(out, "\nQuiet peers ({}):", quiet.len())?;
             for peer in &quiet {
@@ -597,6 +643,136 @@ fn handle_wake(args: &AgentWakeArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn handle_alarm(args: AgentAlarmArgs) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    let agent_name = args.agent.unwrap_or_default();
+    let now = now_epoch_secs();
+    match args.action {
+        AlarmSubcommand::Set { delay, at, reason } => {
+            let fire_at = parse_alarm_time(delay.as_deref(), at.as_deref(), now)?;
+            let agent = agent_name.clone();
+            let reason_rpc = reason.clone();
+            let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+                rpc_schedule_alarm(&service, &agent, fire_at, &reason_rpc).await
+            })?;
+            let alarm = match live {
+                Some(alarm) => alarm,
+                None => {
+                    if agent_name.trim().is_empty() {
+                        writeln!(io::stderr().lock(), "No daemon is running (pass --agent <name> for offline mode).")?;
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    let store = open_swarm_store(args.ledger.as_deref())?;
+                    SwarmStoreBackend::new(store).schedule_alarm(&agent_name, fire_at, &reason, "operator", now)?
+                }
+            };
+            writeln!(
+                io::stdout().lock(),
+                "Scheduled alarm {} for `{}` at {}.",
+                alarm.id,
+                alarm.agent_name,
+                alarm.fire_at
+            )?;
+        }
+        AlarmSubcommand::List => {
+            let agent = agent_name.clone();
+            let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+                rpc_list_alarms(&service, &agent).await
+            })?;
+            let alarms = match live {
+                Some(alarms) => alarms,
+                None => {
+                    if agent_name.trim().is_empty() {
+                        writeln!(io::stderr().lock(), "No daemon is running (pass --agent <name> for offline mode).")?;
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    let store = open_swarm_store(args.ledger.as_deref())?;
+                    SwarmStoreBackend::new(store).list_alarms(&agent_name)?
+                }
+            };
+            let mut out = io::stdout().lock();
+            if alarms.is_empty() {
+                writeln!(out, "No pending alarms.")?;
+            } else {
+                for alarm in alarms {
+                    writeln!(out, "{} at {} (by {}): {}", alarm.id, alarm.fire_at, alarm.created_by, alarm.reason)?;
+                }
+            }
+        }
+        AlarmSubcommand::Cancel { alarm_id } => {
+            let agent = agent_name.clone();
+            let id_rpc = alarm_id.clone();
+            let live = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+                rpc_cancel_alarm(&service, &agent, &id_rpc).await
+            })?;
+            let cancelled = match live {
+                Some(cancelled) => cancelled,
+                None => {
+                    if agent_name.trim().is_empty() {
+                        writeln!(io::stderr().lock(), "No daemon is running (pass --agent <name> for offline mode).")?;
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    let store = open_swarm_store(args.ledger.as_deref())?;
+                    SwarmStoreBackend::new(store).cancel_alarm(&agent_name, &alarm_id)?
+                }
+            };
+            if cancelled {
+                writeln!(io::stdout().lock(), "Cancelled alarm {alarm_id}.")?;
+            } else {
+                writeln!(io::stdout().lock(), "No pending alarm matched {alarm_id}.")?;
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn parse_alarm_time(delay: Option<&str>, at: Option<&str>, now_secs: u64) -> Result<u64> {
+    match (delay, at) {
+        (Some(raw), None) => Ok(now_secs.saturating_add(parse_relative_duration(raw)?)),
+        (None, Some(raw)) => parse_absolute_timestamp(raw),
+        (None, None) => Err(Error::Validation("specify either `--in <duration>` or `--at <timestamp>`".to_owned())),
+        (Some(_), Some(_)) => Err(Error::Validation("specify only one of `--in` or `--at`".to_owned())),
+    }
+}
+
+fn parse_relative_duration(raw: &str) -> Result<u64> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 2 {
+        return Err(Error::Validation(format!("invalid duration `{raw}` (expected e.g. `30m`, `48h`, `7d`, `90s`)")));
+    }
+    let (digits, unit) = trimmed.split_at(trimmed.len() - 1);
+    let value: u64 = digits.parse().map_err(|err| {
+        Error::Validation(format!("invalid duration `{raw}` ({err}; expected e.g. `30m`, `48h`, `7d`, `90s`)"))
+    })?;
+    if value == 0 {
+        return Err(Error::Validation("alarm delay must be greater than zero".to_owned()));
+    }
+    let multiplier = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => {
+            return Err(Error::Validation(format!(
+                "unsupported duration unit `{unit}` in `{raw}` (expected `s`, `m`, `h`, or `d`)"
+            )));
+        }
+    };
+    value.checked_mul(multiplier).ok_or_else(|| Error::Validation(format!("duration `{raw}` overflows seconds")))
+}
+
+fn parse_absolute_timestamp(raw: &str) -> Result<u64> {
+    let trimmed = raw.trim();
+    if let Ok(epoch) = trimmed.parse::<u64>() {
+        return Ok(epoch);
+    }
+    let ts: Timestamp = trimmed.parse().map_err(|err| {
+        Error::Validation(format!("invalid --at timestamp `{raw}` (expected RFC 3339 or Unix epoch): {err}"))
+    })?;
+    u64::try_from(ts.as_second())
+        .map_err(|err| Error::Validation(format!("--at timestamp `{raw}` precedes Unix epoch: {err}")))
+}
+
 fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
     let daemon_cfg = load_optional_daemon_config(args.config.as_deref())?;
@@ -672,6 +848,9 @@ fn build_attach_command(
     let board_socket = agent_socket_path(agent_name)?;
     let swarm_socket = agent_swarm_socket_path(agent_name)?;
     let mut env = BTreeMap::new();
+    let read_only_paths: Vec<PathBuf> = agent_cfg
+        .map(|cfg| cfg.read_only_paths.iter().map(|p| expand_tilde_path(p, &sandbox_host.home)).collect())
+        .unwrap_or_default();
     let argv = if let (Some(cfg), Some(spec)) = (agent_cfg, spec.as_ref())
         && spec.sandbox != SandboxProfile::Unsandboxed
     {
@@ -681,6 +860,7 @@ fn build_attach_command(
             network: spec.network,
             cwd: &cwd,
             overlay_source: None,
+            read_only_paths: &read_only_paths,
             board_socket: Some(&board_socket),
             swarm_socket: Some(&swarm_socket),
             env_allowlist: BTreeMap::new(),
@@ -769,7 +949,21 @@ mod tests {
     use egregore_contracts::{LogBlock, LogRecord, LogTone};
     use egregore_swarm_server::PersistentAgentSummary;
 
-    use super::{build_attach_command, format_summary_line, matches_agent, parse_until_date};
+    use super::{build_attach_command, format_summary_line, matches_agent, parse_alarm_time, parse_until_date};
+
+    #[test]
+    fn parse_alarm_time_accepts_relative_durations_and_timestamps_and_rejects_bad_input() {
+        // Execute & Assert
+        assert_eq!(parse_alarm_time(Some("30m"), None, 1_000).expect("30m"), 2_800);
+        assert_eq!(parse_alarm_time(Some("48h"), None, 1_000).expect("48h"), 173_800);
+        assert_eq!(parse_alarm_time(Some("2d"), None, 1_000).expect("2d"), 173_800);
+        assert_eq!(parse_alarm_time(Some("15s"), None, 1_000).expect("15s"), 1_015);
+        assert_eq!(parse_alarm_time(None, Some("1798243199"), 1_000).expect("epoch"), 1_798_243_199);
+        assert_eq!(parse_alarm_time(None, Some("2026-12-25T23:59:59Z"), 1_000).expect("rfc3339"), 1_798_243_199);
+        assert!(parse_alarm_time(Some("0h"), None, 1_000).is_err());
+        assert!(parse_alarm_time(Some("5w"), None, 1_000).is_err());
+        assert!(parse_alarm_time(None, None, 1_000).is_err());
+    }
 
     #[test]
     fn parse_until_date_accepts_iso_date_at_end_of_utc_day_and_rejects_malformed() {

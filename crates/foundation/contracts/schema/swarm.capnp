@@ -176,6 +176,16 @@ struct PersistentAgentSummary {
   lastBatchOutcome @10 :Text;
 }
 
+struct AgentAlarmRecord {
+  id @0 :Text;
+  agentName @1 :Text;
+  fireAt @2 :UInt64;
+  reason @3 :Text;
+  createdBy @4 :Text;
+  status @5 :Text;
+  createdAt @6 :UInt64;
+}
+
 interface MailboxIngress {
   enqueue @0 (item :MailboxItemRequest) -> (outcome :EnqueueOutcome, itemId :Text);
   closeItem @1 (agent :Text, itemId :Text, closure :ItemClosure, reason :Text) -> ();
@@ -189,6 +199,9 @@ interface PersistentAgentControl {
   triggerWake @4 (agent :Text, reason :Text) -> ();
   prepareAttach @5 (agent :Text) -> (sessionId :Text, harness :Text, model :Text);
   completeAttach @6 (agent :Text) -> ();
+  scheduleAlarm @7 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :AgentAlarmRecord);
+  cancelAlarm @8 (agent :Text, alarmId :Text) -> (cancelled :Bool);
+  listAlarms @9 (agent :Text) -> (alarms :List(AgentAlarmRecord));
 }
 
 interface SwarmService {

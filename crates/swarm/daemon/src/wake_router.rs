@@ -422,6 +422,11 @@ impl WakeRouter {
         if !item_ids.is_empty() {
             let _claimed: usize = store.claim_items_for_batch(&item_ids, &batch.batch_id)?;
         }
+        // Mark due alarms as fired when the batch starts so a failed wake retries under backoff instead of
+        // re-firing the same alarm on every pass.
+        if !plan.alarm_ids.is_empty() {
+            let _fired: usize = store.mark_alarms_fired(&plan.alarm_ids)?;
+        }
         // Advance the schedule cursor when the schedule fires so a failed run retries under the retry policy
         // rather than re-triggering `Schedule` on every daemon pass.
         if plan.trigger == TriggerKind::Schedule
@@ -1182,5 +1187,41 @@ nighttime_slots = 1
         assert!(matches!(outcome, RouteOutcome::Dispatched { outcome: BatchOutcome::RateLimited, .. }));
         assert!(state.is_harness_in_cooldown("claude", 4_750).expect("cooling"));
         assert!(!state.is_harness_in_cooldown("claude", 9_001).expect("cleared after reset"));
+    }
+
+    #[test]
+    fn scheduled_alarm_wakes_with_reason_and_marks_alarm_fired_so_it_does_not_refire() {
+        // Setup
+        let cfg = herald_config();
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        let alarm = store.schedule_alarm("herald", 2_000, "check factory PR #99", "herald", 1_000).expect("alarm");
+        let mut router = WakeRouter::new("UTC");
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::Ready),
+            close_items: true,
+            handoff: None,
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+
+        // Execute
+        let before = router.route_agent(&store, spec, &state, &mut exec, None, 1_999).expect("before");
+        let fired = router.route_agent(&store, spec, &state, &mut exec, None, 2_000).expect("fired");
+        let after = router.route_agent(&store, spec, &state, &mut exec, None, 2_060).expect("after");
+
+        // Assert
+        assert!(matches!(before, RouteOutcome::Slept { .. }));
+        assert!(matches!(
+            fired,
+            RouteOutcome::Dispatched { trigger: TriggerKind::Alarm, outcome: BatchOutcome::Completed, .. }
+        ));
+        assert!(matches!(after, RouteOutcome::Slept { .. }));
+        assert!(store.list_pending_alarms("herald").expect("pending").is_empty());
+        assert_eq!(exec.seen_envelopes.len(), 1);
+        assert!(exec.seen_envelopes[0].contains(&format!("- [{}] check factory PR #99", alarm.id)));
     }
 }

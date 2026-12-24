@@ -539,6 +539,8 @@ pub struct WakePlan {
     pub retry_attempt: u32,
     pub reoffer_batch_id: Option<String>,
     pub alarm_ids: Vec<String>,
+    /// Fired alarm `(id, reason)` pairs rendered into the wake envelope.
+    pub alarm_reasons: Vec<(String, String)>,
     pub manual_reason: Option<String>,
     pub previous_batch: Option<WakeBatchRecord>,
     pub ledger_check: LedgerCheckHint,
@@ -607,6 +609,7 @@ impl WakeEvaluator {
                     retry_attempt: 1,
                     reoffer_batch_id: None,
                     alarm_ids: Vec::new(),
+                    alarm_reasons: Vec::new(),
                     manual_reason: Some(manual.reason.clone()),
                     ledger_check: LedgerCheckHint::NotNeeded,
                 },
@@ -635,6 +638,7 @@ impl WakeEvaluator {
                         retry_attempt: batch.attempt.saturating_add(1),
                         reoffer_batch_id: None,
                         alarm_ids: Vec::new(),
+                        alarm_reasons: Vec::new(),
                         manual_reason: None,
                         ledger_check: LedgerCheckHint::CheckBeforeWriting,
                     },
@@ -662,6 +666,7 @@ impl WakeEvaluator {
                     retry_attempt: 1,
                     reoffer_batch_id: None,
                     alarm_ids: Vec::new(),
+                    alarm_reasons: Vec::new(),
                     manual_reason: None,
                     ledger_check,
                 },
@@ -689,6 +694,7 @@ impl WakeEvaluator {
                     retry_attempt: 1,
                     reoffer_batch_id: None,
                     alarm_ids: Vec::new(),
+                    alarm_reasons: Vec::new(),
                     manual_reason: None,
                     ledger_check,
                 },
@@ -719,6 +725,7 @@ impl WakeEvaluator {
                             retry_attempt: 1,
                             reoffer_batch_id: Some(batch.batch_id.clone()),
                             alarm_ids: Vec::new(),
+                            alarm_reasons: Vec::new(),
                             manual_reason: None,
                             ledger_check: LedgerCheckHint::CheckBeforeWriting,
                         },
@@ -731,12 +738,14 @@ impl WakeEvaluator {
 
         if candidate_plan.is_none() {
             let mut due_alarms = Vec::new();
+            let mut due_reasons = Vec::new();
             for alarm in ctx.pending_alarms {
                 if alarm.status != AlarmStatus::Pending {
                     continue;
                 }
                 if alarm.fire_at <= ctx.now_epoch_secs {
                     due_alarms.push(alarm.id.clone());
+                    due_reasons.push((alarm.id.clone(), alarm.reason.clone()));
                 } else {
                     next_check_at = min_opt(next_check_at, Some(alarm.fire_at));
                 }
@@ -751,6 +760,7 @@ impl WakeEvaluator {
                         retry_attempt: 1,
                         reoffer_batch_id: None,
                         alarm_ids: due_alarms,
+                        alarm_reasons: due_reasons,
                         manual_reason: None,
                         ledger_check: LedgerCheckHint::NotNeeded,
                     },
@@ -778,6 +788,7 @@ impl WakeEvaluator {
                         retry_attempt: 1,
                         reoffer_batch_id: None,
                         alarm_ids: Vec::new(),
+                        alarm_reasons: Vec::new(),
                         manual_reason: None,
                         ledger_check,
                     },
@@ -902,6 +913,7 @@ struct PlanSeed {
     retry_attempt: u32,
     reoffer_batch_id: Option<String>,
     alarm_ids: Vec<String>,
+    alarm_reasons: Vec<(String, String)>,
     manual_reason: Option<String>,
     ledger_check: LedgerCheckHint,
 }
@@ -917,6 +929,7 @@ fn build_plan(ctx: &AgentWakeContext<'_>, classified: &ClassifiedItems, seed: Pl
         retry_attempt: seed.retry_attempt,
         reoffer_batch_id: seed.reoffer_batch_id,
         alarm_ids: seed.alarm_ids,
+        alarm_reasons: seed.alarm_reasons,
         manual_reason: seed.manual_reason,
         previous_batch: ctx.latest_batch.cloned(),
         ledger_check: seed.ledger_check,

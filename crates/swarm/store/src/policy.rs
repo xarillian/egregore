@@ -1,4 +1,4 @@
-//! Durable schedules, pairwise pacing, quiet lists, briefings, action ledger, and reserved alarm reads.
+//! Durable schedules, pairwise pacing, quiet lists, briefings, action ledger, and self-scheduled alarms.
 
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{
@@ -488,9 +488,100 @@ impl SwarmStore {
         to_u32(count, "writes_count")
     }
 
-    /// Reads pending rows from the reserved `agent_alarms` table for `agent_name`.
+    /// Maximum pending self-scheduled alarms permitted per persistent agent.
+    pub const MAX_PENDING_ALARMS_PER_AGENT: usize = 32;
+
+    /// Schedules a one-shot alarm for `agent_name` to fire at `fire_at` with `reason`.
     ///
-    /// Self-scheduled alarm creation is intentionally unexposed in v1.
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `reason` is empty or the agent already holds
+    /// [`Self::MAX_PENDING_ALARMS_PER_AGENT`] pending alarms, or [`Error::Database`] on SQLite failure.
+    pub fn schedule_alarm(
+        &self,
+        agent_name: &str,
+        fire_at: u64,
+        reason: &str,
+        created_by: &str,
+        now_epoch_secs: u64,
+    ) -> Result<AgentAlarm> {
+        let trimmed_reason = reason.trim();
+        if trimmed_reason.is_empty() {
+            return Err(Error::Validation("alarm `reason` must not be empty".to_owned()));
+        }
+        let pending_count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_alarms WHERE agent_name = ?1 AND status = 'pending'",
+                params![agent_name],
+                |r| r.get(0),
+            )
+            .map_err(|err| db_err(&err))?;
+        let pending_usize = usize::try_from(pending_count).unwrap_or(usize::MAX);
+        if pending_usize >= Self::MAX_PENDING_ALARMS_PER_AGENT {
+            return Err(Error::Validation(format!(
+                "persistent agent `{agent_name}` already has {} pending alarms (limit {})",
+                pending_usize,
+                Self::MAX_PENDING_ALARMS_PER_AGENT
+            )));
+        }
+        let id = self.next_prefixed_id("agent_alarms", "alm")?;
+        let fire_i64 = to_i64(fire_at, "fire_at")?;
+        let now_i64 = to_i64(now_epoch_secs, "created_at")?;
+        self.conn
+            .execute(
+                "INSERT INTO agent_alarms (id, agent_name, fire_at, reason, created_by, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+                params![id, agent_name, fire_i64, trimmed_reason, created_by, now_i64],
+            )
+            .map_err(|err| db_err(&err))?;
+        Ok(AgentAlarm {
+            id,
+            agent_name: agent_name.to_owned(),
+            fire_at,
+            reason: trimmed_reason.to_owned(),
+            created_by: created_by.to_owned(),
+            status: AlarmStatus::Pending,
+            created_at: now_epoch_secs,
+        })
+    }
+
+    /// Cancels a pending alarm `alarm_id` owned by `agent_name`, returning whether a row changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn cancel_alarm(&self, agent_name: &str, alarm_id: &str) -> Result<bool> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE agent_alarms
+                 SET status = 'cancelled'
+                 WHERE id = ?1 AND agent_name = ?2 AND status = 'pending'",
+                params![alarm_id, agent_name],
+            )
+            .map_err(|err| db_err(&err))?;
+        Ok(changed > 0)
+    }
+
+    /// Marks `alarm_ids` as `fired` once their wake batch starts, returning the number of rows updated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn mark_alarms_fired(&self, alarm_ids: &[String]) -> Result<usize> {
+        let mut updated = 0_usize;
+        for id in alarm_ids {
+            let changed = self
+                .conn
+                .execute("UPDATE agent_alarms SET status = 'fired' WHERE id = ?1 AND status = 'pending'", params![id])
+                .map_err(|err| db_err(&err))?;
+            updated = updated.saturating_add(changed);
+        }
+        Ok(updated)
+    }
+
+    /// Reads pending rows from `agent_alarms` for `agent_name`, ordered soonest first.
     ///
     /// # Errors
     ///

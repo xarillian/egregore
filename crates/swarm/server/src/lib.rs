@@ -14,11 +14,11 @@ pub use capabilities::{
     spawn_agent_swarm_uds_server, spawn_swarm_uds_server, swarm_control_client, swarm_observer_client,
 };
 pub use client::{
-    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_clear_briefing, rpc_close_mailbox_item,
+    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item,
     rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages, rpc_is_harness_in_cooldown,
-    rpc_is_model_in_cooldown, rpc_list_persistent_agents, rpc_polling_state, rpc_prepare_attach, rpc_recent_logs,
-    rpc_request_shutdown, rpc_set_briefing, rpc_set_polling_state, rpc_set_quiet, rpc_subscribe_logs,
-    rpc_swarm_snapshot, rpc_trigger_wake,
+    rpc_is_model_in_cooldown, rpc_list_alarms, rpc_list_persistent_agents, rpc_polling_state, rpc_prepare_attach,
+    rpc_recent_logs, rpc_request_shutdown, rpc_schedule_alarm, rpc_set_briefing, rpc_set_polling_state, rpc_set_quiet,
+    rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
 };
 pub use handle::{Clock, KillHook, LaunchStopHook, PollingHook, SendHook, SwarmHandle, TerminalLister};
 pub use persistent::{
@@ -274,6 +274,10 @@ mod tests {
             observer_daemon_err,
             observer_enqueue_err,
             observer_brief_err,
+            observer_self_alarm,
+            observer_other_alarm_err,
+            observer_alarm_list_len,
+            observer_alarm_cancelled,
             aeon_enqueue,
             aeon_enqueue_empty_fields,
             observer_self_close,
@@ -311,6 +315,14 @@ mod tests {
                 let observer_enqueue_err = super::rpc_enqueue_mailbox_item(&obs_svc, &req).await;
                 let observer_brief_err =
                     super::rpc_set_briefing(&obs_svc, "delvetown", "focus", "stay sharp", None).await;
+                let observer_self_alarm =
+                    super::rpc_schedule_alarm(&obs_svc, "", 120_000, "recheck build").await.expect("self alarm");
+                let observer_other_alarm_err =
+                    super::rpc_schedule_alarm(&obs_svc, "aeon", 120_000, "forged alarm").await;
+                let observer_alarm_list_len =
+                    super::rpc_list_alarms(&obs_svc, "").await.expect("list own alarms").len();
+                let observer_alarm_cancelled =
+                    super::rpc_cancel_alarm(&obs_svc, "", &observer_self_alarm.id).await.expect("cancel own alarm");
 
                 let aeon_enqueue = super::rpc_enqueue_mailbox_item(&aeon_svc, &req).await.expect("aeon enqueue");
                 let req2 = super::RpcMailboxItemRequest {
@@ -387,6 +399,10 @@ mod tests {
                     observer_daemon_err,
                     observer_enqueue_err,
                     observer_brief_err,
+                    observer_self_alarm,
+                    observer_other_alarm_err,
+                    observer_alarm_list_len,
+                    observer_alarm_cancelled,
                     aeon_enqueue,
                     aeon_enqueue_empty_fields,
                     observer_self_close,
@@ -407,6 +423,11 @@ mod tests {
         assert!(observer_daemon_err.is_err());
         assert!(observer_enqueue_err.is_err());
         assert!(observer_brief_err.is_err());
+        assert_eq!(observer_self_alarm.agent_name, "delvetown");
+        assert_eq!(observer_self_alarm.created_by, "delvetown");
+        assert!(observer_other_alarm_err.is_err());
+        assert_eq!(observer_alarm_list_len, 1);
+        assert!(observer_alarm_cancelled);
         assert_eq!(aeon_enqueue.0, super::RpcEnqueueOutcome::Queued);
         assert!(observer_self_close.is_ok());
         assert!(observer_other_close_err.is_err());

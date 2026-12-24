@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use egregore_contracts::{Error, Result};
-use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole, PersistentAgentState};
+use egregore_swarm_core::{AgentAlarm, ItemClosure, MailboxPriority, PeerRole, PersistentAgentState};
 use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
 
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -158,6 +158,35 @@ pub trait PersistentSwarmBackend: Send + Sync {
     ///
     /// Returns [`Error::Validation`] or [`Error::Database`] if the agent does not exist or updating fails.
     fn complete_attach(&self, agent: &str, now_epoch_secs: u64) -> Result<()>;
+
+    /// Schedules a one-shot alarm for `agent` at `fire_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `agent` is unknown, `reason` is empty, or the pending alarm
+    /// limit is reached, or [`Error::Database`] on storage failure.
+    fn schedule_alarm(
+        &self,
+        agent: &str,
+        fire_at: u64,
+        reason: &str,
+        created_by: &str,
+        now_epoch_secs: u64,
+    ) -> Result<AgentAlarm>;
+
+    /// Cancels a pending alarm owned by `agent`, returning whether an alarm was cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `agent` is unknown or [`Error::Database`] on storage failure.
+    fn cancel_alarm(&self, agent: &str, alarm_id: &str) -> Result<bool>;
+
+    /// Lists pending alarms for `agent`, soonest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `agent` is unknown or [`Error::Database`] on storage failure.
+    fn list_alarms(&self, agent: &str) -> Result<Vec<AgentAlarm>>;
 }
 
 /// Default [`PersistentSwarmBackend`] backed directly by [`SwarmStore`] inside a mutex.
@@ -364,6 +393,31 @@ impl PersistentSwarmBackend for SwarmStoreBackend {
         let store = self.lock()?;
         require_known_agent(&store, agent)?;
         store.set_agent_state(agent, PersistentAgentState::Sleeping, None, now_epoch_secs)
+    }
+
+    fn schedule_alarm(
+        &self,
+        agent: &str,
+        fire_at: u64,
+        reason: &str,
+        created_by: &str,
+        now_epoch_secs: u64,
+    ) -> Result<AgentAlarm> {
+        let store = self.lock()?;
+        require_known_agent(&store, agent)?;
+        store.schedule_alarm(agent, fire_at, reason, created_by, now_epoch_secs)
+    }
+
+    fn cancel_alarm(&self, agent: &str, alarm_id: &str) -> Result<bool> {
+        let store = self.lock()?;
+        require_known_agent(&store, agent)?;
+        store.cancel_alarm(agent, alarm_id)
+    }
+
+    fn list_alarms(&self, agent: &str) -> Result<Vec<AgentAlarm>> {
+        let store = self.lock()?;
+        require_known_agent(&store, agent)?;
+        store.list_pending_alarms(agent)
     }
 }
 

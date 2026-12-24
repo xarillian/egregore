@@ -90,7 +90,7 @@ Configured `[persistent_agents.<name>]` select one of three profiles in `crates/
 | `read_only` | `/tmp` tmpfs and the `memory.db` directory (plus optional `--overlay-src` and `--tmp-overlay` scratch) | `host` by default, or `none` (`--unshare-net`) | Ephemeral tmpfs home, host auth and Pi `models.json`/`settings.json` mounted read-only |
 | `unsandboxed` | Host user permissions | Host | Host |
 
-All sandboxed persistent profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, individual read-only socket mounts for `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling agent homes hidden), and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
+All sandboxed persistent profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, individual read-only socket mounts for `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling agent homes hidden), optional read-only directory mounts from `read_only_paths` (such as local repository checkouts), and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
 
 ## Without bubblewrap
 

@@ -45,6 +45,12 @@ impl WakeEnvelope<'_> {
         if let Some(reason) = &self.plan.manual_reason {
             lines.push(format!("manual_reason: {}", sanitize_header(reason)));
         }
+        if !self.plan.alarm_reasons.is_empty() {
+            lines.push("alarms:".to_owned());
+            for (id, reason) in &self.plan.alarm_reasons {
+                lines.push(format!("- [{}] {}", sanitize_header(id), sanitize_header(reason)));
+            }
+        }
         if let Some(next_paced) = self.plan.next_paced_at {
             lines.push(format!(
                 "paced: {} waiting, next at {}",
@@ -297,7 +303,8 @@ mod tests {
             next_paced_at: None,
             retry_attempt: 1,
             reoffer_batch_id: None,
-            alarm_ids: Vec::new(),
+            alarm_ids: vec!["alm-1".to_owned()],
+            alarm_reasons: vec![("alm-1".to_owned(), "Check merged PR #476".to_owned())],
             manual_reason: None,
             previous_batch: Some(WakeBatchRecord {
                 batch_id: "batch-1".to_owned(),
@@ -356,6 +363,7 @@ mod tests {
         assert!(rendered.contains("now: 2026-12-19T"), "{rendered}");
         assert!(rendered.contains("item_boundary: "), "{rendered}");
         assert!(rendered.contains("trigger: mailbox (2 waking, 1 passive, 1 muted, 0 paced)"), "{rendered}");
+        assert!(rendered.contains("alarms:\n- [alm-1] Check merged PR #476"), "{rendered}");
         assert!(
             rendered.contains("previous_batch: 2 items (1 answered, 1 declined, 0 abstained, 0 untouched)"),
             "{rendered}"
@@ -392,7 +400,8 @@ mod tests {
             next_paced_at: None,
             retry_attempt: 1,
             reoffer_batch_id: None,
-            alarm_ids: Vec::new(),
+            alarm_ids: vec!["alm-1".to_owned()],
+            alarm_reasons: vec![("alm-1".to_owned(), "Check merged PR #476".to_owned())],
             manual_reason: None,
             previous_batch: None,
             ledger_check: LedgerCheckHint::NotNeeded,

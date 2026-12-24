@@ -439,7 +439,7 @@ fn run_foreground(
         RunMode::Once => {
             let now = now_epoch_secs();
             supervise_aeon(&daemon_cfg, &aeon_store, &deps, &start_dir, &cli_help, now, AeonLaunchPolicy::Strict)?;
-            drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &runtime_state, now)?);
+            drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &ledger, &runtime_state, now)?);
             let once_result = run_once(
                 &daemon_cfg,
                 &projects.handles(),
@@ -493,6 +493,7 @@ fn run_foreground(
                 config: slots.clone(),
                 store: &aeon_store,
                 specs: &specs,
+                ledger: &ledger,
                 persistent_runner: &mut persistent_runner,
                 structured_log: log,
                 deps: &deps,
@@ -574,6 +575,7 @@ struct SwarmAeonController<'a, C> {
     config: Live<DaemonConfig>,
     store: &'a SwarmStore,
     specs: &'a DiviningSpecStore,
+    ledger: &'a egregore_factory_ledger::SqliteLedger,
     persistent_runner: &'a mut PersistentRunner,
     structured_log: &'a FaceLog,
     deps: &'a DaemonDeps<'a>,
@@ -590,7 +592,7 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         {
             drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
         }
-        match self.persistent_runner.tick(&cfg, self.store, self.specs, self.deps.runtime_state, now) {
+        match self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.deps.runtime_state, now) {
             Ok(outcomes) => {
                 for (agent_name, outcome) in outcomes {
                     emit_persistent_outcome(self.structured_log, &agent_name, &outcome, now);

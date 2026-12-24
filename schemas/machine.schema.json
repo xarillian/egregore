@@ -552,6 +552,14 @@
               "null"
             ]
           },
+          "read_only_paths": {
+            "default": [],
+            "description": "Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "sandbox": {
             "description": "Filesystem isolation profile for the agent process. Defaults to `read_only`.",
             "oneOf": [
@@ -707,6 +715,68 @@
               }
             },
             "type": "object"
+          },
+          "watch_factory": {
+            "additionalProperties": false,
+            "description": "Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`).",
+            "properties": {
+              "events": {
+                "description": "Factory state changes to deliver. Defaults to `[\"pr_merged\", \"pr_closed\"]`.",
+                "items": {
+                  "description": "Factory state transitions a persistent agent can subscribe to via `[persistent_agents.<name>.watch_factory]`.",
+                  "oneOf": [
+                    {
+                      "const": "pr_merged",
+                      "description": "A factory pull request merged into the default branch.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "pr_closed",
+                      "description": "A factory pull request closed without merging.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "pr_opened",
+                      "description": "A new factory pull request opened.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "run_ended",
+                      "description": "A factory servitor run ended.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              "priority": {
+                "description": "Mailbox priority for delivered factory notifications. Defaults to `waking`.",
+                "oneOf": [
+                  {
+                    "const": "waking",
+                    "description": "Wakes the agent under its normal settle policy.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "passive",
+                    "description": "Piggybacks onto the agent's next scheduled, alarm, or waking turn.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "repos": {
+                "default": [],
+                "description": "Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           }
         },
         "type": "object"

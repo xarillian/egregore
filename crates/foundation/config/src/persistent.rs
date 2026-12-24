@@ -62,6 +62,56 @@ pub enum SwarmCapabilityConfig {
     MailboxIngress,
 }
 
+/// Factory state transitions a persistent agent can subscribe to via `[persistent_agents.<name>.watch_factory]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryWatchEventConfig {
+    /// A factory pull request merged into the default branch.
+    PrMerged,
+    /// A factory pull request closed without merging.
+    PrClosed,
+    /// A new factory pull request opened.
+    PrOpened,
+    /// A factory servitor run ended.
+    RunEnded,
+}
+
+/// Mailbox priority used for factory notifications delivered to a persistent agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryWatchPriorityConfig {
+    /// Wakes the agent under its normal settle policy.
+    #[default]
+    Waking,
+    /// Piggybacks onto the agent's next scheduled, alarm, or waking turn.
+    Passive,
+}
+
+/// Subscription settings under `[persistent_agents.<name>.watch_factory]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryWatchConfig {
+    /// Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon.
+    #[serde(default)]
+    pub repos: Vec<String>,
+    /// Factory state changes to deliver. Defaults to `["pr_merged", "pr_closed"]`.
+    #[serde(default = "default_factory_watch_events")]
+    pub events: Vec<FactoryWatchEventConfig>,
+    /// Mailbox priority for delivered factory notifications. Defaults to `waking`.
+    #[serde(default)]
+    pub priority: FactoryWatchPriorityConfig,
+}
+
+impl Default for FactoryWatchConfig {
+    fn default() -> Self {
+        Self {
+            repos: Vec::new(),
+            events: default_factory_watch_events(),
+            priority: FactoryWatchPriorityConfig::default(),
+        }
+    }
+}
+
 /// Typed wake schedule under `[persistent_agents.<name>.schedule]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +216,11 @@ pub(crate) struct PersistentAgentFields {
     effort: String,
     /// Optional path to a markdown file supplying the agent's standing system prompt.
     prompt_file: Option<PathBuf>,
+    /// Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.
+    #[serde(default)]
+    read_only_paths: Vec<PathBuf>,
+    /// Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`).
+    watch_factory: Option<FactoryWatchConfig>,
     /// Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).
     #[serde(default = "default_idle_ttl_secs")]
     idle_ttl_secs: u64,
@@ -203,6 +258,8 @@ pub struct PersistentAgentConfig {
     pub network: NetworkPolicyConfig,
     pub effort: String,
     pub prompt_file: Option<PathBuf>,
+    pub read_only_paths: Vec<PathBuf>,
+    pub watch_factory: Option<FactoryWatchConfig>,
     pub idle_ttl_secs: u64,
     pub handoff_warn_tokens: u64,
     pub handoff_max_tokens: u64,
@@ -226,6 +283,8 @@ impl Keyed for PersistentAgentConfig {
             network: fields.network,
             effort: fields.effort,
             prompt_file: fields.prompt_file,
+            read_only_paths: fields.read_only_paths,
+            watch_factory: fields.watch_factory,
             idle_ttl_secs: fields.idle_ttl_secs,
             handoff_warn_tokens: fields.handoff_warn_tokens,
             handoff_max_tokens: fields.handoff_max_tokens,
@@ -306,6 +365,38 @@ impl PersistentAgentConfig {
                 self.name
             )));
         }
+        for path in &self.read_only_paths {
+            let raw = path.to_string_lossy();
+            if raw.trim().is_empty() {
+                return Err(Error::Config(format!(
+                    "[persistent_agents.{}] read_only_paths entries must not be empty",
+                    self.name
+                )));
+            }
+            if !path.is_absolute() && !raw.starts_with("~/") {
+                return Err(Error::Config(format!(
+                    "[persistent_agents.{}] read_only_paths entry `{raw}` must be absolute or start with `~/`",
+                    self.name
+                )));
+            }
+        }
+        if let Some(watch) = &self.watch_factory {
+            if watch.events.is_empty() {
+                return Err(Error::Config(format!(
+                    "[persistent_agents.{}.watch_factory] events must not be empty",
+                    self.name
+                )));
+            }
+            for repo in &watch.repos {
+                let parts: Vec<&str> = repo.split('/').collect();
+                if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+                    return Err(Error::Config(format!(
+                        "[persistent_agents.{}.watch_factory] repo `{repo}` must be in `owner/repo` form",
+                        self.name
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -339,6 +430,10 @@ pub fn validate_custom_persistent_name(name: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+fn default_factory_watch_events() -> Vec<FactoryWatchEventConfig> {
+    vec![FactoryWatchEventConfig::PrMerged, FactoryWatchEventConfig::PrClosed]
 }
 
 const fn default_idle_ttl_secs() -> u64 {
@@ -401,7 +496,10 @@ const fn default_max_turn_secs() -> u64 {
 mod tests {
     use crate::machine::DaemonConfig;
 
-    use super::{NetworkPolicyConfig, PersistentLifecycleConfig, SandboxProfileConfig, SwarmCapabilityConfig};
+    use super::{
+        FactoryWatchEventConfig, FactoryWatchPriorityConfig, NetworkPolicyConfig, PersistentLifecycleConfig,
+        SandboxProfileConfig, SwarmCapabilityConfig,
+    };
 
     #[test]
     fn persistent_agent_table_parses_defaults_and_nested_sections() {
@@ -416,7 +514,11 @@ lifecycle = "on_demand"
 sandbox = "agent_workspace"
 network = "host"
 effort = "medium"
+read_only_paths = ["~/dev/projects/egregore"]
 swarm_grants = ["observe", "mailbox_ingress"]
+
+[persistent_agents.herald.watch_factory]
+repos = ["xarillian/egregore"]
 
 [persistent_agents.herald.schedule]
 every_minutes = 60
@@ -452,6 +554,11 @@ no_context = true
         assert_eq!(herald.sandbox, SandboxProfileConfig::AgentWorkspace);
         assert_eq!(herald.network, NetworkPolicyConfig::Host);
         assert_eq!(herald.swarm_grants, [SwarmCapabilityConfig::Observe, SwarmCapabilityConfig::MailboxIngress]);
+        assert_eq!(herald.read_only_paths.len(), 1);
+        let watch = herald.watch_factory.as_ref().expect("watch_factory");
+        assert_eq!(watch.repos, ["xarillian/egregore"]);
+        assert_eq!(watch.events, [FactoryWatchEventConfig::PrMerged, FactoryWatchEventConfig::PrClosed]);
+        assert_eq!(watch.priority, FactoryWatchPriorityConfig::Waking);
         assert_eq!(herald.budget.max_wakes_per_day, 24);
     }
 
@@ -511,6 +618,9 @@ nighttime_slots = 1
         let bad_sched_hour = "[persistent_agents.h]\n[persistent_agents.h.schedule]\ndaily_hours = [24]\n";
         let bad_turn = "[persistent_agents.h]\n[persistent_agents.h.budget]\nmax_turn_secs = 0\n";
         let bad_budget = "[persistent_agents.h]\n[persistent_agents.h.budget]\nmax_budget_usd = 0.0\n";
+        let bad_ro_rel = "[persistent_agents.h]\nread_only_paths = [\"relative/path\"]\n";
+        let bad_watch_events = "[persistent_agents.h]\n[persistent_agents.h.watch_factory]\nevents = []\n";
+        let bad_watch_repo = "[persistent_agents.h]\n[persistent_agents.h.watch_factory]\nrepos = [\"no-slash\"]\n";
         let exact_32 = format!("[persistent_agents.{}]\n", "a".repeat(32));
         let over_32 = format!("[persistent_agents.{}]\n", "a".repeat(33));
 
@@ -528,7 +638,18 @@ nighttime_slots = 1
         assert!(other.is_empty());
         assert!(DaemonConfig::parse(&exact_32).is_ok());
         assert!(DaemonConfig::parse(&over_32).is_err());
-        for bad in [bad_settle, bad_reoffer, bad_sched_empty, bad_sched_zero, bad_sched_hour, bad_turn, bad_budget] {
+        for bad in [
+            bad_settle,
+            bad_reoffer,
+            bad_sched_empty,
+            bad_sched_zero,
+            bad_sched_hour,
+            bad_turn,
+            bad_budget,
+            bad_ro_rel,
+            bad_watch_events,
+            bad_watch_repo,
+        ] {
             assert!(DaemonConfig::parse(bad).is_err(), "expected invalid config:\n{bad}");
         }
     }

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::xdg::{BOARD_SOCKET_ENV, SWARM_SOCKET_ENV};
@@ -64,6 +64,8 @@ pub struct PersistentRoom<'a> {
     pub cwd: &'a Path,
     /// Optional read-only source directory exposed via `--overlay-src` + `--tmp-overlay` in `ReadOnly` mode.
     pub overlay_source: Option<&'a Path>,
+    /// Additional host files or directories (such as repository checkouts) mounted read-only inside the sandbox.
+    pub read_only_paths: &'a [PathBuf],
     pub board_socket: Option<&'a Path>,
     pub swarm_socket: Option<&'a Path>,
     /// Explicit environment variables passed through `--setenv` after `--clearenv`.
@@ -185,6 +187,9 @@ fn bwrap_persistent_args(host: &SandboxHost, room: &PersistentRoom<'_>) -> Resul
     for path in &host.read_only {
         args.mount("--ro-bind-try", path);
     }
+    for path in room.read_only_paths {
+        args.mount("--ro-bind-try", path);
+    }
     for path in &host.masked {
         args.mount_at("--ro-bind", Path::new("/dev/null"), path);
     }
@@ -264,12 +269,14 @@ mod tests {
         let workspace = host.state_dir.join("agents/herald/workspace");
         let board = PathBuf::from("/run/user/1000/egregore/agents/herald.sock");
         let swarm = PathBuf::from("/run/user/1000/egregore/agents/herald.swarm.sock");
+        let repo_mount = dir.join("repo-checkout");
         let room = PersistentRoom {
             agent_name: "herald",
             profile: SandboxProfile::AgentWorkspace,
             network: NetworkPolicy::None,
             cwd: &workspace,
             overlay_source: None,
+            read_only_paths: std::slice::from_ref(&repo_mount),
             board_socket: Some(&board),
             swarm_socket: Some(&swarm),
             env_allowlist: BTreeMap::from([("CUSTOM_FLAG".to_owned(), "1".to_owned())]),
@@ -353,6 +360,10 @@ mod tests {
         assert!(
             args.windows(3).any(|w| w == ["--ro-bind-try", swarm.to_str().expect("s"), swarm.to_str().expect("s")])
         );
+        assert!(args.windows(3).any(|w| {
+            let s = repo_mount.to_str().expect("repo");
+            w == ["--ro-bind-try", s, s]
+        }));
         assert_eq!(args.last().map(String::as_str), Some("--"));
 
         drop(fs::remove_dir_all(&dir));
@@ -372,6 +383,7 @@ mod tests {
             network: NetworkPolicy::Host,
             cwd: &repo,
             overlay_source: Some(&repo),
+            read_only_paths: &[],
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
@@ -402,6 +414,7 @@ mod tests {
             network: NetworkPolicy::Host,
             cwd: &dir,
             overlay_source: None,
+            read_only_paths: &[],
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),

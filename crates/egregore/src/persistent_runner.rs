@@ -15,9 +15,13 @@ use egregore_contracts::{
     Error, HARNESS_LABEL, MODEL_LABEL, Result, SwarmRuntimeState, TerminalActivity, TerminalInfo,
 };
 use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody};
+use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::environment::AgentEnvironment;
-use egregore_factory_rules::persistent::PersistentAgentConfig;
+use egregore_factory_rules::persistent::{
+    FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig, PersistentAgentConfig,
+};
+use egregore_factory_rules::ports::Change;
 use egregore_factory_rules::roles::PersistentModelCandidate;
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::time::regina_hour;
@@ -248,6 +252,7 @@ impl PersistentRunner {
         config: &DaemonConfig,
         store: &SwarmStore,
         divining: &DiviningSpecStore,
+        ledger: &SqliteLedger,
         runtime_state: &dyn SwarmRuntimeState,
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
@@ -282,6 +287,7 @@ impl PersistentRunner {
         }
         let specs = sync_persistent_registry(store, config, now_secs, &self.tz)?;
         ingest_board_events(store, divining, config)?;
+        let _factory_queued: usize = ingest_factory_events(store, ledger, config, now_secs)?;
 
         // 4. Evaluate each configured agent and launch eligible turns asynchronously.
         let current_hour = regina_hour(now_secs);
@@ -656,7 +662,13 @@ fn build_worker_spawn_config(
     let harness = HarnessKind::named(&candidate.harness)
         .ok_or_else(|| Error::Config(format!("unsupported harness `{}`", candidate.harness)))?;
     let cwd = persistent_cwd(sandbox_host, &spec.name, spec.sandbox)?;
-    let system_prompt = agent_cfg.prompt_file.as_ref().map(fs::read_to_string).transpose()?;
+    let system_prompt = agent_cfg
+        .prompt_file
+        .as_ref()
+        .map(|path| fs::read_to_string(expand_tilde_path(path, &sandbox_host.home)))
+        .transpose()?;
+    let read_only_paths: Vec<PathBuf> =
+        agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
     let agent_env = AgentEnvironment::for_persistent(&spec.name, &config.agents);
     let env_spec = to_environment_spec(&agent_env.to_environment_bundle());
     let confinement = match (spec.sandbox, spec.network) {
@@ -696,6 +708,7 @@ fn build_worker_spawn_config(
         network: spec.network,
         cwd: &cwd,
         overlay_source: None,
+        read_only_paths: &read_only_paths,
         board_socket: Some(&board_socket),
         swarm_socket: Some(&swarm_socket),
         env_allowlist: BTreeMap::new(),
@@ -832,6 +845,114 @@ const fn map_author_role(role: AuthorRole) -> PeerRole {
     }
 }
 
+/// Converts new factory state changes (`PR #N merged`, `PR #N closed`, `PR #N opened`, `run ended`)
+/// matching each persistent agent's `[persistent_agents.<name>.watch_factory]` subscription into
+/// deduplicated `agent_mailbox` items.
+pub(crate) fn ingest_factory_events(
+    store: &SwarmStore,
+    ledger: &SqliteLedger,
+    config: &DaemonConfig,
+    now_secs: u64,
+) -> Result<usize> {
+    let mut queued = 0_usize;
+    for agent in &config.persistent_agents {
+        let Some(watch) = &agent.watch_factory else {
+            continue;
+        };
+        let reader = format!("persistent:{}", agent.name);
+        let changes = ledger.take_new_changes_from_tail(&reader)?;
+        for change in changes {
+            let Some(item) = mailbox_item_from_factory_change(&agent.name, watch, &change, now_secs) else {
+                continue;
+            };
+            if matches!(store.enqueue_item(&item)?, egregore_swarm_store::EnqueueResult::Queued { .. }) {
+                queued = queued.saturating_add(1);
+            }
+        }
+    }
+    Ok(queued)
+}
+
+fn mailbox_item_from_factory_change(
+    agent_name: &str,
+    watch: &FactoryWatchConfig,
+    change: &Change,
+    now_secs: u64,
+) -> Option<NewMailboxItem> {
+    let event_kind = classify_factory_change(change)?;
+    if !watch.events.contains(&event_kind) {
+        return None;
+    }
+    let entry = &change.entry;
+    let repo_str = entry.repo.as_ref().map(ToString::to_string);
+    if !watch.repos.is_empty() && !repo_str.as_deref().is_some_and(|r| watch.repos.iter().any(|w| w == r)) {
+        return None;
+    }
+    let label = match event_kind {
+        FactoryWatchEventConfig::PrMerged => "pr_merged",
+        FactoryWatchEventConfig::PrClosed => "pr_closed",
+        FactoryWatchEventConfig::PrOpened => "pr_opened",
+        FactoryWatchEventConfig::RunEnded => "run_ended",
+    };
+    let priority = match watch.priority {
+        FactoryWatchPriorityConfig::Waking => MailboxPriority::Waking,
+        FactoryWatchPriorityConfig::Passive => MailboxPriority::Passive,
+    };
+    let repo_display = repo_str.as_deref().unwrap_or("factory");
+    let title = format!("Factory {label}: {repo_display} {}", entry.subject);
+    let mut body = format!(
+        "event: {label}\nrepo: {repo_display}\nsubject: {}\nfield: {}\nold: {}\nnew: {}",
+        entry.subject,
+        entry.field,
+        entry.old.as_deref().unwrap_or("none"),
+        entry.new.as_deref().unwrap_or("none"),
+    );
+    if let Some(reason) = &entry.reason {
+        body.push_str(&format!("\nreason: {reason}"));
+    }
+    Some(NewMailboxItem {
+        agent_name: agent_name.to_owned(),
+        source: "factory".to_owned(),
+        dedupe_key: format!("change-{}", change.id),
+        priority,
+        peer_id: Some("factory".to_owned()),
+        peer_role: Some(PeerRole::System),
+        thread_id: Some(format!("{repo_display}:{}", entry.subject)),
+        reply_channel: None,
+        title,
+        body,
+        payload_json: "{}".to_owned(),
+        arrived_at: now_secs,
+        next_eligible_at: now_secs,
+    })
+}
+
+fn classify_factory_change(change: &Change) -> Option<FactoryWatchEventConfig> {
+    let entry = &change.entry;
+    if entry.field == "state"
+        && entry
+            .subject
+            .strip_prefix("PR ")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return match (entry.old.as_deref(), entry.new.as_deref()) {
+            (_, Some("merged")) => Some(FactoryWatchEventConfig::PrMerged),
+            (_, Some("closed")) => Some(FactoryWatchEventConfig::PrClosed),
+            (None, Some("open")) => Some(FactoryWatchEventConfig::PrOpened),
+            _ => None,
+        };
+    }
+    if entry.field == "outcome" {
+        return Some(FactoryWatchEventConfig::RunEnded);
+    }
+    None
+}
+
+/// Expands a leading `~/` against `home`, leaving absolute and other paths unchanged.
+pub(crate) fn expand_tilde_path(path: &std::path::Path, home: &std::path::Path) -> PathBuf {
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix("~/")) { home.join(rest) } else { path.to_path_buf() }
+}
+
 /// Returns the working directory for persistent agent `name` under `host.state_dir`, creating it if absent.
 pub(crate) fn persistent_cwd(host: &SandboxHost, name: &str, sandbox: SandboxProfile) -> Result<PathBuf> {
     let dir = match sandbox {
@@ -849,11 +970,18 @@ mod tests {
     use egregore_contracts::SwarmRuntimeState as _;
     use egregore_contracts::ids::BoardId;
     use egregore_divining_domain::{AuthorRole, NewReply, NewThread, Urgency};
+    use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::daemon::DaemonConfig;
-    use egregore_swarm_core::{AgentLifecycle, InMemorySwarmState, MailboxStatus, TriggerKind};
+    use egregore_factory_rules::ports::{
+        ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId, StateStore as _,
+    };
+    use egregore_swarm_core::{AgentLifecycle, InMemorySwarmState, MailboxPriority, MailboxStatus, TriggerKind};
     use egregore_swarm_store::{NewWakeBatch, SwarmStore};
 
-    use super::{CandidateSelection, ingest_board_events, reconcile_board_replies, select_persistent_candidate};
+    use super::{
+        CandidateSelection, ingest_board_events, ingest_factory_events, reconcile_board_replies,
+        select_persistent_candidate,
+    };
     use crate::divining_adapter::DiviningSpecStore;
 
     #[test]
@@ -981,5 +1109,127 @@ nighttime_slots = 1
             }
             CandidateSelection::Blocked(_) => panic!("expected fallback candidate to be selected"),
         }
+    }
+
+    #[test]
+    fn ingest_factory_events_anchors_at_tail_and_filters_by_repo_and_event_kind() {
+        // Setup
+        let cfg = DaemonConfig::parse(
+            r#"
+[persistent_agents.stitch]
+[persistent_agents.stitch.watch_factory]
+repos = ["owner/app"]
+events = ["pr_merged", "pr_closed"]
+priority = "waking"
+"#,
+        )
+        .expect("cfg");
+        let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
+        drop(swarm_store.ensure_agent("stitch", AgentLifecycle::OnDemand, 100).expect("ensure"));
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let app = RepoId::parse("owner/app").expect("app");
+        let other = RepoId::parse("owner/other").expect("other");
+
+        // Record historical PR open+merge before the watcher ever runs.
+        drop(
+            ledger
+                .observe_pull_requests(
+                    &app,
+                    &[PullRequestObservation {
+                        number: 1,
+                        issue: Some(10),
+                        head_sha: "aaa".to_owned(),
+                        ci: "passed".to_owned(),
+                        ci_run: None,
+                        review: None,
+                    }],
+                    &[],
+                    100,
+                )
+                .expect("historical open"),
+        );
+        drop(
+            ledger
+                .observe_pull_requests(
+                    &app,
+                    &[],
+                    &[ClosedObservation { number: 1, ending: PullRequestEnding::Merged }],
+                    110,
+                )
+                .expect("historical merge"),
+        );
+
+        // Execute: first call anchors at tail and replays nothing.
+        let initial = ingest_factory_events(&swarm_store, &ledger, &cfg, 120).expect("initial");
+
+        // Now open PR 2 in owner/app (unsubscribed event) and PR 3 in owner/other (unsubscribed repo), then merge both.
+        drop(
+            ledger
+                .observe_pull_requests(
+                    &app,
+                    &[PullRequestObservation {
+                        number: 2,
+                        issue: Some(20),
+                        head_sha: "bbb".to_owned(),
+                        ci: "passed".to_owned(),
+                        ci_run: None,
+                        review: None,
+                    }],
+                    &[],
+                    200,
+                )
+                .expect("open 2"),
+        );
+        drop(
+            ledger
+                .observe_pull_requests(
+                    &other,
+                    &[PullRequestObservation {
+                        number: 3,
+                        issue: Some(30),
+                        head_sha: "ccc".to_owned(),
+                        ci: "passed".to_owned(),
+                        ci_run: None,
+                        review: None,
+                    }],
+                    &[],
+                    205,
+                )
+                .expect("open 3"),
+        );
+        drop(
+            ledger
+                .observe_pull_requests(
+                    &app,
+                    &[],
+                    &[ClosedObservation { number: 2, ending: PullRequestEnding::Merged }],
+                    210,
+                )
+                .expect("merge 2"),
+        );
+        drop(
+            ledger
+                .observe_pull_requests(
+                    &other,
+                    &[],
+                    &[ClosedObservation { number: 3, ending: PullRequestEnding::Merged }],
+                    215,
+                )
+                .expect("merge 3"),
+        );
+
+        let after_merge = ingest_factory_events(&swarm_store, &ledger, &cfg, 220).expect("after merge");
+        let after_noop = ingest_factory_events(&swarm_store, &ledger, &cfg, 230).expect("after noop");
+        let pending = swarm_store.list_pending_items("stitch").expect("pending");
+
+        // Assert
+        assert_eq!(initial, 0, "first ingest anchors at tail without replaying history");
+        assert_eq!(after_merge, 1, "only owner/app pr_merged matches subscription");
+        assert_eq!(after_noop, 0);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].source, "factory");
+        assert_eq!(pending[0].priority, MailboxPriority::Waking);
+        assert!(pending[0].title.contains("pr_merged: owner/app PR 2"), "{}", pending[0].title);
+        assert!(pending[0].body.contains("new: merged"), "{}", pending[0].body);
     }
 }

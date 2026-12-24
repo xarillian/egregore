@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 //! SQLite WAL persistence layer for `swarm` persistent-agent tables in `egregore.db`:
-//! agent state, durable mailboxes, wake batch receipts, schedules, reserved alarms,
+//! agent state, durable mailboxes, wake batch receipts, schedules, self-scheduled alarms,
 //! pairwise pacing, quiet lists, operator briefings, and the outbound action ledger.
 
 mod agents;
@@ -77,6 +77,7 @@ impl SwarmStore {
             "agent_wake_batches" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_wake_batches",
             "agent_briefings" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_briefings",
             "agent_action_ledger" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_action_ledger",
+            "agent_alarms" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_alarms",
             other => return Err(Error::Database(format!("unsupported ID table `{other}`"))),
         };
         let next: i64 = self.conn.query_row(sql, [], |r| r.get(0)).map_err(|err| db_err(&err))?;
@@ -340,5 +341,40 @@ mod tests {
         assert!(store.list_quiet_peers("delvetown").expect("quiet empty").is_empty());
         assert!(cleared_brief);
         assert!(store.list_pending_alarms("delvetown").expect("alarms").is_empty());
+    }
+
+    #[test]
+    fn alarms_schedule_list_cancel_fire_and_enforce_per_agent_pending_cap() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("open store");
+        let empty_reason = store.schedule_alarm("stitch", 2_000, "   ", "stitch", 1_000);
+
+        // Execute
+        let first = store.schedule_alarm("stitch", 3_000, "check PR #12", "stitch", 1_000).expect("first");
+        let second = store.schedule_alarm("stitch", 2_000, "check CI status", "stitch", 1_005).expect("second");
+        let pending_before = store.list_pending_alarms("stitch").expect("pending before");
+        let wrong_owner_cancel = store.cancel_alarm("other", &first.id).expect("wrong owner");
+        let cancelled = store.cancel_alarm("stitch", &first.id).expect("cancel");
+        let fired = store.mark_alarms_fired(std::slice::from_ref(&second.id)).expect("fire");
+        let pending_after = store.list_pending_alarms("stitch").expect("pending after");
+
+        for i in 0..SwarmStore::MAX_PENDING_ALARMS_PER_AGENT {
+            drop(
+                store
+                    .schedule_alarm("stitch", 10_000 + u64::try_from(i).expect("idx"), "follow up", "stitch", 5_000)
+                    .expect("within cap"),
+            );
+        }
+        let over_cap = store.schedule_alarm("stitch", 20_000, "one too many", "stitch", 5_000);
+
+        // Assert
+        assert!(empty_reason.is_err());
+        assert_eq!(pending_before.len(), 2);
+        assert_eq!(pending_before[0].id, second.id, "pending alarms order soonest first");
+        assert!(!wrong_owner_cancel);
+        assert!(cancelled);
+        assert_eq!(fired, 1);
+        assert!(pending_after.is_empty());
+        assert!(over_cap.is_err());
     }
 }

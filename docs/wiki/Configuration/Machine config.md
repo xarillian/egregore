@@ -87,6 +87,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `persistent_agents.<name>.memory_max` | string |  | Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`). |
 | `persistent_agents.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
 | `persistent_agents.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the agent's standing system prompt. |
+| `persistent_agents.<name>.read_only_paths` | list of strings | `[]` | Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox. |
 | `persistent_agents.<name>.sandbox` | string |  | Filesystem isolation profile for the agent process. Defaults to `read_only`. Allowed: `agent_workspace`, `read_only`, `unsandboxed`. |
 | `persistent_agents.<name>.schedule` | table |  | Optional typed wake schedule (`every_minutes`, `daily_hours`, or both). |
 | `persistent_agents.<name>.schedule.daily_hours` | list of integers | `[]` | Local wall-clock hours (0 to 23) when a scheduled wake fires each day. |
@@ -102,6 +103,10 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `persistent_agents.<name>.wake.reoffer_after_secs` | integer | `2700` | Seconds after a silent untouched batch before reoffering it once. |
 | `persistent_agents.<name>.wake.reoffer_window_secs` | integer | `7200` | Maximum age in seconds after which a silent batch is no longer eligible for reoffer. |
 | `persistent_agents.<name>.wake.settle_secs` | integer | `600` | Seconds to coalesce incoming non-operator bursts before waking the agent. |
+| `persistent_agents.<name>.watch_factory` | table |  | Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`). |
+| `persistent_agents.<name>.watch_factory.events` | list of strings |  | Factory state changes to deliver. Defaults to `["pr_merged", "pr_closed"]`. |
+| `persistent_agents.<name>.watch_factory.priority` | string |  | Mailbox priority for delivered factory notifications. Defaults to `waking`. Allowed: `waking`, `passive`. |
+| `persistent_agents.<name>.watch_factory.repos` | list of strings | `[]` | Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon. |
 | `poll_interval_secs` | integer | `300` | Seconds between daemon passes. |
 | `projects` | table of tables |  | Repositories that `egregore run` manages, one table per `owner/repo`. |
 | `projects.<name>.max_concurrent` | integer |  | Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them. |

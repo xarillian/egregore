@@ -11,9 +11,9 @@ use crate::persistent::{
     AttachPreparation, PersistentAgentSummary, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
 };
 use crate::wire::{
-    from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_counts, read_cooldown,
-    read_held_message, read_log_record, read_persistent_summary, read_terminal, to_capnp_closure, to_capnp_polling,
-    write_mailbox_item_request,
+    from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_alarm, read_agent_counts,
+    read_cooldown, read_held_message, read_log_record, read_persistent_summary, read_terminal, to_capnp_closure,
+    to_capnp_polling, write_mailbox_item_request,
 };
 
 /// Decoded snapshot returned by [`rpc_swarm_snapshot`].
@@ -357,4 +357,59 @@ pub async fn rpc_complete_attach(service: &sc::swarm_service::Client, agent: &st
     req.get().set_agent(agent);
     req.send().promise.await?;
     Ok(())
+}
+
+/// Schedules a one-shot alarm for `agent` at `fire_at` via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure, validation error, or permission denial.
+pub async fn rpc_schedule_alarm(
+    service: &sc::swarm_service::Client,
+    agent: &str,
+    fire_at: u64,
+    reason: &str,
+) -> Result<egregore_swarm_core::AgentAlarm> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.schedule_alarm_request();
+    req.get().set_agent(agent);
+    req.get().set_fire_at(fire_at);
+    req.get().set_reason(reason);
+    let resp = req.send().promise.await?;
+    read_agent_alarm(resp.get()?.get_alarm()?).map_err(|err| Error::Ipc(err.to_string()))
+}
+
+/// Cancels a pending alarm via `PersistentAgentControl`, returning whether one was cancelled.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_cancel_alarm(service: &sc::swarm_service::Client, agent: &str, alarm_id: &str) -> Result<bool> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.cancel_alarm_request();
+    req.get().set_agent(agent);
+    req.get().set_alarm_id(alarm_id);
+    let resp = req.send().promise.await?;
+    Ok(resp.get()?.get_cancelled())
+}
+
+/// Lists pending alarms for `agent` via `PersistentAgentControl`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure or permission denial.
+pub async fn rpc_list_alarms(
+    service: &sc::swarm_service::Client,
+    agent: &str,
+) -> Result<Vec<egregore_swarm_core::AgentAlarm>> {
+    let ctrl = service.persistent_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.list_alarms_request();
+    req.get().set_agent(agent);
+    let resp = req.send().promise.await?;
+    let list = resp.get()?.get_alarms()?;
+    let mut out = Vec::with_capacity(usize::try_from(list.len()).unwrap_or(0));
+    for reader in list {
+        out.push(read_agent_alarm(reader).map_err(|err| Error::Ipc(err.to_string()))?);
+    }
+    Ok(out)
 }

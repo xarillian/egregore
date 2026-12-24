@@ -22,8 +22,8 @@ use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
 use egregore_swarm_server::{
     AgentSwarmIdentity, QuietAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmHandle, SwarmStoreBackend,
-    rpc_enqueue_mailbox_item, rpc_list_persistent_agents, rpc_set_briefing, rpc_set_quiet,
-    spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
+    rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_persistent_agents, rpc_schedule_alarm,
+    rpc_set_briefing, rpc_set_quiet, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
 };
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 use egregore_test_support::{temp_socket_dir, write_executable};
@@ -358,7 +358,8 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
     let operator_sock = dir.join("swarm.sock");
     let ingress_only_sock = dir.join("sensor.swarm.sock");
     let store = SwarmStore::open_in_memory().expect("store");
-    drop(store.ensure_agent("alpha", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure"));
+    drop(store.ensure_agent("alpha", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure alpha"));
+    drop(store.ensure_agent("sensor", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure sensor"));
     let backend = Arc::new(SwarmStoreBackend::new(store));
     let handle = SwarmHandle {
         state: InMemorySwarmState::new(),
@@ -378,58 +379,72 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
     );
 
     // Execute
-    let (enq_ok, list_denied, brief_ok, quiet_ok, final_list) = tokio::task::LocalSet::new()
-        .run_until(async {
-            let op_srv = spawn_swarm_uds_server(&operator_sock, handle.clone()).expect("op srv");
-            let sensor_srv =
-                spawn_agent_swarm_uds_server(&ingress_only_sock, handle, sensor_identity).expect("sensor srv");
+    let (enq_ok, list_denied, self_alarm_ok, cross_alarm_denied, brief_ok, quiet_ok, final_list) =
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let op_srv = spawn_swarm_uds_server(&operator_sock, handle.clone()).expect("op srv");
+                let sensor_srv =
+                    spawn_agent_swarm_uds_server(&ingress_only_sock, handle, sensor_identity).expect("sensor srv");
 
-            let (op_client, op_task) = connect_uds::<sc::swarm_service::Client>(&operator_sock).await.expect("op");
-            let (sensor_client, sensor_task) =
-                connect_uds::<sc::swarm_service::Client>(&ingress_only_sock).await.expect("sensor");
+                let (op_client, op_task) = connect_uds::<sc::swarm_service::Client>(&operator_sock).await.expect("op");
+                let (sensor_client, sensor_task) =
+                    connect_uds::<sc::swarm_service::Client>(&ingress_only_sock).await.expect("sensor");
 
-            let enq = rpc_enqueue_mailbox_item(
-                &sensor_client,
-                &RpcMailboxItemRequest {
-                    agent_name: "alpha".to_owned(),
-                    source: "sensor".to_owned(),
-                    dedupe_key: "alert-1".to_owned(),
-                    priority: MailboxPriority::Waking,
-                    peer_id: Some("sensor".to_owned()),
-                    peer_role: Some(PeerRole::System),
-                    thread_id: None,
-                    reply_channel: None,
-                    title: "Alert".to_owned(),
-                    body: "Disk at 85%".to_owned(),
-                    payload_json: "{}".to_owned(),
-                    arrived_at: 500,
-                },
-            )
+                let enq = rpc_enqueue_mailbox_item(
+                    &sensor_client,
+                    &RpcMailboxItemRequest {
+                        agent_name: "alpha".to_owned(),
+                        source: "sensor".to_owned(),
+                        dedupe_key: "alert-1".to_owned(),
+                        priority: MailboxPriority::Waking,
+                        peer_id: Some("sensor".to_owned()),
+                        peer_role: Some(PeerRole::System),
+                        thread_id: None,
+                        reply_channel: None,
+                        title: "Alert".to_owned(),
+                        body: "Disk at 85%".to_owned(),
+                        payload_json: "{}".to_owned(),
+                        arrived_at: 500,
+                    },
+                )
+                .await;
+                let list_denied = rpc_list_persistent_agents(&sensor_client).await;
+                let self_alarm = rpc_schedule_alarm(&sensor_client, "", 900, "check sensor health").await;
+                let self_alarm_ok = match &self_alarm {
+                    Ok(alarm) => {
+                        let listed = rpc_list_alarms(&sensor_client, "").await.expect("list own alarms");
+                        let cancelled = rpc_cancel_alarm(&sensor_client, "", &alarm.id).await.expect("cancel own");
+                        listed.len() == 1 && cancelled
+                    }
+                    Err(_) => false,
+                };
+                let cross_alarm_denied = rpc_schedule_alarm(&sensor_client, "alpha", 900, "forged").await;
+                let brief_ok = rpc_set_briefing(&op_client, "alpha", "focus", "watch disk", None).await;
+                let quiet_ok = rpc_set_quiet(&op_client, "alpha", "noisy-bot", QuietAction::Mute, "spam").await;
+                let final_list = rpc_list_persistent_agents(&op_client).await.expect("list");
+
+                drop(op_client);
+                drop(sensor_client);
+                op_task.abort();
+                sensor_task.abort();
+                drop(op_task.await);
+                drop(sensor_task.await);
+                op_srv.shutdown().await;
+                sensor_srv.shutdown().await;
+                (enq, list_denied, self_alarm_ok, cross_alarm_denied, brief_ok, quiet_ok, final_list)
+            })
             .await;
-            let list_denied = rpc_list_persistent_agents(&sensor_client).await;
-            let brief_ok = rpc_set_briefing(&op_client, "alpha", "focus", "watch disk", None).await;
-            let quiet_ok = rpc_set_quiet(&op_client, "alpha", "noisy-bot", QuietAction::Mute, "spam").await;
-            let final_list = rpc_list_persistent_agents(&op_client).await.expect("list");
-
-            drop(op_client);
-            drop(sensor_client);
-            op_task.abort();
-            sensor_task.abort();
-            drop(op_task.await);
-            drop(sensor_task.await);
-            op_srv.shutdown().await;
-            sensor_srv.shutdown().await;
-            (enq, list_denied, brief_ok, quiet_ok, final_list)
-        })
-        .await;
 
     // Assert
     assert!(matches!(enq_ok, Ok((RpcEnqueueOutcome::Queued, _))));
     assert!(list_denied.is_err(), "mailbox_ingress-only agent must not read persistent agent list");
+    assert!(self_alarm_ok, "persistent agent may schedule, list, and cancel its own alarms without SwarmControl");
+    assert!(cross_alarm_denied.is_err(), "agent without SwarmControl must not schedule alarms for another agent");
     assert!(brief_ok.is_ok());
     assert!(quiet_ok.is_ok());
-    assert_eq!(final_list.len(), 1);
-    assert_eq!(final_list[0].queued_waking, 1);
+    assert_eq!(final_list.len(), 2);
+    let alpha = final_list.iter().find(|a| a.name == "alpha").expect("alpha present");
+    assert_eq!(alpha.queued_waking, 1);
 
     drop(fs::remove_dir_all(&dir));
 }
@@ -449,9 +464,12 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
     let state_dir = dir.join("state");
     let memory_dir = home.join(".local/state/oneironautics");
     let local_bin = home.join(".local/bin");
+    let ro_repo = dir.join("repo");
     let sibling_secret = state_dir.join("agents/sibling/home/secret.txt");
     fs::create_dir_all(&memory_dir).expect("memory_dir");
     fs::create_dir_all(&local_bin).expect("local_bin");
+    fs::create_dir_all(&ro_repo).expect("ro_repo");
+    fs::write(ro_repo.join("README.md"), "hello repo").expect("repo readme");
     fs::create_dir_all(&state_dir).expect("state_dir");
     fs::create_dir_all(sibling_secret.parent().expect("parent")).expect("sibling");
     fs::write(&sibling_secret, "top-secret").expect("secret");
@@ -482,6 +500,7 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
             network: egregore_swarm_core::NetworkPolicy::None,
             cwd: &cwd,
             overlay_source: None,
+            read_only_paths: std::slice::from_ref(&ro_repo),
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
@@ -489,8 +508,10 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
         };
         let mut argv = sandbox.wrap_persistent(&room).expect("wrap");
         let probe = format!(
-            "printf 'ok' > '{}/probe-{name}.wal' && ! touch '{}/.local/bin/forbidden-{name}' 2>/dev/null && ! test -r '{}' 2>/dev/null",
+            "printf 'ok' > '{}/probe-{name}.wal' && test \"$(cat '{}/README.md')\" = 'hello repo' && ! touch '{}/forbidden-{name}' 2>/dev/null && ! touch '{}/.local/bin/forbidden-{name}' 2>/dev/null && ! test -r '{}' 2>/dev/null",
             memory_dir.display(),
+            ro_repo.display(),
+            ro_repo.display(),
             home.display(),
             sibling_secret.display(),
         );
@@ -499,9 +520,10 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
         let status = std::process::Command::new(prog).args(args).status().expect("run bwrap");
         assert!(
             status.success(),
-            "profile {profile} failed memory.db write, .local/bin RO, or sibling isolation check"
+            "profile {profile} failed memory.db write, read_only_paths RO, .local/bin RO, or sibling isolation check"
         );
         assert!(memory_dir.join(format!("probe-{name}.wal")).is_file());
+        assert!(!ro_repo.join(format!("forbidden-{name}")).exists());
         assert!(!local_bin.join(format!("forbidden-{name}")).exists());
     }
 

@@ -19,7 +19,7 @@ Transient swarm working state, such as servitor activity marks, held messages, a
 | `agent_mailbox` | Durable deduplicated mailbox items (`waking` or `passive`), peer identity and role, thread ID, reply channel command, status (`pending`, `in_flight`, `answered`, `declined`, `abstained`, `expired`), batch assignment, and reoffer count. |
 | `agent_wake_batches` | Wake batch history, trigger kind, disposition counts, token counts, cost in micro-USD, and error text. |
 | `agent_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled persistent agents. |
-| `agent_alarms` | Reserved table for future self-scheduled alarms. |
+| `agent_alarms` | Self-scheduled one-shot alarms (`fire_at`, `reason`, `status`) that wake persistent agents when due. |
 | `agent_pacing` | Pairwise exponential backoff state per `(agent_name, peer_id, thread_id)`. |
 | `agent_quiet_list` | Per-agent muted peers whose messages do not trigger wakes. |
 | `agent_briefings` | Expiring keyed operator briefings injected into wake envelopes. |

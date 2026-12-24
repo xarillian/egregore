@@ -8,7 +8,7 @@ use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
-use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole};
+use egregore_swarm_core::{AgentAlarm, AlarmStatus, ItemClosure, MailboxPriority, PeerRole};
 
 use crate::persistent::{PersistentAgentSummary, RpcEnqueueOutcome, RpcMailboxItemRequest};
 
@@ -366,6 +366,30 @@ pub(crate) fn read_persistent_summary(
         wakes_today: reader.get_wakes_today(),
         refused_wakes_today: reader.get_refused_wakes_today(),
         last_batch_outcome: reader.get_last_batch_outcome()?.to_string()?,
+    })
+}
+
+pub(crate) fn write_agent_alarm(mut builder: sc::agent_alarm_record::Builder<'_>, alarm: &AgentAlarm) {
+    builder.set_id(&alarm.id);
+    builder.set_agent_name(&alarm.agent_name);
+    builder.set_fire_at(alarm.fire_at);
+    builder.set_reason(&alarm.reason);
+    builder.set_created_by(&alarm.created_by);
+    builder.set_status(alarm.status.as_str());
+    builder.set_created_at(alarm.created_at);
+}
+
+pub(crate) fn read_agent_alarm(reader: sc::agent_alarm_record::Reader<'_>) -> capnp::Result<AgentAlarm> {
+    let status_raw = reader.get_status()?.to_str()?;
+    let status = AlarmStatus::parse(status_raw).map_err(|err| capnp::Error::failed(err.to_string()))?;
+    Ok(AgentAlarm {
+        id: reader.get_id()?.to_string()?,
+        agent_name: reader.get_agent_name()?.to_string()?,
+        fire_at: reader.get_fire_at(),
+        reason: reader.get_reason()?.to_string()?,
+        created_by: reader.get_created_by()?.to_string()?,
+        status,
+        created_at: reader.get_created_at(),
     })
 }
 
