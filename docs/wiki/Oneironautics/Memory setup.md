@@ -10,7 +10,19 @@ The crate builds with the workspace. From a checkout, `cargo install --locked --
 
 Both binaries open `memory.db`, so they should come from the same commit. [[update]] updates it together with `egregore` when it is in the same `bin/`. `cargo xtask install` does so when cargo records it as installed in the root that receives `egregore`, so install it with `cargo install` rather than copying the binary there. Neither installs it where it is missing. `cargo xtask install` installs `egregore` first, so a failed `oneironautics` build there leaves the two on different commits until it is run again. `oneironautics --version` prints the commit it was built from.
 
-Each machine's `~/.agents` setup links `~/.agents/bin/memory` to it and registers the hooks in each harness's settings. That wiring is host-specific and stays outside this repository. See [[Workspace and distribution]].
+Agents run `oneironautics query` by name, so the root's `bin/` has to be on the login `PATH`.
+
+## Register the hooks
+
+A session is logged only when its harness runs the two hooks that [[Session ingestion]] describes. Machine dotfiles hold that wiring, which stays outside this repository. See [[Workspace and distribution]].
+
+- **Claude Code:** run `oneironautics context claude` on `SessionStart`, and `oneironautics ingest claude` on `Stop` and `SessionEnd`.
+- **Antigravity:** run `oneironautics context antigravity` on `SessionStart`, and `oneironautics ingest antigravity` on `PostInvocation` and `Stop`.
+- **pi:** add the package in `oneironautics/pi/` to `packages` in `~/.pi/agent/settings.json`. Pi has no shell hooks, so this extension runs both commands.
+
+## Move an existing log
+
+Before 2026-12, the log sat in `~/.agents/insights/`. `oneironautics` does not look there, and starts an empty log at the new path. To keep an older log, close every agent session, then move `memory.db`, `memory.db-wal`, and `memory.db-shm` together before a hook runs.
 
 ## Tools it needs
 
@@ -23,8 +35,8 @@ Each machine's `~/.agents` setup links `~/.agents/bin/memory` to it and register
 
 | Setting | Meaning | Default |
 |---|---|---|
-| `--db`, `ONEIRONAUTICS_DB` | The database file | `~/.agents/insights/memory.db` |
-| `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `PI_SESSION_FILE` | Set by the harness. `memory dream start` uses them to leave out the dreamer's own session | None |
+| `--db`, `ONEIRONAUTICS_DB` | The database file | `$XDG_STATE_HOME/oneironautics/memory.db`, or `~/.local/state/oneironautics/memory.db` |
+| `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `PI_SESSION_FILE` | Set by the harness. `oneironautics dream start` uses them to leave out the dreamer's own session | None |
 
 ## Dependencies
 

@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # Searching the log
 
-`memory query "<sql>"` is the only way to read `memory.db`. A starting session receives `oneironautics/src/prompts/MEMORY_INSTRUCTIONS.md` with its project filled in, which gives the tables, the searches, and two example queries.
+`oneironautics query "<sql>"` is the only way to read `memory.db`. A starting session receives `oneironautics/src/prompts/MEMORY_INSTRUCTIONS.md` with its project filled in, which gives the tables, the searches, and two example queries.
 
 ## Two indexes
 

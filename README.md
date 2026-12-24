@@ -32,7 +32,7 @@ Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 cargo xtask install --root ~/.local
 ```
 
-That installs `egregore`. The memory log behind `~/.agents/bin/memory` is a second binary, `oneironautics`. To have it too, install it into the same root:
+That installs `egregore`. The memory log is a second binary, `oneironautics`. To have it too, install it into the same root:
 
 ```sh
 cargo install --locked --path oneironautics --root ~/.local

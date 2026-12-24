@@ -369,7 +369,7 @@ mod tests {
             home: dir.to_path_buf(),
             runtime_dir: None,
             state_dir: dir.to_path_buf(),
-            memory_dir: dir.join(".agents/insights"),
+            memory_dir: dir.join(".local/state/oneironautics"),
             broker_socket: dir.join("broker.sock"),
             read_only: Vec::new(),
             writable: Vec::new(),

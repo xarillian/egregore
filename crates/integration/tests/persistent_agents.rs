@@ -432,7 +432,7 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
 }
 
 #[test]
-fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_agents_dir_read_only() {
+fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home_paths_read_only() {
     // Setup
     let Some(bwrap) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|d| d.join("bwrap"))
@@ -444,8 +444,10 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_agents_
     drop(fs::remove_dir_all(&dir));
     let home = dir.join("home");
     let state_dir = dir.join("state");
-    let memory_dir = home.join(".agents/insights");
+    let memory_dir = home.join(".local/state/oneironautics");
+    let local_bin = home.join(".local/bin");
     fs::create_dir_all(&memory_dir).expect("memory_dir");
+    fs::create_dir_all(&local_bin).expect("local_bin");
     fs::create_dir_all(&state_dir).expect("state_dir");
     let host = egregore_swarm_runtime::sandbox::SandboxHost {
         bwrap: Some(bwrap),
@@ -462,7 +464,7 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_agents_
     };
     let sandbox = egregore_swarm_runtime::sandbox::Sandbox::new(host);
 
-    // Execute & Assert: both AgentWorkspace and ReadOnly allow WAL writes to memory_dir and refuse writes to .agents.
+    // Execute & Assert: both AgentWorkspace and ReadOnly allow WAL writes to memory_dir and refuse writes to .local/bin.
     for (name, profile, cwd) in [
         ("herald", egregore_swarm_core::SandboxProfile::AgentWorkspace, state_dir.join("agents/herald/workspace")),
         ("gardener", egregore_swarm_core::SandboxProfile::ReadOnly, PathBuf::from("/tmp")),
@@ -480,16 +482,16 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_agents_
         };
         let mut argv = sandbox.wrap_persistent(&room).expect("wrap");
         let probe = format!(
-            "printf 'ok' > '{}/probe-{name}.wal' && ! touch '{}/.agents/forbidden-{name}' 2>/dev/null",
+            "printf 'ok' > '{}/probe-{name}.wal' && ! touch '{}/.local/bin/forbidden-{name}' 2>/dev/null",
             memory_dir.display(),
             home.display()
         );
         argv.extend(["sh".to_owned(), "-c".to_owned(), probe]);
         let (prog, args) = argv.split_first().expect("prog");
         let status = std::process::Command::new(prog).args(args).status().expect("run bwrap");
-        assert!(status.success(), "profile {profile} failed memory.db write or .agents RO check");
+        assert!(status.success(), "profile {profile} failed memory.db write or .local/bin RO check");
         assert!(memory_dir.join(format!("probe-{name}.wal")).is_file());
-        assert!(!home.join(format!(".agents/forbidden-{name}")).exists());
+        assert!(!local_bin.join(format!("forbidden-{name}")).exists());
     }
 
     drop(fs::remove_dir_all(&dir));

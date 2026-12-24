@@ -167,7 +167,7 @@ fn bwrap_persistent_args(host: &SandboxHost, room: &PersistentRoom<'_>) -> Resul
     for relative in HARNESS_AUTH_READ_ONLY {
         args.home_mount("--ro-bind-try", &host.home, relative);
     }
-    // Mount memory.db's parent directory writable after `~/.agents` RO so SQLite WAL writes succeed.
+    // Mount memory.db's parent directory writable so SQLite WAL writes succeed.
     fs::create_dir_all(&host.memory_dir)?;
     args.mount("--bind-try", &host.memory_dir);
 
@@ -239,7 +239,7 @@ mod tests {
         SandboxHost {
             bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
             systemd_run: Some(PathBuf::from("/usr/sbin/systemd-run")),
-            memory_dir: home.join(".agents/insights"),
+            memory_dir: home.join(".local/state/oneironautics"),
             runtime_dir: Some(PathBuf::from("/run/user/1000")),
             state_dir: home.join(".local/state/egregore"),
             broker_socket: PathBuf::from("/run/user/1000/egregore/broker.sock"),
@@ -308,15 +308,19 @@ mod tests {
         assert!(
             args.windows(3).any(|w| w == ["--bind", agent_home.to_str().expect("ah"), host.home.to_str().expect("h")])
         );
-        let agents_ro = args
+        let local_bin_ro = args
             .windows(3)
-            .position(|w| w[0] == "--ro-bind-try" && w[1] == host.home.join(".agents").display().to_string())
-            .expect(".agents RO");
+            .position(|w| w[0] == "--ro-bind-try" && w[1] == host.home.join(".local/bin").display().to_string())
+            .expect(".local/bin RO");
         let memory_rw = args
             .windows(3)
             .position(|w| w[0] == "--bind-try" && w[1] == host.memory_dir.display().to_string())
             .expect("memory_dir RW");
-        assert!(agents_ro < memory_rw, "memory_dir must be mounted writable after .agents RO");
+        assert!(local_bin_ro < memory_rw, "memory_dir must be mounted writable after HOME_READ_ONLY");
+        assert!(
+            !args.iter().any(|a| a.ends_with("/.agents")),
+            "~/.agents should not be mounted into persistent sandboxes"
+        );
         assert!(
             args.windows(3).any(|w| w == ["--ro-bind-try", board.to_str().expect("b"), board.to_str().expect("b")])
         );

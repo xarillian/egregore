@@ -25,7 +25,7 @@ fn host(home: &Path) -> SandboxHost {
         home: home.to_path_buf(),
         runtime_dir: Some(PathBuf::from("/run/user/1000")),
         state_dir: home.join(".local/state/egregore"),
-        memory_dir: home.join(".agents/insights"),
+        memory_dir: home.join(".local/state/oneironautics"),
         broker_socket: PathBuf::from("/run/user/1000/egregore/broker.sock"),
         read_only: vec![home.join("dotfiles/AGENTS.md")],
         writable: Vec::new(),
@@ -80,7 +80,7 @@ fn guardrails_and_git_locks_stay_read_only_over_the_writable_worktree() {
         .map(|path| at("--ro-bind", &checkout.join(path)).expect(path));
     assert!(checkout.join(".git/hooks").is_dir(), "a listed directory exists before launch");
     assert!(git_rw < worktree_rw && locks.iter().all(|lock| *lock > config_ro), "{args:?}");
-    assert!(at("--ro-bind-try", &home.join(".agents")).is_some());
+    assert!(at("--ro-bind-try", &home.join(".local/bin")).is_some());
     assert!(at("--ro-bind-try", &home.join("dotfiles/AGENTS.md")).is_some());
     assert!(!args.iter().any(|arg| arg.ends_with(".sock") && !arg.ends_with("broker.sock")), "{args:?}");
     assert!(args.windows(2).any(|w| w[0] == "--unsetenv" && w[1] == "HC_TERMINAL_ID"));

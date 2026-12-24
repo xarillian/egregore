@@ -65,7 +65,6 @@ macro_rules! skill_md {
         EmbeddedSkillFile {
             path: "SKILL.md",
             content: include_str!(concat!("../../../../skills/", $name, "/SKILL.md")),
-            executable: false,
         }
     };
 }
@@ -73,18 +72,7 @@ macro_rules! skill_md {
 /// `mending`, plus every skill Egregore's prompts tell an agent to follow and every skill those name in turn, each
 /// given only to the roles whose prompts reach it.
 const BASELINE_SKILLS: &[RoleBaselineSkill] = &[
-    RoleBaselineSkill {
-        name: "mending",
-        files: &[
-            skill_md!("mending"),
-            EmbeddedSkillFile {
-                path: "scripts/mending.sh",
-                content: include_str!("../../../../skills/mending/scripts/mending.sh"),
-                executable: true,
-            },
-        ],
-        roles: EVERY_ROLE,
-    },
+    RoleBaselineSkill { name: "mending", files: &[skill_md!("mending")], roles: EVERY_ROLE },
     RoleBaselineSkill {
         name: "implementation-flow",
         files: &[skill_md!("implementation-flow")],

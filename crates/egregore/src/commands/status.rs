@@ -171,24 +171,90 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
             SwarmStore::open(&ledger_path).ok().and_then(|store| SwarmStoreBackend::new(store).list_agents(now).ok())
         })
         .unwrap_or_default();
-    if !persistent.is_empty() {
-        writeln!(out, "\nPersistent agents:")?;
-        for agent in &persistent {
-            let last = if agent.last_batch_outcome.is_empty() { "none" } else { agent.last_batch_outcome.as_str() };
-            writeln!(
-                out,
-                "  {:<16} ({}, {}) queue={}/{} wakes={} refused={} tokens={} last={}",
-                agent.name,
-                agent.lifecycle,
-                agent.state,
-                agent.queued_waking,
-                agent.queued_passive,
-                agent.wakes_today,
-                agent.refused_wakes_today,
-                agent.last_context_tokens,
-                last
-            )?;
-        }
-    }
+    write_persistent_agents(&mut out, &persistent)?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn write_persistent_agents(
+    out: &mut impl io::Write,
+    persistent: &[egregore_swarm_server::PersistentAgentSummary],
+) -> io::Result<()> {
+    if persistent.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "\nPersistent agents:")?;
+    for agent in persistent {
+        let last = if agent.last_batch_outcome.is_empty() { "none" } else { agent.last_batch_outcome.as_str() };
+        writeln!(
+            out,
+            "  {:<16} ({}, {}) queue={}/{} wakes={} refused={} tokens={} last={}",
+            agent.name,
+            agent.lifecycle,
+            agent.state,
+            agent.queued_waking,
+            agent.queued_passive,
+            agent.wakes_today,
+            agent.refused_wakes_today,
+            agent.last_context_tokens,
+            last
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_swarm_server::PersistentAgentSummary;
+
+    use super::write_persistent_agents;
+
+    #[test]
+    fn write_persistent_agents_prints_nothing_when_empty_and_formats_rows_otherwise() {
+        // Setup
+        let agents = vec![
+            PersistentAgentSummary {
+                name: "aeon".to_owned(),
+                lifecycle: "resident".to_owned(),
+                state: "awake".to_owned(),
+                queued_waking: 0,
+                queued_passive: 0,
+                wakes_today: 3,
+                refused_wakes_today: 0,
+                last_context_tokens: 1200,
+                next_wake_at: None,
+                last_batch_outcome: String::new(),
+            },
+            PersistentAgentSummary {
+                name: "herald".to_owned(),
+                lifecycle: "on_demand".to_owned(),
+                state: "sleeping".to_owned(),
+                queued_waking: 2,
+                queued_passive: 1,
+                wakes_today: 5,
+                refused_wakes_today: 1,
+                last_context_tokens: 4500,
+                next_wake_at: None,
+                last_batch_outcome: "completed".to_owned(),
+            },
+        ];
+        let mut empty_buf = Vec::new();
+        let mut filled_buf = Vec::new();
+
+        // Execute
+        write_persistent_agents(&mut empty_buf, &[]).expect("empty");
+        write_persistent_agents(&mut filled_buf, &agents).expect("filled");
+
+        // Assert
+        assert!(empty_buf.is_empty());
+        let rendered = String::from_utf8(filled_buf).expect("utf8");
+        assert!(rendered.contains("Persistent agents:\n"), "{rendered}");
+        assert!(
+            rendered.contains("aeon             (resident, awake) queue=0/0 wakes=3 refused=0 tokens=1200 last=none")
+        );
+        assert!(
+            rendered.contains(
+                "herald           (on_demand, sleeping) queue=2/1 wakes=5 refused=1 tokens=4500 last=completed"
+            )
+        );
+    }
 }

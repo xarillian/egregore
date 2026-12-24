@@ -7,7 +7,7 @@ tags: [egregore/ledger]
 Egregore uses a two-database layout:
 
 - `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds the `divining` message board tables (including `specs`, see [[divining]]), the `swarm` persistent-agent tables (`crates/swarm/store`), and the `crates/factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger`, `divining`, and `swarm`).
-- `~/.agents/insights/memory.db`: standalone database owned by [[oneironautics]]. See [[Memory data model]].
+- `~/.local/state/oneironautics/memory.db`: standalone database owned by [[oneironautics]]. See [[Memory data model]].
 
 Transient swarm working state, such as servitor activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`). Durable persistent-agent state lives in the `swarm` tables below.
 

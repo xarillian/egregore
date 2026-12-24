@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # oneironautics
 
-`oneironautics` keeps a log of every coding agent session on the machine in `~/.agents/insights/memory.db` and lets agents search it with SQL. Agents reach it through the `memory` command. The log records what was said and done. It does not say what is true, because an agent may have been wrong and the code may have changed since.
+`oneironautics` keeps a log of every coding agent session on the machine in `~/.local/state/oneironautics/memory.db` and lets agents search it with SQL. The log records what was said and done. It does not say what is true, because an agent may have been wrong and the code may have changed since.
 
 It runs without the daemon and depends only on `crates/foundation/` crates (`egregore-betterleaks`, `egregore-contracts`, and `egregore-fulltext`) and `crates/harness/` crates (`egregore-harness-core` and `egregore-harness-adapters`). See [[Workspace and distribution]].
 
@@ -12,7 +12,7 @@ It runs without the daemon and depends only on `crates/foundation/` crates (`egr
 
 1. **Logs sessions.** Hooks pass each session's transcript to `oneironautics` as it grows. Agents log nothing themselves. See [[Session ingestion]].
 2. **Masks secrets first.** Nothing reaches the database unmasked, and nothing is stored if masking cannot run. See [[Secret masking]].
-3. **Answers read-only SQL.** `memory query` searches by word and by exact string. See [[Searching the log]].
+3. **Answers read-only SQL.** `oneironautics query` searches by word and by exact string. See [[Searching the log]].
 4. **Tells new sessions how to search.** A starting session receives `MEMORY_INSTRUCTIONS.md` and nothing else. See [[Searching the log]].
 5. **Keeps notes from dreams.** Only a dream writes notes. See [[Dreams and notes]].
 6. **Reports token usage.** Ingestion stores the token counts of each model request and the role of each session. See [[Memory data model]].
@@ -25,8 +25,8 @@ It runs without the daemon and depends only on `crates/foundation/` crates (`egr
 | [[Session ingestion]] | Hooks, watermarks, concurrency, and failure behavior |
 | [[Harness transcripts]] | Shared `crates/harness/adapters` parsers turning Claude Code, pi, and Antigravity transcripts into events |
 | [[Secret masking]] | The fail-closed scan with `betterleaks` |
-| [[Searching the log]] | `memory query`, both text indexes, `websearch()`, and the limits on a query |
-| [[Dreams and notes]] | `memory dream` and the notes that it writes |
+| [[Searching the log]] | `oneironautics query`, both text indexes, `websearch()`, and the limits on a query |
+| [[Dreams and notes]] | `oneironautics dream` and the notes that it writes |
 | [[memory CLI]] | Every `memory` subcommand |
 | [[Memory setup]] | Install, paths, dependencies, environment variables, and tests |
 

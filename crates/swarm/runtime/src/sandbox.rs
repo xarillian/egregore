@@ -30,10 +30,8 @@ const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"
 const UNWALKED: [&str; 3] = [".git", "target", "node_modules"];
 /// Top-level directories that are symlinks into `/usr` on merged-usr systems and real directories elsewhere.
 const SYSTEM_ROOTS: [&str; 4] = ["/bin", "/sbin", "/lib", "/lib64"];
-/// Paths under the home directory a harness or its tools only read. `~/.agents` holds the hooks a user's harness
-/// settings run by path.
-pub(super) const HOME_READ_ONLY: [&str; 9] = [
-    ".agents",
+/// Paths under the home directory a harness or its tools only read.
+pub(super) const HOME_READ_ONLY: [&str; 8] = [
     ".local/bin",
     ".local/share/claude",
     ".cargo/bin",
@@ -119,7 +117,8 @@ impl SandboxHost {
     }
 }
 
-/// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else `$HOME/.agents/insights`).
+/// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else
+/// `$XDG_STATE_HOME/oneironautics`, else `$HOME/.local/state/oneironautics`).
 fn resolve_memory_dir(home: &Path) -> PathBuf {
     if let Some(db) = env::var_os("ONEIRONAUTICS_DB").filter(|v| !v.is_empty())
         && let Some(parent) = PathBuf::from(db).parent()
@@ -127,7 +126,11 @@ fn resolve_memory_dir(home: &Path) -> PathBuf {
     {
         return parent.to_path_buf();
     }
-    home.join(".agents").join("insights")
+    env::var_os("XDG_STATE_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"))
+        .join("oneironautics")
 }
 
 /// Returns where `program` is on `PATH`.

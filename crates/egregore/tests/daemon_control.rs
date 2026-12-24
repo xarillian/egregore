@@ -330,6 +330,18 @@ fn agent_cli_manages_quiet_list_briefings_and_mailbox_enqueue_over_swarm_socket(
     let enq = isolated::egregore(&home)
         .args(["agent", "enqueue", "herald", "--source", "sensor", "--dedupe-key", "k1", "literal body"])
         .output()?;
+    let mut enq_stdin_child = isolated::egregore(&home)
+        .args(["agent", "enqueue", "herald", "--source", "sensor", "--dedupe-key", "k2", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    {
+        use std::io::Write as _;
+        let mut stdin = enq_stdin_child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?;
+        stdin.write_all(b"stdin body")?;
+    }
+    let enq_stdin = enq_stdin_child.wait_with_output()?;
     let quiet_add = isolated::egregore(&home).args(["agent", "quiet", "herald", "add", "bot-1", "noisy"]).output()?;
     let list = isolated::egregore(&home).args(["agent", "list"]).output()?;
     let status = isolated::egregore(&home)
@@ -339,10 +351,15 @@ fn agent_cli_manages_quiet_list_briefings_and_mailbox_enqueue_over_swarm_socket(
     // Assert
     assert!(enq.status.success(), "{}", String::from_utf8_lossy(&enq.stderr));
     assert!(String::from_utf8_lossy(&enq.stdout).contains("Queued mbx-"));
+    assert!(enq_stdin.status.success(), "{}", String::from_utf8_lossy(&enq_stdin.stderr));
+    let verify_store = egregore_swarm_store::SwarmStore::open(&db_path).map_err(io::Error::other)?;
+    let queued = verify_store.list_pending_items("herald").map_err(io::Error::other)?;
+    let bodies: Vec<&str> = queued.iter().map(|item| item.body.as_str()).collect();
+    assert_eq!(bodies, vec!["literal body", "stdin body"]);
     assert!(quiet_add.status.success(), "{}", String::from_utf8_lossy(&quiet_add.stderr));
     assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
     assert!(String::from_utf8_lossy(&list.stdout).contains("herald"));
-    assert!(String::from_utf8_lossy(&list.stdout).contains("queue=1/0"));
+    assert!(String::from_utf8_lossy(&list.stdout).contains("queue=2/0"));
     assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
     let status_out = String::from_utf8_lossy(&status.stdout);
     assert!(status_out.contains("bot-1 (noisy)"), "{status_out}");

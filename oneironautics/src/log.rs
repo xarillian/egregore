@@ -163,20 +163,26 @@ JOIN session_roles sr ON sr.session_id = r.session_id
 GROUP BY sr.session_id;
 ";
 
-/// Returns the default SQLite path (`$ONEIRONAUTICS_DB` or `$HOME/.agents/insights/memory.db`).
+/// Returns the default SQLite path: `$ONEIRONAUTICS_DB`, or `oneironautics/memory.db` under `$XDG_STATE_HOME` or
+/// `~/.local/state`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if neither `ONEIRONAUTICS_DB` nor `HOME` is set.
+/// Returns [`Error::Validation`] if none of `ONEIRONAUTICS_DB`, `XDG_STATE_HOME`, and `HOME` is set.
 pub fn default_db_path() -> Result<PathBuf> {
-    if let Ok(explicit) = std::env::var("ONEIRONAUTICS_DB")
-        && !explicit.trim().is_empty()
-    {
+    db_path_with(|name| std::env::var(name).ok().filter(|value| !value.trim().is_empty()))
+}
+
+/// Resolves the default SQLite path using `lookup` for environment variable queries.
+fn db_path_with(lookup: impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
+    if let Some(explicit) = lookup("ONEIRONAUTICS_DB") {
         return Ok(PathBuf::from(explicit));
     }
-    let home =
-        std::env::var_os("HOME").ok_or_else(|| Error::Validation("HOME is not set; pass --db <path>".to_owned()))?;
-    Ok(PathBuf::from(home).join(".agents").join("insights").join("memory.db"))
+    let state = lookup("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| lookup("HOME").map(|home| Path::new(&home).join(".local/state")))
+        .ok_or_else(|| Error::Validation("HOME is not set; pass --db <path>".to_owned()))?;
+    Ok(state.join("oneironautics/memory.db"))
 }
 
 /// Opens (or initializes) the memory log at `path` for writing. An older log is upgraded first, after a copy of it is
@@ -312,4 +318,40 @@ pub(crate) fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String
     let mut stmt = conn.prepare(&pragma)?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::db_path_with;
+
+    #[test]
+    fn the_log_sits_in_the_state_directory_unless_a_path_is_given() {
+        // Setup
+        let home = ("HOME", "/home/me");
+        let state = ("XDG_STATE_HOME", "/state");
+        let explicit = ("ONEIRONAUTICS_DB", "/elsewhere/log.db");
+        let machines = [vec![home], vec![home, state], vec![home, state, explicit]];
+
+        // Execute
+        let paths = machines.map(|vars| {
+            db_path_with(|name| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned()))
+                .expect("a path")
+        });
+
+        // Assert
+        let expected =
+            ["/home/me/.local/state/oneironautics/memory.db", "/state/oneironautics/memory.db", "/elsewhere/log.db"];
+        assert_eq!(paths, expected.map(PathBuf::from));
+    }
+
+    #[test]
+    fn a_machine_without_a_home_directory_has_to_name_the_log() {
+        // Execute
+        let path = db_path_with(|_| None);
+
+        // Assert
+        assert!(path.is_err());
+    }
 }

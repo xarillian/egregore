@@ -14,7 +14,7 @@ Each harness writes transcripts differently. The shared parsers live in `crates/
 | `assistant` | The agent's visible reply |
 | `tool_call` | A tool invocation. `tool` names it, `call_id` links it, and `content` is its arguments as JSON |
 | `tool_result` | A tool's output, with the `tool` and `call_id` of its call |
-| `skill` | A skill's text loaded into a Claude Code session; `tool` holds the skill name |
+| `skill` | A skill that the session loaded. `tool` holds the skill name. `content` holds the skill's text on Claude Code, and the path of its `SKILL.md` on pi and Antigravity |
 | `harness` | Other messages the harness injected, such as reminders |
 
 No adapter keeps the agent's thinking.
@@ -45,7 +45,7 @@ Claude Code writes one response on several lines that share a `message.id` and r
 | Usage | `message.usage` of an assistant `message` record: `input`, `cacheRead`, `cacheWrite`, `output`, with `message.model`. `cost` is not read |
 | Request key | The record `id`, or `message.responseId` when `id` is missing |
 
-The adapter reads `message` records. Assistant content blocks of type text and tool call become `assistant` and `tool_call` events.
+The adapter reads `message` records. Assistant content blocks of type text and tool call become `assistant` and `tool_call` events. A `read` call on `skills/<name>/SKILL.md` also becomes a `skill` event, because pi loads a skill by reading its file.
 
 ## Antigravity
 
@@ -60,7 +60,7 @@ The adapter reads `message` records. Assistant content blocks of type text and t
 
 `input_tokens` is the uncached part of the prompt and `cache_read_tokens` the cached part. `PLANNER_RESPONSE` steps carry usage. So do `CHECKPOINT` steps, the compaction summary, which name no model and are stored with an empty model. Both `transcript.jsonl` and `transcript_full.jsonl` carry usage.
 
-The adapter keeps only records whose source is `USER_EXPLICIT` or `MODEL`. It prefers `transcript_full.jsonl` beside the given transcript when that file exists and the given one has not been ingested yet. It reads the session title from `annotations/<id>.pbtxt` beside the `brain/` directory. A tool call's id is its step index plus one, so a result matches the call before it.
+The adapter keeps only records whose source is `USER_EXPLICIT` or `MODEL`. It prefers `transcript_full.jsonl` beside the given transcript when that file exists and the given one has not been ingested yet. It reads the session title from `annotations/<id>.pbtxt` beside the `brain/` directory. A tool call's id is its step index plus one, so a result matches the call before it. A `read_file` call on `skills/<name>/SKILL.md` also becomes a `skill` event.
 
 ## Role
 

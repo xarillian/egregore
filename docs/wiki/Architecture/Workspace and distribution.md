@@ -4,18 +4,18 @@ tags: [egregore/architecture]
 ---
 # Workspace and distribution
 
-The `egregore` repository is the primary home for shared agentic tooling, skills, and factory workflows. Machine dotfiles (`~/.agents`) hold only host-specific harness wiring, personal profiles, and symlinks into this repository.
+The `egregore` repository is the primary home for shared agentic tooling, skills, and factory workflows. Machine dotfiles hold only host-specific harness wiring, personal profiles, and symlinks into this repository.
 
 ## Workspace layout
 
-The Cargo workspace contains 32 crates, and eight subsystems hold 31 of them. Seven subsystems live under `crates/`. `oneironautics` sits at the top level because it is a product of its own, which `~/.agents` uses without the factory:
+The Cargo workspace contains 32 crates, and eight subsystems hold 31 of them. Seven subsystems live under `crates/`. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
 
 | Subsystem | Crates | Responsibility |
 |---|---|---|
 | `crates/foundation/` (8) | `betterleaks`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
 | `crates/harness/` (3) | `core`, `adapters`, `env` | Stateless leaf tier for Claude Code, Antigravity, and pi: generic event types, launch builders, hook replies, transcript parsers, environment assembly, guardrails, secret guard, output filter, and usage-limit parsing. |
 | `crates/divining/` (5) | `domain`, `rank`, `store`, `server`, `bridge` | Message board, ranked feed, specs, attention log, `thread_search` FTS5 index, Cap'n Proto RPC server, and the Herdr bridge. Owns the `divining` tables in `egregore.db`. See [[divining]]. |
-| `oneironautics/` (1) | `oneironautics` | Standalone `memory` binary backed by `~/.agents/insights/memory.db`, with transcript ingestion, read-only `memory query` (`websearch()`), and notes from dreams. See [[oneironautics]]. |
+| `oneironautics/` (1) | `oneironautics` | Standalone memory log backed by `~/.local/state/oneironautics/memory.db`, with transcript ingestion, read-only `oneironautics query` (`websearch()`), and notes from dreams. See [[oneironautics]]. |
 | `crates/swarm/` (5) | `core`, `store`, `runtime`, `daemon`, `server` | Generic agent, slot pool, persistent-agent wake policy and pacing engine, durable `swarm` SQLite tables in `egregore.db` (`store`), warm stdio worker pool and hardened `bwrap` profiles, Herdr (`hc`), git, worktrees, Strata, secret broker (`broker.sock`), sleep inhibition, structured `LogStream`, `tokio::signal` shutdown, `WakeRouter`, `aeon` lifecycle supervision, and attenuated `SwarmService` RPC. |
 | `crates/factory/` (6) | `classify`, `forge`, `graph`, `ledger`, `rules`, `workflows` | Jev, `chorus-decide`, and CLI harness voting; GitHub, GitLab, Forgejo, and Linear adapters; dependency graph layout and `GraphViewer` RPC; 14 durable factory tables in `egregore.db`; triage rules, lints, and pickup filters; issue, spec, PR, CI repair, and merge queue workflows. |
 | `crates/interface/` (1) | `egregore-interface` | Ratatui terminal interface consuming `crates/foundation/style` and Cap'n Proto capabilities (`FeedViewer`, `LogStream`, `SwarmObserver`, `DaemonControl`, `GraphViewer`). See [[Daemon interface]]. |

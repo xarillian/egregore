@@ -32,24 +32,22 @@ impl Role {
     }
 }
 
-const MENDING_FILES: &[EmbeddedSkillFile] = &[
-    EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: mending\n---\n", executable: false },
-    EmbeddedSkillFile { path: "scripts/mending.sh", content: "#!/bin/sh\n", executable: true },
-];
+const MENDING_FILES: &[EmbeddedSkillFile] =
+    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: mending\n---\n" }];
 const ISSUE_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: issue-authoring\n---\n", executable: false }];
+    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: issue-authoring\n---\n" }];
 const IMPL_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: implementation-flow\n---\n", executable: false }];
+    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: implementation-flow\n---\n" }];
 const BRANCH_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: branch-standards\n---\n", executable: false }];
+    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: branch-standards\n---\n" }];
 const COMMIT_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: commit-standards\n---\n", executable: false }];
+    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: commit-standards\n---\n" }];
 const HUMANIZE_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: humanize\n---\n", executable: false }];
+    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: humanize\n---\n" }];
 const HUMANIZE_TECH_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: humanize-technical\n---\n", executable: false }];
+    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: humanize-technical\n---\n" }];
 const PR_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: pr-authoring\n---\n", executable: false }];
+    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: pr-authoring\n---\n" }];
 
 fn baseline_skills(role: Role) -> Vec<EmbeddedSkill> {
     let mut skills = vec![
@@ -316,7 +314,7 @@ fn the_herdr_instructions_are_left_out_when_a_user_hook_gives_them() {
     let before = fs::read_to_string(without_hook.join("context.md")).expect("context");
     fixture.write(
         "home/.claude/settings.json",
-        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"~/.agents/hooks/herdr-context.sh"}]}]}}"#,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"~/.local/bin/egregore hook claude herdr"}]}]}}"#,
     );
 
     let (_, with_hook) = fixture.build(&fixture.restricted(), Harness::Claude);
@@ -781,8 +779,6 @@ fn a_role_that_lists_nothing_still_gets_its_baseline() {
     assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(Role::Aeon, &[]));
     let context = fs::read_to_string(dir.join("context.md")).expect("context");
     assert!(context.contains("Herdr") && context.contains("Crate boundaries"), "{context}");
-    let script = fs::metadata(dir.join("plugin/skills/mending/scripts/mending.sh")).expect("mending.sh");
-    assert_eq!(script.permissions().mode() & 0o111, 0o111);
 }
 
 #[test]

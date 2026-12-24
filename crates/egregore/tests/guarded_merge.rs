@@ -108,7 +108,7 @@ impl Project {
             home: self.dir.join("home"),
             runtime_dir: None,
             state_dir: self.dir.join("state"),
-            memory_dir: self.dir.join("home/.agents/insights"),
+            memory_dir: self.dir.join("home/.local/state/oneironautics"),
             broker_socket: self.dir.join("broker.sock"),
             read_only: vec![self.egregore()],
             writable: vec![self.dir.join("origin.git")],

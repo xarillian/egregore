@@ -24,16 +24,16 @@ The machine config names files on the machine, and the manifest names files in t
 ```toml
 # ~/.config/egregore/config.toml
 [agents.implementation]
-skills = ["~/.agents/skills"]                     # a skill, or a directory of skills
-exclude_skills = ["~/.agents/skills/truesight"]   # taken back out of what skills gives
-context_files = ["~/.agents/build/AGENTS.md"]     # extra instruction files
+skills = ["~/dotfiles/skills"]                    # a skill, or a directory of skills
+exclude_skills = ["~/dotfiles/skills/truesight"]  # taken back out of what skills gives
+context_files = ["~/dotfiles/AGENTS.md"]          # extra instruction files
 user_mcp_servers = ["linear"]                     # a server from the user's own setup this role gets
 
 [agents.implementation.antigravity]
-hooks = "~/.agents/harnesses/antigravity/config/hooks.json"
+hooks = "~/dotfiles/antigravity/hooks.json"
 
 [agents.implementation.pi]
-extensions = ["~/.pi/agent/packages/memory"]
+extensions = ["~/dotfiles/pi/packages/footer"]
 ```
 
 ```toml
@@ -93,7 +93,7 @@ Every agent receives these, whatever the manifest says. The skills and the tool 
   | `pi` | `--exclude-tools`, a comma-separated denylist | `edit`. `write` and `bash` stay |
   | `antigravity` | No launch flag removes a tool. A custom agent's `tools` frontmatter lists its tools, but a custom agent replaces the default agent's system prompt, and its effect on the built-in tools is not verified | Nothing. On agy only the skills shrink |
 - **The repository's own instruction file:** `AGENTS.md` or `CLAUDE.md` from the worktree root, both when both exist, given under the name the harness reads.
-- **Herdr instructions:** the agent's terminal name, which `hc send` addresses, and how to start, wait for, and clean up sub-agents with `hc`. When one of the user's hooks already gives them (a hook command mentioning `herdr`), Egregore leaves them out so the agent does not get them twice.
+- **Herdr instructions:** the agent's terminal name, which `hc send` addresses, and how to start, wait for, and clean up sub-agents with `hc`. When one of the user's hooks already gives them (a hook command mentioning `herdr`, such as `egregore hook claude herdr`), Egregore leaves them out so the agent does not get them twice.
 - **The machine user's general settings:** permissions, auto-mode rules, environment variables, model and effort, interface settings, and every hook. Plugins, skills, commands, and context files are not general settings. They come only from the role's tables in the machine config and the manifest, apart from the code intelligence plugins below, and so do MCP servers, as described above.
 - **On claude:** `attribution = { commit = "", pr = "" }`, so Claude Code adds no `Co-Authored-By` trailer, `autoMemoryEnabled = false`, because auto memory loads the user's `MEMORY.md` files into context, and `disableClaudeAiConnectors = true` over the role's own settings, so no claude.ai account connector loads. Claude Code reads this key from the `--settings` file, which a live launch on 2026-12-17 confirmed.
 
