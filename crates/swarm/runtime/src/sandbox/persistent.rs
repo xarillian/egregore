@@ -160,7 +160,9 @@ fn bwrap_persistent_args(host: &SandboxHost, room: &PersistentRoom<'_>) -> Resul
             if let Some(source) = room.overlay_source {
                 args.at("--overlay-src", source);
                 args.at("--tmp-overlay", room.cwd);
-            } else if !room.cwd.starts_with("/tmp") && !room.cwd.starts_with(&host.home) {
+            } else if room.cwd != Path::new("/tmp") && room.cwd != host.home {
+                // Mount `cwd` read-only even when it lies beneath `$HOME` or `/tmp`, because `--tmpfs`
+                // above replaces both roots with empty directories and `--chdir` would otherwise fail.
                 args.mount("--ro-bind-try", room.cwd);
             }
         }

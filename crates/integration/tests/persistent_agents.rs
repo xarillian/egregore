@@ -466,11 +466,13 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
     let local_bin = home.join(".local/bin");
     let ro_repo = dir.join("repo");
     let sibling_secret = state_dir.join("agents/sibling/home/secret.txt");
+    let gardener_cwd = state_dir.join("agents/gardener");
     fs::create_dir_all(&memory_dir).expect("memory_dir");
     fs::create_dir_all(&local_bin).expect("local_bin");
     fs::create_dir_all(&ro_repo).expect("ro_repo");
     fs::write(ro_repo.join("README.md"), "hello repo").expect("repo readme");
     fs::create_dir_all(&state_dir).expect("state_dir");
+    fs::create_dir_all(&gardener_cwd).expect("gardener_cwd");
     fs::create_dir_all(sibling_secret.parent().expect("parent")).expect("sibling");
     fs::write(&sibling_secret, "top-secret").expect("secret");
     let host = egregore_swarm_runtime::sandbox::SandboxHost {
@@ -492,7 +494,7 @@ fn bwrap_persistent_profiles_can_write_memory_db_directory_while_keeping_ro_home
     // and cannot read another persistent agent's home under state_dir/agents/.
     for (name, profile, cwd) in [
         ("herald", egregore_swarm_core::SandboxProfile::AgentWorkspace, state_dir.join("agents/herald/workspace")),
-        ("gardener", egregore_swarm_core::SandboxProfile::ReadOnly, PathBuf::from("/tmp")),
+        ("gardener", egregore_swarm_core::SandboxProfile::ReadOnly, gardener_cwd),
     ] {
         let room = egregore_swarm_runtime::sandbox::PersistentRoom {
             agent_name: name,

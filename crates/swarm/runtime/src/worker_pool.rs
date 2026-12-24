@@ -2,11 +2,12 @@
 //! timeouts, proactive context-handoff rotation, live event streaming, and interactive attach
 //! pause/resume.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use egregore_contracts::error::{Error, Result};
@@ -30,6 +31,7 @@ Output only the handoff note text.";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(500);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+const STDERR_TAIL_LINES: usize = 16;
 
 /// Spawn command and lifecycle limits for one persistent-agent stdio worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +221,7 @@ struct WarmWorker {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: Lines<BufReader<ChildStdout>>,
+    stderr_tail: Arc<StdMutex<VecDeque<String>>>,
     stderr_drain: JoinHandle<()>,
     codec: Box<dyn StdioCodec>,
     fingerprint: WorkerFingerprint,
@@ -248,16 +251,31 @@ impl WarmWorker {
             child.stdout.take().ok_or_else(|| Error::Io(io::Error::other("worker child missing piped stdout")))?;
         let stderr =
             child.stderr.take().ok_or_else(|| Error::Io(io::Error::other("worker child missing piped stderr")))?;
-        // Drain stderr continuously so verbose harness logs never fill the OS pipe buffer and stall stdout.
+        // Drain stderr continuously so verbose harness logs never fill the OS pipe buffer, while retaining
+        // a small tail of recent lines to surface root causes when a worker exits prematurely.
+        let stderr_tail = Arc::new(StdMutex::new(VecDeque::with_capacity(STDERR_TAIL_LINES)));
+        let tail_writer = Arc::clone(&stderr_tail);
         let stderr_drain = tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(_)) = lines.next_line().await {}
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(mut buf) = tail_writer.lock() {
+                    if buf.len() >= STDERR_TAIL_LINES {
+                        let _evicted: Option<String> = buf.pop_front();
+                    }
+                    buf.push_back(trimmed.chars().take(240).collect());
+                }
+            }
         });
         let codec = codec_for(config.harness);
         let mut worker = Self {
             child,
             stdin: Some(stdin),
             stdout: BufReader::new(stdout).lines(),
+            stderr_tail,
             stderr_drain,
             codec,
             fingerprint: WorkerFingerprint::from_config(config),
@@ -399,6 +417,19 @@ impl WarmWorker {
             }
         }
 
+        // Give the stderr drain a brief moment to collect final error lines when stdout closes early.
+        time::sleep(Duration::from_millis(20)).await;
+        let stderr_detail = self
+            .stderr_tail
+            .lock()
+            .ok()
+            .filter(|buf| !buf.is_empty())
+            .map(|buf| buf.iter().cloned().collect::<Vec<_>>().join(" | "));
+        let error_text = match stderr_detail {
+            Some(detail) => format!("worker closed stdout before completing turn: {detail}"),
+            None => "worker closed stdout before completing turn".to_owned(),
+        };
+
         Ok(RawTurnResult {
             session_id: self.session_id.clone(),
             final_text: streamed_text,
@@ -406,7 +437,7 @@ impl WarmWorker {
             context_usage: latest_usage,
             cost_microusd: 0,
             outcome: TurnOutcome::Error,
-            error_text: Some("worker closed stdout before completing turn".to_owned()),
+            error_text: Some(error_text),
             rate_limit_resets_at,
             stream_closed: true,
         })
@@ -877,6 +908,27 @@ mod tests {
         // Assert
         assert_eq!(out.outcome, TurnOutcome::Success);
         assert!(pool.snapshot("herald").is_none());
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn premature_worker_exit_surfaces_stderr_tail_in_error_text() {
+        // Setup
+        let dir = scratch("stderr-tail");
+        let script = dir.join("crashing-worker.sh");
+        write_executable(&script, "#!/bin/sh\necho \"bwrap: Can't chdir to /missing: No such file\" >&2\nexit 1\n")
+            .expect("write script");
+        let cfg = spawn_config("auditor", &script, &dir, 60, 300_000);
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let out = pool.run_turn(&cfg, "hello", 500).await.expect("turn outcome");
+
+        // Assert
+        assert_eq!(out.outcome, TurnOutcome::Error);
+        let err = out.error_text.expect("error_text");
+        assert!(err.contains("Can't chdir to /missing"), "stderr detail missing from error_text: {err}");
 
         drop(fs::remove_dir_all(&dir));
     }
