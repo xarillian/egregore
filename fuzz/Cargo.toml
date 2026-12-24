@@ -1,0 +1,107 @@
+[package]
+name = "egregore-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+egregore-config = { path = "../crates/foundation/config" }
+egregore-contracts = { path = "../crates/foundation/contracts" }
+egregore-factory-rules = { path = "../crates/factory/rules" }
+egregore-fulltext = { path = "../crates/foundation/fulltext" }
+egregore-harness-core = { path = "../crates/harness/core" }
+egregore-harness-env = { path = "../crates/harness/env" }
+jiff = "1"
+libfuzzer-sys = "0.4"
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+# Keep this crate out of the root workspace, whose checks run on stable. `cargo fuzz` needs nightly.
+[workspace]
+
+[[bin]]
+name = "issue_text"
+path = "fuzz_targets/issue_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "issue_link"
+path = "fuzz_targets/issue_link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diff"
+path = "fuzz_targets/diff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "commit_message"
+path = "fuzz_targets/commit_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guardrail_patterns"
+path = "fuzz_targets/guardrail_patterns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shell_command"
+path = "fuzz_targets/shell_command.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shell_output"
+path = "fuzz_targets/shell_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_screen"
+path = "fuzz_targets/agent_screen.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "memory_search"
+path = "fuzz_targets/memory_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "machine_config"
+path = "fuzz_targets/machine_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "project_manifest"
+path = "fuzz_targets/project_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_migration"
+path = "fuzz_targets/config_migration.rs"
+test = false
+doc = false
+bench = false

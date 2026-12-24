@@ -1,0 +1,14 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,2 +1,2 @@
+ fn main() {
+-    old();
++    new();
+ }
+diff --git a/docs/a.md b/docs/a.md
+deleted file mode 100644
+--- a/docs/a.md
++++ /dev/null
+@@ -1 +0,0 @@
+-text

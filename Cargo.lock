@@ -570,6 +570,7 @@ version = "0.1.0"
 dependencies = [
  "egregore-contracts",
  "egregore-divining-domain",
+ "proptest",
 ]
 
 [[package]]
@@ -620,6 +621,7 @@ dependencies = [
  "egregore-factory-rules",
  "egregore-test-support",
  "jiff",
+ "proptest",
  "ring",
  "serde",
  "serde_json",
@@ -635,6 +637,7 @@ dependencies = [
  "egregore-contracts",
  "egregore-factory-rules",
  "egregore-ipc",
+ "proptest",
  "serde",
  "serde_json",
  "tokio",
@@ -712,6 +715,7 @@ dependencies = [
  "egregore-harness-core",
  "egregore-test-support",
  "jiff",
+ "proptest",
  "ring",
  "serde_json",
 ]
@@ -758,6 +762,7 @@ version = "0.1.0"
 dependencies = [
  "egregore-contracts",
  "egregore-style",
+ "proptest",
  "ratatui",
 ]
 
@@ -817,6 +822,7 @@ dependencies = [
  "egregore-swarm-core",
  "egregore-test-support",
  "jiff",
+ "proptest",
  "rustix",
  "serde",
  "serde_json",
@@ -835,6 +841,7 @@ dependencies = [
  "egregore-swarm-core",
  "egregore-swarm-runtime",
  "egregore-swarm-store",
+ "proptest",
  "tokio",
 ]
 
@@ -1439,6 +1446,7 @@ dependencies = [
  "egregore-harness-adapters",
  "egregore-harness-core",
  "egregore-test-support",
+ "proptest",
  "rusqlite",
  "serde_json",
 ]

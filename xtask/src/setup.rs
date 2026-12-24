@@ -14,7 +14,7 @@ struct Tool {
     install: &'static str,
 }
 
-const TOOLS: [Tool; 5] = [
+const TOOLS: [Tool; 7] = [
     Tool {
         name: "capnp",
         program: "capnp",
@@ -33,6 +33,18 @@ const TOOLS: [Tool; 5] = [
         program: "cargo",
         args: &["nextest", "--version"],
         install: "cargo install --locked cargo-nextest@0.9.151",
+    },
+    Tool {
+        name: "cargo-fuzz",
+        program: "cargo",
+        args: &["fuzz", "--version"],
+        install: "cargo install --locked cargo-fuzz@0.13.2",
+    },
+    Tool {
+        name: "nightly toolchain",
+        program: "cargo",
+        args: &["+nightly", "--version"],
+        install: "rustup toolchain install nightly --profile minimal",
     },
     Tool {
         name: "rust-analyzer",
@@ -76,11 +88,13 @@ mod tests {
     use crate::runner::fake::FakeRunner;
 
     const WRITE: &str = "git config core.hooksPath .githooks";
-    const PROBES: [&str; 5] = [
+    const PROBES: [&str; 7] = [
         "capnp --version",
         "betterleaks --version",
         "cargo mutants --version",
         "cargo nextest --version",
+        "cargo fuzz --version",
+        "cargo +nightly --version",
         "rust-analyzer --version",
     ];
 
@@ -126,6 +140,8 @@ mod tests {
         let runner = FakeRunner::default()
             .answer("git config core.hooksPath", 0, ".githooks\n")
             .missing("betterleaks")
+            .answer("cargo fuzz", 101, "")
+            .answer("cargo +nightly", 1, "")
             .answer("rust-analyzer", 1, "");
 
         // Execute
@@ -137,6 +153,8 @@ mod tests {
             missing,
             [
                 "betterleaks is missing. Install it with: brew install betterleaks",
+                "cargo-fuzz is missing. Install it with: cargo install --locked cargo-fuzz@0.13.2",
+                "nightly toolchain is missing. Install it with: rustup toolchain install nightly --profile minimal",
                 "rust-analyzer is missing. Install it with: rustup component add rust-analyzer",
             ]
         );

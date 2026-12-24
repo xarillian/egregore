@@ -409,3 +409,26 @@ const fn default_stall_minutes() -> u64 {
 const fn default_digest_enabled() -> bool {
     true
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::ScheduleConfig;
+
+    proptest! {
+        #[test]
+        fn daytime_holds_the_hours_from_its_start_to_its_end_across_midnight(start in 0_u8..24, length in 0_u8..24) {
+            // Setup
+            let schedule = ScheduleConfig { daytime_start_hour: start, daytime_end_hour: (start + length) % 24 };
+            let mut expected: Vec<u8> = (0..length).map(|offset| (start + offset) % 24).collect();
+            expected.sort_unstable();
+
+            // Execute
+            let daytime: Vec<u8> = (0..24).filter(|hour| schedule.is_daytime(*hour)).collect();
+
+            // Assert
+            prop_assert_eq!(daytime, expected);
+        }
+    }
+}

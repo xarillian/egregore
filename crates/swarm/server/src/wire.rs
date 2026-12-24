@@ -368,3 +368,103 @@ pub(crate) fn read_persistent_summary(
         last_batch_outcome: reader.get_last_batch_outcome()?.to_string()?,
     })
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn usage_limit() -> impl Strategy<Value = UsageLimit> {
+        (any::<String>(), any::<Option<u64>>()).prop_map(|(notice, resets_at)| UsageLimit { notice, resets_at })
+    }
+
+    fn activity() -> impl Strategy<Value = TerminalActivity> {
+        (
+            any::<Option<u64>>(),
+            any::<Option<u64>>(),
+            any::<Option<String>>(),
+            any::<Option<String>>(),
+            prop::option::of(usage_limit()),
+        )
+            .prop_map(
+                |(started_at_epoch_secs, status_since_epoch_secs, status_message, foreground, usage_limit)| {
+                    TerminalActivity {
+                        started_at_epoch_secs,
+                        status_since_epoch_secs,
+                        status_message,
+                        foreground,
+                        usage_limit,
+                    }
+                },
+            )
+    }
+
+    fn terminal() -> impl Strategy<Value = TerminalInfo> {
+        (
+            any::<String>(),
+            any::<Option<String>>(),
+            any::<String>(),
+            any::<String>(),
+            prop::collection::btree_map(any::<String>(), any::<String>(), 0..4),
+            activity(),
+        )
+            .prop_map(|(address, name, cwd, status_state, labels, activity)| TerminalInfo {
+                address,
+                name,
+                cwd: PathBuf::from(cwd),
+                status_state,
+                labels,
+                activity,
+            })
+    }
+
+    fn log_record() -> impl Strategy<Value = LogRecord> {
+        (
+            any::<u64>(),
+            any::<[String; 3]>(),
+            prop::collection::vec(any::<String>(), 0..4),
+            prop::sample::select(vec![LogTone::Plain, LogTone::Quiet, LogTone::Warning]),
+            prop::sample::select(vec![LogBlock::None, LogBlock::PassStart, LogBlock::PassEnd]),
+            any::<Option<String>>(),
+        )
+            .prop_map(|(seq, [timestamp, verb, text], sentences, tone, block, next_pass)| LogRecord {
+                seq,
+                timestamp,
+                verb,
+                text,
+                sentences,
+                tone,
+                block,
+                next_pass,
+            })
+    }
+
+    proptest! {
+        #[test]
+        fn a_terminal_survives_the_wire(sent in terminal()) {
+            // Setup
+            let mut message = capnp::message::Builder::new_default();
+
+            // Execute
+            write_terminal(message.init_root(), &sent);
+            let received = read_terminal(message.get_root_as_reader().expect("root")).expect("terminal");
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn a_log_record_survives_the_wire(sent in log_record()) {
+            // Setup
+            let mut message = capnp::message::Builder::new_default();
+
+            // Execute
+            write_log_record(message.init_root(), &sent);
+            let received = read_log_record(message.get_root_as_reader().expect("root")).expect("log record");
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+    }
+}

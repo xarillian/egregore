@@ -95,3 +95,34 @@ mod tests {
         assert_eq!(found, None);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::unescape;
+
+    /// Encodes a mount point the way the kernel writes it in `mountinfo`.
+    fn escape(path: &str) -> String {
+        path.chars()
+            .map(|ch| match ch {
+                ' ' => r"\040".to_owned(),
+                '\t' => r"\011".to_owned(),
+                '\n' => r"\012".to_owned(),
+                '\\' => r"\134".to_owned(),
+                other => other.to_string(),
+            })
+            .collect()
+    }
+
+    proptest! {
+        #[test]
+        fn a_mount_point_reads_back_from_its_kernel_escapes(path in "/([a-z0-9 \\t\\n\\\\]|\\\\0[14][012]){0,20}") {
+            // Execute
+            let read = unescape(&escape(&path));
+
+            // Assert
+            prop_assert_eq!(read, path);
+        }
+    }
+}

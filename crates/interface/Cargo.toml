@@ -9,5 +9,8 @@ egregore-contracts = { workspace = true }
 egregore-style = { workspace = true }
 ratatui = { workspace = true }
 
+[dev-dependencies]
+proptest = { workspace = true }
+
 [lints]
 workspace = true

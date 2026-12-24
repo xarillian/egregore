@@ -221,3 +221,40 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
         assert_eq!(check_issue(&research), vec!["has issue type Research, which does not produce a pull request"]);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::open_entries;
+
+    /// A heading's text and the non-blank lines under it.
+    fn section() -> impl Strategy<Value = (String, Vec<String>)> {
+        let heading = prop::sample::select(vec!["Open", "open questions", "OPEN:", "Opened", "Decided", "Reopen"]);
+        (heading.prop_map(str::to_owned), prop::collection::vec("[a-z*-][a-z ]{0,10}[a-z?]", 0..4))
+    }
+
+    proptest! {
+        #[test]
+        fn exactly_the_lines_under_open_headings_are_entries(
+            sections in prop::collection::vec((1_usize..=6, section()), 0..6),
+        ) {
+            // Setup
+            let body: String = sections
+                .iter()
+                .map(|(level, (heading, lines))| format!("{} {heading}\n\n{}\n\n", "#".repeat(*level), lines.join("\n")))
+                .collect();
+
+            // Execute
+            let entries = open_entries(&body);
+
+            // Assert
+            let expected: Vec<&str> = sections
+                .iter()
+                .filter(|(_, (heading, _))| ["Open", "open questions", "OPEN:"].contains(&heading.as_str()))
+                .flat_map(|(_, (_, lines))| lines.iter().map(String::as_str))
+                .collect();
+            prop_assert_eq!(entries, expected);
+        }
+    }
+}

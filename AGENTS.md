@@ -57,6 +57,7 @@
 - If a unit test would break during a behavior-preserving refactor, it is testing the wrong thing.
 - Test names should be descriptive, even if this adds verbosity. A test name should describe exactly what is being tested.
 - Tests should stand on their own. Share a fixture only when several test binaries or crates need it: in `tests/support` within one crate, or in `crates/foundation/test-support` across crates.
+- When a rule must hold for every input to a function, add a property test with `proptest`. For example, a parser must accept everything its writer produces, and a ranking must not depend on input order.
 - Unit tests take the "Setup / Execute / Assert" form. Update any test you encounter that does not.
 - If a test is flaky and it is not related to your work, it is still your responsibility to fix it as the one who noticed.
 

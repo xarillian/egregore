@@ -40,6 +40,38 @@ fn punctuated_words_match_as_phrases_instead_of_failing() {
 }
 
 #[test]
+fn a_nul_separates_words_instead_of_ending_the_query() {
+    // Setup
+    let docs = indexed_documents();
+
+    // Execute
+    let bare = matching(&docs, "merge\0blocked").expect("bare");
+    let quoted = matching(&docs, "\"merge\0queue\"").expect("quoted");
+
+    // Assert
+    assert_eq!(bare, vec![1]);
+    assert_eq!(quoted, vec![1]);
+}
+
+#[test]
+fn any_number_of_included_excluded_and_alternative_words_can_be_searched() {
+    // Setup
+    let docs = indexed_documents();
+    let searches = [
+        format!("merge {}", "-absent ".repeat(1000)),
+        format!("merge {}-blocked", "-absent ".repeat(1000)),
+        "merge ".repeat(1000),
+        "merge or ".repeat(1000),
+    ];
+
+    // Execute
+    let found = searches.map(|search| matching(&docs, &search).expect("search"));
+
+    // Assert
+    assert_eq!(found, [vec![1, 4], vec![4], vec![1, 4], vec![1, 4]]);
+}
+
+#[test]
 fn every_word_must_match() {
     // Setup
     let docs = indexed_documents();

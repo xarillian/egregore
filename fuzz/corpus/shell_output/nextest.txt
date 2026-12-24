@@ -1,0 +1,3 @@
+        PASS [   0.004s] egregore tests::one
+        FAIL [   0.004s] egregore tests::two
+     Summary [   0.010s] 2 tests run
