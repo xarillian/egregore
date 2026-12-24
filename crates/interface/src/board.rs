@@ -253,6 +253,8 @@ pub struct SlotContext<'a> {
     pub unread_posts: usize,
     pub working_agents: usize,
     pub waiting_agents: usize,
+    pub persistent_active: usize,
+    pub persistent_total: usize,
     pub aeon: &'a str,
     pub mode: Mode,
 }
@@ -292,6 +294,17 @@ impl SlotWidget for BoardLinkWidget {
                     .set_stringn(at + 1, row_counts, word, usize::from(rect.right().saturating_sub(at + 1)), quiet)
                     .0
                     + 2;
+            }
+            if ctx.persistent_total > 0 && at < rect.right() {
+                let ratio = format!("{}/{}", ctx.persistent_active, ctx.persistent_total);
+                at = buf.set_stringn(at, row_counts, &ratio, usize::from(rect.right().saturating_sub(at)), bold).0;
+                buf.set_stringn(
+                    at + 1,
+                    row_counts,
+                    "persistent",
+                    usize::from(rect.right().saturating_sub(at + 1)),
+                    quiet,
+                );
             }
         }
 

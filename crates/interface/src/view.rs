@@ -185,6 +185,8 @@ pub(crate) fn draw(
             unread_posts: model.unread(),
             working_agents: model.agents.working,
             waiting_agents: model.agents.waiting,
+            persistent_active: model.agents.persistent_active,
+            persistent_total: model.agents.persistent_total,
             aeon: &model.agents.aeon,
             mode: look.mode,
         };
@@ -1519,6 +1521,8 @@ mod tests {
             unread_posts,
             working_agents: 0,
             waiting_agents: 0,
+            persistent_active: 0,
+            persistent_total: 0,
             aeon: "aeon",
             mode: Mode::Day,
         };

@@ -80,6 +80,18 @@ If git fails partway, the command resets the worktree and removes the files that
 
 The content of such a file still needs an approval. The command gives the file a merge driver that always fails, so git reports a conflict and leaves the file as it was. The servitor writes the whole merged file outside the worktree, requests an [[#Approvals|approval]], and runs `git add <path>` after the daemon writes it. To abort instead, it runs `git add <path>` and then `git merge --abort`.
 
+## Persistent agent profiles
+
+Configured `[persistent_agents.<name>]` select one of three profiles in `crates/swarm/runtime/src/sandbox/persistent.rs`:
+
+| Profile | Writable paths | Network | Home and auth |
+|---|---|---|---|
+| `agent_workspace` | `$XDG_STATE_HOME/egregore/agents/<name>/` and the `memory.db` directory | `none` (`--unshare-net`) by default, or `host` | Isolated home at `agents/<name>/home`, host auth files mounted read-only |
+| `read_only` | `/tmp` tmpfs and the `memory.db` directory (plus optional `--overlay-src` and `--tmp-overlay` scratch) | `none` (`--unshare-net`) by default, or `host` | Ephemeral tmpfs home, host auth files mounted read-only |
+| `unsandboxed` | Host user permissions | Host | Host |
+
+All sandboxed persistent profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, individual read-only socket mounts for `EGREGORE_BOARD_SOCKET` and (when granted) `EGREGORE_SWARM_SOCKET`, and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
+
 ## Without bubblewrap
 
 The daemon starts without `bwrap` on `PATH`, and its startup shows a `sandbox` line saying that no servitor will start until bubblewrap is installed. Every servitor launch then fails, and each failure shows in the log with the same instruction. No servitor runs outside the sandbox.

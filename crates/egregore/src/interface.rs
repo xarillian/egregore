@@ -44,8 +44,9 @@ use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{
-    AgentSwarmIdentity, SwarmHandle, SwarmSnapshot, decode_log_record, rpc_request_shutdown, rpc_set_polling_state,
-    rpc_subscribe_logs, rpc_swarm_snapshot, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
+    AgentSwarmIdentity, SwarmHandle, SwarmSnapshot, decode_log_record, rpc_list_persistent_agents,
+    rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_agent_swarm_uds_server,
+    spawn_swarm_uds_server,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
@@ -656,11 +657,18 @@ fn snapshot(
         .sockets
         .ask_divining(|service| async move { rpc_ranked_feed(&service, None, ThreadFilter::OpenOnly, now).await })?;
     let swarm = paths.sockets.ask_swarm(|service| async move { rpc_swarm_snapshot(&service).await })?;
+    let persistent = paths.sockets.ask_swarm(|service| async move { rpc_list_persistent_agents(&service).await })?;
     let graphs = paths.sockets.ask_factory(|service| async move { rpc_all_graph_snapshots(&service).await })?;
     let feed = ranked.iter().map(to_board_feed_item).collect();
+    let mut agents = Agents::from_counts(&swarm.agents);
+    agents.persistent_total = persistent.len();
+    agents.persistent_active = persistent
+        .iter()
+        .filter(|row| matches!(row.state.as_str(), "starting" | "working" | "warm_idle" | "attached"))
+        .count();
     let snap = Snapshot {
         feed,
-        agents: Agents::from_counts(&swarm.agents),
+        agents,
         polling: swarm.polling,
         limits: usage_limits(&swarm, &|epoch_secs| clock.local_time(epoch_secs)),
         now,

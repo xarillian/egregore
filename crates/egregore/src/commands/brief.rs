@@ -1,4 +1,4 @@
-//! `egregore brief`: builds or sends the morning digest email.
+//! `egregore brief`: builds or sends the morning digest email, including a zero-token persistent-agent summary.
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;
@@ -6,15 +6,23 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use egregore_contracts::EmailSender as _;
 use egregore_contracts::time::rfc3339_utc;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_workflows::digest::{build_digest, send_digest};
+use egregore_factory_rules::ports::LedgerStore as _;
+use egregore_factory_workflows::digest::build_digest;
 use egregore_swarm_runtime::email::ResendEmailAdapter;
+use egregore_swarm_store::SwarmStore;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use egregore_factory_rules::secrets::Secret;
 
 use crate::credentials::require_secret;
-use crate::wiring::{digest_addresses, load_optional_daemon_config, now_epoch_secs, open_ledger};
+use crate::wiring::{digest_addresses, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
+
+const SECONDS_PER_DAY: u64 = 86_400;
+const EXPIRING_BRIEF_WINDOW_SECS: u64 = 7 * SECONDS_PER_DAY;
 
 #[derive(Args)]
 pub(crate) struct BriefArgs {
@@ -37,9 +45,13 @@ pub(crate) struct BriefArgs {
 
 pub(crate) fn handle_brief(args: BriefArgs) -> Result<ExitCode> {
     let daemon_cfg = load_optional_daemon_config(args.config.as_deref())?;
-    let ledger_conn = open_ledger(args.ledger.as_deref())?;
-    let now_iso = rfc3339_utc(now_epoch_secs())?;
+    let db_path = resolve_ledger_path(args.ledger.as_deref())?;
+    let ledger_conn = open_ledger(Some(&db_path))?;
+    let swarm_store = SwarmStore::open(&db_path)?;
+    let now = now_epoch_secs();
+    let now_iso = rfc3339_utc(now)?;
     let (recipient, sender_addr) = digest_addresses(daemon_cfg.as_ref(), args.to, args.from);
+    let persistent_section = render_persistent_digest(&swarm_store, now)?;
 
     if args.send {
         let recipient = recipient.filter(|addr| addr != "dry-run@localhost").ok_or_else(|| {
@@ -47,12 +59,160 @@ pub(crate) fn handle_brief(args: BriefArgs) -> Result<ExitCode> {
         })?;
         let api_key = require_secret(Secret::ResendApiKey)?;
         let adapter = ResendEmailAdapter::new(api_key);
-        let email = send_digest(&ledger_conn, &adapter, &recipient, &sender_addr, &now_iso)?;
+        let mut email = build_digest(&ledger_conn, &recipient, &sender_addr, &now_iso)?;
+        append_section(&mut email.text_body, &persistent_section);
+        adapter.send(&email)?;
+        ledger_conn.record_digest_sent(&now_iso, &now_iso)?;
         writeln!(io::stdout().lock(), "Sent digest `{}` to {recipient}.", email.subject)?;
     } else {
         let recipient = recipient.as_deref().unwrap_or("dry-run@localhost");
-        let email = build_digest(&ledger_conn, recipient, &sender_addr, &now_iso)?;
+        let mut email = build_digest(&ledger_conn, recipient, &sender_addr, &now_iso)?;
+        append_section(&mut email.text_body, &persistent_section);
         writeln!(io::stdout().lock(), "Subject: {}\n\n{}", email.subject, email.text_body)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn append_section(body: &mut String, section: &str) {
+    if !section.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(section);
+    }
+}
+
+/// Renders a zero-token summary of persistent-agent wakes, dispositions, untouched runs, held items,
+/// refused wakes, and briefings expiring within 7 days.
+fn render_persistent_digest(store: &SwarmStore, now_secs: u64) -> Result<String> {
+    let agents = store.list_agents()?;
+    if agents.is_empty() {
+        return Ok(String::new());
+    }
+    let since = now_secs.saturating_sub(SECONDS_PER_DAY);
+    let expiry_horizon = now_secs.saturating_add(EXPIRING_BRIEF_WINDOW_SECS);
+    let mut out = String::from("Persistent agents (last 24h):");
+    for agent in &agents {
+        let batches = store.recent_batches(&agent.name, 200)?;
+        let mut wakes = 0_u32;
+        let mut answered = 0_u32;
+        let mut declined = 0_u32;
+        let mut abstained = 0_u32;
+        let mut untouched = 0_u32;
+        for batch in batches.iter().filter(|b| b.fired_at >= since) {
+            wakes = wakes.saturating_add(1);
+            answered = answered.saturating_add(batch.answered_count);
+            declined = declined.saturating_add(batch.declined_count);
+            abstained = abstained.saturating_add(batch.abstained_count);
+            untouched = untouched.saturating_add(batch.untouched_count);
+        }
+        let pending = store.count_pending_by_priority(&agent.name)?;
+        let held_total = pending.waking.saturating_add(pending.passive);
+        out.push_str(&format!(
+            "\n- {} ({}, {}): {} wakes | {} answered, {} declined, {} abstained, {} untouched | {} pending | {} refused today",
+            agent.name,
+            agent.lifecycle,
+            agent.state,
+            wakes,
+            answered,
+            declined,
+            abstained,
+            untouched,
+            held_total,
+            agent.refused_wakes_today
+        ));
+        let briefings = store.list_active_briefings(&agent.name, now_secs)?;
+        for brief in briefings.iter().filter(|b| b.expires_at.is_some_and(|exp| exp <= expiry_horizon)) {
+            if let Some(exp) = brief.expires_at {
+                out.push_str(&format!(
+                    "\n  expiring briefing `{}` (until {}): {}",
+                    brief.brief_key,
+                    utc_date(exp),
+                    brief.body
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn utc_date(epoch_secs: u64) -> String {
+    let Ok(secs) = i64::try_from(epoch_secs) else {
+        return "1970-01-01".to_owned();
+    };
+    let Ok(ts) = Timestamp::from_second(secs) else {
+        return "1970-01-01".to_owned();
+    };
+    TimeZone::UTC.to_datetime(ts).date().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_swarm_core::{AgentLifecycle, BatchOutcome, MailboxPriority, TriggerKind};
+    use egregore_swarm_store::{FinishWakeBatch, NewMailboxItem, NewWakeBatch, SwarmStore};
+
+    use super::render_persistent_digest;
+
+    #[test]
+    fn persistent_digest_summarizes_wakes_dispositions_refusals_and_expiring_briefings() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let now = 1_797_638_400_u64;
+        drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, now - 1_000).expect("ensure"));
+        let batch = store
+            .start_batch(&NewWakeBatch {
+                agent_name: "herald".to_owned(),
+                trigger_kind: TriggerKind::Mailbox,
+                fired_at: now - 600,
+                attempt: 1,
+            })
+            .expect("start");
+        drop(
+            store
+                .finish_batch(
+                    &batch.batch_id,
+                    &FinishWakeBatch {
+                        finished_at: now - 580,
+                        outcome: BatchOutcome::Completed,
+                        answered_count: 2,
+                        declined_count: 1,
+                        abstained_count: 1,
+                        untouched_count: 0,
+                        input_tokens: 1_000,
+                        cache_read_tokens: 500,
+                        output_tokens: 100,
+                        cost_microusd: 25,
+                        error_text: None,
+                    },
+                )
+                .expect("finish"),
+        );
+        let _refusals: u32 = store.record_refused_wake("herald", "2026-12-19", now - 300).expect("refuse");
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "sensor".to_owned(),
+                    dedupe_key: "held-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: None,
+                    peer_role: None,
+                    thread_id: None,
+                    reply_channel: None,
+                    title: "Held".to_owned(),
+                    body: "Pending".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: now - 100,
+                    next_eligible_at: now + 600,
+                })
+                .expect("enqueue"),
+        );
+        drop(store.set_briefing("herald", "focus", "watch PR 476", Some(now + 86_400), now - 50).expect("brief"));
+
+        // Execute
+        let rendered = render_persistent_digest(&store, now).expect("digest");
+
+        // Assert
+        assert!(rendered.contains("herald (on_demand, sleeping): 1 wakes | 2 answered, 1 declined, 1 abstained, 0 untouched | 1 pending | 1 refused today"), "{rendered}");
+        assert!(rendered.contains("expiring briefing `focus`"), "{rendered}");
+        assert!(rendered.contains("watch PR 476"), "{rendered}");
+    }
 }

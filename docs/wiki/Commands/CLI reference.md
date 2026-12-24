@@ -8,6 +8,7 @@ tags: [egregore/commands]
 |---|---|
 | `egregore` | [[Aeon]], [[Daemon interface]] |
 | `egregore daemon run`, `pause`, `stop`, `log` | [[run]] |
+| `egregore agent list`, `status`, `enqueue`, `decline`, `abstain`, `brief`, `quiet`, `wake`, `attach`, `tail` | [[Aeon]], [[Capabilities and IPC]] |
 | `egregore status` | [[status]] |
 | `egregore graph` | [[graph]] |
 | `egregore config migrate`, `show`, `schema`, `explain` | [[config]] |

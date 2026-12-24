@@ -17,8 +17,10 @@ use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{
-    rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown,
+    PersistentSwarmBackend as _, SwarmStoreBackend, rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown,
+    rpc_is_model_in_cooldown, rpc_list_persistent_agents,
 };
+use egregore_swarm_store::SwarmStore;
 
 use crate::credentials::daemon_build;
 use crate::divining_adapter::DiviningSpecStore;
@@ -162,6 +164,31 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
     let mut out = io::stdout().lock();
     for line in status.lines() {
         writeln!(out, "{line}")?;
+    }
+    let persistent = runtime_state
+        .query(|svc| async move { rpc_list_persistent_agents(&svc).await })
+        .or_else(|| {
+            SwarmStore::open(&ledger_path).ok().and_then(|store| SwarmStoreBackend::new(store).list_agents(now).ok())
+        })
+        .unwrap_or_default();
+    if !persistent.is_empty() {
+        writeln!(out, "\nPersistent agents:")?;
+        for agent in &persistent {
+            let last = if agent.last_batch_outcome.is_empty() { "none" } else { agent.last_batch_outcome.as_str() };
+            writeln!(
+                out,
+                "  {:<16} ({}, {}) queue={}/{} wakes={} refused={} tokens={} last={}",
+                agent.name,
+                agent.lifecycle,
+                agent.state,
+                agent.queued_waking,
+                agent.queued_passive,
+                agent.wakes_today,
+                agent.refused_wakes_today,
+                agent.last_context_tokens,
+                last
+            )?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -15,7 +15,7 @@ use clap::{Args, Subcommand};
 
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
-use egregore_contracts::{Controller, Rested, SleepInhibitor, Slept};
+use egregore_contracts::{Controller, LogBlock, LogRecord, LogTone, Rested, SleepInhibitor, Slept};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
 use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig};
@@ -34,7 +34,8 @@ use egregore_factory_workflows::time::regina_hour;
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::{
-    AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, ensure_aeon_running, prompt_aeon_watch, run_supervision_loop,
+    AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, RouteOutcome, ensure_aeon_running, prompt_aeon_watch,
+    run_supervision_loop,
 };
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
@@ -478,6 +479,7 @@ fn run_foreground(
                 store: &aeon_store,
                 specs: &specs,
                 persistent_runner: &mut persistent_runner,
+                structured_log: log,
                 deps: &deps,
                 cwd: &start_dir,
                 cli_help: &cli_help,
@@ -520,6 +522,7 @@ struct SwarmAeonController<'a, C> {
     store: &'a SwarmStore,
     specs: &'a DiviningSpecStore,
     persistent_runner: &'a mut PersistentRunner,
+    structured_log: &'a FaceLog,
     deps: &'a DaemonDeps<'a>,
     cwd: &'a Path,
     cli_help: &'a str,
@@ -534,14 +537,26 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         {
             drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
         }
-        if let Err(err) =
-            self.persistent_runner.tick(&cfg, self.store, self.specs, self.deps.runtime_state, self.deps.launcher, now)
-        {
-            drop(self.deps.log.record(&DaemonEvent::CallFailed {
-                repo: None,
-                call: "route persistent agents",
-                error: &err,
-            }));
+        match self.persistent_runner.tick(
+            &cfg,
+            self.store,
+            self.specs,
+            self.deps.runtime_state,
+            self.deps.launcher,
+            now,
+        ) {
+            Ok(outcomes) => {
+                for (agent_name, outcome) in outcomes {
+                    emit_persistent_outcome(self.structured_log, &agent_name, &outcome, now);
+                }
+            }
+            Err(err) => {
+                drop(self.deps.log.record(&DaemonEvent::CallFailed {
+                    repo: None,
+                    call: "route persistent agents",
+                    error: &err,
+                }));
+            }
         }
         self.factory.tick(inhibitor);
     }
@@ -553,6 +568,45 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
         self.factory.polling_changed(state, inhibitor);
     }
+}
+
+/// Publishes persistent-agent wake and hold events to the daemon log so `Panel::Log` and
+/// `egregore agent tail` display them live.
+fn emit_persistent_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutcome, now: u64) {
+    let (verb, tone, text) = match outcome {
+        RouteOutcome::Slept { .. } => return,
+        RouteOutcome::Held { reason, retry_at } if reason.is_refusal() => (
+            "agent-held",
+            LogTone::Warning,
+            format!("persistent agent `{agent_name}` wake held ({reason:?}, retry at {retry_at})"),
+        ),
+        RouteOutcome::Held { .. } => return,
+        RouteOutcome::Dispatched { batch_id, trigger, outcome } => {
+            let tone = match outcome {
+                egregore_swarm_core::BatchOutcome::Failed | egregore_swarm_core::BatchOutcome::RateLimited => {
+                    LogTone::Warning
+                }
+                egregore_swarm_core::BatchOutcome::Running
+                | egregore_swarm_core::BatchOutcome::Completed
+                | egregore_swarm_core::BatchOutcome::Silent => LogTone::Quiet,
+            };
+            (
+                "agent-wake",
+                tone,
+                format!("persistent agent `{agent_name}` {trigger} batch {batch_id} finished: {}", outcome.as_str()),
+            )
+        }
+    };
+    drop(log.structured().emit(&LogRecord {
+        seq: 0,
+        timestamp: log.structured().local_time(now),
+        verb: verb.to_owned(),
+        sentences: vec![text.clone()],
+        text,
+        tone,
+        block: LogBlock::None,
+        next_pass: None,
+    }));
 }
 
 /// Ensures the `aeon` terminal is running and delivers any due scheduled watch prompt via `swarm/daemon`.
