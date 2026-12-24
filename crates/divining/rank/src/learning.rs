@@ -101,11 +101,7 @@ impl Draft {
     ) {
         let slot = weight(&mut self.weights);
         let before = *slot;
-        let limited = if factor > 1.0 {
-            (before * factor).min(*range.end()).max(before)
-        } else {
-            (before * factor).max(*range.start()).min(before)
-        };
+        let limited = (before * factor).clamp(range.start().min(before), range.end().max(before));
         let after = (limited * 100.0).round() / 100.0;
         if (after - before).abs() >= smallest {
             *slot = after;

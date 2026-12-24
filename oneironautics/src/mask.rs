@@ -212,6 +212,33 @@ mod tests {
     }
 
     #[test]
+    fn secrets_that_touch_keep_their_own_masks_and_a_line_found_twice_gets_one() {
+        // Setup
+        let found = |line, text: &str, rule: &str| Finding {
+            start_line: line,
+            end_line: line,
+            match_text: text.to_owned(),
+            secret: text.to_owned(),
+            rule_id: rule.to_owned(),
+        };
+        let texts = ["FIRSTSECOND\nencoded\n".to_owned()];
+        let findings = [
+            found(1, "FIRST", "one"),
+            found(1, "SECOND", "two"),
+            found(2, "decoded", "three"),
+            found(2, "decoded", "four"),
+            found(3, "decoded", "five"),
+            found(3, "decoded", "six"),
+        ];
+
+        // Execute
+        let masked = apply_findings(&texts, &findings);
+
+        // Assert
+        assert_eq!(masked, ["[masked: one][masked: two]\n[masked: three]\n[masked: five]"]);
+    }
+
+    #[test]
     fn a_secret_is_masked_even_when_its_finding_names_a_line_that_does_not_exist() {
         // Setup
         let texts = ["key=SECRET".to_owned()];
@@ -292,10 +319,10 @@ mod properties {
 
     proptest! {
         #[test]
-        fn two_rules_matching_overlapping_parts_of_a_secret_leave_none_of_it(
-            head in "[A-Z]{1,6}",
-            shared in "[A-Z]{1,6}",
-            tail in "[A-Z]{1,6}",
+        fn two_rules_matching_overlapping_parts_of_a_secret_mask_it_once_as_a_whole(
+            head in "[A-H]{1,6}",
+            shared in "[I-P]{1,6}",
+            tail in "[Q-Z]{1,6}",
             prefix in "[a-z= ]{0,6}",
             suffix in "[a-z ]{0,6}",
         ) {
@@ -311,7 +338,7 @@ mod properties {
             let masked = apply_findings(&texts, &findings);
 
             // Assert
-            prop_assert!(!masked[0].contains(is_secret), "{masked:?}");
+            prop_assert_eq!(masked, [format!("{prefix}[masked: first-rule]{suffix}")]);
         }
 
         #[test]
