@@ -358,6 +358,18 @@ mod tests {
     }
 
     #[test]
+    fn a_long_command_whose_parts_are_not_nested_is_not_refused() {
+        // Setup
+        let command = "(cd crates && echo \"$(date)\"); ".repeat(500);
+
+        // Execute
+        let verdict = check_shell_command(&command, None);
+
+        // Assert
+        assert!(matches!(verdict, ShellVerdict::Scan { .. }), "{verdict:?}");
+    }
+
+    #[test]
     fn a_command_nested_too_deeply_to_read_is_refused_instead_of_crashing_the_guard() {
         // Setup
         let depth = 100_000;
