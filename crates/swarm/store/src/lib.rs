@@ -312,11 +312,22 @@ mod tests {
 
         let active_at_5500 = store.list_active_briefings("delvetown", 5_500).expect("active 5500");
         let active_at_6000 = store.list_active_briefings("delvetown", 6_000).expect("active 6000");
+        let quiet_before_remove = store.list_quiet_peers("delvetown").expect("quiet before remove");
         let writes = store.count_writes_since("delvetown", 5_000).expect("writes");
+        let writes_future = store.count_writes_since("delvetown", 9_000).expect("writes future");
         let removed_quiet = store.remove_quiet_peer("delvetown", "bot-9").expect("remove quiet");
         let cleared_brief = store.clear_briefing("delvetown", "permanent").expect("clear brief");
+        let bad_brief_key = store.set_briefing("delvetown", "  ", "body", None, 5_200);
+        let bad_brief_body = store.set_briefing("delvetown", "k", "   ", None, 5_200);
+        let default_db = SwarmStore::default_path().expect("default path");
 
         // Assert
+        assert_eq!(default_db.file_name().and_then(|n| n.to_str()), Some("egregore.db"));
+        assert_eq!(quiet_before_remove.len(), 1);
+        assert_eq!(quiet_before_remove[0].peer_id, "bot-9");
+        assert!(bad_brief_key.is_err());
+        assert!(bad_brief_body.is_err());
+        assert_eq!(writes_future, 0);
         assert_eq!(store.get_schedule("delvetown").expect("get schedule"), Some(schedule));
         assert_eq!(store.get_pacing("delvetown", "peer-1", "thr-1").expect("get pacing"), Some(pacing));
         assert_eq!(store.list_pacing("delvetown").expect("list pacing").len(), 1);

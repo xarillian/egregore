@@ -209,10 +209,20 @@ mod tests {
 
         // Execute
         let rendered = render_persistent_digest(&store, now).expect("digest");
+        let mut body = String::from("Base");
+        super::append_section(&mut body, "");
+        let after_empty = body.clone();
+        super::append_section(&mut body, &rendered);
 
         // Assert
-        assert!(rendered.contains("herald (on_demand, sleeping): 1 wakes | 2 answered, 1 declined, 1 abstained, 0 untouched | 1 pending | 1 refused today"), "{rendered}");
-        assert!(rendered.contains("expiring briefing `focus`"), "{rendered}");
-        assert!(rendered.contains("watch PR 476"), "{rendered}");
+        assert!(
+            rendered.contains(
+                "herald (on_demand, sleeping): 1 wakes | 2 answered, 1 declined, 1 abstained, 0 untouched | 1 pending | 1 refused today"
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("expiring briefing `focus` (until 2026-12-20): watch PR 476"), "{rendered}");
+        assert_eq!(after_empty, "Base");
+        assert!(body.starts_with("Base\n\nPersistent agents"));
     }
 }

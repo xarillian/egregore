@@ -461,4 +461,65 @@ no_context = true
         assert!(DaemonConfig::parse(inverted).expect_err("inverted").to_string().contains("handoff_warn_tokens"));
         assert!(DaemonConfig::parse(aeon_grants).expect_err("aeon grants").to_string().contains("fixed in code"));
     }
+
+    #[test]
+    fn persistent_agent_validation_checks_boundary_values_and_candidates() {
+        // Setup
+        let equal_windows = r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+
+[persistent_agents.herald]
+[persistent_agents.herald.wake]
+settle_secs = 600
+max_wait_secs = 600
+reoffer_after_secs = 3600
+reoffer_window_secs = 3600
+[persistent_agents.herald.budget]
+max_turn_secs = 60
+max_budget_usd = 1.0
+
+[[role_slots]]
+role = "herald"
+harness = "claude"
+model = "sonnet"
+daytime_slots = 1
+nighttime_slots = 0
+
+[[role_slots]]
+role = "herald"
+harness = "claude"
+model = "opus"
+daytime_slots = 0
+nighttime_slots = 1
+"#;
+        let bad_settle = "[persistent_agents.h]\n[persistent_agents.h.wake]\nsettle_secs = 700\nmax_wait_secs = 600\n";
+        let bad_reoffer = "[persistent_agents.h]\n[persistent_agents.h.wake]\nreoffer_after_secs = 7201\nreoffer_window_secs = 7200\n";
+        let bad_sched_empty = "[persistent_agents.h]\n[persistent_agents.h.schedule]\n";
+        let bad_sched_zero = "[persistent_agents.h]\n[persistent_agents.h.schedule]\nevery_minutes = 0\n";
+        let bad_sched_hour = "[persistent_agents.h]\n[persistent_agents.h.schedule]\ndaily_hours = [24]\n";
+        let bad_turn = "[persistent_agents.h]\n[persistent_agents.h.budget]\nmax_turn_secs = 0\n";
+        let bad_budget = "[persistent_agents.h]\n[persistent_agents.h.budget]\nmax_budget_usd = 0.0\n";
+        let exact_32 = format!("[persistent_agents.{}]\n", "a".repeat(32));
+        let over_32 = format!("[persistent_agents.{}]\n", "a".repeat(33));
+
+        // Execute
+        let cfg = DaemonConfig::parse(equal_windows).expect("equal bounds valid");
+        let day = cfg.persistent_candidates("herald", 12);
+        let night = cfg.persistent_candidates("herald", 2);
+        let other = cfg.persistent_candidates("other", 12);
+
+        // Assert
+        assert_eq!(day.len(), 1);
+        assert_eq!(day[0].model, "sonnet");
+        assert_eq!(night.len(), 1);
+        assert_eq!(night[0].model, "opus");
+        assert!(other.is_empty());
+        assert!(DaemonConfig::parse(&exact_32).is_ok());
+        assert!(DaemonConfig::parse(&over_32).is_err());
+        for bad in [bad_settle, bad_reoffer, bad_sched_empty, bad_sched_zero, bad_sched_hour, bad_turn, bad_budget] {
+            assert!(DaemonConfig::parse(bad).is_err(), "expected invalid config:\n{bad}");
+        }
+    }
 }

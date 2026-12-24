@@ -335,9 +335,10 @@ mod tests {
         let terminals = [agent_terminal("ldthmrgp"), legacy_aeon, shell];
 
         // Execute
-        let cfg = DaemonConfig::parse("").expect("cfg");
+        let cfg = DaemonConfig::parse("[persistent_agents.herald]\n").expect("cfg");
         let live = live_agents(&terminals);
-        let identities = [board_identity("egregore-aeon", &cfg), board_identity("ldthmrgp", &cfg)];
+        let identities =
+            [board_identity("egregore-aeon", &cfg), board_identity("ldthmrgp", &cfg), board_identity("herald", &cfg)];
 
         // Assert
         let by_board: Vec<(&str, &str)> =
@@ -345,7 +346,11 @@ mod tests {
         assert_eq!(by_board, [("aeon", "egregore-aeon"), ("ldthmrgp", "ldthmrgp")]);
         assert_eq!(
             identities,
-            [BoardIdentity::aeon("aeon".to_owned()), BoardIdentity::servitor("ldthmrgp".to_owned())]
+            [
+                BoardIdentity::aeon("aeon".to_owned()),
+                BoardIdentity::servitor("ldthmrgp".to_owned()),
+                BoardIdentity::persistent("herald".to_owned(), super::VerdictPermission::Denied),
+            ]
         );
     }
 

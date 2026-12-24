@@ -141,3 +141,70 @@ pub trait StdioCodec: fmt::Debug + Send + Sync {
     /// Decodes one stdout line into zero or more structured [`WorkerEvent`] values.
     fn decode_line(&self, line: &str) -> Vec<WorkerEvent>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{StdioCodec, StdioConfinement, TurnUsage, WorkerEvent};
+    use crate::HarnessKind;
+
+    #[derive(Debug)]
+    struct MinimalCodec;
+
+    impl StdioCodec for MinimalCodec {
+        fn harness(&self) -> HarnessKind {
+            HarnessKind::Claude
+        }
+        fn encode_turn(&self, prompt: &str) -> String {
+            prompt.to_owned()
+        }
+        fn decode_line(&self, _line: &str) -> Vec<WorkerEvent> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn confinement_helpers_distinguish_read_only_and_offline_modes() {
+        // Setup / Execute / Assert
+        assert!(!StdioConfinement::Standard.is_read_only());
+        assert!(!StdioConfinement::Standard.is_offline());
+        assert!(StdioConfinement::ReadOnly.is_read_only());
+        assert!(!StdioConfinement::ReadOnly.is_offline());
+        assert!(!StdioConfinement::Offline.is_read_only());
+        assert!(StdioConfinement::Offline.is_offline());
+        assert!(StdioConfinement::ReadOnlyOffline.is_read_only());
+        assert!(StdioConfinement::ReadOnlyOffline.is_offline());
+    }
+
+    #[test]
+    fn turn_usage_computes_context_tokens_and_checks_every_field_for_emptiness() {
+        // Setup
+        let empty = TurnUsage::default();
+        let populated = TurnUsage {
+            input_tokens: 100,
+            cache_creation_tokens: 20,
+            cache_read_tokens: 300,
+            output_tokens: 40,
+            thinking_tokens: 15,
+        };
+
+        // Execute / Assert
+        assert!(empty.is_empty());
+        assert_eq!(empty.context_tokens(), 0);
+        assert_eq!(populated.context_tokens(), 460);
+        assert!(!TurnUsage { input_tokens: 1, ..empty }.is_empty());
+        assert!(!TurnUsage { cache_creation_tokens: 1, ..empty }.is_empty());
+        assert!(!TurnUsage { cache_read_tokens: 1, ..empty }.is_empty());
+        assert!(!TurnUsage { output_tokens: 1, ..empty }.is_empty());
+        assert!(!TurnUsage { thinking_tokens: 1, ..empty }.is_empty());
+    }
+
+    #[test]
+    fn default_stdio_codec_methods_return_none_for_handshake_and_abort() {
+        // Setup
+        let codec = MinimalCodec;
+
+        // Execute / Assert
+        assert_eq!(codec.initial_handshake(), None);
+        assert_eq!(codec.encode_abort(), None);
+    }
+}

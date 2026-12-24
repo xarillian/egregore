@@ -592,12 +592,18 @@ mod tests {
         drop(pool.run_turn(&cfg, "initial", 100).await.expect("initial"));
 
         // Execute
+        let before_attach = pool.is_attached("herald");
         let session = pool.prepare_attach("herald").await;
+        let during_attach = pool.is_attached("herald");
         let blocked = pool.run_turn(&cfg, "while attached", 110).await;
         pool.complete_attach("herald");
+        let after_attach = pool.is_attached("herald");
         let resumed = pool.run_turn(&cfg, "after detach", 120).await.expect("after detach");
 
         // Assert
+        assert!(!before_attach);
+        assert!(during_attach);
+        assert!(!after_attach);
         assert_eq!(session.as_deref(), Some("sess-fake-1"));
         assert!(blocked.is_err());
         assert_eq!(resumed.outcome, TurnOutcome::Success);

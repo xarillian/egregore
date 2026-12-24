@@ -686,7 +686,10 @@ fn parse_until_date(raw: &str) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_until_date;
+    use egregore_contracts::{LogBlock, LogRecord, LogTone};
+    use egregore_swarm_server::PersistentAgentSummary;
+
+    use super::{format_summary_line, matches_agent, parse_until_date, run_interactive_resume};
 
     #[test]
     fn parse_until_date_accepts_iso_date_at_end_of_utc_day_and_rejects_malformed() {
@@ -697,5 +700,50 @@ mod tests {
         // Assert
         assert_eq!(valid, 1_798_243_199);
         assert!(invalid.is_err());
+    }
+
+    #[test]
+    fn format_summary_line_and_matches_agent_and_resume_validation_behave_as_expected() {
+        // Setup
+        let summary = PersistentAgentSummary {
+            name: "herald".to_owned(),
+            lifecycle: "on_demand".to_owned(),
+            state: "warm_idle".to_owned(),
+            queued_waking: 2,
+            queued_passive: 1,
+            next_wake_at: None,
+            last_context_tokens: 12_000,
+            wakes_today: 4,
+            refused_wakes_today: 1,
+            last_batch_outcome: "completed".to_owned(),
+        };
+        let matching_text = LogRecord {
+            seq: 1,
+            timestamp: "t".to_owned(),
+            verb: "agent-wake".to_owned(),
+            text: "herald woke".to_owned(),
+            sentences: Vec::new(),
+            tone: LogTone::Quiet,
+            block: LogBlock::None,
+            next_pass: None,
+        };
+        let matching_sentence =
+            LogRecord { text: String::new(), sentences: vec!["herald held".to_owned()], ..matching_text.clone() };
+        let non_matching = LogRecord { text: "other agent".to_owned(), ..matching_text.clone() };
+        let block_record = LogRecord { block: LogBlock::PassStart, ..matching_text.clone() };
+
+        // Execute
+        let line = format_summary_line(&summary);
+        let empty_resume = run_interactive_resume("claude", "");
+        let bad_harness = run_interactive_resume("unknown", "sess-1");
+
+        // Assert
+        assert!(line.contains("herald") && line.contains("queue=2/1") && line.contains("last=completed"), "{line}");
+        assert!(matches_agent(&matching_text, "herald"));
+        assert!(matches_agent(&matching_sentence, "herald"));
+        assert!(!matches_agent(&non_matching, "herald"));
+        assert!(!matches_agent(&block_record, "herald"));
+        assert!(empty_resume.is_err());
+        assert!(bad_harness.is_err());
     }
 }

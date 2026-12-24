@@ -310,6 +310,15 @@ mod tests {
                     "forged",
                 )
                 .await;
+                let aeon_brief = super::rpc_set_briefing(&aeon_svc, "delvetown", "focus", "stay sharp", None).await;
+                let aeon_clear_brief = super::rpc_clear_briefing(&aeon_svc, "delvetown", "focus").await;
+                let aeon_mute =
+                    super::rpc_set_quiet(&aeon_svc, "delvetown", "noisy", super::QuietAction::Mute, "spam").await;
+                let aeon_unmute =
+                    super::rpc_set_quiet(&aeon_svc, "delvetown", "noisy", super::QuietAction::Unmute, "").await;
+                let aeon_attach = super::rpc_prepare_attach(&aeon_svc, "delvetown").await;
+                let aeon_complete = super::rpc_complete_attach(&aeon_svc, "delvetown").await;
+                let unknown_brief = super::rpc_set_briefing(&aeon_svc, "ghost", "focus", "nope", None).await;
 
                 drop(obs_svc);
                 drop(aeon_svc);
@@ -319,6 +328,13 @@ mod tests {
                 drop(aeon_task.await);
                 obs_srv.shutdown().await;
                 aeon_srv.shutdown().await;
+                assert!(aeon_brief.is_ok());
+                assert!(aeon_clear_brief.is_ok());
+                assert!(aeon_mute.is_ok());
+                assert!(aeon_unmute.is_ok());
+                assert!(aeon_attach.is_ok());
+                assert!(aeon_complete.is_ok());
+                assert!(unknown_brief.is_err());
                 (
                     observer_snap,
                     observer_list,

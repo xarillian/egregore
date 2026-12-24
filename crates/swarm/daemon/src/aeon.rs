@@ -373,4 +373,81 @@ mod tests {
         assert_eq!(schedule.last_fired_at, Some(1_900));
         assert_eq!(schedule.next_due_at, Some(2_800));
     }
+
+    #[test]
+    fn render_aeon_standing_prompt_and_zero_watch_and_all_cooling_paths() {
+        // Setup
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+[aeon]
+watch_minutes = 15
+[[role_slots]]
+role = "aeon"
+harness = "claude"
+model = "opus"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+        )
+        .expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let runtime_state = InMemorySwarmState::new();
+        egregore_contracts::SwarmRuntimeState::set_model_cooldown(&runtime_state, "claude", "opus", 9_999)
+            .expect("cooldown");
+        let launcher = RecordingLauncher { sent: Mutex::new(Vec::new()) };
+        let services = AeonServices { store: &store, runtime_state: &runtime_state, launcher: &launcher };
+        let env =
+            egregore_config::environment::AgentEnvironment::for_aeon(std::path::Path::new("/tmp"), &cfg.agents, []);
+        let section = egregore_contracts::PromptSection {
+            id: "factory".to_owned(),
+            order: 10,
+            body: "## Factory duties".to_owned(),
+        };
+        let site = super::AeonSite {
+            cwd: std::path::Path::new("/tmp"),
+            environment: &env,
+            sections: &[section],
+            cli_help: "egregore --help",
+        };
+        let mut unavailable_reason = String::new();
+        let mut on_event = |ev: &super::AeonEvent<'_>| {
+            if let super::AeonEvent::Unavailable { reason } = ev {
+                unavailable_reason = (*reason).to_owned();
+            }
+            Ok(())
+        };
+
+        // Execute
+        let rendered = super::render_aeon_standing_prompt(site.sections, site.cli_help);
+        let launched = super::ensure_aeon_running(
+            &cfg,
+            &services,
+            &[],
+            site,
+            (12, 1_000),
+            super::AeonLaunchPolicy::BestEffort,
+            &mut on_event,
+        )
+        .expect("ensure");
+        let aeon_term = TerminalInfo {
+            address: "t-aeon".to_owned(),
+            name: Some("aeon".to_owned()),
+            cwd: PathBuf::from("/"),
+            status_state: "idle".to_owned(),
+            labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
+            activity: TerminalActivity::default(),
+        };
+        let mut noop = |_: &super::AeonEvent<'_>| Ok(());
+        drop(prompt_aeon_watch(&cfg, &services, Some(&aeon_term), 1_000, "w", &mut noop).expect("seed zero"));
+        let zero_sched = store.get_schedule("aeon").expect("sched").expect("present");
+
+        // Assert
+        assert!(rendered.contains("Factory duties") && rendered.contains("egregore --help"), "{rendered}");
+        assert!(launched.is_none());
+        assert_eq!(unavailable_reason, "all configured aeon models are cooling down");
+        assert_eq!(zero_sched.next_due_at, Some(1_900));
+    }
 }

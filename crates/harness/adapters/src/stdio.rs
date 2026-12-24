@@ -819,4 +819,59 @@ mod tests {
         assert_eq!(usd_to_microusd(f64::NAN), 0);
         assert_eq!(usd_to_microusd(1.234_567), 1_234_567);
     }
+
+    #[test]
+    fn build_stdio_command_prepares_environments_for_all_harnesses_and_decodes_error_and_tool_frames() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-stdio-build-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let machine = egregore_harness_env::environment::Machine::new(&dir.join("home"), &dir.join("state"));
+        let identity = egregore_harness_env::identity::AgentIdentityConfig::operator(Vec::<String>::new());
+        let mut agy_spec = sample_spec(HarnessKind::Antigravity);
+        agy_spec.system_prompt = Some("   ".to_owned());
+        let mut claude_blank_mode = sample_spec(HarnessKind::Claude);
+        claude_blank_mode.mode = Some("   ".to_owned());
+
+        // Execute
+        let claude_cmd = super::build_stdio_command(&claude_blank_mode, &identity, &machine).expect("claude cmd");
+        let agy_cmd = super::harness_stdio_command(&agy_spec, &machine).expect("agy cmd");
+        let pi_cmd = super::harness_stdio_command(&sample_spec(HarnessKind::Pi), &machine).expect("pi cmd");
+        let claude_rate_err = ClaudeStdioCodec.decode_line(
+            r#"{"type":"result","subtype":"error_rate_limit","is_error":true,"result":"usage limit hit"}"#,
+        );
+        let agy_done_step = AntigravityStdioCodec.decode_line(
+            r#"{"event":"step_update","step_update":{"step_type":"user_input","state":"DONE","tool_name":"Read"}}"#,
+        );
+        let pi_start = PiStdioCodec.decode_line(r#"{"type":"turn_start"}"#);
+        let pi_tool = PiStdioCodec.decode_line(
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","toolName":"bash"}}"#,
+        );
+        let pi_user_end = PiStdioCodec.decode_line(r#"{"type":"message_end","message":{"role":"user","content":[]}}"#);
+        let pi_asst_end = PiStdioCodec.decode_line(
+            r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read"}],"usage":{"input":10,"output":2}}}"#,
+        );
+
+        // Assert
+        assert!(claude_cmd.iter().any(|w| w == "claude"));
+        assert!(claude_cmd.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        assert!(agy_cmd.iter().any(|w| w == "agy"));
+        assert!(!agy_cmd.iter().any(|w| w == "--add-dir"), "blank system prompt must not add extra context dir");
+        assert!(pi_cmd.iter().any(|w| w == "pi"));
+        assert!(matches!(
+            claude_rate_err.as_slice(),
+            [WorkerEvent::TurnCompleted { outcome: TurnOutcome::RateLimited, .. }]
+        ));
+        assert_eq!(agy_done_step, vec![WorkerEvent::ToolCall { name: "Read".to_owned() }]);
+        assert_eq!(pi_start, vec![WorkerEvent::TurnStarted]);
+        assert_eq!(pi_tool, vec![WorkerEvent::ToolCall { name: "bash".to_owned() }]);
+        assert!(pi_user_end.is_empty());
+        assert_eq!(pi_asst_end.len(), 2);
+        assert!(super::looks_rate_limited("hit 429"));
+        assert!(super::looks_rate_limited("rate limit exceeded"));
+        assert!(super::looks_rate_limited("quota exhausted"));
+        assert!(super::looks_rate_limited("usage limit"));
+        assert!(!super::looks_rate_limited("all good"));
+
+        drop(std::fs::remove_dir_all(&dir));
+    }
 }

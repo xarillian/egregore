@@ -386,6 +386,23 @@ mod tests {
         // Assert
         assert!(unsandboxed_args.is_empty());
         assert!(worktree_err.is_err());
+        assert!(ResourceLimits::default().is_empty());
+        assert!(!ResourceLimits { memory_max: Some("1G".to_owned()), ..ResourceLimits::default() }.is_empty());
+        assert!(!ResourceLimits { tasks_max: Some(32), ..ResourceLimits::default() }.is_empty());
+        assert!(!ResourceLimits { cpu_quota: Some("50%".to_owned()), ..ResourceLimits::default() }.is_empty());
+
+        let ro_no_overlay = PersistentRoom {
+            profile: SandboxProfile::ReadOnly,
+            cwd: Path::new("/srv/egregore-readonly-test"),
+            overlay_source: None,
+            ..unsandboxed
+        };
+        let ro_args = sandbox.wrap_persistent(&ro_no_overlay).expect("ro");
+        assert!(
+            ro_args
+                .windows(3)
+                .any(|w| w == ["--ro-bind-try", "/srv/egregore-readonly-test", "/srv/egregore-readonly-test"])
+        );
 
         drop(fs::remove_dir_all(&dir));
     }

@@ -1540,6 +1540,34 @@ mod tests {
     }
 
     #[test]
+    fn the_board_widget_shows_persistent_agent_counts_only_when_registered() {
+        // Setup
+        let area = Rect::new(0, 0, 50, 4);
+        let with_persistent = crate::board::SlotContext {
+            unread_posts: 0,
+            working_agents: 1,
+            waiting_agents: 0,
+            persistent_active: 1,
+            persistent_total: 2,
+            aeon: "aeon",
+            mode: Mode::Day,
+        };
+        let without_persistent =
+            crate::board::SlotContext { persistent_active: 0, persistent_total: 0, ..with_persistent };
+        let (mut shown, mut hidden) = (Buffer::empty(area), Buffer::empty(area));
+
+        // Execute
+        crate::board::SlotWidget::render(&BoardLinkWidget, area, &with_persistent, &mut shown);
+        crate::board::SlotWidget::render(&BoardLinkWidget, area, &without_persistent, &mut hidden);
+
+        // Assert
+        let shown_text = text(&shown);
+        let hidden_text = text(&hidden);
+        assert!(shown_text.contains("1/2 persistent"), "{shown_text}");
+        assert!(!hidden_text.contains("persistent"), "{hidden_text}");
+    }
+
+    #[test]
     fn replies_and_ages_read_as_words() {
         // Execute
         let counts = [0, 1, 2].map(super::replies);

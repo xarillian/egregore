@@ -823,4 +823,90 @@ nighttime_slots = 1
         assert!(exec.seen_envelopes[1].contains("--- handoff_note ---"));
         assert!(exec.seen_envelopes[1].contains("Open: review queue; discarded: old CI logs."));
     }
+
+    #[test]
+    fn grants_pacing_schedule_advancement_backoff_and_utc_day_label_work_accurately() {
+        // Setup
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+
+[persistent_agents.herald]
+lifecycle = "on_demand"
+idle_ttl_secs = 0
+swarm_grants = ["observe", "logs", "daemon_control", "swarm_control", "mailbox_ingress"]
+
+[persistent_agents.herald.schedule]
+every_minutes = 15
+
+[persistent_agents.herald.wake]
+settle_secs = 0
+max_wait_secs = 60
+pairwise_base_secs = 1200
+pairwise_reset_secs = 21600
+
+[[role_slots]]
+role = "herald"
+harness = "claude"
+model = "sonnet"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+        )
+        .expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_persistent_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "peer-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("peer-bot".to_owned()),
+                    peer_role: Some(PeerRole::Persistent),
+                    thread_id: Some("thr-p".to_owned()),
+                    reply_channel: None,
+                    title: "Peer".to_owned(),
+                    body: "Ping".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 1_000,
+                    next_eligible_at: 1_000,
+                })
+                .expect("enqueue"),
+        );
+        let mut router = WakeRouter::new("UTC");
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::Ready),
+            close_items: true,
+            handoff: None,
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+
+        // Execute
+        let grants = super::grants_from_config(&cfg.persistent_agents[0].swarm_grants);
+        let peer_wake = router.route_agent(&store, spec, &state, &mut exec, None, 1_000).expect("peer wake");
+        let after_cold = store.get_agent("herald").expect("agent").expect("present");
+        let pacing = store.get_pacing("herald", "peer-bot", "thr-p").expect("pacing");
+        let sched_wake = router.route_agent(&store, spec, &state, &mut exec, None, 1_900).expect("sched wake");
+        let sched = store.get_schedule("herald").expect("sched").expect("present");
+
+        // Assert
+        assert_eq!(grants.len(), 5);
+        assert!(matches!(peer_wake, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
+        assert_eq!(after_cold.state, PersistentAgentState::Sleeping, "idle_ttl_secs=0 transitions to Sleeping");
+        assert!(pacing.is_some_and(|p| p.next_wake_at == 2_200));
+        assert!(matches!(sched_wake, RouteOutcome::Dispatched { trigger: TriggerKind::Schedule, .. }));
+        assert_eq!(sched.last_fired_at, Some(1_900));
+        assert_eq!(sched.next_due_at, Some(2_800));
+        assert_eq!(super::retry_backoff_secs(1), 300);
+        assert_eq!(super::retry_backoff_secs(2), 600);
+        assert_eq!(super::utc_day_label(1_797_638_400), "2026-12-19");
+    }
 }
