@@ -1,5 +1,7 @@
 //! Fail-closed secret redaction before writing session events or facts into SQLite.
 
+use std::ops::Range;
+
 pub use egregore_betterleaks::Finding;
 use egregore_betterleaks::ScanError;
 
@@ -61,72 +63,92 @@ impl Masker for BetterleaksMasker {
 
 /// Applies parsed `betterleaks` [`Finding`] entries to `texts`.
 ///
-/// Decoded (non-verbatim) matches replace the containing lines, while verbatim matches replace only
-/// the secret token inside the match so surrounding prose remains intact.
+/// Masks only the secret where a text holds the match word for word, so surrounding prose remains intact. Masks every
+/// line the finding covers otherwise, as for a decoded match or one that runs across several texts.
 #[must_use]
 pub fn apply_findings(texts: &[String], findings: &[Finding]) -> Vec<String> {
-    let mut first_lines = Vec::with_capacity(texts.len());
-    let mut line_cursor = 1usize;
-    for text in texts {
-        first_lines.push(line_cursor);
-        line_cursor += text.split('\n').count();
-    }
+    let mut lines_before = 0;
+    let last_line = texts.iter().map(|text| text.split('\n').count()).sum();
+    texts
+        .iter()
+        .map(|text| {
+            let masks = findings.iter().flat_map(|finding| masks_in(text, lines_before, last_line, finding)).collect();
+            lines_before += text.split('\n').count();
+            apply_masks(text, masks)
+        })
+        .collect()
+}
 
-    let mut placed = Vec::with_capacity(findings.len());
-    for f in findings {
-        let idx = first_lines.iter().rposition(|&first| first <= f.start_line).unwrap_or(0);
-        let Some(base_line) = first_lines.get(idx).copied() else {
-            continue;
-        };
-        let Some(target) = texts.get(idx) else {
-            continue;
-        };
-        let first_line = f.start_line.saturating_sub(base_line);
-        let last_line = f.end_line.max(f.start_line).saturating_sub(base_line);
-        let verbatim = !f.secret.is_empty() && f.match_text.contains(&f.secret) && target.contains(&f.match_text);
-        placed.push(PlacedFinding { finding: f, index: idx, first_line, last_line, verbatim });
-    }
+/// A byte range of one text to replace, and the rule that found the secret in it.
+struct Mask<'a> {
+    range: Range<usize>,
+    rule_id: &'a str,
+}
 
-    let mut masked = texts.to_vec();
-    for p in placed.iter().filter(|p| !p.verbatim) {
-        if let Some(entry) = masked.get_mut(p.index) {
-            *entry = mask_lines(entry, p.first_line, p.last_line, &p.finding.rule_id);
+/// Returns the masks `finding` needs in `text`, which starts after `lines_before` of the `last_line` lines scanned.
+fn masks_in<'a>(text: &str, lines_before: usize, last_line: usize, finding: &'a Finding) -> Vec<Mask<'a>> {
+    // Clamp a line number outside the scanned text, so its secret is still looked for.
+    let first = finding.start_line.max(1).min(last_line);
+    let last = finding.end_line.max(first).min(last_line);
+    let covered: Vec<Range<usize>> = (lines_before + 1..)
+        .zip(line_ranges(text))
+        .filter(|(number, _)| (first..=last).contains(number))
+        .map(|(_, range)| range)
+        .collect();
+    if covered.is_empty() {
+        return Vec::new();
+    }
+    let verbatim = secret_ranges(text, finding);
+    let ranges = if verbatim.is_empty() { covered } else { verbatim };
+    ranges.into_iter().map(|range| Mask { range, rule_id: &finding.rule_id }).collect()
+}
+
+fn line_ranges(text: &str) -> impl Iterator<Item = Range<usize>> {
+    text.split('\n').scan(0, |next, line| {
+        let start = *next;
+        *next = start + line.len() + 1;
+        Some(start..start + line.len())
+    })
+}
+
+/// Returns where the secret sits in each word-for-word copy of the match in `text`.
+fn secret_ranges(text: &str, finding: &Finding) -> Vec<Range<usize>> {
+    if finding.secret.is_empty() {
+        return Vec::new();
+    }
+    occurrences(text, &finding.match_text)
+        .flat_map(|matched| {
+            occurrences(&finding.match_text, &finding.secret)
+                .map(move |secret| matched.start + secret.start..matched.start + secret.end)
+        })
+        .collect()
+}
+
+/// Returns every place `part` occurs in `text`, overlapping ones included. A finding names only its lines, so any of
+/// them may be the secret.
+fn occurrences(text: &str, part: &str) -> impl Iterator<Item = Range<usize>> {
+    text.char_indices()
+        .map(|(start, _)| start..start + part.len())
+        .filter(move |range| text.get(range.clone()) == Some(part))
+}
+
+/// Replaces each masked range of `text`. Overlapping ranges become one, named after the rule of the earliest.
+fn apply_masks(text: &str, mut masks: Vec<Mask<'_>>) -> String {
+    masks.sort_by_key(|mask| (mask.range.start, mask.range.end));
+    let mut merged: Vec<Mask<'_>> = Vec::with_capacity(masks.len());
+    for mask in masks {
+        match merged.last_mut() {
+            Some(last) if mask.range.start < last.range.end || mask.range == last.range => {
+                last.range.end = last.range.end.max(mask.range.end);
+            }
+            _ => merged.push(mask),
         }
     }
-    for p in placed.iter().filter(|p| p.verbatim) {
-        if let Some(entry) = masked.get_mut(p.index) {
-            let replacement = masked_match(&p.finding.match_text, &p.finding.secret, &p.finding.rule_id);
-            *entry = entry.replace(&p.finding.match_text, &replacement);
-        }
+    let mut masked = text.to_owned();
+    for Mask { range, rule_id } in merged.into_iter().rev() {
+        masked.replace_range(range, &format!("[masked: {rule_id}]"));
     }
     masked
-}
-
-fn masked_match(match_text: &str, secret: &str, rule_id: &str) -> String {
-    match match_text.rsplit_once(secret) {
-        Some((prefix, suffix)) => format!("{prefix}[masked: {rule_id}]{suffix}"),
-        None => format!("[masked: {rule_id}]"),
-    }
-}
-
-fn mask_lines(text: &str, first_line: usize, last_line: usize, rule_id: &str) -> String {
-    text.split('\n')
-        .enumerate()
-        .map(
-            |(at, line)| {
-                if (first_line..=last_line).contains(&at) { format!("[masked: {rule_id}]") } else { line.to_owned() }
-            },
-        )
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-struct PlacedFinding<'a> {
-    finding: &'a Finding,
-    index: usize,
-    first_line: usize,
-    last_line: usize,
-    verbatim: bool,
 }
 
 #[cfg(test)]
@@ -136,7 +158,7 @@ mod tests {
 
     use egregore_test_support::write_executable;
 
-    use super::{BetterleaksMasker, Finding, Masker as _, apply_findings, mask_lines, masked_match};
+    use super::{BetterleaksMasker, Finding, Masker as _, apply_findings};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -190,16 +212,24 @@ mod tests {
     }
 
     #[test]
-    fn helper_functions_handle_missing_secret_and_single_line_ranges() {
-        // Setup / Execute
-        let fallback = masked_match("outer", "absent", "rule-x");
-        let inline = masked_match("pre secret suf", "secret", "rule-x");
-        let lines = mask_lines("a\nb\nc", 1, 1, "rule-y");
+    fn a_secret_is_masked_even_when_its_finding_names_a_line_that_does_not_exist() {
+        // Setup
+        let texts = ["key=SECRET".to_owned()];
+        let on_line = |line| Finding {
+            start_line: line,
+            end_line: line,
+            match_text: "key=SECRET".to_owned(),
+            secret: "SECRET".to_owned(),
+            rule_id: "rule".to_owned(),
+        };
+
+        // Execute
+        let before_the_first = apply_findings(&texts, &[on_line(0)]);
+        let after_the_last = apply_findings(&texts, &[on_line(9)]);
 
         // Assert
-        assert_eq!(fallback, "[masked: rule-x]");
-        assert_eq!(inline, "pre [masked: rule-x] suf");
-        assert_eq!(lines, "a\n[masked: rule-y]\nc");
+        assert_eq!(before_the_first, ["key=[masked: rule]"]);
+        assert_eq!(after_the_last, ["key=[masked: rule]"]);
     }
 
     #[test]
@@ -236,5 +266,86 @@ mod tests {
         drop(std::fs::remove_file(&clean_bin));
         drop(std::fs::remove_file(&dirty_bin));
         drop(std::fs::remove_file(&fail_bin));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{Finding, apply_findings};
+
+    /// Marks the characters that belong to a secret. Surrounding prose and rule names use none of them.
+    fn is_secret(ch: char) -> bool {
+        ch.is_ascii_uppercase()
+    }
+
+    fn finding(start_line: usize, end_line: usize, match_text: &str, secret: &str, rule_id: &str) -> Finding {
+        Finding {
+            start_line,
+            end_line,
+            match_text: match_text.to_owned(),
+            secret: secret.to_owned(),
+            rule_id: rule_id.to_owned(),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn two_rules_matching_overlapping_parts_of_a_secret_leave_none_of_it(
+            head in "[A-Z]{1,6}",
+            shared in "[A-Z]{1,6}",
+            tail in "[A-Z]{1,6}",
+            prefix in "[a-z= ]{0,6}",
+            suffix in "[a-z ]{0,6}",
+        ) {
+            // Setup
+            let texts = [format!("{prefix}{head}{shared}{tail}{suffix}")];
+            let (first, second) = (format!("{head}{shared}"), format!("{shared}{tail}"));
+            let findings = [
+                finding(1, 1, &format!("{prefix}{first}"), &first, "first-rule"),
+                finding(1, 1, &format!("{second}{suffix}"), &second, "second-rule"),
+            ];
+
+            // Execute
+            let masked = apply_findings(&texts, &findings);
+
+            // Assert
+            prop_assert!(!masked[0].contains(is_secret), "{masked:?}");
+        }
+
+        #[test]
+        fn a_secret_repeated_inside_its_own_match_is_masked_each_time(
+            secret in "[A-Z]{4,8}",
+            between in "[a-z= ]{1,6}",
+            times in 1_usize..4,
+        ) {
+            // Setup
+            let text = vec![secret.as_str(); times].join(&between);
+
+            // Execute
+            let masked = apply_findings(std::slice::from_ref(&text), &[finding(1, 1, &text, &secret, "rule")]);
+
+            // Assert
+            prop_assert!(!masked[0].contains(is_secret), "{masked:?}");
+        }
+
+        #[test]
+        fn a_secret_split_across_events_is_masked_in_each_of_them(
+            lines in prop::collection::vec("[A-Z]{1,6}", 2..6),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            // Setup
+            let (first, second) = lines.split_at(1 + cut.index(lines.len() - 1));
+            let texts = ["before".to_owned(), first.join("\n"), second.join("\n"), "after".to_owned()];
+            let secret = lines.join("\n");
+
+            // Execute
+            let masked = apply_findings(&texts, &[finding(2, 1 + lines.len(), &secret, &secret, "private-key")]);
+
+            // Assert
+            prop_assert!(!masked.concat().contains(is_secret), "{masked:?}");
+            prop_assert_eq!((masked[0].as_str(), masked[3].as_str()), ("before", "after"));
+        }
     }
 }
