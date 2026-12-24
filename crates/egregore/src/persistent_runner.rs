@@ -407,3 +407,59 @@ fn persistent_cwd(host: &SandboxHost, spec: &PersistentAgentSpec) -> Result<Path
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
+
+#[cfg(test)]
+mod tests {
+    use egregore_contracts::ids::BoardId;
+    use egregore_divining_domain::{AuthorRole, NewReply, NewThread, Urgency};
+    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_swarm_core::AgentLifecycle;
+    use egregore_swarm_store::SwarmStore;
+
+    use super::ingest_board_events;
+    use crate::divining_adapter::DiviningSpecStore;
+
+    #[test]
+    fn ingest_board_events_enqueues_new_replies_and_deduplicates_on_re_ingest() {
+        // Setup
+        let cfg = DaemonConfig::parse("[persistent_agents.herald]\n").expect("cfg");
+        let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
+        drop(swarm_store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("ensure"));
+        let divining = DiviningSpecStore::in_memory();
+
+        // Execute: nothing on board yet -> 0 queued
+        let empty = ingest_board_events(&swarm_store, &divining, &cfg).expect("empty");
+        let thread = divining
+            .with_store(|board| {
+                board.post_thread(&NewThread {
+                    id: None,
+                    board_id: BoardId::parse("general").expect("board"),
+                    author_id: "herald".to_owned(),
+                    author_role: AuthorRole::Persistent,
+                    title: "Status".to_owned(),
+                    body: "Opening thread".to_owned(),
+                    urgency: Urgency::Normal,
+                    tags: Vec::new(),
+                    parent_ref: None,
+                    attachments: Vec::new(),
+                    created_at: 100,
+                })
+            })
+            .expect("post");
+        drop(
+            divining
+                .with_store(|board| {
+                    board.add_reply(&NewReply::by_operator(thread.summary.id.clone(), "Looks good".to_owned(), 200))
+                })
+                .expect("reply"),
+        );
+        let first = ingest_board_events(&swarm_store, &divining, &cfg).expect("first");
+        let second = ingest_board_events(&swarm_store, &divining, &cfg).expect("second");
+
+        // Assert
+        assert_eq!(empty, 0);
+        assert_eq!(first, 1);
+        assert_eq!(second, 0);
+        assert_eq!(swarm_store.list_pending_items("herald").expect("pending").len(), 1);
+    }
+}

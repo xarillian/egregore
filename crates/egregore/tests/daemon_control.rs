@@ -283,3 +283,72 @@ fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()
     drop(fs::remove_dir_all(&home));
     Ok(())
 }
+
+#[test]
+fn agent_cli_manages_quiet_list_briefings_and_mailbox_enqueue_over_swarm_socket() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("agent-cli")?;
+    let db_path = home.join("egregore.db");
+    let store = egregore_swarm_store::SwarmStore::open(&db_path).map_err(io::Error::other)?;
+    drop(store.ensure_agent("herald", egregore_swarm_core::AgentLifecycle::OnDemand, 100).map_err(io::Error::other)?);
+    let backend = Arc::new(egregore_swarm_server::SwarmStoreBackend::new(store));
+    let daemon = Daemon::new();
+    let swarm_socket = home.join(".run/egregore/swarm.sock");
+    let socket_for_thread = swarm_socket.clone();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let (ready, is_ready) = mpsc::channel();
+    let join = thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime,
+            Err(err) => return drop(ready.send(Err(err.to_string()))),
+        };
+        LocalSet::new().block_on(&runtime, async move {
+            let handle = SwarmHandle {
+                state: daemon.state,
+                log_hub: daemon.log_hub,
+                shutdown: daemon.shutdown,
+                list_terminals: Arc::new(|| Ok(Vec::new())),
+                on_polling_change: None,
+                send_terminal: None,
+                kill_terminal: None,
+                launch_stop: Arc::new(|_| Ok(None)),
+                now_epoch_secs: Arc::new(|| 500),
+                persistent: Some(backend),
+            };
+            let server = match spawn_swarm_uds_server(&socket_for_thread, handle) {
+                Ok(server) => server,
+                Err(err) => return drop(ready.send(Err(err.to_string()))),
+            };
+            drop(ready.send(Ok(())));
+            drop(stopped.await);
+            server.shutdown().await;
+        });
+    });
+    is_ready.recv_timeout(Duration::from_secs(10)).map_err(io::Error::other)?.map_err(io::Error::other)?;
+
+    // Execute
+    let enq = isolated::egregore(&home)
+        .args(["agent", "enqueue", "herald", "--source", "sensor", "--dedupe-key", "k1", "literal body"])
+        .output()?;
+    let quiet_add = isolated::egregore(&home).args(["agent", "quiet", "herald", "add", "bot-1", "noisy"]).output()?;
+    let list = isolated::egregore(&home).args(["agent", "list"]).output()?;
+    let status = isolated::egregore(&home)
+        .args(["agent", "status", "herald", "--ledger", &db_path.display().to_string()])
+        .output()?;
+
+    // Assert
+    assert!(enq.status.success(), "{}", String::from_utf8_lossy(&enq.stderr));
+    assert!(String::from_utf8_lossy(&enq.stdout).contains("Queued mbx-"));
+    assert!(quiet_add.status.success(), "{}", String::from_utf8_lossy(&quiet_add.stderr));
+    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    assert!(String::from_utf8_lossy(&list.stdout).contains("herald"));
+    assert!(String::from_utf8_lossy(&list.stdout).contains("queue=1/0"));
+    assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    let status_out = String::from_utf8_lossy(&status.stdout);
+    assert!(status_out.contains("bot-1 (noisy)"), "{status_out}");
+
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}

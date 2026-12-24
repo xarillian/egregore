@@ -790,6 +790,8 @@ mod tests {
         let zero_watch_aeon = PersistentAgentSpec::builtin_aeon(0);
         assert!(zero_watch_aeon.schedule.is_none());
         assert_eq!(zero_watch_aeon.slot_mode, SlotMode::Slotless);
+        assert_eq!(zero_watch_aeon.budget.max_wakes_per_day, 240);
+        assert_eq!(zero_watch_aeon.budget.max_writes_per_hour, 0);
     }
 
     #[test]

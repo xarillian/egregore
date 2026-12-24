@@ -123,11 +123,13 @@ mod tests {
         let a1 = PairwisePacer::deterministic_jitter_secs("delvetown");
         let a2 = PairwisePacer::deterministic_jitter_secs("delvetown");
         let b = PairwisePacer::deterministic_jitter_secs("gardener");
+        let c = PairwisePacer::deterministic_jitter_secs("herald");
 
         // Assert
         assert_eq!(a1, a2);
         assert!(a1 < 30);
         assert!(b < 30);
         assert_ne!(a1, b);
+        assert_eq!(c, 27);
     }
 }

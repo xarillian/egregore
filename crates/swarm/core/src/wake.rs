@@ -1413,6 +1413,79 @@ mod tests {
         for status in [ActionStatus::Recorded, ActionStatus::Verified, ActionStatus::Failed] {
             assert_eq!(ActionStatus::parse(status.as_str()).expect("parse"), status);
         }
+        assert_eq!(PeerRole::parse_lossy("aeon"), PeerRole::Aeon);
+        assert_eq!(PeerRole::parse_lossy("system"), PeerRole::System);
+        assert_eq!(PeerRole::parse_lossy("operator"), PeerRole::Operator);
+        assert_eq!(PeerRole::parse_lossy("bridge"), PeerRole::Bridge);
+        assert_eq!(PeerRole::parse_lossy("unknown"), PeerRole::Unknown);
+
+        let clean_batch = WakeBatchRecord {
+            batch_id: "b-0".to_owned(),
+            agent_name: "a".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            fired_at: 100,
+            finished_at: Some(110),
+            outcome: BatchOutcome::Completed,
+            attempt: 1,
+            answered_count: 0,
+            declined_count: 0,
+            abstained_count: 0,
+            untouched_count: 0,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            cost_microusd: 0,
+            error_text: None,
+        };
+        assert!(!clean_batch.is_silent_untouched());
+
+        // Write cap 0 disables write-cap backpressure even when writes_this_hour > 0.
+        let mut unlimited_spec = test_spec();
+        unlimited_spec.budget.max_writes_per_hour = 0;
+        let op_item = waking_item("m-op", "xarillian", PeerRole::Operator, "thr-1", 100);
+        let ctx_unlimited = AgentWakeContext {
+            spec: &unlimited_spec,
+            agent_state: PersistentAgentState::Sleeping,
+            pending_items: &[op_item],
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            quiet_peers: &BTreeSet::new(),
+            latest_batch: None,
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage { writes_this_hour: 50, ..BudgetUsage::default() },
+            manual_wake: None,
+            now_epoch_secs: 100,
+        };
+        assert!(matches!(WakeEvaluator::evaluate(&ctx_unlimited), WakeDecision::Wake(_)));
+
+        // Retried operator item is not blocked by pairwise pacing, whereas a retried peer item is.
+        let mut retried_op = waking_item("m-rop", "xarillian", PeerRole::Operator, "thr-1", 100);
+        retried_op.batch_id = Some("b-fail".to_owned());
+        let failed_batch = WakeBatchRecord {
+            batch_id: "b-fail".to_owned(),
+            outcome: BatchOutcome::Failed,
+            fired_at: 100,
+            attempt: 1,
+            ..clean_batch
+        };
+        let pacing = PacingRecord {
+            agent_name: "delvetown".to_owned(),
+            peer_id: "xarillian".to_owned(),
+            thread_id: "thr-1".to_owned(),
+            consecutive_replies: 2,
+            last_reply_at: 100,
+            next_wake_at: 9_999,
+        };
+        let ctx_retry_op = AgentWakeContext {
+            pending_items: &[retried_op],
+            pacing_records: &[pacing],
+            latest_batch: Some(&failed_batch),
+            now_epoch_secs: 500,
+            ..ctx_unlimited
+        };
+        assert!(matches!(WakeEvaluator::evaluate(&ctx_retry_op), WakeDecision::Wake(_)));
         assert!(ActionStatus::parse("queued").is_err());
 
         assert_eq!(PeerRole::parse_lossy("operator"), PeerRole::Operator);

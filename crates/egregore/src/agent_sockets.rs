@@ -416,4 +416,78 @@ mod tests {
         assert_eq!(granted, [true, false, false]);
         drop(fs::remove_dir_all(&dir));
     }
+
+    #[tokio::test]
+    async fn sync_persistent_sockets_mints_board_and_attenuated_swarm_sockets_for_granted_agents() {
+        // Setup
+        let dir = temp_socket_dir("persistent-sync");
+        let board_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.sock"))) };
+        let swarm_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.swarm.sock"))) };
+        let cfg = DaemonConfig::parse(
+            "[persistent_agents.herald]\nswarm_grants = [\"observe\"]\n[persistent_agents.silent]\n",
+        )
+        .expect("cfg");
+        let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
+        let machine = Live::new(cfg);
+        let services = AgentServices {
+            store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
+            desks: Arc::new(IssueDesks::new(
+                PathBuf::from("egregore.db"),
+                machine.clone(),
+                Arc::new(|| Ok(Vec::new())),
+                Arc::new(log),
+            )),
+            config: machine,
+        };
+        let swarm = egregore_swarm_server::SwarmHandle {
+            state: egregore_swarm_core::InMemorySwarmState::new(),
+            log_hub: Arc::new(egregore_swarm_runtime::daemon_log::LogHub::new(4)),
+            shutdown: egregore_swarm_runtime::shutdown::ShutdownSignal::detached(),
+            list_terminals: Arc::new(|| Ok(Vec::new())),
+            on_polling_change: None,
+            send_terminal: None,
+            kill_terminal: None,
+            launch_stop: Arc::new(|_| Ok(None)),
+            now_epoch_secs: Arc::new(|| 100),
+            persistent: None,
+        };
+
+        // Execute
+        let (herald_board, herald_swarm, silent_board, silent_swarm) = LocalSet::new()
+            .run_until(async {
+                let mut board_map = BTreeMap::new();
+                let mut swarm_map = BTreeMap::new();
+                super::sync_persistent_sockets(
+                    &mut board_map,
+                    &mut swarm_map,
+                    &services,
+                    &swarm,
+                    &board_path,
+                    &swarm_path,
+                    &no_failures,
+                )
+                .await;
+                let res = (
+                    dir.join("herald.sock").exists(),
+                    dir.join("herald.swarm.sock").exists(),
+                    dir.join("silent.sock").exists(),
+                    dir.join("silent.swarm.sock").exists(),
+                );
+                for (_, (_, h)) in swarm_map {
+                    h.shutdown().await;
+                }
+                for (_, s) in board_map {
+                    s.server.shutdown().await;
+                }
+                res
+            })
+            .await;
+
+        // Assert
+        assert!(herald_board);
+        assert!(herald_swarm);
+        assert!(silent_board);
+        assert!(!silent_swarm, "agent with empty swarm_grants gets no swarm socket");
+        drop(fs::remove_dir_all(&dir));
+    }
 }

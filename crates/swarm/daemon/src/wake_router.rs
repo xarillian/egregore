@@ -908,5 +908,77 @@ nighttime_slots = 1
         assert_eq!(super::retry_backoff_secs(1), 300);
         assert_eq!(super::retry_backoff_secs(2), 600);
         assert_eq!(super::utc_day_label(1_797_638_400), "2026-12-19");
+
+        // Verify expire_stale expires items older than 14 days and keeps recent ones.
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "sensor".to_owned(),
+                    dedupe_key: "ancient".to_owned(),
+                    priority: MailboxPriority::Passive,
+                    peer_id: None,
+                    peer_role: None,
+                    thread_id: None,
+                    reply_channel: None,
+                    title: "Old".to_owned(),
+                    body: "Old".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 1_000,
+                    next_eligible_at: 1_000,
+                })
+                .expect("enqueue old"),
+        );
+        let day_two = 1_797_638_400_u64 + 3_600;
+        let expired = router.expire_stale(&store, day_two).expect("expire");
+        assert_eq!(expired, 1);
+
+        // Verify warm session continuity (active_session_id passed when context < handoff_max_tokens)
+        // and daily wake counting across UTC day boundary.
+        let mut warm_spec = spec.clone();
+        warm_spec.idle_ttl_secs = 600;
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "warm-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-w".to_owned()),
+                    reply_channel: None,
+                    title: "Warm 1".to_owned(),
+                    body: "First".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: day_two,
+                    next_eligible_at: day_two,
+                })
+                .expect("enqueue warm 1"),
+        );
+        drop(router.route_agent(&store, &warm_spec, &state, &mut exec, None, day_two).expect("warm 1"));
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "warm-2".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-w".to_owned()),
+                    reply_channel: None,
+                    title: "Warm 2".to_owned(),
+                    body: "Second".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: day_two + 60,
+                    next_eligible_at: day_two + 60,
+                })
+                .expect("enqueue warm 2"),
+        );
+        drop(router.route_agent(&store, &warm_spec, &state, &mut exec, None, day_two + 60).expect("warm 2"));
+        assert_eq!(exec.seen_sessions.last().and_then(|s| s.as_deref()), Some("sess-1"));
+        let usage = super::load_budget_usage(&store, "herald", 0, day_two + 120).expect("budget usage");
+        assert_eq!(usage.wakes_today, 2, "only wakes since UTC midnight count toward wakes_today");
     }
 }

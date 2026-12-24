@@ -868,4 +868,53 @@ mod tests {
         // Assert
         assert!(waited.is_err());
     }
+
+    #[test]
+    fn emit_persistent_outcome_publishes_refusals_and_dispatches_but_skips_settling_holds() {
+        // Setup
+        use crate::interface::FaceLog;
+        use egregore_contracts::LogTone;
+        use egregore_swarm_daemon::RouteOutcome;
+        use egregore_swarm_runtime::daemon_log::LogHub;
+        use std::io;
+        use std::sync::Arc;
+
+        let hub = Arc::new(LogHub::new(16));
+        let log = FaceLog::Interface(
+            egregore_swarm_runtime::daemon_log::StructuredLogWriter::console_only(io::sink())
+                .with_hub(Arc::clone(&hub)),
+        );
+
+        // Execute
+        super::emit_persistent_outcome(
+            &log,
+            "herald",
+            &RouteOutcome::Held { reason: egregore_swarm_core::HoldReason::Settling, retry_at: 200 },
+            100,
+        );
+        super::emit_persistent_outcome(
+            &log,
+            "herald",
+            &RouteOutcome::Held { reason: egregore_swarm_core::HoldReason::HarnessCooling, retry_at: 300 },
+            101,
+        );
+        super::emit_persistent_outcome(
+            &log,
+            "herald",
+            &RouteOutcome::Dispatched {
+                batch_id: "batch-1".to_owned(),
+                trigger: egregore_swarm_core::TriggerKind::Mailbox,
+                outcome: egregore_swarm_core::BatchOutcome::Completed,
+            },
+            102,
+        );
+        let records = hub.recent_after(0, 10);
+
+        // Assert
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].verb, "agent-held");
+        assert_eq!(records[0].tone, LogTone::Warning);
+        assert_eq!(records[1].verb, "agent-wake");
+        assert_eq!(records[1].tone, LogTone::Quiet);
+    }
 }

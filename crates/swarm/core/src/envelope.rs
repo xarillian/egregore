@@ -286,6 +286,7 @@ mod tests {
         // Assert
         assert!(rendered.contains("[egregore-wake]"), "{rendered}");
         assert!(rendered.contains("agent: aeon"), "{rendered}");
+        assert!(rendered.contains("now: 2026-12-19T"), "{rendered}");
         assert!(rendered.contains("trigger: mailbox (2 waking, 1 passive, 1 muted, 0 paced)"), "{rendered}");
         assert!(
             rendered.contains("previous_batch: 2 items (1 answered, 1 declined, 0 abstained, 0 untouched)"),
