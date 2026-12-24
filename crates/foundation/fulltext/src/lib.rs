@@ -27,7 +27,8 @@ const MATCH_NOTHING: &str = "\"\"";
 /// `issue-352` matches the phrase `issue 352`. FTS5 has no standalone negation. A side of an `or` that
 /// only excludes terms is dropped, and input with no included term matches nothing.
 pub fn websearch(input: &str) -> String {
-    let tokens = tokens(input);
+    // Split words at a NUL, where SQLite would end the query.
+    let tokens = tokens(&input.replace('\0', " "));
     let clauses: Vec<String> = tokens.split(|token| matches!(token, Token::Or)).filter_map(clause).collect();
     if clauses.is_empty() {
         return MATCH_NOTHING.to_owned();
@@ -82,7 +83,9 @@ enum Reach {
     Prefix,
 }
 
-/// Renders one alternative as `("a" AND "b" NOT "c")`, or nothing when it includes no term.
+/// Renders one alternative as `("a" AND "b" NOT ("c" OR "d"))`, or nothing when it includes no term.
+///
+/// A `NOT` for each excluded term would nest one level deeper each time, and FTS5 refuses an expression deeper than 256.
 fn clause(tokens: &[Token]) -> Option<String> {
     let terms: Vec<&Term> = tokens.iter().filter_map(Token::term).collect();
     let included: Vec<String> =
@@ -90,12 +93,13 @@ fn clause(tokens: &[Token]) -> Option<String> {
     if included.is_empty() {
         return None;
     }
-    let excluded: String = terms
-        .iter()
-        .filter(|term| term.sense == Sense::Exclude)
-        .map(|term| format!(" NOT {}", term.to_fts5()))
-        .collect();
-    Some(format!("({}{excluded})", included.join(" AND ")))
+    let excluded: Vec<String> =
+        terms.iter().filter(|term| term.sense == Sense::Exclude).map(|term| term.to_fts5()).collect();
+    let included = included.join(" AND ");
+    if excluded.is_empty() {
+        return Some(format!("({included})"));
+    }
+    Some(format!("({included} NOT ({}))", excluded.join(" OR ")))
 }
 
 /// Splits `input` into terms and `or` operators.

@@ -710,3 +710,88 @@ test inner ... ok
         assert_eq!(other, [false; 4]);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::filter_shell_output;
+
+    /// A line of cargo output: progress, a passing test, a diagnostic's lines, or plain text.
+    fn cargo_line() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "[a-z]{1,6}".prop_map(|name| format!("   Compiling {name} v0.1.0")),
+            "[a-z]{1,6}".prop_map(|name| format!("test {name} ... ok")),
+            "[a-c]".prop_map(|name| format!("warning: unused {name}")),
+            "[a-c]".prop_map(|name| format!("error[E0308]: mismatched {name}")),
+            "[a-c]".prop_map(|name| format!(" --> src/{name}.rs:1:1")),
+            "[a-z ]{0,12}",
+        ]
+    }
+
+    fn cargo_output() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec(cargo_line(), 1..20)
+    }
+
+    fn is_note(line: &str) -> bool {
+        line.starts_with("(repeat of an earlier diagnostic: ") || line.starts_with("(this diagnostic occurred ")
+    }
+
+    fn filtered_text(output: &str) -> String {
+        filter_shell_output(output).map_or_else(|| output.to_owned(), |filtered| filtered.text().to_owned())
+    }
+
+    proptest! {
+        #[test]
+        fn a_failing_tests_captured_output_survives_word_for_word(
+            before in cargo_output(),
+            captured in cargo_output(),
+            after in cargo_output(),
+        ) {
+            // Setup
+            let captured = format!("---- broken stdout ----\n{}\nfailures:", captured.join("\n"));
+            let output = format!("{}\n{captured}\n{}", before.join("\n"), after.join("\n"));
+
+            // Execute
+            let shown = filtered_text(&output);
+
+            // Assert
+            prop_assert!(shown.contains(&captured), "{shown}");
+        }
+
+        #[test]
+        fn every_distinct_diagnostic_is_still_shown(output in cargo_output()) {
+            // Execute
+            let shown = filtered_text(&output.join("\n"));
+
+            // Assert
+            let shown: Vec<&str> = shown.split('\n').collect();
+            for line in output.iter().filter(|line| line.starts_with("warning: ") || line.starts_with("error[")) {
+                prop_assert!(shown.contains(&line.as_str()), "{line} is missing from {shown:?}");
+            }
+        }
+
+        #[test]
+        fn the_filter_counts_every_line_it_removes(output in cargo_output()) {
+            // Setup
+            let text = format!("start\n{}", output.join("\n"));
+
+            // Execute
+            let shown = filtered_text(&text);
+            let removed = filter_shell_output(&text).map_or(0, |filtered| filtered.removed_lines());
+
+            // Assert
+            let kept = shown.split('\n').filter(|line| !is_note(line)).count();
+            prop_assert_eq!(kept + removed, output.len() + 1, "{}", shown);
+        }
+
+        #[test]
+        fn no_escape_character_reaches_the_agent(output in "([a-z\\n\\r]|\\x1b|\\[|\\]|;|[0-9]|\\x07|\\\\){0,40}") {
+            // Execute
+            let shown = filtered_text(&output);
+
+            // Assert
+            prop_assert!(!shown.contains('\x1b'), "{shown:?}");
+        }
+    }
+}

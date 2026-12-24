@@ -1,0 +1,19 @@
+   Compiling egregore v0.1.0
+[1m[33mwarning[0m: unused variable
+ --> src/lib.rs:1:1
+
+warning: unused variable
+ --> src/lib.rs:1:1
+
+test passes ... ok
+test broken ... FAILED
+
+failures:
+
+---- broken stdout ----
+panicked
+
+failures:
+    broken
+
+test result: FAILED. 1 passed; 1 failed

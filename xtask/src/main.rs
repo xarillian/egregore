@@ -56,6 +56,17 @@ enum Command {
         #[arg(value_parser = absolute_path())]
         results_dir: PathBuf,
     },
+    /// Fuzz one target until it fails or the time runs out
+    ///
+    /// Needs `cargo-fuzz` and the nightly toolchain, which `cargo xtask setup` checks for. An input that fails is
+    /// saved under `fuzz/artifacts/`.
+    Fuzz {
+        /// Name of a target in `fuzz/fuzz_targets/`, such as `shell_command`
+        target: String,
+        /// Seconds to run for
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
+        seconds: u32,
+    },
     /// Install `egregore` from this checkout, and `oneironautics` when it is already installed
     Install {
         /// Directory whose `bin/` receives the binary [default: cargo's install root]
@@ -96,6 +107,7 @@ fn dispatch(
         Command::MutantsScore { results_dir } => {
             mutants::score_weekly(runner, &results_dir, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref())
         }
+        Command::Fuzz { target, seconds } => run(runner, &fuzz_invocation(&target, seconds)),
         Command::Install { root } => install(runner, root.as_deref()),
         Command::Setup => setup::run_setup(runner, stdout),
     }
@@ -127,6 +139,12 @@ fn step_summary(variable: Option<OsString>) -> Option<PathBuf> {
 fn schemas_invocation() -> Invocation {
     Invocation::new("cargo", ["run", "--locked", "--package", "egregore-config", "--example", "generate_schemas"])
         .args(["--", "."])
+}
+
+/// Stops an input that runs for ten seconds as a hang. libFuzzer waits twenty minutes by default.
+fn fuzz_invocation(target: &str, seconds: u32) -> Invocation {
+    Invocation::new("cargo", ["+nightly", "fuzz", "run", target, "--", "-timeout=10"])
+        .arg(format!("-max_total_time={seconds}"))
 }
 
 /// Installs `egregore`, and `oneironautics` when cargo records it as installed in the same root.
@@ -284,6 +302,27 @@ mod tests {
         // Assert
         let root = here.join("tools");
         assert_eq!(runner.lines()[1], install_invocation("crates/egregore", Some(&root)).to_string());
+    }
+
+    #[test]
+    fn fuzz_runs_one_target_on_nightly_for_the_time_given_and_fails_when_it_finds_an_input() {
+        // Setup
+        let runner = FakeRunner::default().answer("cargo +nightly fuzz run diff", 77, "");
+
+        // Execute
+        let passed = xtask(&["fuzz", "shell_command", "--seconds", "300"], &runner);
+        let failed = xtask(&["fuzz", "diff"], &runner);
+
+        // Assert
+        assert_eq!(passed, Ok(()));
+        assert!(failed.expect_err("diff fails").contains("exited with 77"));
+        assert_eq!(
+            runner.lines(),
+            [
+                "cargo +nightly fuzz run shell_command -- -timeout=10 -max_total_time=300",
+                "cargo +nightly fuzz run diff -- -timeout=10 -max_total_time=60",
+            ]
+        );
     }
 
     #[test]

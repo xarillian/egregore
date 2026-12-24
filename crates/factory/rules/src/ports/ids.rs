@@ -191,3 +191,46 @@ mod tests {
         assert_eq!(IssueId::from_issue_branch("egregore/12-flag", TrackerKind::GitHub), None);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::IssueId;
+    use crate::config::TrackerKind;
+
+    fn issue() -> impl Strategy<Value = (TrackerKind, IssueId)> {
+        prop_oneof![
+            any::<u64>().prop_map(|number| (TrackerKind::GitHub, IssueId::GitHub(number))),
+            any::<u64>().prop_map(|number| (TrackerKind::GitLab, IssueId::GitLab(number))),
+            any::<u64>().prop_map(|number| (TrackerKind::Forgejo, IssueId::Forgejo(number))),
+            "[A-Z][A-Z0-9]{0,5}-[0-9]{1,6}".prop_map(|key| (TrackerKind::Linear, IssueId::Linear(key))),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn an_issue_reads_back_from_its_display_form_in_any_case((tracker, issue) in issue()) {
+            // Setup
+            let shown = issue.to_string();
+
+            // Execute
+            let parsed = IssueId::parse_for_tracker(&shown, tracker).expect("display form");
+            let from_lowercase = IssueId::parse_for_tracker(&shown.to_lowercase(), tracker).expect("lowercase form");
+
+            // Assert
+            prop_assert_eq!(&parsed, &issue);
+            prop_assert_eq!(from_lowercase, issue);
+        }
+
+        #[test]
+        fn a_numbered_issue_reads_back_from_its_daemon_branch((tracker, issue) in issue()) {
+            // Execute
+            let read = IssueId::from_issue_branch(&issue.issue_branch(), tracker);
+
+            // Assert
+            let expected = (tracker != TrackerKind::Linear).then_some(issue);
+            prop_assert_eq!(read, expected);
+        }
+    }
+}

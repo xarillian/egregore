@@ -21,7 +21,7 @@ The hook checks these in order and stops at the first that matches.
 5. **A secret in a sent file** (the `betterleaks` rule id). A forge-writing command may send a file and `betterleaks` finds a secret in it. Paths resolve against the agent's working directory. A named file the guard cannot read is refused, since the shell may find it where the guard does not. A mentioned argument that names no readable file is passed over. Files are read as bytes, so binary uploads are scanned too.
 6. **No scanner** (`no-secret-scanner`). `betterleaks` is not installed, so rules 4 and 5 cannot run. A forge-writing command is refused with the install message. Any other call runs, so an agent on a machine without `betterleaks` can still work. `egregore diagnose` fails its `secret-scanner` check with the same message.
 
-A command the guard cannot read, such as one with an unclosed quote or substitution, is refused as `unreadable-command`. The shell would reject it too.
+A command the guard cannot read, such as one with an unclosed quote or substitution, is refused as `unreadable-command`. So is a command that nests subshells, substitutions, or scripts more than 64 deep, since reading it could overflow the stack, and a harness runs a command whose hook crashed.
 
 The scan uses the arguments the memory log's [[Secret masking]] uses, from the shared `egregore-betterleaks` crate, so both find the same secrets.
 

@@ -309,3 +309,65 @@ AC88.
         assert!(linear_report.decided_items.is_empty());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{SPEC_FILE_SLUG_CHARS, check_spec_alignment, is_spec_file_of, spec_file_name};
+    use crate::ports::IssueId;
+
+    fn date() -> impl Strategy<Value = String> {
+        (2020_u16..2100, 1_u8..=12, 1_u8..=28).prop_map(|(year, month, day)| format!("{year}-{month:02}-{day:02}"))
+    }
+
+    proptest! {
+        #[test]
+        fn a_spec_file_belongs_to_its_own_issue_and_no_other(
+            date in date(),
+            number in any::<u64>(),
+            other in any::<u64>(),
+            title in any::<String>(),
+        ) {
+            // Setup
+            let issue = IssueId::GitHub(number);
+
+            // Execute
+            let name = spec_file_name(&date, &issue, &title);
+
+            // Assert
+            prop_assert!(is_spec_file_of(&name, &issue), "{name}");
+            prop_assert_eq!(is_spec_file_of(&name, &IssueId::GitHub(other)), number == other, "{}", name);
+        }
+
+        #[test]
+        fn any_title_makes_a_short_file_name_safe_in_a_path(title in any::<String>()) {
+            // Setup
+            let untitled = spec_file_name("2026-12-10", &IssueId::GitHub(1), "");
+
+            // Execute
+            let name = spec_file_name("2026-12-10", &IssueId::GitHub(1), &title);
+
+            // Assert
+            prop_assert!(name.len() <= untitled.len() + 1 + SPEC_FILE_SLUG_CHARS, "{name}");
+            prop_assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b)), "{name}");
+        }
+
+        #[test]
+        fn the_missing_criteria_are_exactly_those_the_spec_leaves_out(
+            criteria in prop::collection::btree_map("AC[1-9][0-9]?[a-c]?", any::<bool>(), 0..8),
+        ) {
+            // Setup
+            let body: String = criteria.keys().map(|id| format!("{id}. Do it.\n")).collect();
+            let named = |named: bool| criteria.iter().filter(move |(_, in_spec)| **in_spec == named).map(|(id, _)| id.clone());
+            let spec = named(true).collect::<Vec<_>>().join(", ");
+
+            // Execute
+            let report = check_spec_alignment(&body, &spec);
+
+            // Assert
+            prop_assert_eq!(report.acceptance_criteria, criteria.keys().cloned().collect::<Vec<_>>());
+            prop_assert_eq!(report.missing_criteria, named(false).collect::<Vec<_>>());
+        }
+    }
+}

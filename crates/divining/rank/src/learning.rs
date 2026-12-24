@@ -89,7 +89,8 @@ struct Draft {
 }
 
 impl Draft {
-    /// Multiplies one weight by `factor` within `range`, unless that moves it by less than `smallest`.
+    /// Multiplies one weight by `factor`, stopping at the end of `range` it moves toward, unless that moves it by less
+    /// than `smallest`. A weight already past that end stays where the operator set it.
     fn scale(
         &mut self,
         name: &str,
@@ -100,7 +101,8 @@ impl Draft {
     ) {
         let slot = weight(&mut self.weights);
         let before = *slot;
-        let after = ((before * factor).clamp(*range.start(), *range.end()) * 100.0).round() / 100.0;
+        let limited = (before * factor).clamp(range.start().min(before), range.end().max(before));
+        let after = (limited * 100.0).round() / 100.0;
         if (after - before).abs() >= smallest {
             *slot = after;
             self.changes.push(format!("{name} {before:.2}->{after:.2}"));
@@ -527,5 +529,99 @@ mod tests {
 
         // Assert
         assert!(learned.contains("recency_half_life_secs 21600.00->23760.00"), "{learned}");
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+    use egregore_contracts::ids::{BoardId, Seq};
+    use egregore_divining_domain::{AuthorRole, ThreadStatus};
+
+    const POSTED: u64 = 1_000_000;
+
+    fn thread(id: &str, urgency: Urgency) -> (ThreadId, ThreadSummary) {
+        let id = ThreadId::parse(id).expect("thread ID");
+        let summary = ThreadSummary {
+            id: id.clone(),
+            board_id: BoardId::parse("board").expect("board ID"),
+            author_id: format!("{id}-author"),
+            author_role: AuthorRole::Servitor,
+            title: "Title".to_owned(),
+            body: String::new(),
+            status: ThreadStatus::Open,
+            urgency,
+            parent_ref: None,
+            created_at: POSTED,
+            updated_at: POSTED,
+            last_activity_at: POSTED,
+            reply_count: 0,
+            unresolved_attachments: 0,
+            tags: Vec::new(),
+        };
+        (id, summary)
+    }
+
+    fn threads() -> BTreeMap<ThreadId, ThreadSummary> {
+        BTreeMap::from([thread("urgent", Urgency::Urgent), thread("normal", Urgency::Normal)])
+    }
+
+    fn event(thread: &'static str, kind: EngagementKind, delay: u64) -> EngagementEvent {
+        EngagementEvent {
+            seq: Seq::new(1),
+            kind,
+            thread_id: Some(ThreadId::parse(thread).expect("thread ID")),
+            board_id: None,
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at: POSTED + delay,
+        }
+    }
+
+    fn events() -> impl Strategy<Value = Vec<EngagementEvent>> {
+        let kind = prop::sample::select(vec![
+            EngagementKind::ThreadOpened,
+            EngagementKind::ReplySent,
+            EngagementKind::ReactionSet,
+            EngagementKind::ScrollSkip,
+            EngagementKind::ThreadDismissed,
+            EngagementKind::ThreadSnoozed,
+        ]);
+        let event = (prop::sample::select(vec!["urgent", "normal"]), kind, 0_u64..20_000)
+            .prop_map(|(thread, kind, delay)| event(thread, kind, delay));
+        prop::collection::vec(event, 0..20)
+    }
+
+    proptest! {
+        #[test]
+        fn the_order_events_are_read_in_never_changes_what_is_learned(
+            (events, shuffled) in events().prop_flat_map(|events| (Just(events.clone()), Just(events).prop_shuffle())),
+        ) {
+            // Setup
+            let current = RankWeights::default();
+
+            // Execute
+            let learned = learn_weights(&current, &events, &threads()).expect("learn");
+            let reordered = learn_weights(&current, &shuffled, &threads()).expect("learn");
+
+            // Assert
+            prop_assert_eq!(learned, reordered);
+        }
+
+        #[test]
+        fn answering_urgent_threads_never_lowers_the_weight_of_urgency(urgency_urgent in 0.0..400.0_f64, answers in 5_usize..12) {
+            // Setup
+            let current = RankWeights { urgency_urgent, ..RankWeights::default() };
+            let events = vec![event("urgent", EngagementKind::ReplySent, 60); answers];
+
+            // Execute
+            let learned = learn_weights(&current, &events, &threads()).expect("learn");
+
+            // Assert
+            let after = learned.map_or(urgency_urgent, |learned| learned.weights.urgency_urgent);
+            prop_assert!(after >= urgency_urgent, "{urgency_urgent} fell to {after}");
+        }
     }
 }

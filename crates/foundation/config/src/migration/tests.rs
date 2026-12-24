@@ -892,3 +892,44 @@ fn migrating_refuses_conflicting_demiurge_and_aeon_tables() {
     assert!(top_err.contains("both [demiurge] and [aeon]"), "{top_err}");
     assert!(agents_err.contains("both [agents.demiurge] and [agents.aeon]"), "{agents_err}");
 }
+
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{ConfigFile, DaemonConfig, migrate};
+
+    /// Any combination of retired top-level keys and tables, each in the form an old machine config wrote it.
+    fn old_machine_config() -> impl Strategy<Value = String> {
+        let keys = prop::sample::subsequence(
+            vec!["poll_interval_secs = 300\n", "digest_hour = 7\n", "worktree_base_dir = \"/w\"\n"],
+            0..=3,
+        );
+        let tables = prop::sample::subsequence(
+            vec![
+                "[[projects]]\nrepo = \"a/b\"\npath = \"/r\"\n",
+                "[[projects]]\nrepo = \"a/c\"\npath = \"/s\"\n",
+                "[[strata]]\nmodel = \"llama.cpp/q\"\nserve = [\"s\"]\n",
+                "[[routing]]\nharness = \"claude\"\n",
+                "[notify.discord]\nuser_id = \"1\"\n",
+                "[demiurge]\nharness = \"claude\"\n",
+            ],
+            0..=6,
+        );
+        let harness = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+        (keys, tables).prop_map(move |(keys, tables)| format!("{}{harness}{}", keys.concat(), tables.concat()))
+    }
+
+    proptest! {
+        #[test]
+        fn any_mix_of_retired_settings_migrates_once_to_a_config_that_loads(old in old_machine_config()) {
+            // Execute
+            let first = migrate(ConfigFile::Machine, &old).expect("first migration");
+            let second = migrate(ConfigFile::Machine, &first.text).expect("second migration");
+
+            // Assert
+            prop_assert!(DaemonConfig::parse(&first.text).is_ok(), "{}", first.text);
+            prop_assert_eq!(&second.text, &first.text);
+            prop_assert!(second.changes.is_empty(), "{:?}", second.changes);
+        }
+    }
+}

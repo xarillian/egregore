@@ -21,13 +21,25 @@ The Cargo workspace contains 31 crates, and eight subsystems hold 30 of them. Se
 | `crates/interface/` (1) | `egregore-interface` | Ratatui terminal interface consuming `crates/foundation/style` and Cap'n Proto capabilities (`FeedViewer`, `LogStream`, `SwarmObserver`, `DaemonControl`, `GraphViewer`). See [[Daemon interface]]. |
 | `crates/egregore/`, `crates/integration/` (2) | `egregore`, `integration` | Thin CLI binary wiring subsystems, RPC host (`DaemonRpcHost`), and hooks, plus walking-skeleton integration tests. |
 
-The remaining crate, `xtask/`, sits outside the subsystems and holds the development commands.
+Two crates sit outside the subsystems. `xtask/` holds the development commands. `fuzz/` holds the fuzz targets and is not a workspace member, because `cargo fuzz` needs nightly and the workspace's checks run on the pinned stable toolchain.
 
 ## Development commands
 
 `cargo xtask` is the one place for commands that work on this repository. The `egregore` binary holds only the commands that people running the factory use. `.cargo/config.toml` defines the alias, and `cargo xtask help` lists every command.
 
 `cargo xtask check` runs `fmt`, `clippy`, `doc`, `crate-boundaries`, `test`, and `scorer`. It continues past a failed check and ends with the names of the checks that failed. The project's `verify_cmd` is `["cargo", "xtask", "check"]`, so the `stop` hook and CI run the same list. `cargo xtask <name>` runs one check alone. `cargo xtask` without a command prints the help and exits with failure.
+
+## Fuzz targets
+
+Each file in `fuzz/fuzz_targets/` is a `cargo fuzz` target for functions that parse text Egregore does not control, such as issue bodies, diffs, shell commands, and config files. A target fails on a panic, on an input that takes longer than ten seconds, and on a broken invariant, such as an `attribution_lines` result that is not part of its input.
+
+```sh
+cargo xtask fuzz shell_command --seconds 300
+```
+
+`cargo xtask setup` names the install commands for `cargo-fuzz` and nightly when they are missing. `.github/workflows/fuzz.yml` fuzzes every target for an hour each week, when the weekly mutation run starts, and uploads an input that fails.
+
+A run saves an input that fails under `fuzz/artifacts/<target>/`. When you fix what it found, add the input to `fuzz/corpus/<target>/` under a name with an extension. Git ignores the inputs without one, which are those that runs add. A seed never holds a real secret, token, or private path.
 
 ## Dependency DAG and enforcement
 

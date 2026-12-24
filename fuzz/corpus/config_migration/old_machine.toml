@@ -1,0 +1,24 @@
+poll_interval_secs = 300
+digest_hour = 6
+
+[[projects]]
+repo = "owner/name"
+path = "/srv/name"
+max_concurrent = 2
+
+[[harnesses]]
+name = "claude"
+daytime_slots = 2
+nighttime_slots = 3
+default_model = "opus"
+
+[[routing]]
+issue_type = "Docs"
+harness = "claude"
+
+[demiurge]
+harness = "claude"
+effort = "low"
+
+[demiurge.models]
+claude = ["opus"]

@@ -176,8 +176,8 @@ pub fn check_shell_command(command: &str, project_forge_host: Option<&str>) -> S
         Ok(script) => script,
         Err(err) => {
             return ShellVerdict::Refuse(format!(
-                "{REFUSED} (unreadable-command): could not read this command because {err}. The shell would reject \
-                 it too. Fix it and try again."
+                "{REFUSED} (unreadable-command): could not read this command because {err}. Fix it and try \
+                 again."
             ));
         }
     };
@@ -354,6 +354,39 @@ mod tests {
             other @ (HookVerdict::Allow | HookVerdict::AllowWithNotice(_)) => {
                 panic!("expected a refusal, got {other:?}")
             }
+        }
+    }
+
+    #[test]
+    fn a_long_command_whose_parts_are_not_nested_is_not_refused() {
+        // Setup
+        let command = "(cd crates && echo \"$(date)\"); ".repeat(500);
+
+        // Execute
+        let verdict = check_shell_command(&command, None);
+
+        // Assert
+        assert!(matches!(verdict, ShellVerdict::Scan { .. }), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_command_nested_too_deeply_to_read_is_refused_instead_of_crashing_the_guard() {
+        // Setup
+        let depth = 100_000;
+        let commands = [
+            format!("{}gh auth token{}", "(".repeat(depth), ")".repeat(depth)),
+            format!("echo {}gh auth token{}", "$(".repeat(depth), ")".repeat(depth)),
+            format!("echo {}gh auth token{}", "\"$(".repeat(depth), ")\"".repeat(depth)),
+            format!("cat {}gh auth token{}", "<(".repeat(depth), ")".repeat(depth)),
+            format!("{}gh auth token", "eval ".repeat(depth)),
+        ];
+
+        for command in commands {
+            // Execute
+            let verdict = check_shell_command(&command, None);
+
+            // Assert
+            assert!(matches!(verdict, ShellVerdict::Refuse(reason) if reason.contains("too deeply")));
         }
     }
 
@@ -621,5 +654,101 @@ mod tests {
 
         assert!(matches!(run_secrets(&call, host, &MarkerScanner, files(&[])), HookVerdict::Refuse(_)));
         assert_eq!(run_secrets(&call, None, &MarkerScanner, files(&[])), HookVerdict::Allow);
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{ShellVerdict, check_shell_command};
+    use crate::shell_quote;
+
+    /// A command that prints a credential.
+    fn credential_command() -> impl Strategy<Value = String> {
+        prop::sample::select(vec![
+            "egregore token",
+            "gh auth token",
+            "gh auth status --show-token",
+            "git credential fill",
+            "op read op://vault/item",
+            "bw get password forge",
+            "security find-generic-password -w",
+        ])
+        .prop_map(str::to_owned)
+    }
+
+    /// A shell construct that still runs the command inside it.
+    #[derive(Debug, Clone, Copy)]
+    enum Nesting {
+        Substitution,
+        Backticks,
+        Subshell,
+        ShellCommand,
+        Eval,
+        Pipeline,
+        Condition,
+        Heredoc,
+    }
+
+    impl Nesting {
+        fn around(self, command: &str) -> String {
+            match self {
+                Self::Substitution => format!("echo \"$( {command} )\""),
+                Self::Backticks => {
+                    let escaped = command.replace('\\', r"\\").replace('$', r"\$").replace('`', r"\`");
+                    format!("echo `{escaped}`")
+                }
+                Self::Subshell => format!("( {command} )"),
+                Self::ShellCommand => format!("env -u HOME timeout 5 bash -lc {}", shell_quote(command)),
+                Self::Eval => format!("eval {}", shell_quote(command)),
+                Self::Pipeline => format!("true && {command} | cat"),
+                Self::Condition => format!("if {command}\nthen :; fi"),
+                Self::Heredoc => format!("bash <<'EOF{0}'\n{command}\nEOF{0}\n", command.len()),
+            }
+        }
+    }
+
+    fn nestings() -> impl Strategy<Value = Vec<Nesting>> {
+        let nesting = prop::sample::select(vec![
+            Nesting::Substitution,
+            Nesting::Backticks,
+            Nesting::Subshell,
+            Nesting::ShellCommand,
+            Nesting::Eval,
+            Nesting::Pipeline,
+            Nesting::Condition,
+            Nesting::Heredoc,
+        ]);
+        prop::collection::vec(nesting, 0..5)
+    }
+
+    proptest! {
+        #[test]
+        fn a_credential_command_is_refused_however_it_is_nested(
+            credential in credential_command(),
+            nestings in nestings(),
+        ) {
+            // Setup
+            let command = nestings.iter().fold(credential, |command, nesting| nesting.around(&command));
+
+            // Execute
+            let verdict = check_shell_command(&command, None);
+
+            // Assert
+            prop_assert!(matches!(verdict, ShellVerdict::Refuse(_)), "{command}\n{verdict:?}");
+        }
+
+        #[test]
+        fn a_quoted_mention_of_a_credential_command_is_not_refused(credential in credential_command()) {
+            // Setup
+            let command = format!("rg {} docs", shell_quote(&credential));
+
+            // Execute
+            let verdict = check_shell_command(&command, None);
+
+            // Assert
+            prop_assert!(matches!(verdict, ShellVerdict::Scan { .. }), "{verdict:?}");
+        }
     }
 }

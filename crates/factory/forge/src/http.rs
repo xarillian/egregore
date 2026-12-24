@@ -421,3 +421,47 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{encode_path_segment, read_all_pages};
+
+    /// Decodes a percent-encoded segment, as the forge does.
+    fn decode(encoded: &str) -> Vec<u8> {
+        let mut pieces = encoded.split('%');
+        let first = pieces.next().unwrap_or_default().as_bytes().to_vec();
+        pieces.fold(first, |mut decoded, piece| {
+            let (hex, rest) = piece.split_at(2);
+            decoded.push(u8::from_str_radix(hex, 16).expect("two hex digits"));
+            decoded.extend_from_slice(rest.as_bytes());
+            decoded
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn an_encoded_segment_decodes_to_its_text_and_never_leaves_its_segment(segment in any::<String>()) {
+            // Execute
+            let encoded = encode_path_segment(&segment);
+
+            // Assert
+            prop_assert!(!encoded.contains(['/', '?', '#', '&', ' ']), "{encoded}");
+            prop_assert_eq!(decode(&encoded), segment.into_bytes());
+        }
+
+        #[test]
+        fn a_listing_of_any_length_is_read_to_its_end(length in 0_usize..40, page_size in 1_usize..10) {
+            // Setup
+            let items: Vec<usize> = (0..length).collect();
+            let mut pages = items.chunks(page_size);
+
+            // Execute
+            let read = read_all_pages("/issues", "per_page", page_size, |_| Ok(pages.next().unwrap_or_default().to_vec()));
+
+            // Assert
+            prop_assert_eq!(read.expect("listing"), items);
+        }
+    }
+}
