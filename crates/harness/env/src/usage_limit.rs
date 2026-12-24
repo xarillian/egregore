@@ -354,3 +354,67 @@ mod tests {
         assert!(!looks_rate_limited("terminal t7 did not start"));
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{TimeZone, usage_limit_on_screen};
+
+    const DAY_SECS: u64 = 86_400;
+
+    fn resets_at(notice: &str, rested_at: u64) -> Option<u64> {
+        usage_limit_on_screen(notice, rested_at, &TimeZone::UTC).and_then(|limit| limit.resets_at)
+    }
+
+    proptest! {
+        #[test]
+        fn a_clock_notice_resets_at_that_time_within_a_day_after_the_rest(
+            rested_at in 0..4_000_000_000_u64,
+            hour in 0..24_u64,
+            minute in 0..60_u64,
+        ) {
+            // Setup
+            let notice = format!("You've hit your limit · resets at {hour}:{minute:02}");
+
+            // Execute
+            let reset = resets_at(&notice, rested_at).expect("reset time");
+
+            // Assert
+            prop_assert!(rested_at < reset && reset <= rested_at + DAY_SECS, "{reset}");
+            prop_assert_eq!(reset % DAY_SECS, hour * 3600 + minute * 60);
+        }
+
+        #[test]
+        fn twelve_hour_and_twenty_four_hour_clocks_agree(rested_at in 0..4_000_000_000_u64, hour in 0..24_u64) {
+            // Setup
+            let meridiem = if hour < 12 { "am" } else { "pm" };
+            let twelve_hour = (hour + 11) % 12 + 1;
+
+            // Execute
+            let short = resets_at(&format!("Usage limit reached · resets {twelve_hour}{meridiem}"), rested_at);
+            let long = resets_at(&format!("Usage limit reached · resets {hour}:00"), rested_at);
+
+            // Assert
+            prop_assert!(short.is_some());
+            prop_assert_eq!(short, long);
+        }
+
+        #[test]
+        fn a_countdown_resets_that_long_after_the_rest(
+            rested_at in 0..4_000_000_000_u64,
+            hours in 0..200_u64,
+            minutes in 0..60_u64,
+            seconds in 0..60_u64,
+        ) {
+            // Setup
+            let notice = format!("Individual quota reached. Resets in {hours}h{minutes}m{seconds}s.");
+
+            // Execute
+            let reset = resets_at(&notice, rested_at);
+
+            // Assert
+            prop_assert_eq!(reset, Some(rested_at + hours * 3600 + minutes * 60 + seconds));
+        }
+    }
+}

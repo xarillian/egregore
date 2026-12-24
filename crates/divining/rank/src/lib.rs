@@ -515,3 +515,98 @@ mod tests {
         assert_eq!(ranked[1].summary.id.as_str(), "t-a");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use egregore_divining_domain::{AuthorRole, ThreadStatus};
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const NOW: u64 = 1_000_000;
+
+    fn snapshot(index: usize) -> impl Strategy<Value = ThreadSnapshot> {
+        let urgency = prop::sample::select(vec![Urgency::Normal, Urgency::Blocking, Urgency::Urgent]);
+        let last_activity_at = prop::sample::select(vec![0, NOW - 60, NOW, NOW + 60]);
+        let flag = || any::<bool>().prop_map(FlagState::from);
+        (urgency, last_activity_at, 0_u32..4, 0_u32..4, [flag(), flag(), flag(), flag()]).prop_map(
+            move |(
+                urgency,
+                last_activity_at,
+                attachments,
+                recent_reply_count,
+                [pinned, dismissed, snoozed, mention],
+            )| {
+                let summary = ThreadSummary {
+                    id: ThreadId::parse(&format!("thread-{index}")).expect("thread ID"),
+                    board_id: BoardId::parse("board").expect("board ID"),
+                    author_id: "author".to_owned(),
+                    author_role: AuthorRole::Servitor,
+                    title: "Title".to_owned(),
+                    body: String::new(),
+                    status: ThreadStatus::Open,
+                    urgency,
+                    parent_ref: None,
+                    created_at: 0,
+                    updated_at: last_activity_at,
+                    last_activity_at,
+                    reply_count: 0,
+                    unresolved_attachments: attachments,
+                    tags: Vec::new(),
+                };
+                ThreadSnapshot { summary, recent_reply_count, pinned, dismissed, snoozed, unresolved_mention: mention }
+            },
+        )
+    }
+
+    fn board() -> impl Strategy<Value = Vec<ThreadSnapshot>> {
+        (0_usize..8).prop_flat_map(|count| (0..count).map(snapshot).collect::<Vec<_>>())
+    }
+
+    fn feed(threads: &[ThreadSnapshot]) -> Vec<RankedThread> {
+        rank(threads, &AttentionSignals::default(), &RankWeights::default(), NOW)
+    }
+
+    fn position(feed: &[RankedThread], id: &ThreadId) -> Option<usize> {
+        feed.iter().position(|ranked| ranked.summary.id == *id)
+    }
+
+    proptest! {
+        #[test]
+        fn the_feed_holds_every_thread_highest_score_first_whatever_order_they_come_in(
+            (threads, shuffled) in board().prop_flat_map(|board| (Just(board.clone()), Just(board).prop_shuffle())),
+        ) {
+            // Execute
+            let ranked = feed(&threads);
+
+            // Assert
+            prop_assert_eq!(ranked.len(), threads.len());
+            prop_assert!(ranked.is_sorted_by(|above, below| above.score >= below.score), "{ranked:?}");
+            prop_assert_eq!(ranked, feed(&shuffled));
+        }
+
+        #[test]
+        fn pinning_a_thread_never_moves_it_down_and_dismissing_it_never_moves_it_up(
+            (threads, chosen) in board()
+                .prop_filter("needs a thread", |board| !board.is_empty())
+                .prop_flat_map(|board| { let count = board.len(); (Just(board), 0..count) }),
+        ) {
+            // Setup
+            let id = threads[chosen].summary.id.clone();
+            let with = |pinned: FlagState, dismissed: FlagState| {
+                let mut threads = threads.clone();
+                threads[chosen].pinned = pinned;
+                threads[chosen].dismissed = dismissed;
+                position(&feed(&threads), &id)
+            };
+
+            // Execute
+            let plain = with(FlagState::Absent, FlagState::Absent);
+            let pinned = with(FlagState::Present, FlagState::Absent);
+            let dismissed = with(FlagState::Absent, FlagState::Present);
+
+            // Assert
+            prop_assert!(pinned <= plain && plain <= dismissed, "{pinned:?} {plain:?} {dismissed:?}");
+        }
+    }
+}

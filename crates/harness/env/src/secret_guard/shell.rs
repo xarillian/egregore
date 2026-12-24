@@ -811,3 +811,27 @@ mod tests {
         assert_eq!(command.others[0].text, "/dev/null");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::parse;
+    use crate::shell_quote;
+
+    proptest! {
+        #[test]
+        fn a_quoted_argument_reads_back_as_one_word_that_expands_nothing(argument in any::<String>()) {
+            // Setup
+            let source = format!("echo {}", shell_quote(&argument));
+
+            // Execute
+            let script = parse(&source).expect("quoted argument");
+
+            // Assert
+            let words: Vec<_> = script.commands.iter().flat_map(|command| &command.words).collect();
+            prop_assert_eq!(words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>(), ["echo", &argument]);
+            prop_assert!(words.iter().all(|word| word.expansions == 0 && word.substitutions.is_empty()), "{words:?}");
+        }
+    }
+}

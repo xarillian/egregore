@@ -216,3 +216,59 @@ pub enum GitForgeKind {
     GitLab,
     Forgejo,
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{ChangeDiff, ChangeSize, changed_lines};
+
+    /// A hunk line: a context, added, or removed line whose text may itself start with `-` or `+`.
+    fn hunk_line() -> impl Strategy<Value = (char, String)> {
+        (prop_oneof![Just(' '), Just('+'), Just('-')], "[a-z +-]{0,12}")
+    }
+
+    /// One file's section of a unified diff, with the number of lines it adds or removes.
+    fn file_section(name: &'static str) -> impl Strategy<Value = (String, usize)> {
+        (name, prop::collection::vec(hunk_line(), 0..10)).prop_map(|(name, lines)| {
+            let changed = lines.iter().filter(|(marker, _)| *marker != ' ').count();
+            let hunk: String = lines.iter().map(|(marker, text)| format!("{marker}{text}\n")).collect();
+            let section = format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1,1 +1,1 @@\n{hunk}");
+            (section, changed)
+        })
+    }
+
+    /// A diff of files whose paths match `name`, with the number of lines it adds or removes.
+    fn diff(name: &'static str) -> impl Strategy<Value = (String, usize)> {
+        prop::collection::vec(file_section(name), 0..5).prop_map(|sections| {
+            let total = sections.iter().map(|(_, changed)| changed).sum();
+            (sections.into_iter().map(|(section, _)| section).collect(), total)
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn every_added_or_removed_hunk_line_counts_once((text, expected) in diff("[a-z]{1,8}")) {
+            // Execute
+            let counted = changed_lines(&text);
+
+            // Assert
+            prop_assert_eq!(counted, expected);
+        }
+
+        #[test]
+        fn a_size_leaves_out_exactly_the_lines_of_excluded_files(
+            (kept, kept_lines) in diff("src/[a-z]{1,8}"),
+            (excluded, excluded_lines) in diff("docs/[a-z]{1,8}"),
+        ) {
+            // Setup
+            let change = ChangeDiff { authored: format!("{kept}{excluded}"), generated: Vec::new() };
+
+            // Execute
+            let size = change.size(&["docs/".to_owned()]);
+
+            // Assert
+            prop_assert_eq!(size, ChangeSize { code: kept_lines, all: kept_lines + excluded_lines });
+        }
+    }
+}

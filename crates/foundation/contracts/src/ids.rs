@@ -261,3 +261,49 @@ mod tests {
         assert_eq!(cursor.to_string(), "42");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{RepoId, ThreadId};
+
+    /// A slug with one owner segment, or several as GitLab subgroups have.
+    fn slug() -> impl Strategy<Value = String> {
+        prop::collection::vec("[A-Za-z0-9][A-Za-z0-9_-]{0,8}", 2..5).prop_map(|segments| segments.join("/"))
+    }
+
+    proptest! {
+        #[test]
+        fn every_remote_url_form_names_the_same_repository(
+            slug in slug(),
+            host in "[a-z]{1,8}\\.[a-z]{2,3}",
+            suffix in prop::sample::select(vec!["", ".git", "/", ".git/"]),
+        ) {
+            // Setup
+            let urls = [
+                format!("https://{host}/{slug}{suffix}"),
+                format!("ssh://git@{host}:22/{slug}{suffix}"),
+                format!("git@{host}:{slug}{suffix}"),
+            ];
+
+            for url in urls {
+                // Execute
+                let repo = RepoId::from_remote_url(&url).expect("remote URL");
+
+                // Assert
+                prop_assert_eq!(repo.to_string(), slug.as_str(), "{}", url);
+            }
+        }
+
+        #[test]
+        fn an_accepted_identifier_parses_back_to_itself(raw in "\\s{0,2}[!-~]{1,12}\\s{0,2}") {
+            // Execute
+            let id = ThreadId::parse(&raw).expect("identifier");
+            let again = ThreadId::parse(id.as_str()).expect("parsed identifier");
+
+            // Assert
+            prop_assert_eq!(again, id);
+        }
+    }
+}

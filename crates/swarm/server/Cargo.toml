@@ -13,5 +13,8 @@ egregore-swarm-core = { workspace = true }
 egregore-swarm-runtime = { workspace = true }
 tokio = { workspace = true }
 
+[dev-dependencies]
+proptest = { workspace = true }
+
 [lints]
 workspace = true

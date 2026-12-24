@@ -213,3 +213,86 @@ mod tests {
         assert_eq!((at_end, one_in), ((0, 2), (0, 1)));
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{Caret, Draft, lines};
+
+    #[derive(Debug, Clone, Copy)]
+    enum Key {
+        Insert(char),
+        Erase,
+        Delete,
+        Move(Caret),
+    }
+
+    fn key() -> impl Strategy<Value = Key> {
+        let caret =
+            prop::sample::select(vec![Caret::Left, Caret::Right, Caret::Up, Caret::Down, Caret::Home, Caret::End]);
+        prop_oneof![
+            4 => prop::sample::select(vec!['a', 'é', '漢', ' ', '\n']).prop_map(Key::Insert),
+            1 => Just(Key::Erase),
+            1 => Just(Key::Delete),
+            3 => caret.prop_map(Key::Move),
+        ]
+    }
+
+    fn press(draft: &mut Draft, key: Key, width: usize) {
+        match key {
+            Key::Insert(character) => draft.insert(character),
+            Key::Erase => draft.erase(),
+            Key::Delete => draft.delete(),
+            Key::Move(way) => draft.move_caret(way, width),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn rows_fit_the_width_and_join_back_into_the_text(text in "[a-zé ]{0,60}", width in 1_usize..12) {
+            // Execute
+            let rows = lines(&text, width);
+
+            // Assert
+            prop_assert!(rows.iter().all(|row| row.chars().count() <= width), "{rows:?}");
+            prop_assert_eq!(rows.concat(), text);
+        }
+
+        #[test]
+        fn the_cursor_always_sits_on_a_drawn_character(
+            keys in prop::collection::vec(key(), 0..40),
+            width in 0_usize..12,
+        ) {
+            // Setup
+            let mut draft = Draft::default();
+
+            for key in keys {
+                // Execute
+                press(&mut draft, key, width);
+                let (rows, (row, column)) = draft.rows_and_cursor(width);
+
+                // Assert
+                prop_assert!(rows.get(row).is_some_and(|text| column < text.chars().count()), "{key:?}: {draft:?}");
+            }
+        }
+
+        #[test]
+        fn erasing_undoes_typing_wherever_the_cursor_is(
+            keys in prop::collection::vec(key(), 0..20),
+            typed in any::<char>(),
+        ) {
+            // Setup
+            let mut draft = Draft::default();
+            keys.into_iter().for_each(|key| press(&mut draft, key, 8));
+            let before = draft.clone();
+
+            // Execute
+            draft.insert(typed);
+            draft.erase();
+
+            // Assert
+            prop_assert_eq!(draft, before);
+        }
+    }
+}

@@ -278,3 +278,43 @@ mod tests {
         assert_eq!(reasons, vec![HoldReason { reason: "adds panics".into(), findings: vec!["src/lib.rs:2".into()] }]);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::linked_issue_number;
+    use crate::ports::IssueId;
+
+    proptest! {
+        #[test]
+        fn a_closing_keyword_links_its_issue_from_anywhere_in_the_body(
+            before in "([a-z]{1,8}[ \\n]){0,6}",
+            keyword in prop::sample::select(vec!["Closes", "closes:", "FIXES", "Resolve", "fix"]),
+            number in any::<u64>(),
+            after in "[.,;:)]?( [a-z]{1,8}){0,6}",
+            branch in "[a-z]{1,8}/[0-9]{1,4}-[a-z]{1,8}",
+        ) {
+            // Setup
+            let body = format!("{before}{keyword} #{number}{after}");
+
+            // Execute
+            let linked = linked_issue_number(&body, &branch);
+
+            // Assert
+            prop_assert_eq!(linked, Some(number));
+        }
+
+        #[test]
+        fn a_daemon_branch_links_its_issue_when_the_body_names_none(number in any::<u64>(), body in "([a-z]{1,8} ){0,6}") {
+            // Setup
+            let branch = IssueId::GitHub(number).issue_branch();
+
+            // Execute
+            let linked = linked_issue_number(&body, &branch);
+
+            // Assert
+            prop_assert_eq!(linked, Some(number));
+        }
+    }
+}

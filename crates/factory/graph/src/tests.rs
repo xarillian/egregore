@@ -303,3 +303,74 @@ fn an_issue_whose_dependents_spread_over_later_stages_is_no_bottleneck() {
     assert_eq!(first.holds_up, ["#2"], "only #2 sits in the next stage");
     assert!(!first.is_bottleneck());
 }
+
+mod properties {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+
+    use super::{DependencyGraph, EdgeCourse, PROJECT, RelatedIssue, issue};
+
+    /// Issues that may block one another in any pattern, cycles included, in any listing order.
+    fn issues() -> impl Strategy<Value = Vec<RelatedIssue>> {
+        (1_usize..9)
+            .prop_flat_map(|count| {
+                let blockers = prop::collection::btree_set(0..count, 0..4);
+                prop::collection::vec(blockers, count)
+            })
+            .prop_map(|blocked_by| {
+                let keys: Vec<String> = (0..blocked_by.len()).map(|index| format!("#{index}")).collect();
+                let blockers = |blocked_by: &BTreeSet<usize>| -> Vec<&str> {
+                    blocked_by.iter().map(|&index| keys[index].as_str()).collect()
+                };
+                keys.iter().zip(&blocked_by).map(|(key, blocked_by)| issue(key, &blockers(blocked_by))).collect()
+            })
+    }
+
+    proptest! {
+        #[test]
+        fn arrows_point_right_unless_they_run_inside_a_cycle(issues in issues()) {
+            // Execute
+            let graph = DependencyGraph::from_relations(PROJECT, issues);
+
+            // Assert
+            for arrow in graph.arrows() {
+                let (from, to) = (&graph.boxes()[arrow.from_index], &graph.boxes()[arrow.to_index]);
+                let in_one_cycle = graph.cycles().iter().any(|keys| keys.contains(&from.key) && keys.contains(&to.key));
+                match arrow.course {
+                    EdgeCourse::Forward => prop_assert!(from.column < to.column && !in_one_cycle, "{arrow:?}"),
+                    EdgeCourse::Cycle => prop_assert!(from.column == to.column && in_one_cycle, "{arrow:?}"),
+                }
+            }
+        }
+
+        #[test]
+        fn every_issue_gets_a_cell_of_its_own(issues in issues()) {
+            // Setup
+            let count = issues.len();
+
+            // Execute
+            let graph = DependencyGraph::from_relations(PROJECT, issues);
+
+            // Assert
+            for shelf in [graph.boxes(), graph.loose()] {
+                let cells: BTreeSet<(usize, usize)> = shelf.iter().map(|node| (node.column, node.row)).collect();
+                prop_assert_eq!(cells.len(), shelf.len());
+            }
+            let keys: BTreeSet<&str> = graph.boxes().iter().chain(graph.loose()).map(|node| node.key.as_str()).collect();
+            prop_assert_eq!(keys.len(), count);
+        }
+
+        #[test]
+        fn the_order_a_tracker_lists_issues_in_never_changes_the_graph(
+            (listed, shuffled) in issues().prop_flat_map(|issues| (Just(issues.clone()), Just(issues).prop_shuffle())),
+        ) {
+            // Execute
+            let graph = DependencyGraph::from_relations(PROJECT, listed);
+            let reordered = DependencyGraph::from_relations(PROJECT, shuffled);
+
+            // Assert
+            prop_assert_eq!(graph, reordered);
+        }
+    }
+}
