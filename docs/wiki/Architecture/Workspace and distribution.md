@@ -27,7 +27,7 @@ Two crates sit outside the subsystems. `xtask/` holds the development commands. 
 
 `cargo xtask` is the one place for commands that work on this repository. The `egregore` binary holds only the commands that people running the factory use. `.cargo/config.toml` defines the alias, and `cargo xtask help` lists every command.
 
-`cargo xtask check` runs `fmt`, `clippy`, `doc`, `crate-boundaries`, `test`, and `scorer`. It continues past a failed check and ends with the names of the checks that failed. The project's `verify_cmd` is `["cargo", "xtask", "check"]`, so the `stop` hook and CI run the same list. `cargo xtask <name>` runs one check alone. `cargo xtask` without a command prints the help and exits with failure.
+`cargo xtask check` runs `fmt`, `clippy`, `doc`, `crate-boundaries`, `test`, and `scorer`. It continues past a failed check and ends with the names of the checks that failed. `test` runs under `cargo nextest`, which runs tests from different programs at the same time, and `cargo xtask setup` names the install command when it is missing. The project's `verify_cmd` is `["cargo", "xtask", "check"]`, so the `stop` hook and CI run the same list. `cargo xtask <name>` runs one check alone. `cargo xtask` without a command prints the help and exits with failure.
 
 ## Fuzz targets
 
