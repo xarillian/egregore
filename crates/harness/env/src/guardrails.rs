@@ -236,10 +236,39 @@ fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{OUTPUT_EDGE_CHARS, head_and_tail_chars};
+    use std::fs;
+    use std::process::Command;
+
+    use egregore_contracts::HookVerdict;
+
+    use super::{OUTPUT_EDGE_CHARS, WorktreeContent, head_and_tail_chars, run_stop};
 
     fn lines(text: &str) -> Vec<&str> {
         text.split('\n').collect()
+    }
+
+    #[test]
+    fn stop_skips_a_failing_command_only_while_the_worktree_holds_the_content_recorded_as_passed() {
+        // Setup
+        let repo = std::env::temp_dir().join(format!("egregore-recorded-pass-{}", std::process::id()));
+        fs::create_dir_all(&repo).expect("directory");
+        let init = Command::new("git").args(["init", "--quiet"]).current_dir(&repo).status().expect("git runs");
+        assert!(init.success());
+        fs::write(repo.join("work.txt"), "first").expect("work");
+        let stop = || run_stop(&repo, &["false".to_owned()], "main").expect("stop runs");
+
+        // Execute
+        let before_the_record = stop();
+        WorktreeContent::read(&repo).and_then(|content| content.record_pass()).expect("record");
+        let recorded = stop();
+        fs::write(repo.join("work.txt"), "second").expect("edit");
+        let after_an_edit = stop();
+        fs::remove_dir_all(&repo).expect("cleanup");
+
+        // Assert
+        assert!(matches!(before_the_record, HookVerdict::Refuse(_)), "{before_the_record:?}");
+        assert_eq!(recorded, HookVerdict::Allow);
+        assert!(matches!(after_an_edit, HookVerdict::Refuse(_)), "{after_an_edit:?}");
     }
 
     #[test]
