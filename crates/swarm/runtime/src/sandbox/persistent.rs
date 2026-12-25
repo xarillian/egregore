@@ -440,13 +440,27 @@ mod tests {
             profile: SandboxProfile::ReadOnly,
             cwd: Path::new("/srv/egregore-readonly-test"),
             overlay_source: None,
-            ..unsandboxed
+            ..unsandboxed.clone()
         };
+        let ro_tmp = ArchonRoom { profile: SandboxProfile::ReadOnly, cwd: Path::new("/tmp"), ..unsandboxed.clone() };
+        let host_home = test_host(&dir).home;
+        let ro_home = ArchonRoom { profile: SandboxProfile::ReadOnly, cwd: &host_home, ..unsandboxed };
         let ro_args = sandbox.wrap_archon(&ro_no_overlay).expect("ro");
+        let ro_tmp_args = sandbox.wrap_archon(&ro_tmp).expect("ro tmp");
+        let ro_home_args = sandbox.wrap_archon(&ro_home).expect("ro home");
         assert!(
             ro_args
                 .windows(3)
                 .any(|w| w == ["--ro-bind-try", "/srv/egregore-readonly-test", "/srv/egregore-readonly-test"])
+        );
+        assert!(
+            !ro_tmp_args.windows(3).any(|w| w == ["--ro-bind-try", "/tmp", "/tmp"]),
+            "/tmp is already a fresh tmpfs and must not be host-mounted"
+        );
+        let home_str = host_home.display().to_string();
+        assert!(
+            !ro_home_args.windows(3).any(|w| w == ["--ro-bind-try", &home_str, &home_str]),
+            "$HOME is already a fresh tmpfs and must not be host-mounted"
         );
 
         drop(fs::remove_dir_all(&dir));

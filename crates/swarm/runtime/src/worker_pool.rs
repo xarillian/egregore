@@ -889,7 +889,9 @@ mod tests {
         assert_eq!(session.as_deref(), Some("sess-fake-1"));
         assert!(blocked.is_err());
         assert_eq!(resumed.outcome, TurnOutcome::Success);
+        assert!(pool.snapshot("herald").is_some(), "warm worker stays registered before shutdown_all");
         pool.shutdown_all().await;
+        assert!(pool.snapshot("herald").is_none(), "shutdown_all removes every warm worker");
 
         drop(fs::remove_dir_all(&dir));
     }
@@ -930,6 +932,54 @@ mod tests {
         let err = out.error_text.expect("error_text");
         assert!(err.contains("Can't chdir to /missing"), "stderr detail missing from error_text: {err}");
 
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn zero_context_turn_preserves_prior_tokens_zero_cap_skips_handoff_and_rate_limit_guard_checks_text() {
+        // Setup: worker emits 12_000 tokens on turn 1, then 0 tokens + rate_limit_event with non-empty text on turn 2,
+        // then rate_limit_event with empty text on turn 3.
+        let dir = scratch("guard-and-tokens");
+        let script = dir.join("scripted-claude.sh");
+        write_executable(
+            &script,
+            r#"#!/bin/sh
+turn=0
+while IFS= read -r _line; do
+  turn=$((turn + 1))
+  if [ "$turn" -eq 1 ]; then
+    printf '{"type":"system","subtype":"init","session_id":"sess-guard"}\n'
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"first"}],"usage":{"input_tokens":12000,"output_tokens":5}}}\n'
+    printf '{"type":"result","subtype":"success","session_id":"sess-guard","result":"first","usage":{"input_tokens":12000,"output_tokens":5}}\n'
+  elif [ "$turn" -eq 2 ]; then
+    printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":999999}}\n'
+    printf '{"type":"result","subtype":"success","session_id":"sess-guard","result":"still answered"}\n'
+  else
+    printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":999999}}\n'
+    printf '{"type":"result","subtype":"success","session_id":"sess-guard","result":""}\n'
+  fi
+done
+"#,
+        )
+        .expect("write script");
+        let cfg = spawn_config("herald", &script, &dir, 600, 0);
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let turn1 = pool.run_turn(&cfg, "one", 100).await.expect("turn 1");
+        let turn2 = pool.run_turn(&cfg, "two", 110).await.expect("turn 2");
+        let turn3 = pool.run_turn(&cfg, "three", 120).await.expect("turn 3");
+
+        // Assert
+        assert_eq!(turn1.outcome, TurnOutcome::Success);
+        assert_eq!(turn1.context_tokens, 12_005);
+        assert!(turn1.handoff_captured.is_none(), "handoff_max_tokens = 0 disables proactive handoff");
+        assert_eq!(turn2.outcome, TurnOutcome::Success, "rate_limit_event with non-empty text remains Success");
+        assert_eq!(turn2.context_tokens, 12_005, "zero-token turn preserves previous context_tokens");
+        assert_eq!(turn3.outcome, TurnOutcome::RateLimited, "rate_limit_event with empty text becomes RateLimited");
+        assert_eq!(turn3.rate_limit_resets_at, Some(999_999));
+
+        pool.shutdown_all().await;
         drop(fs::remove_dir_all(&dir));
     }
 }

@@ -1220,4 +1220,136 @@ nighttime_slots = 1
         assert_eq!(exec.seen_envelopes.len(), 1);
         assert!(exec.seen_envelopes[0].contains(&format!("- [{}] check factory PR #99", alarm.id)));
     }
+
+    #[test]
+    fn mailbox_retention_handoff_rotation_and_rate_limit_reset_boundaries_hold() {
+        // Setup
+        let cfg = herald_config();
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        let mut router = WakeRouter::new("UTC");
+
+        // Enqueue one 2-day-old item (retained) and one 15-day-old item (expired).
+        let now = 20 * 86_400;
+        let two_days_ago = now - 2 * 86_400;
+        let fifteen_days_ago = now - 15 * 86_400;
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "recent".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-recent".to_owned()),
+                    reply_channel: None,
+                    title: "Recent item".to_owned(),
+                    body: "Still valid".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: two_days_ago,
+                    next_eligible_at: two_days_ago,
+                })
+                .expect("recent"),
+        );
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "stale".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-stale".to_owned()),
+                    reply_channel: None,
+                    title: "Stale item".to_owned(),
+                    body: "Should expire".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: fifteen_days_ago,
+                    next_eligible_at: fifteen_days_ago,
+                })
+                .expect("stale"),
+        );
+
+        // Give herald an existing session whose context already reached `handoff_max_tokens`, plus a handoff note.
+        store
+            .update_session(
+                "herald",
+                &egregore_swarm_store::SessionBinding {
+                    terminal_address: None,
+                    session_id: Some("sess-old".to_owned()),
+                    harness: Some("claude".to_owned()),
+                    model: Some("sonnet".to_owned()),
+                    updated_at: two_days_ago,
+                },
+            )
+            .expect("session");
+        store.set_agent_state("herald", ArchonState::WarmIdle, Some(two_days_ago), two_days_ago).expect("warm");
+        store
+            .record_turn_completion(
+                "herald",
+                &egregore_swarm_store::TurnCompletionUpdate {
+                    state: ArchonState::WarmIdle,
+                    last_context_tokens: spec.handoff_max_tokens,
+                    idle_until: Some(now + 600),
+                    turn_ended_at: two_days_ago,
+                },
+            )
+            .expect("tokens");
+        store
+            .save_handoff_note("herald", "Carry CODENAME-77 across rotation.", Some("sess-old"), two_days_ago)
+            .expect("handoff");
+
+        // Execute
+        let expired = router.expire_stale(&store, now).expect("expire");
+        let prep = router
+            .prepare_agent(&store, spec, (SlotAvailability::Open, CooldownState::Ready), Some("claude"), None, now)
+            .expect("prepare");
+        let super::PrepareOutcome::Ready(prepared) = prep else {
+            panic!("expected ready batch with recent item");
+        };
+
+        // Settle with rate_limit_resets_at == now (not strictly in the future): must use default_cooldown_end.
+        let at_boundary = WakeTurnDelivery {
+            session_id: None,
+            terminal_address: None,
+            harness: Some("pi".to_owned()),
+            model: Some("qwen".to_owned()),
+            usage: TurnUsage::default(),
+            context_tokens: 0,
+            cost_microusd: 0,
+            outcome: TurnOutcome::RateLimited,
+            error_text: Some("limited".to_owned()),
+            rate_limit_resets_at: Some(now),
+            handoff_captured: None,
+        };
+        let default_end = now + 1_800;
+        drop(
+            router
+                .settle_prepared(
+                    &store,
+                    spec,
+                    &prepared,
+                    &at_boundary,
+                    &state,
+                    super::SettleTiming { now_secs: now, default_cooldown_end: default_end },
+                )
+                .expect("settle boundary"),
+        );
+
+        // Assert
+        assert_eq!(expired, 1, "only the 15-day-old item expires while the 2-day-old item stays pending");
+        assert_eq!(prepared.plan.waking_items.len(), 1, "two-day item stays pending while 15-day item expires");
+        assert!(prepared.envelope.contains("Recent item"));
+        assert!(!prepared.envelope.contains("Stale item"));
+        assert_eq!(prepared.resumed_session_id, None, "reaching handoff_max_tokens forces a fresh session");
+        assert!(prepared.envelope.contains("Carry CODENAME-77 across rotation."));
+        assert!(
+            state.is_model_in_cooldown("pi", "qwen", now + 900).expect("cooling until default_end"),
+            "reset timestamp equal to now must fall back to default_cooldown_end"
+        );
+    }
 }

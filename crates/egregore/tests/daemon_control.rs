@@ -293,6 +293,7 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     drop(store.ensure_agent("herald", egregore_swarm_core::AgentLifecycle::OnDemand, 100).map_err(io::Error::other)?);
     let backend = Arc::new(egregore_swarm_server::SwarmStoreBackend::new(store));
     let daemon = Daemon::new();
+    daemon.log_hub.publish(record("herald completed a turn."));
     let swarm_socket = home.join(".run/egregore/swarm.sock");
     let socket_for_thread = swarm_socket.clone();
     let (stop, stopped) = oneshot::channel::<()>();
@@ -358,13 +359,22 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     let status = isolated::egregore(&home)
         .args(["archon", "status", "herald", "--ledger", &db_path.display().to_string()])
         .output()?;
+    let verify_store = egregore_swarm_store::SwarmStore::open(&db_path).map_err(io::Error::other)?;
+    let queued = verify_store.list_pending_items("herald").map_err(io::Error::other)?;
+    let first_id = queued[0].id.clone();
+    let second_id = queued[1].id.clone();
+    let answered =
+        isolated::egregore(&home).args(["archon", "answer", "--agent", "herald", &first_id, "handled"]).output()?;
+    let dismissed =
+        isolated::egregore(&home).args(["archon", "dismiss", "--agent", "herald", &second_id, "skip"]).output()?;
+    let woke = isolated::egregore(&home).args(["archon", "wake", "herald", "manual check"]).output()?;
+    let tailed = isolated::egregore(&home).args(["archon", "tail", "herald", "--limit", "5"]).output()?;
+    let briefed = isolated::egregore(&home).args(["brief", "--ledger", &db_path.display().to_string()]).output()?;
 
     // Assert
     assert!(enq.status.success(), "{}", String::from_utf8_lossy(&enq.stderr));
     assert!(String::from_utf8_lossy(&enq.stdout).contains("Queued mbx-"));
     assert!(enq_stdin.status.success(), "{}", String::from_utf8_lossy(&enq_stdin.stderr));
-    let verify_store = egregore_swarm_store::SwarmStore::open(&db_path).map_err(io::Error::other)?;
-    let queued = verify_store.list_pending_items("herald").map_err(io::Error::other)?;
     let bodies: Vec<&str> = queued.iter().map(|item| item.body.as_str()).collect();
     assert_eq!(bodies, vec!["literal body", "stdin body"]);
     assert!(mute_add.status.success(), "{}", String::from_utf8_lossy(&mute_add.stderr));
@@ -374,9 +384,25 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
     let status_out = String::from_utf8_lossy(&status.stdout);
     assert!(status_out.contains("bot-1 (noisy)"), "{status_out}");
+    assert!(answered.status.success(), "{}", String::from_utf8_lossy(&answered.stderr));
+    assert!(String::from_utf8_lossy(&answered.stdout).contains("Marked item as answered."));
+    assert!(dismissed.status.success(), "{}", String::from_utf8_lossy(&dismissed.stderr));
+    assert!(String::from_utf8_lossy(&dismissed.stdout).contains("Marked item as dismissed."));
+    assert!(verify_store.list_pending_items("herald").map_err(io::Error::other)?.is_empty());
+    assert!(woke.status.success(), "{}", String::from_utf8_lossy(&woke.stderr));
+    assert!(String::from_utf8_lossy(&woke.stdout).contains("Triggered wake for `herald`."));
+    assert!(tailed.status.success(), "{}", String::from_utf8_lossy(&tailed.stderr));
+    assert!(String::from_utf8_lossy(&tailed.stdout).contains("herald completed a turn."));
+    assert!(briefed.status.success(), "{}", String::from_utf8_lossy(&briefed.stderr));
+    let brief_out = String::from_utf8_lossy(&briefed.stdout);
+    assert!(brief_out.contains("Subject: Egregore Digest"), "{brief_out}");
+    assert!(brief_out.contains("herald"), "{brief_out}");
 
     stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    let attach_offline = isolated::egregore(&home).args(["archon", "attach", "herald"]).output()?;
+    assert!(!attach_offline.status.success());
+    assert!(String::from_utf8_lossy(&attach_offline.stderr).contains("No daemon is running."));
     drop(fs::remove_dir_all(&home));
     Ok(())
 }

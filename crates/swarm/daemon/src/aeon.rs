@@ -319,7 +319,10 @@ mod tests {
             Err(Error::Config("unused".to_owned()))
         }
         fn launch_aeon(&self, _: &AeonLaunchSpec) -> Result<LaunchOutcome> {
-            Err(Error::Config("unused".to_owned()))
+            Ok(LaunchOutcome::Launched {
+                terminal_address: "t-aeon-new".to_owned(),
+                tab: egregore_contracts::TabNaming::Named,
+            })
         }
         fn send(&self, address: &str, text: &str) -> Result<()> {
             self.sent.lock().map_err(|err| Error::Config(err.to_string()))?.push((address.to_owned(), text.to_owned()));
@@ -444,5 +447,82 @@ nighttime_slots = 1
         assert!(launched.is_none());
         assert_eq!(unavailable_reason, "all configured aeon models are cooling down");
         assert_eq!(zero_sched.next_due_at, Some(1_900));
+    }
+
+    #[test]
+    fn ensure_aeon_running_records_session_and_handles_zero_and_positive_watch_minutes() {
+        // Setup
+        let cfg_with_watch = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+[aeon]
+watch_minutes = 15
+[[role_slots]]
+role = "aeon"
+harness = "claude"
+model = "opus"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+        )
+        .expect("cfg watch");
+        let mut cfg_zero_watch = cfg_with_watch.clone();
+        cfg_zero_watch.aeon.as_mut().expect("aeon").watch_minutes = 0;
+        let store_watch = SwarmStore::open_in_memory().expect("store watch");
+        let store_zero = SwarmStore::open_in_memory().expect("store zero");
+        let runtime_state = InMemorySwarmState::new();
+        let launcher = RecordingLauncher { sent: Mutex::new(Vec::new()) };
+        let env = egregore_config::environment::AgentEnvironment::for_aeon(
+            std::path::Path::new("/tmp"),
+            &cfg_with_watch.agents,
+            [],
+        );
+        let site = super::AeonSite {
+            cwd: std::path::Path::new("/tmp"),
+            environment: &env,
+            sections: &[],
+            cli_help: "egregore --help",
+        };
+        let mut noop = |_: &super::AeonEvent<'_>| Ok(());
+
+        // Execute
+        let services_watch = AeonServices { store: &store_watch, runtime_state: &runtime_state, launcher: &launcher };
+        let addr_watch = super::ensure_aeon_running(
+            &cfg_with_watch,
+            &services_watch,
+            &[],
+            site,
+            (12, 1_000),
+            super::AeonLaunchPolicy::BestEffort,
+            &mut noop,
+        )
+        .expect("launch watch");
+        let services_zero = AeonServices { store: &store_zero, runtime_state: &runtime_state, launcher: &launcher };
+        let addr_zero = super::ensure_aeon_running(
+            &cfg_zero_watch,
+            &services_zero,
+            &[],
+            site,
+            (12, 2_000),
+            super::AeonLaunchPolicy::BestEffort,
+            &mut noop,
+        )
+        .expect("launch zero");
+
+        let agent_watch = store_watch.get_agent("aeon").expect("agent").expect("present");
+        let sched_watch = store_watch.get_schedule("aeon").expect("sched").expect("present");
+        let sched_zero = store_zero.get_schedule("aeon").expect("sched zero").expect("present");
+
+        // Assert
+        assert_eq!(addr_watch.as_ref().map(|l| l.terminal_address.as_str()), Some("t-aeon-new"));
+        assert_eq!(addr_zero.as_ref().map(|l| l.terminal_address.as_str()), Some("t-aeon-new"));
+        assert_eq!(agent_watch.state, egregore_swarm_core::ArchonState::WarmIdle);
+        assert_eq!(agent_watch.terminal_address.as_deref(), Some("t-aeon-new"));
+        assert_eq!(agent_watch.session_harness.as_deref(), Some("claude"));
+        assert_eq!(agent_watch.session_model.as_deref(), Some("opus"));
+        assert_eq!(sched_watch.next_due_at, Some(1_900));
+        assert_eq!(sched_zero.next_due_at, None, "watch_minutes = 0 disables scheduled watches");
     }
 }

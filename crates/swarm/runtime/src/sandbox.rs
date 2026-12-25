@@ -120,13 +120,21 @@ impl SandboxHost {
 /// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else
 /// `$XDG_STATE_HOME/oneironautics`, else `$HOME/.local/state/oneironautics`).
 fn resolve_memory_dir(home: &Path) -> PathBuf {
-    if let Some(db) = env::var_os("ONEIRONAUTICS_DB").filter(|v| !v.is_empty())
+    resolve_memory_dir_from(env::var_os("ONEIRONAUTICS_DB"), env::var_os("XDG_STATE_HOME"), home)
+}
+
+fn resolve_memory_dir_from(
+    oneironautics_db: Option<std::ffi::OsString>,
+    xdg_state_home: Option<std::ffi::OsString>,
+    home: &Path,
+) -> PathBuf {
+    if let Some(db) = oneironautics_db.filter(|v| !v.is_empty())
         && let Some(parent) = PathBuf::from(db).parent()
         && !parent.as_os_str().is_empty()
     {
         return parent.to_path_buf();
     }
-    env::var_os("XDG_STATE_HOME")
+    xdg_state_home
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/state"))

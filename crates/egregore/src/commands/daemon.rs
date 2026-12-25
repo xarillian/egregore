@@ -965,4 +965,59 @@ mod tests {
         assert_eq!(records[1].verb, "agent-wake");
         assert_eq!(records[1].tone, LogTone::Quiet);
     }
+
+    #[test]
+    fn strata_user_launcher_forwards_kill_and_remove_to_inner_launcher() {
+        // Setup
+        use egregore_contracts::{
+            AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalInfo,
+        };
+        use std::sync::Mutex;
+
+        struct StubLauncher {
+            killed: Mutex<Vec<String>>,
+        }
+        impl HarnessLauncher for StubLauncher {
+            fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
+                Ok(Vec::new())
+            }
+            fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+                Ok(LaunchOutcome::Launched {
+                    terminal_address: "t-1".to_owned(),
+                    tab: egregore_contracts::TabNaming::Named,
+                })
+            }
+            fn launch_aeon(&self, _spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
+                Ok(LaunchOutcome::Launched {
+                    terminal_address: "t-aeon".to_owned(),
+                    tab: egregore_contracts::TabNaming::Named,
+                })
+            }
+            fn send(&self, _address: &str, _text: &str) -> Result<()> {
+                Ok(())
+            }
+            fn kill_and_remove(&self, address: &str) -> Result<()> {
+                self.killed
+                    .lock()
+                    .map_err(|err| egregore_contracts::Error::Config(err.to_string()))?
+                    .push(address.to_owned());
+                Ok(())
+            }
+            fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+                Ok(Vec::new())
+            }
+        }
+
+        let inner = StubLauncher { killed: Mutex::new(Vec::new()) };
+        let pool = crate::persistent_runner::PersistentPoolHandle::new().expect("pool");
+        let wrapper = super::StrataUserLauncher { inner: &inner, persistent_pool: pool.clone() };
+
+        // Execute
+        wrapper.kill_and_remove("t-42").expect("kill_and_remove");
+        let killed = inner.killed.lock().expect("lock").clone();
+        pool.shutdown();
+
+        // Assert
+        assert_eq!(killed, vec!["t-42".to_owned()]);
+    }
 }

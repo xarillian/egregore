@@ -450,41 +450,83 @@ mod tests {
         };
 
         // Execute
-        let (herald_board, herald_swarm, silent_board, silent_swarm) = LocalSet::new()
-            .run_until(async {
-                let mut board_map = BTreeMap::new();
-                let mut swarm_map = BTreeMap::new();
-                super::sync_persistent_sockets(
-                    &mut board_map,
-                    &mut swarm_map,
-                    &services,
-                    &swarm,
-                    &board_path,
-                    &swarm_path,
-                    &no_failures,
-                )
+        let (herald_board, herald_swarm, silent_board, silent_swarm, unchanged_rebound, changed_rebound) =
+            LocalSet::new()
+                .run_until(async {
+                    let mut board_map = BTreeMap::new();
+                    let mut swarm_map = BTreeMap::new();
+                    super::sync_persistent_sockets(
+                        &mut board_map,
+                        &mut swarm_map,
+                        &services,
+                        &swarm,
+                        &board_path,
+                        &swarm_path,
+                        &no_failures,
+                    )
+                    .await;
+                    let res_initial = (
+                        dir.join("herald.sock").exists(),
+                        dir.join("herald.swarm.sock").exists(),
+                        dir.join("silent.sock").exists(),
+                        dir.join("silent.swarm.sock").exists(),
+                    );
+                    let before_grants = swarm_map.get("herald").map(|(g, _)| g.clone());
+                    let before_ino = fs::metadata(dir.join("herald.swarm.sock")).ok();
+
+                    // Second sync with identical config must keep the existing socket without rebinding.
+                    super::sync_persistent_sockets(
+                        &mut board_map,
+                        &mut swarm_map,
+                        &services,
+                        &swarm,
+                        &board_path,
+                        &swarm_path,
+                        &no_failures,
+                    )
+                    .await;
+                    let after_same_ino = fs::metadata(dir.join("herald.swarm.sock")).ok();
+                    let unchanged_rebound = before_ino.as_ref().and_then(|m| m.modified().ok())
+                        == after_same_ino.as_ref().and_then(|m| m.modified().ok())
+                        && swarm_map.get("herald").map(|(g, _)| g.clone()) == before_grants;
+
+                    // Updating grants in live config must rebind the socket with the new grant set.
+                    let updated_cfg = DaemonConfig::parse(
+                        "[archons.herald]\nswarm_grants = [\"observe\", \"logs\"]\n[archons.silent]\n",
+                    )
+                    .expect("updated cfg");
+                    services.config.replace(updated_cfg);
+                    super::sync_persistent_sockets(
+                        &mut board_map,
+                        &mut swarm_map,
+                        &services,
+                        &swarm,
+                        &board_path,
+                        &swarm_path,
+                        &no_failures,
+                    )
+                    .await;
+                    let changed_rebound = swarm_map
+                        .get("herald")
+                        .is_some_and(|(g, _)| g.allows(egregore_swarm_core::SwarmCapability::Logs));
+
+                    for (_, (_, h)) in swarm_map {
+                        h.shutdown().await;
+                    }
+                    for (_, s) in board_map {
+                        s.server.shutdown().await;
+                    }
+                    (res_initial.0, res_initial.1, res_initial.2, res_initial.3, unchanged_rebound, changed_rebound)
+                })
                 .await;
-                let res = (
-                    dir.join("herald.sock").exists(),
-                    dir.join("herald.swarm.sock").exists(),
-                    dir.join("silent.sock").exists(),
-                    dir.join("silent.swarm.sock").exists(),
-                );
-                for (_, (_, h)) in swarm_map {
-                    h.shutdown().await;
-                }
-                for (_, s) in board_map {
-                    s.server.shutdown().await;
-                }
-                res
-            })
-            .await;
 
         // Assert
         assert!(herald_board);
         assert!(herald_swarm);
         assert!(silent_board);
         assert!(silent_swarm, "every persistent agent gets an attenuated swarm socket even with empty grants");
+        assert!(unchanged_rebound, "unchanged grants keep the existing swarm socket");
+        assert!(changed_rebound, "updated grants rebind the swarm socket with the new capabilities");
         drop(fs::remove_dir_all(&dir));
     }
 }

@@ -1232,4 +1232,305 @@ priority = "waking"
         assert!(pending[0].title.contains("pr_merged: owner/app PR 2"), "{}", pending[0].title);
         assert!(pending[0].body.contains("new: merged"), "{}", pending[0].body);
     }
+
+    #[test]
+    fn classify_factory_change_and_build_worker_spawn_config_follow_sandbox_and_event_rules() {
+        // Setup
+        use egregore_factory_rules::persistent::FactoryWatchEventConfig;
+        use egregore_factory_rules::ports::{Change, ChangeEntry};
+        use egregore_factory_rules::roles::ArchonModelCandidate;
+        use egregore_harness_env::environment::Machine;
+        use egregore_swarm_runtime::sandbox::SandboxHost;
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-spawn-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let make_change = |subject: &str, field: &str, old: Option<&str>, new: Option<&str>| Change {
+            id: 1,
+            at: 100,
+            entry: ChangeEntry {
+                repo: Some(RepoId::parse("owner/app").expect("repo")),
+                subject: subject.to_owned(),
+                field: field.to_owned(),
+                old: old.map(str::to_owned),
+                new: new.map(str::to_owned),
+                reason: None,
+            },
+        };
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.pi]
+daytime_slots = 1
+nighttime_slots = 1
+[archons.ws]
+sandbox = "workspace"
+[archons.ro]
+sandbox = "read_only"
+"#,
+        )
+        .expect("cfg");
+        let host = SandboxHost {
+            home: dir.join("home"),
+            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
+            systemd_run: None,
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        let candidate = ArchonModelCandidate {
+            harness: "pi".to_owned(),
+            model: "local-qwen".to_owned(),
+            effort: String::new(),
+            mode: None,
+        };
+        let machine = Machine::new(&dir.join("home"), &dir.join("state"));
+
+        // Execute
+        let merged = super::classify_factory_change(&make_change("PR 7", "state", Some("open"), Some("merged")));
+        let closed = super::classify_factory_change(&make_change("PR 7", "state", Some("open"), Some("closed")));
+        let opened = super::classify_factory_change(&make_change("PR 7", "state", None, Some("open")));
+        let run_ended = super::classify_factory_change(&make_change("run 3", "outcome", None, Some("passed")));
+        let ignored_field = super::classify_factory_change(&make_change("PR 7", "title", None, Some("x")));
+        let ignored_subject = super::classify_factory_change(&make_change("Issue 7", "state", None, Some("open")));
+
+        let ws_cfg = cfg.archons.iter().find(|a| a.name == "ws").expect("ws");
+        let ro_cfg = cfg.archons.iter().find(|a| a.name == "ro").expect("ro");
+        let ws_spec = egregore_swarm_daemon::spec_from_config(ws_cfg);
+        let ro_spec = egregore_swarm_daemon::spec_from_config(ro_cfg);
+        let ws_spawn =
+            super::build_worker_spawn_config(&cfg, ws_cfg, &ws_spec, &candidate, None, &host, &machine).expect("ws");
+        let ro_spawn =
+            super::build_worker_spawn_config(&cfg, ro_cfg, &ro_spec, &candidate, None, &host, &machine).expect("ro");
+
+        // Assert
+        assert_eq!(merged, Some(FactoryWatchEventConfig::PrMerged));
+        assert_eq!(closed, Some(FactoryWatchEventConfig::PrClosed));
+        assert_eq!(opened, Some(FactoryWatchEventConfig::PrOpened));
+        assert_eq!(run_ended, Some(FactoryWatchEventConfig::RunEnded));
+        assert_eq!(ignored_field, None);
+        assert_eq!(ignored_subject, None);
+        assert!(
+            ws_spawn.argv.iter().any(|arg| arg == "--session-dir"),
+            "workspace archon configures a persistent session directory"
+        );
+        assert!(
+            !ro_spawn.argv.iter().any(|arg| arg == "--session-dir"),
+            "read_only archon does not configure a persistent session directory"
+        );
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn execute_background_turn_and_drain_in_flight_settle_outcomes_and_shutdown_clears_pool() {
+        // Setup
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        use egregore_factory_rules::strata::StrataModel;
+        use egregore_harness_core::HarnessKind;
+        use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
+        use egregore_swarm_core::{CooldownState, ManualWakeRequest, SlotAvailability};
+        use egregore_swarm_daemon::{PrepareOutcome, RouteOutcome, WakeRouter, WakeTurnDelivery, sync_archon_registry};
+        use egregore_swarm_runtime::sandbox::SandboxHost;
+        use egregore_swarm_runtime::shutdown::ShutdownSignal;
+        use egregore_swarm_runtime::strata::StrataServer;
+        use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
+        use egregore_test_support::write_executable;
+        use jiff::tz::TimeZone;
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-exec-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let script = dir.join("fake-claude.sh");
+        write_executable(
+            &script,
+            r#"#!/bin/sh
+while IFS= read -r _line; do
+  printf '{"type":"system","subtype":"init","session_id":"sess-bg"}\n'
+  printf '{"type":"result","subtype":"success","session_id":"sess-bg","result":"ok","usage":{"input_tokens":50,"output_tokens":5}}\n'
+done
+"#,
+        )
+        .expect("write script");
+
+        let strata_server = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
+        let pool = Arc::new(tokio::sync::Mutex::new(WarmWorkerPool::new()));
+        let spawn_ok = WorkerSpawnConfig {
+            agent_name: "herald".to_owned(),
+            harness: HarnessKind::Claude,
+            model: "sonnet".to_owned(),
+            argv: vec![script.display().to_string()],
+            cwd: dir.clone(),
+            env: BTreeMap::new(),
+            idle_ttl_secs: 600,
+            max_turn_secs: 30,
+            handoff_max_tokens: 300_000,
+        };
+        let fallback = WakeTurnDelivery {
+            session_id: None,
+            terminal_address: None,
+            harness: Some("fallback-h".to_owned()),
+            model: Some("fallback-m".to_owned()),
+            usage: TurnUsage::default(),
+            context_tokens: 0,
+            cost_microusd: 0,
+            outcome: TurnOutcome::Success,
+            error_text: None,
+            rate_limit_resets_at: None,
+            handoff_captured: None,
+        };
+
+        // Execute: cover all four paths of execute_background_turn on a single tokio runtime.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        let (ok_delivery, spawn_err_delivery, strata_err_delivery, attached_err_delivery) = rt.block_on(async {
+            let ok_delivery = super::execute_background_turn(super::BackgroundTurnTask {
+                pool: Arc::clone(&pool),
+                strata_server: strata_server.clone(),
+                strata_entry: None,
+                spawn: spawn_ok.clone(),
+                envelope: "hello".to_owned(),
+                harness_name: "claude".to_owned(),
+                model_name: "sonnet".to_owned(),
+                fallback: fallback.clone(),
+                now_secs: 100,
+            })
+            .await;
+
+            let spawn_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
+                pool: Arc::clone(&pool),
+                strata_server: strata_server.clone(),
+                strata_entry: None,
+                spawn: WorkerSpawnConfig {
+                    agent_name: "broken".to_owned(),
+                    argv: vec!["/nonexistent/egregore-missing-worker".to_owned()],
+                    ..spawn_ok.clone()
+                },
+                envelope: "hello".to_owned(),
+                harness_name: "claude".to_owned(),
+                model_name: "sonnet".to_owned(),
+                fallback: fallback.clone(),
+                now_secs: 110,
+            })
+            .await;
+
+            let bad_strata = StrataModel {
+                model: "local-fail".to_owned(),
+                serve: vec!["/nonexistent/egregore-missing-strata".to_owned()],
+                base_url: "http://127.0.0.1:1".to_owned(),
+                ready_timeout_secs: 1,
+                min_free_ram_gib: 0,
+                stop: None,
+                idle_stop_minutes: 0,
+            };
+            let strata_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
+                pool: Arc::clone(&pool),
+                strata_server: strata_server.clone(),
+                strata_entry: Some(bad_strata),
+                spawn: spawn_ok.clone(),
+                envelope: "hello".to_owned(),
+                harness_name: "pi".to_owned(),
+                model_name: "local-fail".to_owned(),
+                fallback: fallback.clone(),
+                now_secs: 120,
+            })
+            .await;
+
+            drop(pool.lock().await.prepare_attach("herald", Some(1)).await.expect("attach"));
+            let attached_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
+                pool: Arc::clone(&pool),
+                strata_server: strata_server.clone(),
+                strata_entry: None,
+                spawn: spawn_ok.clone(),
+                envelope: "hello".to_owned(),
+                harness_name: "claude".to_owned(),
+                model_name: "sonnet".to_owned(),
+                fallback: fallback.clone(),
+                now_secs: 130,
+            })
+            .await;
+            pool.lock().await.shutdown_all().await;
+            (ok_delivery, spawn_err_delivery, strata_err_delivery, attached_err_delivery)
+        });
+
+        // Execute: drain_in_flight settles an active turn and shutdown stops the pool runtime cleanly.
+        let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
+        let swarm_store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_archon_registry(&swarm_store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let mut router = WakeRouter::new("UTC");
+        let manual = ManualWakeRequest { reason: "manual".to_owned() };
+        let PrepareOutcome::Ready(prepared) = router
+            .prepare_agent(
+                &swarm_store,
+                &specs[0],
+                (SlotAvailability::Open, CooldownState::Ready),
+                Some("claude"),
+                Some(&manual),
+                1_100,
+            )
+            .expect("prepare")
+        else {
+            panic!("expected prepared wake");
+        };
+        let pool_handle = super::PersistentPoolHandle::new().expect("pool handle");
+        pool_handle.runtime.block_on(async {
+            let mut guard = pool_handle.pool.lock().await;
+            let _turn = guard.run_turn(&spawn_ok, "warm", 1_100).await.expect("warm turn");
+        });
+        let active_before_shutdown = pool_handle.active_worker_terminals().len();
+        let host = SandboxHost {
+            home: dir.join("home"),
+            bwrap: None,
+            systemd_run: None,
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        let mut runner = super::PersistentRunner::new(
+            pool_handle.clone(),
+            host,
+            super::ManualWakeQueue::default(),
+            strata_server,
+            ShutdownSignal::detached(),
+        )
+        .expect("runner");
+        let (tx, rx) = mpsc::channel();
+        tx.send(ok_delivery.clone()).expect("send");
+        runner
+            .in_flight
+            .insert("herald".to_owned(), super::InFlightTurn { spec: specs[0].clone(), prepared: *prepared, rx });
+        let divining = DiviningSpecStore::in_memory();
+        let runtime_state = InMemorySwarmState::new();
+        let drained = runner.drain_in_flight(&cfg, &swarm_store, &divining, &runtime_state, || 1_200).expect("drain");
+        runner.shutdown();
+        let active_after_shutdown = pool_handle.pool.blocking_lock().active_models().len();
+
+        // Assert
+        assert_eq!(ok_delivery.outcome, TurnOutcome::Success);
+        assert_eq!(ok_delivery.harness.as_deref(), Some("claude"));
+        assert_eq!(ok_delivery.model.as_deref(), Some("sonnet"));
+        assert_eq!(spawn_err_delivery.outcome, TurnOutcome::Error);
+        assert!(spawn_err_delivery.error_text.is_some());
+        assert_eq!(strata_err_delivery.outcome, TurnOutcome::Error);
+        assert_eq!(strata_err_delivery.model.as_deref(), Some("local-fail"));
+        assert!(strata_err_delivery.error_text.is_some());
+        assert_eq!(attached_err_delivery.outcome, TurnOutcome::Error);
+        assert_eq!(attached_err_delivery.harness.as_deref(), Some("claude"));
+        assert!(attached_err_delivery.error_text.is_some());
+        assert_eq!(drained.len(), 1);
+        assert!(matches!(drained[0].1, RouteOutcome::Dispatched { .. }));
+        assert_eq!(active_before_shutdown, 1);
+        assert_eq!(active_after_shutdown, 0, "runner.shutdown() must terminate all warm workers");
+        drop(std::fs::remove_dir_all(&dir));
+    }
 }

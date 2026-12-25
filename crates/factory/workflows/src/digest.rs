@@ -268,3 +268,62 @@ fn override_pct(overrides: u64, holds: u64) -> f64 {
 fn escape_html(raw: &str) -> String {
     raw.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use egregore_contracts::Result;
+    use egregore_factory_ledger::SqliteLedger;
+
+    use super::{DigestDelivery, DigestEmail, DigestSection, EmailSender, build_digest_with_sections, send_due_digest};
+
+    struct RecordingSender {
+        sent: Mutex<Vec<DigestEmail>>,
+    }
+
+    impl EmailSender for RecordingSender {
+        fn send(&self, email: &DigestEmail) -> Result<()> {
+            self.sent.lock().map_err(|err| egregore_contracts::Error::Config(err.to_string()))?.push(email.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn build_and_send_due_digest_renders_text_html_and_extra_sections() {
+        // Setup
+        let cfg =
+            egregore_factory_rules::daemon::DaemonConfig::parse("[digest]\nenabled = true\nhour = 7\n").expect("cfg");
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let sections = vec![DigestSection {
+            heading: "Archons".to_owned(),
+            items: vec!["herald: 2 wakes <ok> & steady".to_owned()],
+        }];
+        let sender = RecordingSender { sent: Mutex::new(Vec::new()) };
+
+        // Execute
+        let built = build_digest_with_sections(
+            &ledger,
+            "ops@example.com",
+            "egregore@example.com",
+            "2026-12-24T08:00:00Z",
+            &sections,
+        )
+        .expect("build");
+        let delivery = DigestDelivery {
+            sender: Box::new(sender),
+            to: "ops@example.com".to_owned(),
+            from: "egregore@example.com".to_owned(),
+            extra_sections: sections,
+        };
+        let sent = send_due_digest(&cfg, &ledger, 7, 1_798_100_000, || Some(delivery)).expect("send");
+
+        // Assert
+        assert!(built.text_body.contains("Egregore Morning Digest"), "{}", built.text_body);
+        assert!(built.text_body.contains("Archons\n- herald: 2 wakes <ok> & steady"), "{}", built.text_body);
+        assert!(built.html_body.contains("<h2>Egregore Morning Digest</h2>"), "{}", built.html_body);
+        assert!(built.html_body.contains("<h3>Archons</h3>"), "{}", built.html_body);
+        assert!(built.html_body.contains("herald: 2 wakes &lt;ok&gt; &amp; steady"), "{}", built.html_body);
+        assert!(sent.is_some());
+    }
+}

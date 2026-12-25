@@ -376,4 +376,101 @@ mod tests {
         assert!(pending_after.is_empty());
         assert!(over_cap.is_err());
     }
+
+    #[test]
+    fn open_on_disk_state_updates_recovery_wake_counts_validation_and_briefing_removal() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-swarm-store-test-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let db_path = dir.join("nested").join("egregore.db");
+
+        // Execute
+        let store = SwarmStore::open(&db_path).expect("open on disk creating parent dirs");
+        let empty_recovery = store.recover_interrupted_turns(1_000).expect("clean recovery");
+
+        drop(store.ensure_agent("alpha", AgentLifecycle::OnDemand, 1_000).expect("alpha"));
+        drop(store.ensure_agent("beta", AgentLifecycle::OnDemand, 1_000).expect("beta"));
+        store.set_agent_state("alpha", ArchonState::Working, Some(1_100), 1_100).expect("working");
+        let alpha_working = store.get_agent("alpha").expect("get alpha").expect("present");
+        store.set_agent_state("alpha", ArchonState::WarmIdle, None, 1_200).expect("warm idle");
+        let alpha_warm = store.get_agent("alpha").expect("get alpha warm").expect("present");
+        store.set_agent_state("beta", ArchonState::Starting, Some(1_150), 1_150).expect("beta starting");
+
+        let zero_wakes = store.count_wakes_since("alpha", 0).expect("zero wakes");
+        drop(
+            store
+                .start_batch(&NewWakeBatch {
+                    agent_name: "alpha".to_owned(),
+                    trigger_kind: TriggerKind::Mailbox,
+                    fired_at: 1_100,
+                    attempt: 1,
+                })
+                .expect("b1"),
+        );
+        drop(
+            store
+                .start_batch(&NewWakeBatch {
+                    agent_name: "alpha".to_owned(),
+                    trigger_kind: TriggerKind::Schedule,
+                    fired_at: 1_300,
+                    attempt: 1,
+                })
+                .expect("b2"),
+        );
+        let all_wakes = store.count_wakes_since("alpha", 1_000).expect("all wakes");
+        let recent_wakes = store.count_wakes_since("alpha", 1_200).expect("recent wakes");
+        let future_wakes = store.count_wakes_since("alpha", 2_000).expect("future wakes");
+
+        let recovered_two = store.recover_interrupted_turns(1_500).expect("recover two");
+        let alpha_after_recover = store.get_agent("alpha").expect("alpha after").expect("present");
+        let beta_after_recover = store.get_agent("beta").expect("beta after").expect("present");
+
+        let base_item = NewMailboxItem {
+            agent_name: "alpha".to_owned(),
+            source: "divining".to_owned(),
+            dedupe_key: "k1".to_owned(),
+            priority: MailboxPriority::Waking,
+            peer_id: None,
+            peer_role: None,
+            thread_id: None,
+            reply_channel: None,
+            title: "t".to_owned(),
+            body: "b".to_owned(),
+            payload_json: "{}".to_owned(),
+            arrived_at: 1_000,
+            next_eligible_at: 1_000,
+        };
+        let empty_agent = store.enqueue_item(&NewMailboxItem { agent_name: " ".to_owned(), ..base_item.clone() });
+        let empty_source = store.enqueue_item(&NewMailboxItem { source: String::new(), ..base_item.clone() });
+        let empty_dedupe = store.enqueue_item(&NewMailboxItem { dedupe_key: "  ".to_owned(), ..base_item });
+
+        let missing_brief = store.clear_briefing("alpha", "missing").expect("clear missing");
+        drop(store.set_briefing("alpha", "focus", "ship it", None, 1_000).expect("set brief"));
+        let removed_brief = store.clear_briefing("alpha", "focus").expect("clear existing");
+        let remaining_briefs = store.list_active_briefings("alpha", 1_100).expect("active briefs");
+
+        // Assert
+        assert!(db_path.is_file());
+        assert_eq!(empty_recovery, 0);
+        assert_eq!(alpha_working.state, ArchonState::Working);
+        assert_eq!(alpha_working.last_wake_at, Some(1_100));
+        assert_eq!(alpha_warm.state, ArchonState::WarmIdle);
+        assert_eq!(alpha_warm.last_wake_at, Some(1_100), "omitting wake_at preserves prior last_wake_at");
+        assert_eq!(zero_wakes, 0);
+        assert_eq!(all_wakes, 2);
+        assert_eq!(recent_wakes, 1);
+        assert_eq!(future_wakes, 0);
+        assert_eq!(recovered_two, 2);
+        assert_eq!(alpha_after_recover.state, ArchonState::Sleeping);
+        assert_eq!(beta_after_recover.state, ArchonState::Sleeping);
+        assert!(empty_agent.is_err());
+        assert!(empty_source.is_err());
+        assert!(empty_dedupe.is_err());
+        assert!(!missing_brief);
+        assert!(removed_brief);
+        assert!(remaining_briefs.is_empty());
+
+        drop(store);
+        drop(std::fs::remove_dir_all(&dir));
+    }
 }
