@@ -1,2 +1,4 @@
 [alias]
 xtask = "run --package xtask --quiet --locked --"
+# Shadow the `cargo mutants` subcommand, which nothing caps. Cargo also reads this file for worktrees below this checkout.
+mutants = "xtask plain-mutants"

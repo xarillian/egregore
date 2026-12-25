@@ -110,7 +110,7 @@ Development commands live in `cargo xtask`. Set up a new checkout first. `setup`
 cargo xtask setup
 ```
 
-Before you push, run the checks that CI runs:
+Before you push, run the same checks as the `CI` workflow:
 
 ```sh
 cargo xtask check                        # every check, past failures
