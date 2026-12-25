@@ -1,7 +1,7 @@
 //! Caps the memory and CPU that mutation runs take from this machine.
 //!
-//! A mutant can loop forever while it allocates. Uncapped, its tests take the whole machine down before cargo-mutants
-//! times them out.
+//! A mutant can loop forever while it allocates. Without a cap, its tests use all of the machine's memory before
+//! cargo-mutants times them out.
 
 use std::fs::{File, TryLockError};
 use std::io::Write;
@@ -21,13 +21,13 @@ const BUILD_DIR: &str = "/var/tmp";
 /// Whether a mutation run shares its machine with other work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Machine {
-    /// Someone's workstation, where every run is capped.
+    /// A workstation, where every run is capped.
     Shared,
-    /// A hosted CI runner, which exists for this job alone and may have no user session for systemd to cap it in.
+    /// A GitHub Actions runner, where runs have no cap. Each runner exists for one job.
     CiRunner,
 }
 
-/// The machine-wide turn to run mutants, given up when dropped or when the process ends.
+/// Exclusive use of this machine for one mutation run. The lock is released on drop or when the process ends.
 #[derive(Debug)]
 pub(crate) struct Turn {
     _lock: File,
@@ -56,7 +56,10 @@ pub(crate) fn limit_slice(runner: &dyn Runner, cpus: usize) -> Result<()> {
         .args([MEMORY_MAX, "MemorySwapMax=0"])
         .arg(format!("CPUQuota={}%", cpus * 50));
     run(runner, &limits).map_err(|err| {
-        format!("{err}\n\nMutation tests need a systemd user session here. CI runs them on the pull request instead.")
+        format!(
+            "{err}\n\nMutation tests need a systemd user session.\nOn a pull request, they run in the `Mutation testing` \
+             workflow."
+        )
     })
 }
 
@@ -87,7 +90,7 @@ mod tests {
         let refused = limit_slice(&runner, 16).expect_err("no systemd user session");
 
         // Assert
-        assert!(refused.contains("exited with 1") && refused.contains("CI runs them"), "{refused}");
+        assert!(refused.contains("exited with 1") && refused.contains("`Mutation testing` workflow"), "{refused}");
     }
 
     #[test]

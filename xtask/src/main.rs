@@ -158,7 +158,7 @@ fn machine(variable: Option<OsString>) -> Machine {
     if variable.is_some_and(|value| value == "true") { Machine::CiRunner } else { Machine::Shared }
 }
 
-/// Waits for this machine's turn to run mutants. A CI runner has one job, so it has no turns.
+/// Waits until no other mutation run is active on this machine. Returns `None` on a CI runner, which has only one job.
 fn mutation_turn(machine: Machine, stderr: &mut dyn io::Write) -> Result<Option<Turn>> {
     if machine == Machine::CiRunner {
         return Ok(None);

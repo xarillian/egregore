@@ -69,15 +69,15 @@ cargo xtask check                         # every check, past failures
 cargo run --package egregore -- diagnose  # machine and factory configuration, which `check` leaves out
 ```
 
-Before you open a pull request, run the mutation tests on the branch's diff. `check` leaves them out, and CI runs them on every pull request that changes Rust code:
+`check` does not include the mutation tests. The `Mutation testing` workflow includes them on every pull request that changes Rust code. Before you open a pull request, run them on the branch's diff:
 
 ```sh
 git fetch origin main  # `mutants` diffs against `origin/main` and does not fetch it
 cargo xtask mutants
 ```
 
-- Never run `cargo mutants` or the `cargo-mutants` binary directly. A mutant can allocate without end and crash the machine. `cargo xtask mutants` and `cargo xtask mutants-subsystem <subsystem>` cap memory and CPU, and `cargo mutants` is an alias that refuses.
-- A servitor's sandbox cannot apply the cap, so `cargo xtask mutants` refuses there. Leave the mutation tests to the pull request's CI job.
+- Never run `cargo mutants` or the `cargo-mutants` binary directly. A mutant can allocate without end and crash the machine. `cargo xtask mutants` and `cargo xtask mutants-subsystem <subsystem>` run under a memory and CPU cap.
+- In a servitor's sandbox, `cargo xtask mutants` fails because systemd is not reachable. Open the pull request without a local run, and read the result of the `Mutation testing` workflow.
 - Rerun one failed check by name, such as `cargo xtask clippy`. `cargo xtask help` will list them.
 - Run `git add -N <file>` on new files before `cargo xtask mutants`, which skips untracked files.
 - `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.
