@@ -66,7 +66,7 @@
 Run all checks after edits and before committing:
 
 ```sh
-cargo xtask check                         # every check, past failures
+egregore verify                           # `cargo xtask check`: every check, past failures
 cargo run --package egregore -- diagnose  # machine and factory configuration, which `check` leaves out
 ```
 
@@ -79,6 +79,7 @@ cargo xtask mutants
 
 - Never run `cargo mutants` or the `cargo-mutants` binary directly. A mutant can allocate without end and crash the machine. `cargo xtask mutants` and `cargo xtask mutants-subsystem <subsystem>` run under a memory and CPU cap.
 - In a servitor's sandbox, `cargo xtask mutants` fails because systemd is not reachable. Open the pull request without a local run, and read the result of the `Mutation testing` workflow.
+- `egregore verify` records the pass, so the `stop` hook does not repeat the checks when you finish. `cargo xtask check` runs the same checks and records nothing.
 - Rerun one failed check by name, such as `cargo xtask clippy`. `cargo xtask help` will list them.
 - Run `git add -N <file>` on new files before `cargo xtask mutants`, which skips untracked files.
 - `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.

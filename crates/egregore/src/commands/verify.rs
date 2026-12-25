@@ -7,6 +7,7 @@ use clap::Args;
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::{Error, Result};
+use egregore_harness_env::guardrails::WorktreeContent;
 
 #[derive(Args)]
 pub(crate) struct VerifyArgs {
@@ -20,32 +21,38 @@ pub(crate) fn handle_verify(args: &VerifyArgs) -> Result<ExitCode> {
 }
 
 /// Runs `verify_cmd` in `repo_path` with its output passed through, and succeeds only when the command does. A manifest
-/// without one is an error, so a CI step cannot pass by checking nothing.
+/// without one is an error, so a CI step cannot pass by checking nothing. A pass is recorded for the `stop` hook, which
+/// then skips the command until the worktree changes.
 fn verify(repo_path: &Path) -> Result<ExitCode> {
     let config = ProjectConfig::load_from_repo(repo_path)?;
     let Some((program, args)) = config.verify_cmd.split_first() else {
         return Err(Error::Validation(".agents/egregore.toml sets no `verify_cmd`, so nothing was checked".to_owned()));
     };
+    let content = WorktreeContent::read(repo_path)?;
     let status = Command::new(program)
         .args(args)
         .current_dir(repo_path)
         .status()
         .map_err(|err| Error::RuleCommand(format!("failed to execute `{program}`: {err}")))?;
-    Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    if !status.success() {
+        return Ok(ExitCode::FAILURE);
+    }
+    content.record_pass()?;
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::PathBuf;
-    use std::process::ExitCode;
+    use std::process::{Command, ExitCode};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::verify;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
-    /// A project with the manifest `manifest`, removed when the test ends.
+    /// A git repository with the manifest `manifest`, removed when the test ends.
     struct Project(PathBuf);
 
     impl Project {
@@ -54,6 +61,8 @@ mod tests {
             let root = std::env::temp_dir().join(format!("egregore-verify-{}-{id}", std::process::id()));
             fs::create_dir_all(root.join(".agents")).expect("directory");
             fs::write(root.join(".agents/egregore.toml"), manifest).expect("manifest");
+            let init = Command::new("git").args(["init", "--quiet"]).current_dir(&root).status().expect("git runs");
+            assert!(init.success());
             Self(root)
         }
     }
