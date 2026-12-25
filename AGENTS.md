@@ -65,7 +65,7 @@
 Run all checks after edits and before committing:
 
 ```sh
-cargo xtask check                         # every check, past failures
+egregore verify                           # `cargo xtask check`: every check, past failures
 cargo run --package egregore -- diagnose  # machine and factory configuration, which `check` leaves out
 ```
 
@@ -76,6 +76,7 @@ git fetch origin main  # `mutants` diffs against `origin/main` and does not fetc
 cargo xtask mutants
 ```
 
+- `egregore verify` records the pass, so the `stop` hook does not repeat the checks when you finish. `cargo xtask check` runs the same checks and records nothing.
 - Rerun one failed check by name, such as `cargo xtask clippy`. `cargo xtask help` will list them.
 - Run `git add -N <file>` on new files before `cargo xtask mutants`, which skips untracked files.
 - `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.

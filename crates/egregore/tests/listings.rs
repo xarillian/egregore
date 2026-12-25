@@ -1,12 +1,12 @@
-//! Runs `egregore hook list`, `egregore prompt`, and `egregore verify` as an operator does.
+//! Runs `egregore hook`, `egregore prompt`, and `egregore verify` as an operator or a harness does.
 
 mod isolated;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io;
-use std::path::Path;
-use std::process::{Output, Stdio};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -102,6 +102,90 @@ fn verify_outside_a_project_fails_and_names_the_manifest() {
     // Assert
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("egregore.toml"));
+}
+
+/// A git repository whose `verify_cmd` adds a line to a log outside it, and exits with `exit_code`.
+struct CountedProject {
+    home: PathBuf,
+    root: PathBuf,
+}
+
+impl CountedProject {
+    fn new(label: &str, exit_code: u8) -> io::Result<Self> {
+        let home = std::env::temp_dir().join(format!("egregore-counted-{label}-{}", std::process::id()));
+        let root = home.join("project");
+        fs::create_dir_all(root.join(".agents"))?;
+        let log = home.join("runs");
+        let manifest =
+            format!("verify_cmd = [\"sh\", \"-c\", \"echo ran >> '{}'; exit {exit_code}\"]\n", log.display());
+        fs::write(root.join(".agents/egregore.toml"), manifest)?;
+        let init = Command::new("git").args(["init", "--quiet"]).current_dir(&root).status()?;
+        assert!(init.success());
+        Ok(Self { home, root })
+    }
+
+    fn verify(&self) -> io::Result<Output> {
+        isolated::egregore(&self.home).arg("verify").current_dir(&self.root).output()
+    }
+
+    /// Runs the `stop` hook as Claude Code does when a session in this project finishes.
+    fn finish_session(&self) -> io::Result<Output> {
+        let mut hook = isolated::egregore(&self.home)
+            .args(["hook", "claude", "stop"])
+            .current_dir(&self.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = hook.stdin.take().ok_or_else(|| io::Error::other("the hook took no stdin"))?;
+        write!(stdin, r#"{{"cwd":"{}","stop_hook_active":false}}"#, self.root.display())?;
+        drop(stdin);
+        hook.wait_with_output()
+    }
+
+    fn runs(&self) -> io::Result<usize> {
+        Ok(fs::read_to_string(self.home.join("runs"))?.lines().count())
+    }
+}
+
+impl Drop for CountedProject {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.home));
+    }
+}
+
+#[test]
+fn a_session_that_verified_its_work_finishes_without_checking_again_until_it_edits_a_file() {
+    // Setup
+    let project = CountedProject::new("pass", 0).expect("project");
+    let verified = project.verify().expect("egregore runs");
+
+    // Execute
+    let unchanged = project.finish_session().expect("egregore runs");
+    let runs_unchanged = project.runs().expect("log");
+    fs::write(project.root.join("edited.txt"), "new").expect("edit");
+    let edited = project.finish_session().expect("egregore runs");
+    let runs_edited = project.runs().expect("log");
+
+    // Assert
+    assert!(verified.status.success() && unchanged.status.success() && edited.status.success());
+    assert_eq!((runs_unchanged, runs_edited), (1, 2));
+}
+
+#[test]
+fn a_session_whose_verify_failed_is_checked_again_when_it_finishes() {
+    // Setup
+    let project = CountedProject::new("fail", 1).expect("project");
+    let verified = project.verify().expect("egregore runs");
+
+    // Execute
+    let finished = project.finish_session().expect("egregore runs");
+
+    // Assert
+    assert!(!verified.status.success());
+    assert_eq!(project.runs().expect("log"), 2);
+    let shown = format!("{}{}", stdout(&finished), String::from_utf8_lossy(&finished.stderr));
+    assert!(shown.contains("Checks failed in"), "{shown}");
 }
 
 /// Every event a pi extension handles, and the listed hook that covers it.
