@@ -24,7 +24,6 @@ interface = ["crates/interface"]
 xtask = ["xtask"]
 egregore = ["crates/egregore", "crates/integration"]
 
-# Package floors by tier: Tier 1 is 95%, Tier 2 is 90%, and Tier 3 is 80%.
 [packages]
 # Tier 1 (95%): pure algorithms and wire contracts
 egregore-contracts = 95
