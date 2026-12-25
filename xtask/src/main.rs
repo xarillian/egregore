@@ -14,10 +14,12 @@ use clap::{Parser, Subcommand};
 mod checks;
 mod crate_boundaries;
 mod mutants;
+mod run_cap;
 mod runner;
 mod setup;
 
 use checks::Check;
+use run_cap::{Machine, Turn};
 use runner::{Invocation, Result, Runner, SystemRunner, read, run};
 
 /// Development commands for the egregore workspace.
@@ -39,7 +41,8 @@ enum Command {
     /// Run and score the mutation tests for this branch's diff
     ///
     /// The diff runs from the merge base with `--base` to the working tree. It leaves out untracked files until `git
-    /// add -N` lists them. `--base` is not fetched first.
+    /// add -N` lists them. `--base` is not fetched first. Outside CI, one run at a time may use up to a quarter of the
+    /// machine's memory and half of its CPUs.
     Mutants {
         /// Ref the branch is compared with
         #[arg(long, default_value = "origin/main")]
@@ -49,6 +52,12 @@ enum Command {
     MutantsSubsystem {
         /// Name of the subsystem in `.cargo/mutants-policy.toml`, such as `foundation`
         subsystem: String,
+    },
+    /// Name the capped commands to run in place of `cargo mutants`, which is an alias for this one
+    #[command(hide = true, disable_help_flag = true)]
+    PlainMutants {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
     },
     /// Score the mutation results of every subsystem, for the weekly workflow
     MutantsScore {
@@ -101,9 +110,17 @@ fn dispatch(
         Command::Single(check) => check.run(runner),
         Command::Schemas => run(runner, &schemas_invocation()),
         Command::Mutants { base } => {
-            mutants::run_diff(runner, &base, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref(), stdout)
+            let machine = machine(env::var_os("GITHUB_ACTIONS"));
+            let _turn = mutation_turn(machine, stderr)?;
+            let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
+            mutants::run_diff(runner, machine, &base, summary.as_deref(), stdout)
         }
-        Command::MutantsSubsystem { subsystem } => mutants::run_subsystem(runner, &subsystem),
+        Command::MutantsSubsystem { subsystem } => {
+            let machine = machine(env::var_os("GITHUB_ACTIONS"));
+            let _turn = mutation_turn(machine, stderr)?;
+            mutants::run_subsystem(runner, machine, &subsystem)
+        }
+        Command::PlainMutants { .. } => mutants::refuse_plain_mutants(),
         Command::MutantsScore { results_dir } => {
             mutants::score_weekly(runner, &results_dir, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref())
         }
@@ -134,6 +151,20 @@ fn absolute_path() -> impl TypedValueParser<Value = PathBuf> {
 /// Returns the file that `$GITHUB_STEP_SUMMARY` names. GitHub Actions shows it as the job summary.
 fn step_summary(variable: Option<OsString>) -> Option<PathBuf> {
     variable.filter(|path| !path.is_empty()).map(PathBuf::from)
+}
+
+/// Returns the machine that `$GITHUB_ACTIONS` describes. GitHub sets it to `true` on every runner.
+fn machine(variable: Option<OsString>) -> Machine {
+    if variable.is_some_and(|value| value == "true") { Machine::CiRunner } else { Machine::Shared }
+}
+
+/// Waits until no other mutation run is active on this machine. Returns `None` on a CI runner, which has only one job.
+fn mutation_turn(machine: Machine, stderr: &mut dyn io::Write) -> Result<Option<Turn>> {
+    if machine == Machine::CiRunner {
+        return Ok(None);
+    }
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
+    Turn::wait(&runtime_dir.join("egregore-mutants.lock"), stderr).map(Some)
 }
 
 fn schemas_invocation() -> Invocation {
@@ -175,8 +206,9 @@ mod tests {
     use clap::error::ErrorKind;
     use clap::{CommandFactory as _, Parser as _, ValueEnum as _};
 
-    use super::{Cli, dispatch, install_invocation, step_summary};
+    use super::{Cli, dispatch, install_invocation, machine, step_summary};
     use crate::checks::Check;
+    use crate::run_cap::Machine;
     use crate::runner::Result;
     use crate::runner::fake::FakeRunner;
 
@@ -351,6 +383,33 @@ mod tests {
         assert_ne!(refused.exit_code(), 0);
         let help = refused.to_string();
         assert!(help.contains("check") && help.contains("crate-boundaries"), "{help}");
+    }
+
+    #[test]
+    fn plain_cargo_mutants_runs_nothing_and_names_the_capped_commands_whatever_its_arguments() {
+        for line in ["plain-mutants", "plain-mutants --help", "plain-mutants --jobs 2 -f src/shell.rs -- --lib"] {
+            // Setup
+            let runner = FakeRunner::default();
+
+            // Execute
+            let refused = xtask(&line.split(' ').collect::<Vec<_>>(), &runner).expect_err("refused");
+
+            // Assert
+            assert!(refused.contains("cargo xtask mutants") && refused.contains("mutants-subsystem"), "{refused}");
+            assert!(runner.lines().is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn only_github_actions_runs_mutants_without_a_cap() {
+        // Setup
+        let variables = [None, Some("".into()), Some("false".into()), Some("true".into())];
+
+        // Execute
+        let machines = variables.map(machine);
+
+        // Assert
+        assert_eq!(machines, [Machine::Shared, Machine::Shared, Machine::Shared, Machine::CiRunner]);
     }
 
     #[test]

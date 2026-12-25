@@ -19,6 +19,7 @@
 ## Documentation
 - Apply the `humanize` and `humanize-technical` standards to all markdown prose, documentation comments, and inline comments.
 - Apply the "Comment Style" section to markdown prose.
+- Do not personify CI or other tooling, in prose, comments, or program output. Name the workflow, job, or command, and state what it includes or where a check runs. For example, write "The mutation tests run in the `Mutation testing` workflow", not "CI runs them".
 
 ## Ownership & Errors
 - Do not silence errors with `.unwrap_or_default()` or `let _ = ...`. Handle the error or return it.
@@ -69,13 +70,15 @@ cargo xtask check                         # every check, past failures
 cargo run --package egregore -- diagnose  # machine and factory configuration, which `check` leaves out
 ```
 
-Before you open a pull request, run the mutation tests on the branch's diff. `check` leaves them out, and CI runs them on every pull request that changes Rust code:
+`check` does not include the mutation tests. The `Mutation testing` workflow includes them on every pull request that changes Rust code. Before you open a pull request, run them on the branch's diff:
 
 ```sh
 git fetch origin main  # `mutants` diffs against `origin/main` and does not fetch it
 cargo xtask mutants
 ```
 
+- Never run `cargo mutants` or the `cargo-mutants` binary directly. A mutant can allocate without end and crash the machine. `cargo xtask mutants` and `cargo xtask mutants-subsystem <subsystem>` run under a memory and CPU cap.
+- In a servitor's sandbox, `cargo xtask mutants` fails because systemd is not reachable. Open the pull request without a local run, and read the result of the `Mutation testing` workflow.
 - Rerun one failed check by name, such as `cargo xtask clippy`. `cargo xtask help` will list them.
 - Run `git add -N <file>` on new files before `cargo xtask mutants`, which skips untracked files.
 - `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.
