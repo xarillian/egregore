@@ -4,17 +4,37 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::available_parallelism;
 
 use serde_json::Value;
 
+use crate::run_cap::{Machine, inside_slice, limit_slice};
 use crate::runner::{Invocation, Result, Runner, read, run};
 
 const POLICY: &str = ".cargo/mutants-policy.toml";
 const NOTHING_TO_MUTATE: &str = "## Pull request mutation score: no mutable Rust changes";
 
+const PLAIN_MUTANTS_REFUSAL: &str = "\
+`cargo mutants` is disabled here.
+
+Instead use:
+  - `cargo xtask mutants`
+  - `cargo xtask mutants-subsystem <subsystem>`";
+
+/// Fails with the commands to run in place of `cargo mutants`.
+pub(crate) fn refuse_plain_mutants() -> Result<()> {
+    Err(PLAIN_MUTANTS_REFUSAL.to_owned())
+}
+
 /// Runs the mutants in the diff between the merge base with `base` and the working tree, and scores them as the pull
 /// request job does. The score goes to the `summary` file, or to stdout without one.
-pub(crate) fn run_diff(runner: &dyn Runner, base: &str, summary: Option<&Path>, stdout: &mut dyn Write) -> Result<()> {
+pub(crate) fn run_diff(
+    runner: &dyn Runner,
+    machine: Machine,
+    base: &str,
+    summary: Option<&Path>,
+    stdout: &mut dyn Write,
+) -> Result<()> {
     let diff = DiffFile::write(&diff_against(runner, base)?)?;
     let count = count_mutants(runner, &diff)?;
     let planned = scorer("plan-pr").args(["--mutant-count", &count.to_string()]);
@@ -25,15 +45,15 @@ pub(crate) fn run_diff(runner: &dyn Runner, base: &str, summary: Option<&Path>, 
     if !plan.shard.is_empty() {
         mutants = mutants.args(["--sharding", "round-robin", "--shard", &plan.shard]);
     }
-    run_mutants(runner, &mutants)?;
+    run_mutants(runner, machine, &mutants)?;
     let score = scorer("score").args(["--mode", "pr", "--results-dir", "mutants.out", "--warning", &plan.warning]);
     run(runner, &with_summary(score, summary))
 }
 
 /// Runs the mutants of every tracked package in `subsystem`.
-pub(crate) fn run_subsystem(runner: &dyn Runner, subsystem: &str) -> Result<()> {
+pub(crate) fn run_subsystem(runner: &dyn Runner, machine: Machine, subsystem: &str) -> Result<()> {
     let packages = read(runner, &scorer("subsystem-packages").args(["--subsystem", subsystem]))?;
-    run_mutants(runner, &cargo_mutants().args(packages.split_whitespace()))
+    run_mutants(runner, machine, &cargo_mutants().args(packages.split_whitespace()))
 }
 
 /// Scores the weekly results under `results_dir`, which holds one directory for each subsystem.
@@ -91,7 +111,8 @@ fn diff_against(runner: &dyn Runner, base: &str) -> Result<String> {
 }
 
 fn count_mutants(runner: &dyn Runner, diff: &DiffFile) -> Result<usize> {
-    let listed = read(runner, &Invocation::new("cargo", ["mutants", "--list", "--json", "--in-diff"]).arg(&diff.0))?;
+    let listed =
+        read(runner, &Invocation::new("cargo-mutants", ["mutants", "--list", "--json", "--in-diff"]).arg(&diff.0))?;
     // cargo-mutants prints nothing, not `[]`, for a diff without Rust changes.
     if listed.trim().is_empty() {
         return Ok(0);
@@ -101,14 +122,23 @@ fn count_mutants(runner: &dyn Runner, diff: &DiffFile) -> Result<usize> {
         .map_err(|err| format!("cannot read the mutants cargo-mutants listed: {err}"))
 }
 
+/// Names the `cargo-mutants` binary, since `cargo mutants` is an alias that refuses.
 fn cargo_mutants() -> Invocation {
-    Invocation::new("cargo", ["mutants", "--jobs", "2", "--cargo-arg=--locked"])
+    Invocation::new("cargo-mutants", ["mutants", "--jobs", "2", "--cargo-arg=--locked"])
 }
 
 /// Runs cargo-mutants and accepts the exit codes that leave results to score: 0 when every mutant was caught, 2 when
 /// some were missed, and 3 when some timed out.
-fn run_mutants(runner: &dyn Runner, invocation: &Invocation) -> Result<()> {
-    match runner.status(invocation)? {
+fn run_mutants(runner: &dyn Runner, machine: Machine, invocation: &Invocation) -> Result<()> {
+    let code = match machine {
+        Machine::Shared => {
+            let cpus = available_parallelism().map_err(|err| format!("cannot count this machine's CPUs: {err}"))?;
+            limit_slice(runner, cpus.get())?;
+            runner.status(&inside_slice(invocation))?
+        }
+        Machine::CiRunner => runner.status(invocation)?,
+    };
+    match code {
         0 | 2 | 3 => Ok(()),
         code => Err(format!("`{invocation}` exited with {code}, so there is nothing to score")),
     }
@@ -141,11 +171,12 @@ mod tests {
     use std::path::Path;
 
     use super::{DiffFile, NOTHING_TO_MUTATE, run_diff, run_subsystem, score_weekly};
+    use crate::run_cap::Machine;
     use crate::runner::Result;
     use crate::runner::fake::FakeRunner;
 
-    const LIST: &str = "cargo mutants --list";
-    const RUN: &str = "cargo mutants --jobs 2 --cargo-arg=--locked";
+    const LIST: &str = "cargo-mutants mutants --list";
+    const RUN: &str = "cargo-mutants mutants --jobs 2 --cargo-arg=--locked";
     const PLAN: &str = "python3 .github/scripts/score_mutants.py plan-pr";
     const SCORE: &str = "python3 .github/scripts/score_mutants.py score";
     const SKIP: &str = r#"{"run": false, "mutant_count": 0, "shard_arg": "", "capped_warning": ""}"#;
@@ -161,7 +192,7 @@ mod tests {
 
     fn mutate(runner: &FakeRunner, summary: Option<&Path>) -> (Result<()>, String) {
         let mut stdout = Vec::new();
-        let outcome = run_diff(runner, "origin/main", summary, &mut stdout);
+        let outcome = run_diff(runner, Machine::CiRunner, "origin/main", summary, &mut stdout);
         (outcome, String::from_utf8(stdout).expect("utf-8"))
     }
 
@@ -297,7 +328,7 @@ mod tests {
             .answer(RUN, 2, "");
 
         // Execute
-        let outcome = run_subsystem(&runner, "Egregore");
+        let outcome = run_subsystem(&runner, Machine::CiRunner, "Egregore");
 
         // Assert
         assert_eq!(outcome, Ok(()));
@@ -310,6 +341,45 @@ mod tests {
                 format!("{RUN} -p one -p two"),
             ]
         );
+    }
+
+    #[test]
+    fn a_shared_machine_limits_the_slice_before_the_mutants_run_inside_it() {
+        // Setup
+        let runner = FakeRunner::default();
+        let half_the_cpus = std::thread::available_parallelism().expect("CPU count").get() * 50;
+
+        // Execute
+        let outcome = run_subsystem(&runner, Machine::Shared, "Egregore");
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            runner.lines()[1..],
+            [
+                format!(
+                    "systemctl --user set-property --runtime egregore-mutants.slice MemoryMax=25% MemorySwapMax=0 \
+                     CPUQuota={half_the_cpus}%"
+                ),
+                format!(
+                    "TMPDIR=\"/var/tmp\" systemd-run --user --scope --quiet --collect --slice egregore-mutants.slice \
+                     --property OOMPolicy=continue -- {RUN}"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_mutant_runs_when_the_slice_cannot_be_limited() {
+        // Setup
+        let runner = FakeRunner::default().missing("systemctl");
+
+        // Execute
+        let outcome = run_subsystem(&runner, Machine::Shared, "Egregore");
+
+        // Assert
+        assert!(outcome.is_err());
+        assert!(!runner.lines().iter().any(|line| line.contains(RUN)), "{:?}", runner.lines());
     }
 
     #[test]
