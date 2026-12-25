@@ -19,6 +19,7 @@
 ## Documentation
 - Apply the `humanize` and `humanize-technical` standards to all markdown prose, documentation comments, and inline comments.
 - Apply the "Comment Style" section to markdown prose.
+- Do not personify CI or other tooling, in prose, comments, or program output. Name the workflow, job, or command, and state what it includes or where a check runs. For example, write "The mutation tests run in the `Mutation testing` workflow", not "CI runs them".
 
 ## Ownership & Errors
 - Do not silence errors with `.unwrap_or_default()` or `let _ = ...`. Handle the error or return it.
