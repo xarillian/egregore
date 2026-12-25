@@ -6,7 +6,7 @@
 
 # egregore
 
-A single Rust binary (`egregore`) that turns tracker issues into merged pull requests across multiple repositories.
+`egregore` is a platform for persistent agents.
 
 Each repository owns its definition of correctness (tests, lints, guardrails, and classifiers). Egregore runs the delivery loop around them. Repositories stay buildable and testable without Egregore installed, and Egregore manages itself through the same pipeline.
 
