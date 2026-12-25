@@ -24,8 +24,8 @@ const TOOLS: [Tool; 7] = [
     Tool { name: "betterleaks", program: "betterleaks", args: &["--version"], install: "brew install betterleaks" },
     Tool {
         name: "cargo-mutants",
-        program: "cargo",
-        args: &["mutants", "--version"],
+        program: "cargo-mutants",
+        args: &["--version"],
         install: "cargo install --locked cargo-mutants@27.1.0",
     },
     Tool {
@@ -91,7 +91,7 @@ mod tests {
     const PROBES: [&str; 7] = [
         "capnp --version",
         "betterleaks --version",
-        "cargo mutants --version",
+        "cargo-mutants --version",
         "cargo nextest --version",
         "cargo fuzz --version",
         "cargo +nightly --version",

@@ -32,6 +32,11 @@ impl Invocation {
         self
     }
 
+    /// Appends `invocation`'s program and arguments, for a program that runs another.
+    pub(crate) fn command(self, invocation: &Self) -> Self {
+        self.arg(invocation.program).args(&invocation.args)
+    }
+
     pub(crate) fn env(mut self, name: &'static str, value: &'static str) -> Self {
         self.env.push((name, value));
         self

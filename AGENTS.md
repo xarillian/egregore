@@ -76,6 +76,8 @@ git fetch origin main  # `mutants` diffs against `origin/main` and does not fetc
 cargo xtask mutants
 ```
 
+- Never run `cargo mutants` or the `cargo-mutants` binary directly. A mutant can allocate without end and crash the machine. `cargo xtask mutants` and `cargo xtask mutants-subsystem <subsystem>` cap memory and CPU, and `cargo mutants` is an alias that refuses.
+- A servitor's sandbox cannot apply the cap, so `cargo xtask mutants` refuses there. Leave the mutation tests to the pull request's CI job.
 - Rerun one failed check by name, such as `cargo xtask clippy`. `cargo xtask help` will list them.
 - Run `git add -N <file>` on new files before `cargo xtask mutants`, which skips untracked files.
 - `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.
