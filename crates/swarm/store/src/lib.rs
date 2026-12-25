@@ -470,6 +470,62 @@ mod tests {
         assert!(removed_brief);
         assert!(remaining_briefs.is_empty());
 
+        let fail_1 = store.record_agent_failure("alpha", 1_600).expect("fail 1");
+        let fail_2 = store.record_agent_failure("alpha", 1_610).expect("fail 2");
+        store
+            .update_session(
+                "alpha",
+                &SessionBinding {
+                    terminal_address: None,
+                    session_id: Some("sess-clear".to_owned()),
+                    harness: Some("claude".to_owned()),
+                    model: Some("sonnet".to_owned()),
+                    updated_at: 1_620,
+                },
+            )
+            .expect("bind session");
+        store.clear_active_session("alpha", 1_630).expect("clear session");
+        let alpha_cleared = store.get_agent("alpha").expect("get cleared").expect("present");
+        drop(
+            store
+                .start_batch(&NewWakeBatch {
+                    agent_name: "alpha".to_owned(),
+                    trigger_kind: TriggerKind::Reoffer,
+                    fired_at: 1_640,
+                    attempt: 1,
+                })
+                .expect("reoffer batch"),
+        );
+        let reoffers = store.count_reoffers_since("alpha", 1_000).expect("reoffers");
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "alpha".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "pending-check".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: None,
+                    peer_role: None,
+                    thread_id: None,
+                    reply_channel: None,
+                    title: "Pending".to_owned(),
+                    body: "Body".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 1_650,
+                    next_eligible_at: 1_650,
+                })
+                .expect("enqueue pending"),
+        );
+        let pending_alpha = store.list_pending_items("alpha").expect("list pending");
+        let unmuted_missing = store.remove_muted_peer("alpha", "never-muted").expect("unmute missing");
+
+        assert_eq!(fail_1, 1);
+        assert_eq!(fail_2, 2);
+        assert_eq!(alpha_cleared.active_session_id, None);
+        assert_eq!(reoffers, 1);
+        assert_eq!(pending_alpha.len(), 1);
+        assert!(!unmuted_missing);
+
         drop(store);
         drop(std::fs::remove_dir_all(&dir));
     }

@@ -627,6 +627,10 @@ nighttime_slots = 1
         let bad_ro_rel = "[archons.h]\nread_only_paths = [\"relative/path\"]\n";
         let bad_watch_events = "[archons.h]\n[archons.h.watch.factory]\nevents = []\n";
         let bad_watch_repo = "[archons.h]\n[archons.h.watch.factory]\nrepos = [\"no-slash\"]\n";
+        let bad_watch_empty_owner = "[archons.h]\n[archons.h.watch.factory]\nrepos = [\" /repo\"]\n";
+        let bad_watch_empty_name = "[archons.h]\n[archons.h.watch.factory]\nrepos = [\"owner/ \"]\n";
+        let valid_hour_23_and_chars = "[archons.my_archon-2]\n[archons.my_archon-2.schedule]\ndaily_hours = [23]\n[archons.my_archon-2.watch.factory]\nrepos = [\"owner/repo\"]\n";
+        let bad_name_char = "[archons.\"a$b\"]\n";
         let exact_32 = format!("[archons.{}]\n", "a".repeat(32));
         let over_32 = format!("[archons.{}]\n", "a".repeat(33));
 
@@ -642,6 +646,7 @@ nighttime_slots = 1
         assert_eq!(night.len(), 1);
         assert_eq!(night[0].model, "opus");
         assert!(other.is_empty());
+        assert!(DaemonConfig::parse(valid_hour_23_and_chars).is_ok());
         assert!(DaemonConfig::parse(&exact_32).is_ok());
         assert!(DaemonConfig::parse(&over_32).is_err());
         for bad in [
@@ -655,6 +660,9 @@ nighttime_slots = 1
             bad_ro_rel,
             bad_watch_events,
             bad_watch_repo,
+            bad_watch_empty_owner,
+            bad_watch_empty_name,
+            bad_name_char,
         ] {
             assert!(DaemonConfig::parse(bad).is_err(), "expected invalid config:\n{bad}");
         }

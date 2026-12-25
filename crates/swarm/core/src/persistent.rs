@@ -772,6 +772,10 @@ mod tests {
         bad_schedule_zero.schedule = Some(ScheduleSpec { every_minutes: Some(0), daily_hours: Vec::new() });
         assert!(bad_schedule_zero.validate().is_err());
 
+        let mut valid_schedule_hour_23 = base.clone();
+        valid_schedule_hour_23.schedule = Some(ScheduleSpec { every_minutes: None, daily_hours: vec![23] });
+        assert!(valid_schedule_hour_23.validate().is_ok());
+
         let mut bad_schedule_hour = base.clone();
         bad_schedule_hour.schedule = Some(ScheduleSpec { every_minutes: None, daily_hours: vec![24] });
         assert!(bad_schedule_hour.validate().is_err());
@@ -779,6 +783,14 @@ mod tests {
         let mut bad_budget_turn = base.clone();
         bad_budget_turn.budget = AgentBudget { max_turn_secs: 0, ..AgentBudget::default() };
         assert!(bad_budget_turn.validate().is_err());
+
+        let mut valid_budget_usd = base.clone();
+        valid_budget_usd.budget = AgentBudget { max_budget_usd: Some(2.5), ..AgentBudget::default() };
+        assert!(valid_budget_usd.validate().is_ok());
+
+        let mut bad_budget_nan = base.clone();
+        bad_budget_nan.budget = AgentBudget { max_budget_usd: Some(f64::NAN), ..AgentBudget::default() };
+        assert!(bad_budget_nan.validate().is_err());
 
         let mut bad_budget_usd = base.clone();
         bad_budget_usd.budget = AgentBudget { max_budget_usd: Some(-1.0), ..AgentBudget::default() };

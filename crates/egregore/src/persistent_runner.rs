@@ -1536,6 +1536,53 @@ done
         runner.shutdown();
         let active_after_shutdown = pool_handle.pool.blocking_lock().active_models().len();
 
+        // Execute: hibernate_idle_workers transitions expired WarmIdle archons to Sleeping without touching Attached.
+        let hib_store = SwarmStore::open_in_memory().expect("hib store");
+        drop(hib_store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("herald"));
+        drop(hib_store.ensure_agent("attached", AgentLifecycle::OnDemand, 100).expect("attached"));
+        hib_store.set_agent_state("herald", egregore_swarm_core::ArchonState::WarmIdle, Some(100), 100).expect("warm");
+        hib_store
+            .set_agent_state("attached", egregore_swarm_core::ArchonState::Attached, Some(100), 100)
+            .expect("attached");
+        let hib_pool = super::PersistentPoolHandle::new().expect("hib pool");
+        hib_pool.runtime.block_on(async {
+            let mut guard = hib_pool.pool.lock().await;
+            let _turn = guard.run_turn(&spawn_ok, "warm", 100).await.expect("hib warm turn");
+        });
+        let hib_host = SandboxHost {
+            home: dir.join("home"),
+            bwrap: None,
+            systemd_run: None,
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        let hib_strata = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
+        let mut hib_runner = super::PersistentRunner::new(
+            hib_pool,
+            hib_host,
+            super::ManualWakeQueue::default(),
+            hib_strata,
+            ShutdownSignal::detached(),
+        )
+        .expect("hib runner");
+        hib_runner.hibernate_idle_workers(&hib_store, 1_000).expect("hibernate");
+        super::reset_matching_agent_state(
+            &hib_store,
+            &["attached".to_owned()],
+            egregore_swarm_core::ArchonState::WarmIdle,
+            1_000,
+        )
+        .expect("skip mismatched state");
+        let herald_after_hib = hib_store.get_agent("herald").expect("herald").expect("present");
+        let attached_after_hib = hib_store.get_agent("attached").expect("attached").expect("present");
+        hib_runner.shutdown();
+
         // Assert
         assert_eq!(ok_delivery.outcome, TurnOutcome::Success);
         assert_eq!(ok_delivery.harness.as_deref(), Some("claude"));
@@ -1552,6 +1599,8 @@ done
         assert!(matches!(drained[0].1, RouteOutcome::Dispatched { .. }));
         assert_eq!(active_before_shutdown, 1);
         assert_eq!(active_after_shutdown, 0, "runner.shutdown() must terminate all warm workers");
+        assert_eq!(herald_after_hib.state, egregore_swarm_core::ArchonState::Sleeping);
+        assert_eq!(attached_after_hib.state, egregore_swarm_core::ArchonState::Attached);
         drop(std::fs::remove_dir_all(&dir));
     }
 }

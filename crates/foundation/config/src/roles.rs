@@ -654,4 +654,42 @@ nighttime_slots = 2
         assert!(!claude.runs(&agent("spec", "claude")));
         assert!(!claude.runs(&agent("implement", "pi")));
     }
+
+    #[test]
+    fn archon_without_role_slots_falls_back_to_harnesses_open_at_that_hour() {
+        // Setup
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 0
+default_model = "sonnet"
+default_effort = "medium"
+
+[harnesses.pi]
+daytime_slots = 0
+nighttime_slots = 2
+default_model = "qwen"
+default_effort = "low"
+
+[archons.watcher]
+effort = "high"
+"#,
+        )
+        .expect("cfg");
+
+        // Execute
+        let day = cfg.archon_candidates("watcher", 12);
+        let night = cfg.archon_candidates("watcher", 2);
+
+        // Assert
+        assert_eq!(day.len(), 1);
+        assert_eq!(day[0].harness, "claude");
+        assert_eq!(day[0].model, "sonnet");
+        assert_eq!(day[0].effort, "high");
+        assert_eq!(night.len(), 1);
+        assert_eq!(night[0].harness, "pi");
+        assert_eq!(night[0].model, "qwen");
+        assert_eq!(night[0].effort, "high");
+    }
 }

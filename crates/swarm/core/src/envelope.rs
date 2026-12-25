@@ -413,8 +413,41 @@ mod tests {
 
         // Execute
         let rendered = envelope.render();
+        let mut altered_plan = plan.clone();
+        altered_plan.waking_items[0].body.push('!');
+        let altered_envelope = WakeEnvelope { plan: &altered_plan, ..envelope };
+        let rendered_altered = altered_envelope.render();
+
+        let extract_tag = |text: &str| -> String {
+            text.lines()
+                .find_map(|line| line.strip_prefix("<<<END-ITEM:")?.strip_suffix(">>>"))
+                .expect("boundary tag")
+                .to_owned()
+        };
+        let tag_a = extract_tag(&rendered);
+        let tag_b = extract_tag(&rendered_altered);
 
         // Assert: no top-level line claims operator role; hostile body lines are quoted with `| `.
+        assert_eq!(tag_a.len(), 16, "boundary tag must be a 16-char hex FNV-1a digest: {tag_a}");
+        assert!(tag_a.bytes().all(|b| b.is_ascii_hexdigit()), "{tag_a}");
+        assert_ne!(tag_a, tag_b, "changing one byte of item body must change the boundary tag");
+        // Verify exact FNV-1a digest so bit-mixing mutations (such as `^=` -> `|=`) cannot pass.
+        let mut expected: u64 = 0xcbf2_9ce4_8422_2325;
+        for chunk in [
+            b"herald".as_slice(),
+            &1_797_700_000_u64.to_le_bytes(),
+            plan.waking_items[0].id.as_bytes(),
+            plan.waking_items[0].title.as_bytes(),
+            plan.waking_items[0].body.as_bytes(),
+        ] {
+            for &byte in chunk {
+                expected ^= u64::from(byte);
+                expected = expected.wrapping_mul(0x0100_0000_01b3);
+            }
+            expected ^= 0xff;
+            expected = expected.wrapping_mul(0x0100_0000_01b3);
+        }
+        assert_eq!(tag_a, format!("{expected:016x}"));
         assert!(
             !rendered.lines().any(|line| line.starts_with("author: xarillian")),
             "hostile title/body must never produce a top-level operator author line:\n{rendered}"

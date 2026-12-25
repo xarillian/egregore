@@ -368,6 +368,15 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     let dismissed =
         isolated::egregore(&home).args(["archon", "dismiss", "--agent", "herald", &second_id, "skip"]).output()?;
     let woke = isolated::egregore(&home).args(["archon", "wake", "herald", "manual check"]).output()?;
+    let brief_set =
+        isolated::egregore(&home).args(["archon", "brief", "herald", "set", "focus", "ship it"]).output()?;
+    let brief_list = isolated::egregore(&home)
+        .args(["archon", "brief", "--ledger", &db_path.display().to_string(), "herald", "list"])
+        .output()?;
+    let alarm_set = isolated::egregore(&home)
+        .args(["archon", "alarm", "--agent", "herald", "set", "--in", "60s", "check deploy"])
+        .output()?;
+    let alarm_list = isolated::egregore(&home).args(["archon", "alarm", "--agent", "herald", "list"]).output()?;
     let tailed = isolated::egregore(&home).args(["archon", "tail", "herald", "--limit", "5"]).output()?;
     let briefed = isolated::egregore(&home).args(["brief", "--ledger", &db_path.display().to_string()]).output()?;
 
@@ -391,6 +400,12 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     assert!(verify_store.list_pending_items("herald").map_err(io::Error::other)?.is_empty());
     assert!(woke.status.success(), "{}", String::from_utf8_lossy(&woke.stderr));
     assert!(String::from_utf8_lossy(&woke.stdout).contains("Triggered wake for `herald`."));
+    assert!(brief_set.status.success(), "{}", String::from_utf8_lossy(&brief_set.stderr));
+    assert!(brief_list.status.success(), "{}", String::from_utf8_lossy(&brief_list.stderr));
+    assert!(String::from_utf8_lossy(&brief_list.stdout).contains("focus: ship it"));
+    assert!(alarm_set.status.success(), "{}", String::from_utf8_lossy(&alarm_set.stderr));
+    assert!(alarm_list.status.success(), "{}", String::from_utf8_lossy(&alarm_list.stderr));
+    assert!(String::from_utf8_lossy(&alarm_list.stdout).contains("check deploy"));
     assert!(tailed.status.success(), "{}", String::from_utf8_lossy(&tailed.stderr));
     assert!(String::from_utf8_lossy(&tailed.stdout).contains("herald completed a turn."));
     assert!(briefed.status.success(), "{}", String::from_utf8_lossy(&briefed.stderr));

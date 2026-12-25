@@ -979,7 +979,14 @@ mod tests {
         }
         impl HarnessLauncher for StubLauncher {
             fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
-                Ok(Vec::new())
+                Ok(vec![TerminalInfo {
+                    address: "t-inner".to_owned(),
+                    name: Some("spec-1".to_owned()),
+                    cwd: std::path::PathBuf::from("/tmp"),
+                    status_state: "idle".to_owned(),
+                    labels: std::collections::BTreeMap::new(),
+                    activity: egregore_contracts::TerminalActivity::default(),
+                }])
             }
             fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
                 Ok(LaunchOutcome::Launched {
@@ -1004,7 +1011,7 @@ mod tests {
                 Ok(())
             }
             fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
-                Ok(Vec::new())
+                Ok(vec![NamedTab { address: "t-inner".to_owned(), name: "tab-1".to_owned() }])
             }
         }
 
@@ -1013,11 +1020,17 @@ mod tests {
         let wrapper = super::StrataUserLauncher { inner: &inner, persistent_pool: pool.clone() };
 
         // Execute
+        let terminals = wrapper.list_terminals().expect("list_terminals");
+        let tabs = wrapper.name_pending_tabs(&terminals).expect("name_pending_tabs");
         wrapper.kill_and_remove("t-42").expect("kill_and_remove");
         let killed = inner.killed.lock().expect("lock").clone();
         pool.shutdown();
 
         // Assert
+        assert_eq!(terminals.len(), 1);
+        assert_eq!(terminals[0].address, "t-inner");
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].name, "tab-1");
         assert_eq!(killed, vec!["t-42".to_owned()]);
     }
 }

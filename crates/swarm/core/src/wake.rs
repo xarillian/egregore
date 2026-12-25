@@ -1522,4 +1522,144 @@ mod tests {
         assert_eq!(PeerRole::parse_lossy("archon"), PeerRole::Archon);
         assert_eq!(PeerRole::parse_lossy("something-else"), PeerRole::Unknown);
     }
+
+    #[test]
+    fn reoffer_filters_already_reoffered_items_unlimited_wakes_never_hold_and_min_opt_picks_earliest() {
+        // Setup: silent batch with one item at reoffer_count = 0 and one already reoffered (reoffer_count = 1).
+        let mut spec = test_spec();
+        spec.budget.max_wakes_per_day = 0;
+        let silent_batch = WakeBatchRecord {
+            batch_id: "b-silent".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            fired_at: 1_000,
+            finished_at: Some(1_020),
+            outcome: BatchOutcome::Silent,
+            attempt: 1,
+            answered_count: 0,
+            dismissed_count: 0,
+            untouched_count: 2,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            cost_microusd: 0,
+            error_text: None,
+        };
+        let mut fresh_reoffer = waking_item("m-0", "peer", PeerRole::Archon, "thr-1", 900);
+        fresh_reoffer.batch_id = Some("b-silent".to_owned());
+        fresh_reoffer.reoffer_count = 0;
+        let mut already_reoffered = waking_item("m-1", "peer", PeerRole::Archon, "thr-1", 900);
+        already_reoffered.batch_id = Some("b-silent".to_owned());
+        already_reoffered.reoffer_count = 1;
+
+        let mut superseded_reoffered = waking_item("m-2", "peer", PeerRole::Archon, "thr-2", 800);
+        superseded_reoffered.batch_id = Some("b-older".to_owned());
+        superseded_reoffered.reoffer_count = 2;
+
+        let muted = BTreeSet::new();
+        let due_at = 1_000 + spec.wake.reoffer_after_secs;
+        let items = [fresh_reoffer, already_reoffered];
+
+        // Execute 1: before reoffer_at -> sleeps until reoffer_at; past window_end -> does not reoffer or schedule reoffer_at.
+        let before_reoffer = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &items,
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: Some(&silent_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage { wakes_today: 50, ..BudgetUsage::default() },
+            manual_wake: None,
+            now_epoch_secs: due_at - 10,
+        });
+        let at_reoffer = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &items,
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: Some(&silent_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage { wakes_today: 50, ..BudgetUsage::default() },
+            manual_wake: None,
+            now_epoch_secs: due_at,
+        });
+        let after_window = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &items,
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: Some(&silent_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage::default(),
+            manual_wake: None,
+            now_epoch_secs: 1_000 + spec.wake.reoffer_window_secs + 1,
+        });
+
+        // Execute 2: item with reoffer_count = 2 from an older batch stays gated out of fresh mailbox wakes.
+        let older_reoffered_sleep = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: std::slice::from_ref(&superseded_reoffered),
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: Some(&silent_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage::default(),
+            manual_wake: None,
+            now_epoch_secs: 50_000,
+        });
+
+        // Execute 3: two future wake times (alarm at 5_300, schedule at 5_100) pick the earlier one (5_100).
+        let later_alarm = AgentAlarm {
+            id: "alm-later".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            fire_at: 5_300,
+            reason: "later".to_owned(),
+            created_by: "delvetown".to_owned(),
+            status: AlarmStatus::Pending,
+            created_at: 5_000,
+        };
+        let earliest_sleep = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &[],
+            schedule_next_due_at: Some(5_100),
+            pending_alarms: std::slice::from_ref(&later_alarm),
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: None,
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage::default(),
+            manual_wake: None,
+            now_epoch_secs: 5_000,
+        });
+
+        // Assert
+        assert_eq!(before_reoffer, WakeDecision::Sleep { next_check_at: Some(due_at) });
+        let WakeDecision::Wake(plan) = at_reoffer else {
+            panic!("expected reoffer wake even when max_wakes_per_day = 0, got {at_reoffer:?}");
+        };
+        assert_eq!(plan.trigger, TriggerKind::Reoffer);
+        assert_eq!(plan.waking_items.len(), 1, "already-reoffered item must not be reoffered again");
+        assert_eq!(plan.waking_items[0].id, "m-0");
+        assert_eq!(after_window, WakeDecision::Sleep { next_check_at: None });
+        assert_eq!(older_reoffered_sleep, WakeDecision::Sleep { next_check_at: None });
+        assert_eq!(earliest_sleep, WakeDecision::Sleep { next_check_at: Some(5_100) });
+    }
 }

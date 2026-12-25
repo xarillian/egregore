@@ -662,4 +662,16 @@ mod tests {
             assert_eq!(given, expected, "the {} role", role.as_str());
         }
     }
+
+    #[test]
+    fn archon_role_receives_only_the_mending_baseline_skill() {
+        // Setup
+        let role = Role::Archon("watcher".to_owned());
+
+        // Execute
+        let names: Vec<&str> = baseline_skills(&role).into_iter().map(|skill| skill.name).collect();
+
+        // Assert
+        assert_eq!(names, vec!["mending"]);
+    }
 }
