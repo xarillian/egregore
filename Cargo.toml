@@ -17,7 +17,7 @@ members = [
 # Egregore is not versioned: this stays at 0.1.0 and nobody bumps it. The commit tells builds apart.
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 egregore-betterleaks = { path = "crates/foundation/betterleaks" }
