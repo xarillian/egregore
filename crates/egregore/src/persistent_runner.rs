@@ -241,8 +241,8 @@ impl PersistentRunner {
     }
 
     /// Runs one non-blocking supervision pass across every configured `[archons.<name>]`:
-    /// reaps dead attaches and completed turns, hibernates idle workers, ingests board events, and
-    /// spawns newly eligible turns onto background tasks.
+    /// reaps dead attaches and completed turns, hibernates idle workers, ingests board and factory
+    /// events, and spawns newly eligible turns onto background tasks.
     ///
     /// # Errors
     ///
@@ -256,31 +256,10 @@ impl PersistentRunner {
         runtime_state: &dyn SwarmRuntimeState,
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
-        let mut outcomes = Vec::new();
-
-        // 1. Release attach locks whose CLI process exited unexpectedly (for example SIGKILL).
-        let reaped_attaches =
-            self.pool_handle.runtime.block_on(async { self.pool_handle.pool.lock().await.reap_dead_attaches() });
-        for agent_name in reaped_attaches {
-            if store.get_agent(&agent_name)?.is_some_and(|row| row.state == ArchonState::Attached) {
-                store.set_agent_state(&agent_name, ArchonState::Sleeping, None, now_secs)?;
-            }
-        }
-
-        // 2. Reap any background turns that finished since the last tick.
-        outcomes.extend(self.reap_completed_turns(config, store, divining, runtime_state, now_secs)?);
-
-        // 3. Expire stale mailbox items and hibernate idle workers (never overwriting `attached`).
+        self.reap_dead_attaches(store, now_secs)?;
+        let mut outcomes = self.reap_completed_turns(config, store, divining, runtime_state, now_secs)?;
         let _expired: usize = self.router.expire_stale(store, now_secs)?;
-        let hibernated = self
-            .pool_handle
-            .runtime
-            .block_on(async { self.pool_handle.pool.lock().await.hibernate_idle(now_secs).await });
-        for agent_name in hibernated {
-            if store.get_agent(&agent_name)?.is_some_and(|row| row.state == ArchonState::WarmIdle) {
-                store.set_agent_state(&agent_name, ArchonState::Sleeping, None, now_secs)?;
-            }
-        }
+        self.hibernate_idle_workers(store, now_secs)?;
 
         if config.archons.is_empty() {
             return Ok(outcomes);
@@ -289,7 +268,6 @@ impl PersistentRunner {
         ingest_board_events(store, divining, config)?;
         let _factory_queued: usize = ingest_factory_events(store, ledger, config, now_secs)?;
 
-        // 4. Evaluate each configured agent and launch eligible turns asynchronously.
         let current_hour = regina_hour(now_secs);
         for (cfg, spec) in config.archons.iter().zip(&specs) {
             if self.in_flight.contains_key(&spec.name) {
@@ -330,18 +308,11 @@ impl PersistentRunner {
     ) -> Result<Vec<(String, RouteOutcome)>> {
         let mut outcomes = Vec::new();
         let pending = std::mem::take(&mut self.in_flight);
+        let services = SettleServices { config, store, divining, runtime_state };
         for (name, turn) in pending {
             let now_secs = now_fn();
             let delivery = turn.rx.recv().unwrap_or_else(|_| interrupted_delivery(&turn.prepared));
-            reconcile_board_replies(store, divining, &name, &turn.prepared.batch_id, turn.prepared.fired_at, now_secs)?;
-            let outcome = self.router.settle_prepared(
-                store,
-                &turn.spec,
-                &turn.prepared,
-                &delivery,
-                runtime_state,
-                SettleTiming { now_secs, default_cooldown_end: config.default_cooldown_end(now_secs) },
-            )?;
+            let outcome = self.settle_completed_turn(services, &name, &turn, &delivery, now_secs)?;
             outcomes.push((name, outcome));
         }
         Ok(outcomes)
@@ -350,6 +321,20 @@ impl PersistentRunner {
     /// Cleanly hibernates every warm `on_demand` worker on daemon exit.
     pub(crate) fn shutdown(&mut self) {
         self.pool_handle.shutdown();
+    }
+
+    fn reap_dead_attaches(&self, store: &SwarmStore, now_secs: u64) -> Result<()> {
+        let reaped =
+            self.pool_handle.runtime.block_on(async { self.pool_handle.pool.lock().await.reap_dead_attaches() });
+        reset_matching_agent_state(store, &reaped, ArchonState::Attached, now_secs)
+    }
+
+    fn hibernate_idle_workers(&self, store: &SwarmStore, now_secs: u64) -> Result<()> {
+        let hibernated = self
+            .pool_handle
+            .runtime
+            .block_on(async { self.pool_handle.pool.lock().await.hibernate_idle(now_secs).await });
+        reset_matching_agent_state(store, &hibernated, ArchonState::WarmIdle, now_secs)
     }
 
     fn reap_completed_turns(
@@ -370,23 +355,42 @@ impl PersistentRunner {
                 }
             }
         }
+        let services = SettleServices { config, store, divining, runtime_state };
         let mut outcomes = Vec::with_capacity(finished.len());
         for (name, delivery) in finished {
             let Some(turn) = self.in_flight.remove(&name) else {
                 continue;
             };
-            reconcile_board_replies(store, divining, &name, &turn.prepared.batch_id, turn.prepared.fired_at, now_secs)?;
-            let outcome = self.router.settle_prepared(
-                store,
-                &turn.spec,
-                &turn.prepared,
-                &delivery,
-                runtime_state,
-                SettleTiming { now_secs, default_cooldown_end: config.default_cooldown_end(now_secs) },
-            )?;
+            let outcome = self.settle_completed_turn(services, &name, &turn, &delivery, now_secs)?;
             outcomes.push((name, outcome));
         }
         Ok(outcomes)
+    }
+
+    fn settle_completed_turn(
+        &mut self,
+        services: SettleServices<'_>,
+        name: &str,
+        turn: &InFlightTurn,
+        delivery: &WakeTurnDelivery,
+        now_secs: u64,
+    ) -> Result<RouteOutcome> {
+        reconcile_board_replies(
+            services.store,
+            services.divining,
+            name,
+            &turn.prepared.batch_id,
+            turn.prepared.fired_at,
+            now_secs,
+        )?;
+        self.router.settle_prepared(
+            services.store,
+            &turn.spec,
+            &turn.prepared,
+            delivery,
+            services.runtime_state,
+            SettleTiming { now_secs, default_cooldown_end: services.config.default_cooldown_end(now_secs) },
+        )
     }
 
     fn evaluate_and_spawn(&mut self, eval: EvalContext<'_>) -> Result<Option<RouteOutcome>> {
@@ -398,93 +402,118 @@ impl PersistentRunner {
         };
         let manual = self.manual_wakes.peek(&spec.name)?;
         let chosen_harness = chosen.as_ref().map(|c| c.harness.as_str());
-        match self.router.prepare_agent(store, spec, availability, chosen_harness, manual.as_ref(), now_secs)? {
-            PrepareOutcome::Slept { next_check_at } => {
-                if manual.is_some() {
-                    self.manual_wakes.remove(&spec.name)?;
-                }
-                Ok(Some(RouteOutcome::Slept { next_check_at }))
-            }
-            PrepareOutcome::Held { reason, retry_at } => {
-                // Keep manual wake requests queued while held so they fire once the hold clears.
-                Ok(Some(RouteOutcome::Held { reason, retry_at }))
-            }
-            PrepareOutcome::Ready(prepared) => {
-                if manual.is_some() {
-                    self.manual_wakes.remove(&spec.name)?;
-                }
-                let Some(candidate) = chosen else {
-                    let delivery =
-                        error_delivery(&prepared, format!("no [[role_slots]] candidate available for `{}`", spec.name));
-                    let settled = self.router.settle_prepared(
-                        store,
-                        spec,
-                        &prepared,
-                        &delivery,
-                        runtime_state,
-                        SettleTiming { now_secs, default_cooldown_end: config.default_cooldown_end(now_secs) },
-                    )?;
-                    return Ok(Some(settled));
-                };
-                match build_worker_spawn_config(
-                    config,
-                    agent_cfg,
-                    spec,
-                    &candidate,
-                    prepared.resumed_session_id.as_deref(),
-                    &self.sandbox_host,
-                    &self.machine_env,
-                ) {
-                    Ok(spawn) => {
-                        let strata_entry =
-                            strata_model_for(&config.strata, &candidate.harness, &candidate.model).cloned();
-                        let (tx, rx) = mpsc::channel();
-                        let pool = Arc::clone(&self.pool_handle.pool);
-                        let strata_server = self.strata_server.clone();
-                        let shutdown = self.shutdown.clone();
-                        let envelope = prepared.envelope.clone();
-                        let harness_name = candidate.harness.clone();
-                        let model_name = candidate.model.clone();
-                        let fallback_delivery = interrupted_delivery(&prepared);
-
-                        let task_input = BackgroundTurnTask {
-                            pool,
-                            strata_server,
-                            strata_entry,
-                            spawn,
-                            envelope,
-                            harness_name,
-                            model_name,
-                            fallback: fallback_delivery,
-                            now_secs,
-                        };
-
-                        drop(self.pool_handle.runtime.spawn(async move {
-                            let delivery = execute_background_turn(task_input).await;
-                            drop(tx.send(delivery));
-                            shutdown.wake();
-                        }));
-
-                        self.in_flight
-                            .insert(spec.name.clone(), InFlightTurn { spec: spec.clone(), prepared: *prepared, rx });
-                        Ok(None)
+        let prepared =
+            match self.router.prepare_agent(store, spec, availability, chosen_harness, manual.as_ref(), now_secs)? {
+                PrepareOutcome::Slept { next_check_at } => {
+                    if manual.is_some() {
+                        self.manual_wakes.remove(&spec.name)?;
                     }
-                    Err(err) => {
-                        let delivery = error_delivery(&prepared, err.to_string());
-                        let settled = self.router.settle_prepared(
-                            store,
-                            spec,
-                            &prepared,
-                            &delivery,
-                            runtime_state,
-                            SettleTiming { now_secs, default_cooldown_end: config.default_cooldown_end(now_secs) },
-                        )?;
-                        Ok(Some(settled))
-                    }
+                    return Ok(Some(RouteOutcome::Slept { next_check_at }));
                 }
-            }
+                PrepareOutcome::Held { reason, retry_at } => {
+                    // Keep manual wake requests queued while held so they fire once the hold clears.
+                    return Ok(Some(RouteOutcome::Held { reason, retry_at }));
+                }
+                PrepareOutcome::Ready(prepared) => prepared,
+            };
+
+        if manual.is_some() {
+            self.manual_wakes.remove(&spec.name)?;
+        }
+        let Some(candidate) = chosen else {
+            let reason = format!("no [[role_slots]] candidate available for `{}`", spec.name);
+            return self.settle_prepare_error(&eval, &prepared, reason).map(Some);
+        };
+        let spawn = match build_worker_spawn_config(
+            config,
+            agent_cfg,
+            spec,
+            &candidate,
+            prepared.resumed_session_id.as_deref(),
+            &self.sandbox_host,
+            &self.machine_env,
+        ) {
+            Ok(spawn) => spawn,
+            Err(err) => return self.settle_prepare_error(&eval, &prepared, err.to_string()).map(Some),
+        };
+        self.spawn_prepared_turn(config, spec, &candidate, spawn, *prepared, now_secs);
+        Ok(None)
+    }
+
+    fn settle_prepare_error(
+        &mut self,
+        eval: &EvalContext<'_>,
+        prepared: &PreparedWake,
+        reason: String,
+    ) -> Result<RouteOutcome> {
+        let delivery = error_delivery(prepared, reason);
+        self.router.settle_prepared(
+            eval.store,
+            eval.spec,
+            prepared,
+            &delivery,
+            eval.runtime_state,
+            SettleTiming {
+                now_secs: eval.now_secs,
+                default_cooldown_end: eval.config.default_cooldown_end(eval.now_secs),
+            },
+        )
+    }
+
+    fn spawn_prepared_turn(
+        &mut self,
+        config: &DaemonConfig,
+        spec: &ArchonSpec,
+        candidate: &ArchonModelCandidate,
+        spawn: WorkerSpawnConfig,
+        prepared: PreparedWake,
+        now_secs: u64,
+    ) {
+        let strata_entry = strata_model_for(&config.strata, &candidate.harness, &candidate.model).cloned();
+        let (tx, rx) = mpsc::channel();
+        let shutdown = self.shutdown.clone();
+        let task_input = BackgroundTurnTask {
+            pool: Arc::clone(&self.pool_handle.pool),
+            strata_server: self.strata_server.clone(),
+            strata_entry,
+            spawn,
+            envelope: prepared.envelope.clone(),
+            harness_name: candidate.harness.clone(),
+            model_name: candidate.model.clone(),
+            fallback: interrupted_delivery(&prepared),
+            now_secs,
+        };
+
+        drop(self.pool_handle.runtime.spawn(async move {
+            let delivery = execute_background_turn(task_input).await;
+            drop(tx.send(delivery));
+            shutdown.wake();
+        }));
+
+        self.in_flight.insert(spec.name.clone(), InFlightTurn { spec: spec.clone(), prepared, rx });
+    }
+}
+
+fn reset_matching_agent_state(
+    store: &SwarmStore,
+    agent_names: &[String],
+    expected_state: ArchonState,
+    now_secs: u64,
+) -> Result<()> {
+    for agent_name in agent_names {
+        if store.get_agent(agent_name)?.is_some_and(|row| row.state == expected_state) {
+            store.set_agent_state(agent_name, ArchonState::Sleeping, None, now_secs)?;
         }
     }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct SettleServices<'a> {
+    config: &'a DaemonConfig,
+    store: &'a SwarmStore,
+    divining: &'a DiviningSpecStore,
+    runtime_state: &'a dyn SwarmRuntimeState,
 }
 
 #[derive(Clone, Copy)]
@@ -526,23 +555,14 @@ async fn execute_background_turn(task: BackgroundTurnTask) -> WakeTurnDelivery {
         let ready = tokio::task::spawn_blocking(move || strata_server.ensure_ready(&entry)).await;
         match ready {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                return WakeTurnDelivery {
-                    harness: Some(harness_name),
-                    model: Some(model_name),
-                    outcome: TurnOutcome::Error,
-                    error_text: Some(err.to_string()),
-                    ..fallback
-                };
-            }
+            Ok(Err(err)) => return failed_turn_delivery(harness_name, model_name, fallback, err.to_string()),
             Err(err) => {
-                return WakeTurnDelivery {
-                    harness: Some(harness_name),
-                    model: Some(model_name),
-                    outcome: TurnOutcome::Error,
-                    error_text: Some(format!("strata readiness task failed: {err}")),
-                    ..fallback
-                };
+                return failed_turn_delivery(
+                    harness_name,
+                    model_name,
+                    fallback,
+                    format!("strata readiness task failed: {err}"),
+                );
             }
         }
     }
@@ -553,15 +573,7 @@ async fn execute_background_turn(task: BackgroundTurnTask) -> WakeTurnDelivery {
     };
     let checked_out = match checked_out {
         Ok(worker) => worker,
-        Err(err) => {
-            return WakeTurnDelivery {
-                harness: Some(harness_name),
-                model: Some(model_name),
-                outcome: TurnOutcome::Error,
-                error_text: Some(err.to_string()),
-                ..fallback
-            };
-        }
+        Err(err) => return failed_turn_delivery(harness_name, model_name, fallback, err.to_string()),
     };
 
     let completed = checked_out.run_turn(&spawn, &envelope, now_secs).await;
@@ -584,13 +596,22 @@ async fn execute_background_turn(task: BackgroundTurnTask) -> WakeTurnDelivery {
             rate_limit_resets_at: turn.rate_limit_resets_at,
             handoff_captured: turn.handoff_captured,
         },
-        Err(err) => WakeTurnDelivery {
-            harness: Some(harness_name),
-            model: Some(model_name),
-            outcome: TurnOutcome::Error,
-            error_text: Some(err.to_string()),
-            ..fallback
-        },
+        Err(err) => failed_turn_delivery(harness_name, model_name, fallback, err.to_string()),
+    }
+}
+
+fn failed_turn_delivery(
+    harness_name: String,
+    model_name: String,
+    fallback: WakeTurnDelivery,
+    error_text: String,
+) -> WakeTurnDelivery {
+    WakeTurnDelivery {
+        harness: Some(harness_name),
+        model: Some(model_name),
+        outcome: TurnOutcome::Error,
+        error_text: Some(error_text),
+        ..fallback
     }
 }
 

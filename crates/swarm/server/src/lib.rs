@@ -450,4 +450,106 @@ mod tests {
         assert_eq!(item2.thread_id, None);
         drop(fs::remove_dir_all(&dir));
     }
+
+    #[tokio::test]
+    async fn empty_grant_socket_denies_list_and_cross_close_missing_alarm_returns_false_and_wake_invokes_hook() {
+        // Setup
+        let (dir, empty_sock) = temp_sock("empty-grants-and-hooks");
+        let aeon_sock = dir.join("aeon.swarm.sock");
+        let db_path = dir.join("egregore.db");
+        let store = egregore_swarm_store::SwarmStore::open(&db_path).expect("open store");
+        drop(store.ensure_agent("delvetown", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("delvetown"));
+        drop(store.ensure_agent("aeon", egregore_swarm_core::AgentLifecycle::Resident, 100).expect("aeon"));
+        let wake_log = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let wake_log_hook = Arc::clone(&wake_log);
+        let backend = Arc::new(super::SwarmStoreBackend::new(store).with_wake_hook(Arc::new(move |agent, reason| {
+            wake_log_hook
+                .lock()
+                .map_err(|err| egregore_contracts::Error::Config(err.to_string()))?
+                .push((agent.to_owned(), reason.to_owned()));
+            Ok(())
+        })));
+        let handle = SwarmHandle {
+            state: InMemorySwarmState::new(),
+            log_hub: Arc::new(LogHub::new(8)),
+            shutdown: ShutdownSignal::detached(),
+            list_terminals: Arc::new(|| Ok(Vec::new())),
+            on_polling_change: None,
+            send_terminal: None,
+            kill_terminal: None,
+            launch_stop: Arc::new(|_| Ok(None)),
+            now_epoch_secs: Arc::new(|| 100_000),
+            persistent: Some(backend),
+        };
+        let empty_identity =
+            super::AgentSwarmIdentity::archon("delvetown".to_owned(), egregore_swarm_core::SwarmGrants::default());
+        let aeon_identity = super::AgentSwarmIdentity::aeon();
+        let local = LocalSet::new();
+
+        // Execute
+        let (empty_list_err, aeon_item_id, cross_close_err, missing_alarm_cancelled) = local
+            .run_until(async {
+                let empty_srv = super::spawn_agent_swarm_uds_server(&empty_sock, handle.clone(), empty_identity)
+                    .expect("empty srv");
+                let aeon_srv =
+                    super::spawn_agent_swarm_uds_server(&aeon_sock, handle, aeon_identity).expect("aeon srv");
+                let (empty_svc, empty_task) =
+                    connect_uds::<sc::swarm_service::Client>(&empty_sock).await.expect("connect empty");
+                let (aeon_svc, aeon_task) =
+                    connect_uds::<sc::swarm_service::Client>(&aeon_sock).await.expect("connect aeon");
+
+                let empty_list_err = super::rpc_list_archons(&empty_svc).await;
+                let aeon_item = super::rpc_enqueue_mailbox_item(
+                    &aeon_svc,
+                    &super::RpcMailboxItemRequest {
+                        agent_name: "aeon".to_owned(),
+                        source: "sensor".to_owned(),
+                        dedupe_key: "aeon-evt-1".to_owned(),
+                        priority: egregore_swarm_core::MailboxPriority::Waking,
+                        peer_id: None,
+                        peer_role: None,
+                        thread_id: None,
+                        reply_channel: None,
+                        title: "Aeon work".to_owned(),
+                        body: "Owned by aeon".to_owned(),
+                        payload_json: "{}".to_owned(),
+                        arrived_at: 100_000,
+                    },
+                )
+                .await
+                .expect("enqueue aeon item");
+                let cross_close_err = super::rpc_close_mailbox_item(
+                    &empty_svc,
+                    "aeon",
+                    &aeon_item.1,
+                    egregore_swarm_core::ItemClosure::Dismissed,
+                    "unauthorized",
+                )
+                .await;
+                let missing_alarm_cancelled =
+                    super::rpc_cancel_alarm(&empty_svc, "", "alm-nonexistent").await.expect("cancel missing");
+                super::rpc_trigger_wake(&aeon_svc, "delvetown", "manual check").await.expect("trigger wake");
+
+                drop(empty_svc);
+                drop(aeon_svc);
+                empty_task.abort();
+                aeon_task.abort();
+                drop(empty_task.await);
+                drop(aeon_task.await);
+                empty_srv.shutdown().await;
+                aeon_srv.shutdown().await;
+                (empty_list_err, aeon_item.1, cross_close_err, missing_alarm_cancelled)
+            })
+            .await;
+
+        // Assert
+        assert!(empty_list_err.is_err(), "empty grants must deny list_archons");
+        assert!(cross_close_err.is_err(), "archon without swarm_control must not close another archon's real item");
+        assert!(!missing_alarm_cancelled, "cancelling a nonexistent alarm must return false");
+        let inspect = egregore_swarm_store::SwarmStore::open(&db_path).expect("inspect");
+        let still_pending = inspect.get_mailbox_item(&aeon_item_id).expect("get").expect("present");
+        assert_eq!(still_pending.status, egregore_swarm_core::MailboxStatus::Pending);
+        assert_eq!(*wake_log.lock().expect("wake log"), vec![("delvetown".to_owned(), "manual check".to_owned())]);
+        drop(fs::remove_dir_all(&dir));
+    }
 }

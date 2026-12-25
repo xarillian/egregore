@@ -344,6 +344,16 @@ fn format_summary_line(row: &ArchonSummary) -> String {
     )
 }
 
+struct ArchonStatusSnapshot {
+    agent: egregore_swarm_core::ArchonRecord,
+    pending: Vec<egregore_swarm_core::MailboxItem>,
+    pacing: Vec<egregore_swarm_core::PacingRecord>,
+    muted: Vec<egregore_swarm_core::MutedPeer>,
+    briefings: Vec<egregore_swarm_core::AgentBriefing>,
+    alarms: Vec<egregore_swarm_core::AgentAlarm>,
+    batches: Vec<egregore_swarm_core::WakeBatchRecord>,
+}
+
 fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
     let store = open_swarm_store(args.ledger.as_deref())?;
     let Some(agent) = store.get_agent(&args.name)? else {
@@ -351,104 +361,115 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     };
     let now = now_epoch_secs();
-    let pending = store.list_pending_items(&args.name)?;
-    let pacing = store.list_pacing(&args.name)?;
-    let muted = store.list_muted_peers(&args.name)?;
-    let briefings = store.list_active_briefings(&args.name, now)?;
-    let alarms = store.list_pending_alarms(&args.name)?;
-    let batches = store.recent_batches(&args.name, 5)?;
+    let snapshot = ArchonStatusSnapshot {
+        agent,
+        pending: store.list_pending_items(&args.name)?,
+        pacing: store.list_pacing(&args.name)?,
+        muted: store.list_muted_peers(&args.name)?,
+        briefings: store.list_active_briefings(&args.name, now)?,
+        alarms: store.list_pending_alarms(&args.name)?,
+        batches: store.recent_batches(&args.name, 5)?,
+    };
 
     let mut out = io::stdout().lock();
     match args.format {
-        OutputFormat::Json => {
-            let payload = serde_json::json!({
-                "name": agent.name,
-                "lifecycle": agent.lifecycle.as_str(),
-                "state": agent.state.as_str(),
-                "terminal_address": agent.terminal_address,
-                "active_session_id": agent.active_session_id,
-                "session_harness": agent.session_harness,
-                "session_model": agent.session_model,
-                "last_context_tokens": agent.last_context_tokens,
-                "has_handoff_note": agent.handoff_note.is_some(),
-                "refused_wakes_today": agent.refused_wakes_today,
-                "pending_items": pending.len(),
-                "pending_alarms": alarms.iter().map(|a| serde_json::json!({
-                    "id": a.id,
-                    "fire_at": a.fire_at,
-                    "reason": a.reason,
-                    "created_by": a.created_by,
-                })).collect::<Vec<_>>(),
-                "pacing_entries": pacing.len(),
-                "muted_peers": muted.iter().map(|m| &m.peer_id).collect::<Vec<_>>(),
-                "active_briefings": briefings.iter().map(|b| &b.brief_key).collect::<Vec<_>>(),
-                "recent_batches": batches.iter().map(|b| serde_json::json!({
-                    "batch_id": b.batch_id,
-                    "trigger": b.trigger_kind.as_str(),
-                    "outcome": b.outcome.as_str(),
-                    "answered": b.answered_count,
-                    "dismissed": b.dismissed_count,
-                    "untouched": b.untouched_count,
-                })).collect::<Vec<_>>(),
-            });
-            let json = serde_json::to_string_pretty(&payload).map_err(|err| Error::Validation(err.to_string()))?;
-            writeln!(out, "{json}")?;
-        }
-        OutputFormat::Text => {
-            writeln!(out, "Archon: {} ({}, {})", agent.name, agent.lifecycle, agent.state)?;
-            if let Some(session) = &agent.active_session_id {
-                writeln!(out, "Session: {session}")?;
-            }
-            if let Some(terminal) = &agent.terminal_address {
-                writeln!(out, "Terminal: {terminal}")?;
-            }
-            writeln!(
-                out,
-                "Context tokens: {} | Refused wakes today: {} | Handoff note: {}",
-                agent.last_context_tokens,
-                agent.refused_wakes_today,
-                if agent.handoff_note.is_some() { "present" } else { "none" }
-            )?;
-            writeln!(out, "\nPending mailbox items ({}):", pending.len())?;
-            for item in &pending {
-                writeln!(out, "  - [{}] ({}, {}) {}", item.id, item.priority.as_str(), item.source, item.title)?;
-            }
-            writeln!(out, "\nActive briefings ({}):", briefings.len())?;
-            for brief in &briefings {
-                writeln!(out, "  - {}: {}", brief.brief_key, brief.body)?;
-            }
-            writeln!(out, "\nPending alarms ({}):", alarms.len())?;
-            for alarm in &alarms {
-                writeln!(out, "  - [{}] at {}: {}", alarm.id, alarm.fire_at, alarm.reason)?;
-            }
-            writeln!(out, "\nMuted peers ({}):", muted.len())?;
-            for peer in &muted {
-                writeln!(out, "  - {} ({})", peer.peer_id, peer.reason)?;
-            }
-            writeln!(out, "\nPacing entries ({}):", pacing.len())?;
-            for entry in &pacing {
-                writeln!(
-                    out,
-                    "  - {} on {} (replies={}, next_wake_at={})",
-                    entry.peer_id, entry.thread_id, entry.consecutive_replies, entry.next_wake_at
-                )?;
-            }
-            writeln!(out, "\nRecent wake batches ({}):", batches.len())?;
-            for batch in &batches {
-                writeln!(
-                    out,
-                    "  - {} [{}] {} (answered={}, dismissed={}, untouched={})",
-                    batch.batch_id,
-                    batch.trigger_kind,
-                    batch.outcome.as_str(),
-                    batch.answered_count,
-                    batch.dismissed_count,
-                    batch.untouched_count
-                )?;
-            }
-        }
+        OutputFormat::Json => write_status_json(&mut out, &snapshot)?,
+        OutputFormat::Text => write_status_text(&mut out, &snapshot)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn write_status_json(out: &mut impl io::Write, snap: &ArchonStatusSnapshot) -> Result<()> {
+    let agent = &snap.agent;
+    let payload = serde_json::json!({
+        "name": agent.name,
+        "lifecycle": agent.lifecycle.as_str(),
+        "state": agent.state.as_str(),
+        "terminal_address": agent.terminal_address,
+        "active_session_id": agent.active_session_id,
+        "session_harness": agent.session_harness,
+        "session_model": agent.session_model,
+        "last_context_tokens": agent.last_context_tokens,
+        "has_handoff_note": agent.handoff_note.is_some(),
+        "refused_wakes_today": agent.refused_wakes_today,
+        "pending_items": snap.pending.len(),
+        "pending_alarms": snap.alarms.iter().map(|a| serde_json::json!({
+            "id": a.id,
+            "fire_at": a.fire_at,
+            "reason": a.reason,
+            "created_by": a.created_by,
+        })).collect::<Vec<_>>(),
+        "pacing_entries": snap.pacing.len(),
+        "muted_peers": snap.muted.iter().map(|m| &m.peer_id).collect::<Vec<_>>(),
+        "active_briefings": snap.briefings.iter().map(|b| &b.brief_key).collect::<Vec<_>>(),
+        "recent_batches": snap.batches.iter().map(|b| serde_json::json!({
+            "batch_id": b.batch_id,
+            "trigger": b.trigger_kind.as_str(),
+            "outcome": b.outcome.as_str(),
+            "answered": b.answered_count,
+            "dismissed": b.dismissed_count,
+            "untouched": b.untouched_count,
+        })).collect::<Vec<_>>(),
+    });
+    let json = serde_json::to_string_pretty(&payload).map_err(|err| Error::Validation(err.to_string()))?;
+    writeln!(out, "{json}")?;
+    Ok(())
+}
+
+fn write_status_text(out: &mut impl io::Write, snap: &ArchonStatusSnapshot) -> io::Result<()> {
+    let agent = &snap.agent;
+    writeln!(out, "Archon: {} ({}, {})", agent.name, agent.lifecycle, agent.state)?;
+    if let Some(session) = &agent.active_session_id {
+        writeln!(out, "Session: {session}")?;
+    }
+    if let Some(terminal) = &agent.terminal_address {
+        writeln!(out, "Terminal: {terminal}")?;
+    }
+    writeln!(
+        out,
+        "Context tokens: {} | Refused wakes today: {} | Handoff note: {}",
+        agent.last_context_tokens,
+        agent.refused_wakes_today,
+        if agent.handoff_note.is_some() { "present" } else { "none" }
+    )?;
+    writeln!(out, "\nPending mailbox items ({}):", snap.pending.len())?;
+    for item in &snap.pending {
+        writeln!(out, "  - [{}] ({}, {}) {}", item.id, item.priority.as_str(), item.source, item.title)?;
+    }
+    writeln!(out, "\nActive briefings ({}):", snap.briefings.len())?;
+    for brief in &snap.briefings {
+        writeln!(out, "  - {}: {}", brief.brief_key, brief.body)?;
+    }
+    writeln!(out, "\nPending alarms ({}):", snap.alarms.len())?;
+    for alarm in &snap.alarms {
+        writeln!(out, "  - [{}] at {}: {}", alarm.id, alarm.fire_at, alarm.reason)?;
+    }
+    writeln!(out, "\nMuted peers ({}):", snap.muted.len())?;
+    for peer in &snap.muted {
+        writeln!(out, "  - {} ({})", peer.peer_id, peer.reason)?;
+    }
+    writeln!(out, "\nPacing entries ({}):", snap.pacing.len())?;
+    for entry in &snap.pacing {
+        writeln!(
+            out,
+            "  - {} on {} (replies={}, next_wake_at={})",
+            entry.peer_id, entry.thread_id, entry.consecutive_replies, entry.next_wake_at
+        )?;
+    }
+    writeln!(out, "\nRecent wake batches ({}):", snap.batches.len())?;
+    for batch in &snap.batches {
+        writeln!(
+            out,
+            "  - {} [{}] {} (answered={}, dismissed={}, untouched={})",
+            batch.batch_id,
+            batch.trigger_kind,
+            batch.outcome.as_str(),
+            batch.answered_count,
+            batch.dismissed_count,
+            batch.untouched_count
+        )?;
+    }
+    Ok(())
 }
 
 fn handle_enqueue(args: AgentEnqueueArgs) -> Result<ExitCode> {

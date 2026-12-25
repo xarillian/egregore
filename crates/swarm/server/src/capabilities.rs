@@ -405,28 +405,40 @@ impl sc::mailbox_ingress::Server for MailboxIngressServer {
         _results: sc::mailbox_ingress::CloseItemResults,
     ) -> capnp::Result<()> {
         let p = params.get()?;
-        let requested_agent = p.get_agent()?.to_str()?;
-        let target_agent = match &self.identity {
-            None => requested_agent.to_owned(),
-            Some(identity) if identity.grants.allows(SwarmCapability::SwarmControl) => {
-                if requested_agent.trim().is_empty() { identity.name.clone() } else { requested_agent.to_owned() }
-            }
-            Some(identity) => {
-                if !requested_agent.trim().is_empty() && requested_agent != identity.name {
-                    return Err(capnp::Error::failed(format!(
-                        "agent `{}` may only close its own mailbox items, not `{requested_agent}`",
-                        identity.name
-                    )));
-                }
-                identity.name.clone()
-            }
-        };
+        let (target_agent, _) =
+            resolve_scoped_target(self.identity.as_ref(), p.get_agent()?.to_str()?, "close its own mailbox items")?;
         let backend = self.backend()?;
         let item_id = p.get_item_id()?.to_string()?;
         let closure = from_capnp_closure(p.get_closure()?);
         let reason = p.get_reason()?.to_string()?;
         let now = (self.handle.now_epoch_secs)();
         off_thread(move || backend.close_item(&target_agent, &item_id, closure, &reason, now)).await
+    }
+}
+
+/// Resolves `(target_agent, actor)` for self-scoped archon RPCs: an archon may act on its own
+/// resources without extra grants, whereas the operator or a `swarm_control` holder may name any archon.
+fn resolve_scoped_target(
+    identity: Option<&AgentSwarmIdentity>,
+    requested_agent: &str,
+    self_only_rule: &str,
+) -> capnp::Result<(String, String)> {
+    let trimmed = requested_agent.trim();
+    match identity {
+        None => Ok((trimmed.to_owned(), "operator".to_owned())),
+        Some(identity) if identity.grants.allows(SwarmCapability::SwarmControl) => {
+            let target = if trimmed.is_empty() { identity.name.clone() } else { trimmed.to_owned() };
+            Ok((target, identity.name.clone()))
+        }
+        Some(identity) => {
+            if !trimmed.is_empty() && trimmed != identity.name {
+                return Err(capnp::Error::failed(format!(
+                    "agent `{}` may only {self_only_rule}, not `{trimmed}`",
+                    identity.name
+                )));
+            }
+            Ok((identity.name.clone(), identity.name.clone()))
+        }
     }
 }
 
@@ -464,32 +476,15 @@ impl ArchonControlServer {
         )))
     }
 
-    /// Resolves `(target_agent, actor)` for alarm operations: every persistent agent may manage its
-    /// own alarms without extra `swarm_grants`; only the operator or `swarm_control` may manage
-    /// another agent's alarms.
+    /// Resolves `(target_agent, actor)` for alarm operations: every archon may manage its own
+    /// alarms without extra `swarm_grants`; only the operator or `swarm_control` may manage
+    /// another archon's alarms.
     fn resolve_alarm_target(&self, requested_agent: &str) -> capnp::Result<(String, String)> {
-        let trimmed = requested_agent.trim();
-        match &self.identity {
-            None => {
-                if trimmed.is_empty() {
-                    return Err(capnp::Error::failed("alarm operation requires an agent name".to_owned()));
-                }
-                Ok((trimmed.to_owned(), "operator".to_owned()))
-            }
-            Some(identity) if identity.grants.allows(SwarmCapability::SwarmControl) => {
-                let target = if trimmed.is_empty() { identity.name.clone() } else { trimmed.to_owned() };
-                Ok((target, identity.name.clone()))
-            }
-            Some(identity) => {
-                if !trimmed.is_empty() && trimmed != identity.name {
-                    return Err(capnp::Error::failed(format!(
-                        "agent `{}` may only manage its own alarms, not `{trimmed}`",
-                        identity.name
-                    )));
-                }
-                Ok((identity.name.clone(), identity.name.clone()))
-            }
+        let (target, actor) = resolve_scoped_target(self.identity.as_ref(), requested_agent, "manage its own alarms")?;
+        if target.is_empty() {
+            return Err(capnp::Error::failed("alarm operation requires an agent name".to_owned()));
         }
+        Ok((target, actor))
     }
 }
 
