@@ -29,7 +29,17 @@ Two crates sit outside the subsystems. `xtask/` holds the development commands. 
 
 `cargo xtask check` runs `fmt`, `clippy`, `doc`, `crate-boundaries`, `test`, and `scorer`. It continues past a failed check and ends with the names of the checks that failed. The project's `verify_cmd` is `["cargo", "xtask", "check"]`, so the `stop` hook and CI run the same list. `cargo xtask <name>` runs one check alone. `cargo xtask` without a command prints the help and exits with failure.
 
-`cargo xtask ui` checks the format of the window in `ui/` and runs its tests. `check` leaves them out, because a first build of the window takes minutes and the `stop` hook runs `check` in every session. `.github/workflows/ui.yml` runs the command on Linux and macOS when `ui/`, `crates/config`, `crates/foundation`, or `xtask` changes. It also runs the Bun tests of the bundled mods.
+The commands for the window in `ui/` are under `cargo xtask ui`, which lists them when it runs without a subcommand:
+
+| Command | What it does |
+|---|---|
+| `cargo xtask ui check` | Checks the format of the window's code, then runs its tests |
+| `cargo xtask ui mods` | Runs the Bun tests of the bundled mods, and checks that the command reference is current |
+| `cargo xtask ui docs` | Regenerates `ui/docs/commands.md` |
+| `cargo xtask ui api` | Regenerates the mod API declarations in `ui/api/`. `--bless` also accepts a change that breaks existing mods |
+| `cargo xtask ui notices` | Regenerates `ui/THIRD-PARTY-NOTICES` |
+
+`check` leaves the window out, because its first build takes minutes and the `stop` hook runs `check` in every session. `.github/workflows/ui.yml` runs `ui check` and `ui mods` on Linux and macOS when `ui/`, `crates/config`, `crates/foundation`, or `xtask` changes.
 
 ## Fuzz targets
 

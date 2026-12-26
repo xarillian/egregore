@@ -46,7 +46,7 @@ const generated = Bun.spawnSync([
 if (generated.exitCode !== 0) throw new Error("cargo-about failed");
 
 let text = "Herdr third-party notices\n=========================\n"
-  + "Regenerate with just notices. See licenses/README.md.\n\n";
+  + "Regenerate with cargo xtask ui notices. See licenses/README.md.\n\n";
 for (const path of inputs) {
   // Normalize checkout line endings so the same check works on Windows.
   const content = (await Bun.file(path).text()).replaceAll("\r\n", "\n");
