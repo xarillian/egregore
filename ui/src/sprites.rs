@@ -342,6 +342,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_sprite_keeps_its_color_at_low_contrast() {
+        let sprites = ('\0'..=char::MAX).map(|c| c.to_string()).filter(|text| is_sprite(text));
+        let recolored: Vec<String> = sprites.filter(|text| !::terminal::is_graphic(text)).collect();
+        assert_eq!(recolored, Vec::<String>::new());
+    }
+
+    #[test]
     fn braille_patterns_use_all_eight_bits_and_stay_in_the_cell() {
         assert!(!is_sprite("\u{27FF}") && !is_sprite("\u{2900}"));
         assert!(!is_sprite("⠁⠂") && !is_sprite("⠁\u{FE0F}"));

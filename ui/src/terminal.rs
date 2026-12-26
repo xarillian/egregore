@@ -1,11 +1,10 @@
 //! A pane showing one core terminal: bytes in from the core, frames drawn
-//! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
+//! with GPUI, keys and mouse encoded by the `terminal` crate and sent back.
 
 mod drag_paths;
 
 use crate::hc::{Core, Stream};
-use crate::vt::{self, CursorShape, Rgb, Select, Vt};
-use ghostty_sys::*;
+use crate::vt::{self, ClipboardWrites, CursorShape, Key, KeyPress, Mods, MouseAction, MouseEvent, OptionAsAlt, Rgb, SearchStep, Select, SizeReporter, Vt};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
@@ -160,7 +159,7 @@ struct Grid {
     fit_ready: Option<async_channel::Sender<()>>,
     cell: Size<Pixels>,
     /// The window's scale factor, from the last prepaint. Programs see cells,
-    /// images and pixel mouse reports in device pixels, as in Ghostty.
+    /// pixel mouse reports in device pixels, as in Ghostty.
     scale: f32,
     /// The cell in device pixels the local screen was sized with.
     vt_cell: (u32, u32),
@@ -169,8 +168,6 @@ struct Grid {
     /// Top-left of the cell grid in window coordinates, from the last paint.
     origin: Point<Pixels>,
     buttons_down: Vec<MouseButton>,
-    /// Kitty images uploaded for drawing, by (image, generation, source rect).
-    images: HashMap<(u32, u64, [u32; 4]), Arc<RenderImage>>,
     /// Where the pointer is over the pane.
     hover: Option<Point<Pixels>>,
     /// The link under the pointer to underline: (row, first column, last column).
@@ -378,15 +375,15 @@ fn device_cell(cell: Size<Pixels>, scale: f32) -> (u32, u32) {
 }
 
 // Held-button events belong to the pane that received the press.
-fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction, button: Option<MouseButton>) -> bool {
+fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: MouseAction, button: Option<MouseButton>) -> bool {
     if let Some(button) = button {
-        if action == GHOSTTY_MOUSE_ACTION_PRESS {
+        if action == MouseAction::Press {
             if !buttons.contains(&button) {
                 buttons.push(button);
             }
         } else if !buttons.contains(&button) {
             return false;
-        } else if action == GHOSTTY_MOUSE_ACTION_RELEASE {
+        } else if action == MouseAction::Release {
             buttons.retain(|b| *b != button);
         }
     }
@@ -419,7 +416,7 @@ impl TerminalView {
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
-                vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
+                vt: vt::new(size_hint.0.max(2), size_hint.1.max(1)),
                 fitted: (size_hint.0.max(2), size_hint.1.max(1)),
                 size_control: core.supports_size_control(),
                 leads: None,
@@ -433,7 +430,6 @@ impl TerminalView {
                 told_display: None,
                 origin: Point::default(),
                 buttons_down: Vec::new(),
-                images: HashMap::new(),
                 hover: None,
                 link_spans: Vec::new(),
                 marked: None,
@@ -492,7 +488,7 @@ impl TerminalView {
             let (cols, rows) = g.fitted;
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
-            g.vt = Vt::new(cols, rows);
+            g.vt = vt::new(cols, rows);
             g.vt.resize(cols, rows, cell.0, cell.1);
             if self.search_open {
                 g.vt.start_search(&self.search_query);
@@ -581,7 +577,7 @@ impl TerminalView {
                 }
                 g.channel = Some(attached.channel);
                 g.size_control = attached.size_control;
-                g.vt.set_core_size_reports(attached.size_control);
+                g.vt.set_size_reporter(if attached.size_control { SizeReporter::Core } else { SizeReporter::Terminal });
                 if !attached.size_control {
                     g.resize_vt(attached_size.0, attached_size.1);
                 }
@@ -685,7 +681,8 @@ impl TerminalView {
             for item in batch {
                 match item {
                     Stream::Data(bytes) => {
-                        g.vt.allow_clipboard_write(crate::settings::get().clipboard_write);
+                        let writes = if crate::settings::get().clipboard_write { ClipboardWrites::Allowed } else { ClipboardWrites::Refused };
+                        g.vt.set_clipboard_writes(writes);
                         g.vt.write(&bytes);
                         let [clipboard, primary] = g.vt.take_clipboard();
                         if let Some(text) = clipboard {
@@ -1166,7 +1163,7 @@ impl TerminalView {
         }
         if self.grid.borrow().vt.search_progress().complete {
             self.pending_search_nav = None;
-            if self.grid.borrow_mut().vt.search_navigate(previous) {
+            if self.grid.borrow_mut().vt.search_navigate(if previous { SearchStep::Previous } else { SearchStep::Next }) {
                 self.publish_scroll_if_changed(cx);
                 cx.notify();
             }
@@ -1197,7 +1194,7 @@ impl TerminalView {
                 if grid.vt.search_progress().complete
                     && let Some(previous) = this.pending_search_nav.take()
                 {
-                    changed |= grid.vt.search_navigate(previous);
+                    changed |= grid.vt.search_navigate(if previous { SearchStep::Previous } else { SearchStep::Next });
                 }
                 let busy = !grid.vt.search_progress().complete || this.pending_search_nav.is_some();
                 drop(grid);
@@ -1261,16 +1258,16 @@ impl TerminalView {
         }
         let up = steps.y > 0;
         if g.vt.mouse_tracking() {
-            let ((x, y), size) = mouse_at(&g, ev.position);
-            let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
+            let (position, cell) = mouse_at(&g, ev.position);
+            let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, position, cell);
             self.send_pointer_input(&g, &out, true);
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
-            let key = if up { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
+            let key = if up { Key::Up } else { Key::Down };
             let mut out = Vec::new();
             for _ in 0..n {
-                out.extend(g.vt.encode_key(key, 0, 0, None, None));
+                out.extend(g.vt.encode_key(&KeyPress::new(key, Mods::empty())));
             }
             self.send_pointer_input(&g, &out, true);
         } else {
@@ -1327,7 +1324,7 @@ impl TerminalView {
 
     /// Sends a mouse event to a program that tracks the mouse. Returns whether it did
     /// (shift keeps the mouse for Herdr: selecting, the menu).
-    fn mouse(&mut self, action: GhosttyMouseAction, button: Option<MouseButton>, pos: Point<Pixels>, mods: Modifiers) -> bool {
+    fn mouse(&mut self, action: MouseAction, button: Option<MouseButton>, pos: Point<Pixels>, mods: Modifiers) -> bool {
         let mut g = self.grid.borrow_mut();
         if !track_mouse_button(&mut g.buttons_down, action, button) {
             return false;
@@ -1335,23 +1332,24 @@ impl TerminalView {
         if !g.vt.mouse_tracking() || mods.shift {
             return false;
         }
-        let b = button.map(|b| match b {
-            MouseButton::Left => GHOSTTY_MOUSE_BUTTON_LEFT,
-            MouseButton::Right => GHOSTTY_MOUSE_BUTTON_RIGHT,
-            MouseButton::Middle => GHOSTTY_MOUSE_BUTTON_MIDDLE,
-            _ => GHOSTTY_MOUSE_BUTTON_UNKNOWN,
-        });
-        let ((mut x, y), size) = mouse_at(&g, pos);
+        let reported = match button {
+            None => None,
+            Some(MouseButton::Left) => Some(vt::MouseButton::Left),
+            Some(MouseButton::Right) => Some(vt::MouseButton::Right),
+            Some(MouseButton::Middle) => Some(vt::MouseButton::Middle),
+            Some(MouseButton::Navigate(_)) => return true,
+        };
+        let ((mut x, y), cell) = mouse_at(&g, pos);
         // The program reports cells as it laid them out, not as they show reordered.
         if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row((y / size.3) as u16)
+            && let Some(cells) = g.vt.viewport_row((y / cell.1) as u16)
         {
-            x = bidi_shift_x(&cells, x, size.2, false);
+            x = bidi_shift_x(&cells, x, cell.0, false);
         }
-        let any = !g.buttons_down.is_empty();
-        let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
+        let event = MouseEvent { action, button: reported, mods: mouse_mods(mods), x, y, button_held: !g.buttons_down.is_empty() };
+        let bytes = g.vt.encode_mouse(event, cell);
         // Unpressed pointer motion keeps the normal output pacing.
-        self.send_pointer_input(&g, &bytes, action != GHOSTTY_MOUSE_ACTION_MOTION || button.is_some());
+        self.send_pointer_input(&g, &bytes, action != MouseAction::Motion || button.is_some());
         true
     }
 
@@ -1571,7 +1569,6 @@ impl TerminalView {
         let (x, y) = local(&g, pos);
         let (cw, ch) = (f32::from(g.cell.width), f32::from(g.cell.height));
         let row = (y / ch) as u16;
-        let height = ch * g.vt.rows as f32;
         // A right-to-left row shows its cells reordered: the pointer is over a visual
         // column, the selection wants the logical cell shown there. The row is read
         // from the screen now, as the autoscroll tick has just moved it.
@@ -1586,7 +1583,7 @@ impl TerminalView {
         if self.extending {
             g.vt.extend_selection(col, row);
         } else {
-            g.vt.select(step, col, row, x, y, cw, height);
+            g.vt.select(step, (col, row), (x, y), cw);
         }
         drop(g);
         self.selection_changed(cx);
@@ -1841,17 +1838,11 @@ fn paste_image_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(ImageFormat, 
     Some((ImageFormat::Png, std::borrow::Cow::Owned(png.into_inner())))
 }
 
-fn mouse_mods(m: Modifiers) -> GhosttyMods {
-    let mut mods = 0;
-    if m.shift {
-        mods |= GHOSTTY_MODS_SHIFT as GhosttyMods;
-    }
-    if m.alt {
-        mods |= GHOSTTY_MODS_ALT as GhosttyMods;
-    }
-    if m.control {
-        mods |= GHOSTTY_MODS_CTRL as GhosttyMods;
-    }
+fn mouse_mods(m: Modifiers) -> Mods {
+    let mut mods = Mods::empty();
+    mods.set(Mods::SHIFT, m.shift);
+    mods.set(Mods::ALT, m.alt);
+    mods.set(Mods::CTRL, m.control);
     mods
 }
 
@@ -1880,15 +1871,16 @@ fn scroll_delta_steps(scrolled: &mut Point<f32>, delta: ScrollDelta, phase: Touc
     point(scroll_steps(&mut scrolled.x, phase, lines.x, cols as f32), scroll_steps(&mut scrolled.y, phase, lines.y * speed, rows as f32))
 }
 
-fn scroll_mouse_bytes(vt: &mut Vt, steps: Point<i32>, mods: Modifiers, x: f32, y: f32, size: (u32, u32, f32, f32)) -> Vec<u8> {
+fn scroll_mouse_bytes(vt: &mut Vt, steps: Point<i32>, mods: Modifiers, (x, y): (f32, f32), cell: (f32, f32)) -> Vec<u8> {
     let mut out = Vec::new();
     for (steps, positive, negative) in [
-        (steps.y, GHOSTTY_MOUSE_BUTTON_FOUR, GHOSTTY_MOUSE_BUTTON_FIVE),
-        (steps.x, GHOSTTY_MOUSE_BUTTON_SIX, GHOSTTY_MOUSE_BUTTON_SEVEN),
+        (steps.y, vt::MouseButton::WheelUp, vt::MouseButton::WheelDown),
+        (steps.x, vt::MouseButton::WheelLeft, vt::MouseButton::WheelRight),
     ] {
         let button = if steps > 0 { positive } else { negative };
+        let event = MouseEvent { action: MouseAction::Press, button: Some(button), mods: mouse_mods(mods), x, y, button_held: false };
         for _ in 0..steps.unsigned_abs() {
-            out.extend(vt.encode_mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(button), mouse_mods(mods), x, y, size, false));
+            out.extend(vt.encode_mouse(event, cell));
         }
     }
     out
@@ -1926,11 +1918,11 @@ fn macos_wheel_steps(ticks: f32) -> i32 {
     (ticks.signum() * ticks.abs().max(1.0) * 3.0).trunc() as i32
 }
 
-/// A pointer position and the grid for mouse reports, in device pixels
+/// A pointer position and the size of a cell for mouse reports, in device pixels
 /// (SGR-pixels mode reports pixels, as in Ghostty).
-fn mouse_at(g: &Grid, p: Point<Pixels>) -> ((f32, f32), (u32, u32, f32, f32)) {
+fn mouse_at(g: &Grid, p: Point<Pixels>) -> ((f32, f32), (f32, f32)) {
     let ((x, y), s) = (local(g, p), g.scale);
-    ((x * s, y * s), (g.vt.cols as u32, g.vt.rows as u32, f32::from(g.cell.width) * s, f32::from(g.cell.height) * s))
+    ((x * s, y * s), (f32::from(g.cell.width) * s, f32::from(g.cell.height) * s))
 }
 
 /// An icon's glyph in the bundled symbols font, with its outline's bounds in
@@ -1994,8 +1986,12 @@ fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
         gpui::OperatingSystem::Linux
     };
     let mut keystroke = Keystroke::parse_with_os(keys, os).map_err(|_| invalid())?;
-    let (key, shifted, base) = map_key(&keystroke.key).ok_or_else(invalid)?;
-    if key == GHOSTTY_KEY_UNIDENTIFIED || keystroke.key_char.is_some() {
+    let (key, shifted) = map_key(&keystroke.key).ok_or_else(invalid)?;
+    let base = match key {
+        Key::Char(base) => Some(base),
+        _ => None,
+    };
+    if base.is_some_and(|base| !base.is_ascii()) || keystroke.key_char.is_some() {
         return Err(invalid());
     }
     let modifiers = keystroke.modifiers;
@@ -2013,8 +2009,7 @@ fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
     Ok(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
 }
 
-/// What a key press sends to the program: the key described to libghostty,
-/// which encodes it once, in the mode the program asked for (as Ghostty does).
+/// What a key press sends to the program, in the mode the program asked for.
 fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     key_bytes_with_alt_override(vt, ev, false)
 }
@@ -2028,26 +2023,25 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
     }
     let k = &ev.keystroke;
     let m = k.modifiers;
-    // libghostty leaves these aliases to fixterms, but GPUI drops their
+    // The encoder leaves these aliases to fixterms, but GPUI drops their
     // control text. Legacy needs explicit aliases; negotiated modes keep the chord.
-    if !vt.win32.on && vt.kitty_keyboard_flags() == 0 && m.control && !m.alt && !m.platform && !m.function {
+    if !vt.win32_input() && vt.kitty_keyboard_flags() == 0 && m.control && !m.alt && !m.platform && !m.function {
         let alias = match k.key.as_str() {
-            "[" if !m.shift => Some((GHOSTTY_KEY_BRACKET_LEFT, GHOSTTY_KEY_ESCAPE)),
-            "i" if !m.shift => Some((GHOSTTY_KEY_I, GHOSTTY_KEY_TAB)),
-            "m" if !m.shift => Some((GHOSTTY_KEY_M, GHOSTTY_KEY_ENTER)),
+            "[" if !m.shift => Some(('[', Key::Escape)),
+            "i" if !m.shift => Some(('i', Key::Tab)),
+            "m" if !m.shift => Some(('m', Key::Enter)),
             _ => None,
         };
         if let Some((key, alias)) = alias {
-            let legacy = vt.encode_key(alias, 0, 0, None, None);
-            return Some(control_alias_bytes(vt, key, &k.key, false, legacy));
+            let legacy = vt.encode_key(&KeyPress::new(alias, Mods::empty()));
+            return Some(control_alias_bytes(vt, KeyPress::new(Key::Char(key), Mods::CTRL).typing(&k.key, Mods::empty()), legacy));
         }
         if matches!(k.key.as_str(), "-" | "_") {
-            let shifted = m.shift || k.key == "_";
-            let text = if shifted { "_" } else { "-" };
-            return Some(control_alias_bytes(vt, GHOSTTY_KEY_MINUS, text, shifted, vec![0x1f]));
+            let (text, mods) = if m.shift || k.key == "_" { ("_", Mods::CTRL.union(Mods::SHIFT)) } else { ("-", Mods::CTRL) };
+            return Some(control_alias_bytes(vt, KeyPress::new(Key::Char('-'), mods).typing(text, Mods::empty()), vec![0x1f]));
         }
     }
-    if vt.win32.on && vt.kitty_keyboard_flags() == 0 {
+    if vt.win32_input() && vt.kitty_keyboard_flags() == 0 {
         if k.key == "enter" && (m.shift || m.control || m.alt) {
             return Some(crate::win32_keys::enter(m.shift, m.control, m.alt));
         }
@@ -2056,36 +2050,29 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
             return Some(crate::win32_keys::escape(m.shift, m.control, m.alt));
         }
     }
-    let Some((key, shifted, unshifted)) = map_key(&k.key) else {
+    let Some((key, shifted)) = map_key(&k.key) else {
         return k.key_char.as_ref().map(|text| text.as_bytes().to_vec());
     };
-    let mut mods: GhosttyMods = 0;
-    if m.shift || shifted {
-        mods |= GHOSTTY_MODS_SHIFT as GhosttyMods;
-    }
-    if m.control {
-        mods |= GHOSTTY_MODS_CTRL as GhosttyMods;
-    }
-    if m.alt {
-        mods |= GHOSTTY_MODS_ALT as GhosttyMods;
-        #[cfg(target_os = "macos")]
-        if k.option_side == Some(gpui::OptionSide::Right)
-            || (k.option_side == Some(gpui::OptionSide::Both) && gpui_macos::option_as_alt() == gpui_macos::OptionAsAlt::Right)
-        {
-            mods |= GHOSTTY_MODS_ALT_SIDE as GhosttyMods;
-        }
-    }
-    if m.platform {
-        mods |= GHOSTTY_MODS_SUPER as GhosttyMods;
+    let mut mods = Mods::empty();
+    mods.set(Mods::SHIFT, m.shift || shifted);
+    mods.set(Mods::CTRL, m.control);
+    mods.set(Mods::ALT, m.alt);
+    mods.set(Mods::SUPER, m.platform);
+    #[cfg(target_os = "macos")]
+    if m.alt
+        && (k.option_side == Some(gpui::OptionSide::Right)
+            || (k.option_side == Some(gpui::OptionSide::Both) && gpui_macos::option_as_alt() == gpui_macos::OptionAsAlt::Right))
+    {
+        mods.insert(Mods::RIGHT_ALT);
     }
     let text = match k.key.as_str() {
-        "space" => Some(" ".to_owned()),
-        _ => k.key_char.clone(),
+        "space" => " ",
+        _ => k.key_char.as_deref().unwrap_or_default(),
     };
     // macOS translates Option into text unless it is configured as Alt.
     // That text can be ASCII too (Slovenian Shift-Option-2 -> "@").
     // Other platforms keep Alt shortcuts unless they produced non-ASCII text.
-    let mut consumed = mods & GHOSTTY_MODS_SHIFT as GhosttyMods;
+    let mut consumed = mods.intersection(Mods::SHIFT);
     // A named Alt stroke carries a modifier without native Option text.
     let force_alt = force_alt && m.alt;
     let option_as_alt = force_alt || {
@@ -2094,17 +2081,32 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
         #[cfg(not(target_os = "macos"))]
         { false }
     };
-    if m.alt && !option_as_alt && text.as_deref().is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii())) {
-        consumed |= GHOSTTY_MODS_ALT as GhosttyMods;
+    if m.alt && !option_as_alt && !text.is_empty() && (cfg!(target_os = "macos") || !text.is_ascii()) {
+        consumed.insert(Mods::ALT);
     }
-    Some(vt.encode_key_with_alt_override(key, mods, consumed, text.as_deref(), unshifted, force_alt))
+    let option_as_alt = if force_alt { OptionAsAlt::Both } else { chosen_option_as_alt() };
+    Some(vt.encode_key(&KeyPress { option_as_alt, ..KeyPress::new(key, mods).typing(text, consumed) }))
 }
 
-fn control_alias_bytes(vt: &mut vt::Vt, key: GhosttyKey, text: &str, shifted: bool, legacy: Vec<u8>) -> Vec<u8> {
-    // libghostty has no mode-2 getter. Probe with printable base text so its
-    // encoder can preserve the chord when modifyOtherKeys requests CSI 27.
-    let mods = GHOSTTY_MODS_CTRL as GhosttyMods | if shifted { GHOSTTY_MODS_SHIFT as GhosttyMods } else { 0 };
-    let encoded = vt.encode_key(key, mods, 0, Some(text), text.chars().next());
+/// The Option keys that the user made Alt.
+#[cfg(target_os = "macos")]
+fn chosen_option_as_alt() -> OptionAsAlt {
+    match gpui_macos::option_as_alt() {
+        gpui_macos::OptionAsAlt::None => OptionAsAlt::Neither,
+        gpui_macos::OptionAsAlt::Left => OptionAsAlt::Left,
+        gpui_macos::OptionAsAlt::Right => OptionAsAlt::Right,
+        gpui_macos::OptionAsAlt::Both => OptionAsAlt::Both,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn chosen_option_as_alt() -> OptionAsAlt {
+    OptionAsAlt::default()
+}
+
+/// `legacy`, unless the program asked for chords as `CSI 27` (modifyOtherKeys).
+fn control_alias_bytes(vt: &vt::Vt, chord: KeyPress, legacy: Vec<u8>) -> Vec<u8> {
+    let encoded = vt.encode_key(&chord);
     if encoded.starts_with(b"\x1b[27;") { encoded } else { legacy }
 }
 
@@ -2114,57 +2116,39 @@ const SHIFTED_KEYS: &[(char, char)] = &[
     (':', ';'), ('"', '\''), ('<', ','), ('>', '.'), ('?', '/'),
 ];
 
-fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
+/// The key GPUI names, and whether the name is what the key types with Shift.
+fn map_key(key: &str) -> Option<(Key, bool)> {
     let named = match key {
-        "enter" => GHOSTTY_KEY_ENTER,
-        "tab" => GHOSTTY_KEY_TAB,
-        "escape" => GHOSTTY_KEY_ESCAPE,
-        "backspace" => GHOSTTY_KEY_BACKSPACE,
-        "space" => return Some((GHOSTTY_KEY_SPACE, false, Some(' '))),
-        "delete" => GHOSTTY_KEY_DELETE,
-        "insert" => GHOSTTY_KEY_INSERT,
-        "home" => GHOSTTY_KEY_HOME,
-        "end" => GHOSTTY_KEY_END,
-        "pageup" => GHOSTTY_KEY_PAGE_UP,
-        "pagedown" => GHOSTTY_KEY_PAGE_DOWN,
-        "up" => GHOSTTY_KEY_ARROW_UP,
-        "down" => GHOSTTY_KEY_ARROW_DOWN,
-        "left" => GHOSTTY_KEY_ARROW_LEFT,
-        "right" => GHOSTTY_KEY_ARROW_RIGHT,
-        _ => GHOSTTY_KEY_UNIDENTIFIED,
+        "enter" => Key::Enter,
+        "tab" => Key::Tab,
+        "escape" => Key::Escape,
+        "backspace" => Key::Backspace,
+        "space" => Key::Char(' '),
+        "delete" => Key::Delete,
+        "insert" => Key::Insert,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        _ => return map_character(key),
     };
-    if named != GHOSTTY_KEY_UNIDENTIFIED {
-        return Some((named, false, None));
-    }
-    // C enums are int on Linux and unsigned on macOS, so offsets take the constants' own type.
-    if let Some(n) = key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
-        && (1..=12).contains(&n)
-    {
-        return Some((GHOSTTY_KEY_F1 + (n - 1) as GhosttyKey, false, None));
+    Some((named, false))
+}
+
+fn map_character(key: &str) -> Option<(Key, bool)> {
+    if let Some(n) = key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=12).contains(n)) {
+        return Some((Key::Function(n), false));
     }
     let mut chars = key.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return None };
-    let (base, shifted) = match SHIFTED_KEYS.iter().find(|(s, _)| *s == c) {
-        Some((_, b)) => (*b, true),
-        None => (c, false),
-    };
-    let code = match base {
-        'a'..='z' => GHOSTTY_KEY_A + (base as u8 - b'a') as GhosttyKey,
-        '0'..='9' => GHOSTTY_KEY_DIGIT_0 + (base as u8 - b'0') as GhosttyKey,
-        '`' => GHOSTTY_KEY_BACKQUOTE,
-        '\\' => GHOSTTY_KEY_BACKSLASH,
-        '[' => GHOSTTY_KEY_BRACKET_LEFT,
-        ']' => GHOSTTY_KEY_BRACKET_RIGHT,
-        ',' => GHOSTTY_KEY_COMMA,
-        '=' => GHOSTTY_KEY_EQUAL,
-        '-' => GHOSTTY_KEY_MINUS,
-        '.' => GHOSTTY_KEY_PERIOD,
-        '\'' => GHOSTTY_KEY_QUOTE,
-        ';' => GHOSTTY_KEY_SEMICOLON,
-        '/' => GHOSTTY_KEY_SLASH,
-        _ => GHOSTTY_KEY_UNIDENTIFIED,
-    };
-    Some((code, shifted, Some(base)))
+    Some(match SHIFTED_KEYS.iter().find(|(shifted, _)| *shifted == c) {
+        Some((_, base)) => (Key::Char(*base), true),
+        None => (Key::Char(c), false),
+    })
 }
 
 fn ligature_features(enabled: bool) -> FontFeatures {
@@ -2858,13 +2842,6 @@ fn paint_size_hatch(pane: Bounds<Pixels>, content: Bounds<Pixels>, window: &mut 
 }
 
 fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
-    #[derive(PartialEq)]
-    enum ImageLayer {
-        BelowBackground,
-        BelowText,
-        AboveText,
-    }
-
     crate::bench::count(&crate::bench::GRID);
     let mut g = grid.borrow_mut();
     let cell = g.cell;
@@ -2879,33 +2856,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
-    let placements = g.vt.placements();
-    let mut images = Vec::new();
-    let mut keep = std::collections::HashSet::new();
-    for p in &placements {
-        let key = (p.image, p.generation, p.source);
-        keep.insert(key);
-        if !g.images.contains_key(&key)
-            && let Some((w, h, bgra)) = g.vt.image_bgra(p.image, p.source)
-            && let Some(buf) = image::RgbaImage::from_raw(w, h, bgra)
-        {
-            g.images.insert(key, Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)])));
-        }
-        if let Some(img) = g.images.get(&key) {
-            let [x, y, width, height] = p.pixel_geometry(f32::from(cell.width), f32::from(cell.height), scale);
-            let pos = origin + point(px(x), px(y));
-            // Placeholder runs contain no text and keep their fixed layer.
-            let layer = if p.cell_pixels.is_some() || p.z >= 0 {
-                ImageLayer::AboveText
-            } else if p.z < i32::MIN / 2 {
-                ImageLayer::BelowBackground
-            } else {
-                ImageLayer::BelowText
-            };
-            images.push((layer, Bounds::new(pos, size(px(width), px(height))), img.clone()));
-        }
-    }
-    g.images.retain(|k, _| keep.contains(k));
     let link_spans = g.link_spans.clone();
     let marked = g.marked.clone();
     drop(g);
@@ -2918,14 +2868,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
         Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
     };
-    let paint_images = |layer: ImageLayer, window: &mut Window| {
-        for (image_layer, b, img) in &images {
-            if *image_layer == layer {
-                let _ = window.paint_image(*b, *b, Corners::default(), img.clone(), 0, false);
-            }
-        }
-    };
-    paint_images(ImageLayer::BelowBackground, window);
     if let Some(padding_base) = padding {
         // Match the base quad at the pane edges and the cell quads at the grid edges.
         let snap_outer = |v: Pixels| {
@@ -2959,7 +2901,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
 
     // Each row's drawing is built once and painted again while the row is the
-    // same (`Vt::frame` keeps a row libghostty didn't change): an agent's spinner
+    // same (`Vt::frame` keeps a row that didn't change): an agent's spinner
     // line rebuilds one row, not the whole screen.
     let settings = crate::settings::get();
     let ligatures = settings.font_ligatures;
@@ -2999,9 +2941,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
         }
     }
-    paint_images(ImageLayer::BelowText, window);
-
-    // Keep selection and search highlights visible over negative-z images.
     for quad in selection {
         window.paint_quad(quad);
     }
@@ -3106,8 +3045,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             window.paint_quad(fill(snap_box(line), color));
         }
     }
-
-    paint_images(ImageLayer::AboveText, window);
 
     if let Some(cur) = frame.cursor {
         let (x, y) = (cur.x as usize, cur.y as usize);
@@ -3381,7 +3318,7 @@ impl Render for TerminalView {
                     return;
                 }
                 drop(g);
-                if this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
+                if this.mouse(MouseAction::Press, Some(ev.button), ev.position, ev.modifiers) {
                     // The program took the click: Herdr's old selection ends, so a copy can't repeat it.
                     this.clear_selection(cx);
                 } else {
@@ -3394,13 +3331,13 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 if this.right_click_to_program && this.takes_mouse(ev.modifiers) {
-                    this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers);
+                    this.mouse(MouseAction::Press, Some(ev.button), ev.position, ev.modifiers);
                 } else {
                     cx.emit(TerminalEvent::ContextMenu(ev.position));
                 }
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, _, _cx| {
-                if !this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
+                if !this.mouse(MouseAction::Press, Some(ev.button), ev.position, ev.modifiers) {
                     // macOS has no PRIMARY selection, so an unclaimed middle-click does nothing.
                     #[cfg(target_os = "linux")]
                     if let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
@@ -3417,7 +3354,7 @@ impl Render for TerminalView {
                     cx.notify();
                 }
                 if !this.selecting && ev.pressed_button.is_none() {
-                    this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, ev.position, ev.modifiers);
+                    this.mouse(MouseAction::Motion, None, ev.position, ev.modifiers);
                 }
             }))
             .child(
@@ -3472,7 +3409,7 @@ impl Render for TerminalView {
                                         return;
                                     }
                                     if !this.selecting && ev.pressed_button.is_some() && !this.grid.borrow().buttons_down.is_empty() {
-                                        this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, ev.pressed_button, ev.position, ev.modifiers);
+                                        this.mouse(MouseAction::Motion, ev.pressed_button, ev.position, ev.modifiers);
                                     }
                                     if this.selecting {
                                         this.selection_pointer = ev.position;
@@ -3497,7 +3434,7 @@ impl Render for TerminalView {
                                         return;
                                     }
                                     if (!this.selecting || ev.button != MouseButton::Left) && this.grid.borrow().buttons_down.contains(&ev.button) {
-                                        this.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, Some(ev.button), ev.position, ev.modifiers);
+                                        this.mouse(MouseAction::Release, Some(ev.button), ev.position, ev.modifiers);
                                     }
                                     if this.selecting && ev.button == MouseButton::Left {
                                         this.selection_scroll = None;
@@ -4735,17 +4672,17 @@ mod tests {
 
             let mods = Modifiers::default();
             let left = Some(MouseButton::Left);
-            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, pos, mods));
+            assert!(terminal.mouse(MouseAction::Motion, None, pos, mods));
             assert!(terminal.typed_at.get().is_none(), "hover should keep normal output pacing");
-            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_PRESS, left, pos, mods));
+            assert!(terminal.mouse(MouseAction::Press, left, pos, mods));
             assert!(terminal.typed_at.replace(None).is_some());
             let hover = point(px(36.), px(36.));
-            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, hover, mods));
+            assert!(terminal.mouse(MouseAction::Motion, None, hover, mods));
             assert!(terminal.typed_at.get().is_none(), "an earlier press should not turn hover into a drag");
             let drag = point(px(45.), px(45.));
-            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, left, drag, mods));
+            assert!(terminal.mouse(MouseAction::Motion, left, drag, mods));
             assert!(terminal.typed_at.replace(None).is_some());
-            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, left, drag, mods));
+            assert!(terminal.mouse(MouseAction::Release, left, drag, mods));
             assert!(terminal.typed_at.replace(None).is_some());
 
             terminal.grid.borrow_mut().channel = None;
@@ -4760,22 +4697,22 @@ mod tests {
         let mut buttons = Vec::new();
         let left = Some(MouseButton::Left);
         let right = Some(MouseButton::Right);
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, None));
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, left));
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, left));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_PRESS, left));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, left));
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, right));
+        assert!(track_mouse_button(&mut buttons, MouseAction::Motion, None));
+        assert!(!track_mouse_button(&mut buttons, MouseAction::Motion, left));
+        assert!(!track_mouse_button(&mut buttons, MouseAction::Release, left));
+        assert!(track_mouse_button(&mut buttons, MouseAction::Press, left));
+        assert!(track_mouse_button(&mut buttons, MouseAction::Motion, left));
+        assert!(!track_mouse_button(&mut buttons, MouseAction::Release, right));
         assert_eq!(buttons, vec![MouseButton::Left]);
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_PRESS, right));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, right));
+        assert!(track_mouse_button(&mut buttons, MouseAction::Press, right));
+        assert!(track_mouse_button(&mut buttons, MouseAction::Release, right));
         assert_eq!(buttons, vec![MouseButton::Left]);
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, right));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, left));
+        assert!(!track_mouse_button(&mut buttons, MouseAction::Motion, right));
+        assert!(track_mouse_button(&mut buttons, MouseAction::Release, left));
         assert!(buttons.is_empty());
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, left));
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, left));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, None));
+        assert!(!track_mouse_button(&mut buttons, MouseAction::Motion, left));
+        assert!(!track_mouse_button(&mut buttons, MouseAction::Release, left));
+        assert!(track_mouse_button(&mut buttons, MouseAction::Motion, None));
     }
 
     #[test]
@@ -4951,80 +4888,6 @@ mod tests {
             }
         }
     }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn kitty_images_stack_with_cell_backgrounds_and_glyphs_by_z() {
-        use super::*;
-        use base64::Engine as _;
-
-        struct KittyGrid(Rc<RefCell<Grid>>);
-        impl Render for KittyGrid {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let grid = self.0.clone();
-                canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                    paint_grid(bounds, &grid, false, None, window, cx);
-                }).size_full()
-            }
-        }
-
-        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
-        TextSystem::new(platform.clone()).add_fonts(vec![
-            std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
-        ]).unwrap();
-        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
-        let window = cx.open_window(size(px(160.), px(100.)), |window, cx| {
-            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (6, 3), cx));
-            let grid = view.read(cx).grid.clone();
-            {
-                let mut grid = grid.borrow_mut();
-                grid.fit(6, 3, size(px(9.), px(18.)), window.scale_factor());
-                let solid = |rgb: [u8; 3]| base64::engine::general_purpose::STANDARD.encode(rgb.repeat(16));
-                let blue = solid([0, 0, 255]);
-                let green = solid([0, 255, 0]);
-                for (id, col, rows, z, payload) in [
-                    (1, 1, 3, -1073741825, &blue),
-                    (2, 2, 2, i32::MIN / 2, &blue),
-                    (3, 3, 3, -1, &blue),
-                    (4, 3, 2, -2, &green),
-                    (5, 4, 2, 0, &blue),
-                ] {
-                    grid.vt.write(format!("\x1b[1;{col}H\x1b_Ga=T,f=24,i={id},s=4,v=4,c=1,r={rows},C=1,z={z},q=2;{payload}\x1b\\").as_bytes());
-                }
-                grid.vt.write("\x1b[?25l\x1b[H\x1b[48;2;255;0;0m    \x1b[2;1H\x1b[38;2;255;255;255m████\x1b[0m\x1b[3;3H\x1b[38;2;255;255;255m▀".as_bytes());
-                let mut theme = vt::theme();
-                theme.selection_bg = vt::Rgb(255, 255, 0);
-                grid.vt.set_theme(theme);
-                grid.vt.select_at(Some(vt::CellPosition { row: 2, col: 2 }), None, "cell").unwrap();
-            }
-            cx.new(|_| KittyGrid(grid))
-        }).unwrap();
-        cx.update_window(window.into(), |view, window, cx| {
-            let _ = window.draw(cx);
-            let image = window.render_to_image().unwrap();
-            let view = view.downcast::<KittyGrid>().unwrap();
-            let grid = view.read(cx).0.borrow();
-            let scale = window.scale_factor();
-            let pixel = |col: f32, row: f32| {
-                let x = f32::from(grid.origin.x + grid.cell.width * (col + 0.5)) * scale;
-                let y = f32::from(grid.origin.y + grid.cell.height * (row + 0.5)) * scale;
-                image.get_pixel(x as u32, y as u32).0
-            };
-            let blue = [0, 0, 255, 255];
-            let white = [255, 255, 255, 255];
-            assert_eq!(pixel(0., 0.), [255, 0, 0, 255], "deep negative image stays below the cell background");
-            assert_eq!(pixel(0., 2.), blue, "deep negative image remains visible on the default background");
-            assert_eq!(pixel(2., 2.25), [255, 255, 0, 255], "selection stays visible above the image at z=-1");
-            assert_eq!(pixel(2., 1.75), white, "selected glyph stays above the selection background");
-            assert_eq!(pixel(1., 0.), blue, "the cutoff itself is above the cell background");
-            assert_eq!(pixel(2., 0.), blue, "the higher negative z wins over the overlapping image");
-            assert_eq!(pixel(1., 1.), white, "glyph stays above the image at the cutoff");
-            assert_eq!(pixel(2., 1.), white, "glyph stays above the image at z=-1");
-            assert_eq!(pixel(3., 0.), blue, "image at z=0 covers the cell background");
-            assert_eq!(pixel(3., 1.), blue, "image at z=0 covers the glyph");
-        }).unwrap();
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn fallback_symbols_fit_their_terminal_cells_pixels() {
@@ -5058,7 +4921,7 @@ mod tests {
         let system = TextSystem::new(platform.clone());
         system.add_fonts(vec![
             Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
-            Cow::Borrowed(include_bytes!("../vendor/ghostty/src/font/res/NotoEmoji-Regular.ttf")),
+            Cow::Borrowed(include_bytes!("../tests/fonts/NotoEmoji-Regular.ttf")),
         ]).unwrap();
         let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
         let original = crate::settings::get();
@@ -5328,9 +5191,9 @@ mod tests {
             let mut g = t.grid.borrow_mut();
             // The program tracks the mouse, and a Shift+drag selected some text.
             g.vt.write(b"\x1b[?1000hold text");
-            g.vt.select(super::Select::Press, 0, 0, 0., 5., 10., 60.);
-            g.vt.select(super::Select::Drag, 2, 0, 25., 5., 10., 60.);
-            g.vt.select(super::Select::Release, 2, 0, 25., 5., 10., 60.);
+            g.vt.select(super::Select::Press, (0, 0), (0., 5.), 10.);
+            g.vt.select(super::Select::Drag, (2, 0), (25., 5.), 10.);
+            g.vt.select(super::Select::Release, (2, 0), (25., 5.), 10.);
             assert!(g.vt.mouse_tracking());
             assert!(g.vt.selection_text().is_some());
         });
@@ -5346,11 +5209,11 @@ mod tests {
         let mut settings = (*original).clone();
         settings.font_ligatures = true;
         crate::settings::set(settings);
-        let mut vt = Vt::new(30, 2);
+        let mut vt = vt::new(30, 2);
         vt.write(b"a=>b");
-        vt.select(Select::Press, 2, 0, 25., 5., 10., 60.);
-        vt.select(Select::Drag, 3, 0, 30., 5., 10., 60.);
-        vt.select(Select::Release, 3, 0, 30., 5., 10., 60.);
+        vt.select(Select::Press, (2, 0), (25., 5.), 10.);
+        vt.select(Select::Drag, (3, 0), (30., 5.), 10.);
+        vt.select(Select::Release, (3, 0), (30., 5.), 10.);
         assert_eq!(vt.selection_text().as_deref(), Some(">"));
         let window = cx.add_window(|_, _| Empty);
 
@@ -5370,7 +5233,7 @@ mod tests {
         use super::*;
         let original = crate::settings::get();
         let window = cx.add_window(|_, _| Empty);
-        let mut vt = Vt::new(30, 2);
+        let mut vt = vt::new(30, 2);
         vt.write("界->😀=>中!=x".as_bytes());
         window.update(cx, |_, window, _| {
             for (font_size, zoom) in [(10.0, 1.0), (18.0, 1.5), (24.0, 2.0)] {
@@ -5522,8 +5385,8 @@ mod tests {
 
     #[test]
     fn mouse_modifiers_reach_clicks_drags_and_wheels_in_each_encoding() {
-        use ghostty_sys::*;
-        let size = (80, 24, 10.0, 20.0);
+        use crate::vt::{MouseAction, MouseButton, MouseEvent};
+        let cell = (10.0, 20.0);
         for mode in [0, 1005, 1006, 1015, 1016] {
             for (mods, bits) in [
                 (Modifiers::default(), 0),
@@ -5532,7 +5395,7 @@ mod tests {
                 (Modifiers { control: true, ..Modifiers::default() }, 16),
                 (Modifiers { shift: true, alt: true, control: true, ..Modifiers::default() }, 28),
             ] {
-                let mut vt = Vt::new(80, 24);
+                let mut vt = crate::vt::new(80, 24);
                 vt.write(b"\x1b[?1002h");
                 if mode != 0 {
                     vt.write(format!("\x1b[?{mode}h").as_bytes());
@@ -5544,17 +5407,17 @@ mod tests {
                     _ => vec![0x1b, b'[', b'M', if release { 3 } else { button } + bits + 32, x / 10 + 33, 34],
                 };
                 for (action, button, release, x) in [
-                    (GHOSTTY_MOUSE_ACTION_PRESS, 0, false, 15),
-                    (GHOSTTY_MOUSE_ACTION_MOTION, 32, false, 25),
-                    (GHOSTTY_MOUSE_ACTION_RELEASE, 0, true, 25),
+                    (MouseAction::Press, 0, false, 15),
+                    (MouseAction::Motion, 32, false, 25),
+                    (MouseAction::Release, 0, true, 25),
                 ] {
                     assert_eq!(
-                        vt.encode_mouse(action, Some(GHOSTTY_MOUSE_BUTTON_LEFT), super::mouse_mods(mods), x as f32, 25.0, size, true),
+                        vt.encode_mouse(MouseEvent { action, button: Some(MouseButton::Left), mods: super::mouse_mods(mods), x: x as f32, y: 25.0, button_held: true }, cell),
                         expected(button, release, x),
-                        "mode {mode}, modifiers {bits}, action {action}",
+                        "mode {mode}, modifiers {bits}, action {action:?}",
                     );
                 }
-                let wheels = super::scroll_mouse_bytes(&mut vt, gpui::point(1, 1), mods, 15.0, 25.0, size);
+                let wheels = super::scroll_mouse_bytes(&mut vt, gpui::point(1, 1), mods, (15.0, 25.0), cell);
                 assert_eq!(wheels, [expected(64, false, 15), expected(66, false, 15)].concat(), "mode {mode}, modifiers {bits}");
             }
         }
@@ -5569,12 +5432,12 @@ mod tests {
             (ScrollDelta::Pixels(point(px(0.0), px(10.0))), vec![0, 0, 0, 1]),
         ] {
             let mut scrolled = point(0.0, 0.0);
-            let mut vt = Vt::new(80, 24);
+            let mut vt = crate::vt::new(80, 24);
             vt.write(b"\x1b[?1000h\x1b[?1006h");
             for count in expected {
                 let steps = super::scroll_delta_steps(&mut scrolled, delta, TouchPhase::Moved, cell, 80, 24, 0.5);
                 assert_eq!(steps, point(0, count));
-                assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), 15.0, 25.0, (80, 24, 10.0, 20.0)),
+                assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), (15.0, 25.0), (10.0, 20.0)),
                     b"\x1b[<64;2;2M".repeat(count as usize));
             }
         }
@@ -5617,7 +5480,7 @@ mod tests {
     #[test]
     fn horizontal_and_vertical_scroll_report_sgr_wheel_buttons() {
         use gpui::{point, px, size, ScrollDelta, TouchPhase};
-        let mut vt = Vt::new(80, 24);
+        let mut vt = crate::vt::new(80, 24);
         vt.write(b"\x1b[?1000h\x1b[?1006h");
         let cell = size(px(10.0), px(20.0));
         let mut scrolled = point(0.0, 0.0);
@@ -5629,12 +5492,12 @@ mod tests {
             (point(-10.0, 20.0), b"\x1b[<64;2;2M\x1b[<67;2;2M".as_slice()),
         ] {
             let steps = super::scroll_delta_steps(&mut scrolled, ScrollDelta::Pixels(point(px(delta.x), px(delta.y))), TouchPhase::Moved, cell, 80, 24, 1.0);
-            assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), 15.0, 25.0, (80, 24, 10.0, 20.0)), expected);
+            assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), (15.0, 25.0), (10.0, 20.0)), expected);
         }
         let steps = super::scroll_delta_steps(&mut scrolled, ScrollDelta::Lines(point(1.0, -1.0)), TouchPhase::Moved, cell, 80, 24, 1.0);
         let count = if cfg!(target_os = "macos") { 3 } else { 1 };
         assert_eq!(steps, point(1, -count));
-        assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), 15.0, 25.0, (80, 24, 10.0, 20.0)), [b"\x1b[<65;2;2M".repeat(count as usize), b"\x1b[<66;2;2M".to_vec()].concat());
+        assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), (15.0, 25.0), (10.0, 20.0)), [b"\x1b[<65;2;2M".repeat(count as usize), b"\x1b[<66;2;2M".to_vec()].concat());
     }
 
     #[test]
@@ -5664,7 +5527,7 @@ mod tests {
     fn alternate_screen_padding_ignores_short_highlights_and_preserves_bands() {
         use super::*;
         use GridEdge::*;
-        let mut vt = Vt::new(12, 10);
+        let mut vt = crate::vt::new(12, 10);
         let base = Rgb(24, 87, 149);
         let band = Rgb(65, 43, 21);
         let full = [(Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(base)), (Left, 0..10, hsla(base)), (Right, 0..10, hsla(base))];
@@ -5710,7 +5573,7 @@ mod tests {
     #[test]
     fn the_base_color_stays_through_small_changes_in_coverage() {
         use super::*;
-        let mut vt = Vt::new(10, 10);
+        let mut vt = crate::vt::new(10, 10);
         let blue = Some(Rgb(24, 87, 149));
         vt.write(b"\x1b[?1049h");
         for row in 1..=7 {
@@ -5739,7 +5602,7 @@ mod tests {
     #[test]
     fn periodic_scrolling_rows_keep_the_majority_background() {
         use super::*;
-        let mut vt = Vt::new(100, 80);
+        let mut vt = crate::vt::new(100, 80);
         vt.write(b"\x1b[?1049h");
         let draw_row = |vt: &mut Vt, row, logical_row| {
             let sgr = if logical_row % 5 == 3 { "173;55;79" } else { "24;87;149" };
@@ -5761,7 +5624,7 @@ mod tests {
     #[test]
     fn a_centered_popup_keeps_the_color_around_it() {
         use super::*;
-        let mut vt = Vt::new(100, 40);
+        let mut vt = crate::vt::new(100, 40);
         vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J");
         let blue = Some(Some(Rgb(24, 87, 149)));
         let base = padding_background(&vt.frame(), None);
@@ -5779,7 +5642,7 @@ mod tests {
     fn a_tab_line_continues_around_short_accents_and_into_the_corner() {
         use super::*;
         use GridEdge::*;
-        let mut vt = Vt::new(14, 8);
+        let mut vt = crate::vt::new(14, 8);
         vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J\x1b[1;1H\x1b[48;2;173;55;79m\x1b[2K");
         vt.write(b"\x1b[1;7H\x1b[48;2;232;174;59m \x1b[1;14H\x1b[48;2;232;174;59mX");
         let frame = vt.frame();
@@ -5797,7 +5660,7 @@ mod tests {
     #[test]
     fn a_mixed_screen_keeps_the_default_background() {
         use super::*;
-        let mut vt = Vt::new(8, 6);
+        let mut vt = crate::vt::new(8, 6);
         vt.write(b"\x1b[?1049h\x1b[1;1H\x1b[42m\x1b[2K\x1b[6;1H\x1b[41m\x1b[2K\x1b[0m");
         let frame = vt.frame();
         assert_eq!(padding_background(&frame, None), None);
@@ -5965,7 +5828,7 @@ mod tests {
             (b"\x1b[>9u", b"\x1b[98;5u", b"\x1b[49;2u", b"\x1b[D"),
             (b"\x1b[?1h", b"\x02", b"!", b"\x1bOD"),
         ] {
-            let mut vt = Vt::new(20, 3);
+            let mut vt = crate::vt::new(20, 3);
             vt.write(setup);
             for (spec, expected) in [("ctrl-b", ctrl_b), ("shift-1", shift_1), ("left", left)] {
                 let event = super::synthetic_key(spec).unwrap();
@@ -5986,7 +5849,7 @@ mod tests {
         let event = super::synthetic_key("alt-b").unwrap();
         for option in [OptionAsAlt::Left, OptionAsAlt::Right, OptionAsAlt::Both, OptionAsAlt::None] {
             gpui_macos::set_option_as_alt(Some(option));
-            let mut vt = Vt::new(20, 3);
+            let mut vt = crate::vt::new(20, 3);
             assert_eq!(key_bytes_with_alt_override(&mut vt, &event, true).unwrap(), b"\x1bb", "{option:?}");
             vt.write(b"\x1b[>1u");
             assert_eq!(key_bytes_with_alt_override(&mut vt, &event, true).unwrap(), b"\x1b[98;3u", "{option:?}");
@@ -5998,7 +5861,7 @@ mod tests {
 
     #[test]
     fn synthetic_keys_follow_win32_input_mode() {
-        let mut vt = Vt::new(20, 3);
+        let mut vt = crate::vt::new(20, 3);
         vt.write(b"\x1b[?9001h");
         let enter = super::synthetic_key("shift-enter").unwrap();
         assert_eq!(super::key_bytes_with_alt_override(&mut vt, &enter, true).unwrap(), b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_");
@@ -6008,7 +5871,7 @@ mod tests {
 
     #[test]
     fn ctrl_v_clipboard_text_follows_platform_paste_convention() {
-        let mut vt = Vt::new(20, 3);
+        let mut vt = crate::vt::new(20, 3);
         assert_eq!(super::paste_image_fallback(&mut vt, None).unwrap(), b"\x16");
         for bracketed in [false, true] {
             vt.write(if bracketed { b"\x1b[?2004h" } else { b"\x1b[?2004l" });
@@ -6026,7 +5889,7 @@ mod tests {
     fn option_as_alt_encodes_legacy_and_kitty_shortcuts() {
         let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::Both));
-        let mut vt = Vt::new(20, 3);
+        let mut vt = crate::vt::new(20, 3);
         for (key, text, bytes) in [("alt-p", "p", b"\x1bp"), ("alt-e", "e", b"\x1be"), ("alt-b", "b", b"\x1bb")] {
             assert_eq!(key_bytes(&mut vt, &press(key, Some(text))).unwrap(), bytes);
         }
@@ -6036,7 +5899,7 @@ mod tests {
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::None));
         assert_eq!(key_bytes(&mut vt, &press("alt-p", Some("π"))).unwrap(), "π".as_bytes());
         for setup in [b"".as_slice(), b"\x1b[>1u"] {
-            let mut vt = Vt::new(20, 3);
+            let mut vt = crate::vt::new(20, 3);
             vt.write(setup);
             for (key, text) in [
                 ("alt-shift-2", "@"), ("alt-l", "@"), ("alt-5", "["),
@@ -6060,7 +5923,7 @@ mod tests {
             for side in [OptionSide::Left, OptionSide::Right, OptionSide::Both] {
                 let as_alt = side == OptionSide::Both || matches!((setting, side), (OptionAsAlt::Left, OptionSide::Left) | (OptionAsAlt::Right, OptionSide::Right));
                 for kitty in [false, true] {
-                    let mut vt = Vt::new(20, 3);
+                    let mut vt = crate::vt::new(20, 3);
                     if kitty { vt.write(b"\x1b[>1u"); }
                     for native in ["π", "@"] {
                         let mut event = press("alt-p", Some(if as_alt { "p" } else { native }));
@@ -6094,7 +5957,7 @@ mod tests {
             (b"\x1b[?9001h\x1b[>9u", b"\x1b[107;5u", b"\x1b[97u"),
         ];
         for (setup, control_k, letter_a) in modes {
-            let mut vt = Vt::new(20, 3);
+            let mut vt = crate::vt::new(20, 3);
             vt.write(setup);
             // replay_pending_input clones the original keystroke and sets
             // prefer_character_input, even for non-character shortcuts.
@@ -6111,7 +5974,7 @@ mod tests {
     }
 
     /// Every row is what Ghostty sends for that key in that mode. A change in
-    /// how we describe keys to libghostty shows up here, not in someone's
+    /// how we describe keys shows up here, not in someone's
     /// editor.
     #[test]
     fn keys_send_what_ghostty_sends() {
@@ -6119,7 +5982,7 @@ mod tests {
         let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
         #[cfg(target_os = "macos")]
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::None));
-        // Herdr keeps native Option text on macOS (libghostty's default
+        // Herdr keeps native Option text on macOS (Ghostty's default
         // option-as-alt=false); other platforms prefix an unconsumed Alt.
         const ALT_B: &[u8] = if cfg!(target_os = "macos") { b"b" } else { b"\x1bb" };
         const KITTY_ALT_B: &[u8] = if cfg!(target_os = "macos") { b"b" } else { b"\x1b[98;3u" };
@@ -6162,7 +6025,7 @@ mod tests {
         let mut wrong = Vec::new();
         for (m, (name, setup)) in modes.iter().enumerate() {
             for (spec, typed, plain, dis, all) in KEYS {
-                let mut vt = Vt::new(20, 3);
+                let mut vt = crate::vt::new(20, 3);
                 vt.write(setup);
                 let want: &[u8] = [*plain, *dis, *all][m];
                 let got = key_bytes(&mut vt, &press(spec, *typed)).unwrap_or_default();
@@ -6190,7 +6053,7 @@ mod tests {
                 (b"\x1b[>4;2m", modified),
                 (b"\x1b[>4;2m\x1b[>4;0m", b"\x1f"),
             ] {
-                let mut vt = Vt::new(20, 3);
+                let mut vt = crate::vt::new(20, 3);
                 vt.write(setup);
                 assert_eq!(key_bytes(&mut vt, &press(spec, typed)).as_deref(), Some(expected), "{spec}, typed={typed:?}, setup={setup:?}");
             }
@@ -6207,7 +6070,7 @@ mod tests {
             (b"\x1b[>1u".as_slice(), [b"\x1b[91;5u".as_slice(), b"\x1b[105;5u", b"\x1b[109;5u"]),
             (b"\x1b[>4;2m\x1b[>1u".as_slice(), [b"\x1b[91;5u".as_slice(), b"\x1b[105;5u", b"\x1b[109;5u"]),
         ] {
-            let mut vt = Vt::new(20, 3);
+            let mut vt = crate::vt::new(20, 3);
             vt.write(setup);
             for (spec, want) in ["ctrl-[", "ctrl-i", "ctrl-m"].into_iter().zip(expected) {
                 assert_eq!(key_bytes(&mut vt, &press(spec, None)).as_deref(), Some(want), "{spec}, setup={setup:?}");
@@ -6220,7 +6083,7 @@ mod tests {
     /// Enter as a native key event instead.
     #[test]
     fn enter_with_a_modifier_goes_as_a_windows_key_event_when_the_program_asks() {
-        let mut vt = Vt::new(20, 3);
+        let mut vt = crate::vt::new(20, 3);
         let send = |vt: &mut Vt, spec| String::from_utf8(key_bytes(vt, &press(spec, None)).unwrap()).unwrap();
         assert_eq!(send(&mut vt, "shift-enter"), "\x1b[27;2;13~");
         vt.write(b"\x1b[?90");
@@ -6236,7 +6099,7 @@ mod tests {
     fn escape_keeps_the_next_key_separate_in_each_keyboard_mode() {
         for flags in [0, 1, 9] {
             for win32 in [false, true] {
-                let mut vt = Vt::new(20, 3);
+                let mut vt = crate::vt::new(20, 3);
                 if win32 { vt.write(b"\x1b[?9001h"); }
                 vt.write(format!("\x1b[>{flags}u").as_bytes());
                 let escape: &[u8] = if flags != 0 {
@@ -6263,7 +6126,7 @@ mod tests {
                 assert_eq!(key_bytes(&mut vt, &press("escape", None)).unwrap(), b"\x1b");
             }
         }
-        let mut vt = Vt::new(20, 3);
+        let mut vt = crate::vt::new(20, 3);
         vt.write(b"\x1b[?9001h");
         for (spec, held) in [("shift-escape", 16), ("ctrl-escape", 8), ("alt-escape", 2)] {
             let expected = format!("\x1b[27;1;27;1;{held};1_\x1b[27;1;27;0;{held};1_");
@@ -6275,7 +6138,7 @@ mod tests {
     fn kitty_input_takes_precedence_over_win32() {
         for flags in 1..=31 {
             for win32_first in [false, true] {
-                let mut vt = Vt::new(20, 3);
+                let mut vt = crate::vt::new(20, 3);
                 if win32_first { vt.write(b"\x1b[?9001h"); }
                 vt.write(format!("\x1b[>{flags}u").as_bytes());
                 if !win32_first { vt.write(b"\x1b[?9001h"); }
@@ -6293,7 +6156,7 @@ mod tests {
 
     #[test]
     fn kitty_input_tracks_terminal_mode_changes() {
-        let mut vt = Vt::new(20, 3);
+        let mut vt = crate::vt::new(20, 3);
         vt.write(b"\x1b[?9001h");
         let win32 = b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_".as_slice();
         let kitty = b"\x1b[13;2u".as_slice();
@@ -6497,12 +6360,12 @@ mod tests {
 
     #[test]
     fn bidi_drag_includes_both_rtl_endpoints() {
-        let mut vt = crate::vt::Vt::new(30, 1);
+        let mut vt = crate::vt::new(30, 1);
         vt.write("SEL: אבגדה וזחטי כלמנס".as_bytes());
         let row = vt.viewport_row(0).unwrap();
         for (step, x) in [(super::Select::Press, 208.0), (super::Select::Drag, 182.0)] {
             let x = super::bidi_shift_x(&row, x, 10.0, true);
-            vt.select(step, (x / 10.0) as u16, 0, x, 5.0, 10.0, 10.0);
+            vt.select(step, ((x / 10.0) as u16, 0), (x, 5.0), 10.0);
         }
         assert_eq!(vt.selection_text().as_deref(), Some("בגד"));
 
@@ -6662,7 +6525,7 @@ mod tests {
 
     #[test]
     fn bidi_viewport_row_reads_cells_for_the_pointer_map() {
-        let mut vt = crate::vt::Vt::new(10, 2);
+        let mut vt = crate::vt::new(10, 2);
         vt.write("\r\nאבגד".as_bytes());
         let row = vt.viewport_row(1).expect("row 1 exists");
         assert_eq!(row.len(), 10);

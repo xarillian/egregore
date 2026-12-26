@@ -1128,7 +1128,7 @@ mod tests {
                 let color = u32::from_str_radix(&theme[name][1..], 16).unwrap();
                 crate::vt::Rgb((color >> 16) as u8, (color >> 8) as u8, color as u8)
             };
-            crate::vt::contrast(rgb("dim"), rgb("chrome"))
+            ::terminal::contrast(rgb("dim"), rgb("chrome"))
         };
         let light = contrast(&PAPER);
         let dark = contrast(&GRAPHITE);

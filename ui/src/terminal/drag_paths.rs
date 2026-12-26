@@ -116,7 +116,7 @@ mod tests {
                 let text = quote_paths(files.paths.clone(), target, local_windows).unwrap();
                 let apostrophe = if local_windows && target == "t1" { "''" } else { "'\\''" };
                 assert_eq!(text, format!("'/work/中文 O{apostrophe}Brien/notes.txt' '/work/a folder' "));
-                let mut vt = crate::vt::Vt::new(80, 24);
+                let mut vt = crate::vt::new(80, 24);
                 for bracketed in [false, true] {
                     if bracketed { vt.write(b"\x1b[?2004h"); }
                     let bytes = vt.paste_bytes(&text);
