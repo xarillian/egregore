@@ -60,10 +60,49 @@ jobs:
           name: mutants-subsystem-${{ matrix.subsystem }}
           path: mutants.out
 
+  mutate-ui:
+    name: Ui ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            ui
+
+      - name: Install mutation tools
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
+
+      - name: Install the window's packages
+        run: ui/scripts/ci-apt
+
+      - name: Run one shard of the mutants
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: cargo xtask mutants-subsystem ui --shard "$SHARD"
+
+      - name: Upload shard results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-subsystem-Ui-shard-${{ matrix.shard }}-of-${{ strategy.job-total }}
+          path: ui/mutants.out
+
   score:
     name: Score
     if: always()
-    needs: mutate
+    needs: [mutate, mutate-ui]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

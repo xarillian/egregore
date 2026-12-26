@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Linux build packages on a CI runner. The runner image's cloud
+# Installs the Linux packages that the window builds and tests with on a CI runner. The runner image's cloud
 # mirror, and at times every ubuntu.com name, is unreachable for minutes or
 # hours: after one bounded try, move on to the next archive. Packages stay
 # signature-checked whichever mirror serves them.
@@ -7,10 +7,16 @@ set -euo pipefail
 
 apt=(-o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o APT::Update::Error-Mode=any)
 
+packages=(
+  capnproto pkg-config clang libclang-dev
+  libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+  libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev
+)
+
 install() {
   # timeout runs under sudo: sudo does not pass on a signal from its own caller.
   sudo timeout 90 apt-get "${apt[@]}" update &&
-    sudo timeout 240 apt-get "${apt[@]}" install -y --no-install-recommends "$@"
+    sudo timeout 240 apt-get "${apt[@]}" install -y --no-install-recommends "${packages[@]}"
 }
 
 case "$(dpkg --print-architecture)" in
@@ -20,7 +26,7 @@ esac
 
 current=mirror+file:/etc/apt/apt-mirrors.txt
 for next in "${fallbacks[@]}" ""; do
-  if install "$@"; then
+  if install; then
     exit 0
   fi
   [ -n "$next" ] || break
