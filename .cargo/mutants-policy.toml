@@ -23,6 +23,8 @@ factory = ["crates/factory"]
 interface = ["crates/interface"]
 xtask = ["xtask"]
 egregore = ["crates/egregore", "crates/integration"]
+# `ui/` is a Cargo workspace of its own, and its directories are relative to it.
+ui = ["."]
 
 [packages]
 # Tier 1 (95%): pure algorithms and wire contracts
@@ -57,5 +59,12 @@ egregore-swarm-daemon = 80
 egregore-swarm-runtime = 80
 egregore-swarm-server = 80
 egregore-swarm-store = 80
+herdr-app = 80
+herdr-shell = 80
 oneironautics = 80
+terminal = 80
 xtask = 80
+
+# The weekly score of each package that is still below its floor above. A lower score fails the weekly run, and a
+# better one is recorded here. Changed lines are held to the floor above from the start.
+[recorded]

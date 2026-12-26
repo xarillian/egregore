@@ -8,11 +8,15 @@ import dataclasses
 import json
 import math
 import pathlib
+import re
 import subprocess
 import sys
 import tomllib
 
 MAX_SUMMARY_MISSED_LINES = 500
+
+# The artifact a weekly job uploads, such as `mutants-subsystem-Swarm` or `mutants-subsystem-Ui-shard-0-of-8`.
+RESULTS_NAME = re.compile(r"mutants-subsystem-(?P<subsystem>.+?)(-shard-(?P<shard>\d+)-of-(?P<shards>\d+))?")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -23,9 +27,14 @@ class Policy:
     subsystems: dict[str, tuple[str, ...]]
     excluded_packages: frozenset[str]
     packages: dict[str, float]
+    recorded: dict[str, float]
 
     def floor_for(self, package: str) -> float:
         return self.packages.get(package, self.baseline_floor)
+
+    def weekly_floor_for(self, package: str) -> float:
+        """Returns the score the whole package must keep, which is below its floor while its tests catch up."""
+        return self.recorded.get(package, self.floor_for(package))
 
 
 @dataclasses.dataclass
@@ -72,6 +81,7 @@ def load_policy(path: pathlib.Path) -> Policy:
         subsystems={name: tuple(dirs) for name, dirs in raw.get("subsystems", {}).items()},
         excluded_packages=frozenset(defaults.get("excluded_packages", [])),
         packages=packages,
+        recorded={name: float(score) for name, score in raw.get("recorded", {}).items()},
     )
 
 
@@ -132,11 +142,15 @@ def plan_pr_run(policy: Policy, mutant_count: int) -> dict[str, object]:
 
 def collect_outcomes(results_dir: pathlib.Path) -> tuple[list[pathlib.Path], list[str], list[str]]:
     outcome_files = sorted(results_dir.glob("**/outcomes.json"))
-    subsystems_found: list[str] = []
+    shards_found: dict[str, set[int]] = {}
+    shards_expected: dict[str, int] = {}
     for path in outcome_files:
-        name = path.parent.name.lower()
-        if name.startswith("mutants-subsystem-"):
-            subsystems_found.append(name.removeprefix("mutants-subsystem-"))
+        if name := RESULTS_NAME.fullmatch(path.parent.name):
+            subsystem = name["subsystem"].lower()
+            shards_found.setdefault(subsystem, set()).add(int(name["shard"] or 0))
+            shards_expected[subsystem] = int(name["shards"] or 1)
+    # A subsystem without all of its shards counts as missing, since the rest would score only part of it.
+    subsystems_found = [name for name, shards in shards_found.items() if len(shards) == shards_expected[name]]
     missed_lines: list[str] = []
     for missed_file in sorted(results_dir.glob("**/missed.txt")):
         for line in missed_file.read_text(encoding="utf-8").splitlines():
@@ -144,7 +158,7 @@ def collect_outcomes(results_dir: pathlib.Path) -> tuple[list[pathlib.Path], lis
             if stripped:
                 missed_lines.append(stripped)
     missed_lines.sort()
-    return outcome_files, sorted(set(subsystems_found)), missed_lines
+    return outcome_files, sorted(subsystems_found), missed_lines
 
 
 def aggregate_by_package(outcome_files: list[pathlib.Path]) -> dict[str, Counts]:
@@ -204,6 +218,12 @@ def render_missed(missed_lines: list[str]) -> list[str]:
     return lines
 
 
+def raise_recorded_score(policy: Policy, package: str, score: float) -> str:
+    if score >= policy.floor_for(package):
+        return "Remove its [recorded] line, so that its floor applies."
+    return f"Raise its [recorded] line to {math.floor(score)}."
+
+
 def score_weekly(policy: Policy, results_dir: pathlib.Path) -> ScoreResult:
     outcome_files, subsystems_found, missed_lines = collect_outcomes(results_dir)
     per_package = aggregate_by_package(outcome_files)
@@ -226,11 +246,16 @@ def score_weekly(policy: Policy, results_dir: pathlib.Path) -> ScoreResult:
             continue
         counts = per_package[pkg]
         total.add(counts)
-        floor = policy.floor_for(pkg)
+        floor = policy.weekly_floor_for(pkg)
         if pkg not in policy.packages:
             warnings.append(
                 f"Package `{pkg}` is missing from .cargo/mutants-policy.toml; "
                 f"evaluated against baseline floor ({floor:.0f}%)."
+            )
+        if pkg in policy.recorded and counts.score > floor:
+            warnings.append(
+                f"`{pkg}` scored {counts.score:.2f}%, above the {floor:g}% that [recorded] holds. "
+                f"{raise_recorded_score(policy, pkg, counts.score)}"
             )
         if counts.viable == 0:
             status = "SKIP"
