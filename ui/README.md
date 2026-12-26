@@ -1,6 +1,6 @@
 # egregore-ui
 
-egregore's desktop window: terminals and coding agents, arranged in spaces, tabs, and panes. It is a fork of [Herdr's desktop app](https://github.com/herdrdev/herdr-app) at v0.1.21 (Apache 2.0). The terminals run in [herdr-core](https://github.com/herdrdev/herdr-core), which stays upstream and keeps them alive when the window closes.
+egregore's desktop window: terminals and coding agents, arranged in spaces, tabs, and panes. It is a fork of [Herdr's desktop app](https://github.com/herdrdev/herdr-app) at v0.1.21 (Apache 2.0). The terminals run in [herdr-core](https://github.com/herdrdev/herdr-core), which stays upstream and keeps them alive when the window closes. A bare `egregore` opens this window and runs its daemon there, and that daemon stops when the window closes.
 
 The window has its own home, `~/.config/egregore-ui`, and its own socket, so it runs beside Herdr. Both read the same spaces, tabs, and splits from herdr-core.
 
@@ -11,6 +11,8 @@ From the repository root:
 ```sh
 cargo install --locked --path ui
 ```
+
+From then on, `cargo xtask install` and `egregore update` keep it on the same commit as `egregore`.
 
 Linux needs a desktop session, a working Vulkan driver, and the packages that `scripts/ci-apt` lists. macOS needs Apple Silicon and `capnp`. If herdr-core is missing, the window offers to install it. On macOS, the window keeps a copy of itself in `~/Applications/egregore.app` and runs from there, so that the Dock shows its name and icon.
 
@@ -34,7 +36,7 @@ Ctrl-click a live terminal address in terminal text to peek at it; use Cmd-click
 An address such as `t7` means a terminal on the same machine as the terminal showing it. `vps/t7` names one on another machine.
 
 The window arranges terminals. The core runs them.
-Closing the window leaves them running; closing a pane or tab ends its terminals.
+Closing the window quits it and leaves them running; closing a pane or tab ends its terminals.
 After a reboot or core crash, kept panes come back in their last folders.
 A program that tells the terminal how to resume it ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume), pi does) starts again there; other panes get a fresh shell.
 

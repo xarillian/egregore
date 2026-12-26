@@ -35,6 +35,11 @@ pub const COMMANDS: &[Command] = &[
         "Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown).",
     ),
     cmd(
+        "interface.start",
+        &[req("argv"), req("folder"), opt("beside")],
+        "Run egregore's interface (argv) to the left of the pane showing the terminal beside, else in the space made for folder on this computer, or in a new space. Its pane closes when it ends. A bare `egregore` calls this.",
+    ),
+    cmd(
         "space.close",
         &[opt("id"), opt("confirmed")],
         "Close a space and end its terminals (asks first unless confirmed).",
@@ -234,12 +239,12 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.zoom_in", &[], "Make everything bigger."),
     cmd("app.zoom_out", &[], "Make everything smaller."),
     cmd("app.zoom_reset", &[], "Back to normal size."),
-    cmd("app.restart", &[], "Restart the app (your terminals keep running)."),
+    cmd("app.restart", &[], "Restart the app (your terminals keep running, but egregore's daemon stops)."),
     cmd("app.quit", &[], "Quit (macOS)."),
     cmd("app.hide", &[], "Hide the app (macOS)."),
     cmd("app.hide_others", &[], "Hide other apps (macOS)."),
     cmd("app.show_all", &[], "Show all apps (macOS)."),
-    cmd("window.close", &[], "Close the window (on Linux, quits)."),
+    cmd("window.close", &[], "Close the window, which quits egregore and stops its daemon."),
     cmd("window.minimize", &[], "Minimize the window."),
     cmd("window.maximize", &[], "Maximize the window, or back."),
 ];

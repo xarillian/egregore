@@ -60,8 +60,9 @@ Usage:
   egregore-ui --version
 
 The terminals run in herdr-core (`hc`), which keeps them alive when the
-window closes. `hc --help`: start, read, wait on and talk to terminals and
-agents. The app shows them and arranges them in spaces and tabs.
+window closes. The daemon a bare `egregore` runs in the window stops with it.
+`hc --help`: start, read, wait on and talk to terminals and agents. The app
+shows them and arranges them in spaces and tabs.
 
 Home: ~/.config/egregore-ui (EGREGORE_UI_HOME picks another).
 ";
@@ -153,7 +154,9 @@ fn main() {
         None => {}
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("--skill") => return print!("{}", include_str!("SKILL.md")),
-        Some("-V" | "--version" | "version") => return println!("egregore-ui {}", env!("CARGO_PKG_VERSION")),
+        Some("-V" | "--version" | "version") => {
+            return println!("egregore-ui {} ({})", env!("CARGO_PKG_VERSION"), env!("EGREGORE_COMMIT"));
+        }
         Some(other) => {
             eprint!("egregore-ui: unknown argument {other:?}\n\n{HELP}");
             std::process::exit(2);
@@ -205,6 +208,8 @@ fn main() {
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
         .with_assets(herdr_shell::AppAssets::new(mods::app_dir()).following_links())
         .run(move |cx| {
+            // macOS keeps an app running without windows by default.
+            cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
             let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");
