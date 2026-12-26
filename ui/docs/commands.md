@@ -31,6 +31,16 @@ Make a space: its name (default: none, so it's called after where its first term
 | `machine` | no |
 | `focus` | no |
 
+## `interface.start`
+
+Run egregore's interface (argv) to the left of the pane showing the terminal beside, else in the space made for folder on this computer, or in a new space. Its pane closes when it ends. A bare `egregore` calls this.
+
+| Argument | Required |
+|---|---|
+| `argv` | yes |
+| `folder` | yes |
+| `beside` | no |
+
 ## `space.close`
 
 Close a space and end its terminals (asks first unless confirmed).
@@ -573,7 +583,7 @@ No arguments.
 
 ## `app.restart`
 
-Restart the app (your terminals keep running).
+Restart the app (your terminals keep running, but egregore's daemon stops).
 
 No arguments.
 
@@ -603,7 +613,7 @@ No arguments.
 
 ## `window.close`
 
-Close the window (on Linux, quits).
+Close the window, which quits egregore and stops its daemon.
 
 No arguments.
 

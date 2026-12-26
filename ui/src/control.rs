@@ -7,13 +7,25 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 
-fn socket() -> PathBuf {
+/// Tells a terminal which window started it, by the path of that window's socket.
+pub const WINDOW_ENV: &str = "EGREGORE_WINDOW";
+
+pub fn socket() -> PathBuf {
     mods::app_dir().join("egregore-ui.sock")
+}
+
+/// The window a command goes to: that of the `home` it names, else the `window` it runs in, else the default one.
+fn command_socket(home: Option<&Path>, window: Option<&Path>) -> PathBuf {
+    match (home, window) {
+        (Some(home), _) => home.join("egregore-ui.sock"),
+        (None, Some(window)) => window.to_owned(),
+        (None, None) => socket(),
+    }
 }
 
 /// Serves the socket for this window. A live socket means another window owns this home.
@@ -38,10 +50,18 @@ pub fn listen(tx: async_channel::Sender<Request>) {
 
 fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
     let mut line = String::new();
-    if BufReader::new(&stream).read_line(&mut line).is_err() {
+    let mut reader = BufReader::new(&stream);
+    if reader.read_line(&mut line).is_err() {
         return;
     }
     let reply = match serde_json::from_str::<Value>(&line) {
+        // The daemon stops when this connection ends, so hold it until the daemon hangs up or this process ends.
+        Ok(cmd) if cmd.get("daemon").is_some() => {
+            if (&stream).write_all(b"{\"ok\":true}\n").is_ok() {
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
+            }
+            return;
+        }
         Ok(cmd) => {
             let timeout = Duration::from_secs(if cmd.get("shot").is_some() { 30 } else { 5 });
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
@@ -99,9 +119,11 @@ pub fn client(args: &[String]) -> i32 {
             );
         }
     };
-    let mut stream = match UnixStream::connect(socket()) {
+    let named = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let socket = command_socket(named("EGREGORE_UI_HOME").as_deref(), named(WINDOW_ENV).as_deref());
+    let mut stream = match UnixStream::connect(&socket) {
         Ok(s) => s,
-        Err(e) => return fail(&format!("no egregore window at {}: {e}", socket().display())),
+        Err(e) => return fail(&format!("no egregore window at {}: {e}", socket.display())),
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(35)));
     let mut line = String::new();
@@ -193,6 +215,33 @@ mod tests {
         let args: Vec<String> =
             ["--name", "eng-123", "--focus", "false", "--argv", r#"["claude"]"#].map(String::from).into();
         assert_eq!(parse_args(&args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
+    }
+
+    #[test]
+    fn a_daemons_connection_stays_open_until_the_daemon_hangs_up() {
+        let (mut daemon, window) = UnixStream::pair().unwrap();
+        let (tx, _requests) = async_channel::unbounded();
+        let serving = std::thread::spawn(move || serve(window, tx));
+
+        daemon.write_all(b"{\"daemon\":true}\n").unwrap();
+        let mut reply = String::new();
+        BufReader::new(&daemon).read_line(&mut reply).unwrap();
+        daemon.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let held = std::io::Read::read(&mut daemon, &mut [0]).unwrap_err();
+        drop(daemon);
+
+        assert_eq!(reply, "{\"ok\":true}\n");
+        assert!(matches!(held.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "{held}");
+        serving.join().unwrap();
+    }
+
+    #[test]
+    fn a_command_goes_to_the_named_home_then_the_window_it_runs_in() {
+        let (home, window) = (std::path::Path::new("/home/ui"), std::path::Path::new("/win/egregore-ui.sock"));
+
+        assert_eq!(command_socket(Some(home), Some(window)), home.join("egregore-ui.sock"));
+        assert_eq!(command_socket(None, Some(window)), window);
+        assert_eq!(command_socket(None, None), socket());
     }
 
     #[test]

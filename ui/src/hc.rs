@@ -568,7 +568,11 @@ impl Core {
         size: Option<(u16, u16)>,
         display: Value,
     ) -> Result<String> {
-        let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
+        let mut env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "egregore"});
+        // The socket means nothing on another machine.
+        if on.is_none() && crate::wsl::active().is_none() {
+            env[crate::control::WINDOW_ENV] = json!(crate::control::socket());
+        }
         let mut params =
             json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         // Released cores ignore unknown parameters, including when forwarding to another machine.
@@ -718,6 +722,28 @@ impl Drop for Core {
 pub fn offline() -> Arc<Core> {
     let (writer, frames) = mpsc::channel();
     std::mem::forget(frames);
+    unattended(writer, Routes { closed: true, ..Default::default() })
+}
+
+/// A core that answers each call with `answer(method, params)`, for tests that start terminals.
+#[cfg(test)]
+pub fn answering(mut answer: impl FnMut(&str, &Value) -> Value + Send + 'static) -> Arc<Core> {
+    let (writer, frames) = mpsc::channel::<Vec<u8>>();
+    let core = unattended(writer, Routes::default());
+    let routes = core.routes.clone();
+    std::thread::spawn(move || {
+        for frame in frames {
+            let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+            let reply = answer(request["method"].as_str().unwrap(), &request["params"]);
+            let waiting = routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap());
+            let _ = waiting.unwrap().send(Ok(reply));
+        }
+    });
+    core
+}
+
+#[cfg(test)]
+fn unattended(writer: mpsc::Sender<Vec<u8>>, routes: Routes) -> Arc<Core> {
     let (lost_tx, lost) = async_channel::bounded(1);
     std::mem::forget(lost_tx);
     let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -729,7 +755,7 @@ pub fn offline() -> Arc<Core> {
     Arc::new(Core {
         hello: Value::Null,
         writer,
-        routes: Arc::new(Mutex::new(Routes { closed: true, ..Default::default() })),
+        routes: Arc::new(Mutex::new(routes)),
         next_id: AtomicU64::new(1),
         child: Mutex::new(child),
         lost,
@@ -983,6 +1009,7 @@ mod tests {
             assert_eq!(request["method"], "terminal.run");
             assert_eq!(request["params"]["size"], json!({"cols": 80, "rows": 24}));
             assert_eq!(request["params"]["display"], expected);
+            assert_eq!(request["params"]["env"]["EGREGORE_WINDOW"], json!(crate::control::socket()));
             routes
                 .lock()
                 .unwrap()

@@ -109,6 +109,23 @@ fn mtime(p: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(p).ok()?.modified().ok()
 }
 
+/// What a new space or tab runs.
+enum Program {
+    /// In a shell that stays when it ends. With no argv, the shell alone.
+    InShell { argv: Option<Vec<String>>, task: Option<String> },
+    /// By itself, so its pane closes when it ends.
+    Alone(Vec<String>),
+}
+
+impl Program {
+    fn argv(self, on: Option<&str>) -> Option<Vec<String>> {
+        match self {
+            Self::InShell { argv, task } => AppWindow::agent_argv(argv, task.as_deref(), on),
+            Self::Alone(argv) => Some(argv),
+        }
+    }
+}
+
 pub fn shell() -> String {
     if let Some(sh) = crate::wsl::shell() {
         return sh;
@@ -740,12 +757,6 @@ impl AppWindow {
         }));
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            // macOS: the red button hides the app instead, so alerts keep ringing;
-            // the Dock icon or a new launch brings it back, Cmd+Q quits.
-            if cfg!(target_os = "macos") {
-                cx.hide();
-                return false;
-            }
             let _ = closing.update(cx, |this, cx| {
                 this.drain_documents(window, cx);
                 this.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
@@ -3221,8 +3232,7 @@ impl AppWindow {
         name: &str,
         folder: Option<String>,
         ctx_name: Option<&str>,
-        argv: Option<Vec<String>>,
-        task: Option<&str>,
+        program: Program,
         machine: Option<String>,
         focus: bool,
         window: &Window,
@@ -3241,16 +3251,7 @@ impl AppWindow {
         let (space, ctx, pane) =
             (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(
-            Self::agent_argv(argv.clone(), task, on).or(argv),
-            folder,
-            follow,
-            &space,
-            &ctx,
-            on,
-            size,
-            window,
-        )?;
+        let (addr, folder) = self.spawn(program.argv(on), folder, follow, &space, &ctx, on, size, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus {
@@ -3270,8 +3271,7 @@ impl AppWindow {
         space: Option<String>,
         name: &str,
         folder: Option<String>,
-        argv: Option<Vec<String>>,
-        task: Option<&str>,
+        program: Program,
         focus: bool,
         window: &Window,
     ) -> Result<Value, String> {
@@ -3286,18 +3286,35 @@ impl AppWindow {
         let on = self.machine_of(&space);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn(
-            Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv),
-            folder,
-            follow,
-            &space,
-            &ctx,
-            on.as_deref(),
-            size,
-            window,
-        )?;
+        let (addr, _) =
+            self.spawn(program.argv(on.as_deref()), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
         self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+    }
+
+    /// Runs egregore's interface to the left of the pane showing terminal `beside`. Without one, uses the space on this
+    /// computer made for `folder`, or a new one.
+    fn start_interface(
+        &mut self,
+        argv: Vec<String>,
+        folder: String,
+        beside: Option<&str>,
+        window: &Window,
+    ) -> Result<Value, String> {
+        if let Some(neighbour) = beside.and_then(|terminal| self.model.pane_of(terminal)) {
+            let started = self.split(Some(neighbour.clone()), Axis::Row, Some(argv), Some(folder), window)?;
+            if let Some(pane) = Self::arg(&started, "pane") {
+                self.model.swap_panes(pane, &neighbour)?;
+                self.model.focus_pane(pane);
+            }
+            return Ok(started);
+        }
+        let program = Program::Alone(argv);
+        let space = self.model.spaces.iter().find(|s| s.machine.is_none() && s.folder == folder).map(|s| s.id.clone());
+        match space {
+            Some(space) => self.new_tab(Some(space), "egregore", Some(folder), program, true, window),
+            None => self.new_space("", Some(folder), Some("egregore"), program, None, true, window),
+        }
     }
 
     /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
@@ -3889,12 +3906,20 @@ impl AppWindow {
                     name,
                     Self::owned(a, "folder"),
                     Self::arg(a, "tab"),
-                    Self::argv(a),
-                    Self::arg(a, "task"),
+                    Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
                     Self::owned(a, "machine").filter(|m| !m.is_empty()),
                     focus,
                     window,
                 );
+                self.answer(r);
+            }
+            "interface.start" => {
+                let (Some(argv), Some(folder)) =
+                    (Self::argv(a).filter(|argv| !argv.is_empty()), Self::owned(a, "folder"))
+                else {
+                    return self.fail("interface.start needs argv and folder");
+                };
+                let r = self.start_interface(argv, folder, Self::arg(a, "beside"), window);
                 self.answer(r);
             }
             "space.close" => {
@@ -3979,8 +4004,7 @@ impl AppWindow {
                             "",
                             Self::owned(a, "folder"),
                             Some(name),
-                            Self::argv(a),
-                            Self::arg(a, "task"),
+                            Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
                             None,
                             focus,
                             window,
@@ -3989,8 +4013,7 @@ impl AppWindow {
                         Self::owned(a, "space"),
                         name,
                         Self::owned(a, "folder"),
-                        Self::argv(a),
-                        Self::arg(a, "task"),
+                        Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
                         focus,
                         window,
                     ),
@@ -4205,7 +4228,14 @@ impl AppWindow {
                                     .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())
                             })
                             .unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, window)
+                        self.new_tab(
+                            None,
+                            &name,
+                            Self::owned(a, "folder"),
+                            Program::InShell { argv, task: None },
+                            true,
+                            window,
+                        )
                     }
                 };
                 self.answer(r);
@@ -10657,6 +10687,7 @@ export default class Probe extends View {
     }
 
     include!("window/drag_tests.rs");
+    include!("window/interface_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one
