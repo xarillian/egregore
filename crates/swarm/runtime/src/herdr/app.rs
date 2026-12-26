@@ -1,6 +1,8 @@
-//! Client for the Herdr app's `herdr-app` CLI, which names the tabs that agent terminals show up in.
+//! Client for the desktop window's CLI, `egregore-ui` or `herdr-app`, which names the tabs that agent terminals show
+//! up in.
 
 use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use serde::Deserialize;
@@ -8,14 +10,14 @@ use serde::Deserialize;
 use egregore_contracts::TabNaming;
 use egregore_contracts::error::{Error, Result};
 
-/// Runs `herdr-app` against the window that is open now. It never opens a window itself.
+/// Runs the CLI against the window that is open now. It never opens a window itself.
 #[derive(Debug, Clone)]
 pub(super) struct HerdrApp {
-    bin: String,
+    bin: PathBuf,
 }
 
 impl HerdrApp {
-    pub(super) fn new(bin: impl Into<String>) -> Self {
+    pub(super) fn new(bin: impl Into<PathBuf>) -> Self {
         Self { bin: bin.into() }
     }
 
@@ -33,7 +35,7 @@ impl HerdrApp {
             return Ok(None);
         };
         let listing: AppListing = serde_json::from_slice(&stdout)
-            .map_err(|err| Error::Config(format!("invalid `{} ls` output: {err}", self.bin)))?;
+            .map_err(|err| Error::Config(format!("invalid `{} ls` output: {err}", self.bin.display())))?;
         Ok(Some(listing.spaces.into_iter().flat_map(|space| space.tabs).collect()))
     }
 
@@ -52,9 +54,9 @@ impl HerdrApp {
     fn run(&self, args: &[&str]) -> std::result::Result<Vec<u8>, String> {
         let output = Command::new(&self.bin).args(args).output().map_err(|err| {
             if err.kind() == ErrorKind::NotFound {
-                format!("{} is not installed", self.bin)
+                format!("{} is not installed", self.bin.display())
             } else {
-                format!("{} did not start: {err}", self.bin)
+                format!("{} did not start: {err}", self.bin.display())
             }
         })?;
         if output.status.success() {
@@ -64,7 +66,7 @@ impl HerdrApp {
     }
 }
 
-/// Tab of a Herdr space as `herdr-app ls` lists it.
+/// Tab of a space as the window's `ls` lists it.
 #[derive(Debug, Deserialize)]
 pub(super) struct AppTab {
     pub(super) id: String,
@@ -96,14 +98,14 @@ struct AppError {
     error: String,
 }
 
-/// Returns the app's own `{"error": ...}` text, else what `herdr-app` wrote to stderr, such as a missing window.
+/// Returns the app's own `{"error": ...}` text, else what the CLI wrote to stderr, such as a missing window.
 fn failure_reason(output: &Output) -> String {
     if let Ok(AppError { error }) = serde_json::from_slice(&output.stdout) {
         return error;
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     match stderr.trim() {
-        "" => format!("herdr-app exited with {}", output.status),
+        "" => format!("the window's command exited with {}", output.status),
         text => text.to_owned(),
     }
 }
@@ -136,13 +138,13 @@ mod tests {
     fn a_failure_reads_the_app_error_then_stderr_then_the_exit_status() {
         // Setup
         let refused = failed(1, "{\n  \"error\": \"no tab \\\"tb1\\\"\"\n}\n", "");
-        let closed = failed(2, "", "herdr-app: no Herdr window at /h/herdr-app.sock\n");
+        let closed = failed(2, "", "egregore-ui: no egregore window at /h/egregore-ui.sock\n");
         let silent = failed(3, "", "");
 
         // Execute / Assert
         assert_eq!(failure_reason(&refused), "no tab \"tb1\"");
-        assert_eq!(failure_reason(&closed), "herdr-app: no Herdr window at /h/herdr-app.sock");
-        assert_eq!(failure_reason(&silent), "herdr-app exited with exit status: 3");
+        assert_eq!(failure_reason(&closed), "egregore-ui: no egregore window at /h/egregore-ui.sock");
+        assert_eq!(failure_reason(&silent), "the window's command exited with exit status: 3");
     }
 
     #[test]
@@ -151,7 +153,7 @@ mod tests {
         let ls_json = r#"{"spaces":[{"id":"sp9a","name":"~","folder":"/tmp","machine":null,"active":false,"tabs":[{"id":"tbc4","name":"1","active":false,"settled":false,"terminals":[{"terminal":"t6x","pane":"p73","status":null,"app":null,"name":null,"sub_agents":[]}]},{"id":"tb-egregore-hndvrycm-1","name":"hndvrycm","active":true,"settled":false,"terminals":[]}]}]}"#;
 
         // Execute
-        let listing: AppListing = serde_json::from_str(ls_json).expect("herdr-app ls schema");
+        let listing: AppListing = serde_json::from_str(ls_json).expect("window ls schema");
 
         // Assert
         let tabs: Vec<(&str, &str)> =

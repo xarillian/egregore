@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::window::{WINDOW_ENV, desktop_program};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL,
@@ -39,7 +40,8 @@ const TAB_LABEL: &str = "herdr.tab";
 /// Bounds the walk up a terminal's parents, so a cycle in Herdr's answers cannot hang a launch.
 const MAX_PARENT_DEPTH: usize = 16;
 
-/// Orchestrates agent terminals via the `hc` CLI, and names their Herdr tabs via `herdr-app`.
+/// Orchestrates agent terminals via the `hc` CLI, and names their tabs via `egregore-ui`, or `herdr-app` on a
+/// machine without it.
 #[derive(Debug, Clone)]
 pub struct HerdrAdapter {
     hc_bin: String,
@@ -53,6 +55,8 @@ pub struct HerdrAdapter {
     sandbox: Option<Sandbox>,
     /// The `PATH=...` assignment each launched agent starts with.
     agent_path: Option<OsString>,
+    /// The socket of egregore's window, when the daemon runs in it.
+    window: Option<PathBuf>,
 }
 
 /// Binds the socket for an agent name and returns where it listens.
@@ -97,7 +101,7 @@ impl HerdrAdapter {
     pub fn with_bin(hc_bin: impl Into<String>, start_timeout: Duration, poll_interval: Duration) -> Self {
         Self {
             hc_bin: hc_bin.into(),
-            app: HerdrApp::new("herdr-app"),
+            app: HerdrApp::new(desktop_program()),
             own_terminal: env::var("HC_TERMINAL_ID").ok().filter(|id| !id.is_empty()),
             start_timeout,
             poll_interval,
@@ -106,6 +110,7 @@ impl HerdrAdapter {
             board_sockets: None,
             sandbox: None,
             agent_path: None,
+            window: None,
         }
     }
 
@@ -146,6 +151,14 @@ impl HerdrAdapter {
         assignment.push(path);
         self.agent_path = Some(assignment);
         Ok(self)
+    }
+
+    /// Tells the aeon the adapter launches that it runs in the window at `socket`, because `hc run` does not pass the
+    /// daemon's environment on.
+    #[must_use]
+    pub fn with_window(mut self, socket: Option<PathBuf>) -> Self {
+        self.window = socket;
+        self
     }
 
     /// Runs each servitor the adapter launches inside `sandbox`. The aeon runs outside it.
@@ -246,9 +259,9 @@ impl HerdrAdapter {
             .ok_or_else(|| Error::Config("HerdrAdapter has no harness command builder configured".to_owned()))
     }
 
-    /// Replaces the `herdr-app` executable that names tabs (for integration tests).
+    /// Replaces the executable that names tabs (for integration tests).
     #[must_use]
-    pub fn with_app_bin(mut self, app_bin: impl Into<String>) -> Self {
+    pub fn with_app_bin(mut self, app_bin: impl Into<PathBuf>) -> Self {
         self.app = HerdrApp::new(app_bin);
         self
     }
@@ -398,7 +411,10 @@ impl HarnessLauncher for HerdrAdapter {
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         let builder = self.command_builder()?;
         builder.preflight()?;
-        let agent_cmd = builder.build_aeon_command(spec)?;
+        let mut agent_cmd = builder.build_aeon_command(spec)?;
+        if let Some(window) = &self.window {
+            agent_cmd.splice(0..0, ["env".to_owned(), format!("{WINDOW_ENV}={}", window.display())]);
+        }
         let beside = self.own_terminal.clone().filter(|_| self.aeon_place == AeonPlace::BesideDaemon);
         let place = match beside {
             Some(_) => None,

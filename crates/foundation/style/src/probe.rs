@@ -19,6 +19,15 @@ pub enum Images {
     TextOnly,
 }
 
+/// What the environment says shows this terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host<'a> {
+    /// egregore's window, which draws no Kitty images.
+    Window,
+    /// The program `TERM_PROGRAM` names, when it is set.
+    Program(Option<&'a str>),
+}
+
 /// What the terminal said about itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Probe {
@@ -29,13 +38,17 @@ pub struct Probe {
 
 impl Probe {
     /// Reads the terminal's answers to the Kitty graphics query and OSC 11, ended by its answer to the primary device
-    /// attributes request. `program` is `TERM_PROGRAM`: Herdr names Ghostty there and draws Kitty images, but answers
-    /// no Kitty graphics query.
+    /// attributes request. herdr-core names Ghostty in `TERM_PROGRAM`, in Herdr's window and in egregore's. Herdr draws
+    /// Kitty images, but answers no Kitty graphics query.
     #[must_use]
-    pub fn parse(reply: &[u8], program: Option<&str>) -> Self {
+    pub fn parse(reply: &[u8], host: Host<'_>) -> Self {
         let text = String::from_utf8_lossy(reply);
-        let draws_images = matches!(program, Some("ghostty" | "kitty"));
-        let images = if draws_images || text.contains("\x1b_Gi=31;OK") { Images::Kitty } else { Images::TextOnly };
+        let images = match host {
+            Host::Window => Images::TextOnly,
+            Host::Program(Some("ghostty" | "kitty")) => Images::Kitty,
+            Host::Program(_) if text.contains("\x1b_Gi=31;OK") => Images::Kitty,
+            Host::Program(_) => Images::TextOnly,
+        };
         Self { images, background: background(&text) }
     }
 }
@@ -48,7 +61,7 @@ impl Probe {
 /// # Errors
 ///
 /// Returns an I/O error when the queries cannot be written.
-pub fn ask() -> io::Result<Probe> {
+pub fn ask(host: Host<'_>) -> io::Result<Probe> {
     let mut out = io::stdout();
     write!(out, "{}\x1b]11;?\x1b\\\x1b[c", kitty::QUERY)?;
     out.flush()?;
@@ -66,9 +79,8 @@ pub fn ask() -> io::Result<Probe> {
         drop(send.send(seen));
     });
     // A terminal that answers nothing in time gets text and the day mode.
-    let program = std::env::var("TERM_PROGRAM").ok();
     let reply = receive.recv_timeout(PATIENCE).unwrap_or_else(|_silent| Vec::new());
-    Ok(Probe::parse(&reply, program.as_deref()))
+    Ok(Probe::parse(&reply, host))
 }
 
 /// Checks whether `seen` ends with the answer to the primary device attributes request, `ESC [ ? ... c`.
@@ -93,7 +105,7 @@ fn background(text: &str) -> Option<Rgb> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Images, Probe, answered_attributes};
+    use super::{Host, Images, Probe, answered_attributes};
     use crate::palette::Rgb;
 
     #[test]
@@ -102,7 +114,7 @@ mod tests {
         let reply = b"\x1b_Gi=31;OK\x1b\\\x1b]11;rgb:f5f5/f2f2/e8e8\x1b\\\x1b[?62;22c";
 
         // Execute
-        let probe = Probe::parse(reply, None);
+        let probe = Probe::parse(reply, Host::Program(None));
 
         // Assert
         assert_eq!(probe, Probe { images: Images::Kitty, background: Some(Rgb(0xF5, 0xF2, 0xE8)) });
@@ -114,10 +126,22 @@ mod tests {
         let reply = b"\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b[?62;22c";
 
         // Execute
-        let probe = Probe::parse(reply, Some("ghostty"));
+        let probe = Probe::parse(reply, Host::Program(Some("ghostty")));
 
         // Assert
         assert_eq!(probe, Probe { images: Images::Kitty, background: Some(Rgb(0x28, 0x2C, 0x34)) });
+    }
+
+    #[test]
+    fn egregores_window_gets_text_though_herdr_core_names_ghostty_there() {
+        // Setup
+        let reply = b"\x1b]11;rgb:2828/2c2c/3434\x1b\\\x1b[?62;22c";
+
+        // Execute
+        let probe = Probe::parse(reply, Host::Window);
+
+        // Assert
+        assert_eq!(probe, Probe { images: Images::TextOnly, background: Some(Rgb(0x28, 0x2C, 0x34)) });
     }
 
     #[test]
@@ -126,7 +150,7 @@ mod tests {
         let reply = b"\x1b[?1;2c";
 
         // Execute
-        let probe = Probe::parse(reply, None);
+        let probe = Probe::parse(reply, Host::Program(None));
 
         // Assert
         assert_eq!(probe, Probe { images: Images::TextOnly, background: None });

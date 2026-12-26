@@ -14,13 +14,13 @@ Local dispatch and cleanup daemon. The machine config (`~/.config/egregore/confi
 
 ## Stopping and reading the log
 
-`egregore daemon stop` asks the daemon serving `swarm.sock` to stop, as `q` in the [[Daemon interface]] does. The daemon finishes the step in progress first. Without a running daemon, the command says so and exits 0. Agents the daemon launched, the aeon included, keep running.
+`egregore daemon stop` asks the daemon serving `swarm.sock` to stop, as `q` in the [[Daemon interface]] does. The daemon finishes the step in progress first. Closing the [[Desktop window]] that the daemon runs in stops it the same way. Without a running daemon, the command says so and exits 0. Agents the daemon launched, the aeon included, keep running.
 
 `egregore daemon log` prints the running daemon's latest log records, 50 by default, one per line as `<timestamp> <verb> <sentences>`. `--follow` keeps printing new records until the daemon stops. Without a running daemon, the command exits 1.
 
 ## Standby and polling lifecycle
 
-Bare `egregore` runs the daemon in its own terminal behind the [[Daemon interface]], and keeps the daemon in standby with `DaemonPollingState::Paused` in the ledger and performs no polling or agent launches.
+Bare `egregore` runs the daemon in a terminal of the [[Desktop window]] behind the [[Daemon interface]], and keeps the daemon in standby with `DaemonPollingState::Paused` in the ledger and performs no polling or agent launches.
 
 - Running `egregore daemon run` when a live `egregore` terminal exists in Herdr (unless `--foreground` is set) sets `DaemonPollingState::Polling` in the ledger and exits 0. The standby daemon begins polling on its next standby check. A daemon that is already polling runs a pass at once, also while it [[Daemon pass#When no agent can start|waits for a usage limit to reset]].
 - Running `egregore daemon run` without a live `egregore` terminal (or with `--foreground`) sets `DaemonPollingState::Polling` and runs the polling loop in the current terminal.

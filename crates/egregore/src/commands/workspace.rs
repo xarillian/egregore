@@ -1,9 +1,10 @@
-//! Bare `egregore`: runs the paused daemon's interface in this terminal, which starts the aeon beside it.
+//! Bare `egregore`: opens egregore's window, or runs the paused daemon's interface in this terminal. The interface
+//! starts the aeon beside it.
 
 use std::env;
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{self, Path};
 use std::process::ExitCode;
 
 use egregore_factory_rules::aeon::{DAEMON_TERMINAL_NAME, ShownPane, is_aeon_terminal, is_daemon_terminal};
@@ -22,15 +23,20 @@ use egregore_swarm_runtime::herdr::{ChildSpec, DaemonLabel, HerdrAdapter};
 use egregore_swarm_store::SwarmStore;
 
 use crate::commands::daemon::run_interface;
+use crate::commands::update::{REPOSITORY, install_root};
 use crate::projects::{ProjectScope, chosen_projects};
+use crate::window::{Window, WindowLink, has_desktop};
 use crate::wiring::{build_herdr_launcher, load_daemon_config, load_runnable_projects, now_epoch_secs};
 
-/// Runs the paused daemon behind its interface in this terminal. One of its startup steps starts the aeon in a
-/// pane beside this one, and the operator answers decisions, approvals, and spec reviews in the interface.
+/// Opens egregore's window, which runs the paused daemon behind its interface. Runs the interface in this terminal
+/// instead when the terminal is in that window, when `egregore-ui` is not installed, or without a desktop. One of the
+/// daemon's startup steps starts the aeon in a pane beside the interface, and the operator answers decisions,
+/// approvals, and spec reviews in the interface.
 ///
 /// Without `[aeon]`, refuses to start and tells the operator how to configure it or run `egregore daemon run`.
-/// With a daemon already running, refuses too, and focuses that daemon's interface. Outside Herdr, starts itself in a
-/// Herdr terminal and attaches this terminal to it.
+/// With a daemon already running in the window, raises the window on that daemon's interface. With one running
+/// elsewhere, refuses. Without the window and outside Herdr, starts itself in a Herdr terminal and attaches this
+/// terminal to it.
 pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
     if daemon_cfg.aeon.is_none() {
@@ -50,21 +56,38 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
     let terminals = launcher.list_terminals()?;
     let running =
         terminals.iter().find(|terminal| is_daemon_terminal(terminal) && Some(&terminal.address) != here.as_ref());
+    let link = WindowLink::open()?;
+    let opens_window = link.is_none() && has_desktop(|name| env::var(name).ok());
+    let window = if opens_window { Window::installed() } else { None };
     if let Some(daemon) = running {
-        return refuse_second(&launcher, &daemon.address);
+        return show_running(&launcher, window.as_ref(), &daemon.address);
+    }
+    if let Some(window) = window {
+        let aeon = terminals.iter().find(|terminal| is_aeon_terminal(terminal)).map(|aeon| aeon.address.as_str());
+        window.run_interface(&own_command(config_path, ledger_path)?, &env::current_dir()?, aeon)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if opens_window {
+        suggest_window()?;
     }
     let Some(here) = here else {
         return start_in_herdr(&launcher, config_path, ledger_path);
     };
     launcher.label_daemon(&here, DaemonLabel::Set)?;
-    let ran = run_interface(config_path, &scope, ledger_path);
+    let ran = run_interface(config_path, &scope, ledger_path, link);
     warn_on_failure("clear this terminal's daemon label", launcher.label_daemon(&here, DaemonLabel::Clear))?;
     ran
 }
 
-/// Refuses a second `egregore` while a daemon runs, and takes the operator to that daemon's interface instead.
-fn refuse_second(launcher: &HerdrAdapter, daemon: &str) -> Result<ExitCode> {
-    warn_on_failure("focus the running daemon's interface", launcher.focus_terminal(daemon))?;
+/// Takes the operator to the running daemon's interface in place of starting a second. Reports a failure when that
+/// interface is not in egregore's window, because this command then showed nothing.
+fn show_running(launcher: &HerdrAdapter, window: Option<&Window>, daemon: &str) -> Result<ExitCode> {
+    let focused = launcher.focus_terminal(daemon);
+    if let (Some(window), Ok(())) = (window, &focused) {
+        window.raise()?.wait()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    warn_on_failure("focus the running daemon's interface", focused)?;
     writeln!(
         io::stderr().lock(),
         "Error: egregore is already running. Its daemon's interface is terminal {daemon}. Stop it with q there first."
@@ -75,17 +98,38 @@ fn refuse_second(launcher: &HerdrAdapter, daemon: &str) -> Result<ExitCode> {
 /// Starts bare `egregore` again in a Herdr terminal, where it can place the aeon beside itself, and attaches this
 /// terminal to it.
 fn start_in_herdr(launcher: &HerdrAdapter, config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
-    let mut argv = vec![env::current_exe()?.display().to_string()];
-    if let Some(config) = config_path {
-        argv.extend(["--config".to_owned(), config.display().to_string()]);
-    }
-    if let Some(ledger) = ledger_path {
-        argv.extend(["--ledger".to_owned(), ledger.display().to_string()]);
-    }
+    let argv = own_command(config_path, ledger_path)?;
     let cwd = env::current_dir()?;
     launcher.start_detached(&ChildSpec { name: DAEMON_TERMINAL_NAME, cwd: &cwd, argv: &argv })?;
     let status = launcher.attach(DAEMON_TERMINAL_NAME)?;
     Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Returns the command that runs bare `egregore` again with the same arguments.
+fn own_command(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<Vec<String>> {
+    let mut argv = vec![env::current_exe()?.display().to_string()];
+    if let Some(config) = config_path {
+        argv.extend(["--config".to_owned(), path::absolute(config)?.display().to_string()]);
+    }
+    if let Some(ledger) = ledger_path {
+        argv.extend(["--ledger".to_owned(), path::absolute(ledger)?.display().to_string()]);
+    }
+    Ok(argv)
+}
+
+/// Says that this machine could show the window, and how to install it beside this `egregore`.
+fn suggest_window() -> Result<()> {
+    let own = env::current_exe()?;
+    let root = match install_root(&own) {
+        Ok(root) => format!(" --root {}", root.display()),
+        Err(_not_installed) => String::new(),
+    };
+    writeln!(
+        io::stderr().lock(),
+        "egregore's window is not installed, so the interface runs in the terminal. To install the window, run \
+         `cargo install --locked --git {REPOSITORY}{root} egregore-ui`."
+    )?;
+    Ok(())
 }
 
 /// Warns that `action` failed without stopping `egregore`.

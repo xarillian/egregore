@@ -61,6 +61,7 @@ use crate::operator_bridge::OperatorBridge;
 use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
+use crate::window::WindowLink;
 use crate::wiring::{
     LoadedProject, connect_projects, daemon_config_path, digest_addresses, load_daemon_config, load_runnable_projects,
     now_epoch_secs, open_ledger, resolve_ledger_path,
@@ -141,7 +142,14 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
     let config_path = config.as_deref();
 
     if once {
-        return run_foreground(config_path, &scope.scope()?, RunMode::Once, ledger_path.as_deref(), Face::Console);
+        return run_foreground(
+            config_path,
+            &scope.scope()?,
+            RunMode::Once,
+            ledger_path.as_deref(),
+            Face::Console,
+            None,
+        );
     }
     if !paused.paused && !foreground.foreground && live_daemon_terminal() {
         let previous = set_polling_state(DaemonPollingState::Polling, ledger_path.as_deref())?;
@@ -161,6 +169,7 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
         RunMode::Loop(interval_secs.map(Duration::from_secs)),
         ledger_path.as_deref(),
         Face::Console,
+        WindowLink::open()?,
     )
 }
 
@@ -188,7 +197,7 @@ fn live_daemon_terminal() -> bool {
 }
 
 /// Runs the paused daemon in this terminal behind its interface, for bare `egregore`. The aeon starts as one of
-/// its startup steps, in a pane beside this terminal.
+/// its startup steps, in a pane beside this terminal. With a `link`, the daemon stops when that window closes.
 ///
 /// # Errors
 ///
@@ -197,9 +206,10 @@ pub(crate) fn run_interface(
     config_path: Option<&Path>,
     scope: &ProjectScope,
     ledger_path: Option<&Path>,
+    link: Option<WindowLink>,
 ) -> Result<ExitCode> {
     open_ledger(ledger_path)?.set_daemon_polling_state(DaemonPollingState::Paused, now_epoch_secs())?;
-    run_foreground(config_path, scope, RunMode::Loop(None), ledger_path, Face::Interface)
+    run_foreground(config_path, scope, RunMode::Loop(None), ledger_path, Face::Interface, link)
 }
 
 /// Finishes the aeon step with the aeon's terminal, or says that none runs.
@@ -246,9 +256,13 @@ fn run_foreground(
     mode: RunMode,
     ledger_path: Option<&Path>,
     face: Face,
+    link: Option<WindowLink>,
 ) -> Result<ExitCode> {
     let build = BuildStamp::current()?;
     let shutdown = ShutdownSignal::install()?;
+    if let Some(link) = link {
+        link.stop_with_window(shutdown.clone())?;
+    }
     let daemon_cfg = load_daemon_config(config_path)?;
     let (sender, updates) = mpsc::channel();
     let log_hub = Arc::new(LogHub::default());

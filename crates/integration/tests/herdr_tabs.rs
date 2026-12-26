@@ -31,13 +31,13 @@ case "$cmd" in
 esac
 "#;
 
-/// Fake `herdr-app`: records each call. With no `app_open` file it answers as the real one does with no window;
+/// Fake `egregore-ui`: records each call. With no `app_open` file it answers as the real one does with no window;
 /// otherwise `ls` prints `app_ls.json` and every command succeeds.
 const FAKE_HERDR_APP: &str = r#"#!/usr/bin/env sh
 dir=$(dirname "$0")
 printf '%s\n' "$*" >> "$dir/app_calls"
 if [ ! -f "$dir/app_open" ]; then
-  echo "herdr-app: no Herdr window at $dir/herdr-app.sock: No such file or directory (os error 2)" >&2
+  echo "egregore-ui: no Herdr window at $dir/egregore-ui.sock: No such file or directory (os error 2)" >&2
   exit 2
 fi
 case "$1" in

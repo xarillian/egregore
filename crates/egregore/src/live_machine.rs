@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use egregore_contracts::window::window_socket;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::decision::choose_decision_model;
@@ -77,6 +78,7 @@ impl MachineBuilder {
             .with_aeon_place(self.aeon_place)
             .with_board_sockets(self.board_sockets.clone())
             .with_sandbox(Sandbox::new(sandbox))
+            .with_window(window_socket())
             .with_egregore(&self.own_egregore)?;
         Ok(Machine { config: config.clone(), herdr })
     }
