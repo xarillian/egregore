@@ -446,7 +446,7 @@ fn broken_color() -> Vec<u8> {
     font
 }
 fn next_emoji() -> Vec<u8> {
-    let mut font = include_bytes!("../vendor/ghostty/src/font/res/NotoEmoji-Regular.ttf").to_vec();
+    let mut font = include_bytes!("fonts/NotoEmoji-Regular.ttf").to_vec();
     rename_font(&mut font, "Noto Emoji", "Zzzz Emoji");
     rename_font(&mut font, "NotoEmoji", "ZzzzEmoji");
     add_ascii_m_alias(&mut font);
@@ -480,7 +480,7 @@ fn configured_system_with_fonts(broken: bool, real: bool) -> (CosmicTextSystem, 
     };
     let mut fonts = vec![
         Cow::Borrowed(
-            include_bytes!("../vendor/ghostty/src/font/res/NotoEmoji-Regular.ttf").as_slice(),
+            include_bytes!("fonts/NotoEmoji-Regular.ttf").as_slice(),
         ),
         Cow::Owned(next_emoji()),
     ];
@@ -804,7 +804,7 @@ fn empty_color_font_falls_back_without_changing_text_or_spaces() {
         .add_fonts(vec![
             Cow::Owned(broken),
             Cow::Borrowed(include_bytes!(
-                "../vendor/ghostty/src/font/res/NotoEmoji-Regular.ttf"
+                "fonts/NotoEmoji-Regular.ttf"
             )),
         ])
         .unwrap();

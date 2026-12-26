@@ -180,3 +180,16 @@ fn underline_color_set_before_the_underline_appears_with_it() {
     let (red, own) = (Some(Rgb(255, 0, 0)), Some(Rgb(1, 2, 3)));
     assert_eq!(cells, [(None, None), (Some(Underline::Double), red), (None, None), (Some(Underline::Single), red), (Some(Underline::Single), own)]);
 }
+
+#[test]
+fn a_resize_shows_the_screen_that_an_update_holds_back() {
+    let mut vt = Vt::new(20, 3, &theme());
+    vt.write(b"before\x1b[?2026h\r\x1b[Kafter");
+
+    vt.resize(10, 2, 8, 16);
+
+    let frame = vt.frame();
+    assert_eq!(frame.rows.iter().map(|row| row.len()).collect::<Vec<_>>(), [10, 10]);
+    assert_eq!(frame.rows[0][0].text, "a");
+    assert_eq!(vt.render_hold_deadline(), None);
+}

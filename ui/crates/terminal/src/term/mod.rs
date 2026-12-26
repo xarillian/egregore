@@ -279,6 +279,9 @@ impl Term {
             return;
         }
 
+        // The held screen has the old size.
+        self.held = None;
+
         // How far the lines move down, or up, to keep the cursor on the screen.
         let history_size = self.history_size();
         let mut delta = num_lines as i32 - old_lines as i32;

@@ -122,11 +122,11 @@ See the [command reference](docs/commands.md) for arguments.
 
 For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTING.md).
 
-Clone this repo with its submodules. Use Rust 1.95.0 and Zig 0.16.0, the versions used in [CI](.github/workflows/ci.yml).
+Use Rust 1.95.0, the version used in [CI](.github/workflows/ci.yml).
 Linux needs the development packages listed in that workflow.
 
 ```sh
-git clone --recurse-submodules https://github.com/herdrdev/herdr-app.git
+git clone https://github.com/herdrdev/herdr-app.git
 cd herdr-app
 just build
 just test

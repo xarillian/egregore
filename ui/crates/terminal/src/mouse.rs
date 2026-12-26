@@ -96,8 +96,6 @@ pub enum MouseButton {
     WheelDown,
     WheelLeft,
     WheelRight,
-    Back,
-    Forward,
 }
 
 impl MouseButton {
@@ -110,8 +108,6 @@ impl MouseButton {
             Self::WheelDown => 65,
             Self::WheelLeft => 66,
             Self::WheelRight => 67,
-            Self::Back => 128,
-            Self::Forward => 129,
         }
     }
 }

@@ -931,7 +931,7 @@ mod tests {
         let program = format!(
             "stty raw -echo; cat </dev/tty > {0}/received & printf ready; for n in 0 1 2; do \
              while [ ! -e {0}/query$n ]; do sleep 0.02; done; \
-             printf '\\033[?2048l\\033[?2048h\\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\\033\\\\'; done; wait",
+             printf '\\033[?2048l\\033[?2048h\\033[5n'; done; wait",
             root.display()
         );
         let result = core.call("terminal.run", json!({"argv": ["sh", "-c", program]})).unwrap();
@@ -939,12 +939,13 @@ mod tests {
         let idle = core.attach(t, 80, 24, json!({}), false).unwrap();
         let leader = core.attach(t, 100, 30, json!({}), false).unwrap();
         let capable = core.routes.lock().unwrap().automatic_input.contains(&idle.channel);
-        let mut idle_vt = crate::vt::Vt::new(80, 24);
-        let mut leader_vt = crate::vt::Vt::new(100, 30);
+        let mut idle_vt = crate::vt::new(80, 24);
+        let mut leader_vt = crate::vt::new(100, 30);
         idle_vt.resize(80, 24, 10, 20);
         leader_vt.resize(100, 30, 10, 20);
-        idle_vt.set_core_size_reports(idle.size_control);
-        leader_vt.set_core_size_reports(leader.size_control);
+        let reporter = |core| if core { crate::vt::SizeReporter::Core } else { crate::vt::SizeReporter::Terminal };
+        idle_vt.set_size_reporter(reporter(idle.size_control));
+        leader_vt.set_size_reporter(reporter(leader.size_control));
         for round in 0..3 {
             std::fs::write(root.join(format!("query{round}")), "").unwrap();
             for (name, viewer, vt, expected) in [
@@ -953,7 +954,7 @@ mod tests {
             ] {
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 let mut replies = Vec::new();
-                while !replies.windows(3).any(|w| w == b";OK") {
+                while !replies.windows(4).any(|w| w == b"\x1b[0n") {
                     assert!(std::time::Instant::now() < deadline, "query never reached {name}");
                     match viewer.stream.try_recv() {
                         Ok(Stream::Data(bytes)) => {

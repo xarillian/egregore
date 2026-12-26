@@ -2,10 +2,10 @@
 # Lets CI reuse a cached target/ for our own and vendored crates.
 #
 # Cargo judges those by file times, and a fresh checkout makes every file
-# new, so a restored build would redo them all (gpui-kit, taffy, ghostty...).
+# new, so a restored build would redo them all (gpui-kit, taffy...).
 #
 #   scripts/ci-sources record    after a build: note every file's content
-#                                (git blob ids, submodules too) in target/
+#                                (git blob ids) in target/
 #   scripts/ci-sources restore   after checking out and restoring target/:
 #                                files whose content matches the note get an
 #                                old time (fresh to Cargo), the rest stay new,
@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.."
 note=target/.ci-sources
 old=200001010000
 
-sources() { git ls-files -s --recurse-submodules | awk -F'\t' '{ split($1, a, " "); print a[2] "\t" $2 }'; }
+sources() { git ls-files -s | awk -F'\t' '{ split($1, a, " "); print a[2] "\t" $2 }'; }
 
 case "${1:-}" in
   record)
@@ -48,7 +48,7 @@ case "${1:-}" in
       | tr '\n' '\0' | xargs -0 -r touch -h -t "$old"
     # Folders: old too, except those that lost a file (Cargo scans watched
     # folders, so a deletion has to show).
-    git ls-files --recurse-submodules | awk -F/ '{ p = ""; for (i = 1; i < NF; i++) { p = p (i > 1 ? "/" : "") $i; print p } }' \
+    git ls-files | awk -F/ '{ p = ""; for (i = 1; i < NF; i++) { p = p (i > 1 ? "/" : "") $i; print p } }' \
       | sort -u | tr '\n' '\0' | xargs -0 -r touch -h -t "$old"
     awk -F'\t' 'NR == FNR { seen[$2] = 1; next } !($2 in seen) { print $2 }' "$now" "$note" \
       | while IFS= read -r gone; do
