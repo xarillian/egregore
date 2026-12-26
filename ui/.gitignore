@@ -1,0 +1,5 @@
+/target
+/dist
+/.brain
+/AGENTS.local.md
+/node_modules
