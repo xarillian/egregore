@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(
             formatted.lines(),
             [
-                "cargo fmt --manifest-path ui/Cargo.toml -p herdr-app -p herdr-shell -p terminal -- --check",
+                "cargo fmt --manifest-path ui/Cargo.toml -p egregore-ui -p herdr-shell -p terminal -- --check",
                 "cargo test --manifest-path ui/Cargo.toml --workspace --locked",
             ]
         );

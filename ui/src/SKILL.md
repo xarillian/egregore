@@ -1,7 +1,7 @@
-# herdr-app: drive the person's window
+# egregore-ui: drive the person's window
 
-Herdr shows spaces, tabs and panes. herdr-core (`hc`) runs their terminals
-and keeps them alive when the window closes. Use `herdr-app` only to change
+egregore shows spaces, tabs and panes. herdr-core (`hc`) runs their terminals
+and keeps them alive when the window closes. Use `egregore-ui` only to change
 what the person sees. For starting, reading, messaging, waiting on or cleaning
 up agents and programs, read `hc --skill` and use hc.
 Your terminal address is `$HC_TERMINAL_ID`; it is not a pane ID.
@@ -9,14 +9,14 @@ Your terminal address is `$HC_TERMINAL_ID`; it is not a pane ID.
 ## Inspect before acting
 
 ```sh
-herdr-app ls          # spaces > tabs > terminals, including pane IDs
-herdr-app status      # current layout, focus, overlays, zoom and file/mod errors
-herdr-app commands    # available commands, arguments and descriptions
+egregore-ui ls          # spaces > tabs > terminals, including pane IDs
+egregore-ui status      # current layout, focus, overlays, zoom and file/mod errors
+egregore-ui commands    # available commands, arguments and descriptions
 ```
 
 `ls` and `status` talk to the running window, not a new app. `commands`
 prints the built-in command list even without an open window. Do not launch bare
-`herdr-app` to inspect it: that opens or raises the window. Do not stop,
+`egregore-ui` to inspect it: that opens or raises the window. Do not stop,
 signal or restart the person's app or core. A window closing does not kill
 its terminals.
 
@@ -34,7 +34,7 @@ To start one the person will look at later without moving them there, pass
 `--focus false`:
 
 ```sh
-herdr-app do space.new --name eng-123 --folder ~/code/app/eng-123 --argv '["claude"]' --task "Implement ENG-123" --focus false
+egregore-ui do space.new --name eng-123 --folder ~/code/app/eng-123 --argv '["claude"]' --task "Implement ENG-123" --focus false
 ```
 
 Pick an explicit, useful name for every new space and tab; don't rely on
@@ -44,11 +44,11 @@ Tabs opened from the + agent menu are unnamed. `ls` lists their position
 even when the tab bar shows the program or its session title.
 
 ```sh
-herdr-app do space.new --name api --folder /path/to/api
-herdr-app do tab.new --name "fix login" --argv '["claude"]' --task "Look at the login bug"
-herdr-app do pane.split --direction right --pane p12
-herdr-app do agent.focus --terminal t7
-herdr-app do agent.select --index 3
+egregore-ui do space.new --name api --folder /path/to/api
+egregore-ui do tab.new --name "fix login" --argv '["claude"]' --task "Look at the login bug"
+egregore-ui do pane.split --direction right --pane p12
+egregore-ui do agent.focus --terminal t7
+egregore-ui do agent.select --index 3
 ```
 
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
@@ -57,7 +57,7 @@ In `keys.json`, `agent.select:3` selects the third agent in that order.
 For a remote space:
 
 ```sh
-herdr-app do space.new --name "remote api" --machine vps --folder /srv/api
+egregore-ui do space.new --name "remote api" --machine vps --folder /srv/api
 ```
 
 The folder is on that machine; tabs and splits in the space stay there.
@@ -81,7 +81,7 @@ the current-target default can apply. Null keeps its omitted-argument meaning.
 Use `commands` to confirm the command's exact shape:
 
 ```sh
-herdr-app do pane.split '{"direction":"right","pane":"p12"}'
+egregore-ui do pane.split '{"direction":"right","pane":"p12"}'
 ```
 
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
@@ -89,7 +89,7 @@ the focused one) and its neighbor in a direction, or `target`, another pane of
 the same tab. Give `direction` or `target`, not both. Focus stays with the same pane:
 
 ```sh
-herdr-app do pane.swap '{"pane":"p12","target":"p14"}'
+egregore-ui do pane.swap '{"pane":"p12","target":"p14"}'
 ```
 
 `terminal.send_key {keys, terminal?}` sends one key such as `ctrl-b` in keys.json
@@ -134,7 +134,7 @@ the exit code and last output lines.
 On Windows, Settings → Machines can run "This computer" inside a WSL
 distribution. Choose Restart or run `app.restart` to apply a selection; until
 then the current environment stays active. If the selected distribution lacks
-herdr-core, Setup offers to install it there. Herdr keeps WSL running after
+herdr-core, Setup offers to install it there. egregore keeps WSL running after
 closing the window. Switching environments lets the old distro stop.
 `app.restart` saves layout
 documents before relaunching and keeps terminals running; `app.update` requires
@@ -142,20 +142,20 @@ a downloaded update. Local folders, shells, and commands use that distribution,
 while the app home stays on Windows.
 
 A terminal started with hc opts into the window with `herdr.space=<id>`.
-`herdr.tab=<id>` chooses its tab; without it, Herdr creates a tab in that space.
+`herdr.tab=<id>` chooses its tab; without it, egregore creates a tab in that space.
 Workers without a label or a pane stay hidden. Do not add labels just to run a
 background worker. Use app commands when the user wants to see a new tab or
 split, hc for orchestration that need not change the screen.
 
 Closing a pane, tab or space ends the terminals in it. Core ends their dependent
 children and keeps children started with `--outlive-parent` running. On cores
-older than 0.1.13, Herdr also ends hidden children when closing. `terminal.kill`
+older than 0.1.13, egregore also ends hidden children when closing. `terminal.kill`
 always follows the sub-agent tree. Both walks stop at children with a pane or a
 `herdr.space` label. Core still applies parent-lifetime rules to every exit.
 
 ## Customize layouts, keys, or mods
 
-First read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if
+First read `~/.config/egregore-ui/AGENTS.md` (or `$EGREGORE_UI_HOME/AGENTS.md` if
 set). It is the installed guide to settings, layouts, commands and mods.
 Read the generated `.d.ts` files beside it for full API details; do not edit
 those files or the generated guide. The app rewrites them on start.
@@ -172,11 +172,11 @@ those files or the generated guide. The app rewrites them on start.
   that same color to round each pane. The focus line and program fill follow
   the curve. A lone pane still rounds when its frame is hidden.
   An enclosing container cover takes precedence.
-- Herdr (`main`) offers Pane gaps, Sidebar button, Space marks and Helpers
+- egregore (`main`) offers Pane gaps, Sidebar button, Space marks and Helpers
   in Settings > Look.
   Pane gaps can be off or 4, 8 or 12 pixels. The sidebar button can fold
   the sidebar to a narrow rail or hide it. Space marks use colors or letters.
-  Helpers start shown or folded in the agents list, and Herdr remembers your
+  Helpers start shown or folded in the agents list, and egregore remembers your
   own folds.
 - A layout can declare switches and short choices with root `options`.
   Settings > Look shows them for the active layout. Choices live in
@@ -187,7 +187,7 @@ those files or the generated guide. The app rewrites them on start.
   that would reveal missing mods are unavailable in Settings. `layout()`
   returns the layout as written with saved clicks. Option sets affect
   the window only.
-- Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
+- Home defaults to `~/.config/egregore-ui`; `EGREGORE_UI_HOME` selects another.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:
   `~/.herdr/worktrees`; checkouts use `<directory>/<repo>/<branch>` (slashes in
@@ -203,17 +203,17 @@ those files or the generated guide. The app rewrites them on start.
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
-- Shipped mods belong to Herdr: duplicate with `mod.clone` before editing.
+- Shipped mods belong to egregore: duplicate with `mod.clone` before editing.
   Shipped layouts likewise use `layout.clone` for a personal copy.
-  Discover required arguments with `herdr-app commands`.
+  Discover required arguments with `egregore-ui commands`.
 - `InputState`, `TextareaState` and `EditorState` use `focus()` to take the
-  keyboard and `blur()` to hand it back to Herdr. `release()` frees the state.
+  keyboard and `blur()` to hand it back to egregore. `release()` frees the state.
 - Save to reload. A broken save keeps the old version running and reports
   an error in `status`; a still-working screen is not proof the edit worked.
 - Make only the requested change. Don't touch unrelated mods or settings.
 - To pause streaming or polling while the window is hidden, check
   `window()?.visible` in the timer and stop when false (`window()` is null
-  during `herdr-app check`). Read it in `render` and restart when true. See
+  during `egregore-ui check`). Read it in `render` and restart when true. See
   `herdr.d.ts` for platform differences.
 - Use theme colors. Do not retain a mod's `cx` across callbacks; each
   callback receives its own. Native animations, not redraw timers, keep
@@ -229,9 +229,9 @@ those files or the generated guide. The app rewrites them on start.
 After every mod change:
 
 ```sh
-herdr-app check ~/.config/herdr-app/mods/<name>
-herdr-app status
-herdr-app shot /tmp/mod.png   # then look at the picture
+egregore-ui check ~/.config/egregore-ui/mods/<name>
+egregore-ui status
+egregore-ui shot /tmp/mod.png   # then look at the picture
 ```
 
 `check` loads and renders the mod's view if it has one. It validates link rules.
@@ -246,12 +246,12 @@ and warn during checks. Never call a mod done without a passing check.
 Then confirm it is shown correctly in the running window with `shot`; don't claim a visual
 check you haven't made.
 
-`herdr-app shot [file.png]` saves the window's current frame and prints its
-absolute path (default: `herdr-shot.png` in your current folder). It is the
+`egregore-ui shot [file.png]` saves the window's current frame and prints its
+absolute path (default: `egregore-shot.png` in your current folder). It is the
 app's own rendering at full pixel size: terminals, images, overlays and
 floats included, even when the window is covered or minimized. No screen
 capture or permissions. It needs a running window that has drawn a frame;
-`HERDR_APP_HOME` selects the window, as for `status`.
+`EGREGORE_UI_HOME` selects the window, as for `status`.
 
 ## Problems and safety
 

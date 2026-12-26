@@ -68,7 +68,7 @@ pub fn startup(args: &[String]) {
             .ok_or_else(|| io::Error::other("missing checker job directory or target"))
             .and_then(|(dir, target)| worker(Path::new(dir), target));
         if let Err(error) = result {
-            eprintln!("herdr-app: checker job failed: {error}");
+            eprintln!("egregore-ui: checker job failed: {error}");
             std::process::exit(1);
         }
         std::process::exit(0);
@@ -92,7 +92,7 @@ pub fn startup(args: &[String]) {
                 std::process::exit(128 + signal);
             }
             eprintln!(
-                "herdr-app: launchd checker submission failed; checking in this process (shares the caller's coalition): {error}"
+                "egregore-ui: launchd checker submission failed; checking in this process (shares the caller's coalition): {error}"
             );
         }
     }
@@ -305,7 +305,7 @@ impl Drop for Job {
 fn submit(args: &[String]) -> io::Result<i32> {
     let mut interrupts = Some(Interrupts::install()?);
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-    let label = format!("dev.herdr.check.{}.{stamp}", std::process::id());
+    let label = format!("dev.egregore.check.{}.{stamp}", std::process::id());
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let dir = PathBuf::from(format!("/tmp/herdr-check-{}-{stamp}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
@@ -385,7 +385,7 @@ fn submit(args: &[String]) -> io::Result<i32> {
         Ok(code) => Ok(code),
         Err(error) => {
             let _ = relay(&job.dir, "worker-stderr", &mut io::stderr().lock());
-            eprintln!("herdr-app: isolated checker failed: {error}");
+            eprintln!("egregore-ui: isolated checker failed: {error}");
             Ok(1)
         }
     }
@@ -477,7 +477,7 @@ mod tests {
             return;
         }
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let label = format!("dev.herdr.check.test.{}.{stamp}", std::process::id());
+        let label = format!("dev.egregore.check.test.{}.{stamp}", std::process::id());
         let dir = crate::test_tmp().join(format!("herdr-check-test-{stamp}"));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let mut job = Job { dir, target: format!("{domain}/{label}"), loaded: false, handed_off: false };

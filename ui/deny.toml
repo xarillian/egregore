@@ -6,7 +6,7 @@ all-features = true
 unmaintained = "workspace"
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "LLRT crypto needs rsa's sha2 feature, removed in 0.10.0. Remove this exception when LLRT drops rsa or supports a fixed release." },
-    { id = "RUSTSEC-2026-0192", reason = "Herdr shares ttf-parser with GPUI for font parsing. Remove this exception when GPUI and Herdr migrate." },
+    { id = "RUSTSEC-2026-0192", reason = "egregore shares ttf-parser with GPUI for font parsing. Remove this exception when GPUI and egregore migrate." },
 ]
 
 [licenses]

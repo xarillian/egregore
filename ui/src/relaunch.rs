@@ -1,6 +1,6 @@
 //! Opening the app again, once this process has ended.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 
 /// Opens the app again when this process exits. Returns whether something waits to do it.
@@ -34,55 +34,28 @@ fn reopen_after_exit(exe: &Path) -> std::process::Command {
 #[cfg(unix)]
 fn reopen_after_exit(exe: &Path) -> std::process::Command {
     use std::os::unix::process::CommandExt;
-    let (open, target) = match bundle(exe) {
-        // LaunchServices gives a bundle its name and icon. Running its executable does not.
-        Some(bundle) => ("open", bundle),
-        None => ("exec", exe.to_path_buf()),
-    };
     let mut command = crate::spawn::command("sh");
     command
         .arg("-c")
-        .arg(format!("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; {open} \"$1\""))
+        .arg("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec \"$1\"")
         .arg(std::process::id().to_string())
-        .arg(target)
+        .arg(exe)
         .process_group(0);
     command
-}
-
-/// The `.app` that holds `exe`, on macOS.
-#[cfg(unix)]
-fn bundle(exe: &Path) -> Option<PathBuf> {
-    let app = exe.parent()?.parent()?.parent()?;
-    (cfg!(target_os = "macos") && app.extension()? == "app").then(|| app.to_path_buf())
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    fn target(exe: &str) -> (String, String) {
-        let command = reopen_after_exit(Path::new(exe));
+    #[test]
+    fn the_app_opens_again_only_after_this_process_ends() {
+        // Execute
+        let command = reopen_after_exit(Path::new("/home/me/.cargo/bin/egregore-ui"));
+
+        // Assert
         let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        let open = args[1].rsplit("; ").next().unwrap().to_owned();
-        (open, args[3].clone())
-    }
-
-    #[test]
-    fn a_program_outside_a_bundle_runs_again_from_its_own_path() {
-        // Execute
-        let (open, target) = target("/home/me/.cargo/bin/egregore-ui");
-
-        // Assert
-        assert_eq!((open.as_str(), target.as_str()), ("exec \"$1\"", "/home/me/.cargo/bin/egregore-ui"));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_bundle_is_opened_as_a_bundle() {
-        // Execute
-        let (open, target) = target("/Applications/egregore.app/Contents/MacOS/egregore");
-
-        // Assert
-        assert_eq!((open.as_str(), target.as_str()), ("open \"$1\"", "/Applications/egregore.app"));
+        assert!(args[1].starts_with("while kill -0 \"$0\"") && args[1].ends_with("; exec \"$1\""), "{args:?}");
+        assert_eq!(args[2..], [std::process::id().to_string(), "/home/me/.cargo/bin/egregore-ui".to_owned()]);
     }
 }

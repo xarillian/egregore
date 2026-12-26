@@ -1639,7 +1639,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             describe(cx, &staged, "frame/welcome", true, props(), updates(), Some(&format!("this.page = {page};")))
                 .unwrap();
         let expected = [
-            "Herdr runs your terminals in the background",
+            "egregore runs your terminals in the background",
             "Add your other machines",
             "Choose your panels",
             "Make it yours",

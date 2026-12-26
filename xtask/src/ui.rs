@@ -32,7 +32,7 @@ impl Task {
         match self {
             // `--all` would also check the vendored crates.
             Self::Check => vec![
-                cargo("fmt").args(["-p", "herdr-app", "-p", "herdr-shell", "-p", "terminal", "--", "--check"]),
+                cargo("fmt").args(["-p", "egregore-ui", "-p", "herdr-shell", "-p", "terminal", "--", "--check"]),
                 cargo("test").args(["--workspace", "--locked"]),
             ],
             Self::Mods => vec![

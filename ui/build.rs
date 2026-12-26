@@ -1,5 +1,5 @@
 //! Embeds the default mods (defaults/mods/**), the program icons
-//! (defaults/icons/*) and the frame's mods (defaults/frame/**) so Herdr can
+//! (defaults/icons/*) and the frame's mods (defaults/frame/**) so egregore can
 //! install them.
 //!
 //! Worktrees may share one target dir, and with it this script and its output.
@@ -33,18 +33,33 @@ fn embed(base: &Path, folder: &str, name: &str, file: &str) {
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join(file), code).unwrap();
 }
 
+/// Puts `assets/Info.plist` inside the program. macOS takes an app's name and bundle ID from there when the program
+/// runs without an `.app` around it, as one that `cargo install` places does.
+fn embed_info_plist() {
+    println!("cargo:rerun-if-changed=assets/Info.plist");
+    let plist = std::fs::read_to_string("assets/Info.plist").unwrap();
+    let plist = plist.replace("$VERSION", &std::env::var("CARGO_PKG_VERSION").unwrap());
+    let path = Path::new(&std::env::var("OUT_DIR").unwrap()).join("Info.plist");
+    std::fs::write(&path, plist).unwrap();
+    println!("cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", path.display());
+}
+
 fn main() {
     let base = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     embed(&base, "defaults/mods", "DEFAULT_MODS", "default_mods.rs");
     embed(&base, "defaults/icons", "DEFAULT_ICONS", "default_icons.rs");
     embed(&base, "defaults/frame", "FRAME_MODS", "frame_mods.rs");
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        embed_info_plist();
+    }
+
     // Windows takes the window, taskbar and Start menu icon from the program file.
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        println!("cargo:rerun-if-changed=assets/icons/herdr-app.ico");
+        println!("cargo:rerun-if-changed=assets/icons/egregore.ico");
         winresource::WindowsResource::new()
-            .set_icon("assets/icons/herdr-app.ico")
+            .set_icon("assets/icons/egregore.ico")
             .compile()
             .expect("cannot embed the icon");
     }
