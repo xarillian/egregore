@@ -193,7 +193,8 @@ fn parts(path: &str) -> Result<Vec<&str>> {
     Path::new(path)
         .components()
         .map(|part| match part {
-            Component::Normal(name) if name != ".git" => name.to_str(),
+            // The default macOS filesystem ignores case, so `.GIT` also opens `.git`.
+            Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => name.to_str(),
             Component::Normal(_)
             | Component::Prefix(_)
             | Component::RootDir

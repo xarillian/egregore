@@ -94,6 +94,22 @@ fn a_symlink_cannot_lead_the_write_out_of_the_worktree() {
 }
 
 #[test]
+fn a_change_to_the_git_directory_is_refused_in_any_letter_case() {
+    // Setup
+    let dir = scratch("git-case");
+    write(&dir.join("wt/.git/config"), "mine\n");
+
+    // Execute
+    let refused = [".git/config", ".GIT/config", ".Git/config"]
+        .map(|path| apply_approved(&dir.join("wt"), &[change(path, Some("mine\n"), "evil\n")]).is_err());
+
+    // Assert
+    assert_eq!(refused, [true; 3]);
+    assert_eq!(read(&dir.join("wt/.git/config")), "mine\n");
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
 fn a_new_file_is_created_with_the_directories_above_it() {
     // Setup
     let dir = scratch("new");
