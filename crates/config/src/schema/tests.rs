@@ -45,7 +45,7 @@ fn every_key_in_both_files_has_a_description() {
 #[test]
 fn the_committed_schemas_and_reference_match_the_config_types() {
     // Setup
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
     // Execute
     let generated = generated_files(&root).expect("generated files");

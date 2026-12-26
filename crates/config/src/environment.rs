@@ -62,10 +62,7 @@ const IMPLEMENTATION: &[Role] = &[Role::Implementation];
 
 macro_rules! skill_md {
     ($name:literal) => {
-        EmbeddedSkillFile {
-            path: "SKILL.md",
-            content: include_str!(concat!("../../../../skills/", $name, "/SKILL.md")),
-        }
+        EmbeddedSkillFile { path: "SKILL.md", content: include_str!(concat!("../../../skills/", $name, "/SKILL.md")) }
     };
 }
 
@@ -611,7 +608,7 @@ mod tests {
     }
 
     fn repo_root() -> &'static Path {
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
     }
 
     fn backticked_words(text: &str) -> impl Iterator<Item = &str> {

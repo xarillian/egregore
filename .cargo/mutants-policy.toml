@@ -14,7 +14,7 @@ excluded_packages = [
 
 # The directories that hold each subsystem's crates.
 [subsystems]
-foundation = ["crates/foundation"]
+foundation = ["crates/config", "crates/foundation"]
 harness = ["crates/harness"]
 divining = ["crates/divining"]
 oneironautics = ["oneironautics"]

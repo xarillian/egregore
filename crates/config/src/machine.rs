@@ -301,6 +301,15 @@ impl DaemonConfig {
         Self::parse(&raw)
     }
 
+    /// Loads `path` as [`Self::load`] does, or returns `None` when no file is there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if a file is there and cannot be read or fails validation.
+    pub fn load_if_present(path: &Path) -> Result<Option<Self>> {
+        path.is_file().then(|| Self::load(path)).transpose()
+    }
+
     /// Parses and validates TOML daemon configuration.
     ///
     /// # Errors

@@ -8,11 +8,11 @@ The `egregore` repository is the primary home for shared agentic tooling, skills
 
 ## Workspace layout
 
-The Cargo workspace contains 32 crates, and eight subsystems hold 31 of them. Seven subsystems live under `crates/`. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
+The Cargo workspace contains 32 crates, and eight subsystems hold 31 of them. Seven subsystems live under `crates/`. `crates/config` belongs to the foundation subsystem and sits beside it, because the desktop window in `ui/` depends on it too. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
 
 | Subsystem | Crates | Responsibility |
 |---|---|---|
-| `crates/foundation/` (8) | `betterleaks`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
+| `crates/foundation/` (7), `crates/config/` (1) | `betterleaks`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
 | `crates/harness/` (3) | `core`, `adapters`, `env` | Stateless leaf tier for Claude Code, Antigravity, and pi: generic event types, launch builders, hook replies, transcript parsers, environment assembly, guardrails, secret guard, output filter, and usage-limit parsing. |
 | `crates/divining/` (5) | `domain`, `rank`, `store`, `server`, `bridge` | Message board, ranked feed, specs, attention log, `thread_search` FTS5 index, Cap'n Proto RPC server, and the Herdr bridge. Owns the `divining` tables in `egregore.db`. See [[divining]]. |
 | `oneironautics/` (1) | `oneironautics` | Standalone memory log backed by `~/.local/state/oneironautics/memory.db`, with transcript ingestion, read-only `oneironautics query` (`websearch()`), and notes from dreams. See [[oneironautics]]. |
@@ -45,14 +45,14 @@ A run saves an input that fails under `fuzz/artifacts/<target>/`. When you fix w
 
 The workspace enforces a strict subsystem dependency DAG in `xtask/src/crate_boundaries.rs`, run by `cargo xtask crate-boundaries`, `.githooks/pre-commit`, and CI:
 
-- `crates/foundation/*` depends only on `crates/foundation/*`. `crates/foundation/style` is restricted to `crates/interface/`, `crates/egregore/`, and `crates/integration/`.
+- `crates/foundation/*` and `crates/config` depend only on each other. Every rule below that allows `crates/foundation/*` allows `crates/config`. `crates/foundation/style` is restricted to `crates/interface/`, `crates/egregore/`, and `crates/integration/`.
 - `crates/harness/*` depends only on `crates/foundation/*`.
 - `oneironautics/` and `crates/swarm/` depend only on `crates/foundation/*` and `crates/harness/*`.
 - `crates/divining/`, `crates/factory/`, and `crates/interface/` depend only on `crates/foundation/*` (never `crates/harness/*`).
 - No stateful subsystem imports another stateful subsystem's implementation crate. Cross-subsystem calls go through Cap'n Proto object capabilities; see [[Capabilities and IPC]].
 - Among `crates/swarm/*`, only `egregore-swarm-store` may depend on `rusqlite`.
 - `xtask` depends on no workspace package, and no workspace package depends on `xtask`. `cargo xtask setup` therefore compiles on a machine that lacks `capnp`.
-- Every crate belongs to a subsystem or is `xtask`. The check rejects a crate in any other directory, such as `crates/stray` or a top-level `foundation/config`.
+- Every crate belongs to a subsystem or is `xtask`. The check rejects a crate in any other directory, such as `crates/stray` or a top-level `foundation/ipc`.
 - `crates/foundation/contracts-gen` omits `[lints] workspace = true` so `capnpc`-generated `#[allow(...)]` output does not weaken root lints, and is excluded from `cargo mutants`.
 - Every other library crate root, `crates/egregore/src/main.rs`, and `xtask/src/main.rs` opens with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 

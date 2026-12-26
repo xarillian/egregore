@@ -54,7 +54,7 @@ macro_rules! prompt {
     ($source:literal, $reader:expr, $when:literal, $purpose:literal) => {
         Prompt {
             source: $source,
-            text: include_str!(concat!("../../../../", $source)),
+            text: include_str!(concat!("../../../", $source)),
             reader: $reader,
             when: $when,
             purpose: $purpose,
@@ -282,7 +282,7 @@ mod tests {
     const NOT_PROMPTS: &[&str] = &["crates/factory/workflows/src/snag_issue_template.md"];
 
     fn repo_root() -> &'static Path {
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
     }
 
     fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {

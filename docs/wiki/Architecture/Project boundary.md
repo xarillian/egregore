@@ -13,6 +13,16 @@ Each project owns domain correctness, and Egregore owns delivery orchestration.
 
 Keeping domain rules inside each repository ensures any contributor can build and verify the project without Egregore installed. Egregore invokes project checks through `.agents/egregore.toml` rather than hardcoding language rules.
 
+## Resolving the config of a folder
+
+`crates/config` is the only code that reads or writes the machine config and the manifest. Three of its functions serve a program that shows or changes config:
+
+- `ResolvedConfig::for_space(folder)` returns the machine config and the project that apply to a folder. It finds the main checkout through git's own files, so a worktree resolves to its project wherever the worktree is. Either part can be absent. A file that exists and does not parse is an error.
+- `subscribe` calls back with the resolved config at the start and after each change to its value, whichever program or editor made the change.
+- `set_value` changes one key and keeps the file's comments, order, and symlink. It refuses a value the file would not load with, and leaves the file as it was.
+
+Commands that check a branch, such as [[verify]], [[hook]], and [[triage review]], read the manifest of the checkout they are given instead. A branch that changes the manifest is judged by its own copy.
+
 ## See also
 
 - [[Glossary]]
