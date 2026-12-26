@@ -16,6 +16,32 @@ use std::time::Duration;
 mod cli_link;
 
 static BIN: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The version of the connected core, and the package manager that owns it (Homebrew, Nix, mise).
+static RUNNING: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
+
+/// Records what the connected core says about itself, on connect and every reconnect.
+pub fn note_running(version: Option<String>, managed: Option<String>) {
+    *RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (version, managed);
+}
+
+/// What mods read as `updates()`: the versions that run. The app never updates itself, so nothing ever waits.
+pub fn updates() -> serde_json::Value {
+    let (version, managed) = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    serde_json::json!({
+        "app": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "available": null, "ready": null, "updates": false, "downloading": false, "error": null,
+        },
+        "notes": [],
+        "core": { "version": version, "managed": managed, "ready": null, "updating": false, "error": null },
+        "mode": "off",
+        "off_because": null,
+        "checked": null,
+        "check_failed": false,
+        "checks": false,
+        "checking": false,
+    })
+}
 
 #[cfg(target_os = "macos")]
 pub fn install_cli_link() {
@@ -273,17 +299,12 @@ pub fn install() -> Result<PathBuf, String> {
 /// terminals kept). Ok: the version it runs now. Err: what it said, e.g.
 /// "belongs to Homebrew: brew upgrade herdr-core".
 pub fn update() -> Result<String, String> {
-    update_to(None)
-}
-
-/// `hc update --version X`: at least X (a newer core stays). Cores before 0.1.5 lack it.
-pub fn update_to(at_least: Option<&str>) -> Result<String, String> {
     let mut cmd = command();
-    cmd.args(["update", "--json"]);
-    if let Some(v) = at_least {
-        cmd.args(["--version", v]);
-    }
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run hc update: {e}"))?;
+    let out = cmd
+        .args(["update", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run hc update: {e}"))?;
     let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     if out.status.success() {
         let now = reply.get("now").and_then(|v| v.as_str()).unwrap_or("the latest").to_owned();

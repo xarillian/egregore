@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, exec, run, theme, themes, fonts, updates, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -11,8 +11,6 @@ const SECTIONS = [
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
-  { id: "updates", title: "Updates", icon: "refresh" },
-  { id: "privacy", title: "Privacy", icon: "shield" },
 ];
 
 const LOOKS = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" };
@@ -47,7 +45,6 @@ export default class Settings extends View {
     this.previews = Object.create(null);
     this.previewsOf = "";
     this.layoutTitles = Object.create(null);
-    this.showData = false;
     this.machineList = null;
     this.machineLoading = false;
     this.machineError = null;
@@ -62,14 +59,6 @@ export default class Settings extends View {
     cx.spawn(async (cx) => {
       await this.load();
       if (this.section === "machines") await this.loadMachines();
-      cx.notify();
-    });
-    // After "Check now": follow the look (the answer comes from the app), then
-    // "Up to date" for a moment.
-    cx.timer.every(300, (cx) => {
-      if (!this.asked) return;
-      if (updates().checking) this.asked = Date.now();
-      else if (Date.now() - this.asked >= 3000) this.asked = null;
       cx.notify();
     });
     cx.timer.every(3000, (cx) => {
@@ -980,162 +969,10 @@ export default class Settings extends View {
     ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3.");
   }
 
-  // Updates --------------------------------------------------------------
-
-  updates(t) {
-    const u = updates();
-    const a = u.app;
-    const c = u.core;
-    const checks = !u.off_because && u.checks !== false;
-    const at = (secs) => {
-      const d = new Date(secs * 1000);
-      return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    };
-    const asked = this.asked && Date.now() - this.asked < 3000;
-    const current = !a.ready && !a.available && !c.ready;
-    const result = u.checking ? null : u.checked
-      ? `${current ? `${asked ? "✓ " : ""}Up to date. ` : ""}Checked at ${at(u.checked)}.`
-      : u.check_failed
-        ? "No successful check. Check your connection and try again."
-        : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.";
-    const check = u.checking
-      ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking…")
-      : this.button(t, "st-check-updates", "Check now", (_e, cx) => {
-          this.asked = Date.now();
-          run("app.check_updates");
-          cx.notify();
-        });
-    const primary = (id, label, f) =>
-      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
-    const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
-    const ready = !u.off_because && a.updates && a.ready;
-    const staged = !ready ? null : u.mode === "auto"
-      ? `${ready} is ready. It installs when you quit or restart.`
-      : `${ready} is ready. Restart to install it.`;
-    let app;
-    if (u.off_because) {
-      app = [disabled, null];
-    } else if (!a.updates) {
-      app = ["This build updates with git.", null];
-    } else if (a.downloading) {
-      app = [a.available ? `Downloading ${a.available}…` : "Downloading…", null];
-    } else if (a.available || a.error) {
-      app = [
-        a.error ? `Download failed. ${a.error}` : `${a.available} is available.`,
-        a.available ? primary("st-app-download", a.error ? "Try again" : "Download", () => run("app.download_update")) : null,
-      ];
-    } else {
-      app = [null, null];
-    }
-    const core = u.off_because
-      ? ["In-app core updates are off.", null]
-      : c.managed
-        ? [`Managed by ${c.managed}.${c.ready ? ` ${c.ready} is available.` : ""}`, null]
-        : c.updating
-          ? ["Updating… your terminals keep running.", null]
-          : c.error
-            ? [`The update failed: ${c.error}`, primary("st-core-retry", "Try again", () => run("app.update_core"))]
-            : c.ready
-              ? [`${c.ready} is available. Your terminals keep running through the update.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
-              : checks
-                ? [null, null]
-                : ["This build does not check for new core releases.", null];
-
-    const descriptions = {
-      auto: "Checks hourly and installs downloaded updates when you quit or restart.",
-      notify: "Checks hourly. You choose when to download and restart.",
-      off: "Checks only when you choose Check now.",
-    };
-    return v_flex().w_full().gap(26)
-      .when(checks, (el) => el.child(this.group(t, "Update mode", [
-        this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
-          ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
-        ], u.mode, (value, cx) => this.change((p) => {
-          if (value === "auto") delete p.updates;
-          else p.updates = value;
-        }, cx))),
-        this.row(t, "Check for updates", result, check),
-      ])))
-      .child(this.group(t, "Herdr", [
-        this.row(t, `Herdr ${a.version}`, [app[0], staged].filter(Boolean).join(" "), h_flex().max_w_full().flex_wrap().gap(8)
-          .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
-          .when(Boolean(app[1]), (el) => el.child(app[1]))
-          .when(Boolean(ready), (el) => el.child(primary("st-app-update", "Restart to update", () => run("app.update"))))),
-      ]))
-      .child(this.group(t, "herdr-core", [
-        this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
-      ]));
-  }
-
-
-  // Privacy --------------------------------------------------------------
-
-  // A report as it goes out, one line per line of JSON.
-  report(t, id, title, about, report) {
-    const lines = JSON.stringify(report, null, 2).split("\n");
-    return v_flex()
-      .w_full()
-      .px(16)
-      .py(12)
-      .gap(4)
-      .child(div().text_size(13.5).text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about)))
-      .child(
-        v_flex()
-          .id(id)
-          .mt(4)
-          .w_full()
-          .min_w(0)
-          .p(10)
-          .rounded(8)
-          .border_1()
-          .border_color(t.border)
-          .bg(t.background)
-          .children(lines.map((l) => div().font_family(DEFAULT_FONT).text_size(12).line_height("17px").text_color(t.muted).child(l || " "))),
-      );
-  }
-
-  privacy(t) {
-    const s = telemetry();
-    const on = s ? s.setting : this.person.telemetry !== false;
-    const at = (secs) => new Date(secs * 1000).toLocaleString();
-    const why = s?.off_because ? `Off for now: ${s.off_because} is set where Herdr started.` : null;
-    const rows = [
-      this.row(
-          t,
-          "Share anonymous usage data",
-          why ?? "Once a day: which agents and features you use, how many spaces and tabs, your system and Herdr's version. Never what's in your terminals, never names of files, folders or projects.",
-          this.toggle(t, "st-telemetry", on, (_e, cx) =>
-            this.change((p) => {
-              if (on) p.telemetry = false;
-              else delete p.telemetry;
-            }, cx),
-          ),
-      ),
-      this.row(
-          t,
-          "What we send",
-          s && !s.sends ? "This build never sends: it's built from source. You can still see what a release would send." : "Exactly what leaves your computer, word for word.",
-          this.button(t, "st-telemetry-show", this.showData ? "Hide" : "Show", (_e, cx) => {
-            this.showData = !this.showData;
-            cx.notify();
-          }),
-      ),
-    ];
-    if (!this.showData) return this.group(t, "Usage data", rows);
-    if (!s?.enabled) return this.group(t, "Usage data", rows, "Nothing is collected or sent while it's off.");
-    rows.push(...s.queued.map((r, i) => this.report(t, `st-tq-${i}`, `Waiting to send: ${r.day}`, "Sent as is, soon.", r)));
-    if (s.draft) rows.push(this.report(t, "st-td", "Today so far", "A draft: it changes until the day ends (UTC), then goes out once.", s.draft));
-    if (s.last_sent) rows.push(this.report(t, "st-tl", `Last sent: ${s.last_sent.report.day}`, `Sent ${at(s.last_sent.at)}.`, s.last_sent.report));
-    return this.group(t, "Usage data", rows);
-  }
-
   // ----------------------------------------------------------------------
 
   render(cx) {
     const t = theme();
-    const u = updates();
-    const waiting = Boolean(u.app.ready || (u.app.available && !(u.mode === "auto" && u.app.downloading)) || (u.core.ready && !u.core.managed));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;
@@ -1166,8 +1003,7 @@ export default class Settings extends View {
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
-            .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
+            .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title));
         }),
       );
     return h_flex()
@@ -1210,9 +1046,7 @@ export default class Settings extends View {
         .border_r(1)
         .border_color(t.border)
         .overflow_y_scrollbar()
-        .child(nav.child(div().flex_1()).child(
-          this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); }).whitespace_nowrap(),
-        )))
+        .child(nav))
       .child(
         // A bar that always shows: the pages are taller than the dialog and
         // people should see that they scroll.
@@ -1239,11 +1073,7 @@ export default class Settings extends View {
                         ? this.keyboard(t)
                       : this.section === "machines"
                         ? this.machines(t)
-                      : this.section === "alerts"
-                        ? this.alerts(t)
-                        : this.section === "privacy"
-                          ? this.privacy(t)
-                          : this.updates(t),
+                        : this.alerts(t),
                   ),
               ),
           )
