@@ -4,7 +4,7 @@
 use std::io::{self, Write as _};
 use std::process::Command;
 
-fn main() -> io::Result<()> {
+pub(crate) fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
     // Rebuild when a checkout moves `HEAD` or a commit moves the branch it names. A commit leaves `HEAD` alone, and
     // the index too when a pre-commit hook has already built from it.

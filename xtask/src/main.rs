@@ -89,7 +89,7 @@ enum Command {
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
         seconds: u32,
     },
-    /// Install `egregore` from this checkout, and `oneironautics` when it is already installed
+    /// Install `egregore` from this checkout, and `oneironautics` and `egregore-ui` when they are already installed
     Install {
         /// Directory whose `bin/` receives the binary [default: cargo's install root]
         #[arg(long, value_parser = absolute_path())]
@@ -195,14 +195,19 @@ fn fuzz_invocation(target: &str, seconds: u32) -> Invocation {
         .arg(format!("-max_total_time={seconds}"))
 }
 
-/// Installs `egregore`, and `oneironautics` when cargo records it as installed in the same root.
+/// The packages `install` updates but never adds, and the path of each.
+const COMPANIONS: [(&str, &str); 2] = [("oneironautics", "oneironautics"), ("egregore-ui", "ui")];
+
+/// Installs `egregore`, and each of [`COMPANIONS`] that cargo records as installed in the same root.
 fn install(runner: &dyn Runner, root: Option<&Path>) -> Result<()> {
     // Cargo resolves its default root here the way `cargo install` does, from its environment and config.
     let installed = read(runner, &with_root(Invocation::new("cargo", ["install", "--list"]), root))?;
     run(runner, &install_invocation("crates/egregore", root))?;
     // A package line starts at the margin, and the binary names under it are indented.
-    if installed.lines().any(|line| line.starts_with("oneironautics v")) {
-        run(runner, &install_invocation("oneironautics", root))?;
+    for (package, path) in COMPANIONS {
+        if installed.lines().any(|line| line.starts_with(&format!("{package} v"))) {
+            run(runner, &install_invocation(path, root))?;
+        }
     }
     Ok(())
 }
@@ -310,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn install_builds_oneironautics_only_when_cargo_lists_it_in_the_root() {
+    fn install_builds_a_companion_only_when_cargo_lists_it_in_the_root() {
         // Setup
         let egregore_only = "egregore v0.1.0 (/src/crates/egregore):\n    egregore\n";
         let both = "egregore v0.1.0 (/src/crates/egregore):\n    egregore\noneironautics v0.1.0 (/src/oneironautics):\n    \
@@ -324,6 +329,15 @@ mod tests {
                     "cargo install --list",
                     "cargo install --locked --path crates/egregore",
                     "cargo install --locked --path oneironautics",
+                ],
+            ),
+            (
+                "install",
+                "egregore v0.1.0:\n    egregore\negregore-ui v0.1.21 (/src/ui):\n    egregore-ui\n",
+                vec![
+                    "cargo install --list",
+                    "cargo install --locked --path crates/egregore",
+                    "cargo install --locked --path ui",
                 ],
             ),
             (
