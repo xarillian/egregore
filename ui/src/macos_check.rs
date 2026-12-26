@@ -62,7 +62,10 @@ struct Invocation {
 /// Called before any AppKit or runtime initialization.
 pub fn startup(args: &[String]) {
     if args.get(1).is_some_and(|arg| arg == SENTINEL) {
-        let result = args.get(2).zip(args.get(3)).ok_or_else(|| io::Error::other("missing checker job directory or target"))
+        let result = args
+            .get(2)
+            .zip(args.get(3))
+            .ok_or_else(|| io::Error::other("missing checker job directory or target"))
             .and_then(|(dir, target)| worker(Path::new(dir), target));
         if let Err(error) = result {
             eprintln!("herdr-app: checker job failed: {error}");
@@ -74,8 +77,8 @@ pub fn startup(args: &[String]) {
         return;
     }
     // Only the job's immediate child may bypass submission, never a descendant.
-    let direct = std::env::var(DIRECT).ok().and_then(|s| s.parse::<libc::pid_t>().ok())
-        == Some(unsafe { libc::getppid() });
+    let direct =
+        std::env::var(DIRECT).ok().and_then(|s| s.parse::<libc::pid_t>().ok()) == Some(unsafe { libc::getppid() });
     if direct {
         // main has not started any threads yet.
         unsafe { std::env::remove_var(DIRECT) };
@@ -85,8 +88,12 @@ pub fn startup(args: &[String]) {
         Ok(code) => std::process::exit(code),
         Err(error) => {
             let signal = INTERRUPTED.load(Ordering::Relaxed);
-            if signal != 0 { std::process::exit(128 + signal); }
-            eprintln!("herdr-app: launchd checker submission failed; checking in this process (shares the caller's coalition): {error}");
+            if signal != 0 {
+                std::process::exit(128 + signal);
+            }
+            eprintln!(
+                "herdr-app: launchd checker submission failed; checking in this process (shares the caller's coalition): {error}"
+            );
         }
     }
 }
@@ -157,7 +164,9 @@ fn wait_for_checker(mut child: Child, ready: &UnixStream) -> io::Result<Option<E
         let count = unsafe { libc::poll(&mut poll, 1, 50) };
         if count < 0 {
             let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted { continue; }
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
             return Err(error);
         }
         if count > 0 {
@@ -223,18 +232,25 @@ fn wait_for_connection(listener: &UnixListener, deadline: Instant) -> io::Result
         let remaining = deadline.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32;
         match unsafe { libc::poll(&mut poll, 1, remaining) } {
             count if count > 0 => return Ok(()),
-            0 => return Err(io::Error::new(io::ErrorKind::TimedOut, "checker job did not connect before its deadline")),
+            0 => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "checker job did not connect before its deadline"));
+            }
             _ => {
                 let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted { return Err(error); }
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
             }
         }
     }
 }
 
 fn job_started(state: &str) -> bool {
-    state.split("; ").any(|field| ["pid = ", "runs = "].iter()
-        .any(|key| field.strip_prefix(key).and_then(|value| value.parse::<u64>().ok()).is_some_and(|value| value > 0)))
+    state.split("; ").any(|field| {
+        ["pid = ", "runs = "].iter().any(|key| {
+            field.strip_prefix(key).and_then(|value| value.parse::<u64>().ok()).is_some_and(|value| value > 0)
+        })
+    })
 }
 
 fn wait_startup_command(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
@@ -260,18 +276,24 @@ fn wait_startup_command(child: &mut Child, deadline: Instant) -> io::Result<Exit
 }
 
 fn job_state(output: &str) -> String {
-    let fields: Vec<_> = output.lines()
+    let fields: Vec<_> = output
+        .lines()
         .filter(|line| line.starts_with('\t') && !line.starts_with("\t\t"))
         .map(str::trim)
-        .filter(|line| ["state =", "pid =", "runs =", "last exit code =", "last terminating signal =", "pended nondemand spawn ="]
-            .iter().any(|key| line.starts_with(key)))
+        .filter(|line| {
+            ["state =", "pid =", "runs =", "last exit code =", "last terminating signal =", "pended nondemand spawn ="]
+                .iter()
+                .any(|key| line.starts_with(key))
+        })
         .collect();
     if fields.is_empty() { "no spawn state reported".into() } else { fields.join("; ") }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        if self.handed_off { return; }
+        if self.handed_off {
+            return;
+        }
         if self.loaded {
             let _ = Command::new("/bin/launchctl").args(["bootout", &self.target]).output();
         }
@@ -331,7 +353,11 @@ fn submit(args: &[String]) -> io::Result<i32> {
             match ready.read(&mut code[received..]) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(count) => received += count,
-                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {},
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    ) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -352,7 +378,9 @@ fn submit(args: &[String]) -> io::Result<i32> {
         Ok(i32::from_be_bytes(code))
     })();
     let signal = INTERRUPTED.load(Ordering::Relaxed);
-    if signal != 0 { return Ok(128 + signal); }
+    if signal != 0 {
+        return Ok(128 + signal);
+    }
     match result {
         Ok(code) => Ok(code),
         Err(error) => {
@@ -370,13 +398,19 @@ fn plist(executable: &str, label: &str, dir: &Path, target: &str) -> String {
          <key>ProgramArguments</key><array><string>{}</string><string>{SENTINEL}</string><string>{}</string><string>{}</string></array>\
          <key>RunAtLoad</key><false/><key>ProcessType</key><string>Background</string>\
          <key>StandardErrorPath</key><string>{}/worker-stderr</string></dict></plist>",
-        xml(executable), xml(dir.to_str().unwrap()), xml(target), xml(dir.to_str().unwrap()),
+        xml(executable),
+        xml(dir.to_str().unwrap()),
+        xml(target),
+        xml(dir.to_str().unwrap()),
     )
 }
 
 fn relay(dir: &Path, name: &str, out: &mut dyn Write) -> io::Result<()> {
     match File::open(dir.join(name)) {
-        Ok(mut file) => { io::copy(&mut file, out)?; Ok(()) }
+        Ok(mut file) => {
+            io::copy(&mut file, out)?;
+            Ok(())
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
@@ -395,7 +429,10 @@ mod tests {
         let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
         let pid = child.id() as libc::pid_t;
         let start = Instant::now();
-        assert_eq!(wait_startup_command(&mut child, start + Duration::from_millis(50)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            wait_startup_command(&mut child, start + Duration::from_millis(50)).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
         assert!(start.elapsed() < Duration::from_secs(2));
         assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) }, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ECHILD));
@@ -428,7 +465,14 @@ mod tests {
     #[test]
     fn checker_job_waits_for_demand_and_runs_once() {
         let domain = format!("gui/{}", unsafe { libc::getuid() });
-        if !Command::new("/bin/launchctl").args(["print", &domain]).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success() {
+        if !Command::new("/bin/launchctl")
+            .args(["print", &domain])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
             eprintln!("skipping: no GUI launchd domain");
             return;
         }
@@ -447,7 +491,9 @@ mod tests {
         job.request("kickstart", deadline).unwrap();
         loop {
             let state = job_state(&job.request("print", deadline).unwrap());
-            if state.contains("runs = 1") && !state.contains("pid =") { break; }
+            if state.contains("runs = 1") && !state.contains("pid =") {
+                break;
+            }
             assert!(Instant::now() < deadline, "{state}");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -455,7 +501,15 @@ mod tests {
         assert!(job_state(&job.request("print", deadline).unwrap()).contains("runs = 1"));
         let target = job.target.clone();
         drop(job);
-        assert!(!Command::new("/bin/launchctl").args(["print", &target]).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+        assert!(
+            !Command::new("/bin/launchctl")
+                .args(["print", &target])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 
     #[test]
@@ -484,7 +538,9 @@ mod tests {
                 let task = scope.spawn(|| wait_for_ack(&mut worker).unwrap());
                 std::thread::sleep(Duration::from_millis(150));
                 assert!(!task.is_finished());
-                if acknowledge { caller.write_all(&[1]).unwrap(); }
+                if acknowledge {
+                    caller.write_all(&[1]).unwrap();
+                }
                 drop(caller);
                 task.join().unwrap();
             });

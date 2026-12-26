@@ -117,7 +117,12 @@ impl AppWindow {
         if let Some(map) = v.as_object_mut() {
             for (id, info) in map.iter_mut() {
                 if let Some(b) = bounds.get(&slot(id)) {
-                    info["bounds"] = json!([f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)]);
+                    info["bounds"] = json!([
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height)
+                    ]);
                 }
             }
         }
@@ -131,9 +136,13 @@ impl AppWindow {
     fn render_float(&self, owner: &Node, f: &Float, cx: &mut Context<Self>) -> AnyElement {
         let slot = slot(&f.id);
         let content = match (&f.content, self.copies.get(&slot), self.terms.get(&slot)) {
-            (Content::Terminal { .. }, _, Some(t)) => {
-                div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
-            }
+            (Content::Terminal { .. }, _, Some(t)) => div()
+                .w(settings::z(560.0))
+                .h(settings::z(320.0))
+                .rounded(settings::z(10.0))
+                .overflow_hidden()
+                .child(super::shown_terminal(&t.view, cx))
+                .into_any_element(),
             (_, Some(Copy { root: Some(root), inst, .. }), _) => {
                 div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element()
             }
@@ -150,7 +159,14 @@ impl AppWindow {
         };
         let measure = |key: String| {
             let bounds_map = self.bounds.clone();
-            canvas(move |b, _, _| { bounds_map.borrow_mut().insert(key, b); }, |_, _, _, _| {}).absolute().size_full()
+            canvas(
+                move |b, _, _| {
+                    bounds_map.borrow_mut().insert(key, b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
         };
         let drag = self.float_drag.as_ref().filter(|d| d.id == f.id && d.moving);
         let (edge, _) = drag.map_or((f.edge, f.align), |d| d.target);
@@ -170,7 +186,9 @@ impl AppWindow {
             let (bounds_map, key) = (self.bounds.clone(), content_slot(&f.id));
             canvas(
                 move |b, window, _| {
-                    if natural.is_none_or(|n| (n.width - b.size.width).abs() > px(0.5) || (n.height - b.size.height).abs() > px(0.5)) {
+                    if natural.is_none_or(|n| {
+                        (n.width - b.size.width).abs() > px(0.5) || (n.height - b.size.height).abs() > px(0.5)
+                    }) {
                         window.request_animation_frame();
                     }
                     bounds_map.borrow_mut().insert(key, b);
@@ -192,24 +210,30 @@ impl AppWindow {
             inner = inner.absolute().left(x).top(pad);
         }
         let (id, owner_id, hover_id) = (f.id.clone(), owner.id.clone(), f.id.clone());
-        let mut body = div()
-            .id(SharedString::from(slot.clone()))
-            .relative()
-            .when(!empty, |b| {
-                b.py(pad)
-                    .bg(c("popover"))
-                    .border_1()
-                    .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                    .rounded(settings::z(12.0))
-                    .shadow_lg()
-            })
-            .when_some(cut.zip(natural), |b, (c, n)| {
-                b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
-            })
-            .occlude()
-            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.float_hovered(&hover_id, *hovered, window, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)))
-            .child(inner);
+        let mut body =
+            div()
+                .id(SharedString::from(slot.clone()))
+                .relative()
+                .when(!empty, |b| {
+                    b.py(pad)
+                        .bg(c("popover"))
+                        .border_1()
+                        .border_color(c(if drag.is_some() { "accent" } else { "border" }))
+                        .rounded(settings::z(12.0))
+                        .shadow_lg()
+                })
+                .when_some(cut.zip(natural), |b, (c, n)| {
+                    b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
+                })
+                .occlude()
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    this.float_hovered(&hover_id, *hovered, window, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)),
+                )
+                .child(inner);
         if let Some(a) = self.float_anims.get(&f.id) {
             let left = 1.0 - spring(a.start.elapsed().as_secs_f32() * 1000.0 / SNAP_MS);
             body = body.left(a.from.x * left).top(a.from.y * left);
@@ -244,10 +268,28 @@ impl AppWindow {
 
     pub(super) fn float_press(&mut self, id: &str, owner: &str, at: Point<Pixels>) {
         let b = self.bounds.borrow().get(&slot(id)).copied();
-        let share = |v: Pixels, start: Pixels, len: Pixels| if len > px(0.0) { f32::from(v - start) / f32::from(len) } else { 0.5 };
-        let grab = b.map_or((0.5, 0.5), |b| (share(at.x, b.origin.x, b.size.width), share(at.y, b.origin.y, b.size.height)));
-        let target = self.chrome.walk().iter().flat_map(|n| &n.floating).find(|f| f.id == id).map(|f| (f.edge, f.align)).unwrap_or_default();
-        self.float_drag = Some(FloatDrag { id: id.to_owned(), owner: owner.to_owned(), down: at, pointer: at, grab, moving: false, target });
+        let share = |v: Pixels, start: Pixels, len: Pixels| {
+            if len > px(0.0) { f32::from(v - start) / f32::from(len) } else { 0.5 }
+        };
+        let grab =
+            b.map_or((0.5, 0.5), |b| (share(at.x, b.origin.x, b.size.width), share(at.y, b.origin.y, b.size.height)));
+        let target = self
+            .chrome
+            .walk()
+            .iter()
+            .flat_map(|n| &n.floating)
+            .find(|f| f.id == id)
+            .map(|f| (f.edge, f.align))
+            .unwrap_or_default();
+        self.float_drag = Some(FloatDrag {
+            id: id.to_owned(),
+            owner: owner.to_owned(),
+            down: at,
+            pointer: at,
+            grab,
+            moving: false,
+            target,
+        });
     }
 
     pub(super) fn float_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
@@ -381,13 +423,16 @@ impl AppWindow {
                     let t = this.clone();
                     window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
-                            let _ = t.update(cx, |this, cx| this.float_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx));
+                            let _ = t.update(cx, |this, cx| {
+                                this.float_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx)
+                            });
                         }
                     });
                     let t = this.clone();
                     window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                            let dropped = t.update(cx, |this, cx| this.float_release(ev.position, window, cx)).unwrap_or(false);
+                            let dropped =
+                                t.update(cx, |this, cx| this.float_release(ev.position, window, cx)).unwrap_or(false);
                             if dropped {
                                 cx.stop_propagation();
                             }

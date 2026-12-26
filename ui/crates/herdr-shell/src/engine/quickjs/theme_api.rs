@@ -15,11 +15,7 @@ struct ThemeSnapshotCache {
 }
 
 impl ThemeSnapshotCache {
-    fn snapshot(
-        &mut self,
-        tokens: &gpui_base::SemanticThemeTokens,
-        appearance: ThemeAppearance,
-    ) -> Rc<String> {
+    fn snapshot(&mut self, tokens: &gpui_base::SemanticThemeTokens, appearance: ThemeAppearance) -> Rc<String> {
         if let Some((cached_tokens, cached_appearance, json)) = &self.entry
             && cached_tokens == tokens
             && *cached_appearance == appearance
@@ -90,10 +86,7 @@ struct TextStyleOverride {
 }
 
 pub fn install(ctx: &Ctx<'_>, module: &Object<'_>) -> JsResult<()> {
-    ctx.globals().set(
-        "__theme_revision",
-        Func::from(|| -> u32 { theme_tokens::revision() }),
-    )?;
+    ctx.globals().set("__theme_revision", Func::from(|| -> u32 { theme_tokens::revision() }))?;
     ctx.globals().set(
         "__theme_snapshot",
         Func::from(|_: Ctx<'_>| -> JsResult<String> { Ok(snapshot_json().as_ref().clone()) }),
@@ -112,28 +105,21 @@ fn set_theme<'js>(ctx: Ctx<'js>, value: Value<'js>) -> JsResult<()> {
             "set_theme(theme) cannot run during render or layout; switch themes from an event handler or task",
         ));
     }
-    let source = ctx
-        .json_stringify(value)?
-        .ok_or_else(|| Exception::throw_type(&ctx, "set_theme(theme) expects an object"))?;
+    let source =
+        ctx.json_stringify(value)?.ok_or_else(|| Exception::throw_type(&ctx, "set_theme(theme) expects an object"))?;
     let source = source.to_string()?;
-    let supplied: ScriptTheme = serde_json::from_str(&source).map_err(|error| {
-        Exception::throw_type(&ctx, &format!("invalid theme snapshot: {error}"))
-    })?;
+    let supplied: ScriptTheme = serde_json::from_str(&source)
+        .map_err(|error| Exception::throw_type(&ctx, &format!("invalid theme snapshot: {error}")))?;
     crate::scope::with_current_app(|cx| {
         let mut tokens = Theme::global(cx).tokens;
-        apply_colors(&mut tokens.colors, &supplied.tokens.colors)
-            .map_err(|e| Exception::throw_type(&ctx, &e))?;
-        apply_scale(
-            theme_tokens::spacing_token_names(),
-            &supplied.tokens.spacing,
-            |name, value| set_spacing(&mut tokens.spacing, name, value),
-        )
+        apply_colors(&mut tokens.colors, &supplied.tokens.colors).map_err(|e| Exception::throw_type(&ctx, &e))?;
+        apply_scale(theme_tokens::spacing_token_names(), &supplied.tokens.spacing, |name, value| {
+            set_spacing(&mut tokens.spacing, name, value)
+        })
         .map_err(|e| Exception::throw_type(&ctx, &e))?;
-        apply_scale(
-            theme_tokens::radius_token_names(),
-            &supplied.tokens.radius,
-            |name, value| set_radius(&mut tokens.radius, name, value),
-        )
+        apply_scale(theme_tokens::radius_token_names(), &supplied.tokens.radius, |name, value| {
+            set_radius(&mut tokens.radius, name, value)
+        })
         .map_err(|e| Exception::throw_type(&ctx, &e))?;
         apply_typography(&mut tokens.typography, &supplied.tokens.typography)
             .map_err(|e| Exception::throw_type(&ctx, &e))?;
@@ -145,26 +131,16 @@ fn set_theme<'js>(ctx: Ctx<'js>, value: Value<'js>) -> JsResult<()> {
         Ok::<(), rquickjs::Error>(())
     })
     .ok_or_else(|| {
-        Exception::throw_type(
-            &ctx,
-            "set_theme(theme) needs a live host call; call it from an event handler",
-        )
+        Exception::throw_type(&ctx, "set_theme(theme) needs a live host call; call it from an event handler")
     })??;
     ctx.globals().set("__theme_dirty", true)?;
     Ok(())
 }
 
-fn apply_colors(
-    colors: &mut gpui_base::ColorTokens,
-    supplied: &HashMap<String, String>,
-) -> Result<(), String> {
+fn apply_colors(colors: &mut gpui_base::ColorTokens, supplied: &HashMap<String, String>) -> Result<(), String> {
     for name in theme_tokens::color_token_names() {
-        let source = supplied
-            .get(*name)
-            .ok_or_else(|| format!("theme tokens.colors is missing `{name}`"))?;
-        let value = Bridged::Str(source.clone())
-            .as_color()
-            .map_err(|e| format!("theme color `{name}`: {e}"))?;
+        let source = supplied.get(*name).ok_or_else(|| format!("theme tokens.colors is missing `{name}`"))?;
+        let value = Bridged::Str(source.clone()).as_color().map_err(|e| format!("theme color `{name}`: {e}"))?;
         match *name {
             "background" => colors.background = value,
             "foreground" => colors.foreground = value,
@@ -190,19 +166,11 @@ fn apply_colors(
     Ok(())
 }
 
-fn apply_scale(
-    names: &[&str],
-    values: &HashMap<String, f32>,
-    mut set: impl FnMut(&str, f32),
-) -> Result<(), String> {
+fn apply_scale(names: &[&str], values: &HashMap<String, f32>, mut set: impl FnMut(&str, f32)) -> Result<(), String> {
     for name in names {
-        let value = *values
-            .get(*name)
-            .ok_or_else(|| format!("theme token scale is missing `{name}`"))?;
+        let value = *values.get(*name).ok_or_else(|| format!("theme token scale is missing `{name}`"))?;
         if !value.is_finite() || value < 0. {
-            return Err(format!(
-                "theme token `{name}` must be finite and non-negative"
-            ));
+            return Err(format!("theme token `{name}` must be finite and non-negative"));
         }
         set(name, value);
     }
@@ -213,10 +181,7 @@ fn apply_scale(
 /// Font families are taken as written -- a family name this platform does not
 /// have falls back the way every other missing family does, and refusing one
 /// here would mean this module deciding which fonts exist.
-fn apply_typography(
-    typography: &mut gpui_base::TypographyTokens,
-    supplied: &TypographyOverride,
-) -> Result<(), String> {
+fn apply_typography(typography: &mut gpui_base::TypographyTokens, supplied: &TypographyOverride) -> Result<(), String> {
     if let Some(sans) = &supplied.sans {
         typography.sans = sans.clone().into();
     }
@@ -252,18 +217,14 @@ fn apply_text_style(
     }
     if let Some(line_height) = supplied.line_height {
         if !line_height.is_finite() || line_height <= 0. {
-            return Err(format!(
-                "theme typography `{name}.line_height` must be above zero"
-            ));
+            return Err(format!("theme typography `{name}.line_height` must be above zero"));
         }
         token.line_height = gpui::px(line_height);
     }
     if let Some(weight) = supplied.weight {
         // The CSS range, which is what `FontWeight`'s own constants span.
         if !weight.is_finite() || !(1. ..=1000.).contains(&weight) {
-            return Err(format!(
-                "theme typography `{name}.weight` must be between 1 and 1000"
-            ));
+            return Err(format!("theme typography `{name}.weight` must be between 1 and 1000"));
         }
         token.weight = gpui::FontWeight(weight);
     }
@@ -301,17 +262,11 @@ fn snapshot_json() -> Rc<String> {
     SNAPSHOT_CACHE.with(|cache| cache.borrow_mut().snapshot(&theme.tokens, theme.appearance))
 }
 
-fn build_snapshot_json(
-    tokens: &gpui_base::SemanticThemeTokens,
-    appearance: ThemeAppearance,
-) -> String {
+fn build_snapshot_json(tokens: &gpui_base::SemanticThemeTokens, appearance: ThemeAppearance) -> String {
     let join = |v: Vec<String>| v.join(",");
     let pairs = theme_tokens::color_token_names()
         .iter()
-        .filter_map(|n| {
-            theme_tokens::resolve_color(&tokens.colors, n)
-                .map(|c| format!("\"{n}\":\"{}\"", hex(c)))
-        })
+        .filter_map(|n| theme_tokens::resolve_color(&tokens.colors, n).map(|c| format!("\"{n}\":\"{}\"", hex(c))))
         .collect::<Vec<_>>();
     let colors = join(pairs.clone());
     let direct = join(pairs);
@@ -319,8 +274,7 @@ fn build_snapshot_json(
         theme_tokens::spacing_token_names()
             .iter()
             .filter_map(|n| {
-                theme_tokens::resolve_spacing(&tokens.spacing, n)
-                    .map(|v| format!("\"{n}\":{}", f32::from(v)))
+                theme_tokens::resolve_spacing(&tokens.spacing, n).map(|v| format!("\"{n}\":{}", f32::from(v)))
             })
             .collect(),
     );
@@ -328,8 +282,7 @@ fn build_snapshot_json(
         theme_tokens::radius_token_names()
             .iter()
             .filter_map(|n| {
-                theme_tokens::resolve_radius(&tokens.radius, n)
-                    .map(|v| format!("\"{n}\":{}", f32::from(v)))
+                theme_tokens::resolve_radius(&tokens.radius, n).map(|v| format!("\"{n}\":{}", f32::from(v)))
             })
             .collect(),
     );
@@ -343,10 +296,8 @@ fn build_snapshot_json(
                 s.weight.0
             )
         };
-        let mut parts = vec![
-            format!("\"sans\":{}", json_string(&t.sans)),
-            format!("\"mono\":{}", json_string(&t.mono)),
-        ];
+        let mut parts =
+            vec![format!("\"sans\":{}", json_string(&t.sans)), format!("\"mono\":{}", json_string(&t.mono))];
         parts.extend([
             style("xs", &t.xs),
             style("sm", &t.sm),

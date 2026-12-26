@@ -13,9 +13,7 @@ pub fn read(pid: u64) -> Option<PathBuf> {
     let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
     // The kernel writes a fixed-size record; reject failed or partial reads.
-    let read = unsafe {
-        libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size)
-    };
+    let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size) };
     if read != size {
         return None;
     }

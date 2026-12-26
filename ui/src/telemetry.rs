@@ -90,10 +90,13 @@ fn read_env_off() -> Option<&'static str> {
     if set("DO_NOT_TRACK").is_some_and(truthy) {
         return Some("DO_NOT_TRACK");
     }
-    if set("HERDR_TELEMETRY").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")) {
+    if set("HERDR_TELEMETRY")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
+    {
         return Some("HERDR_TELEMETRY");
     }
-    const CI: &[&str] = &["CI", "GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"];
+    const CI: &[&str] =
+        &["CI", "GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"];
     CI.iter().any(|k| set(k).is_some()).then_some("CI")
 }
 
@@ -228,7 +231,8 @@ impl Day {
         if let Some(w) = o.welcome.filter(|w| w == "finished" || w == "skipped") {
             self.welcome = Some(w);
         }
-        self.theme_custom |= !crate::settings::PRESETS.contains(&o.theme.as_str()) && !crate::settings::SHIPPED_THEMES.contains(&o.theme.as_str());
+        self.theme_custom |= !crate::settings::PRESETS.contains(&o.theme.as_str())
+            && !crate::settings::SHIPPED_THEMES.contains(&o.theme.as_str());
     }
 
     /// The report for this day: exactly what gets sent.
@@ -424,7 +428,11 @@ impl Worker {
         let on = self.on();
         if on != self.was_on {
             self.was_on = on;
-            if on { self.begin() } else { self.wipe() }
+            if on {
+                self.begin()
+            } else {
+                self.wipe()
+            }
             changed = true;
         }
         let setting = SETTING.load(Ordering::Relaxed);
@@ -448,7 +456,9 @@ impl Worker {
         let d = dir();
         let _ = std::fs::create_dir_all(d.join("queue"));
         self.install = Some(install_id());
-        if let Some(saved) = std::fs::read_to_string(d.join("today.json")).ok().and_then(|s| serde_json::from_str::<Day>(&s).ok()) {
+        if let Some(saved) =
+            std::fs::read_to_string(d.join("today.json")).ok().and_then(|s| serde_json::from_str::<Day>(&s).ok())
+        {
             if saved.day == self.day.day {
                 self.day = saved;
             } else {
@@ -551,7 +561,8 @@ impl Worker {
             return;
         }
         if write_atomic(&marker, &day.day).is_ok() {
-            let _ = write_atomic(&dir().join("queue").join(format!("{}.json", day.day)), &day.report(install).to_string());
+            let _ =
+                write_atomic(&dir().join("queue").join(format!("{}.json", day.day)), &day.report(install).to_string());
         }
     }
 
@@ -611,11 +622,20 @@ impl Worker {
     fn publish(&self) {
         let on = self.on();
         let queued: Vec<Value> = if on {
-            self.queued().into_iter().filter_map(|(p, _)| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()).collect()
+            self.queued()
+                .into_iter()
+                .filter_map(|(p, _)| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok())
+                .collect()
         } else {
             Vec::new()
         };
-        let last = on.then(|| std::fs::read_to_string(dir().join("last-sent.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())).flatten();
+        let last = on
+            .then(|| {
+                std::fs::read_to_string(dir().join("last-sent.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            })
+            .flatten();
         let status = json!({
             "enabled": on,
             "setting": SETTING.load(Ordering::Relaxed),
@@ -674,7 +694,22 @@ fn post(url: &str, body: &str) -> Option<u16> {
     use std::process::Stdio;
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut child = crate::spawn::command(crate::update::system("curl"))
-        .args(["-sS", "--max-time", "20", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", "-o", null, "-w", "%{http_code}", url])
+        .args([
+            "-sS",
+            "--max-time",
+            "20",
+            "-X",
+            "POST",
+            "-H",
+            "content-type: application/json",
+            "--data-binary",
+            "@-",
+            "-o",
+            null,
+            "-w",
+            "%{http_code}",
+            url,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

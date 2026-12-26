@@ -27,7 +27,10 @@ fn terminal_rows_read_history_graphemes_and_wrap_without_spacer_cells() {
     assert!(head.wrapped);
     assert!(!tail.wrapped);
     let cells = |row: &TextRow| row.cells.iter().map(|c| (c.text.clone(), c.wide)).collect::<Vec<_>>();
-    assert_eq!(cells(head), [("a\u{301}".into(), false), ("x".into(), false), ("y".into(), false), ("z".into(), false)]);
+    assert_eq!(
+        cells(head),
+        [("a\u{301}".into(), false), ("x".into(), false), ("y".into(), false), ("z".into(), false)]
+    );
     assert_eq!(cells(tail), [("界".into(), true), ("!".into(), false), ("".into(), false), ("".into(), false)]);
     assert!(vt.text_rows(3, 1).rows.is_empty());
     assert!(vt.text_rows(0, 0).rows.is_empty());

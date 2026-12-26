@@ -30,7 +30,11 @@ impl Revisions {
             self.next += 1;
             self.all = self.next;
         }
-        for root in changed.iter().filter_map(|path| mod_of(path).map(|name| PathBuf::from("mods").join(name))).collect::<HashSet<_>>() {
+        for root in changed
+            .iter()
+            .filter_map(|path| mod_of(path).map(|name| PathBuf::from("mods").join(name)))
+            .collect::<HashSet<_>>()
+        {
             self.next += 1;
             self.roots.insert(root, self.next);
         }
@@ -64,11 +68,20 @@ fn changes(base: &Path, event: notify::Result<notify::Event>) -> (Changed, bool)
     if !event.need_rescan() && matches!(event.kind, notify::EventKind::Access(_)) {
         return (Vec::new(), false);
     }
-    let rescan = event.need_rescan() || event.paths.iter().any(|path| {
-        base.starts_with(path) || path.strip_prefix(base).is_ok_and(|relative| relative.starts_with("mods") && mod_of(relative).is_none())
-    });
-    let changed = event.paths.iter().filter_map(|path| path.strip_prefix(base).ok())
-        .filter(|path| watched(path)).map(Path::to_path_buf).collect();
+    let rescan = event.need_rescan()
+        || event.paths.iter().any(|path| {
+            base.starts_with(path)
+                || path
+                    .strip_prefix(base)
+                    .is_ok_and(|relative| relative.starts_with("mods") && mod_of(relative).is_none())
+        });
+    let changed = event
+        .paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(base).ok())
+        .filter(|path| watched(path))
+        .map(Path::to_path_buf)
+        .collect();
     (changed, rescan)
 }
 
@@ -97,24 +110,34 @@ pub fn watch(home: &Path, #[cfg(test)] executor: gpui::BackgroundExecutor) -> Op
     })
     .map_err(|e| tracing::warn!("file watching unavailable ({e}); polling instead"))
     .ok()?;
-    watcher.watch(&root, RecursiveMode::Recursive).map_err(|e| tracing::warn!("cannot watch {} ({e}); polling instead", root.display())).ok()?;
+    watcher
+        .watch(&root, RecursiveMode::Recursive)
+        .map_err(|e| tracing::warn!("cannot watch {} ({e}); polling instead", root.display()))
+        .ok()?;
     WATCHER.set(std::sync::Mutex::new(watcher)).ok()?;
     Some(FileEvents { changes: rx, root, revisions })
 }
 
 // Native callbacks cannot wake GPUI's deterministic test scheduler directly.
 #[cfg(test)]
-fn test_notifications(tx: async_channel::Sender<Changed>, executor: gpui::BackgroundExecutor) -> std::sync::mpsc::Sender<Changed> {
+fn test_notifications(
+    tx: async_channel::Sender<Changed>,
+    executor: gpui::BackgroundExecutor,
+) -> std::sync::mpsc::Sender<Changed> {
     let (pending, events) = std::sync::mpsc::channel();
     let clock = executor.clone();
-    executor.spawn(async move {
-        while !tx.is_closed() {
-            clock.timer(std::time::Duration::from_millis(10)).await;
-            while let Ok(changed) = events.try_recv() {
-                if tx.try_send(changed).is_err() { return; }
+    executor
+        .spawn(async move {
+            while !tx.is_closed() {
+                clock.timer(std::time::Duration::from_millis(10)).await;
+                while let Ok(changed) = events.try_recv() {
+                    if tx.try_send(changed).is_err() {
+                        return;
+                    }
+                }
             }
-        }
-    }).detach();
+        })
+        .detach();
     pending
 }
 
@@ -184,7 +207,15 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
                 return Err(format!("already watching {MAX_FOLDERS} folders"));
             }
             let generation = Arc::new(());
-            all.insert(root.clone(), Folder { _watcher: start_folder(&root, generation.clone())?, generation, waiters: Vec::new(), pending: HashSet::new() });
+            all.insert(
+                root.clone(),
+                Folder {
+                    _watcher: start_folder(&root, generation.clone())?,
+                    generation,
+                    waiters: Vec::new(),
+                    pending: HashSet::new(),
+                },
+            );
         }
         let f = all.get_mut(&root).unwrap();
         if f.pending.is_empty() {
@@ -255,7 +286,12 @@ mod linux {
 
     /// Git supplies its own ignore semantics, including global and nested rules.
     fn ignored_directories(root: &Path) -> HashSet<PathBuf> {
-        let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).output() else {
+        let Ok(output) = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
+            .output()
+        else {
             return HashSet::new();
         };
         if !output.status.success() {
@@ -273,7 +309,11 @@ mod linux {
         let ignored = ignored_directories(root);
         let mut paths = HashSet::from([root.to_path_buf()]);
         let mut git_roots = HashSet::new();
-        if let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).output()
+        if let Ok(output) = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])
+            .output()
             && output.status.success()
         {
             for line in output.stdout.split(|b| *b == b'\n').filter(|p| !p.is_empty()) {
@@ -296,12 +336,18 @@ mod linux {
                 }
                 // Git's object database can dwarf the working tree. HEAD/index and refs
                 // still invalidate git panels; objects themselves cannot change status.
-                if (git_roots.contains(&dir) || dir.file_name().is_some_and(|n| n == ".git")) && entry.file_name() != "refs" && entry.file_name() != "info" {
+                if (git_roots.contains(&dir) || dir.file_name().is_some_and(|n| n == ".git"))
+                    && entry.file_name() != "refs"
+                    && entry.file_name() != "info"
+                {
                     continue;
                 }
                 if paths.insert(entry.path()) {
                     if paths.len() > MAX_DIRECTORIES {
-                        return Err(format!("{} exceeds {MAX_DIRECTORIES} watch directories; live folder updates unavailable, use periodic refresh", root.display()));
+                        return Err(format!(
+                            "{} exceeds {MAX_DIRECTORIES} watch directories; live folder updates unavailable, use periodic refresh",
+                            root.display()
+                        ));
                     }
                     todo.push(entry.path());
                 }
@@ -343,7 +389,13 @@ fn add_pending(pending: &mut HashSet<String>, root: &Path, paths: impl IntoItera
     }
 }
 
-fn collect_event(event: notify::Event, root: &Path, directories: &HashSet<PathBuf>, pending: &mut HashSet<String>, removed: &mut HashSet<PathBuf>) -> bool {
+fn collect_event(
+    event: notify::Event,
+    root: &Path,
+    directories: &HashSet<PathBuf>,
+    pending: &mut HashSet<String>,
+    removed: &mut HashSet<PathBuf>,
+) -> bool {
     if event.need_rescan() {
         pending.clear();
         pending.insert(root.to_string_lossy().into_owned());
@@ -351,7 +403,10 @@ fn collect_event(event: notify::Event, root: &Path, directories: &HashSet<PathBu
         removed.extend(directories.iter().cloned());
         return true;
     }
-    if matches!(event.kind, notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) {
+    if matches!(
+        event.kind,
+        notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+    ) {
         removed.extend(event.paths.iter().filter(|p| directories.contains(*p)).cloned());
     }
     let refresh = event.paths.iter().any(|p| {
@@ -428,7 +483,10 @@ fn start_folder(root: &Path, generation: Arc<()>) -> Result<std::sync::mpsc::Sen
                                 continue;
                             }
                             if let Err(e) = watcher.watch(path, folder_watch_mode()) {
-                                tracing::warn!("cannot watch {}: {e}; live folder updates unavailable, use periodic refresh", path.display());
+                                tracing::warn!(
+                                    "cannot watch {}: {e}; live folder updates unavailable, use periodic refresh",
+                                    path.display()
+                                );
                                 remove_folder(&root, &generation);
                                 break 'watching;
                             }
@@ -490,13 +548,19 @@ pub fn mod_stamp(root: &Path) -> ModStamp {
         for entry in std::fs::read_dir(dir).ok()? {
             let entry = entry.ok()?;
             count += 1;
-            if count > 4096 { return None; }
+            if count > 4096 {
+                return None;
+            }
             let path = entry.path();
             let Ok(relative) = path.strip_prefix(root) else { continue };
-            if !herdr_shell::application_file_counts(relative) { continue; }
+            if !herdr_shell::application_file_counts(relative) {
+                continue;
+            }
             let meta = std::fs::metadata(&path).ok()?;
             if meta.is_dir() {
-                if depth >= 8 { return None; }
+                if depth >= 8 {
+                    return None;
+                }
                 pending.push((path, depth + 1));
             } else if meta.is_file() {
                 stamp.insert(relative.to_path_buf(), (meta.len(), meta.modified().ok()));
@@ -520,11 +584,7 @@ mod tests {
     #[test]
     fn source_revisions_survive_closed_copies_and_rescan_invalidates_all() {
         let (_, changes) = async_channel::unbounded();
-        let events = FileEvents {
-            changes,
-            root: PathBuf::from("/home/probe"),
-            revisions: Default::default(),
-        };
+        let events = FileEvents { changes, root: PathBuf::from("/home/probe"), revisions: Default::default() };
         let revision = events.revision_provider();
         let first = Path::new("/home/probe/mods/one");
         let other = Path::new("/home/probe/mods/other");
@@ -553,8 +613,8 @@ mod tests {
             use std::os::unix::ffi::OsStringExt;
             paths.push(base.join("mods").join(std::ffi::OsString::from_vec(vec![0xff])));
         }
-        let mut events: Vec<notify::Result<notify::Event>> = paths.into_iter()
-            .map(|path| Ok(notify::Event::new(notify::EventKind::Any).add_path(path))).collect();
+        let mut events: Vec<notify::Result<notify::Event>> =
+            paths.into_iter().map(|path| Ok(notify::Event::new(notify::EventKind::Any).add_path(path))).collect();
         events.push(Err(notify::Error::generic("missed events")));
         events.push(Ok(notify::Event::new(notify::EventKind::Any).set_flag(notify::event::Flag::Rescan)));
         for event in events {
@@ -589,19 +649,18 @@ mod tests {
     #[test]
     fn revision_provider_does_not_keep_receiver_alive_and_recovers_poison() {
         let (tx, changes) = async_channel::unbounded();
-        let events = FileEvents {
-            changes,
-            root: PathBuf::from("/home/probe"),
-            revisions: Default::default(),
-        };
+        let events = FileEvents { changes, root: PathBuf::from("/home/probe"), revisions: Default::default() };
         let revision = events.revision_provider();
         let state = events.revisions.clone();
         drop(events);
         assert!(tx.is_closed());
-        assert!(std::panic::catch_unwind(|| {
-            let _lock = state.lock().unwrap();
-            panic!("poison revision state");
-        }).is_err());
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _lock = state.lock().unwrap();
+                panic!("poison revision state");
+            })
+            .is_err()
+        );
         assert_eq!(revision(Path::new("/home/probe/mods/one")), Some(0));
     }
 
@@ -612,13 +671,18 @@ mod tests {
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let received = result.clone();
         let path = dir.to_string_lossy().into_owned();
-        cx.background_executor.spawn(async move {
-            *received.lock().unwrap() = Some(next_change(path).await);
-        }).detach();
+        cx.background_executor
+            .spawn(async move {
+                *received.lock().unwrap() = Some(next_change(path).await);
+            })
+            .detach();
         cx.run_until_parked();
         let (root, generation) = {
             let all = folders();
-            let (root, folder) = all.iter().find(|(root, _)| root.ends_with(dir.file_name().unwrap())).expect("the wait registered its folder");
+            let (root, folder) = all
+                .iter()
+                .find(|(root, _)| root.ends_with(dir.file_name().unwrap()))
+                .expect("the wait registered its folder");
             (root.clone(), folder.generation.clone())
         };
         assert!(result.lock().unwrap().is_none(), "nothing changed yet");
@@ -635,9 +699,11 @@ mod tests {
         let pending = test_notifications(tx, cx.background_executor.clone());
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let received = result.clone();
-        cx.background_executor.spawn(async move {
-            *received.lock().unwrap() = rx.recv().await.ok();
-        }).detach();
+        cx.background_executor
+            .spawn(async move {
+                *received.lock().unwrap() = rx.recv().await.ok();
+            })
+            .detach();
         cx.run_until_parked();
         let paths = vec![PathBuf::from("settings.json")];
         let sent = paths.clone();
@@ -702,10 +768,15 @@ mod tests {
     fn install_watch(root: &Path) {
         // These event tests need an idle watch that buffers between calls.
         let generation = Arc::new(());
-        folders().insert(root.to_owned(), Folder {
-            _watcher: start_folder(root, generation.clone()).unwrap(),
-            generation, waiters: Vec::new(), pending: HashSet::new(),
-        });
+        folders().insert(
+            root.to_owned(),
+            Folder {
+                _watcher: start_folder(root, generation.clone()).unwrap(),
+                generation,
+                waiters: Vec::new(),
+                pending: HashSet::new(),
+            },
+        );
     }
 
     fn wait_for_change(root: &Path, path: &Path) {
@@ -726,7 +797,15 @@ mod tests {
         std::fs::create_dir_all(root.join("src/nested")).unwrap();
         std::fs::create_dir_all(root.join("tracked")).unwrap();
         std::fs::write(root.join("tracked/keep"), "tracked").unwrap();
-        assert!(std::process::Command::new("git").arg("-C").arg(&root).args(["add", "tracked/keep"]).status().unwrap().success());
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["add", "tracked/keep"])
+                .status()
+                .unwrap()
+                .success()
+        );
         std::fs::write(root.join(".gitignore"), "target/\ntracked/\n").unwrap();
         let paths = watch_directories(&root).unwrap();
         assert!(!paths.contains(&root.join("target")));
@@ -822,26 +901,35 @@ mod tests {
             } else {
                 tx.try_send(vec!["changed".into()]).unwrap();
                 drop(tx); // The batch was delivered; nothing awaits more changes.
-                all.insert(PathBuf::from(i.to_string()), Folder {
-                    _watcher: stop, generation: Arc::new(()), waiters: Vec::new(),
-                    pending: HashSet::from(["another change".into()]),
-                });
+                all.insert(
+                    PathBuf::from(i.to_string()),
+                    Folder {
+                        _watcher: stop,
+                        generation: Arc::new(()),
+                        waiters: Vec::new(),
+                        pending: HashSet::from(["another change".into()]),
+                    },
+                );
                 workers.push(stopped);
                 continue;
             }
-            all.insert(PathBuf::from(i.to_string()), Folder {
-                _watcher: stop, generation: Arc::new(()), waiters: vec![tx], pending: HashSet::new(),
-            });
+            all.insert(
+                PathBuf::from(i.to_string()),
+                Folder { _watcher: stop, generation: Arc::new(()), waiters: vec![tx], pending: HashSet::new() },
+            );
             workers.push(stopped);
         }
         reclaim_idle(&mut all);
         assert_eq!(all.len(), live.len());
         for (i, stopped) in workers.iter().enumerate() {
-            assert_eq!(stopped.try_recv().unwrap_err(), if i % 3 == 1 {
-                std::sync::mpsc::TryRecvError::Empty
-            } else {
-                std::sync::mpsc::TryRecvError::Disconnected
-            });
+            assert_eq!(
+                stopped.try_recv().unwrap_err(),
+                if i % 3 == 1 {
+                    std::sync::mpsc::TryRecvError::Empty
+                } else {
+                    std::sync::mpsc::TryRecvError::Disconnected
+                }
+            );
         }
         // Genuine demand remains bounded; reclamation must not interrupt it.
         reclaim_idle(&mut all);
@@ -858,9 +946,10 @@ mod tests {
         let generation = Arc::new(());
         let (stop, _stopped) = std::sync::mpsc::channel();
         let (tx, rx) = async_channel::bounded(1);
-        folders().insert(root.clone(), Folder {
-            _watcher: stop, generation: generation.clone(), waiters: vec![tx], pending: HashSet::new(),
-        });
+        folders().insert(
+            root.clone(),
+            Folder { _watcher: stop, generation: generation.clone(), waiters: vec![tx], pending: HashSet::new() },
+        );
         remove_folder(&root, &retired);
         assert!(!deliver_pending(&root, &retired, HashSet::from(["stale".into()])));
         assert!(rx.try_recv().is_err());
@@ -879,7 +968,11 @@ mod tests {
         // filesystem flood cannot deterministically exercise queue overflow.
         let generation = folders().get(&root).unwrap().generation.clone();
         for i in 0..6000 {
-            assert!(deliver_pending(&root, &generation, HashSet::from([root.join(format!("file-{i}")).to_string_lossy().into_owned()])));
+            assert!(deliver_pending(
+                &root,
+                &generation,
+                HashSet::from([root.join(format!("file-{i}")).to_string_lossy().into_owned()])
+            ));
         }
         let (pending, waiters) = {
             let all = folders();
@@ -899,7 +992,17 @@ mod tests {
         let root = test_repo("separate");
         let git = root.with_extension("metadata");
         let _ = std::fs::remove_dir_all(&git);
-        assert!(std::process::Command::new("git").arg("init").arg("-q").arg("--separate-git-dir").arg(&git).arg(&root).status().unwrap().success());
+        assert!(
+            std::process::Command::new("git")
+                .arg("init")
+                .arg("-q")
+                .arg("--separate-git-dir")
+                .arg(&git)
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
         let paths = watch_directories(&root).unwrap();
         assert!(paths.contains(&git));
         assert!(paths.contains(&git.join("refs/heads")));
@@ -937,7 +1040,9 @@ mod tests {
         let mut pending = HashSet::from(["/project/stale".to_owned()]);
         let directories = HashSet::from([root.to_path_buf(), root.join("sub"), PathBuf::from("/external/git")]);
         let mut removed = HashSet::new();
-        let event = notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan).add_path(root.join("partial"));
+        let event = notify::Event::new(notify::EventKind::Other)
+            .set_flag(notify::event::Flag::Rescan)
+            .add_path(root.join("partial"));
         assert!(collect_event(event, root, &directories, &mut pending, &mut removed));
         assert_eq!(pending, HashSet::from(["/project".to_owned()]));
         assert_eq!(removed, directories);

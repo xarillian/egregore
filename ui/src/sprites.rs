@@ -71,10 +71,18 @@ fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
     let r = |x0: f32, y0: f32, x1: f32, y1: f32| [x0, y0, x1, y1];
     let quads = |ul: bool, ur: bool, ll: bool, lr: bool| {
         let mut v = Vec::new();
-        if ul { v.push(r(0.0, 0.0, 0.5, 0.5)) }
-        if ur { v.push(r(0.5, 0.0, 1.0, 0.5)) }
-        if ll { v.push(r(0.0, 0.5, 0.5, 1.0)) }
-        if lr { v.push(r(0.5, 0.5, 1.0, 1.0)) }
+        if ul {
+            v.push(r(0.0, 0.0, 0.5, 0.5))
+        }
+        if ur {
+            v.push(r(0.5, 0.0, 1.0, 0.5))
+        }
+        if ll {
+            v.push(r(0.0, 0.5, 0.5, 1.0))
+        }
+        if lr {
+            v.push(r(0.5, 0.5, 1.0, 1.0))
+        }
         v
     };
     Some(match c {
@@ -165,7 +173,13 @@ const RECORD: char = '\u{23FA}';
 pub fn is_sprite(text: &str) -> bool {
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || c == RECORD,
+        (Some(c), None) => {
+            lines(c).is_some()
+                || blocks(c).is_some()
+                || ('\u{2800}'..='\u{28FF}').contains(&c)
+                || ('\u{E0B0}'..='\u{E0BF}').contains(&c)
+                || c == RECORD
+        }
         _ => false,
     }
 }
@@ -175,7 +189,8 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
     let Some(c) = text.chars().next() else { return };
     let scale = window.scale_factor();
     let snap = |v: f32| (v * scale).round() / scale;
-    let (x, y, w, h) = (f32::from(cell.origin.x), f32::from(cell.origin.y), f32::from(cell.size.width), f32::from(cell.size.height));
+    let (x, y, w, h) =
+        (f32::from(cell.origin.x), f32::from(cell.origin.y), f32::from(cell.size.width), f32::from(cell.size.height));
     let mut rect = |x0: f32, y0: f32, x1: f32, y1: f32, color: Hsla| {
         let (x0, y0, x1, y1) = (snap(x0), snap(y0), snap(x1), snap(y1));
         if x1 > x0 && y1 > y0 {
@@ -187,15 +202,21 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
     let (dw, dh) = (((x + w) * scale).round() - dx, ((y + h) * scale).round() - dy);
     if let Some(dots) = braille(c, dw as i32, dh as i32) {
         for [x0, y0, x1, y1] in dots {
-            rect((dx + x0 as f32) / scale, (dy + y0 as f32) / scale,
-                (dx + x1 as f32) / scale, (dy + y1 as f32) / scale, color);
+            rect(
+                (dx + x0 as f32) / scale,
+                (dy + y0 as f32) / scale,
+                (dx + x1 as f32) / scale,
+                (dy + y1 as f32) / scale,
+                color,
+            );
         }
         return;
     }
     if c == RECORD {
         let d = snap((w * 0.62).min(h * 0.5));
         let (x0, y0) = (snap(x + (w - d) / 2.0), snap(y + (h - d) / 2.0));
-        window.paint_quad(fill(Bounds::new(point(px(x0), px(y0)), size(px(d), px(d))), color).corner_radii(px(d / 2.0)));
+        window
+            .paint_quad(fill(Bounds::new(point(px(x0), px(y0)), size(px(d), px(d))), color).corner_radii(px(d / 2.0)));
         return;
     }
     if ('\u{E0B0}'..='\u{E0BF}').contains(&c) {
@@ -226,7 +247,11 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
         let mut path = PathBuilder::stroke(px(x1 - x0));
         path.move_to(point(px(cx), px(ey)));
         path.line_to(point(px(cx), px(cy + sy * r)));
-        path.cubic_bezier_to(point(px(cx + sx * r), px(cy)), point(px(cx), px(cy + sy * k * r)), point(px(cx + sx * k * r), px(cy)));
+        path.cubic_bezier_to(
+            point(px(cx + sx * r), px(cy)),
+            point(px(cx), px(cy + sy * k * r)),
+            point(px(cx + sx * k * r), px(cy)),
+        );
         path.line_to(point(px(ex), px(cy)));
         if let Ok(path) = path.build() {
             window.paint_path(path, color);
@@ -281,7 +306,11 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
         };
         for (off, t, before, after) in lines {
             let near = start(before, after, k == 3);
-            let (c, edge) = if horizontal { (cx, if sign > 0.0 { x + w } else { x }) } else { (cy, if sign > 0.0 { y + h } else { y }) };
+            let (c, edge) = if horizontal {
+                (cx, if sign > 0.0 { x + w } else { x })
+            } else {
+                (cy, if sign > 0.0 { y + h } else { y })
+            };
             let from = c + sign * near;
             let (a0, a1) = if sign > 0.0 { (from, edge) } else { (edge, from) };
             if horizontal {
@@ -357,9 +386,12 @@ mod tests {
         for pattern in 0u32..256 {
             let c = char::from_u32(0x2800 + pattern).unwrap();
             assert!(is_sprite(&c.to_string()));
-            let expected: Vec<_> = positions.iter().enumerate()
+            let expected: Vec<_> = positions
+                .iter()
+                .enumerate()
                 .filter(|(bit, _)| pattern & (1 << bit) != 0)
-                .map(|(_, &(x, y))| [x, y, x + 2, y + 2]).collect();
+                .map(|(_, &(x, y))| [x, y, x + 2, y + 2])
+                .collect();
             assert_eq!(braille(c, 8, 22).unwrap(), expected);
         }
         for w in 0..80 {
@@ -370,7 +402,12 @@ mod tests {
                     assert_eq!(x1 - x0, y1 - y0);
                 }
                 let dots = braille('⡇', w, h).unwrap();
-                let gaps = [dots[1][1] - dots[0][1], dots[2][1] - dots[1][1], dots[3][1] - dots[2][1], h + dots[0][1] - dots[3][1]];
+                let gaps = [
+                    dots[1][1] - dots[0][1],
+                    dots[2][1] - dots[1][1],
+                    dots[3][1] - dots[2][1],
+                    h + dots[0][1] - dots[3][1],
+                ];
                 assert!(gaps.iter().max().unwrap() - gaps.iter().min().unwrap() <= 1, "{w}x{h}: {gaps:?}");
             }
         }
@@ -381,18 +418,30 @@ mod tests {
     fn rendered_braille_matches_device_pixel_layout() {
         use gpui::{prelude::*, *};
 
-        struct BrailleScene { w: f32, h: f32 }
+        struct BrailleScene {
+            w: f32,
+            h: f32,
+        }
         impl Render for BrailleScene {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let (w, h) = (self.w, self.h);
-                div().size_full().bg(rgb(0)).child(canvas(|_, _, _| {}, move |_, _, window, _| {
-                    for (col, c) in ['⠀', '⠁', '⠂', '⠄', '⠈', '⠐', '⠠', '⡀', '⢀', '⣿'].into_iter().enumerate() {
-                        paint(&c.to_string(), Bounds::new(
-                            point(px(7.3 + col as f32 * w), px(5.7)),
-                            size(px(w), px(h)),
-                        ), rgb(0xffffff).into(), window);
-                    }
-                }).size_full())
+                div().size_full().bg(rgb(0)).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            for (col, c) in ['⠀', '⠁', '⠂', '⠄', '⠈', '⠐', '⠠', '⡀', '⢀', '⣿'].into_iter().enumerate()
+                            {
+                                paint(
+                                    &c.to_string(),
+                                    Bounds::new(point(px(7.3 + col as f32 * w), px(5.7)), size(px(w), px(h))),
+                                    rgb(0xffffff).into(),
+                                    window,
+                                );
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
             }
         }
         let mut cx = HeadlessAppContext::with_platform(
@@ -407,7 +456,8 @@ mod tests {
                 let _ = window.draw(cx);
                 let image = window.render_to_image().unwrap();
                 let snap = |v: f32| (v * scale).round() as i32;
-                for (col, c) in ['⠀', '⠁', '⠂', '⠄', '⠈', '⠐', '⠠', '⡀', '⢀', '⣿'].into_iter().enumerate() {
+                for (col, c) in ['⠀', '⠁', '⠂', '⠄', '⠈', '⠐', '⠠', '⡀', '⢀', '⣿'].into_iter().enumerate()
+                {
                     let (x, y) = (snap(7.3 + col as f32 * w), snap(5.7));
                     let (dw, dh) = (snap(7.3 + (col + 1) as f32 * w) - x, snap(5.7 + h) - y);
                     let dots = braille(c, dw, dh).unwrap();
@@ -419,7 +469,8 @@ mod tests {
                         }
                     }
                 }
-            }).unwrap();
+            })
+            .unwrap();
         }
     }
 
@@ -450,20 +501,34 @@ mod tests {
     fn rendered_rounded_corners_join_straight_lines() {
         use gpui::{prelude::*, *};
 
-        struct BoxScene { w: f32, h: f32 }
+        struct BoxScene {
+            w: f32,
+            h: f32,
+        }
         impl Render for BoxScene {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let (w, h) = (self.w, self.h);
-                div().size_full().bg(rgb(0)).child(canvas(|_, _, _| {}, move |_, _, window, _| {
-                    for (row, text) in ["╭─╮", "│ │", "╰─╯"].iter().enumerate() {
-                        for (col, c) in text.chars().enumerate() {
-                            paint(&c.to_string(), Bounds::new(
-                                point(px(7.3 + col as f32 * w), px(5.7 + row as f32 * h)),
-                                size(px(w), px(h)),
-                            ), rgb(0xffffff).into(), window);
-                        }
-                    }
-                }).size_full())
+                div().size_full().bg(rgb(0)).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            for (row, text) in ["╭─╮", "│ │", "╰─╯"].iter().enumerate() {
+                                for (col, c) in text.chars().enumerate() {
+                                    paint(
+                                        &c.to_string(),
+                                        Bounds::new(
+                                            point(px(7.3 + col as f32 * w), px(5.7 + row as f32 * h)),
+                                            size(px(w), px(h)),
+                                        ),
+                                        rgb(0xffffff).into(),
+                                        window,
+                                    );
+                                }
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
             }
         }
 
@@ -490,7 +555,10 @@ mod tests {
                         for y in cy - 3..=cy + 3 {
                             let a = image.get_pixel(edge - 1, y).0[0];
                             let b = image.get_pixel(edge, y).0[0];
-                            assert!(a.abs_diff(b) <= 24, "horizontal join: {w}x{h} scale {scale}, row {row}, edge {boundary}, y {y}: {a} != {b}");
+                            assert!(
+                                a.abs_diff(b) <= 24,
+                                "horizontal join: {w}x{h} scale {scale}, row {row}, edge {boundary}, y {y}: {a} != {b}"
+                            );
                         }
                     }
                 }
@@ -501,11 +569,15 @@ mod tests {
                         for x in cx - 3..=cx + 3 {
                             let a = image.get_pixel(x, edge - 1).0[0];
                             let b = image.get_pixel(x, edge).0[0];
-                            assert!(a.abs_diff(b) <= 24, "vertical join: {w}x{h} scale {scale}, col {col}, edge {boundary}, x {x}: {a} != {b}");
+                            assert!(
+                                a.abs_diff(b) <= 24,
+                                "vertical join: {w}x{h} scale {scale}, col {col}, edge {boundary}, x {x}: {a} != {b}"
+                            );
                         }
                     }
                 }
-            }).unwrap();
+            })
+            .unwrap();
         }
     }
 

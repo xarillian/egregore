@@ -46,8 +46,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FocusHandle, IntoElement, ParentElement, SharedString, StyleRefinement,
-    Styled, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, FocusHandle, IntoElement, ParentElement, SharedString, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_base::{Combobox, DatePicker, Select};
 
@@ -55,9 +55,8 @@ use crate::{
     engine::ShellRuntime,
     entities::EntityHandle,
     materialize::{
-        Behavior, Children, StateStyles, content_focus, dispatch_change, dispatch_signal, finish,
-        tracked_focus, warn_ignored_key, warn_unhonoured_a11y, warn_unsupported,
-        with_active_and_focus, with_hover,
+        Behavior, Children, StateStyles, content_focus, dispatch_change, dispatch_signal, finish, tracked_focus,
+        warn_ignored_key, warn_unhonoured_a11y, warn_unsupported, with_active_and_focus, with_hover,
     },
 };
 
@@ -96,10 +95,7 @@ macro_rules! combobox_root {
             fn content_focus_handle(self, focus_handle: &FocusHandle) -> Self {
                 <$root>::content_focus_handle(self, focus_handle)
             }
-            fn on_open_change(
-                self,
-                handler: impl Fn(bool, &mut Window, &mut App) + 'static,
-            ) -> Self {
+            fn on_open_change(self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
                 <$root>::on_open_change(self, handler)
             }
             fn on_confirm(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -126,12 +122,8 @@ pub(in crate::materialize) fn select(
     children: Children,
 ) -> AnyElement {
     let root = Select::new(SharedString::from(id))
-        .when_some(behavior.accessibility_label.clone(), |root, label| {
-            root.accessibility_label(label)
-        });
-    combobox_root(
-        runtime, root, "Select", true, refinement, behavior, states, children,
-    )
+        .when_some(behavior.accessibility_label.clone(), |root, label| root.accessibility_label(label));
+    combobox_root(runtime, root, "Select", true, refinement, behavior, states, children)
 }
 
 /// A combobox root: a `Select` under another key context, and nothing else.
@@ -177,18 +169,11 @@ where
     // because the shell has one word for "this handle is what the keyboard
     // means here", and a second spelling beside it would be a second thing to
     // learn for no difference in behavior.
-    warn_unhonoured_a11y(
-        &behavior,
-        component,
-        &["track_focus", "content_focus_handle"],
-    );
+    warn_unhonoured_a11y(&behavior, component, &["track_focus", "content_focus_handle"]);
     warn_unsupported(
         component,
         &[
-            (
-                "accessibility_label",
-                !names_itself && behavior.accessibility_label.is_some(),
-            ),
+            ("accessibility_label", !names_itself && behavior.accessibility_label.is_some()),
             ("default_open", behavior.default_open),
             ("overlay_closable", behavior.overlay_closable.is_some()),
             ("anchor", behavior.anchor.is_some()),
@@ -270,10 +255,7 @@ pub(in crate::materialize) fn date_picker(
     warn_unsupported(
         "DatePicker",
         &[
-            (
-                "accessibility_label",
-                behavior.accessibility_label.is_some(),
-            ),
+            ("accessibility_label", behavior.accessibility_label.is_some()),
             ("on_confirm", behavior.on_confirm.is_some()),
             ("on_dismiss", behavior.on_dismiss.is_some()),
             ("default_open", behavior.default_open),
@@ -297,15 +279,12 @@ pub(in crate::materialize) fn date_picker(
     // Unlike the other two roots this one is a `Stateful<Div>` underneath and
     // implements both interactive traits, so the state styles land.
     let picker = with_hover(picker, &states);
-    let picker = with_active_and_focus(picker, &states).when_some(
-        behavior.on_open_change,
-        |picker, callback| {
-            let runtime = Rc::downgrade(runtime);
-            picker.on_open_change(move |open, window, cx| {
-                dispatch_change(&runtime, callback, open, window, cx);
-            })
-        },
-    );
+    let picker = with_active_and_focus(picker, &states).when_some(behavior.on_open_change, |picker, callback| {
+        let runtime = Rc::downgrade(runtime);
+        picker.on_open_change(move |open, window, cx| {
+            dispatch_change(&runtime, callback, open, window, cx);
+        })
+    });
 
     finish(picker, refinement, children)
 }

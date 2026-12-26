@@ -13,9 +13,10 @@ fn keyboard_selection_tracks_history_while_output_arrives() {
     assert_eq!(vt.cursor_position(), CellPosition { row: 12, col: 0 });
     vt.select_at(None, None, "cell").unwrap();
     vt.adjust_selection("left").unwrap();
-    assert_eq!(vt.selection_positions().unwrap(), SelectionPositions {
-        start: CellPosition { row: 12, col: 0 }, end: CellPosition { row: 11, col: 6 },
-    });
+    assert_eq!(
+        vt.selection_positions().unwrap(),
+        SelectionPositions { start: CellPosition { row: 12, col: 0 }, end: CellPosition { row: 11, col: 6 } }
+    );
     vt.adjust_selection("up").unwrap();
     vt.write(b"more output\r\n");
     vt.adjust_selection("page_up").unwrap();
@@ -64,17 +65,20 @@ fn exact_line_selection_covers_physical_rows_in_either_direction() {
     vt.select_at(Some(wrapped), None, "line").unwrap();
     assert_eq!(vt.selection_text().as_deref(), Some("abcdef"));
     vt.select_at(Some(wrapped), Some(blank), "line").unwrap();
-    assert_eq!(vt.selection_positions(), Some(SelectionPositions {
-        start: wrapped, end: CellPosition { row: 2, col: 4 },
-    }));
+    assert_eq!(
+        vt.selection_positions(),
+        Some(SelectionPositions { start: wrapped, end: CellPosition { row: 2, col: 4 } })
+    );
     vt.select_at(Some(blank), Some(wrapped), "line").unwrap();
-    assert_eq!(vt.selection_positions(), Some(SelectionPositions {
-        start: CellPosition { row: 2, col: 4 }, end: wrapped,
-    }));
+    assert_eq!(
+        vt.selection_positions(),
+        Some(SelectionPositions { start: CellPosition { row: 2, col: 4 }, end: wrapped })
+    );
     vt.select_at(Some(blank), Some(blank), "line").unwrap();
-    assert_eq!(vt.selection_positions(), Some(SelectionPositions {
-        start: CellPosition { row: 2, col: 0 }, end: CellPosition { row: 2, col: 4 },
-    }));
+    assert_eq!(
+        vt.selection_positions(),
+        Some(SelectionPositions { start: CellPosition { row: 2, col: 0 }, end: CellPosition { row: 2, col: 4 } })
+    );
 }
 
 #[test]
@@ -84,9 +88,10 @@ fn shift_click_extends_the_selection_from_its_start() {
     assert!(!vt.extend_selection(3, 1), "nothing to extend without a selection");
     vt.select_at(Some(CellPosition { row: 0, col: 6 }), None, "cell").unwrap();
     assert!(vt.extend_selection(5, 1));
-    assert_eq!(vt.selection_positions().unwrap(), SelectionPositions {
-        start: CellPosition { row: 0, col: 6 }, end: CellPosition { row: 1, col: 5 },
-    });
+    assert_eq!(
+        vt.selection_positions().unwrap(),
+        SelectionPositions { start: CellPosition { row: 0, col: 6 }, end: CellPosition { row: 1, col: 5 } }
+    );
     assert_eq!(vt.selection_text().as_deref(), Some("line\nsecond"));
     // Clicking before the start reverses it; the start stays put.
     assert!(vt.extend_selection(0, 0));
@@ -154,7 +159,9 @@ fn repeated_clicks_select_words_then_lines() {
 fn a_selection_shown_while_dragging_matches_the_rows_it_covers() {
     let mut vt = Vt::new(20, 6, &theme());
     vt.write(b"aaaa\r\nbbbb\r\ncccc\r\ndddd\r\neeee\r\n");
-    let highlighted = |f: &Frame| f.rows.iter().map(|r| r.iter().any(|c| c.painted_bg() == Some(theme().selection_bg))).collect::<Vec<_>>();
+    let highlighted = |f: &Frame| {
+        f.rows.iter().map(|r| r.iter().any(|c| c.painted_bg() == Some(theme().selection_bg))).collect::<Vec<_>>()
+    };
     vt.frame();
     vt.select(Select::Press, (0, 0), (1.0, 5.0), 10.0);
     for row in 1..5 {

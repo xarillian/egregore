@@ -94,18 +94,29 @@ impl Setup {
     }
 
     /// Runs `work` and reconnects off the UI thread, then applies the result once.
-    fn run(&mut self, label: &'static str, work: impl FnOnce() -> Result<(Option<PathBuf>, Option<String>), String> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.state, State::Busy(_)) { return; }
+    fn run(
+        &mut self,
+        label: &'static str,
+        work: impl FnOnce() -> Result<(Option<PathBuf>, Option<String>), String> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.state, State::Busy(_)) {
+            return;
+        }
         self.state = State::Busy(label);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
-                work().map(|(bin, warning)| (connect(bin), warning))
-            }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { work().map(|(bin, warning)| (connect(bin), warning)) })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok((Ok(core), warning)) => {
-                        let Some(requests) = this.requests.take() else { return; };
+                        let Some(requests) = this.requests.take() else {
+                            return;
+                        };
                         window.remove_window();
                         crate::open_main(core, requests, cx);
                         if let Some(error) = warning {
@@ -140,22 +151,43 @@ impl Setup {
     }
 
     fn update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run("Updating herdr-core… your terminals keep running.", || crate::core_bin::update().map(|_| (None, None)), window, cx);
+        self.run(
+            "Updating herdr-core… your terminals keep running.",
+            || crate::core_bin::update().map(|_| (None, None)),
+            window,
+            cx,
+        );
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.state, State::Busy(_)) { return; }
+        if matches!(self.state, State::Busy(_)) {
+            return;
+        }
         self.state = State::Busy("Choosing herdr-core…");
         cx.notify();
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use this herdr-core".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use this herdr-core".into()),
+        });
         cx.spawn_in(window, async move |this, cx| {
             let paths = paths.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.state = State::Ready;
                 cx.notify();
-                let Ok(Ok(Some(paths))) = paths else { return; };
-                let Some(bin) = paths.into_iter().next() else { return; };
-                this.run("Checking herdr-core…", move || choose_core(bin).map(|(bin, warning)| (Some(bin), warning)), window, cx);
+                let Ok(Ok(Some(paths))) = paths else {
+                    return;
+                };
+                let Some(bin) = paths.into_iter().next() else {
+                    return;
+                };
+                this.run(
+                    "Checking herdr-core…",
+                    move || choose_core(bin).map(|(bin, warning)| (Some(bin), warning)),
+                    window,
+                    cx,
+                );
             });
         })
         .detach();
@@ -178,7 +210,8 @@ impl Setup {
     /// Title, what's going on, and the line under the buttons.
     fn words(&self) -> (String, String, String) {
         let wsl = crate::wsl::active();
-        let (place, installer) = if wsl.is_some() { ("~/.local/bin", LINUX_CORE_INSTALL) } else { (CORE_PLACE, CORE_INSTALL) };
+        let (place, installer) =
+            if wsl.is_some() { ("~/.local/bin", LINUX_CORE_INSTALL) } else { (CORE_PLACE, CORE_INSTALL) };
         match &self.need {
             Need::Install => (
                 match wsl {
@@ -221,8 +254,7 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
         crate::core_bin::use_core(bin);
     } else if crate::wsl::active().is_some() {
         let configured = settings::load_connection_choices().ok().and_then(|p| p.core);
-        let bin = crate::core_bin::find(configured.as_deref())
-            .map_err(Need::Connect)?.ok_or(Need::Install)?;
+        let bin = crate::core_bin::find(configured.as_deref()).map_err(Need::Connect)?.ok_or(Need::Install)?;
         crate::core_bin::use_core(bin);
     }
     let core = Core::connect().map_err(Need::connection)?;
@@ -232,11 +264,8 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
 
 fn choose_core(bin: PathBuf) -> Result<(PathBuf, Option<String>), String> {
     let bin = PathBuf::from(crate::wsl::linux_path_if_active(&bin)?);
-    let version = if crate::wsl::active().is_some() {
-        crate::wsl::version(&bin)?
-    } else {
-        crate::core_bin::version(&bin)
-    };
+    let version =
+        if crate::wsl::active().is_some() { crate::wsl::version(&bin)? } else { crate::core_bin::version(&bin) };
     if version.is_none() {
         return Err(format!("{} isn't herdr-core (it should answer `--version` with `hc …`)", bin.display()));
     }
@@ -256,7 +285,9 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
         .text_size(px(14.0))
         .font_weight(FontWeight::SEMIBOLD)
         .when(primary, |d| d.bg(c("accent")).text_color(c("accent_foreground")).hover(|s| s.opacity(0.9)))
-        .when(!primary, |d| d.border_1().border_color(c("border")).text_color(c("foreground")).hover(|s| s.bg(c("raised"))))
+        .when(!primary, |d| {
+            d.border_1().border_color(c("border")).text_color(c("foreground")).hover(|s| s.bg(c("raised")))
+        })
         .child(label)
 }
 
@@ -269,24 +300,56 @@ impl Render for Setup {
             Need::Install => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("install", "Install it for me", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))))
-                .child(button("choose", "I have it somewhere…", false).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(
+                    button("install", "Install it for me", true)
+                        .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))),
+                )
+                .child(
+                    button("choose", "I have it somewhere…", false)
+                        .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))),
+                )
+                .when(wsl, |d| {
+                    d.child(
+                        button("use-windows", "Continue without WSL", false)
+                            .when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))),
+                    )
+                }),
             Need::Connect(_) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("retry", "Retry", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(
+                    button("retry", "Retry", true)
+                        .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))),
+                )
+                .when(wsl, |d| {
+                    d.child(
+                        button("use-windows", "Continue without WSL", false)
+                            .when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))),
+                    )
+                }),
             Need::Fix(Mismatch::Newer { .. }) => div()
                 .flex()
                 .gap(px(10.0))
                 .child(button("quit", "Quit", false).on_click(cx.listener(|_, _, _, cx| cx.quit())))
-                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
+                .when(wsl, |d| {
+                    d.child(
+                        button("use-windows", "Continue without WSL", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))),
+                    )
+                }),
             Need::Fix(_) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("update", "Update herdr-core", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))))
-                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
+                .child(
+                    button("update", "Update herdr-core", true)
+                        .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))),
+                )
+                .when(wsl, |d| {
+                    d.child(
+                        button("use-windows", "Continue without WSL", false)
+                            .when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))),
+                    )
+                }),
         };
         div()
             .size_full()
@@ -310,7 +373,14 @@ impl Render for Setup {
                             .child(img(self.icon.clone()).w(px(48.0)).h(px(48.0)).flex_shrink_0())
                             // Constrain the title to the space beside the icon so long
                             // WSL distro names wrap instead of widening the whole row.
-                            .child(div().flex_1().min_w_0().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).child(title)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(22.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            ),
                     )
                     .child(div().text_size(px(14.0)).line_height(px(21.0)).text_color(c("muted")).child(body))
                     .child(actions)

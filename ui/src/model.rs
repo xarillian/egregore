@@ -143,7 +143,10 @@ impl Tab {
 
     /// The focused pane, else the first one.
     pub fn focused_pane(&self) -> Option<String> {
-        self.focused.clone().filter(|p| self.root.find(p).is_some()).or_else(|| self.root.panes().first().map(|n| n.id.clone()))
+        self.focused
+            .clone()
+            .filter(|p| self.root.find(p).is_some())
+            .or_else(|| self.root.panes().first().map(|n| n.id.clone()))
     }
 
     /// What's drawn: only the zoomed pane when one is zoomed.
@@ -200,7 +203,11 @@ impl Model {
     /// Moves a tab within its space (1 = first). Only a tab id: not `space_of`, which also
     /// finds the space of a pane or container, and those have no place in `tabs`.
     pub fn move_tab(&mut self, id: &str, index: usize) -> bool {
-        let Some((p, from)) = self.spaces.iter_mut().find_map(|p| p.tabs.iter().position(|c| c.id == id).map(|from| (p, from))) else { return false };
+        let Some((p, from)) =
+            self.spaces.iter_mut().find_map(|p| p.tabs.iter().position(|c| c.id == id).map(|from| (p, from)))
+        else {
+            return false;
+        };
         let tab = p.tabs.remove(from);
         let to = index.saturating_sub(1).min(p.tabs.len());
         p.tabs.insert(to, tab);
@@ -211,7 +218,8 @@ impl Model {
     /// either end.
     pub fn shift_tab(&mut self, id: &str, by: i64) -> bool {
         let Some(p) = self.spaces.iter().find(|p| p.tabs.iter().any(|c| c.id == id)) else { return false };
-        let shown: Vec<_> = p.tabs.iter().enumerate().filter(|(_, c)| c.settled.is_none() || c.id == id).map(|(i, _)| i).collect();
+        let shown: Vec<_> =
+            p.tabs.iter().enumerate().filter(|(_, c)| c.settled.is_none() || c.id == id).map(|(i, _)| i).collect();
         let from = shown.iter().position(|&i| p.tabs[i].id == id).unwrap();
         let n = shown.len() as i64;
         let to = shown[(from as i64 + by.rem_euclid(n)).rem_euclid(n) as usize];
@@ -274,7 +282,12 @@ impl Model {
         }
         let first = p.tabs.iter().flat_map(|c| c.root.terminals()).next();
         let folder = first
-            .and_then(|n| n.terminal().and_then(|a| self.folder_info.get(a)).map(|f| f.top.clone()).or_else(|| self.pane_folders.get(&n.id).cloned()))
+            .and_then(|n| {
+                n.terminal()
+                    .and_then(|a| self.folder_info.get(a))
+                    .map(|f| f.top.clone())
+                    .or_else(|| self.pane_folders.get(&n.id).cloned())
+            })
             .unwrap_or_else(|| p.folder.clone());
         folder_name(&folder, home)
     }
@@ -299,7 +312,15 @@ impl Model {
     fn insert_space(&mut self, id: &str, name: &str, folder: &str, ctx: Tab, show: bool) {
         let show = show || self.active_index().is_none();
         let active = Some(ctx.id.clone());
-        self.spaces.push(Space { id: id.to_owned(), name: name.to_owned(), folder: folder.to_owned(), machine: None, tabs: vec![ctx], active, rest: Default::default() });
+        self.spaces.push(Space {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            folder: folder.to_owned(),
+            machine: None,
+            tabs: vec![ctx],
+            active,
+            rest: Default::default(),
+        });
         self.recent.retain(|r| r.name != name);
         if show {
             self.active = Some(id.to_owned());
@@ -322,7 +343,8 @@ impl Model {
             p.tabs.push(ctx);
             return true;
         }
-        let at = p.active.as_deref().and_then(|a| p.tabs.iter().position(|c| c.id == a)).map_or(p.tabs.len(), |i| i + 1);
+        let at =
+            p.active.as_deref().and_then(|a| p.tabs.iter().position(|c| c.id == a)).map_or(p.tabs.len(), |i| i + 1);
         p.active = Some(ctx.id.clone());
         p.tabs.insert(at, ctx);
         true
@@ -565,7 +587,14 @@ impl Model {
     /// `alert` for one terminal: only ours ring. A sub-agent reports to its
     /// parent; a terminal in none of the spaces (another machine's, another
     /// app's) isn't the person's business here.
-    pub fn alert_for(&self, addr: &str, sub_agent: bool, prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
+    pub fn alert_for(
+        &self,
+        addr: &str,
+        sub_agent: bool,
+        prev: Option<&str>,
+        new: Option<&str>,
+        looking: bool,
+    ) -> Option<Alert> {
         if sub_agent || self.pane_of(addr).is_none() {
             return None;
         }
@@ -624,8 +653,6 @@ impl Model {
     pub fn rollup<'a>(&self, addresses: impl IntoIterator<Item = &'a String>) -> Option<&'static str> {
         addresses.into_iter().filter_map(|a| self.status(a)).max_by_key(|s| priority(Some(s)))
     }
-
-
 }
 
 pub fn pane(id: &str, address: &str) -> Node {

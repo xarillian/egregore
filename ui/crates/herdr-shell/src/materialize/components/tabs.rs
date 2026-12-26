@@ -20,8 +20,8 @@ use gpui_base::{Tab, Tabs};
 use crate::{
     engine::ShellRuntime,
     materialize::{
-        Behavior, Children, StateStyles, dispatch_click, finish, warn_ignored_key,
-        warn_unhonoured_a11y, with_active_and_focus, with_hover, with_input_handlers,
+        Behavior, Children, StateStyles, dispatch_click, finish, warn_ignored_key, warn_unhonoured_a11y,
+        with_active_and_focus, with_hover, with_input_handlers,
     },
 };
 
@@ -54,9 +54,7 @@ pub(in crate::materialize) fn tab(
 ) -> AnyElement {
     warn_ignored_key(&behavior, "Tab");
     warn_unhonoured_a11y(&behavior, "Tab", &[]);
-    let mut tab = Tab::new(SharedString::from(id))
-        .selected(behavior.selected)
-        .disabled(behavior.disabled);
+    let mut tab = Tab::new(SharedString::from(id)).selected(behavior.selected).disabled(behavior.disabled);
 
     if let Some(label) = behavior.accessibility_label.clone() {
         tab = tab.accessibility_label(label);

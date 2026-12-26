@@ -36,9 +36,7 @@ pub fn read(path: &Path) -> ReadResult {
         Err(e) => return Err(e.to_string()),
     };
     let mut text = String::new();
-    file.take(LIMIT + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| e.to_string())?;
+    file.take(LIMIT + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
     if text.len() as u64 > LIMIT {
         return Err("Text file exceeds 1 MiB".into());
     }
@@ -51,42 +49,24 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
         return Err("Text file exceeds 1 MiB".into());
     }
     if read(path)?.as_deref() != expected {
-        return Err(
-            "The file changed outside Herdr. Reload before saving; your draft is still here."
-                .into(),
-        );
+        return Err("The file changed outside Herdr. Reload before saving; your draft is still here.".into());
     }
     let parent = path.parent().ok_or("File needs a parent directory")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     if expected.is_none() {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| e.to_string())?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| e.to_string())?;
         return f.write_all(text.as_bytes()).map_err(|e| e.to_string());
     }
     // Resolve symlinks so replacing the file does not replace the link itself.
     let target = crate::persist::resolve_target(path).map_err(|e| e.to_string())?;
     let temp = target.with_file_name(format!(
         ".herdr-app-write-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
+        f.set_permissions(std::fs::metadata(&target).map_err(|e| e.to_string())?.permissions())
             .map_err(|e| e.to_string())?;
-        f.set_permissions(
-            std::fs::metadata(&target)
-                .map_err(|e| e.to_string())?
-                .permissions(),
-        )
-        .map_err(|e| e.to_string())?;
         f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         if read(&target)?.as_deref() != expected {
             return Err("The file changed while saving. Reload before saving.".into());
@@ -141,13 +121,11 @@ pub fn write_text(
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
         // Guest writes must retain POSIX permissions; do not save through UNC.
-        let _ = tx.send_blocking(write_in_namespace(Path::new(&path), &text, expected.as_deref(), crate::wsl::active()));
+        let _ =
+            tx.send_blocking(write_in_namespace(Path::new(&path), &text, expected.as_deref(), crate::wsl::active()));
     });
     async move {
-        rx.recv()
-            .await
-            .map_err(|e| HostError::new(e.to_string()))?
-            .map_err(HostError::new)?;
+        rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
         Ok(HostValue::Null)
     }
 }
@@ -167,10 +145,7 @@ mod tests {
     fn creates_updates_and_rejects_stale_text() {
         let root = crate::test_tmp().join(format!(
             "herdr-app-files-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         let path = root.join(".brain/todo.md");
         assert_eq!(read(&path).unwrap(), None);
@@ -185,7 +160,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlink_to_a_fifo_is_rejected_without_waiting_for_a_writer() {
-        use std::{ffi::CString, os::unix::{ffi::OsStrExt, fs::symlink}, time::Duration};
+        use std::{
+            ffi::CString,
+            os::unix::{ffi::OsStrExt, fs::symlink},
+            time::Duration,
+        };
         let root = crate::test_tmp().join(format!("herdr-app-preview-fifo-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let fifo = root.join("pipe");
@@ -194,7 +173,9 @@ mod tests {
         let link = root.join("preview");
         symlink(fifo, &link).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || { let _ = tx.send(read(&link)); });
+        std::thread::spawn(move || {
+            let _ = tx.send(read(&link));
+        });
         let result = rx.recv_timeout(Duration::from_secs(2));
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(result.unwrap().unwrap_err(), "Not a regular file");

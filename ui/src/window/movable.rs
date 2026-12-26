@@ -28,7 +28,11 @@ fn path() -> PathBuf {
 }
 
 fn read() -> Value {
-    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+    std::fs::read_to_string(path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
 }
 
 fn edit(f: impl FnOnce(&mut Value)) {
@@ -64,7 +68,12 @@ pub fn forget(layout: &str, key: &str) {
 }
 
 fn kept(layout: &str) -> Vec<Value> {
-    read().get("kept").and_then(|k| k.get(layout)).and_then(Value::as_object).map(|l| l.values().cloned().collect()).unwrap_or_default()
+    read()
+        .get("kept")
+        .and_then(|k| k.get(layout))
+        .and_then(Value::as_object)
+        .map(|l| l.values().cloned().collect())
+        .unwrap_or_default()
 }
 
 impl AppWindow {
@@ -78,7 +87,8 @@ impl AppWindow {
     /// Leaving a layout: its windows close (the kept ones come back with it).
     pub(super) fn close_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The layout's windows go with it; the app's own (What's new) stay.
-        let ids: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Window && !o.frame).map(|o| o.id.clone()).collect();
+        let ids: Vec<String> =
+            self.overlays.iter().filter(|o| o.kind == OverlayKind::Window && !o.frame).map(|o| o.id.clone()).collect();
         for id in ids {
             self.remove_overlay(&id, window, cx);
         }
@@ -86,7 +96,13 @@ impl AppWindow {
 
     /// A window at its spot: where it was dropped, else centered once its size
     /// is known (it stays invisible until then), always partly on screen.
-    pub(super) fn render_window(&self, o: &Overlay, body: Stateful<Div>, viewport: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_window(
+        &self,
+        o: &Overlay,
+        body: Stateful<Div>,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let measured = self.bounds.borrow().get(&o.slot).map(|b| b.size);
         let size = measured.unwrap_or_default();
         let at = match (&self.win_drag, o.place) {
@@ -140,7 +156,10 @@ impl AppWindow {
         // A terminal in the window keeps its presses (selecting text).
         let on_terminal = self.overlays.iter().find(|o| o.id == id).and_then(|o| o.layout.as_ref()).is_some_and(|l| {
             let bounds = self.bounds.borrow();
-            l.visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Terminal { .. })) && bounds.get(&n.id).is_some_and(|b| b.contains(&at)))
+            l.visible_blocks().iter().any(|n| {
+                matches!(n.content(), Some(Content::Terminal { .. }))
+                    && bounds.get(&n.id).is_some_and(|b| b.contains(&at))
+            })
         });
         if on_terminal {
             return;
@@ -194,12 +213,17 @@ impl AppWindow {
                     let t = this.clone();
                     window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
-                            let _ = t.update(cx, |this, cx| this.window_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx));
+                            let _ = t.update(cx, |this, cx| {
+                                this.window_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx)
+                            });
                         }
                     });
                     let t = this.clone();
                     window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && t.update(cx, |this, cx| this.window_release(cx)).unwrap_or(false) {
+                        if phase == DispatchPhase::Capture
+                            && ev.button == MouseButton::Left
+                            && t.update(cx, |this, cx| this.window_release(cx)).unwrap_or(false)
+                        {
                             cx.stop_propagation();
                         }
                     });

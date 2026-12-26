@@ -125,7 +125,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 _ => {
                     reversed.push(row);
                     continue;
-                },
+                }
             };
 
             // Remove wrap flag before appending additional cells.
@@ -135,9 +135,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
             // Remove leading spacers when reflowing wide char to the previous line.
             let mut last_len = last_row.len();
-            if last_len >= 1
-                && last_row[Column(last_len - 1)].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER)
-            {
+            if last_len >= 1 && last_row[Column(last_len - 1)].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                 last_row.shrink(last_len - 1);
                 last_len -= 1;
             }
@@ -283,13 +281,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                             new_raw.push(row);
                             break;
                         }
-                    },
+                    }
                 };
 
                 // Insert spacer if a wide char would be wrapped into the last column.
-                if row.len() >= columns
-                    && row[Column(columns - 1)].flags().contains(Flags::WIDE_CHAR)
-                {
+                if row.len() >= columns && row[Column(columns - 1)].flags().contains(Flags::WIDE_CHAR) {
                     let mut spacer = T::default();
                     spacer.flags_mut().insert(Flags::LEADING_WIDE_CHAR_SPACER);
 
@@ -318,10 +314,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     cell.flags_mut().insert(Flags::WRAPLINE);
                 }
 
-                if wrapped
-                    .last()
-                    .map(|c| c.flags().contains(Flags::WRAPLINE) && i >= 1)
-                    .unwrap_or(false)
+                if wrapped.last().map(|c| c.flags().contains(Flags::WRAPLINE) && i >= 1).unwrap_or(false)
                     && wrapped.len() < columns
                 {
                     // Make sure previous wrap flag doesn't linger around.
@@ -335,9 +328,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 } else {
                     // Reflow cursor if a line below it is deleted.
                     let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
-                    if (i == cursor_buffer_line && self.cursor.point.column < columns)
-                        || i < cursor_buffer_line
-                    {
+                    if (i == cursor_buffer_line && self.cursor.point.column < columns) || i < cursor_buffer_line {
                         self.cursor.point.line = max(self.cursor.point.line - 1, Line(0));
                     }
 

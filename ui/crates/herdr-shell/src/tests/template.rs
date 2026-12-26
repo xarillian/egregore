@@ -57,10 +57,7 @@ export default class Board extends View {
 fn a_template_describes_what_the_builder_chain_describes(cx: &mut TestAppContext) {
     let inline = tree(cx, INLINE).expect("the inline board renders");
     let templated = tree(cx, TEMPLATED).expect("the templated board renders");
-    assert_eq!(
-        inline, templated,
-        "a filled template must be indistinguishable from the chain it replaces"
-    );
+    assert_eq!(inline, templated, "a filled template must be indistinguishable from the chain it replaces");
 }
 
 #[gpui::test]
@@ -124,9 +121,7 @@ export default class Board extends View {
 
     let (first, second) = context.update(|window, cx| {
         let mut callbacks = || {
-            let snapshot = runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("render");
+            let snapshot = runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render");
             let arena = snapshot.arena();
             (0..arena.len() as u32)
                 .filter_map(|id| arena.node(id))
@@ -163,10 +158,7 @@ export default class Board extends View {
     )
     .expect_err("a formatted sentinel must be refused");
 
-    assert!(
-        error.contains("passed to a builder call but not computed on"),
-        "the refusal must name the rule: {error}"
-    );
+    assert!(error.contains("passed to a builder call but not computed on"), "the refusal must name the rule: {error}");
 }
 
 #[gpui::test]
@@ -206,10 +198,7 @@ export default class Board extends View {
     )
     .expect_err("an unused parameter must be refused");
 
-    assert!(
-        error.contains("template argument 1 is never used"),
-        "the refusal must name the parameter: {error}"
-    );
+    assert!(error.contains("template argument 1 is never used"), "the refusal must name the parameter: {error}");
 }
 
 #[gpui::test]
@@ -228,10 +217,7 @@ export default class Board extends View {
     )
     .expect_err("nesting must be refused");
 
-    assert!(
-        error.contains("template body cannot"),
-        "the refusal must name the rule: {error}"
-    );
+    assert!(error.contains("template body cannot"), "the refusal must name the rule: {error}");
 }
 
 #[gpui::test]
@@ -271,10 +257,7 @@ export default class Board extends View {
     )
     .expect_err("the wrong arity must be refused");
 
-    assert!(
-        error.contains("takes 2 argument(s) and was given 1"),
-        "the refusal must say what it expected: {error}"
-    );
+    assert!(error.contains("takes 2 argument(s) and was given 1"), "the refusal must say what it expected: {error}");
 }
 
 #[gpui::test]
@@ -331,19 +314,10 @@ fn a_templated_panel_against_the_chain_it_replaces(cx: &mut TestAppContext) {
     );
 }
 
-fn time_board(
-    cx: &mut TestAppContext,
-    source: &str,
-    iterations: usize,
-    rounds: usize,
-) -> std::time::Duration {
+fn time_board(cx: &mut TestAppContext, source: &str, iterations: usize, rounds: usize) -> std::time::Duration {
     let (runtime, mut context, object) = script_object(cx, source);
     context.update(|window, cx| {
-        let mut build = || {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("render")
-        };
+        let mut build = || runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render");
         build();
 
         let mut best = std::time::Duration::MAX;
@@ -440,10 +414,7 @@ export default class Detail extends View {
     )
     .expect("a whole-view template renders");
 
-    assert!(
-        tree.contains(r#"text "Apple Inc.""#) && tree.contains(r#"text "230.42""#),
-        "{tree}"
-    );
+    assert!(tree.contains(r#"text "Apple Inc.""#) && tree.contains(r#"text "230.42""#), "{tree}");
 }
 
 /// How much of a real panel an *automatic* template cache could reach.
@@ -629,20 +600,13 @@ export default class Board extends View {
     )
     .expect("the board renders");
 
-    assert_eq!(
-        tree.matches("hover").count(),
-        2,
-        "each instance needs a hover style of its own: {tree}"
-    );
+    assert_eq!(tree.matches("hover").count(), 2, "each instance needs a hover style of its own: {tree}");
     assert_eq!(
         tree.matches(r##"bg[Str("#f3f4f6")]"##).count(),
         2,
         "and each hover style needs its own declarations: {tree}"
     );
-    assert!(
-        tree.contains(r#"text "one""#) && tree.contains(r#"text "two""#),
-        "the slots still fill: {tree}"
-    );
+    assert!(tree.contains(r#"text "one""#) && tree.contains(r#"text "two""#), "the slots still fill: {tree}");
 }
 
 /// The same for a named slot, which is the other operation carrying a `SpecId`.
@@ -666,11 +630,7 @@ export default class Board extends View {
     )
     .expect("the board renders");
 
-    assert_eq!(
-        tree.matches("content").count(),
-        2,
-        "each instance needs its own filled slot: {tree}"
-    );
+    assert_eq!(tree.matches("content").count(), 2, "each instance needs its own filled slot: {tree}");
     assert!(
         tree.contains(r#"text "first""#) && tree.contains(r#"text "second""#),
         "and each slot's content must be its own: {tree}"
@@ -714,9 +674,7 @@ export default class Board extends View {
     .expect("the render must survive a template body that threw");
 
     assert!(
-        tree.contains(r#"text "before""#)
-            && tree.contains(r#"text "caught""#)
-            && tree.contains(r#"text "after""#),
+        tree.contains(r#"text "before""#) && tree.contains(r#"text "caught""#) && tree.contains(r#"text "after""#),
         "everything described around the failed body must still be there: {tree}"
     );
 }

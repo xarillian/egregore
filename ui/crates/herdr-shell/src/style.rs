@@ -45,9 +45,7 @@ use std::sync::OnceLock;
 
 use crate::error::{Result as ShellResult, ShellError};
 use gpui::inspector_reflection::FunctionReflection;
-use gpui::{
-    AbsoluteLength, DefiniteLength, FontWeight, Length, StyleRefinement, Styled, relative, rems,
-};
+use gpui::{AbsoluteLength, DefiniteLength, FontWeight, Length, StyleRefinement, Styled, relative, rems};
 use gpui_base::StyledExt as _;
 
 use crate::value::{Bridged, arg};
@@ -118,98 +116,38 @@ const PARAM_STYLES: &[(&str, &str)] = &[
     ("right", "Sets the right offset of a positioned element."),
     // Flex.
     ("gap", "Sets the gap between children on both axes."),
-    (
-        "gap_x",
-        "Sets the gap between children along the main axis.",
-    ),
-    (
-        "gap_y",
-        "Sets the gap between children along the cross axis.",
-    ),
-    (
-        "flex_grow",
-        "Sets how much of the free space this child takes.",
-    ),
-    (
-        "flex_shrink",
-        "Sets how readily this child gives space back.",
-    ),
-    (
-        "flex_basis",
-        "Sets the size this child starts from before growing or shrinking.",
-    ),
+    ("gap_x", "Sets the gap between children along the main axis."),
+    ("gap_y", "Sets the gap between children along the cross axis."),
+    ("flex_grow", "Sets how much of the free space this child takes."),
+    ("flex_shrink", "Sets how readily this child gives space back."),
+    ("flex_basis", "Sets the size this child starts from before growing or shrinking."),
     // Paint.
     ("bg", "Sets the background colour."),
-    (
-        "text_color",
-        "Sets the text colour, which children inherit.",
-    ),
-    (
-        "text_bg",
-        "Sets the background painted behind the text itself.",
-    ),
+    ("text_color", "Sets the text colour, which children inherit."),
+    ("text_bg", "Sets the background painted behind the text itself."),
     ("text_size", "Sets the font size."),
     ("font_family", "Sets the font family."),
-    (
-        "font_weight",
-        "Sets the font weight to a number between 100 and 900.",
-    ),
-    (
-        "line_height",
-        "Sets the line height. A bare number is a multiplier (`1.45`), not pixels; a string is a length.",
-    ),
-    (
-        "opacity",
-        "Sets the opacity of the element and everything in it, from 0 to 1.",
-    ),
+    ("font_weight", "Sets the font weight to a number between 100 and 900."),
+    ("line_height", "Sets the line height. A bare number is a multiplier (`1.45`), not pixels; a string is a length."),
+    ("opacity", "Sets the opacity of the element and everything in it, from 0 to 1."),
     // Border and radius — `AbsoluteLength`.
-    (
-        "border",
-        "Sets the border width on all four sides. Draws nothing without a colour.",
-    ),
+    ("border", "Sets the border width on all four sides. Draws nothing without a colour."),
     ("border_t", "Sets the border width on the top."),
     ("border_b", "Sets the border width on the bottom."),
     ("border_l", "Sets the border width on the left."),
     ("border_r", "Sets the border width on the right."),
     ("border_x", "Sets the border width on the left and right."),
     ("border_y", "Sets the border width on the top and bottom."),
-    (
-        "border_color",
-        "Sets the border colour. Draws nothing without a width.",
-    ),
+    ("border_color", "Sets the border colour. Draws nothing without a width."),
     ("rounded", "Sets the corner radius on all four corners."),
-    (
-        "rounded_t",
-        "Sets the corner radius on the two top corners.",
-    ),
-    (
-        "rounded_b",
-        "Sets the corner radius on the two bottom corners.",
-    ),
-    (
-        "rounded_l",
-        "Sets the corner radius on the two left corners.",
-    ),
-    (
-        "rounded_r",
-        "Sets the corner radius on the two right corners.",
-    ),
-    (
-        "rounded_tl",
-        "Sets the corner radius on the top-left corner.",
-    ),
-    (
-        "rounded_tr",
-        "Sets the corner radius on the top-right corner.",
-    ),
-    (
-        "rounded_bl",
-        "Sets the corner radius on the bottom-left corner.",
-    ),
-    (
-        "rounded_br",
-        "Sets the corner radius on the bottom-right corner.",
-    ),
+    ("rounded_t", "Sets the corner radius on the two top corners."),
+    ("rounded_b", "Sets the corner radius on the two bottom corners."),
+    ("rounded_l", "Sets the corner radius on the two left corners."),
+    ("rounded_r", "Sets the corner radius on the two right corners."),
+    ("rounded_tl", "Sets the corner radius on the top-left corner."),
+    ("rounded_tr", "Sets the corner radius on the top-right corner."),
+    ("rounded_bl", "Sets the corner radius on the bottom-left corner."),
+    ("rounded_br", "Sets the corner radius on the bottom-right corner."),
 ];
 
 /// The reflected no-argument style methods, plus their name index.
@@ -258,9 +196,7 @@ fn table() -> &'static StyleTable {
             by_name.entry(method.name).or_insert(index as u16);
         }
         for (offset, (name, _)) in EXTRA_NULLARY.iter().enumerate() {
-            by_name
-                .entry(*name)
-                .or_insert((nullary.len() + offset) as u16);
+            by_name.entry(*name).or_insert((nullary.len() + offset) as u16);
         }
 
         StyleTable { nullary, by_name }
@@ -292,11 +228,7 @@ pub fn nullary_index(name: &str) -> Option<u16> {
 /// arrival. Sorted, so the bound surface does not depend on the iteration order
 /// of a `HashMap`.
 pub fn nullary_styles() -> Vec<(&'static str, u16)> {
-    let mut named: Vec<_> = table()
-        .by_name
-        .iter()
-        .map(|(name, index)| (*name, *index))
-        .collect();
+    let mut named: Vec<_> = table().by_name.iter().map(|(name, index)| (*name, *index)).collect();
     named.sort_unstable();
     named
 }
@@ -322,10 +254,7 @@ pub fn nullary_name(index: u16) -> &'static str {
     if let Some(method) = table.nullary.get(index as usize) {
         return method.name;
     }
-    EXTRA_NULLARY
-        .get(index as usize - table.nullary.len())
-        .map(|(name, _)| *name)
-        .unwrap_or("<unknown style>")
+    EXTRA_NULLARY.get(index as usize - table.nullary.len()).map(|(name, _)| *name).unwrap_or("<unknown style>")
 }
 
 /// GPUI's own documentation for a style method, when the reflection carries it.
@@ -337,16 +266,10 @@ pub fn nullary_name(index: u16) -> &'static str {
 /// reflected, so they have none — which is honest, and better than inventing
 /// one.
 pub fn documentation(name: &str) -> Option<&'static str> {
-    if let Some((_, description)) = PARAM_STYLES
-        .iter()
-        .find(|(candidate, _)| *candidate == name)
-    {
+    if let Some((_, description)) = PARAM_STYLES.iter().find(|(candidate, _)| *candidate == name) {
         return Some(description);
     }
-    if let Some((_, description)) = EXTRA_NULLARY_DOCS
-        .iter()
-        .find(|(candidate, _)| *candidate == name)
-    {
+    if let Some((_, description)) = EXTRA_NULLARY_DOCS.iter().find(|(candidate, _)| *candidate == name) {
         return Some(description);
     }
 
@@ -359,19 +282,13 @@ pub fn documentation(name: &str) -> Option<&'static str> {
 /// documentation for either.
 const EXTRA_NULLARY_DOCS: &[(&str, &str)] = &[
     ("font_thin", "Sets the font weight to thin (100)."),
-    (
-        "font_extralight",
-        "Sets the font weight to extra light (200).",
-    ),
+    ("font_extralight", "Sets the font weight to extra light (200)."),
     ("font_light", "Sets the font weight to light (300)."),
     ("font_normal", "Sets the font weight to normal (400)."),
     ("font_medium", "Sets the font weight to medium (500)."),
     ("font_semibold", "Sets the font weight to semibold (600)."),
     ("font_bold", "Sets the font weight to bold (700)."),
-    (
-        "font_extrabold",
-        "Sets the font weight to extra bold (800).",
-    ),
+    ("font_extrabold", "Sets the font weight to extra bold (800)."),
     ("font_black", "Sets the font weight to black (900)."),
 ];
 
@@ -396,10 +313,7 @@ pub fn apply_nullary(index: u16, refinement: StyleRefinement) -> StyleRefinement
 /// reference, so recording `:bg("surface")` allocates nothing for the method
 /// name itself.
 pub fn param_style_name(name: &str) -> Option<&'static str> {
-    PARAM_STYLES
-        .iter()
-        .find(|(candidate, _)| *candidate == name)
-        .map(|(name, _)| *name)
+    PARAM_STYLES.iter().find(|(candidate, _)| *candidate == name).map(|(name, _)| *name)
 }
 
 /// Applies a style method that takes arguments.
@@ -409,11 +323,7 @@ pub fn param_style_name(name: &str) -> Option<&'static str> {
 /// same thing everywhere. The only conversion local to this module is the
 /// length grammar (`"auto"`, `"50%"`, `"12px"`, `"1rem"`), which exists because
 /// `Bridged` has no length concept beyond bare pixels.
-pub fn apply_param(
-    name: &str,
-    args: &[Bridged],
-    refinement: StyleRefinement,
-) -> ShellResult<StyleRefinement> {
+pub fn apply_param(name: &str, args: &[Bridged], refinement: StyleRefinement) -> ShellResult<StyleRefinement> {
     /// Reads argument 0 as a `Length` (`"auto"` allowed).
     macro_rules! length {
         () => {
@@ -591,12 +501,10 @@ fn parse_length(value: &Bridged, method: &str) -> ShellResult<LengthLiteral> {
             return Ok(LengthLiteral::Auto);
         }
         if let Some(number) = text.strip_suffix('%') {
-            return parse_number(number, text, method)
-                .map(|value| LengthLiteral::Fraction(value / 100.));
+            return parse_number(number, text, method).map(|value| LengthLiteral::Fraction(value / 100.));
         }
         if let Some(number) = text.strip_suffix("rem") {
-            return parse_number(number, text, method)
-                .map(|value| LengthLiteral::Absolute(rems(value).into()));
+            return parse_number(number, text, method).map(|value| LengthLiteral::Absolute(rems(value).into()));
         }
         if let Some(number) = text.strip_suffix("px") {
             return parse_number(number, text, method)
@@ -612,11 +520,10 @@ fn parse_length(value: &Bridged, method: &str) -> ShellResult<LengthLiteral> {
 }
 
 fn parse_number(number: &str, text: &str, method: &str) -> ShellResult<f32> {
-    number.trim().parse::<f32>().map_err(|_| {
-        ShellError::runtime(format!(
-            "`{method}` could not read a number in the length \"{text}\""
-        ))
-    })
+    number
+        .trim()
+        .parse::<f32>()
+        .map_err(|_| ShellError::runtime(format!("`{method}` could not read a number in the length \"{text}\"")))
 }
 
 fn length(value: &Bridged, method: &str) -> ShellResult<Length> {
@@ -639,9 +546,7 @@ fn font_weight(value: f32, method: &str) -> ShellResult<FontWeight> {
     if value.is_finite() && (100. ..=900.).contains(&value) {
         Ok(FontWeight(value))
     } else {
-        Err(ShellError::runtime(format!(
-            "`{method}` expects a finite number between 100 and 900; got {value}"
-        )))
+        Err(ShellError::runtime(format!("`{method}` expects a finite number between 100 and 900; got {value}")))
     }
 }
 
@@ -714,20 +619,12 @@ mod tests {
     fn an_out_of_range_index_is_printable_and_inert() {
         let index = u16::MAX;
         assert_eq!(nullary_name(index), "<unknown style>");
-        assert_eq!(
-            apply_nullary(index, StyleRefinement::default()),
-            StyleRefinement::default()
-        );
+        assert_eq!(apply_nullary(index, StyleRefinement::default()), StyleRefinement::default());
     }
 
     #[test]
     fn bg_sets_a_background() {
-        let styled = apply_param(
-            "bg",
-            &[Bridged::Str("#ff0000".into())],
-            StyleRefinement::default(),
-        )
-        .unwrap();
+        let styled = apply_param("bg", &[Bridged::Str("#ff0000".into())], StyleRefinement::default()).unwrap();
 
         let expected: Fill = Hsla::from(gpui::rgba(0xff0000ff)).into();
         assert_eq!(styled.background, Some(expected));
@@ -735,23 +632,14 @@ mod tests {
 
     #[test]
     fn font_weight_sets_gpui_font_weight_and_rejects_out_of_range_values() {
-        let styled = apply_param(
-            "font_weight",
-            &[Bridged::Number(600.)],
-            StyleRefinement::default(),
-        )
-        .unwrap();
+        let styled = apply_param("font_weight", &[Bridged::Number(600.)], StyleRefinement::default()).unwrap();
         let expected = StyleRefinement::default().font_weight(gpui::FontWeight(600.));
         assert_eq!(styled, expected);
 
         for weight in [99., 901.] {
-            let error = apply_param(
-                "font_weight",
-                &[Bridged::Number(weight)],
-                StyleRefinement::default(),
-            )
-            .unwrap_err()
-            .to_string();
+            let error = apply_param("font_weight", &[Bridged::Number(weight)], StyleRefinement::default())
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("between 100 and 900"), "{error}");
         }
     }
@@ -761,51 +649,26 @@ mod tests {
         let padded = apply_param("p", &[Bridged::Number(12.)], StyleRefinement::default()).unwrap();
         assert_eq!(padded.padding.top, Some(px(12.).into()));
 
-        let wide = apply_param(
-            "w",
-            &[Bridged::Str("50%".into())],
-            StyleRefinement::default(),
-        )
-        .unwrap();
+        let wide = apply_param("w", &[Bridged::Str("50%".into())], StyleRefinement::default()).unwrap();
         assert_eq!(wide.size.width, Some(Length::Definite(relative(0.5))));
 
-        let auto = apply_param(
-            "w",
-            &[Bridged::Str("auto".into())],
-            StyleRefinement::default(),
-        )
-        .unwrap();
+        let auto = apply_param("w", &[Bridged::Str("auto".into())], StyleRefinement::default()).unwrap();
         assert_eq!(auto.size.width, Some(Length::Auto));
     }
 
     #[test]
     fn a_wrongly_typed_argument_names_the_expected_type() {
-        let error = apply_param("bg", &[Bridged::Number(1.)], StyleRefinement::default())
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("expected a string"),
-            "error should name the expected type, got: {error}"
-        );
+        let error = apply_param("bg", &[Bridged::Number(1.)], StyleRefinement::default()).unwrap_err().to_string();
+        assert!(error.contains("expected a string"), "error should name the expected type, got: {error}");
 
-        let error = apply_param(
-            "p",
-            &[Bridged::Str("auto".into())],
-            StyleRefinement::default(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            error.contains("definite length"),
-            "error should explain why `auto` is rejected, got: {error}"
-        );
+        let error =
+            apply_param("p", &[Bridged::Str("auto".into())], StyleRefinement::default()).unwrap_err().to_string();
+        assert!(error.contains("definite length"), "error should explain why `auto` is rejected, got: {error}");
     }
 
     #[test]
     fn a_missing_argument_names_the_method() {
-        let error = apply_param("p", &[], StyleRefinement::default())
-            .unwrap_err()
-            .to_string();
+        let error = apply_param("p", &[], StyleRefinement::default()).unwrap_err().to_string();
         assert!(error.contains("`p` expects at least 1 argument"), "{error}");
     }
 

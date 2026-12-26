@@ -41,7 +41,8 @@ impl Term {
         if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
             return self.after(point).and_then(|next| self.written(next));
         }
-        let column = if flags.contains(Flags::WIDE_CHAR_SPACER) { point.column.saturating_sub(1) } else { point.column.0 };
+        let column =
+            if flags.contains(Flags::WIDE_CHAR_SPACER) { point.column.saturating_sub(1) } else { point.column.0 };
         Some(row[Column(column)].c)
     }
 
@@ -57,7 +58,9 @@ impl Term {
         let same = |point: &Point| self.written(*point).is_some_and(|c| separates(c) == kind);
 
         let (mut start, mut end) = (point, point);
-        while let Some(previous) = self.before(start).filter(|p| p.line == start.line || self.wraps(p.line)).filter(same) {
+        while let Some(previous) =
+            self.before(start).filter(|p| p.line == start.line || self.wraps(p.line)).filter(same)
+        {
             start = previous;
         }
         while let Some(next) = self.after(end).filter(|p| p.line == end.line || self.wraps(end.line)).filter(same) {
@@ -113,8 +116,12 @@ impl Term {
 
     fn trimmed(&self, selection: Selection) -> Option<Selection> {
         let (start, end) = selection.ordered();
-        let first = std::iter::successors(Some(start), |p| self.after(*p)).take_while(|p| *p <= end).find(|p| self.has_text(*p))?;
-        let last = std::iter::successors(Some(end), |p| self.before(*p)).take_while(|p| *p >= first).find(|p| self.has_text(*p))?;
+        let first = std::iter::successors(Some(start), |p| self.after(*p))
+            .take_while(|p| *p <= end)
+            .find(|p| self.has_text(*p))?;
+        let last = std::iter::successors(Some(end), |p| self.before(*p))
+            .take_while(|p| *p >= first)
+            .find(|p| self.has_text(*p))?;
         Some(Selection::new(first, last))
     }
 

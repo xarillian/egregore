@@ -15,17 +15,15 @@
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context,
-    ElementId, Entity, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakFocusHandle, Window,
-    actions, deferred, div, hsla, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
+    FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    WeakFocusHandle, Window, actions, deferred, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{
-    ColorTokens, Dialog, POPUP_PRIORITY, Placement, RadiusTokens, Sheet, SpacingTokens,
-    StyledExt as _, TextSelection, TextSelectionLayer, Theme, Toast, ToastManager, ToastMotion,
-    ToastOptions, ToastStack, ToastStackState, TooltipOverlay, TooltipTransition,
-    active_focus_trap,
+    ColorTokens, Dialog, POPUP_PRIORITY, Placement, RadiusTokens, Sheet, SpacingTokens, StyledExt as _, TextSelection,
+    TextSelectionLayer, Theme, Toast, ToastManager, ToastMotion, ToastOptions, ToastStack, ToastStackState,
+    TooltipOverlay, TooltipTransition, active_focus_trap,
     animation::{EffectTransition, ease_in_out_cubic, ease_out_cubic},
     v_flex,
 };
@@ -178,10 +176,7 @@ pub struct FpsHudRequest {
 
 impl Default for FpsHudRequest {
     fn default() -> Self {
-        Self {
-            anchor: Anchor::TopRight,
-            frame_budget: None,
-        }
+        Self { anchor: Anchor::TopRight, frame_budget: None }
     }
 }
 
@@ -364,11 +359,7 @@ impl ShellRoot {
     /// The HUD, when a script has asked for one. Above every other layer: it
     /// is a diagnostic, and a dialog over it would hide the reading the
     /// dialog's own frames are producing.
-    fn fps_layer(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui_fps::FpsOverlay> {
+    fn fps_layer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui_fps::FpsOverlay> {
         let request = self.fps_hud?;
         let mut overlay = gpui_fps::fps_monitor(window, cx).anchor(request.anchor);
         if let Some(budget) = request.frame_budget {
@@ -406,12 +397,7 @@ impl ShellRoot {
         let restore_focus = window.focused(cx).map(|handle| handle.downgrade());
         focus_handle.focus(window, cx);
 
-        self.dialogs.push(ActiveDialog {
-            content,
-            focus_handle,
-            restore_focus,
-            options,
-        });
+        self.dialogs.push(ActiveDialog { content, focus_handle, restore_focus, options });
         cx.notify();
     }
 
@@ -449,10 +435,7 @@ impl ShellRoot {
             return;
         }
 
-        let restore = self
-            .dialogs
-            .first()
-            .and_then(|dialog| dialog.restore_focus.clone());
+        let restore = self.dialogs.first().and_then(|dialog| dialog.restore_focus.clone());
         self.dialogs.clear();
         restore_focus(restore, window, cx);
         cx.notify();
@@ -464,13 +447,7 @@ impl ShellRoot {
     /// incoming sheet inherits the outgoing one's restore target, so closing it
     /// returns focus to the window rather than to a sheet that no longer
     /// exists.
-    pub fn open_sheet(
-        &mut self,
-        placement: Placement,
-        content: AnyView,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_sheet(&mut self, placement: Placement, content: AnyView, window: &mut Window, cx: &mut Context<Self>) {
         if !overlay_mutation_allowed("open_sheet") {
             return;
         }
@@ -483,12 +460,7 @@ impl ShellRoot {
             .or_else(|| window.focused(cx).map(|handle| handle.downgrade()));
         focus_handle.focus(window, cx);
 
-        self.sheet = Some(ActiveSheet {
-            content,
-            placement,
-            focus_handle,
-            restore_focus,
-        });
+        self.sheet = Some(ActiveSheet { content, placement, focus_handle, restore_focus });
         cx.notify();
     }
 
@@ -513,12 +485,7 @@ impl ShellRoot {
     /// notification. The `&mut Window` is what makes this operation legal at
     /// all — it can only be reached from an `Event` or `Task` call scope
     /// (`docs/gpui-shell.md` §16.2) — and what the toast clock runs in.
-    pub fn push_toast(
-        &mut self,
-        toast: ToastRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn push_toast(&mut self, toast: ToastRequest, window: &mut Window, cx: &mut Context<Self>) {
         if !overlay_mutation_allowed("push_toast") {
             return;
         }
@@ -527,11 +494,8 @@ impl ShellRoot {
             self.next_toast_ordinal += 1;
             SharedString::from(format!("shell-toast-{}", self.next_toast_ordinal))
         });
-        let options = ToastOptions {
-            timeout: toast.timeout,
-        };
-        self.toasts
-            .push(id, toast, options, cx.background_executor().now());
+        let options = ToastOptions { timeout: toast.timeout };
+        self.toasts.push(id, toast, options, cx.background_executor().now());
         self.start_toast_clock(window, cx);
         cx.notify();
     }
@@ -542,9 +506,7 @@ impl ShellRoot {
     /// this reports "started closing" rather than "removed": a caller that
     /// wants to know when it is gone should read [`ShellRoot::toast_count`].
     pub fn remove_toast(&mut self, id: impl Into<SharedString>, cx: &mut Context<Self>) -> bool {
-        let dismissed = self
-            .toasts
-            .dismiss(&id.into(), cx.background_executor().now());
+        let dismissed = self.toasts.dismiss(&id.into(), cx.background_executor().now());
         if dismissed {
             cx.notify();
         }
@@ -554,11 +516,7 @@ impl ShellRoot {
     /// Begins the exit of every active toast, for a script clearing its own
     /// notifications.
     pub fn clear_toasts(&mut self, cx: &mut Context<Self>) {
-        if !self
-            .toasts
-            .dismiss_all(cx.background_executor().now())
-            .is_empty()
-        {
+        if !self.toasts.dismiss_all(cx.background_executor().now()).is_empty() {
             cx.notify();
         }
     }
@@ -600,11 +558,7 @@ impl ShellRoot {
         // Timers pause while the user is reading the stack, not while the window
         // is inactive: a visible side-by-side window would hold its toasts forever.
         let paused = self.toast_state.is_expanded();
-        if self
-            .toasts
-            .advance(cx.background_executor().now(), paused)
-            .changed
-        {
+        if self.toasts.advance(cx.background_executor().now(), paused).changed {
             cx.notify();
         }
     }
@@ -656,38 +610,25 @@ impl ShellRoot {
                             root.close_dialog(window, cx);
                         });
                     })
-                    .when(topmost, |this| {
-                        this.backdrop(div().absolute().inset_0().bg(backdrop_color()))
-                    })
+                    .when(topmost, |this| this.backdrop(div().absolute().inset_0().bg(backdrop_color())))
                     .popup(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                v_flex()
-                                    .occlude()
-                                    .bg(colors.surface)
-                                    .text_color(colors.surface_foreground)
-                                    .border_1()
-                                    .border_color(colors.border)
-                                    .rounded(radius.lg)
-                                    .p(spacing.lg)
-                                    .child(dialog.content.clone()),
-                            ),
+                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                            v_flex()
+                                .occlude()
+                                .bg(colors.surface)
+                                .text_color(colors.surface_foreground)
+                                .border_1()
+                                .border_color(colors.border)
+                                .rounded(radius.lg)
+                                .p(spacing.lg)
+                                .child(dialog.content.clone()),
+                        ),
                     )
             })
             .collect()
     }
 
-    fn sheet_layer(
-        &self,
-        colors: &ColorTokens,
-        spacing: &SpacingTokens,
-        cx: &mut Context<Self>,
-    ) -> Option<Sheet> {
+    fn sheet_layer(&self, colors: &ColorTokens, spacing: &SpacingTokens, cx: &mut Context<Self>) -> Option<Sheet> {
         let sheet = self.sheet.as_ref()?;
         let root = cx.entity();
         let placement = sheet.placement;
@@ -707,16 +648,10 @@ impl ShellRoot {
                         .occlude()
                         .absolute()
                         .map(|this| match placement {
-                            Placement::Left => {
-                                this.top_0().bottom_0().left_0().w_1_3().border_r_1()
-                            }
-                            Placement::Right => {
-                                this.top_0().bottom_0().right_0().w_1_3().border_l_1()
-                            }
+                            Placement::Left => this.top_0().bottom_0().left_0().w_1_3().border_r_1(),
+                            Placement::Right => this.top_0().bottom_0().right_0().w_1_3().border_l_1(),
                             Placement::Top => this.left_0().right_0().top_0().h_1_3().border_b_1(),
-                            Placement::Bottom => {
-                                this.left_0().right_0().bottom_0().h_1_3().border_t_1()
-                            }
+                            Placement::Bottom => this.left_0().right_0().bottom_0().h_1_3().border_t_1(),
                         })
                         .bg(colors.surface)
                         .text_color(colors.surface_foreground)
@@ -745,33 +680,33 @@ impl ShellRoot {
         deferred(
             items
                 .into_iter()
-                .fold(
-                    ToastStack::new("shell-toasts", self.toast_state.clone()),
-                    |stack, (id, toast, status)| {
-                        let dismiss_id = id.clone();
-                        stack.item(
-                            id.clone(),
-                            Toast::new(id)
-                                .transition_status(status)
-                                .occlude()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.remove_toast(dismiss_id.clone(), cx);
-                                }))
-                                .v_flex()
-                                .gap(spacing.xxs)
-                                .p(spacing.md)
-                                .rounded(radius.md)
-                                .bg(colors.surface)
-                                .text_color(colors.surface_foreground)
-                                .border_1()
-                                .border_color(level_color(toast.level, colors))
-                                .child(toast.title.clone())
-                                .children(toast.description.clone().map(|description| {
-                                    div().text_color(colors.muted_foreground).child(description)
-                                })),
-                        )
-                    },
-                )
+                .fold(ToastStack::new("shell-toasts", self.toast_state.clone()), |stack, (id, toast, status)| {
+                    let dismiss_id = id.clone();
+                    stack.item(
+                        id.clone(),
+                        Toast::new(id)
+                            .transition_status(status)
+                            .occlude()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.remove_toast(dismiss_id.clone(), cx);
+                            }))
+                            .v_flex()
+                            .gap(spacing.xxs)
+                            .p(spacing.md)
+                            .rounded(radius.md)
+                            .bg(colors.surface)
+                            .text_color(colors.surface_foreground)
+                            .border_1()
+                            .border_color(level_color(toast.level, colors))
+                            .child(toast.title.clone())
+                            .children(
+                                toast
+                                    .description
+                                    .clone()
+                                    .map(|description| div().text_color(colors.muted_foreground).child(description)),
+                            ),
+                    )
+                })
                 .placement(Anchor::TopRight)
                 .focus_handle(self.toast_focus_handle.clone())
                 .v_flex()
@@ -819,12 +754,7 @@ impl ShellRoot {
     /// all when nothing is focused, because `Window::blur` refreshes the window
     /// whether or not it changed anything, and every background click would
     /// otherwise cost a frame.
-    fn blur_on_background_press(
-        _: &mut Self,
-        _: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn blur_on_background_press(_: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if window.default_prevented() {
             return;
         }
@@ -870,10 +800,7 @@ impl Render for ShellRoot {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(Self::blur_on_background_press),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::blur_on_background_press))
             .relative()
             .when(!self.fit_content, |root| root.size_full())
             // HERDR: a fitted view still stops at its container's height: a
@@ -887,10 +814,7 @@ impl Render for ShellRoot {
             .child(if self.fit_content {
                 self.content.clone().into_any_element()
             } else {
-                self.content
-                    .clone()
-                    .cached(StyleRefinement::default().size_full())
-                    .into_any_element()
+                self.content.clone().cached(StyleRefinement::default().size_full()).into_any_element()
             })
             // HERDR: its view's spinners, so a step doesn't rebuild the view.
             .child({
@@ -924,18 +848,9 @@ const TOOLTIP_SAME_ROW: gpui::Pixels = px(10.);
 /// tooltip is up and where the box goes, and hands back the transition it is
 /// in. Enter slides up and fades; a switch between two triggers on one row
 /// slides across, because the box that was already up is the same box.
-fn render_tooltip(
-    content: AnyView,
-    transition: TooltipTransition,
-    _: &mut Window,
-    _: &mut App,
-) -> AnyElement {
+fn render_tooltip(content: AnyView, transition: TooltipTransition, _: &mut Window, _: &mut App) -> AnyElement {
     div().child(content).map(|element| match transition {
-        TooltipTransition::Switch {
-            epoch,
-            previous,
-            current,
-        } => {
+        TooltipTransition::Switch { epoch, previous, current } => {
             if (current.origin.y - previous.origin.y).abs() >= TOOLTIP_SAME_ROW {
                 return element.into_any_element();
             }
@@ -943,20 +858,14 @@ fn render_tooltip(
             EffectTransition::new(TOOLTIP_SLIDE)
                 .ease(ease_in_out_cubic)
                 .slide_x(-travelled, px(0.))
-                .apply(
-                    element,
-                    ElementId::NamedInteger("shell-tooltip-slide".into(), epoch as u64),
-                )
+                .apply(element, ElementId::NamedInteger("shell-tooltip-slide".into(), epoch as u64))
                 .into_any_element()
         }
         TooltipTransition::Enter { epoch } => EffectTransition::new(TOOLTIP_ENTER)
             .ease(ease_out_cubic)
             .slide_y(px(4.), px(0.))
             .fade(0.0, 1.0)
-            .apply(
-                element,
-                ElementId::NamedInteger("shell-tooltip-enter".into(), epoch as u64),
-            )
+            .apply(element, ElementId::NamedInteger("shell-tooltip-enter".into(), epoch as u64))
             .into_any_element(),
     })
 }
@@ -974,10 +883,7 @@ pub struct DialogOptions {
 
 impl Default for DialogOptions {
     fn default() -> Self {
-        Self {
-            escape_dismissable: true,
-            backdrop_dismissable: true,
-        }
+        Self { escape_dismissable: true, backdrop_dismissable: true }
     }
 }
 
@@ -1284,13 +1190,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             // A focusable box in the top-left corner; everything else in the
             // window is background that wants nothing.
-            div().size_full().child(
-                div()
-                    .id("field")
-                    .track_focus(&self.handle)
-                    .w(px(100.))
-                    .h(px(50.)),
-            )
+            div().size_full().child(div().id("field").track_focus(&self.handle).w(px(100.)).h(px(50.)))
         }
     }
 
@@ -1354,20 +1254,13 @@ mod tests {
         let (root, cx) = shell_root(cx);
         let (first, second) = (view(cx), view(cx));
 
-        root.update_in(cx, |root, window, cx| {
-            root.open_dialog(first.clone(), window, cx)
-        });
-        root.update_in(cx, |root, window, cx| {
-            root.open_dialog(second.clone(), window, cx)
-        });
+        root.update_in(cx, |root, window, cx| root.open_dialog(first.clone(), window, cx));
+        root.update_in(cx, |root, window, cx| root.open_dialog(second.clone(), window, cx));
         assert_eq!(root.read_with(cx, |root, _| root.dialog_count()), 2);
 
         assert!(root.update_in(cx, |root, window, cx| root.close_dialog(window, cx)));
         assert_eq!(root.read_with(cx, |root, _| root.dialog_count()), 1);
-        assert_eq!(
-            root.read_with(cx, |root, _| root.topmost_dialog().map(|v| v.entity_id())),
-            Some(first.entity_id())
-        );
+        assert_eq!(root.read_with(cx, |root, _| root.topmost_dialog().map(|v| v.entity_id())), Some(first.entity_id()));
 
         // The stack empties one dialog per close, and reports when it is done.
         assert!(root.update_in(cx, |root, window, cx| root.close_dialog(window, cx)));
@@ -1379,18 +1272,13 @@ mod tests {
         let (root, cx) = shell_root(cx);
         let (first, second) = (view(cx), view(cx));
 
-        root.update_in(cx, |root, window, cx| {
-            root.open_dialog(first.clone(), window, cx)
-        });
+        root.update_in(cx, |root, window, cx| root.open_dialog(first.clone(), window, cx));
         root.update_in(cx, |root, window, cx| root.open_dialog(second, window, cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.simulate_keystrokes("escape");
         assert_eq!(root.read_with(cx, |root, _| root.dialog_count()), 1);
-        assert_eq!(
-            root.read_with(cx, |root, _| root.topmost_dialog().map(|v| v.entity_id())),
-            Some(first.entity_id())
-        );
+        assert_eq!(root.read_with(cx, |root, _| root.topmost_dialog().map(|v| v.entity_id())), Some(first.entity_id()));
     }
 
     #[gpui::test]
@@ -1399,12 +1287,7 @@ mod tests {
         let content = view(cx);
 
         root.update_in(cx, |root, window, cx| {
-            root.open_dialog_with(
-                content,
-                DialogOptions::default().escape_dismissable(false),
-                window,
-                cx,
-            )
+            root.open_dialog_with(content, DialogOptions::default().escape_dismissable(false), window, cx)
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -1424,10 +1307,7 @@ mod tests {
         });
 
         root.update_in(cx, |root, window, cx| root.open_dialog(content, window, cx));
-        assert_ne!(
-            cx.update(|window, cx| window.focused(cx)),
-            Some(before.clone())
-        );
+        assert_ne!(cx.update(|window, cx| window.focused(cx)), Some(before.clone()));
 
         root.update_in(cx, |root, window, cx| root.close_dialog(window, cx));
         assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(before));
@@ -1477,16 +1357,9 @@ mod tests {
             handle
         });
 
-        root.update_in(cx, |root, window, cx| {
-            root.open_sheet(Placement::Right, first, window, cx)
-        });
-        root.update_in(cx, |root, window, cx| {
-            root.open_sheet(Placement::Left, second.clone(), window, cx)
-        });
-        assert_eq!(
-            root.read_with(cx, |root, _| root.sheet().map(|v| v.entity_id())),
-            Some(second.entity_id())
-        );
+        root.update_in(cx, |root, window, cx| root.open_sheet(Placement::Right, first, window, cx));
+        root.update_in(cx, |root, window, cx| root.open_sheet(Placement::Left, second.clone(), window, cx));
+        assert_eq!(root.read_with(cx, |root, _| root.sheet().map(|v| v.entity_id())), Some(second.entity_id()));
 
         // The replacement inherited the first sheet's restore target, so one
         // close returns to the window rather than to the sheet it replaced.
@@ -1519,9 +1392,7 @@ mod tests {
     fn a_dismissed_toast_is_unmounted_once_its_exit_completes(cx: &mut TestAppContext) {
         let (root, cx) = shell_root(cx);
 
-        root.update_in(cx, |root, window, cx| {
-            root.push_toast(ToastRequest::new("Saved").with_id("saved"), window, cx)
-        });
+        root.update_in(cx, |root, window, cx| root.push_toast(ToastRequest::new("Saved").with_id("saved"), window, cx));
         assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 1);
 
         assert!(root.update(cx, |root, cx| root.remove_toast("saved", cx)));
@@ -1540,11 +1411,7 @@ mod tests {
         cx.run_until_parked();
 
         root.update_in(cx, |root, window, cx| {
-            root.push_toast(
-                ToastRequest::new("Saved").with_timeout(Some(Duration::from_secs(1))),
-                window,
-                cx,
-            )
+            root.push_toast(ToastRequest::new("Saved").with_timeout(Some(Duration::from_secs(1))), window, cx)
         });
 
         cx.executor().advance_clock(Duration::from_secs(2));
@@ -1558,11 +1425,7 @@ mod tests {
 
         root.update_in(cx, |root, window, cx| {
             assert!(!window.is_window_active());
-            root.push_toast(
-                ToastRequest::new("Saved").with_timeout(Some(Duration::from_secs(1))),
-                window,
-                cx,
-            )
+            root.push_toast(ToastRequest::new("Saved").with_timeout(Some(Duration::from_secs(1))), window, cx)
         });
 
         cx.executor().advance_clock(Duration::from_secs(10));
@@ -1587,21 +1450,14 @@ mod tests {
         let (root, cx) = shell_root(cx);
 
         for _ in 0..3 {
-            root.update_in(cx, |root, window, cx| {
-                root.push_toast(ToastRequest::new("Saved"), window, cx)
-            });
+            root.update_in(cx, |root, window, cx| root.push_toast(ToastRequest::new("Saved"), window, cx));
         }
         assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 3);
     }
 
     #[test]
     fn script_facing_names_round_trip() {
-        for level in [
-            ToastLevel::Info,
-            ToastLevel::Success,
-            ToastLevel::Warning,
-            ToastLevel::Error,
-        ] {
+        for level in [ToastLevel::Info, ToastLevel::Success, ToastLevel::Warning, ToastLevel::Error] {
             assert_eq!(ToastLevel::from_name(level.as_str()), Some(level));
         }
         assert!(ToastLevel::from_name("fatal").is_none());
@@ -1616,17 +1472,11 @@ mod tests {
             .with_id("saved");
 
         assert_eq!(toast.title(), "Saved");
-        assert_eq!(
-            toast.description().map(|d| d.as_ref()),
-            Some("3 files written")
-        );
+        assert_eq!(toast.description().map(|d| d.as_ref()), Some("3 files written"));
         assert_eq!(toast.level(), ToastLevel::Success);
         assert_eq!(toast.timeout(), None);
         assert_eq!(toast.id().map(|id| id.as_ref()), Some("saved"));
-        assert_eq!(
-            ToastRequest::new("Saved").timeout(),
-            Some(ToastRequest::DEFAULT_TIMEOUT)
-        );
+        assert_eq!(ToastRequest::new("Saved").timeout(), Some(ToastRequest::DEFAULT_TIMEOUT));
     }
 
     #[test]
@@ -1635,9 +1485,7 @@ mod tests {
         assert!(options.is_escape_dismissable());
         assert!(options.is_backdrop_dismissable());
 
-        let options = options
-            .escape_dismissable(false)
-            .backdrop_dismissable(false);
+        let options = options.escape_dismissable(false).backdrop_dismissable(false);
         assert!(!options.is_escape_dismissable());
         assert!(!options.is_backdrop_dismissable());
     }

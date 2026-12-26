@@ -1,8 +1,9 @@
 //! The terminal of a pane, in the colors of the user's theme.
 
 pub use ::terminal::{
-    Cell, CellPosition, ClipboardWrites, CursorShape, Frame, Key, KeyPress, LinkScan, Mods, MouseAction, MouseButton, MouseEvent, OptionAsAlt, Rgb, SearchStep, Select,
-    SelectionPositions, SizeReporter, Spans, TextRows, Theme, Underline, Vt,
+    Cell, CellPosition, ClipboardWrites, CursorShape, Frame, Key, KeyPress, LinkScan, Mods, MouseAction, MouseButton,
+    MouseEvent, OptionAsAlt, Rgb, SearchStep, Select, SelectionPositions, SizeReporter, Spans, TextRows, Theme,
+    Underline, Vt,
 };
 
 /// The terminal colors from settings.json's theme.
@@ -14,7 +15,14 @@ pub fn theme() -> Theme {
     for (i, c) in palette16.iter_mut().enumerate() {
         *c = get(&format!("ansi{i}"));
     }
-    Theme { fg: get("terminal_foreground"), bg: get("background"), cursor: get("cursor"), selection_bg: get("selection"), palette16, minimum_contrast: crate::settings::get().minimum_contrast }
+    Theme {
+        fg: get("terminal_foreground"),
+        bg: get("background"),
+        cursor: get("cursor"),
+        selection_bg: get("selection"),
+        palette16,
+        minimum_contrast: crate::settings::get().minimum_contrast,
+    }
 }
 
 pub fn new(cols: u16, rows: u16) -> Vt {
@@ -96,7 +104,9 @@ mod tests {
         vt.write(b"  /Users/me/ab\r\n  /Workspace/o\r\n  /x.rs end");
         let exists = |text: &str, at: usize, _| {
             let range = crate::links::find(text, at)?;
-            ["/Users/me/ab", "/Users/me/ab/Workspace/o", "/Users/me/ab/Workspace/o/x.rs"].contains(&&text[range.clone()]).then_some(range)
+            ["/Users/me/ab", "/Users/me/ab/Workspace/o", "/Users/me/ab/Workspace/o/x.rs"]
+                .contains(&&text[range.clone()])
+                .then_some(range)
         };
         for (col, row) in [(4, 0), (4, 1), (3, 2)] {
             assert_eq!(vt.link_at(col, row, exists).unwrap().target, "/Users/me/ab/Workspace/o/x.rs");
@@ -151,7 +161,13 @@ mod tests {
         let mut vt = new(13, 4);
         vt.write(b"one two three\r\nfour five six\r\nseven");
         let mut calls = Vec::new();
-        assert_eq!(vt.link_at(6, 1, |_: &str, _, scan| { calls.push(scan); None }), None);
+        assert_eq!(
+            vt.link_at(6, 1, |_: &str, _, scan| {
+                calls.push(scan);
+                None
+            }),
+            None
+        );
         assert_eq!(calls, [LinkScan::Plain, LinkScan::Unresolved]);
     }
 

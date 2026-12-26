@@ -16,9 +16,8 @@ use cap_std::{ambient_authority, fs::Dir};
 /// desktop has registered for its scheme, which is a considerably larger thing
 /// than opening a page.
 pub(crate) fn is_openable_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|parsed| {
-        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
-    })
+    reqwest::Url::parse(url)
+        .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some())
 }
 
 /// A capability grant. Every field is private so adding a capability later is
@@ -65,10 +64,7 @@ impl HttpRequestGrant {
             scheme: "https".to_owned(),
             host: host.into().to_ascii_lowercase(),
             port: None,
-            methods: methods
-                .into_iter()
-                .map(|method| method.into().to_ascii_uppercase())
-                .collect(),
+            methods: methods.into_iter().map(|method| method.into().to_ascii_uppercase()).collect(),
             paths: paths.into_iter().map(Into::into).collect(),
             path_prefixes: path_prefixes.into_iter().map(Into::into).collect(),
         }
@@ -86,21 +82,11 @@ impl HttpRequestGrant {
         self
     }
 
-    fn allows(
-        &self,
-        scheme: &str,
-        host: &str,
-        port: Option<u16>,
-        method: &str,
-        path: &str,
-    ) -> bool {
+    fn allows(&self, scheme: &str, host: &str, port: Option<u16>, method: &str, path: &str) -> bool {
         self.scheme.eq_ignore_ascii_case(scheme)
             && self.host.eq_ignore_ascii_case(host)
             && effective_port(&self.scheme, self.port) == effective_port(scheme, port)
-            && self
-                .methods
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(method))
+            && self.methods.iter().any(|allowed| allowed.eq_ignore_ascii_case(method))
             && (self.paths.iter().any(|allowed| allowed == path)
                 || self.path_prefixes.iter().any(|allowed| {
                     path == allowed
@@ -240,26 +226,13 @@ impl Capabilities {
         match &self.network {
             NetworkGrant::Denied => false,
             NetworkGrant::Unrestricted => true,
-            NetworkGrant::Allowed(hosts) => hosts
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(host)),
+            NetworkGrant::Allowed(hosts) => hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host)),
         }
     }
 
     /// Whether an HTTP request is permitted by a network or scoped HTTP grant.
-    pub fn may_request(
-        &self,
-        scheme: &str,
-        host: &str,
-        port: Option<u16>,
-        method: &str,
-        path: &str,
-    ) -> bool {
-        self.may_reach(host)
-            || self
-                .http_requests
-                .iter()
-                .any(|grant| grant.allows(scheme, host, port, method, path))
+    pub fn may_request(&self, scheme: &str, host: &str, port: Option<u16>, method: &str, path: &str) -> bool {
+        self.may_reach(host) || self.http_requests.iter().any(|grant| grant.allows(scheme, host, port, method, path))
     }
 
     /// Opens the granted directory a path belongs to, and the path within it.
@@ -335,19 +308,12 @@ impl Capabilities {
             // directory has. The root is a legitimate target — listing it is how
             // a script finds out what it was given — so it gets the name that
             // means it.
-            let relative = if relative.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                relative
-            };
+            let relative = if relative.as_os_str().is_empty() { PathBuf::from(".") } else { relative };
 
             return Ok(Grant { dir, relative });
         }
 
-        Err(CapabilityError::OutsideRoots {
-            path: path.to_path_buf(),
-            access,
-        })
+        Err(CapabilityError::OutsideRoots { path: path.to_path_buf(), access })
     }
 }
 
@@ -383,19 +349,13 @@ impl std::fmt::Display for CapabilityError {
                 access.as_str(),
                 access.as_str()
             ),
-            CapabilityError::OutsideRoots { path, access } => write!(
-                f,
-                "`{}` is outside every granted {} root",
-                path.display(),
-                access.as_str()
-            ),
-            CapabilityError::ExecuteDenied(command) => write!(
-                f,
-                "running `{command}` is not granted; add it to capabilities.fs.execute in the manifest"
-            ),
-            CapabilityError::StorageDenied => {
-                f.write_str("storage is not granted; set capabilities.storage to true")
+            CapabilityError::OutsideRoots { path, access } => {
+                write!(f, "`{}` is outside every granted {} root", path.display(), access.as_str())
             }
+            CapabilityError::ExecuteDenied(command) => {
+                write!(f, "running `{command}` is not granted; add it to capabilities.fs.execute in the manifest")
+            }
+            CapabilityError::StorageDenied => f.write_str("storage is not granted; set capabilities.storage to true"),
         }
     }
 }
@@ -532,17 +492,14 @@ mod tests {
 
     impl Root {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("gpui-shell-grant-{}-{name}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("gpui-shell-grant-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).expect("a root");
             Self(path.canonicalize().expect("a canonical root"))
         }
 
         fn granted(&self) -> Capabilities {
-            Capabilities::new()
-                .read_roots([self.0.clone()])
-                .write_roots([self.0.clone()])
+            Capabilities::new().read_roots([self.0.clone()]).write_roots([self.0.clone()])
         }
     }
 
@@ -559,10 +516,9 @@ mod tests {
         for host in ["127.0.0.1", "::1", "api.example.com"] {
             assert!(!denied.may_reach(host));
             assert!(unrestricted.may_reach(host));
-            for (scheme, port, method, path) in [
-                ("http", Some(8123), "GET", "/health"),
-                ("https", None, "POST", "/api/items"),
-            ] {
+            for (scheme, port, method, path) in
+                [("http", Some(8123), "GET", "/health"), ("https", None, "POST", "/api/items")]
+            {
                 assert!(!denied.may_request(scheme, host, port, method, path));
                 assert!(unrestricted.may_request(scheme, host, port, method, path));
             }
@@ -579,30 +535,22 @@ mod tests {
     #[test]
     fn traversal_out_of_a_root_is_rejected() {
         let root = Root::new("traversal");
-        let error = root
-            .granted()
-            .open(Path::new("../../etc/passwd"), Access::Read)
-            .unwrap_err();
+        let error = root.granted().open(Path::new("../../etc/passwd"), Access::Read).unwrap_err();
         assert!(matches!(error, CapabilityError::OutsideRoots { .. }));
     }
 
     #[test]
     fn a_relative_path_resolves_inside_its_root() {
         let root = Root::new("relative");
-        let grant = root
-            .granted()
-            .open(Path::new("items.json"), Access::Write)
-            .expect("a path inside the root");
+        let grant = root.granted().open(Path::new("items.json"), Access::Write).expect("a path inside the root");
         assert_eq!(grant.path(), Path::new("items.json"));
     }
 
     #[test]
     fn an_absolute_path_inside_a_root_becomes_relative_to_it() {
         let root = Root::new("absolute");
-        let grant = root
-            .granted()
-            .open(&root.0.join("nested/items.json"), Access::Write)
-            .expect("a path inside the root");
+        let grant =
+            root.granted().open(&root.0.join("nested/items.json"), Access::Write).expect("a path inside the root");
         assert_eq!(grant.path(), Path::new("nested/items.json"));
     }
 
@@ -627,9 +575,7 @@ mod tests {
 
     #[test]
     fn nothing_resolves_without_a_grant() {
-        let error = Capabilities::new()
-            .open(Path::new("items.json"), Access::Read)
-            .unwrap_err();
+        let error = Capabilities::new().open(Path::new("items.json"), Access::Read).unwrap_err();
         assert_eq!(error, CapabilityError::NotGranted(Access::Read));
     }
 
@@ -660,14 +606,11 @@ mod symlink_tests {
 
     impl Sandbox {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("gpui-shell-escape-{}-{name}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("gpui-shell-escape-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join("inside")).expect("a sandbox");
             std::fs::write(root.join("inside/ours.txt"), "ours").expect("a file");
-            Self {
-                root: root.canonicalize().expect("a canonical sandbox"),
-            }
+            Self { root: root.canonicalize().expect("a canonical sandbox") }
         }
 
         /// Somewhere outside the grant, standing in for `/etc`.
@@ -679,14 +622,11 @@ mod symlink_tests {
         }
 
         fn granted(&self) -> Capabilities {
-            Capabilities::new()
-                .read_roots([self.root.join("inside")])
-                .write_roots([self.root.join("inside")])
+            Capabilities::new().read_roots([self.root.join("inside")]).write_roots([self.root.join("inside")])
         }
 
         fn link(&self, name: &str, target: &Path) {
-            std::os::unix::fs::symlink(target, self.root.join("inside").join(name))
-                .expect("a symlink");
+            std::os::unix::fs::symlink(target, self.root.join("inside").join(name)).expect("a symlink");
         }
     }
 
@@ -707,24 +647,12 @@ mod symlink_tests {
         // hands back a directory that cannot be made to name anything outside
         // itself, and that is what a read runs against. Testing the resolution
         // would be testing the old design.
-        let grant = capabilities
-            .open(Path::new("escape/secret.txt"), Access::Read)
-            .expect("lexically inside the root");
-        assert!(
-            grant.dir().read_to_string(grant.path()).is_err(),
-            "reading through a symlink left the granted root"
-        );
+        let grant = capabilities.open(Path::new("escape/secret.txt"), Access::Read).expect("lexically inside the root");
+        assert!(grant.dir().read_to_string(grant.path()).is_err(), "reading through a symlink left the granted root");
 
         // And an ordinary path still works, which is the point of the grant.
-        let ours = capabilities
-            .open(Path::new("ours.txt"), Access::Read)
-            .expect("a path inside the root");
-        assert_eq!(
-            ours.dir()
-                .read_to_string(ours.path())
-                .expect("our own file"),
-            "ours"
-        );
+        let ours = capabilities.open(Path::new("ours.txt"), Access::Read).expect("a path inside the root");
+        assert_eq!(ours.dir().read_to_string(ours.path()).expect("our own file"), "ours");
     }
 
     #[test]
@@ -734,28 +662,18 @@ mod symlink_tests {
         sandbox.link("escape", &outside);
         let capabilities = sandbox.granted();
 
-        let planted = capabilities
-            .open(Path::new("escape/planted.txt"), Access::Write)
-            .expect("lexically inside the root");
-        assert!(
-            planted.dir().write(planted.path(), b"x").is_err(),
-            "writing through a symlink left the granted root"
-        );
+        let planted =
+            capabilities.open(Path::new("escape/planted.txt"), Access::Write).expect("lexically inside the root");
+        assert!(planted.dir().write(planted.path(), b"x").is_err(), "writing through a symlink left the granted root");
         assert!(!outside.join("planted.txt").exists());
 
-        let made = capabilities
-            .open(Path::new("escape/planted"), Access::Write)
-            .expect("lexically inside the root");
+        let made = capabilities.open(Path::new("escape/planted"), Access::Write).expect("lexically inside the root");
         assert!(made.dir().create_dir_all(made.path()).is_err());
         assert!(!outside.join("planted").exists());
 
         // A new file directly in the root is still allowed.
-        let ours = capabilities
-            .open(Path::new("new.txt"), Access::Write)
-            .expect("a path inside the root");
-        ours.dir()
-            .write(ours.path(), b"ours")
-            .expect("our own file");
+        let ours = capabilities.open(Path::new("new.txt"), Access::Write).expect("a path inside the root");
+        ours.dir().write(ours.path(), b"ours").expect("our own file");
     }
 
     /// The case that check-then-use could never cover: the link appears *after*
@@ -768,9 +686,7 @@ mod symlink_tests {
         let capabilities = sandbox.granted();
 
         // Judged while `escape` is an ordinary missing name.
-        let grant = capabilities
-            .open(Path::new("escape/secret.txt"), Access::Read)
-            .expect("lexically inside the root");
+        let grant = capabilities.open(Path::new("escape/secret.txt"), Access::Read).expect("lexically inside the root");
 
         // Now somebody else makes it a link. Under the old resolver this is the
         // window: the check had already passed and the syscall would resolve the
@@ -790,13 +706,8 @@ mod symlink_tests {
         sandbox.link("dangling", &outside.join("not-there.txt"));
         let capabilities = sandbox.granted();
 
-        let grant = capabilities
-            .open(Path::new("dangling"), Access::Write)
-            .expect("lexically inside the root");
-        assert!(
-            grant.dir().write(grant.path(), b"x").is_err(),
-            "a write followed a dangling symlink out of the root"
-        );
+        let grant = capabilities.open(Path::new("dangling"), Access::Write).expect("lexically inside the root");
+        assert!(grant.dir().write(grant.path(), b"x").is_err(), "a write followed a dangling symlink out of the root");
         assert!(!outside.join("not-there.txt").exists());
     }
 }

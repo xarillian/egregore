@@ -69,7 +69,11 @@ impl AppWindow {
             return;
         }
         self.blur_applied = want;
-        window.set_background_appearance(if want { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
+        window.set_background_appearance(if want {
+            gpui::WindowBackgroundAppearance::Blurred
+        } else {
+            gpui::WindowBackgroundAppearance::Opaque
+        });
     }
 
     /// What mods know about the window: `window()`.
@@ -100,23 +104,29 @@ impl AppWindow {
 
     /// Makes a node move the window when dragged and maximize it on a double-click.
     pub(super) fn window_drag(&self, el: Div, cx: &mut Context<Self>) -> Div {
-        el.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, _| {
-            if ev.click_count == 2 {
-                this.drag_from = None;
-                #[cfg(target_os = "macos")]
-                window.titlebar_double_click();
-                #[cfg(windows)]
-                win::toggle_maximize(window);
+        el.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, ev: &MouseDownEvent, window, _| {
+                if ev.click_count == 2 {
+                    this.drag_from = None;
+                    #[cfg(target_os = "macos")]
+                    window.titlebar_double_click();
+                    #[cfg(windows)]
+                    win::toggle_maximize(window);
+                    #[cfg(not(any(target_os = "macos", windows)))]
+                    window.zoom_window();
+                } else {
+                    this.drag_from = Some(ev.position);
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_, _ev: &MouseDownEvent, _window, _| {
                 #[cfg(not(any(target_os = "macos", windows)))]
-                window.zoom_window();
-            } else {
-                this.drag_from = Some(ev.position);
-            }
-        }))
-        .on_mouse_down(MouseButton::Right, cx.listener(|_, _ev: &MouseDownEvent, _window, _| {
-            #[cfg(not(any(target_os = "macos", windows)))]
-            _window.show_window_menu(_ev.position);
-        }))
+                _window.show_window_menu(_ev.position);
+            }),
+        )
     }
 
     /// The root's pointer moves: a press on a drag node that moved far enough moves the window.
@@ -144,7 +154,13 @@ impl AppWindow {
             let _ = window;
             if self.titlebar() == Titlebar::System {
                 let strip = self.window_drag(div().flex_none().h(px(MAC_STRIP)).w_full(), cx);
-                return div().size_full().flex().flex_col().child(strip).child(div().flex_1().min_h_0().flex().child(tree)).into_any_element();
+                return div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(strip)
+                    .child(div().flex_1().min_h_0().flex().child(tree))
+                    .into_any_element();
             }
             tree
         }
@@ -154,7 +170,13 @@ impl AppWindow {
                 return tree;
             }
             let strip = win::strip(window.is_maximized(), cx);
-            div().size_full().flex().flex_col().child(strip).child(div().flex_1().min_h_0().flex().child(tree)).into_any_element()
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(strip)
+                .child(div().flex_1().min_h_0().flex().child(tree))
+                .into_any_element()
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
@@ -165,42 +187,88 @@ impl AppWindow {
             }
             let e = px(EDGE);
             let grip = |id: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
-                div()
-                    .id(id)
-                    .absolute()
-                    .occlude()
-                    .cursor(cursor)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                div().id(id).absolute().occlude().cursor(cursor).on_mouse_down(
+                    MouseButton::Left,
+                    move |_, window, cx| {
                         cx.stop_propagation();
                         window.start_window_resize(edge);
-                    })
+                    },
+                )
             };
             let mut grips: Vec<AnyElement> = Vec::new();
             let (top, bottom, left, right) = (!tiling.top, !tiling.bottom, !tiling.left, !tiling.right);
             if top {
-                grips.push(grip("rz-t", ResizeEdge::Top, CursorStyle::ResizeUpDown).top_0().left(e).right(e).h(e).into_any_element());
+                grips.push(
+                    grip("rz-t", ResizeEdge::Top, CursorStyle::ResizeUpDown)
+                        .top_0()
+                        .left(e)
+                        .right(e)
+                        .h(e)
+                        .into_any_element(),
+                );
             }
             if bottom {
-                grips.push(grip("rz-b", ResizeEdge::Bottom, CursorStyle::ResizeUpDown).bottom_0().left(e).right(e).h(e).into_any_element());
+                grips.push(
+                    grip("rz-b", ResizeEdge::Bottom, CursorStyle::ResizeUpDown)
+                        .bottom_0()
+                        .left(e)
+                        .right(e)
+                        .h(e)
+                        .into_any_element(),
+                );
             }
             if left {
-                grips.push(grip("rz-l", ResizeEdge::Left, CursorStyle::ResizeLeftRight).left_0().top(e).bottom(e).w(e).into_any_element());
+                grips.push(
+                    grip("rz-l", ResizeEdge::Left, CursorStyle::ResizeLeftRight)
+                        .left_0()
+                        .top(e)
+                        .bottom(e)
+                        .w(e)
+                        .into_any_element(),
+                );
             }
             if right {
-                grips.push(grip("rz-r", ResizeEdge::Right, CursorStyle::ResizeLeftRight).right_0().top(e).bottom(e).w(e).into_any_element());
+                grips.push(
+                    grip("rz-r", ResizeEdge::Right, CursorStyle::ResizeLeftRight)
+                        .right_0()
+                        .top(e)
+                        .bottom(e)
+                        .w(e)
+                        .into_any_element(),
+                );
             }
             let corner = |id, edge, cursor| grip(id, edge, cursor).w(e * 2.).h(e * 2.);
             if top && left {
-                grips.push(corner("rz-tl", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight).top_0().left_0().into_any_element());
+                grips.push(
+                    corner("rz-tl", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight)
+                        .top_0()
+                        .left_0()
+                        .into_any_element(),
+                );
             }
             if top && right {
-                grips.push(corner("rz-tr", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft).top_0().right_0().into_any_element());
+                grips.push(
+                    corner("rz-tr", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft)
+                        .top_0()
+                        .right_0()
+                        .into_any_element(),
+                );
             }
             if bottom && left {
-                grips.push(corner("rz-bl", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft).bottom_0().left_0().into_any_element());
+                grips.push(
+                    corner("rz-bl", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft)
+                        .bottom_0()
+                        .left_0()
+                        .into_any_element(),
+                );
             }
             if bottom && right {
-                grips.push(corner("rz-br", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight).bottom_0().right_0().into_any_element());
+                grips.push(
+                    corner("rz-br", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight)
+                        .bottom_0()
+                        .right_0()
+                        .into_any_element(),
+                );
             }
             div().size_full().relative().flex().child(tree).children(grips).into_any_element()
         }
@@ -230,7 +298,9 @@ mod win {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, PostMessageW, SC_MOVE, SW_MAXIMIZE, SW_RESTORE, ShowWindowAsync, WM_SYSCOMMAND};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsZoomed, PostMessageW, SC_MOVE, SW_MAXIMIZE, SW_RESTORE, ShowWindowAsync, WM_SYSCOMMAND,
+    };
 
     fn hwnd(window: &Window) -> Option<HWND> {
         match HasWindowHandle::window_handle(window).ok()?.as_raw() {
@@ -272,8 +342,13 @@ mod win {
                 .items_center()
                 .justify_center()
                 .hover(move |s| s.bg(hover))
-                .child(svg().data(icon).size(settings::z(16.0)).text_color(c("dim"))
-                    .group_hover(id, move |s| s.text_color(hover_text)))
+                .child(
+                    svg()
+                        .data(icon)
+                        .size(settings::z(16.0))
+                        .text_color(c("dim"))
+                        .group_hover(id, move |s| s.text_color(hover_text)),
+                )
         };
         let red: Hsla = rgb(0xc42b1c).into();
         div()
@@ -282,9 +357,31 @@ mod win {
             .w_full()
             .flex()
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
-            .child(button("win-min", include_bytes!("../../defaults/mods/tabs/win-min.svg"), WindowControlArea::Min, c("raised"), c("foreground")))
-            .child(button("win-max", if maximized { include_bytes!("../../defaults/mods/tabs/win-restore.svg") } else { include_bytes!("../../defaults/mods/tabs/win-max.svg") }, WindowControlArea::Max, c("raised"), c("foreground")))
-            .child(button("win-close", include_bytes!("../../defaults/mods/tabs/win-close.svg"), WindowControlArea::Close, red, gpui::white()))
+            .child(button(
+                "win-min",
+                include_bytes!("../../defaults/mods/tabs/win-min.svg"),
+                WindowControlArea::Min,
+                c("raised"),
+                c("foreground"),
+            ))
+            .child(button(
+                "win-max",
+                if maximized {
+                    include_bytes!("../../defaults/mods/tabs/win-restore.svg")
+                } else {
+                    include_bytes!("../../defaults/mods/tabs/win-max.svg")
+                },
+                WindowControlArea::Max,
+                c("raised"),
+                c("foreground"),
+            ))
+            .child(button(
+                "win-close",
+                include_bytes!("../../defaults/mods/tabs/win-close.svg"),
+                WindowControlArea::Close,
+                red,
+                gpui::white(),
+            ))
             .into_any_element()
     }
 }

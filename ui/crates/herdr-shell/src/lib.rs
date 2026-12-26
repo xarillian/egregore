@@ -62,8 +62,8 @@ mod input_tokens;
 // HERDR: syntax highlighting shipped with script editors.
 mod syntax;
 pub use input_tokens::{
-    InlineTokenCallbacks, inline_token_click_data, inline_token_context_data,
-    inline_token_hover_data, input_token_state_methods, textarea_token_state_methods,
+    InlineTokenCallbacks, inline_token_click_data, inline_token_context_data, inline_token_hover_data,
+    input_token_state_methods, textarea_token_state_methods,
 };
 pub(crate) mod dependencies;
 pub mod dock;
@@ -99,35 +99,29 @@ pub(crate) mod watch;
 pub use watch::application_file_counts;
 
 pub use anyhow;
-pub use value::set_pixel_scale;
 pub use assets::AppAssets;
 pub use capability::{Capabilities, ExecuteGrant, HttpRequestGrant, NetworkGrant};
 pub use component::ComponentArgs;
 #[cfg(test)]
 pub(crate) use component_registry::ComponentState;
 pub use component_registry::{
-    ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument,
-    ComponentCallback, ComponentCallbackArgument, ComponentDataCallback, ComponentDataValue,
-    ComponentDelegateSnapshot, ComponentDescriptor, ComponentElementCallback,
-    ComponentElementFactory, ComponentMaterializer, ComponentPayload, ComponentRegistry,
-    ConstructorDescriptor, DEFAULT_COMPONENT_MODULE, FrozenComponentRegistry, MaterializeRequest,
+    ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument, ComponentCallback,
+    ComponentCallbackArgument, ComponentDataCallback, ComponentDataValue, ComponentDelegateSnapshot,
+    ComponentDescriptor, ComponentElementCallback, ComponentElementFactory, ComponentMaterializer, ComponentPayload,
+    ComponentRegistry, ConstructorDescriptor, DEFAULT_COMPONENT_MODULE, FrozenComponentRegistry, MaterializeRequest,
     MethodDescriptor, RegistryError, StateDescriptor, StateMethodDescriptor,
 };
 pub(crate) use component_registry::{ComponentCallbackValue, ComponentId, RecordedComponentMethod};
 pub use engine::{LoadedApplication, ShellRuntime};
 pub use error::ShellError;
 pub use gpui;
-pub use host_modules::{
-    HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, RESERVED_SPECIFIERS,
-};
+pub use host_modules::{HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, RESERVED_SPECIFIERS};
 pub use metrics::RuntimeMetrics;
 pub use root::{DialogOptions, ShellRoot, ToastLevel, ToastRequest};
-pub use runtime::{
-    ExitHandler, ExitRequest, clear_exit_handler, failure_surface, on_exit_request,
-    resolve_app_root,
-};
+pub use runtime::{ExitHandler, ExitRequest, clear_exit_handler, failure_surface, on_exit_request, resolve_app_root};
 pub use scope::{ScopePhase, with_current, with_current_app};
 pub use snapshot::RenderSnapshot;
+pub use value::set_pixel_scale;
 pub use view::ScriptView;
 pub use watch::Watcher;
 
@@ -319,14 +313,12 @@ mod init_tests {
             CALLS.fetch_add(1, Ordering::SeqCst);
         }
 
-        let components = crate::ComponentRegistry::new(
-            crate::COMPONENT_REGISTRY_API_VERSION,
-            crate::DEFAULT_COMPONENT_MODULE,
-        )
-        .unwrap()
-        .with_initializer(record)
-        .freeze()
-        .unwrap();
+        let components =
+            crate::ComponentRegistry::new(crate::COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE)
+                .unwrap()
+                .with_initializer(record)
+                .freeze()
+                .unwrap();
 
         cx.update(|cx| crate::init_with_components(cx, &components));
 
@@ -347,8 +339,8 @@ mod init_tests {
     #[gpui::test]
     fn shell_init_pins_layout_direction_to_ltr_for_sliders_and_inputs(cx: &mut TestAppContext) {
         use gpui::{
-            AppContext as _, Axis, Bounds, Context, Entity, Focusable as _, IntoElement,
-            ParentElement as _, Render, Window, div, point, px, size,
+            AppContext as _, Axis, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+            Window, div, point, px, size,
         };
         use gpui_base::{
             LayoutDirection,
@@ -382,13 +374,7 @@ mod init_tests {
             let slider = cx.new(|_| SliderState::new().min(3.).max(103.).step(5.));
             slider.update(cx, |state, cx| {
                 state.set_bounds(Bounds::new(point(px(0.), px(0.)), size(px(100.), px(10.))));
-                state.update_value_by_position(
-                    Axis::Horizontal,
-                    point(px(0.), px(0.)),
-                    false,
-                    window,
-                    cx,
-                );
+                state.update_value_by_position(Axis::Horizontal, point(px(0.), px(0.)), false, window, cx);
             });
             let state = slider.read(cx);
             (state.value(), state.percentage())

@@ -228,14 +228,8 @@ const FREEZE_BUILTINS: &str = r#"
 const ABSENT_GLOBALS: &[(&str, &str)] = &[
     ("setTimeout", "use cx.timer.after(ms, callback)"),
     ("setInterval", "use cx.timer.every(ms, callback)"),
-    (
-        "clearTimeout",
-        "cancel the handle returned by cx.timer.after",
-    ),
-    (
-        "clearInterval",
-        "cancel the handle returned by cx.timer.every",
-    ),
+    ("clearTimeout", "cancel the handle returned by cx.timer.after"),
+    ("clearInterval", "cancel the handle returned by cx.timer.every"),
     ("require", "this runtime uses ES modules; use `import`"),
 ];
 
@@ -252,9 +246,7 @@ fn install_absent_globals(ctx: &Ctx<'_>) -> JsResult<()> {
         let message = format!("`{name}` is not available in the shell: {hint}");
         globals.set(
             *name,
-            Func::from(move |ctx: Ctx<'_>| -> JsResult<()> {
-                Err(Exception::throw_type(&ctx, &message))
-            }),
+            Func::from(move |ctx: Ctx<'_>| -> JsResult<()> { Err(Exception::throw_type(&ctx, &message)) }),
         )?;
     }
     Ok(())
@@ -295,10 +287,7 @@ fn install_absent_globals(ctx: &Ctx<'_>) -> JsResult<()> {
 /// writing to the host's stdout is writing to nowhere a user will look.
 fn run<'js>(ctx: Ctx<'js>, command: String, args: Opt<Vec<String>>) -> JsResult<Promise<'js>> {
     if !host::capabilities().may_run(&command) {
-        return Err(Exception::throw_type(
-            &ctx,
-            &CapabilityError::ExecuteDenied(command).to_string(),
-        ));
+        return Err(Exception::throw_type(&ctx, &CapabilityError::ExecuteDenied(command).to_string()));
     }
 
     let args = args.0.unwrap_or_default();
@@ -308,14 +297,7 @@ fn run<'js>(ctx: Ctx<'js>, command: String, args: Opt<Vec<String>>) -> JsResult<
         &ctx,
         "process.run(command, args)",
         move || cancellation.cancel(),
-        move || {
-            crate::process::run_bounded(
-                &command,
-                &args,
-                crate::process::Limits::default(),
-                worker_cancellation,
-            )
-        },
+        move || crate::process::run_bounded(&command, &args, crate::process::Limits::default(), worker_cancellation),
     )
 }
 
@@ -373,8 +355,7 @@ pub(super) fn install_process(ctx: &Ctx<'_>) -> JsResult<()> {
                 ));
             };
 
-            let request =
-                crate::runtime::ExitRequest::new(code.0.unwrap_or(0), crate::scope::current_view());
+            let request = crate::runtime::ExitRequest::new(code.0.unwrap_or(0), crate::scope::current_view());
             crate::scope::with_current(|window, cx| handler(request, window, cx)).ok_or_else(|| {
                 Exception::throw_type(
                     &ctx,
@@ -435,11 +416,7 @@ struct Budgets {
 
 impl Default for Budgets {
     fn default() -> Self {
-        Self {
-            render: Duration::from_millis(50),
-            event: Duration::from_millis(500),
-            detached: Duration::from_secs(5),
-        }
+        Self { render: Duration::from_millis(50), event: Duration::from_millis(500), detached: Duration::from_secs(5) }
     }
 }
 
@@ -475,12 +452,7 @@ thread_local! {
 /// generation, so nested engine helpers cannot refresh those tighter budgets.
 pub(super) fn begin_host_execution() {
     DETACHED_EXECUTION.with(|epoch| {
-        epoch.set(
-            epoch
-                .get()
-                .checked_add(1)
-                .expect("gpui-shell exhausted detached execution epochs"),
-        );
+        epoch.set(epoch.get().checked_add(1).expect("gpui-shell exhausted detached execution epochs"));
     });
 }
 
@@ -598,10 +570,7 @@ mod tests {
             "(function* () {}).constructor('return 1')",
             "(async function* () {}).constructor('return 1')",
         ] {
-            assert!(
-                rejection(&context, source).is_some(),
-                "`{source}` is a way back to a compiler"
-            );
+            assert!(rejection(&context, source).is_some(), "`{source}` is a way back to a compiler");
         }
     }
 
@@ -638,10 +607,7 @@ mod tests {
             .with(|ctx| {
                 let mut options = rquickjs::context::EvalOptions::default();
                 options.strict = false;
-                ctx.eval_with_options(
-                    "Object.prototype.polluted = 1; ({}).polluted !== undefined",
-                    options,
-                )
+                ctx.eval_with_options("Object.prototype.polluted = 1; ({}).polluted !== undefined", options)
             })
             .unwrap();
         assert!(!leaked);
@@ -685,13 +651,10 @@ mod tests {
     fn filesystem_access_does_not_grant_process_exit() {
         let _policy = policy();
         let (_runtime, context) = sandboxed();
-        crate::capability::install(
-            crate::capability::Capabilities::new().read_roots([std::env::temp_dir()]),
-        );
+        crate::capability::install(crate::capability::Capabilities::new().read_roots([std::env::temp_dir()]));
         crate::runtime::clear_exit_handler();
 
-        let message = rejection(&context, "process.exit(0)")
-            .expect("filesystem access must not grant process.exit");
+        let message = rejection(&context, "process.exit(0)").expect("filesystem access must not grant process.exit");
         assert!(
             message.contains("capabilities.process.exit"),
             "the refusal must name the key to declare, got: {message}"
@@ -709,12 +672,9 @@ mod tests {
         crate::capability::install(crate::capability::Capabilities::new().exit(true));
         crate::runtime::clear_exit_handler();
 
-        let message = rejection(&context, "process.exit(3)")
-            .expect("a granted exit with no handler must not report success");
-        assert!(
-            message.contains("no handler"),
-            "the failure must name the host's omission, got: {message}"
-        );
+        let message =
+            rejection(&context, "process.exit(3)").expect("a granted exit with no handler must not report success");
+        assert!(message.contains("no handler"), "the failure must name the host's omission, got: {message}");
     }
 
     #[test]
@@ -733,11 +693,8 @@ mod tests {
 
         // Environment detection has to keep working, so the DOM names stay
         // absent rather than becoming throwing stubs.
-        let detected: bool = context
-            .with(|ctx| {
-                ctx.eval("typeof window === 'undefined' && typeof document === 'undefined'")
-            })
-            .unwrap();
+        let detected: bool =
+            context.with(|ctx| ctx.eval("typeof window === 'undefined' && typeof document === 'undefined'")).unwrap();
         assert!(detected);
     }
 
@@ -749,18 +706,15 @@ mod tests {
         // `std` and `os` are quickjs-libc, and rquickjs-sys does not compile
         // that file at all — this is a regression guard on the build, not a
         // check on anything this module removed.
-        let absent: bool = context
-            .with(|ctx| ctx.eval("typeof std === 'undefined' && typeof os === 'undefined'"))
-            .unwrap();
+        let absent: bool =
+            context.with(|ctx| ctx.eval("typeof std === 'undefined' && typeof os === 'undefined'")).unwrap();
         assert!(absent);
 
         // Dynamic `import()` stays callable on purpose (§18.2 lazy loading) and
         // reports asynchronously, so a bad specifier is a rejected promise
         // rather than a thrown exception. Confining it is the resolver's job,
         // not this module's.
-        let deferred: bool = context
-            .with(|ctx| ctx.eval("import('std') instanceof Promise"))
-            .unwrap();
+        let deferred: bool = context.with(|ctx| ctx.eval("import('std') instanceof Promise")).unwrap();
         assert!(deferred);
     }
 
@@ -783,10 +737,7 @@ mod tests {
         let interrupted = context.with(|ctx| ctx.eval::<Value, _>("while (true) {}").is_err());
 
         assert!(interrupted, "a bare infinite loop must be cut off");
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "and it must be cut off promptly"
-        );
+        assert!(started.elapsed() < Duration::from_secs(5), "and it must be cut off promptly");
     }
 
     #[test]
@@ -798,11 +749,7 @@ mod tests {
         for _ in 0..2 {
             begin_host_execution();
             context
-                .with(|ctx| {
-                    ctx.eval::<(), _>(
-                        "{ const until = Date.now() + 120; while (Date.now() < until) {} }",
-                    )
-                })
+                .with(|ctx| ctx.eval::<(), _>("{ const until = Date.now() + 120; while (Date.now() < until) {} }"))
                 .expect("each detached evaluation should receive a fresh budget");
         }
     }
@@ -816,10 +763,8 @@ mod tests {
         let context = JsContext::full(&runtime).unwrap();
 
         let started = Instant::now();
-        let escaped = context.with(|ctx| {
-            ctx.eval::<Value, _>("try { while (true) {} } catch (error) { 'swallowed' }")
-                .is_ok()
-        });
+        let escaped =
+            context.with(|ctx| ctx.eval::<Value, _>("try { while (true) {} } catch (error) { 'swallowed' }").is_ok());
 
         assert!(!escaped, "an interrupt must not be catchable from script");
         assert!(started.elapsed() < Duration::from_secs(5));

@@ -6,8 +6,8 @@ use std::{cmp, mem};
 
 use bitflags::bitflags;
 use vte::ansi::{
-    self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes, KeyboardModesApplyBehavior, ModifyOtherKeys,
-    NamedColor, NamedMode, PrivateMode, Rgb, StandardCharset,
+    self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
+    KeyboardModesApplyBehavior, ModifyOtherKeys, NamedColor, NamedMode, PrivateMode, Rgb, StandardCharset,
 };
 
 use crate::cluster::{self, Joins};
@@ -264,7 +264,11 @@ impl Term {
     }
 
     pub fn cursor_shape(&self) -> CursorShape {
-        if self.mode.contains(TermMode::SHOW_CURSOR) { self.cursor_shape.unwrap_or_default() } else { CursorShape::Hidden }
+        if self.mode.contains(TermMode::SHOW_CURSOR) {
+            self.cursor_shape.unwrap_or_default()
+        } else {
+            CursorShape::Hidden
+        }
     }
 
     /// Resize terminal to new dimensions.
@@ -1028,7 +1032,6 @@ impl Handler for Term {
         for cell in &mut row[left..right] {
             *cell = bg.into();
         }
-
     }
 
     /// Set the indexed color value.
@@ -1077,8 +1080,7 @@ impl Handler for Term {
                 for cell in &mut self.grid[cursor.line][..end] {
                     *cell = bg.into();
                 }
-
-            },
+            }
             ansi::ClearMode::Below => {
                 let cursor = self.grid.cursor.point;
                 for cell in &mut self.grid[cursor.line][cursor.column..] {
@@ -1088,8 +1090,7 @@ impl Handler for Term {
                 if (cursor.line.0 as usize) < screen_lines - 1 {
                     self.grid.reset_region((cursor.line + 1)..);
                 }
-
-            },
+            }
             ansi::ClearMode::All => {
                 if self.mode.contains(TermMode::ALT_SCREEN) {
                     self.grid.reset_region(..);
@@ -1098,12 +1099,11 @@ impl Handler for Term {
                 }
 
                 self.selection = None;
-            },
+            }
             ansi::ClearMode::Saved if self.history_size() > 0 => {
                 self.grid.clear_history();
                 self.epoch += 1;
-
-            },
+            }
             // We have no history to clear.
             ansi::ClearMode::Saved => (),
         }
@@ -1114,10 +1114,10 @@ impl Handler for Term {
         match mode {
             ansi::TabulationClearMode::Current => {
                 self.tabs[self.grid.cursor.point.column] = false;
-            },
+            }
             ansi::TabulationClearMode::All => {
                 self.tabs.clear_all();
-            },
+            }
         }
     }
 
@@ -1173,7 +1173,7 @@ impl Handler for Term {
                 cursor.template.bg = Color::Named(NamedColor::Background);
                 cursor.template.flags = Flags::empty();
                 cursor.template.set_underline_color(None);
-            },
+            }
             Attr::Reverse => cursor.template.flags.insert(Flags::INVERSE),
             Attr::CancelReverse => cursor.template.flags.remove(Flags::INVERSE),
             Attr::Bold => cursor.template.flags.insert(Flags::BOLD),
@@ -1413,7 +1413,14 @@ mod tests {
     use crate::color::Rgb;
 
     fn terminal(columns: usize, lines: usize) -> Term {
-        let theme = Theme { fg: Rgb(255, 255, 255), bg: Rgb(0, 0, 0), cursor: Rgb(255, 255, 255), selection_bg: Rgb(0, 0, 255), palette16: [Rgb(0, 0, 0); 16], minimum_contrast: 1.0 };
+        let theme = Theme {
+            fg: Rgb(255, 255, 255),
+            bg: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            selection_bg: Rgb(0, 0, 255),
+            palette16: [Rgb(0, 0, 0); 16],
+            minimum_contrast: 1.0,
+        };
         Term::new(10_000, &(lines, columns), &theme)
     }
 

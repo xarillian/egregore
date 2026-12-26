@@ -64,25 +64,18 @@ impl<'js> FromJs<'js> for ConnectOptions {
             return Ok(Self::default());
         }
         let Some(object) = value.into_object() else {
-            return Err(Exception::throw_type(
-                ctx,
-                "WebSocket.connect(url, options) expects an object with headers",
-            ));
+            return Err(Exception::throw_type(ctx, "WebSocket.connect(url, options) expects an object with headers"));
         };
         for key in object.keys::<String>() {
             let key = key?;
             if key != "headers" {
                 return Err(Exception::throw_type(
                     ctx,
-                    &format!(
-                        "unknown option `{key}` for WebSocket.connect(url, options); expected headers"
-                    ),
+                    &format!("unknown option `{key}` for WebSocket.connect(url, options); expected headers"),
                 ));
             }
         }
-        Ok(Self {
-            headers: parse_headers(ctx, object.get("headers")?)?,
-        })
+        Ok(Self { headers: parse_headers(ctx, object.get("headers")?)? })
     }
 }
 
@@ -108,69 +101,50 @@ fn parse_headers<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<HeaderMap> {
                 ),
             ));
         }
-        let name = HeaderName::from_bytes(normalized.as_bytes()).map_err(|_| {
-            Exception::throw_type(ctx, "WebSocket.connect received an invalid header name")
-        })?;
+        let name = HeaderName::from_bytes(normalized.as_bytes())
+            .map_err(|_| Exception::throw_type(ctx, "WebSocket.connect received an invalid header name"))?;
         let value = String::from_js(ctx, value).map_err(|_| {
-            Exception::throw_type(
-                ctx,
-                "WebSocket.connect(url, options).headers expects string header values",
-            )
+            Exception::throw_type(ctx, "WebSocket.connect(url, options).headers expects string header values")
         })?;
-        let value = HeaderValue::from_str(&value).map_err(|_| {
-            Exception::throw_type(ctx, "WebSocket.connect received an invalid header value")
-        })?;
+        let value = HeaderValue::from_str(&value)
+            .map_err(|_| Exception::throw_type(ctx, "WebSocket.connect received an invalid header value"))?;
         headers.append(name, value);
     }
     Ok(headers)
 }
 
 fn is_forbidden_handshake_header(name: &str) -> bool {
-    matches!(
-        name,
-        "authorization" | "proxy-authorization" | "cookie" | "host" | "connection" | "upgrade"
-    ) || name.starts_with("sec-websocket-")
+    matches!(name, "authorization" | "proxy-authorization" | "cookie" | "host" | "connection" | "upgrade")
+        || name.starts_with("sec-websocket-")
 }
 
 fn connect<'js>(ctx: Ctx<'js>, url: String, options: Opt<ConnectOptions>) -> Result<Promise<'js>> {
     let parsed = reqwest::Url::parse(&url)
         .map_err(|error| Exception::throw_type(&ctx, &format!("invalid WebSocket URL: {error}")))?;
     if !matches!(parsed.scheme(), "ws" | "wss") {
-        return Err(Exception::throw_type(
-            &ctx,
-            "WebSocket.connect(url) expects a ws:// or wss:// URL",
-        ));
+        return Err(Exception::throw_type(&ctx, "WebSocket.connect(url) expects a ws:// or wss:// URL"));
     }
-    let host_name = parsed
-        .host_str()
-        .ok_or_else(|| Exception::throw_type(&ctx, "WebSocket URL has no host"))?
-        .to_owned();
+    let host_name =
+        parsed.host_str().ok_or_else(|| Exception::throw_type(&ctx, "WebSocket URL has no host"))?.to_owned();
     if !host::capabilities().may_reach(&host_name) {
         return Err(Exception::throw_type(
             &ctx,
-            &format!(
-                "network access to `{host_name}` is not granted; add it to capabilities.network.hosts"
-            ),
+            &format!("network access to `{host_name}` is not granted; add it to capabilities.network.hosts"),
         ));
     }
-    let port = parsed.port_or_known_default().ok_or_else(|| {
-        Exception::throw_type(&ctx, "WebSocket URL has no port and no known default")
-    })?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| Exception::throw_type(&ctx, "WebSocket URL has no port and no known default"))?;
     let headers = options.0.unwrap_or_default().headers;
     scheduler::blocking(&ctx, "WebSocket.connect(url)", move || {
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MESSAGE_LIMIT))
-            .max_frame_size(Some(MESSAGE_LIMIT));
-        let mut request = url
-            .into_client_request()
-            .map_err(|error| format!("WebSocket handshake failed: {error}"))?;
+        let config =
+            WebSocketConfig::default().max_message_size(Some(MESSAGE_LIMIT)).max_frame_size(Some(MESSAGE_LIMIT));
+        let mut request = url.into_client_request().map_err(|error| format!("WebSocket handshake failed: {error}"))?;
         request.headers_mut().extend(headers);
         let operation = format!("WebSocket host {host_name}:{port}");
-        let (stream, deadline) =
-            network_connect::connect_tcp(&host_name, port, IO_TIMEOUT, &operation)
-                .map_err(|error| format!("WebSocket connection failed: {error}"))?;
-        let handshake_timeout =
-            network_connect::remaining_io_timeout(deadline, "WebSocket handshake")?;
+        let (stream, deadline) = network_connect::connect_tcp(&host_name, port, IO_TIMEOUT, &operation)
+            .map_err(|error| format!("WebSocket connection failed: {error}"))?;
+        let handshake_timeout = network_connect::remaining_io_timeout(deadline, "WebSocket handshake")?;
         stream
             .set_read_timeout(Some(handshake_timeout))
             .map_err(|error| format!("setting WebSocket handshake timeout failed: {error}"))?;
@@ -178,20 +152,15 @@ fn connect<'js>(ctx: Ctx<'js>, url: String, options: Opt<ConnectOptions>) -> Res
             .set_write_timeout(Some(handshake_timeout))
             .map_err(|error| format!("setting WebSocket handshake timeout failed: {error}"))?;
         let (mut socket, _) =
-            tungstenite::client_tls_with_config(request, stream, Some(config), None).map_err(
-                |error| match error {
-                    HandshakeError::Interrupted(_) => "WebSocket handshake timed out".to_owned(),
-                    HandshakeError::Failure(tungstenite::Error::Io(error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                        ) =>
-                    {
-                        "WebSocket handshake timed out".to_owned()
-                    }
-                    other => format!("WebSocket handshake failed: {other}"),
-                },
-            )?;
+            tungstenite::client_tls_with_config(request, stream, Some(config), None).map_err(|error| match error {
+                HandshakeError::Interrupted(_) => "WebSocket handshake timed out".to_owned(),
+                HandshakeError::Failure(tungstenite::Error::Io(error))
+                    if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) =>
+                {
+                    "WebSocket handshake timed out".to_owned()
+                }
+                other => format!("WebSocket handshake failed: {other}"),
+            })?;
         set_timeouts(&mut socket)?;
         Socket::new(socket)
     })
@@ -251,27 +220,19 @@ fn outgoing_message<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Message> {
         return Ok(Message::Text(text.into()));
     }
 
-    let bytes = TypedArray::<u8>::from_js(ctx, value).map_err(|_| {
-        Exception::throw_type(ctx, "WebSocket.write(data) expects a string or Uint8Array")
-    })?;
+    let bytes = TypedArray::<u8>::from_js(ctx, value)
+        .map_err(|_| Exception::throw_type(ctx, "WebSocket.write(data) expects a string or Uint8Array"))?;
     let bytes = bytes
         .as_bytes()
-        .ok_or_else(|| {
-            Exception::throw_type(ctx, "WebSocket.write(data) received a detached Uint8Array")
-        })?
+        .ok_or_else(|| Exception::throw_type(ctx, "WebSocket.write(data) received a detached Uint8Array"))?
         .to_vec();
     if bytes.len() > MESSAGE_LIMIT {
-        return Err(Exception::throw_range(
-            ctx,
-            &format!("WebSocket write exceeded the {MESSAGE_LIMIT} byte limit"),
-        ));
+        return Err(Exception::throw_range(ctx, &format!("WebSocket write exceeded the {MESSAGE_LIMIT} byte limit")));
     }
     Ok(Message::Binary(bytes.into()))
 }
 
-fn set_timeouts(
-    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
-) -> std::result::Result<(), String> {
+fn set_timeouts(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> std::result::Result<(), String> {
     let stream = match socket.get_mut() {
         MaybeTlsStream::Plain(stream) => stream,
         MaybeTlsStream::Rustls(stream) => &mut stream.sock,
@@ -293,10 +254,7 @@ impl Socket {
             .name("gpui-websocket".to_owned())
             .spawn(move || run_actor(socket, receiver))
             .map_err(|error| format!("starting WebSocket actor failed: {error}"))?;
-        Ok(Self {
-            commands,
-            read_outstanding: Arc::new(AtomicBool::new(false)),
-        })
+        Ok(Self { commands, read_outstanding: Arc::new(AtomicBool::new(false)) })
     }
 }
 
@@ -310,10 +268,9 @@ fn reject_command(command: Command, error: String) {
 fn enqueue(commands: &SyncSender<Command>, command: Command) {
     match commands.try_send(command) {
         Ok(()) => {}
-        Err(TrySendError::Full(command)) => reject_command(
-            command,
-            "WebSocket command queue is full; wait for an outstanding operation".to_owned(),
-        ),
+        Err(TrySendError::Full(command)) => {
+            reject_command(command, "WebSocket command queue is full; wait for an outstanding operation".to_owned())
+        }
         Err(TrySendError::Disconnected(command)) => {
             reject_command(command, "WebSocket connection is closed".to_owned())
         }
@@ -329,10 +286,7 @@ fn fail_reads(reads: &mut VecDeque<PendingRead>, error: String) {
 fn operation_error(operation: &str, error: tungstenite::Error) -> String {
     match error {
         tungstenite::Error::Io(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            ) =>
+            if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) =>
         {
             format!("WebSocket {operation} timed out")
         }
@@ -356,9 +310,7 @@ fn handle_command(
             true
         }
         Command::Write(message, reply) => {
-            let result = socket
-                .send(message)
-                .map_err(|error| operation_error("write", error));
+            let result = socket.send(message).map_err(|error| operation_error("write", error));
             let alive = result.is_ok();
             reply.settle(result);
             if !alive {
@@ -367,16 +319,11 @@ fn handle_command(
             alive
         }
         Command::Close(reply) => {
-            let result = socket
-                .close(None)
-                .and_then(|_| socket.flush())
-                .map_err(|error| operation_error("close", error));
+            let result =
+                socket.close(None).and_then(|_| socket.flush()).map_err(|error| operation_error("close", error));
             let error = result.as_ref().err().cloned();
             reply.settle(result);
-            fail_reads(
-                reads,
-                error.unwrap_or_else(|| "WebSocket closed by this endpoint".to_owned()),
-            );
+            fail_reads(reads, error.unwrap_or_else(|| "WebSocket closed by this endpoint".to_owned()));
             false
         }
     }
@@ -430,17 +377,12 @@ fn run_actor(mut socket: WebSocket<MaybeTlsStream<TcpStream>>, receiver: Receive
     }
 }
 
-fn read_message(
-    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
-) -> std::result::Result<ReadOutcome, String> {
+fn read_message(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> std::result::Result<ReadOutcome, String> {
     loop {
         let message = match socket.read() {
             Ok(message) => message,
             Err(tungstenite::Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
+                if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) =>
             {
                 return Ok(ReadOutcome::TimedOut);
             }
@@ -448,23 +390,15 @@ fn read_message(
         };
         match message {
             Message::Text(text) => {
-                return Ok(ReadOutcome::Message(IncomingMessage::Text(
-                    text.to_string(),
-                )));
+                return Ok(ReadOutcome::Message(IncomingMessage::Text(text.to_string())));
             }
             Message::Binary(bytes) => {
-                return Ok(ReadOutcome::Message(IncomingMessage::Binary(
-                    bytes.to_vec(),
-                )));
+                return Ok(ReadOutcome::Message(IncomingMessage::Binary(bytes.to_vec())));
             }
-            Message::Ping(_) => socket
-                .flush()
-                .map_err(|error| format!("WebSocket pong failed: {error}"))?,
+            Message::Ping(_) => socket.flush().map_err(|error| format!("WebSocket pong failed: {error}"))?,
             Message::Pong(_) => {}
             Message::Close(_) => {
-                socket
-                    .flush()
-                    .map_err(|error| format!("WebSocket close reply failed: {error}"))?;
+                socket.flush().map_err(|error| format!("WebSocket close reply failed: {error}"))?;
                 return Err("WebSocket closed by peer".to_owned());
             }
             Message::Frame(_) => {}
@@ -478,30 +412,21 @@ impl<'js> IntoJs<'js> for Socket {
         let writer = self.commands.clone();
         socket.set(
             "write",
-            Func::from(
-                move |ctx: Ctx<'js>, value: Value<'js>| -> Result<Promise<'js>> {
-                    let message = outgoing_message(&ctx, value)?;
-                    let commands = writer.clone();
-                    let (promise, reply) =
-                        scheduler::actor_deferred(&ctx, "WebSocket.write(data)")?;
-                    enqueue(&commands, Command::Write(message, reply));
-                    Ok(promise)
-                },
-            ),
+            Func::from(move |ctx: Ctx<'js>, value: Value<'js>| -> Result<Promise<'js>> {
+                let message = outgoing_message(&ctx, value)?;
+                let commands = writer.clone();
+                let (promise, reply) = scheduler::actor_deferred(&ctx, "WebSocket.write(data)")?;
+                enqueue(&commands, Command::Write(message, reply));
+                Ok(promise)
+            }),
         )?;
         let reader = self.commands.clone();
         let read_outstanding = self.read_outstanding;
         socket.set(
             "read",
             Func::from(move |ctx: Ctx<'js>| -> Result<Promise<'js>> {
-                if read_outstanding
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-                {
-                    return Err(Exception::throw_type(
-                        &ctx,
-                        "WebSocket.read() already has an outstanding read",
-                    ));
+                if read_outstanding.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                    return Err(Exception::throw_type(&ctx, "WebSocket.read() already has an outstanding read"));
                 }
                 let commands = reader.clone();
                 let (promise, reply) = match scheduler::actor_blocking(&ctx, "WebSocket.read()") {
@@ -511,10 +436,7 @@ impl<'js> IntoJs<'js> for Socket {
                         return Err(error);
                     }
                 };
-                let pending = PendingRead {
-                    reply,
-                    outstanding: read_outstanding.clone(),
-                };
+                let pending = PendingRead { reply, outstanding: read_outstanding.clone() };
                 enqueue(&commands, Command::Read(pending));
                 Ok(promise)
             }),

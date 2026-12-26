@@ -544,12 +544,7 @@ mod tests {
         storage.truncate();
 
         // Make sure the result is correct.
-        let expected = Storage {
-            inner: vec![filled_row('0'), filled_row('1')],
-            zero: 0,
-            visible_lines: 1,
-            len: 2,
-        };
+        let expected = Storage { inner: vec![filled_row('0'), filled_row('1')], zero: 0, visible_lines: 1, len: 2 };
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
         assert_eq!(storage.zero, expected.zero);
@@ -579,12 +574,7 @@ mod tests {
         storage.truncate();
 
         // Make sure the result is correct.
-        let expected = Storage {
-            inner: vec![filled_row('0'), filled_row('1')],
-            zero: 0,
-            visible_lines: 1,
-            len: 2,
-        };
+        let expected = Storage { inner: vec![filled_row('0'), filled_row('1')], zero: 0, visible_lines: 1, len: 2 };
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
         assert_eq!(storage.zero, expected.zero);
@@ -698,14 +688,8 @@ mod tests {
         storage.initialize(init_size, 1);
 
         // Generate expected grid.
-        let mut expected_inner = vec![
-            filled_row('0'),
-            filled_row('1'),
-            filled_row('2'),
-            filled_row('3'),
-            filled_row('4'),
-            filled_row('5'),
-        ];
+        let mut expected_inner =
+            vec![filled_row('0'), filled_row('1'), filled_row('2'), filled_row('3'), filled_row('4'), filled_row('5')];
         let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
         expected_inner.append(&mut vec![filled_row('\0'); expected_init_size]);
         let expected_storage = Storage { inner: expected_inner, zero: 0, visible_lines: 0, len: 9 };

@@ -43,20 +43,15 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Empty, Entity, EntityId, IntoElement as _,
-    ParentElement as _, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Empty, Entity, EntityId, IntoElement as _, ParentElement as _, Styled as _,
+    Window, div, px,
 };
-use gpui_base::dock::{
-    DockContext, DockEvent, DockPlacement, DropIndicator, PanelId, TabGroupContext,
-};
+use gpui_base::dock::{DockContext, DockEvent, DockPlacement, DropIndicator, PanelId, TabGroupContext};
 use rquickjs::{Ctx, Exception, Object, Persistent, Result as JsResult, Value, function::Func};
 use serde_json::{Value as Json, json};
 
 use crate::{
-    dock::{
-        DockChrome, PanelScript, ScriptDockSkin, ScriptPanel, dock_data, drop_indicator_data,
-        tab_group_data,
-    },
+    dock::{DockChrome, PanelScript, ScriptDockSkin, ScriptPanel, dock_data, drop_indicator_data, tab_group_data},
     entities::EntityHandle,
     materialize::dock_placement,
     scope::{self, ScopePhase},
@@ -68,57 +63,41 @@ use super::{ShellRuntime, ViewType};
 
 /// Installs the host half of the dock API. The prelude wraps these into
 /// `DockArea`, `dock_area(...)` and `dock_content()`.
-pub fn install(
-    ctx: &Ctx<'_>,
-    module: &Object<'_>,
-    runtime: std::rc::Weak<ShellRuntime>,
-) -> JsResult<()> {
+pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: std::rc::Weak<ShellRuntime>) -> JsResult<()> {
     let _ = module;
     let globals = ctx.globals();
 
     let create = runtime.clone();
     globals.set(
         "__dock_area_new",
-        Func::from(
-            move |ctx: Ctx<'_>, id: String, version: Option<f64>| -> JsResult<EntityHandle> {
-                refuse_in_render(&ctx, "DockArea.new(id)")?;
-                let runtime = alive(&ctx, &create)?;
-                let chrome = Rc::new(ScriptChrome::new(std::rc::Rc::downgrade(&runtime)));
-                let skin = ScriptDockSkin::new(chrome.clone()).with_slots(chrome.slots());
-                let version = version
-                    .map(|value| non_negative_integer(&ctx, value, "DockArea.new version"))
-                    .transpose()?
-                    .map(|value| {
-                        usize::try_from(value).map_err(|_| {
-                            Exception::throw_range(
-                                &ctx,
-                                "DockArea.new version exceeds this platform's index range",
-                            )
-                        })
+        Func::from(move |ctx: Ctx<'_>, id: String, version: Option<f64>| -> JsResult<EntityHandle> {
+            refuse_in_render(&ctx, "DockArea.new(id)")?;
+            let runtime = alive(&ctx, &create)?;
+            let chrome = Rc::new(ScriptChrome::new(std::rc::Rc::downgrade(&runtime)));
+            let skin = ScriptDockSkin::new(chrome.clone()).with_slots(chrome.slots());
+            let version = version
+                .map(|value| non_negative_integer(&ctx, value, "DockArea.new version"))
+                .transpose()?
+                .map(|value| {
+                    usize::try_from(value).map_err(|_| {
+                        Exception::throw_range(&ctx, "DockArea.new version exceeds this platform's index range")
                     })
-                    .transpose()?;
-                scope::with_current(|window, cx| {
-                    runtime
-                        .entities()
-                        .create_dock(
-                            &id,
-                            version,
-                            skin,
-                            scope::current_application_generation(),
-                            window,
-                            cx,
-                        )
-                        .map_err(|_| super::entity_api::entity_limit_reached(&ctx))
                 })
-                .ok_or_else(|| {
-                    Exception::throw_type(
-                        &ctx,
-                        "DockArea.new(id) needs a live host call; call it from init() or an \
+                .transpose()?;
+            scope::with_current(|window, cx| {
+                runtime
+                    .entities()
+                    .create_dock(&id, version, skin, scope::current_application_generation(), window, cx)
+                    .map_err(|_| super::entity_api::entity_limit_reached(&ctx))
+            })
+            .ok_or_else(|| {
+                Exception::throw_type(
+                    &ctx,
+                    "DockArea.new(id) needs a live host call; call it from init() or an \
                          event handler",
-                    )
-                })?
-            },
-        ),
+                )
+            })?
+        }),
     )?;
 
     // Every edit to the layout is queued and applied once this call has
@@ -130,56 +109,34 @@ pub fn install(
     let add = runtime.clone();
     globals.set(
         "__dock_add_panel",
-        Func::from(
-            move |ctx: Ctx<'_>,
-                  dock: EntityHandle,
-                  view: u32,
-                  options: PanelOptions|
-                  -> JsResult<()> {
-                refuse_in_render(&ctx, "add_panel(view, options)")?;
-                let runtime = alive(&ctx, &add)?;
-                // Validated here rather than at the boundary, so a bad
-                // placement is reported at the line that wrote it.
-                placement_of(&ctx, &options.placement)?;
-                let live = { runtime.entities().dock(dock).is_some() };
-                if !live {
-                    return Err(released(&ctx));
-                }
-                let name = qualified_name(&options.name);
-                runtime.queue_dock_edit(
-                    &ctx,
-                    dock,
-                    DockEdit::AddPanel {
-                        view,
-                        name,
-                        options,
-                    },
-                    "add_panel(view, options)",
-                )
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, view: u32, options: PanelOptions| -> JsResult<()> {
+            refuse_in_render(&ctx, "add_panel(view, options)")?;
+            let runtime = alive(&ctx, &add)?;
+            // Validated here rather than at the boundary, so a bad
+            // placement is reported at the line that wrote it.
+            placement_of(&ctx, &options.placement)?;
+            let live = { runtime.entities().dock(dock).is_some() };
+            if !live {
+                return Err(released(&ctx));
+            }
+            let name = qualified_name(&options.name);
+            runtime.queue_dock_edit(&ctx, dock, DockEdit::AddPanel { view, name, options }, "add_panel(view, options)")
+        }),
     )?;
 
     let remove = runtime.clone();
     globals.set(
         "__dock_remove_panel",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle, panel: f64| -> JsResult<()> {
-                refuse_in_render(&ctx, "remove_panel(id)")?;
-                let panel = non_negative_integer(&ctx, panel, "remove_panel(id)")?;
-                let runtime = alive(&ctx, &remove)?;
-                let live = { runtime.entities().dock(dock).is_some() };
-                if !live {
-                    return Err(released(&ctx));
-                }
-                runtime.queue_dock_edit(
-                    &ctx,
-                    dock,
-                    DockEdit::RemovePanel(panel),
-                    "remove_panel(id)",
-                )
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, panel: f64| -> JsResult<()> {
+            refuse_in_render(&ctx, "remove_panel(id)")?;
+            let panel = non_negative_integer(&ctx, panel, "remove_panel(id)")?;
+            let runtime = alive(&ctx, &remove)?;
+            let live = { runtime.entities().dock(dock).is_some() };
+            if !live {
+                return Err(released(&ctx));
+            }
+            runtime.queue_dock_edit(&ctx, dock, DockEdit::RemovePanel(panel), "remove_panel(id)")
+        }),
     )?;
 
     // Reads. Each answers a JSON document the prelude hands over unchanged,
@@ -188,66 +145,59 @@ pub fn install(
     let panels = runtime.clone();
     globals.set(
         "__dock_panels",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<String> {
-                let area = area_of(&ctx, &panels, dock)?;
-                let listed = scope::with_current_app(|cx| {
-                    let area = area.read(cx);
-                    let mut listed = Vec::new();
-                    for placement in PLACEMENTS {
-                        let Some(tree) = area.layout(placement) else {
-                            continue;
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<String> {
+            let area = area_of(&ctx, &panels, dock)?;
+            let listed = scope::with_current_app(|cx| {
+                let area = area.read(cx);
+                let mut listed = Vec::new();
+                for placement in PLACEMENTS {
+                    let Some(tree) = area.layout(placement) else {
+                        continue;
+                    };
+                    // Walked node by node rather than through `tree.panels()`,
+                    // because where a panel sits is half of what a script asks
+                    // this for: which container holds it, where in that
+                    // container it is, and whether it is the one on screen.
+                    tree.root().walk(&mut |node| {
+                        let (panels, active_ix) = match node.kind() {
+                            gpui_base::dock::PaneRef::Tabs { panels, active_ix } => (panels.to_vec(), Some(active_ix)),
+                            gpui_base::dock::PaneRef::Split { .. } => return,
                         };
-                        // Walked node by node rather than through `tree.panels()`,
-                        // because where a panel sits is half of what a script asks
-                        // this for: which container holds it, where in that
-                        // container it is, and whether it is the one on screen.
-                        tree.root().walk(&mut |node| {
-                            let (panels, active_ix) = match node.kind() {
-                                gpui_base::dock::PaneRef::Tabs { panels, active_ix } => {
-                                    (panels.to_vec(), Some(active_ix))
-                                }
-                                gpui_base::dock::PaneRef::Split { .. } => return,
+                        for (index, id) in panels.into_iter().enumerate() {
+                            let Some(panel) = area.panel(id) else {
+                                continue;
                             };
-                            for (index, id) in panels.into_iter().enumerate() {
-                                let Some(panel) = area.panel(id) else {
-                                    continue;
-                                };
-                                listed.push(json!({
-                                    "id": id.as_u64(),
-                                    "name": panel.panel_name(cx),
-                                    "placement": placement_word(placement),
-                                    "node": node.id().as_u64(),
-                                    "index": index,
-                                    "active": active_ix == Some(index),
-                                    "visible": panel.visible(cx),
-                                    "closable": panel.closable(cx),
-                                    "zoomable": panel.zoomable(cx),
-                                }));
-                            }
-                        });
-                    }
-                    Json::Array(listed)
-                })
-                .ok_or_else(|| needs_call(&ctx, "panels()"))?;
-                Ok(listed.to_string())
-            },
-        ),
+                            listed.push(json!({
+                                "id": id.as_u64(),
+                                "name": panel.panel_name(cx),
+                                "placement": placement_word(placement),
+                                "node": node.id().as_u64(),
+                                "index": index,
+                                "active": active_ix == Some(index),
+                                "visible": panel.visible(cx),
+                                "closable": panel.closable(cx),
+                                "zoomable": panel.zoomable(cx),
+                            }));
+                        }
+                    });
+                }
+                Json::Array(listed)
+            })
+            .ok_or_else(|| needs_call(&ctx, "panels()"))?;
+            Ok(listed.to_string())
+        }),
     )?;
 
     let dump = runtime.clone();
     globals.set(
         "__dock_dump",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<String> {
-                let area = area_of(&ctx, &dump, dock)?;
-                let state = scope::with_current_app(|cx| area.read(cx).dump(cx))
-                    .ok_or_else(|| needs_call(&ctx, "dump()"))?;
-                serde_json::to_string(&state).map_err(|error| {
-                    Exception::throw_type(&ctx, &format!("this layout has no JSON form: {error}"))
-                })
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<String> {
+            let area = area_of(&ctx, &dump, dock)?;
+            let state =
+                scope::with_current_app(|cx| area.read(cx).dump(cx)).ok_or_else(|| needs_call(&ctx, "dump()"))?;
+            serde_json::to_string(&state)
+                .map_err(|error| Exception::throw_type(&ctx, &format!("this layout has no JSON form: {error}")))
+        }),
     )?;
 
     // The one deferred operation in this module. `load` rebuilds every panel
@@ -258,23 +208,18 @@ pub fn install(
     let load = runtime.clone();
     globals.set(
         "__dock_load",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle, state: JsonArgument| -> JsResult<()> {
-                refuse_in_render(&ctx, "load(state)")?;
-                let runtime = alive(&ctx, &load)?;
-                let live = { runtime.entities().dock(dock).is_some() };
-                if !live {
-                    return Err(released(&ctx));
-                }
-                let state = serde_json::from_value(state.0).map_err(|error| {
-                    Exception::throw_type(
-                        &ctx,
-                        &format!("this is not a layout written by dump(): {error}"),
-                    )
-                })?;
-                runtime.queue_dock_edit(&ctx, dock, DockEdit::Load(Box::new(state)), "load(state)")
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, state: JsonArgument| -> JsResult<()> {
+            refuse_in_render(&ctx, "load(state)")?;
+            let runtime = alive(&ctx, &load)?;
+            let live = { runtime.entities().dock(dock).is_some() };
+            if !live {
+                return Err(released(&ctx));
+            }
+            let state = serde_json::from_value(state.0).map_err(|error| {
+                Exception::throw_type(&ctx, &format!("this is not a layout written by dump(): {error}"))
+            })?;
+            runtime.queue_dock_edit(&ctx, dock, DockEdit::Load(Box::new(state)), "load(state)")
+        }),
     )?;
 
     // The dock-by-dock properties. One entry point per verb rather than one
@@ -283,117 +228,91 @@ pub fn install(
     let is_open = runtime.clone();
     globals.set(
         "__dock_is_open",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<bool> {
-                let area = area_of(&ctx, &is_open, dock)?;
-                let placement = placement_of(&ctx, &placement)?;
-                scope::with_current_app(|cx| area.read(cx).is_dock_open(placement))
-                    .ok_or_else(|| needs_call(&ctx, "is_dock_open(placement)"))
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<bool> {
+            let area = area_of(&ctx, &is_open, dock)?;
+            let placement = placement_of(&ctx, &placement)?;
+            scope::with_current_app(|cx| area.read(cx).is_dock_open(placement))
+                .ok_or_else(|| needs_call(&ctx, "is_dock_open(placement)"))
+        }),
     )?;
 
     let has_dock = runtime.clone();
     globals.set(
         "__dock_has",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<bool> {
-                let area = area_of(&ctx, &has_dock, dock)?;
-                let placement = placement_of(&ctx, &placement)?;
-                scope::with_current_app(|cx| area.read(cx).has_dock(placement))
-                    .ok_or_else(|| needs_call(&ctx, "has_dock(placement)"))
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<bool> {
+            let area = area_of(&ctx, &has_dock, dock)?;
+            let placement = placement_of(&ctx, &placement)?;
+            scope::with_current_app(|cx| area.read(cx).has_dock(placement))
+                .ok_or_else(|| needs_call(&ctx, "has_dock(placement)"))
+        }),
     )?;
 
     let toggle = runtime.clone();
     globals.set(
         "__dock_toggle",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<()> {
-                refuse_in_render(&ctx, "toggle_dock(placement)")?;
-                let area = area_of(&ctx, &toggle, dock)?;
-                let placement = placement_of(&ctx, &placement)?;
-                scope::with_current(|window, cx| {
-                    area.update(cx, |area, cx| area.toggle_dock(placement, window, cx));
-                })
-                .ok_or_else(|| needs_call(&ctx, "toggle_dock(placement)"))
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<()> {
+            refuse_in_render(&ctx, "toggle_dock(placement)")?;
+            let area = area_of(&ctx, &toggle, dock)?;
+            let placement = placement_of(&ctx, &placement)?;
+            scope::with_current(|window, cx| {
+                area.update(cx, |area, cx| area.toggle_dock(placement, window, cx));
+            })
+            .ok_or_else(|| needs_call(&ctx, "toggle_dock(placement)"))
+        }),
     )?;
 
     let remove_dock = runtime.clone();
     globals.set(
         "__dock_remove",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<()> {
-                refuse_in_render(&ctx, "remove_dock(placement)")?;
-                let area = area_of(&ctx, &remove_dock, dock)?;
-                let placement = placement_of(&ctx, &placement)?;
-                scope::with_current(|window, cx| {
-                    area.update(cx, |area, cx| area.remove_dock(placement, window, cx));
-                })
-                .ok_or_else(|| needs_call(&ctx, "remove_dock(placement)"))
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<()> {
+            refuse_in_render(&ctx, "remove_dock(placement)")?;
+            let area = area_of(&ctx, &remove_dock, dock)?;
+            let placement = placement_of(&ctx, &placement)?;
+            scope::with_current(|window, cx| {
+                area.update(cx, |area, cx| area.remove_dock(placement, window, cx));
+            })
+            .ok_or_else(|| needs_call(&ctx, "remove_dock(placement)"))
+        }),
     )?;
 
     let dock_size = runtime.clone();
     globals.set(
         "__dock_size",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<Option<f32>> {
-                let area = area_of(&ctx, &dock_size, dock)?;
-                let placement = placement_of(&ctx, &placement)?;
-                scope::with_current_app(|cx| area.read(cx).dock_size(placement).map(f32::from))
-                    .ok_or_else(|| needs_call(&ctx, "dock_size(placement)"))
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, placement: String| -> JsResult<Option<f32>> {
+            let area = area_of(&ctx, &dock_size, dock)?;
+            let placement = placement_of(&ctx, &placement)?;
+            scope::with_current_app(|cx| area.read(cx).dock_size(placement).map(f32::from))
+                .ok_or_else(|| needs_call(&ctx, "dock_size(placement)"))
+        }),
     )?;
 
     let set_dock_size = runtime.clone();
     globals.set(
         "__dock_set_size",
-        Func::from(
-            move |ctx: Ctx<'_>,
-                  dock: EntityHandle,
-                  placement: String,
-                  value: f32|
-                  -> JsResult<()> {
-                refuse_in_render(&ctx, "set_dock_size(placement, size)")?;
-                finite_non_negative(&ctx, value, "set_dock_size(placement, size)")?;
-                let area = area_of(&ctx, &set_dock_size, dock)?;
-                let placement = placement_of(&ctx, &placement)?;
-                scope::with_current(|window, cx| {
-                    area.update(cx, |area, cx| {
-                        area.set_dock_size(placement, px(value), window, cx)
-                    });
-                })
-                .ok_or_else(|| needs_call(&ctx, "set_dock_size(placement, size)"))
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, placement: String, value: f32| -> JsResult<()> {
+            refuse_in_render(&ctx, "set_dock_size(placement, size)")?;
+            finite_non_negative(&ctx, value, "set_dock_size(placement, size)")?;
+            let area = area_of(&ctx, &set_dock_size, dock)?;
+            let placement = placement_of(&ctx, &placement)?;
+            scope::with_current(|window, cx| {
+                area.update(cx, |area, cx| area.set_dock_size(placement, px(value), window, cx));
+            })
+            .ok_or_else(|| needs_call(&ctx, "set_dock_size(placement, size)"))
+        }),
     )?;
 
     let collapsible = runtime.clone();
     globals.set(
         "__dock_set_collapsible",
-        Func::from(
-            move |ctx: Ctx<'_>,
-                  dock: EntityHandle,
-                  placement: String,
-                  value: bool|
-                  -> JsResult<()> {
-                refuse_in_render(&ctx, "set_dock_collapsible(placement, collapsible)")?;
-                let area = area_of(&ctx, &collapsible, dock)?;
-                let placement = placement_of(&ctx, &placement)?;
-                scope::with_current(|window, cx| {
-                    area.update(cx, |area, cx| {
-                        area.set_dock_collapsible(placement, value, window, cx)
-                    });
-                })
-                .ok_or_else(|| needs_call(&ctx, "set_dock_collapsible(placement, collapsible)"))
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, placement: String, value: bool| -> JsResult<()> {
+            refuse_in_render(&ctx, "set_dock_collapsible(placement, collapsible)")?;
+            let area = area_of(&ctx, &collapsible, dock)?;
+            let placement = placement_of(&ctx, &placement)?;
+            scope::with_current(|window, cx| {
+                area.update(cx, |area, cx| area.set_dock_collapsible(placement, value, window, cx));
+            })
+            .ok_or_else(|| needs_call(&ctx, "set_dock_collapsible(placement, collapsible)"))
+        }),
     )?;
 
     let locked = runtime.clone();
@@ -401,24 +320,21 @@ pub fn install(
         "__dock_is_locked",
         Func::from(move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<bool> {
             let area = area_of(&ctx, &locked, dock)?;
-            scope::with_current_app(|cx| area.read(cx).is_locked())
-                .ok_or_else(|| needs_call(&ctx, "is_locked()"))
+            scope::with_current_app(|cx| area.read(cx).is_locked()).ok_or_else(|| needs_call(&ctx, "is_locked()"))
         }),
     )?;
 
     let set_locked = runtime.clone();
     globals.set(
         "__dock_set_locked",
-        Func::from(
-            move |ctx: Ctx<'_>, dock: EntityHandle, value: bool| -> JsResult<()> {
-                refuse_in_render(&ctx, "set_locked(locked)")?;
-                let area = area_of(&ctx, &set_locked, dock)?;
-                scope::with_current(|window, cx| {
-                    area.update(cx, |area, cx| area.set_locked(value, window, cx));
-                })
-                .ok_or_else(|| needs_call(&ctx, "set_locked(locked)"))
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, dock: EntityHandle, value: bool| -> JsResult<()> {
+            refuse_in_render(&ctx, "set_locked(locked)")?;
+            let area = area_of(&ctx, &set_locked, dock)?;
+            scope::with_current(|window, cx| {
+                area.update(cx, |area, cx| area.set_locked(value, window, cx));
+            })
+            .ok_or_else(|| needs_call(&ctx, "set_locked(locked)"))
+        }),
     )?;
 
     let zoomed = runtime.clone();
@@ -426,8 +342,7 @@ pub fn install(
         "__dock_is_zoomed",
         Func::from(move |ctx: Ctx<'_>, dock: EntityHandle| -> JsResult<bool> {
             let area = area_of(&ctx, &zoomed, dock)?;
-            scope::with_current_app(|cx| area.read(cx).is_zoomed())
-                .ok_or_else(|| needs_call(&ctx, "is_zoomed()"))
+            scope::with_current_app(|cx| area.read(cx).is_zoomed()).ok_or_else(|| needs_call(&ctx, "is_zoomed()"))
         }),
     )?;
 
@@ -452,22 +367,18 @@ pub fn install(
                   dock: EntityHandle,
                   name: String,
                   handler: super::entity_api::Handler|
-                  -> JsResult<bool> {
-                subscribe_dock(&ctx, &subscribe, dock, &name, handler)
-            },
+                  -> JsResult<bool> { subscribe_dock(&ctx, &subscribe, dock, &name, handler) },
         ),
     )?;
 
     let register = runtime.clone();
     globals.set(
         "__dock_register_panel",
-        Func::from(
-            move |ctx: Ctx<'_>, name: String, class: PanelClass| -> JsResult<String> {
-                let runtime = alive(&ctx, &register)?;
-                let view_type = ViewType::from_panel_class(class.0);
-                runtime.register_panel_class(&ctx, &name, view_type)
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, name: String, class: PanelClass| -> JsResult<String> {
+            let runtime = alive(&ctx, &register)?;
+            let view_type = ViewType::from_panel_class(class.0);
+            runtime.register_panel_class(&ctx, &name, view_type)
+        }),
     )?;
 
     install_elements(&globals, runtime.clone())?;
@@ -476,9 +387,7 @@ pub fn install(
     globals.set(
         "__dock_release",
         Func::from(move |handle: EntityHandle| {
-            discard
-                .upgrade()
-                .is_some_and(|runtime| runtime.entities().release(handle))
+            discard.upgrade().is_some_and(|runtime| runtime.entities().release(handle))
         }),
     )?;
 
@@ -486,12 +395,8 @@ pub fn install(
 }
 
 /// Every region a panel can live in, in the order `panels()` reports them.
-const PLACEMENTS: [DockPlacement; 4] = [
-    DockPlacement::Center,
-    DockPlacement::Left,
-    DockPlacement::Right,
-    DockPlacement::Bottom,
-];
+const PLACEMENTS: [DockPlacement; 4] =
+    [DockPlacement::Center, DockPlacement::Left, DockPlacement::Right, DockPlacement::Bottom];
 
 fn placement_word(placement: DockPlacement) -> &'static str {
     match placement {
@@ -517,15 +422,12 @@ pub(in crate::engine) struct PanelOptions {
 
 impl<'js> rquickjs::FromJs<'js> for PanelOptions {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
-        let object = value.as_object().ok_or_else(|| {
-            Exception::throw_type(ctx, "add_panel(view, options) expects an options object")
-        })?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| Exception::throw_type(ctx, "add_panel(view, options) expects an options object"))?;
         let name = object.get::<_, String>("name")?;
         if name.is_empty() {
-            return Err(Exception::throw_type(
-                ctx,
-                "add_panel(view, options) expects a non-empty name",
-            ));
+            return Err(Exception::throw_type(ctx, "add_panel(view, options) expects a non-empty name"));
         }
         let size = object.get::<_, Option<f32>>("size")?;
         if let Some(size) = size {
@@ -533,9 +435,7 @@ impl<'js> rquickjs::FromJs<'js> for PanelOptions {
         }
         Ok(Self {
             name,
-            placement: object
-                .get::<_, Option<String>>("placement")?
-                .unwrap_or_else(|| "center".to_owned()),
+            placement: object.get::<_, Option<String>>("placement")?.unwrap_or_else(|| "center".to_owned()),
             size,
             closable: object.get::<_, Option<bool>>("closable")?.unwrap_or(true),
             zoomable: object.get::<_, Option<bool>>("zoomable")?.unwrap_or(true),
@@ -613,11 +513,7 @@ struct ChromeSpec {
 
 impl ScriptChrome {
     fn new(runtime: std::rc::Weak<ShellRuntime>) -> Self {
-        Self {
-            runtime,
-            slots: Rc::new(crate::dock::DockChromeSlots::default()),
-            cache: RefCell::new(HashMap::new()),
-        }
+        Self { runtime, slots: Rc::new(crate::dock::DockChromeSlots::default()), cache: RefCell::new(HashMap::new()) }
     }
 
     fn slots(&self) -> Rc<crate::dock::DockChromeSlots> {
@@ -642,11 +538,8 @@ impl ScriptChrome {
     ) -> Option<AnyElement> {
         let handler = handler?;
         let runtime = self.runtime.upgrade()?;
-        let stale = self
-            .cache
-            .borrow()
-            .get(&key)
-            .is_none_or(|cached| cached.callback != handler || cached.payload != payload);
+        let stale =
+            self.cache.borrow().get(&key).is_none_or(|cached| cached.callback != handler || cached.payload != payload);
         if stale {
             let (arena, root) = runtime.describe_dock_chrome(handler, &payload, window, cx)?;
             let mut cache = self.cache.borrow_mut();
@@ -657,15 +550,7 @@ impl ScriptChrome {
             if cache.len() >= MAX_CHROME_CACHE_ENTRIES && !cache.contains_key(&key) {
                 cache.clear();
             }
-            cache.insert(
-                key,
-                ChromeSpec {
-                    callback: handler,
-                    payload,
-                    arena,
-                    root,
-                },
-            );
+            cache.insert(key, ChromeSpec { callback: handler, payload, arena, root });
         }
 
         // Taken out for the length of the materialization rather than borrowed
@@ -673,9 +558,8 @@ impl ScriptChrome {
         // `cx`, and a borrow held over that is a panic waiting for the first
         // description that draws a dock inside a dock.
         let spec = self.cache.borrow_mut().remove(&key)?;
-        let element = spec.root.map(|root| {
-            crate::materialize::materialize_subtree(&runtime, &spec.arena, root, window, cx)
-        });
+        let element =
+            spec.root.map(|root| crate::materialize::materialize_subtree(&runtime, &spec.arena, root, window, cx));
         self.cache.borrow_mut().insert(key, spec);
         element
     }
@@ -685,48 +569,20 @@ impl DockChrome for ScriptChrome {
     fn tab_bar(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> AnyElement {
         let hooks = self.slots.get();
         let payload = tab_group_data(group, cx);
-        self.draw(
-            ChromeSlotKey::TabBar(group.node().as_u64()),
-            hooks.tab_bar,
-            payload,
-            window,
-            cx,
-        )
-        .unwrap_or_else(|| Empty.into_any_element())
+        self.draw(ChromeSlotKey::TabBar(group.node().as_u64()), hooks.tab_bar, payload, window, cx)
+            .unwrap_or_else(|| Empty.into_any_element())
     }
 
-    fn empty_group(
-        &self,
-        group: &TabGroupContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
+    fn empty_group(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let hooks = self.slots.get();
         let payload = tab_group_data(group, cx);
-        self.draw(
-            ChromeSlotKey::EmptyGroup(group.node().as_u64()),
-            hooks.empty_group,
-            payload,
-            window,
-            cx,
-        )
+        self.draw(ChromeSlotKey::EmptyGroup(group.node().as_u64()), hooks.empty_group, payload, window, cx)
     }
 
-    fn drop_indicator(
-        &self,
-        indicator: DropIndicator,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
+    fn drop_indicator(&self, indicator: DropIndicator, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let hooks = self.slots.get();
         let payload = drop_indicator_data(&indicator);
-        self.draw(
-            ChromeSlotKey::DropIndicator,
-            hooks.drop_indicator,
-            payload,
-            window,
-            cx,
-        )
+        self.draw(ChromeSlotKey::DropIndicator, hooks.drop_indicator, payload, window, cx)
     }
 
     /// The one hook that is handed an element rather than only state.
@@ -736,26 +592,14 @@ impl DockChrome for ScriptChrome {
     /// takes it. A chrome that never placed it is not a chrome that wanted the
     /// content gone — it is one that forgot — so whatever is left over is drawn
     /// after what the script returned.
-    fn dock(
-        &self,
-        dock: &DockContext,
-        content: AnyElement,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    fn dock(&self, dock: &DockContext, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
         let hooks = self.slots.get();
         let Some(handler) = hooks.dock else {
             return content;
         };
         let payload = dock_data(dock);
         let slot = crate::dock::ContentSlot::install(content);
-        let drawn = self.draw(
-            ChromeSlotKey::Dock(dock.placement()),
-            Some(handler),
-            payload,
-            window,
-            cx,
-        );
+        let drawn = self.draw(ChromeSlotKey::Dock(dock.placement()), Some(handler), payload, window, cx);
         let unplaced = slot.unplaced();
         drop(slot);
 
@@ -766,11 +610,7 @@ impl DockChrome for ScriptChrome {
                     "a dock's chrome handler drew no dock_content(), so the dock's own panels \
                      are drawn after it; place dock_content() where they belong"
                 );
-                div()
-                    .size_full()
-                    .child(drawn)
-                    .child(content)
-                    .into_any_element()
+                div().size_full().child(drawn).child(content).into_any_element()
             }
             (None, Some(content)) => content,
             (None, None) => Empty.into_any_element(),
@@ -806,12 +646,7 @@ impl ScriptPanelClass {
         view_type: ViewType,
         policy: Rc<crate::policy::Policy>,
     ) -> Self {
-        Self {
-            runtime,
-            view_type: RefCell::new(Some(view_type)),
-            policy,
-            built: RefCell::new(HashMap::new()),
-        }
+        Self { runtime, view_type: RefCell::new(Some(view_type)), policy, built: RefCell::new(HashMap::new()) }
     }
 
     /// Releases the class this rebuilds panels from.
@@ -851,13 +686,7 @@ impl PanelScript for ScriptPanelClass {
         runtime.call_panel_serialize(&object)
     }
 
-    fn deserialize(
-        &self,
-        view: &Entity<ScriptView>,
-        data: &Json,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn deserialize(&self, view: &Entity<ScriptView>, data: &Json, window: &mut Window, cx: &mut App) {
         let Some(runtime) = self.runtime.upgrade() else {
             return;
         };
@@ -881,15 +710,9 @@ fn install_elements(globals: &Object<'_>, runtime: std::rc::Weak<ShellRuntime>) 
             let runtime = alive(&ctx, &area)?;
             let live = { runtime.entities().dock(handle).is_some() };
             if !live {
-                return Err(Exception::throw_type(
-                    &ctx,
-                    "this dock area has been released and can no longer be drawn",
-                ));
+                return Err(Exception::throw_type(&ctx, "this dock area has been released and can no longer be drawn"));
             }
-            runtime
-                .arena_mut()
-                .push_dock_area(handle)
-                .map_err(|error| Exception::throw_type(&ctx, &error.to_string()))
+            runtime.arena_mut().push_dock_area(handle).map_err(|error| Exception::throw_type(&ctx, &error.to_string()))
         }),
     )?;
 
@@ -926,16 +749,14 @@ fn subscribe_dock(
     let saved = handler.0;
     let dispatcher = std::rc::Rc::downgrade(&runtime);
     let subscribed = scope::with_current(|window, cx| {
-        runtime
-            .entities()
-            .subscribe_dock(dock, window, cx, move |event, window, cx| {
-                if !matches!(event, DockEvent::LayoutChanged) {
-                    return;
-                }
-                if let Some(runtime) = dispatcher.upgrade() {
-                    runtime.dispatch_dock_event(&saved, &owner, window, cx);
-                }
-            })
+        runtime.entities().subscribe_dock(dock, window, cx, move |event, window, cx| {
+            if !matches!(event, DockEvent::LayoutChanged) {
+                return;
+            }
+            if let Some(runtime) = dispatcher.upgrade() {
+                runtime.dispatch_dock_event(&saved, &owner, window, cx);
+            }
+        })
     })
     .ok_or_else(|| needs_call(ctx, "on(\"layout_changed\", handler)"))?;
 
@@ -973,31 +794,20 @@ fn area_of(
 }
 
 fn alive(ctx: &Ctx<'_>, runtime: &std::rc::Weak<ShellRuntime>) -> JsResult<Rc<ShellRuntime>> {
-    runtime
-        .upgrade()
-        .ok_or_else(|| Exception::throw_type(ctx, "the shell runtime is no longer available"))
+    runtime.upgrade().ok_or_else(|| Exception::throw_type(ctx, "the shell runtime is no longer available"))
 }
 
 fn released(ctx: &Ctx<'_>) -> rquickjs::Error {
-    Exception::throw_type(
-        ctx,
-        "this dock area has been released; a handle cannot be used after release()",
-    )
+    Exception::throw_type(ctx, "this dock area has been released; a handle cannot be used after release()")
 }
 
 fn needs_call(ctx: &Ctx<'_>, api: &str) -> rquickjs::Error {
-    Exception::throw_type(
-        ctx,
-        &format!("{api} needs a live host call; call it from init() or an event handler"),
-    )
+    Exception::throw_type(ctx, &format!("{api} needs a live host call; call it from init() or an event handler"))
 }
 
 fn finite_number(ctx: &Ctx<'_>, value: f32, api: &str) -> JsResult<()> {
     if !value.is_finite() {
-        return Err(Exception::throw_type(
-            ctx,
-            &format!("{api} expects a finite number"),
-        ));
+        return Err(Exception::throw_type(ctx, &format!("{api} expects a finite number")));
     }
     Ok(())
 }
@@ -1005,21 +815,14 @@ fn finite_number(ctx: &Ctx<'_>, value: f32, api: &str) -> JsResult<()> {
 fn finite_non_negative(ctx: &Ctx<'_>, value: f32, api: &str) -> JsResult<()> {
     finite_number(ctx, value, api)?;
     if value < 0.0 {
-        return Err(Exception::throw_range(
-            ctx,
-            &format!("{api} expects a non-negative number"),
-        ));
+        return Err(Exception::throw_range(ctx, &format!("{api} expects a non-negative number")));
     }
     Ok(())
 }
 
 fn non_negative_integer(ctx: &Ctx<'_>, value: f64, api: &str) -> JsResult<u64> {
-    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > 9_007_199_254_740_991.0
-    {
-        return Err(Exception::throw_type(
-            ctx,
-            &format!("{api} expects a whole, non-negative safe integer"),
-        ));
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > 9_007_199_254_740_991.0 {
+        return Err(Exception::throw_type(ctx, &format!("{api} expects a whole, non-negative safe integer")));
     }
     Ok(value as u64)
 }
@@ -1032,10 +835,7 @@ fn non_negative_integer(ctx: &Ctx<'_>, value: f64, api: &str) -> JsResult<u64> {
 /// Layout is refused during a chrome callback for the same reason twice over:
 /// that runs inside GPUI's layout pass, on the frame being laid out.
 fn refuse_in_render(ctx: &Ctx<'_>, api: &str) -> JsResult<()> {
-    if matches!(
-        scope::current_phase(),
-        Some(ScopePhase::Render | ScopePhase::Layout)
-    ) {
+    if matches!(scope::current_phase(), Some(ScopePhase::Render | ScopePhase::Layout)) {
         return Err(Exception::throw_type(
             ctx,
             &format!(
@@ -1104,14 +904,10 @@ pub(super) fn apply_edit(
     };
 
     match edit {
-        DockEdit::Load(state) => area
-            .update(cx, |area, cx| area.load(*state, window, cx))
-            .map_err(|error| anyhow::anyhow!("{error}")),
-        DockEdit::AddPanel {
-            view,
-            name,
-            options,
-        } => {
+        DockEdit::Load(state) => {
+            area.update(cx, |area, cx| area.load(*state, window, cx)).map_err(|error| anyhow::anyhow!("{error}"))
+        }
+        DockEdit::AddPanel { view, name, options } => {
             let handle = runtime.nested_view_for_token(view).ok_or_else(|| {
                 anyhow::anyhow!(
                     "add_panel(view, options) was given a view that was released before the \
@@ -1124,9 +920,8 @@ pub(super) fn apply_edit(
                      been released"
                 )
             })?;
-            let placement = dock_placement(&options.placement).ok_or_else(|| {
-                anyhow::anyhow!("`{}` is not a dock placement", options.placement)
-            })?;
+            let placement = dock_placement(&options.placement)
+                .ok_or_else(|| anyhow::anyhow!("`{}` is not a dock placement", options.placement))?;
             let script = runtime.panel_script(&name);
             let panel = cx.new(|cx| {
                 let mut panel = ScriptPanel::new(&name, body, cx)
@@ -1138,9 +933,7 @@ pub(super) fn apply_edit(
                 }
                 panel
             });
-            area.update(cx, |area, cx| {
-                area.add_panel(panel, placement, options.size.map(px), window, cx)
-            });
+            area.update(cx, |area, cx| area.add_panel(panel, placement, options.size.map(px), window, cx));
             Ok(())
         }
         DockEdit::RemovePanel(panel) => {

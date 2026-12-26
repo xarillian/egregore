@@ -130,11 +130,7 @@ impl Storage {
     /// The store behind `sessionStorage`: it starts empty, never reads a file
     /// and never writes one, so it is gone with the process.
     pub fn in_memory() -> Self {
-        Self {
-            values: Some(serde_json::Map::new()),
-            persisted: false,
-            ..Self::new(PathBuf::new())
-        }
+        Self { values: Some(serde_json::Map::new()), persisted: false, ..Self::new(PathBuf::new()) }
     }
 
     /// Loads on first use. A missing file is an empty store — a first run is
@@ -161,9 +157,8 @@ impl Storage {
     }
 
     pub fn set(&mut self, key: String, value: Json) -> Result<(), String> {
-        let value_size = serde_json::to_vec(&value)
-            .map_err(|error| format!("cannot encode store value `{key}`: {error}"))?
-            .len();
+        let value_size =
+            serde_json::to_vec(&value).map_err(|error| format!("cannot encode store value `{key}`: {error}"))?.len();
         if value_size > MAX_STORE_VALUE_BYTES {
             return Err(format!(
                 "store value `{key}` is {value_size} bytes, over the \
@@ -198,10 +193,8 @@ impl Storage {
         match std::fs::File::open(&self.path) {
             Ok(mut file) => {
                 use std::io::Read as _;
-                let size = file
-                    .metadata()
-                    .map_err(|error| format!("cannot read `{}`: {error}", self.path.display()))?
-                    .len();
+                let size =
+                    file.metadata().map_err(|error| format!("cannot read `{}`: {error}", self.path.display()))?.len();
                 if size > MAX_STORE_BYTES {
                     return Err(store_too_large(&self.path, size));
                 }
@@ -213,18 +206,12 @@ impl Storage {
                 if bytes.len() as u64 > MAX_STORE_BYTES {
                     return Err(store_too_large(&self.path, bytes.len() as u64));
                 }
-                let values = serde_json::from_slice(&bytes).map_err(|error| {
-                    format!(
-                        "`{}` is not a valid store file: {error}",
-                        self.path.display()
-                    )
-                })?;
+                let values = serde_json::from_slice(&bytes)
+                    .map_err(|error| format!("`{}` is not a valid store file: {error}", self.path.display()))?;
                 validate_values(&values)?;
                 Ok(values)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(serde_json::Map::new())
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
             Err(error) => Err(format!("cannot read `{}`: {error}", self.path.display())),
         }
     }
@@ -242,11 +229,7 @@ impl Storage {
         match self.encode() {
             Ok(Some(body)) => {
                 self.in_flight = Some(revision);
-                Some(PendingWrite {
-                    revision,
-                    path: self.path.clone(),
-                    body,
-                })
+                Some(PendingWrite { revision, path: self.path.clone(), body })
             }
             // Nothing has been read or written, so there is nothing to land.
             // Marking it written stops a flush from waiting for a write that
@@ -321,9 +304,7 @@ impl Storage {
             return Ok(Some(settle));
         }
         if self.waiting.len() == MAX_FLUSH_WAITERS {
-            return Err(format!(
-                "localStorage.flush() exceeded the {MAX_FLUSH_WAITERS} pending-waiter limit"
-            ));
+            return Err(format!("localStorage.flush() exceeded the {MAX_FLUSH_WAITERS} pending-waiter limit"));
         }
         if self.in_flight.is_none() && self.failed == Some(self.revision) {
             self.failed = None;
@@ -334,9 +315,7 @@ impl Storage {
 
     pub fn ensure_waiter_capacity(&self) -> Result<(), String> {
         if self.is_dirty() && self.waiting.len() == MAX_FLUSH_WAITERS {
-            return Err(format!(
-                "localStorage.flush() exceeded the {MAX_FLUSH_WAITERS} pending-waiter limit"
-            ));
+            return Err(format!("localStorage.flush() exceeded the {MAX_FLUSH_WAITERS} pending-waiter limit"));
         }
         Ok(())
     }
@@ -361,9 +340,7 @@ impl Storage {
             return Ok(None);
         };
         validate_values(values)?;
-        serde_json::to_vec_pretty(values)
-            .map(Some)
-            .map_err(|error| format!("cannot encode the store: {error}"))
+        serde_json::to_vec_pretty(values).map(Some).map_err(|error| format!("cannot encode the store: {error}"))
     }
 }
 
@@ -372,9 +349,8 @@ fn validate_values(values: &serde_json::Map<String, Json>) -> Result<(), String>
         return Err(format!("store exceeded the {MAX_STORE_KEYS}-key limit"));
     }
     for (key, value) in values {
-        let size = serde_json::to_vec(value)
-            .map_err(|error| format!("cannot encode store value `{key}`: {error}"))?
-            .len();
+        let size =
+            serde_json::to_vec(value).map_err(|error| format!("cannot encode store value `{key}`: {error}"))?.len();
         if size > MAX_STORE_VALUE_BYTES {
             return Err(format!(
                 "store value `{key}` is {size} bytes, over the \
@@ -384,22 +360,16 @@ fn validate_values(values: &serde_json::Map<String, Json>) -> Result<(), String>
     }
     // Persistence uses pretty JSON, so enforce the limit against the bytes
     // that will actually be written rather than a smaller compact estimate.
-    let size = serde_json::to_vec_pretty(values)
-        .map_err(|error| format!("cannot encode the store: {error}"))?
-        .len() as u64;
+    let size =
+        serde_json::to_vec_pretty(values).map_err(|error| format!("cannot encode the store: {error}"))?.len() as u64;
     if size > MAX_STORE_BYTES {
-        return Err(format!(
-            "store is {size} bytes, over the {MAX_STORE_BYTES}-byte limit"
-        ));
+        return Err(format!("store is {size} bytes, over the {MAX_STORE_BYTES}-byte limit"));
     }
     Ok(())
 }
 
 fn store_too_large(path: &Path, size: u64) -> String {
-    format!(
-        "store `{}` is {size} bytes, over the {MAX_STORE_BYTES}-byte limit",
-        path.display()
-    )
+    format!("store `{}` is {size} bytes, over the {MAX_STORE_BYTES}-byte limit", path.display())
 }
 
 /// Writes to a temporary file and renames it over the target, so a crash
@@ -409,8 +379,7 @@ fn store_too_large(path: &Path, size: u64) -> String {
 /// where the store itself — which never leaves the main thread — cannot go.
 pub fn persist(path: &Path, body: Vec<u8>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("cannot create `{}`: {error}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|error| format!("cannot create `{}`: {error}", parent.display()))?;
     }
 
     let temporary = temporary_path(path);
@@ -418,8 +387,7 @@ pub fn persist(path: &Path, body: Vec<u8>) -> Result<(), String> {
     let result = write_private(&temporary, &body)
         .map_err(|error| format!("cannot write `{}`: {error}", temporary.display()))
         .and_then(|()| {
-            replace_file(&temporary, path)
-                .map_err(|error| format!("cannot write `{}`: {error}", path.display()))
+            replace_file(&temporary, path).map_err(|error| format!("cannot write `{}`: {error}", path.display()))
         })
         .and_then(|()| sync_parent(path));
     if result.is_err() {
@@ -433,11 +401,7 @@ fn temporary_path(path: &Path) -> PathBuf {
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(format!(
-        ".tmp.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    temporary.push(format!(".tmp.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     PathBuf::from(temporary)
 }
 
@@ -463,22 +427,12 @@ fn replace_file(temporary: &Path, path: &Path) -> std::io::Result<()> {
 fn replace_file(temporary: &Path, path: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows::{
-        Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        },
+        Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
         core::PCWSTR,
     };
 
-    let temporary = temporary
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let path = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
+    let temporary = temporary.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
+    let path = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
 
     unsafe {
         MoveFileExW(
@@ -498,11 +452,7 @@ fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
         os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     };
 
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     file.write_all(body)?;
     file.sync_all()
@@ -536,17 +486,12 @@ mod tests {
     fn persisted_store_is_private_to_its_owner() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let directory =
-            std::env::temp_dir().join(format!("gpui-shell-private-store-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("gpui-shell-private-store-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("test directory");
         let path = directory.join("store.json");
         persist(&path, br#"{"token":"secret"}"#.to_vec()).expect("persist private store");
 
-        let mode = std::fs::metadata(&path)
-            .expect("store metadata")
-            .permissions()
-            .mode()
-            & 0o777;
+        let mode = std::fs::metadata(&path).expect("store metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "store files may contain OAuth tokens");
 
         let _ = std::fs::remove_dir_all(directory);
@@ -554,18 +499,14 @@ mod tests {
 
     #[test]
     fn persist_replaces_an_existing_store() {
-        let directory =
-            std::env::temp_dir().join(format!("gpui-shell-replace-store-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("gpui-shell-replace-store-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("test directory");
         let path = directory.join("store.json");
 
         persist(&path, br#"{"revision":1}"#.to_vec()).expect("first persist");
         persist(&path, br#"{"revision":2}"#.to_vec()).expect("replacement persist");
 
-        assert_eq!(
-            std::fs::read(&path).expect("persisted store"),
-            br#"{"revision":2}"#
-        );
+        assert_eq!(std::fs::read(&path).expect("persisted store"), br#"{"revision":2}"#);
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -592,15 +533,10 @@ mod tests {
 
         // The user changes something else before the disk has answered.
         store.touch();
-        assert!(
-            store.begin_write().is_none(),
-            "a second write must not run beside the first"
-        );
+        assert!(store.begin_write().is_none(), "a second write must not run beside the first");
 
         assert!(store.finish_write(1, Ok(())).is_empty());
-        let second = store
-            .begin_write()
-            .expect("the change made during the write");
+        let second = store.begin_write().expect("the change made during the write");
         assert_eq!(second.revision(), 2);
     }
 
@@ -627,10 +563,7 @@ mod tests {
         let settled = Rc::new(Cell::new(None));
         let record = settled.clone();
         assert!(
-            store
-                .wait(Box::new(move |outcome| record.set(Some(outcome))))
-                .expect("within waiter limit")
-                .is_none(),
+            store.wait(Box::new(move |outcome| record.set(Some(outcome)))).expect("within waiter limit").is_none(),
             "a flush with a write in flight has to wait"
         );
         assert!(settled.take().is_none(), "nothing has reached the disk yet");
@@ -660,12 +593,7 @@ mod tests {
 
         let settled = Rc::new(Cell::new(None));
         let record = settled.clone();
-        assert!(
-            store
-                .wait(Box::new(move |outcome| record.set(Some(outcome))))
-                .expect("within waiter limit")
-                .is_none()
-        );
+        assert!(store.wait(Box::new(move |outcome| record.set(Some(outcome)))).expect("within waiter limit").is_none());
 
         for wake in store.finish_write(pending.revision(), Err("disk is full".to_owned())) {
             wake();
@@ -675,20 +603,11 @@ mod tests {
         // The revision never landed, so it remains dirty, but its automatic
         // completion must not immediately drive the same failing write again.
         assert!(store.is_dirty());
-        assert!(
-            store.begin_write().is_none(),
-            "the failed revision should park until new intent retries it"
-        );
+        assert!(store.begin_write().is_none(), "the failed revision should park until new intent retries it");
 
         // A later mutation is new intent and carries a newer revision.
         store.touch();
-        assert_eq!(
-            store
-                .begin_write()
-                .expect("the later mutation retries")
-                .revision(),
-            2
-        );
+        assert_eq!(store.begin_write().expect("the later mutation retries").revision(), 2);
     }
 
     /// A write that is never started must release the queue, or every later one
@@ -705,53 +624,35 @@ mod tests {
 
     #[test]
     fn warm_load_refuses_an_oversized_store() {
-        let directory =
-            std::env::temp_dir().join(format!("gpui-shell-oversized-store-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("gpui-shell-oversized-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("directory");
         let path = directory.join("store.json");
         let file = std::fs::File::create(&path).expect("store");
         file.set_len(MAX_STORE_BYTES + 1).expect("sparse store");
 
-        let error = Storage::new(path)
-            .load()
-            .expect_err("oversized store must fail");
-        assert!(
-            error.contains("store") && error.contains("limit"),
-            "{error}"
-        );
+        let error = Storage::new(path).load().expect_err("oversized store must fail");
+        assert!(error.contains("store") && error.contains("limit"), "{error}");
         let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
     fn warm_load_validates_key_count_and_value_size() {
-        let directory = std::env::temp_dir().join(format!(
-            "gpui-shell-invalid-store-shape-{}",
-            std::process::id()
-        ));
+        let directory = std::env::temp_dir().join(format!("gpui-shell-invalid-store-shape-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("directory");
         let path = directory.join("store.json");
 
-        let too_many: serde_json::Map<String, Json> = (0..=MAX_STORE_KEYS)
-            .map(|index| (index.to_string(), Json::Bool(true)))
-            .collect();
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&too_many).expect("encode fixture"),
-        )
-        .expect("write fixture");
+        let too_many: serde_json::Map<String, Json> =
+            (0..=MAX_STORE_KEYS).map(|index| (index.to_string(), Json::Bool(true))).collect();
+        std::fs::write(&path, serde_json::to_vec(&too_many).expect("encode fixture")).expect("write fixture");
         let error = Storage::new(path.clone()).load().expect_err("key limit");
         assert!(error.contains("key limit"), "{error}");
 
         let oversized = serde_json::json!({
             "huge": "x".repeat(MAX_STORE_VALUE_BYTES + 1)
         });
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&oversized).expect("encode fixture"),
-        )
-        .expect("write fixture");
+        std::fs::write(&path, serde_json::to_vec(&oversized).expect("encode fixture")).expect("write fixture");
         let error = Storage::new(path).load().expect_err("value limit");
         assert!(error.contains("per-value limit"), "{error}");
         let _ = std::fs::remove_dir_all(directory);
@@ -761,35 +662,22 @@ mod tests {
     fn store_rejects_too_many_keys_and_an_oversized_value() {
         let mut many_keys = store();
         for index in 0..MAX_STORE_KEYS {
-            many_keys
-                .set(index.to_string(), Json::Bool(true))
-                .expect("within key limit");
+            many_keys.set(index.to_string(), Json::Bool(true)).expect("within key limit");
         }
-        let error = many_keys
-            .set("one-too-many".into(), Json::Bool(true))
-            .expect_err("key limit");
+        let error = many_keys.set("one-too-many".into(), Json::Bool(true)).expect_err("key limit");
         assert!(error.contains("key limit"), "{error}");
 
         let mut store = store();
-        let error = store
-            .set(
-                "huge".into(),
-                Json::String("x".repeat(MAX_STORE_VALUE_BYTES + 1)),
-            )
-            .expect_err("value limit");
+        let error =
+            store.set("huge".into(), Json::String("x".repeat(MAX_STORE_VALUE_BYTES + 1))).expect_err("value limit");
         assert!(error.contains("per-value limit"), "{error}");
     }
 
     #[test]
     fn encoded_store_aggregate_is_bounded() {
-        let values = (0..MAX_STORE_KEYS)
-            .map(|index| (index.to_string(), Json::String("x".repeat(2048))))
-            .collect();
+        let values = (0..MAX_STORE_KEYS).map(|index| (index.to_string(), Json::String("x".repeat(2048)))).collect();
         let error = validate_values(&values).expect_err("aggregate limit must reject");
-        assert!(
-            error.contains("store is") && error.contains("byte limit"),
-            "{error}"
-        );
+        assert!(error.contains("store is") && error.contains("byte limit"), "{error}");
     }
 
     #[test]
@@ -797,12 +685,7 @@ mod tests {
         let mut store = store();
         store.touch();
         for _ in 0..MAX_FLUSH_WAITERS {
-            assert!(
-                store
-                    .wait(Box::new(|_| {}))
-                    .expect("within limit")
-                    .is_none()
-            );
+            assert!(store.wait(Box::new(|_| {})).expect("within limit").is_none());
         }
         let error = match store.wait(Box::new(|_| {})) {
             Err(error) => error,

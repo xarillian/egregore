@@ -13,8 +13,8 @@
 use std::{ops::Deref as _, rc::Rc};
 
 use gpui::{
-    Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext,
-    VisualTestContext, Window, div, point, px, size,
+    Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
+    Window, div, point, px, size,
 };
 
 use crate::{RenderSnapshot, ScriptView, ShellRuntime};
@@ -38,11 +38,7 @@ fn run(cx: &mut TestAppContext, source: &str) -> (gpui::Entity<ScriptView>, gpui
 fn run_with_runtime(
     cx: &mut TestAppContext,
     source: &str,
-) -> (
-    Rc<ShellRuntime>,
-    gpui::Entity<ScriptView>,
-    gpui::AnyWindowHandle,
-) {
+) -> (Rc<ShellRuntime>, gpui::Entity<ScriptView>, gpui::AnyWindowHandle) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -50,9 +46,7 @@ fn run_with_runtime(
 
     let builder = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = builder
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = builder.instantiate_view(&view_type, window, cx).expect("instantiate");
         Host(view)
     });
     let view = cx.update(|cx| window.root(cx).expect("root").read(cx).0.clone());
@@ -62,12 +56,7 @@ fn run_with_runtime(
 /// What the script last described, which is where these tests read the layout
 /// back out of.
 fn described(context: &mut VisualTestContext, view: &gpui::Entity<ScriptView>) -> String {
-    context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    })
+    context.update(|_, cx| view.read(cx).snapshot().map(RenderSnapshot::debug_tree).unwrap_or_default())
 }
 
 /// One application, two panels in one group, and a tab bar drawn from the
@@ -139,14 +128,8 @@ fn a_script_dock_holds_the_panels_it_was_given(cx: &mut TestAppContext) {
     context.run_until_parked();
 
     let tree = described(&mut context, &view);
-    assert!(
-        tree.contains("dock_area"),
-        "the area is one described node: {tree}"
-    );
-    assert!(
-        tree.contains(":tab_bar(fn)"),
-        "the chrome handler is recorded on it: {tree}"
-    );
+    assert!(tree.contains("dock_area"), "the area is one described node: {tree}");
+    assert!(tree.contains(":tab_bar(fn)"), "the chrome handler is recorded on it: {tree}");
     assert!(
         tree.contains("panels: shell:app/inbox@0,shell:app/inbox@1*"),
         "two panels in one group, the last added displayed, both namespaced: {tree}"
@@ -198,10 +181,7 @@ fn unchanged_dock_chrome_does_not_reenter_quickjs(cx: &mut TestAppContext) {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
     let after_first = runtime.read_metrics().frame_script_calls();
-    assert!(
-        after_first > 0,
-        "the first chrome description must run its handler"
-    );
+    assert!(after_first > 0, "the first chrome description must run its handler");
 
     for _ in 0..5 {
         context.update(|window, cx| window.draw(cx).clear(cx));
@@ -242,10 +222,7 @@ export default class Workspace extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
     let after_first = runtime.read_metrics().frame_script_calls();
-    assert!(
-        after_first > 0,
-        "the handler that answers null must be consulted once"
-    );
+    assert!(after_first > 0, "the handler that answers null must be consulted once");
 
     context.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
@@ -290,10 +267,7 @@ export default class Probe extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let tree = described(&mut context, &view);
-    assert!(
-        tree.contains("filled:RangeError"),
-        "filling the store has to refuse rather than grow: {tree}"
-    );
+    assert!(tree.contains("filled:RangeError"), "filling the store has to refuse rather than grow: {tree}");
     assert!(
         tree.contains("thrown:RangeError") && tree.contains("retained entity limit"),
         "a full store refuses DockArea.new with the same error: {tree}"
@@ -372,28 +346,13 @@ export default class Workspace extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let tree = described(&mut context, &view);
-    assert!(
-        tree.contains("shell:app/inbox"),
-        "the panel is filed under its namespaced name: {tree}"
-    );
-    assert!(
-        tree.contains("label"),
-        "the panel's own serialize() payload rode along: {tree}"
-    );
-    assert!(
-        tree.contains("count: 1"),
-        "the reload replaced the panel rather than adding a second: {tree}"
-    );
-    assert!(
-        tree.contains("restored: saved"),
-        "the rebuilt panel was handed exactly what serialize() wrote: {tree}"
-    );
+    assert!(tree.contains("shell:app/inbox"), "the panel is filed under its namespaced name: {tree}");
+    assert!(tree.contains("label"), "the panel's own serialize() payload rode along: {tree}");
+    assert!(tree.contains("count: 1"), "the reload replaced the panel rather than adding a second: {tree}");
+    assert!(tree.contains("restored: saved"), "the rebuilt panel was handed exactly what serialize() wrote: {tree}");
     // Reported rather than only asserted around: a load that threw would
     // otherwise show up as an empty `restored` and say nothing about why.
-    assert!(
-        tree.contains(r#"text "trouble: ""#),
-        "the round trip raised nothing: {tree}"
-    );
+    assert!(tree.contains(r#"text "trouble: ""#), "the round trip raised nothing: {tree}");
 }
 
 /// A panel added under a name nothing registered still docks; it simply has no
@@ -429,10 +388,7 @@ export default class Workspace extends View {
     context.run_until_parked();
 
     let tree = described(&mut context, &view);
-    assert!(
-        tree.contains("bottom: true open: true"),
-        "a panel placed in a dock creates it, open: {tree}"
-    );
+    assert!(tree.contains("bottom: true open: true"), "a panel placed in a dock creates it, open: {tree}");
 }
 
 /// The dock hook is the only one handed an element, and `dock_content()` is
@@ -478,14 +434,8 @@ export default class Workspace extends View {
     context.run_until_parked();
 
     let tree = described(&mut context, &view);
-    assert!(
-        tree.contains("size: 200 open: true"),
-        "the dock kept the size it was given: {tree}"
-    );
-    assert!(
-        tree.contains(":dock(fn)"),
-        "the dock chrome handler is recorded: {tree}"
-    );
+    assert!(tree.contains("size: 200 open: true"), "the dock kept the size it was given: {tree}");
+    assert!(tree.contains(":dock(fn)"), "the dock chrome handler is recorded: {tree}");
 
     // Nothing changed, so this frame replays the cached description rather than
     // asking the handler again. The command the cached element carries still
@@ -499,10 +449,7 @@ export default class Workspace extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let closed = described(&mut context, &view);
-    assert!(
-        closed.contains("open: false"),
-        "a command replayed from the cached chrome has to reach base: {closed}"
-    );
+    assert!(closed.contains("open: false"), "a command replayed from the cached chrome has to reach base: {closed}");
 }
 
 /// The one thing a description must never do: mutate the layout it is
@@ -584,10 +531,7 @@ export default class Probe extends View {
         "name:TypeError",
         "class:TypeError",
     ] {
-        assert!(
-            tree.contains(expected),
-            "{expected} was not refused: {tree}"
-        );
+        assert!(tree.contains(expected), "{expected} was not refused: {tree}");
     }
 }
 
@@ -626,8 +570,5 @@ export default class Probe extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
     let tree = described(&mut context, &view);
-    assert!(
-        tree.contains("events:2 size:333"),
-        "the size edit must emit the event persistence listens to: {tree}"
-    );
+    assert!(tree.contains("events:2 size:333"), "the size edit must emit the event persistence listens to: {tree}");
 }

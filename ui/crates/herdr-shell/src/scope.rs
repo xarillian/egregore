@@ -28,9 +28,7 @@ use std::{
 
 use gpui::{App, Entity, Window};
 
-use crate::{
-    engine::ShellRuntime, policy::Policy, runtime::ApplicationGeneration, view::ScriptView,
-};
+use crate::{engine::ShellRuntime, policy::Policy, runtime::ApplicationGeneration, view::ScriptView};
 
 /// What the current host call is allowed to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,13 +91,7 @@ struct HostContextBorrow;
 
 impl HostContextBorrow {
     fn acquire() -> Option<Self> {
-        HOST_CONTEXT_BORROWED.with(|borrowed| {
-            if borrowed.replace(true) {
-                None
-            } else {
-                Some(Self)
-            }
-        })
+        HOST_CONTEXT_BORROWED.with(|borrowed| if borrowed.replace(true) { None } else { Some(Self) })
     }
 }
 
@@ -153,15 +145,7 @@ pub fn enter(
         .and_then(|view| with_current_app(|cx| view.read(cx).application_generation()))
         .flatten()
         .or_else(current_application_generation);
-    enter_with_runtime_opt(
-        window,
-        app,
-        phase,
-        view,
-        policy,
-        runtime.as_ref(),
-        application,
-    )
+    enter_with_runtime_opt(window, app, phase, view, policy, runtime.as_ref(), application)
 }
 
 /// Opens a scope for a runtime that the caller already knows.
@@ -193,10 +177,8 @@ pub fn enter_with_runtime(
     view: Option<Entity<ScriptView>>,
     policy: Rc<Policy>,
 ) -> (CallScopeGuard, u64) {
-    let application = view
-        .as_ref()
-        .and_then(|view| view.read(app).application_generation())
-        .or_else(current_application_generation);
+    let application =
+        view.as_ref().and_then(|view| view.read(app).application_generation()).or_else(current_application_generation);
     enter_with_runtime_opt(window, app, phase, view, policy, Some(runtime), application)
 }
 
@@ -218,19 +200,11 @@ pub(crate) fn enter_with_application(
 /// Module evaluation happens below an already-open host scope but before a
 /// view exists. Duplicating the frame with no view prevents new top-level work
 /// from inheriting the old view during reload.
-pub(crate) fn enter_application(
-    application: Rc<ApplicationGeneration>,
-) -> Option<(CallScopeGuard, u64)> {
+pub(crate) fn enter_application(application: Rc<ApplicationGeneration>) -> Option<(CallScopeGuard, u64)> {
     let frame = STACK.with(|stack| {
         let stack = stack.borrow();
         let frame = stack.last()?;
-        Some((
-            frame.window,
-            frame.app,
-            frame.phase,
-            frame.policy.clone(),
-            frame.runtime.clone(),
-        ))
+        Some((frame.window, frame.app, frame.phase, frame.policy.clone(), frame.runtime.clone()))
     })?;
     let generation = NEXT_GENERATION.with(|next| {
         let value = next.get();
@@ -309,12 +283,7 @@ pub(crate) fn adopt(generation: Option<u64>) {
 }
 
 pub fn current_runtime() -> Option<Rc<ShellRuntime>> {
-    STACK.with(|stack| {
-        stack
-            .borrow()
-            .last()
-            .and_then(|frame| frame.runtime.upgrade())
-    })
+    STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.runtime.upgrade()))
 }
 
 /// The generation of the innermost scope, if any.
@@ -346,8 +315,7 @@ pub fn with_current_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// threaded through. Returns `None` outside any scope, which is the honest
 /// answer for "the script asked for this from nowhere".
 pub fn with_current<R>(f: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
-    let pointers =
-        STACK.with(|stack| stack.borrow().last().map(|frame| (frame.window, frame.app)))?;
+    let pointers = STACK.with(|stack| stack.borrow().last().map(|frame| (frame.window, frame.app)))?;
     let _borrow = HostContextBorrow::acquire()?;
     // SAFETY: see the module header.
     Some(f(unsafe { &mut *pointers.0 }, unsafe { &mut *pointers.1 }))
@@ -374,12 +342,7 @@ pub fn current_view() -> Option<Entity<ScriptView>> {
 
 /// The evaluated application incarnation the innermost call belongs to.
 pub(crate) fn current_application_generation() -> Option<Rc<ApplicationGeneration>> {
-    STACK.with(|stack| {
-        stack
-            .borrow()
-            .last()
-            .and_then(|frame| frame.application.clone())
-    })
+    STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.application.clone()))
 }
 
 /// Runs `f` with the innermost scope's context, if `generation` still names a
@@ -387,10 +350,7 @@ pub(crate) fn current_application_generation() -> Option<Rc<ApplicationGeneratio
 ///
 /// A stale generation is a programming error in the script, not a host bug, so
 /// it produces a descriptive error rather than a panic.
-pub fn with_context<R>(
-    generation: u64,
-    f: impl FnOnce(&mut Window, &mut App) -> R,
-) -> Result<R, StaleContext> {
+pub fn with_context<R>(generation: u64, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, StaleContext> {
     let pointers = STACK.with(|stack| {
         stack
             .borrow()
@@ -403,9 +363,7 @@ pub fn with_context<R>(
         // SAFETY: see the module header. The frame is the innermost one, its
         // guard is therefore still alive, and nothing else can be holding these
         // borrows on this thread while the script is running.
-        (Some((window, app)), Some(_borrow)) => {
-            Ok(f(unsafe { &mut *window }, unsafe { &mut *app }))
-        }
+        (Some((window, app)), Some(_borrow)) => Ok(f(unsafe { &mut *window }, unsafe { &mut *app })),
         _ => Err(StaleContext),
     }
 }
@@ -434,11 +392,7 @@ mod tests {
     struct Empty;
 
     impl Render for Empty {
-        fn render(
-            &mut self,
-            _: &mut Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             gpui::div()
         }
     }
@@ -451,11 +405,7 @@ mod tests {
         context.update(|window, cx| {
             let (_scope, generation) = enter(window, cx, ScopePhase::Task, None);
             let nested = with_current(|_, _| {
-                (
-                    with_current_app(|_| ()),
-                    with_current(|_, _| ()),
-                    with_context(generation, |_, _| ()),
-                )
+                (with_current_app(|_| ()), with_current(|_, _| ()), with_context(generation, |_, _| ()))
             });
             let Some((app, window_and_app, context)) = nested else {
                 panic!("the outer host-context borrow should succeed");
@@ -463,10 +413,7 @@ mod tests {
             assert!(app.is_none());
             assert!(window_and_app.is_none());
             assert!(context.is_err());
-            assert!(
-                with_current_app(|_| ()).is_some(),
-                "dropping the outer borrow must allow the next access"
-            );
+            assert!(with_current_app(|_| ()).is_some(), "dropping the outer borrow must allow the next access");
         });
     }
 }

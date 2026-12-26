@@ -27,16 +27,16 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, prelude::FluentBuilder as _,
+    AnyElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    prelude::FluentBuilder as _,
 };
 use gpui_base::{Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow};
 
 use crate::{
     engine::ShellRuntime,
     materialize::{
-        Behavior, Children, StateStyles, dispatch_click, finish, warn_ignored_key,
-        warn_unhonoured_a11y, with_active_and_focus, with_hover,
+        Behavior, Children, StateStyles, dispatch_click, finish, warn_ignored_key, warn_unhonoured_a11y,
+        with_active_and_focus, with_hover,
     },
 };
 
@@ -53,9 +53,7 @@ pub(in crate::materialize) fn table(
     warn_unhonoured_a11y(&behavior, "Table", &[]);
     let mut table = Table::new(SharedString::from(id))
         .when_some(behavior.row_count, |table, count| table.row_count(count))
-        .when_some(behavior.column_count, |table, count| {
-            table.column_count(count)
-        });
+        .when_some(behavior.column_count, |table, count| table.column_count(count));
     if let Some(label) = behavior.accessibility_label.clone() {
         table = table.accessibility_label(label);
     }
@@ -179,15 +177,12 @@ fn part<E>(
 where
     E: Styled + ParentElement + StatefulInteractiveElement + IntoElement + 'static,
 {
-    let element = element.when_some(
-        behavior.on_click.filter(|_| !behavior.disabled),
-        |element, callback| {
-            let runtime = Rc::downgrade(runtime);
-            element.on_click(move |event, window, cx| {
-                dispatch_click(&runtime, callback, event, window, cx);
-            })
-        },
-    );
+    let element = element.when_some(behavior.on_click.filter(|_| !behavior.disabled), |element, callback| {
+        let runtime = Rc::downgrade(runtime);
+        element.on_click(move |event, window, cx| {
+            dispatch_click(&runtime, callback, event, window, cx);
+        })
+    });
     let element = with_hover(element, &states);
     let element = with_active_and_focus(element, &states);
     finish(element, refinement, children)

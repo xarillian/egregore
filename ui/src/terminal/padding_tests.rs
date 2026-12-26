@@ -17,16 +17,7 @@ fn strips(screen: &Screen, base: Color) -> [Vec<Color>; 4] {
     let frame = vt::Frame {
         rows: screen
             .iter()
-            .map(|row| {
-                Rc::new(
-                    row.iter()
-                        .map(|&bg| vt::Cell {
-                            bg,
-                            ..Default::default()
-                        })
-                        .collect(),
-                )
-            })
+            .map(|row| Rc::new(row.iter().map(|&bg| vt::Cell { bg, ..Default::default() }).collect()))
             .collect(),
         all: true,
         cursor: None,
@@ -39,11 +30,7 @@ fn strips(screen: &Screen, base: Color) -> [Vec<Color>; 4] {
     let mut colors = [vec![None; w], vec![None; w], vec![None; h], vec![None; h]];
     padding_runs(&frame, base, |edge, cells, painted| {
         let index = EDGES.iter().position(|&e| e == edge).unwrap();
-        let rgb = [BASE, RED, PURPLE, GREEN, YELLOW]
-            .into_iter()
-            .flatten()
-            .find(|&rgb| hsla(rgb) == painted)
-            .unwrap();
+        let rgb = [BASE, RED, PURPLE, GREEN, YELLOW].into_iter().flatten().find(|&rgb| hsla(rgb) == painted).unwrap();
         colors[index][cells].fill(Some(rgb));
     });
     colors
@@ -58,11 +45,7 @@ fn a_short_pill_at_either_end_of_a_top_or_bottom_bar_has_one_fill() {
                 screen[row].fill(RED);
                 screen[row][start..start + width].fill(YELLOW);
                 let actual = strips(&screen, BASE);
-                assert_eq!(
-                    actual[strip],
-                    vec![RED; 20],
-                    "row {row}, start {start}, width {width}"
-                );
+                assert_eq!(actual[strip], vec![RED; 20], "row {row}, start {start}, width {width}");
                 assert_eq!([actual[2][row], actual[3][row]], [RED; 2]);
             }
         }
@@ -132,14 +115,6 @@ fn isolated_highlights_stay_inside_the_grid() {
         screen[4][..4].fill(RED);
         screen[7][26..].fill(RED);
         screen[11][4..14].fill(YELLOW);
-        assert_eq!(
-            strips(&screen, base),
-            [
-                vec![base; 30],
-                vec![base; 30],
-                vec![base; 12],
-                vec![base; 12],
-            ]
-        );
+        assert_eq!(strips(&screen, base), [vec![base; 30], vec![base; 30], vec![base; 12], vec![base; 12],]);
     }
 }

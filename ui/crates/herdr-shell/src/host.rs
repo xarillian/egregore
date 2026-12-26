@@ -18,8 +18,8 @@ use std::{
 
 use crate::{AppAssets, Capabilities, ShellRoot, ShellRuntime};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, IntoElement, Render,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, IntoElement, Render, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, px, size,
 };
 use tracing::{
     Event, Level, Metadata, Subscriber,
@@ -52,10 +52,7 @@ pub fn main_with_components(components: crate::FrozenComponentRegistry) {
 }
 
 /// Runs the shared host under an embedding command's public name and version.
-pub fn main_with_brand_and_components(
-    brand: HostBrand,
-    components: crate::FrozenComponentRegistry,
-) {
+pub fn main_with_brand_and_components(brand: HostBrand, components: crate::FrozenComponentRegistry) {
     let arguments = match parse(std::env::args().skip(1), brand) {
         Ok(Invocation::Run(arguments)) => arguments,
         Ok(Invocation::Types(directory)) => {
@@ -92,11 +89,7 @@ pub fn main_with_brand_and_components(
     // Installed before anything else: the runtime reports script errors,
     // unhandled promise rejections and illegal-phase calls through `tracing`,
     // and until a subscriber exists every one of them is discarded silently.
-    install_log_sink(if arguments.is_development() {
-        Level::DEBUG
-    } else {
-        Level::INFO
-    });
+    install_log_sink(if arguments.is_development() { Level::DEBUG } else { Level::INFO });
 
     run(arguments, components, brand);
 }
@@ -160,14 +153,8 @@ pub enum InvocationKind {
 }
 
 /// Parses a command line without starting GPUI or terminating the process.
-pub fn parse_invocation(
-    arguments: impl IntoIterator<Item = impl Into<String>>,
-) -> Result<InvocationKind, String> {
-    parse(
-        arguments.into_iter().map(Into::into),
-        HostBrand::gpui_shell(),
-    )
-    .map(|invocation| match invocation {
+pub fn parse_invocation(arguments: impl IntoIterator<Item = impl Into<String>>) -> Result<InvocationKind, String> {
+    parse(arguments.into_iter().map(Into::into), HostBrand::gpui_shell()).map(|invocation| match invocation {
         Invocation::Run(_) => InvocationKind::Run,
         Invocation::Check(_) => InvocationKind::Check,
         Invocation::Types(_) => InvocationKind::Types,
@@ -205,10 +192,7 @@ impl Arguments {
 /// Hand-rolled because the whole surface is three flags and one path: a parser
 /// dependency would be larger than the thing it parses. The error is the exact
 /// sentence printed to stderr, so the caller decides nothing about wording.
-fn parse(
-    arguments: impl IntoIterator<Item = String>,
-    brand: HostBrand,
-) -> Result<Invocation, String> {
+fn parse(arguments: impl IntoIterator<Item = String>, brand: HostBrand) -> Result<Invocation, String> {
     let arguments: Vec<String> = arguments.into_iter().collect();
 
     // Answered before anything else can fail. A caller who mistyped one flag is
@@ -244,10 +228,7 @@ fn parse(
             }
             other if directory.is_none() => directory = Some(PathBuf::from(other)),
             other => {
-                return Err(format!(
-                    "unexpected argument `{other}`; {} runs one application directory",
-                    brand.name()
-                ));
+                return Err(format!("unexpected argument `{other}`; {} runs one application directory", brand.name()));
             }
         }
     }
@@ -257,21 +238,14 @@ fn parse(
     };
 
     if check {
-        return Ok(Invocation::Check(CheckArguments {
-            directory,
-            print_spec,
-        }));
+        return Ok(Invocation::Check(CheckArguments { directory, print_spec }));
     }
 
     if types {
         return Ok(Invocation::Types(directory));
     }
 
-    Ok(Invocation::Run(Arguments {
-        directory,
-        watch,
-        development,
-    }))
+    Ok(Invocation::Run(Arguments { directory, watch, development }))
 }
 
 /// What `check` was asked to do.
@@ -330,122 +304,116 @@ fn run(arguments: Arguments, components: crate::FrozenComponentRegistry, brand: 
     // here rather than inside the loop is what makes that possible; a path that
     // does not resolve falls back to the argument and fails later with the
     // message that explains why.
-    let asset_root = crate::resolve_app_root(&arguments.directory, ENTRY)
-        .unwrap_or_else(|_| arguments.directory.clone());
+    let asset_root =
+        crate::resolve_app_root(&arguments.directory, ENTRY).unwrap_or_else(|_| arguments.directory.clone());
 
-    gpui_platform::application()
-        .with_assets(AppAssets::new(asset_root))
-        .run(move |cx| {
-            crate::init_with_components(cx, &components);
-            install_palette(cx);
+    gpui_platform::application().with_assets(AppAssets::new(asset_root)).run(move |cx| {
+        crate::init_with_components(cx, &components);
+        install_palette(cx);
 
-            if arguments.is_development() {
-                // Before `ShellRuntime::new`: the policy is read when the
-                // context is created.
-                crate::set_development_mode(true);
-                tracing::debug!("development mode: eval and the built-in prototypes are open");
+        if arguments.is_development() {
+            // Before `ShellRuntime::new`: the policy is read when the
+            // context is created.
+            crate::set_development_mode(true);
+            tracing::debug!("development mode: eval and the built-in prototypes are open");
+        }
+
+        // Read before the catalog is handed to the runtime, which takes it.
+        let window_opener = components.window_opener();
+
+        let runtime = match ShellRuntime::new_with_components(cx, components) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("failed to start the script runtime: {error}");
+                std::process::exit(1);
             }
+        };
 
-            // Read before the catalog is handed to the runtime, which takes it.
-            let window_opener = components.window_opener();
-
-            let runtime = match ShellRuntime::new_with_components(cx, components) {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    eprintln!("failed to start the script runtime: {error}");
-                    std::process::exit(1);
-                }
-            };
-
-            // What `process.exit(code)` means here. The runtime never decides
-            // this — one plugin must not be able to end an application somebody
-            // is working in — but this host *is* the process, so ending it is
-            // the honest answer. An embedded host installs something else:
-            // closing a panel, closing a window, or refusing.
-            crate::on_exit_request(|request, _, _| {
-                let code = request.code();
-                tracing::info!("the application asked to exit with {code}");
-                std::process::exit(code);
-            });
-
-            // Resolving here rather than leaving it to `load_app` gives the window
-            // title and the watcher the real application root even when the command
-            // line named `main.js`. A path that does not resolve is not reported
-            // twice: the load below fails with the message that explains why.
-            let root = crate::resolve_app_root(&arguments.directory, ENTRY)
-                .unwrap_or_else(|_| arguments.directory.clone());
-
-            // A view's `init` can create GPUI entities, so the facade loads the
-            // application inside the window builder.
-            let manifest = read_local_manifest(&root);
-            if let Ok(manifest) = &manifest {
-                grant_local_access(&root, manifest.as_ref());
-            }
-
-            // The declarations describe the runtime that is about to run this
-            // script, which is the only version worth editing against. Doing it
-            // here rather than asking the author to remember a command is what
-            // keeps a stale `gpui-kit.d.ts` from being possible at all.
-            //
-            // Every launch rather than development mode only: this binary runs an
-            // application from its source directory, which is where somebody is
-            // editing. Nothing is written when the file already matches, and a
-            // directory that refuses the write is logged rather than fatal.
-            let manifest_error = manifest.err();
-            let built: Rc<RefCell<Option<Entity<ShellRoot>>>> = Rc::new(RefCell::new(None));
-            let sink = built.clone();
-            let builder_runtime = runtime.clone();
-            let application_root = root.clone();
-
-            let build = move |window: &mut Window, cx: &mut App| -> Entity<ShellRoot> {
-                let loaded = match &manifest_error {
-                    Some(message) => Err(anyhow::anyhow!(message.clone())),
-                    None => builder_runtime.try_load(&application_root, window, cx),
-                };
-                match loaded {
-                    Ok(root) => {
-                        *sink.borrow_mut() = Some(root.clone());
-                        root
-                    }
-                    Err(error) => {
-                        eprintln!("{error:#}");
-                        let content = cx.new(|_| LoadFailure(format!("{error:#}")));
-                        cx.new(|cx| ShellRoot::new(content.into(), window, cx))
-                    }
-                }
-            };
-
-            // A catalog whose components require a particular window root opens
-            // the window itself; see `ComponentWindowOpener`. Everything after
-            // this point only wants a `&mut Window`, so the handle is untyped
-            // either way.
-            let options = window_options(&root, brand, cx);
-            let window = match window_opener {
-                Some(open) => {
-                    let mut build = |window: &mut Window, cx: &mut App| build(window, cx).into();
-                    open(cx, options, &mut build).expect("failed to open window")
-                }
-                None => AnyWindowHandle::from(
-                    cx.open_window(options, build)
-                        .expect("failed to open window"),
-                ),
-            };
-
-            let loaded = built.borrow_mut().take().ok_or(());
-
-            if arguments.is_watching() {
-                match loaded {
-                    Ok(root) => watch_sources(runtime, root, window, cx),
-                    // A failed first load never produced a mounted application.
-                    // Saying so is better than a `--watch` that looks armed and
-                    // never fires.
-                    Err(()) => eprintln!(
-                        "--watch is inactive: the application did not load, so there is \
-                        no view to reload into. Fix the declared entry and start gpui-shell again."
-                    ),
-                }
-            }
+        // What `process.exit(code)` means here. The runtime never decides
+        // this — one plugin must not be able to end an application somebody
+        // is working in — but this host *is* the process, so ending it is
+        // the honest answer. An embedded host installs something else:
+        // closing a panel, closing a window, or refusing.
+        crate::on_exit_request(|request, _, _| {
+            let code = request.code();
+            tracing::info!("the application asked to exit with {code}");
+            std::process::exit(code);
         });
+
+        // Resolving here rather than leaving it to `load_app` gives the window
+        // title and the watcher the real application root even when the command
+        // line named `main.js`. A path that does not resolve is not reported
+        // twice: the load below fails with the message that explains why.
+        let root = crate::resolve_app_root(&arguments.directory, ENTRY).unwrap_or_else(|_| arguments.directory.clone());
+
+        // A view's `init` can create GPUI entities, so the facade loads the
+        // application inside the window builder.
+        let manifest = read_local_manifest(&root);
+        if let Ok(manifest) = &manifest {
+            grant_local_access(&root, manifest.as_ref());
+        }
+
+        // The declarations describe the runtime that is about to run this
+        // script, which is the only version worth editing against. Doing it
+        // here rather than asking the author to remember a command is what
+        // keeps a stale `gpui-kit.d.ts` from being possible at all.
+        //
+        // Every launch rather than development mode only: this binary runs an
+        // application from its source directory, which is where somebody is
+        // editing. Nothing is written when the file already matches, and a
+        // directory that refuses the write is logged rather than fatal.
+        let manifest_error = manifest.err();
+        let built: Rc<RefCell<Option<Entity<ShellRoot>>>> = Rc::new(RefCell::new(None));
+        let sink = built.clone();
+        let builder_runtime = runtime.clone();
+        let application_root = root.clone();
+
+        let build = move |window: &mut Window, cx: &mut App| -> Entity<ShellRoot> {
+            let loaded = match &manifest_error {
+                Some(message) => Err(anyhow::anyhow!(message.clone())),
+                None => builder_runtime.try_load(&application_root, window, cx),
+            };
+            match loaded {
+                Ok(root) => {
+                    *sink.borrow_mut() = Some(root.clone());
+                    root
+                }
+                Err(error) => {
+                    eprintln!("{error:#}");
+                    let content = cx.new(|_| LoadFailure(format!("{error:#}")));
+                    cx.new(|cx| ShellRoot::new(content.into(), window, cx))
+                }
+            }
+        };
+
+        // A catalog whose components require a particular window root opens
+        // the window itself; see `ComponentWindowOpener`. Everything after
+        // this point only wants a `&mut Window`, so the handle is untyped
+        // either way.
+        let options = window_options(&root, brand, cx);
+        let window = match window_opener {
+            Some(open) => {
+                let mut build = |window: &mut Window, cx: &mut App| build(window, cx).into();
+                open(cx, options, &mut build).expect("failed to open window")
+            }
+            None => AnyWindowHandle::from(cx.open_window(options, build).expect("failed to open window")),
+        };
+
+        let loaded = built.borrow_mut().take().ok_or(());
+
+        if arguments.is_watching() {
+            match loaded {
+                Ok(root) => watch_sources(runtime, root, window, cx),
+                // A failed first load never produced a mounted application.
+                // Saying so is better than a `--watch` that looks armed and
+                // never fires.
+                Err(()) => eprintln!(
+                    "--watch is inactive: the application did not load, so there is \
+                        no view to reload into. Fix the declared entry and start gpui-shell again."
+                ),
+            }
+        }
+    });
 }
 
 /// Checks the application description and eager native materialization in a
@@ -458,8 +426,8 @@ fn check(arguments: CheckArguments, components: crate::FrozenComponentRegistry) 
     // here rather than inside the loop is what makes that possible; a path that
     // does not resolve falls back to the argument and fails later with the
     // message that explains why.
-    let asset_root = crate::resolve_app_root(&arguments.directory, ENTRY)
-        .unwrap_or_else(|_| arguments.directory.clone());
+    let asset_root =
+        crate::resolve_app_root(&arguments.directory, ENTRY).unwrap_or_else(|_| arguments.directory.clone());
 
     gpui_platform::application()
         // HERDR: checks need a hidden native window, not a Dock/LaunchServices
@@ -511,9 +479,8 @@ fn check(arguments: CheckArguments, components: crate::FrozenComponentRegistry) 
                 None => cx.open_window(options, build).map(Into::into),
             };
 
-            let result = opened.and_then(|window| {
-                window.update(cx, |_, window, cx| runtime.check(&root, window, cx))?
-            });
+            let result =
+                opened.and_then(|window| window.update(cx, |_, window, cx| runtime.check(&root, window, cx))?);
             match result {
                 Ok(spec) => outcome.succeed(spec, arguments.print_spec),
                 Err(error) => outcome.fail(format!("{error:#}")),
@@ -535,11 +502,7 @@ fn hidden_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         show: false,
         focus: false,
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(320.), px(240.)),
-            cx,
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(320.), px(240.)), cx))),
         ..Default::default()
     }
 }
@@ -574,11 +537,7 @@ impl CheckOutcome {
     }
 
     fn status(&self) -> i32 {
-        if self.ran && self.error.is_none() {
-            0
-        } else {
-            1
-        }
+        if self.ran && self.error.is_none() { 0 } else { 1 }
     }
 
     fn report(&self, directory: &Path) {
@@ -616,10 +575,7 @@ fn grant_local_access(root: &Path, manifest: Option<&crate::plugin::PluginManife
     };
 
     if let Err(error) = std::fs::create_dir_all(&store) {
-        tracing::warn!(
-            "storage is unavailable: cannot create {}: {error}",
-            store.display()
-        );
+        tracing::warn!("storage is unavailable: cannot create {}: {error}", store.display());
         return;
     }
 
@@ -677,9 +633,7 @@ fn read_local_manifest(root: &Path) -> Result<Option<crate::plugin::PluginManife
         return Ok(None);
     }
 
-    crate::plugin::PluginManifest::read(root)
-        .map(Some)
-        .map_err(|error| format!("invalid {}: {error}", path.display()))
+    crate::plugin::PluginManifest::read(root).map(Some).map_err(|error| format!("invalid {}: {error}", path.display()))
 }
 
 /// What a locally run application is allowed to do.
@@ -690,11 +644,7 @@ fn read_local_manifest(root: &Path) -> Result<Option<crate::plugin::PluginManife
 /// process execution, no clipboard, and no filesystem access outside those two
 /// directories — because an installed plugin will run through the same code
 /// path with a manifest deciding instead.
-fn local_capabilities(
-    root: &Path,
-    store: &Path,
-    manifest: Option<&crate::plugin::PluginManifest>,
-) -> Capabilities {
+fn local_capabilities(root: &Path, store: &Path, manifest: Option<&crate::plugin::PluginManifest>) -> Capabilities {
     let capabilities = if let Some(manifest) = manifest {
         manifest.capabilities(root, store)
     } else {
@@ -704,10 +654,7 @@ fn local_capabilities(
         Capabilities::new().storage(true)
     };
 
-    capabilities
-        .read_roots([root.to_path_buf(), store.to_path_buf()])
-        .write_roots([store.to_path_buf()])
-        .exit(true)
+    capabilities.read_roots([root.to_path_buf(), store.to_path_buf()]).write_roots([store.to_path_buf()]).exit(true)
 }
 
 fn window_options(root: &Path, brand: HostBrand, cx: &App) -> WindowOptions {
@@ -717,17 +664,10 @@ fn window_options(root: &Path, brand: HostBrand, cx: &App) -> WindowOptions {
         .unwrap_or_else(|| brand.name().to_owned());
 
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(880.), px(720.)),
-            cx,
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(880.), px(720.)), cx))),
         // A window with no title is unidentifiable in a switcher or a tiling
         // layout, which is how this one first reached a user.
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            ..Default::default()
-        }),
+        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
         ..Default::default()
     }
 }
@@ -740,12 +680,7 @@ fn window_options(root: &Path, brand: HostBrand, cx: &App) -> WindowOptions {
 /// anyone had decided. `--watch` is the one thing that is this binary's to
 /// answer, because the person running it is the person editing; an embedded
 /// host has no such flag and takes the debug build as the answer.
-fn watch_sources(
-    runtime: Rc<ShellRuntime>,
-    root: Entity<ShellRoot>,
-    window: AnyWindowHandle,
-    cx: &mut App,
-) {
+fn watch_sources(runtime: Rc<ShellRuntime>, root: Entity<ShellRoot>, window: AnyWindowHandle, cx: &mut App) {
     // Untyped on purpose. A typed `WindowHandle::update` leases the root view
     // for the length of the closure, and `watch` reads that same entity to find
     // the mounted application — a second borrow GPUI answers with a panic. All
@@ -828,12 +763,7 @@ impl Subscriber for StderrSubscriber {
     fn event(&self, event: &Event<'_>) {
         let mut fields = EventFields::default();
         event.record(&mut fields);
-        eprintln!(
-            "{:<5} {}: {}",
-            event.metadata().level(),
-            event.metadata().target(),
-            fields.0
-        );
+        eprintln!("{:<5} {}: {}", event.metadata().level(), event.metadata().target(), fields.0);
     }
 
     fn enter(&self, _: &span::Id) {}
@@ -865,10 +795,7 @@ mod tests {
     use super::*;
 
     fn parse_args(arguments: &[&str]) -> Result<Invocation, String> {
-        parse(
-            arguments.iter().map(|argument| (*argument).to_string()),
-            HostBrand::gpui_shell(),
-        )
+        parse(arguments.iter().map(|argument| (*argument).to_string()), HostBrand::gpui_shell())
     }
 
     fn run_args(arguments: &[&str]) -> Arguments {
@@ -907,10 +834,7 @@ mod tests {
     fn check_is_a_command_not_a_directory() {
         // A directory literally named `check` would be ambiguous; the command
         // wins, which is why the error for a missing path has to be clear.
-        assert_eq!(
-            parse_args(&["check"]).unwrap_err(),
-            "expected an application directory"
-        );
+        assert_eq!(parse_args(&["check"]).unwrap_err(), "expected an application directory");
     }
 
     #[test]
@@ -933,10 +857,7 @@ mod tests {
         let arguments = run_args(&["app", "--dev"]);
 
         assert!(arguments.is_development());
-        assert!(
-            arguments.is_watching(),
-            "development mode without reloading is half a workflow"
-        );
+        assert!(arguments.is_watching(), "development mode without reloading is half a workflow");
     }
 
     #[test]
@@ -981,10 +902,7 @@ mod tests {
 
     #[test]
     fn a_local_application_manifest_grants_its_declared_network_capabilities() {
-        let root = std::env::temp_dir().join(format!(
-            "gpui-shell-local-manifest-current-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gpui-shell-local-manifest-current-{}", std::process::id()));
         let data = root.join("data");
         std::fs::create_dir_all(&root).expect("temporary app directory");
         std::fs::write(
@@ -1003,9 +921,7 @@ mod tests {
         )
         .expect("manifest");
 
-        let manifest = read_local_manifest(&root)
-            .expect("valid manifest")
-            .expect("present manifest");
+        let manifest = read_local_manifest(&root).expect("valid manifest").expect("present manifest");
         let capabilities = local_capabilities(&root, &data, Some(&manifest));
         assert!(capabilities.may_reach("quotes.example.com"));
         assert!(capabilities.has_storage());
@@ -1018,10 +934,7 @@ mod tests {
 
     #[test]
     fn an_incompatible_local_manifest_is_refused_before_loading_script() {
-        let root = std::env::temp_dir().join(format!(
-            "gpui-shell-local-manifest-version-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gpui-shell-local-manifest-version-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("temporary app directory");
         std::fs::write(
             root.join("gpui-shell.json"),

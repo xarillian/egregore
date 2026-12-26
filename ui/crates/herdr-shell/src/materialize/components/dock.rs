@@ -50,9 +50,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Div, DragMoveEvent, Empty, InteractiveElement as _,
-    IntoElement, ParentElement as _, Refineable as _, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Div, DragMoveEvent, Empty, InteractiveElement as _, IntoElement,
+    ParentElement as _, Refineable as _, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_base::dock::{DragPanel, PanelId};
 
@@ -97,11 +96,7 @@ pub(in crate::materialize) fn dock_area(
     // drawing it both reach back into the runtime.
     let (area, contexts, slots) = {
         let entities = runtime.entities();
-        (
-            entities.dock(handle),
-            entities.dock_contexts(handle),
-            entities.dock_slots(handle),
-        )
+        (entities.dock(handle), entities.dock_contexts(handle), entities.dock_slots(handle))
     };
     let Some(area) = area else {
         tracing::error!("dock area handle {handle} is no longer live");
@@ -169,10 +164,7 @@ pub(in crate::materialize) fn with_commands(
     for action in behavior.dock_commands.iter() {
         let contexts = { runtime.entities().dock_contexts(action.dock()) };
         let Some(contexts) = contexts else {
-            tracing::error!(
-                "a dock command names dock area {}, which is no longer live",
-                action.dock()
-            );
+            tracing::error!("a dock command names dock area {}, which is no longer live", action.dock());
             continue;
         };
         element = wire(element, contexts, action.command(), cx);
@@ -180,12 +172,7 @@ pub(in crate::materialize) fn with_commands(
     element
 }
 
-fn wire(
-    element: Stateful<Div>,
-    contexts: Rc<DockContexts>,
-    command: DockCommand,
-    cx: &mut App,
-) -> Stateful<Div> {
+fn wire(element: Stateful<Div>, contexts: Rc<DockContexts>, command: DockCommand, cx: &mut App) -> Stateful<Div> {
     match command {
         DockCommand::SelectTab { node, index } => element.on_click(move |_, window, cx| {
             if let Some(group) = contexts.tab_group(node) {
@@ -212,10 +199,7 @@ fn wire(
             // the group is the only thing that can name one. The group is the
             // one this frame's chrome was drawn for, and the description this
             // element belongs to is that same frame's.
-            let Some(drag) = contexts
-                .tab_group(node)
-                .and_then(|group| group.drag_panel(index, cx))
-            else {
+            let Some(drag) = contexts.tab_group(node).and_then(|group| group.drag_panel(index, cx)) else {
                 tracing::warn!(
                     "drag_tab(group, {index}) names no panel in group {node}; the tab bar is \
                      being drawn from a layout that has already changed"
@@ -227,13 +211,11 @@ fn wire(
                 cx.new(|_| drag.clone())
             })
         }
-        DockCommand::DropTab { node, index } => {
-            element.on_drop(move |drag: &DragPanel, window, cx| {
-                if let Some(group) = contexts.tab_group(node) {
-                    group.drop_panel(drag.clone(), index, true, window, cx);
-                }
-            })
-        }
+        DockCommand::DropTab { node, index } => element.on_drop(move |drag: &DragPanel, window, cx| {
+            if let Some(group) = contexts.tab_group(node) {
+                group.drop_panel(drag.clone(), index, true, window, cx);
+            }
+        }),
         DockCommand::ToggleDock { placement } => element.on_click(move |_, window, cx| {
             if let Some(dock) = contexts.dock(placement) {
                 dock.toggle(window, cx);

@@ -136,7 +136,16 @@ impl Document {
                 .map(|t| {
                     let mut root = t.root.clone();
                     map_node(&mut root, &map);
-                    Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, rest: t.rest.clone() }
+                    Tab {
+                        id: map(&t.id),
+                        name: t.name.clone(),
+                        root,
+                        focused: None,
+                        before: vec![],
+                        zoomed: None,
+                        settled: None,
+                        rest: t.rest.clone(),
+                    }
                 })
                 .collect(),
             rest: s.rest.clone(),
@@ -153,8 +162,25 @@ impl View {
             active: model.active.clone(),
             recent: model.recent.clone(),
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
-            tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled })).collect(),
-            attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
+            tabs: model
+                .tabs()
+                .map(|t| {
+                    (
+                        t.id.clone(),
+                        TabView {
+                            focused: t.focused.clone(),
+                            before: t.before.clone(),
+                            zoomed: t.zoomed.clone(),
+                            settled: t.settled,
+                        },
+                    )
+                })
+                .collect(),
+            attention: model
+                .agents
+                .iter()
+                .map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen }))
+                .collect(),
         }
     }
 
@@ -198,16 +224,24 @@ impl View {
         let unloaded = |id: &str| !loaded(id.split_once('/').map(|(m, _)| m));
         self.spaces.extend(saved.spaces.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.tabs.extend(saved.tabs.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
-        self.attention.extend(saved.attention.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
+        self.attention
+            .extend(saved.attention.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
     }
 
     pub fn apply(&self, model: &mut Model) {
         for s in &mut model.spaces {
-            s.active = self.spaces.get(&s.id).cloned().flatten().filter(|id| s.tab(id).is_some()).or_else(|| s.tabs.first().map(|t| t.id.clone()));
+            s.active = self
+                .spaces
+                .get(&s.id)
+                .cloned()
+                .flatten()
+                .filter(|id| s.tab(id).is_some())
+                .or_else(|| s.tabs.first().map(|t| t.id.clone()));
             for t in &mut s.tabs {
                 if let Some(v) = self.tabs.get(&t.id) {
                     t.focused = v.focused.clone().filter(|id| t.root.find(id).is_some());
-                    t.zoomed = v.zoomed.as_ref().filter(|id| t.root.panes().len() >= 2 && t.root.find(id).is_some()).cloned();
+                    t.zoomed =
+                        v.zoomed.as_ref().filter(|id| t.root.panes().len() >= 2 && t.root.find(id).is_some()).cloned();
                     t.before = v.before.iter().filter(|id| t.root.find(id).is_some()).cloned().collect();
                     t.settled = v.settled;
                 }
@@ -216,10 +250,18 @@ impl View {
                 }
             }
         }
-        model.active = self.active.clone().filter(|id| model.space(id).is_some()).or_else(|| model.spaces.first().map(|s| s.id.clone()));
+        model.active = self
+            .active
+            .clone()
+            .filter(|id| model.space(id).is_some())
+            .or_else(|| model.spaces.first().map(|s| s.id.clone()));
         model.recent = self.recent.clone();
         for (a, s) in &self.attention {
-            model.agents.entry(a.clone()).or_insert_with(|| Agent { word: s.word.clone(), seen: s.seen, ..Default::default() });
+            model.agents.entry(a.clone()).or_insert_with(|| Agent {
+                word: s.word.clone(),
+                seen: s.seen,
+                ..Default::default()
+            });
         }
     }
 }
@@ -265,7 +307,11 @@ mod tests {
     #[test]
     fn remote_roundtrip_qualifies_only_identity_not_mod_props() {
         let mut m = model();
-        m.split_with("p", Axis::Row, Node::block("mod", Content::Mod { name: "test".into(), props: serde_json::json!({"terminal":"t1"}) }));
+        m.split_with(
+            "p",
+            Axis::Row,
+            Node::block("mod", Content::Mod { name: "test".into(), props: serde_json::json!({"terminal":"t1"}) }),
+        );
         let doc = Document::capture(&m, None);
         doc.replace(&mut m, Some("mac"));
         assert_eq!(m.address_of("mac/p").as_deref(), Some("mac/t1"));
@@ -332,18 +378,25 @@ mod tests {
             m.split(&id("p"), Axis::Row, &id("p2"), &id("t3"));
             let written = serde_json::to_value(Document::capture(&m, machine)).unwrap();
             assert_eq!(written["spaces"][0]["color"], "teal", "{machine:?}");
-            assert_eq!(written["spaces"][0]["tabs"][0]["floating"], text["spaces"][0]["tabs"][0]["floating"], "{machine:?}");
+            assert_eq!(
+                written["spaces"][0]["tabs"][0]["floating"], text["spaces"][0]["tabs"][0]["floating"],
+                "{machine:?}"
+            );
         }
         // Read and written alone: the same document.
         let mut m = Model::default();
         read.replace(&mut m, None);
         assert_eq!(serde_json::to_value(Document::capture(&m, None)).unwrap(), text);
-        assert!(!serde_json::to_string(&Document::capture(&model(), None)).unwrap().contains("rest"), "nothing extra: no field");
+        assert!(
+            !serde_json::to_string(&Document::capture(&model(), None)).unwrap().contains("rest"),
+            "nothing extra: no field"
+        );
     }
 
     #[test]
     fn shared_fields_can_be_omitted() {
-        let doc: Document = serde_json::from_value(serde_json::json!({"spaces":[{"id":"s","tabs":[{"id":"t"}]}]})).unwrap();
+        let doc: Document =
+            serde_json::from_value(serde_json::json!({"spaces":[{"id":"s","tabs":[{"id":"t"}]}]})).unwrap();
         assert_eq!(doc.spaces[0].name, "");
         assert_eq!(doc.spaces[0].folder, "");
         assert_eq!(doc.spaces[0].tabs[0].name, "");

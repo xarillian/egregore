@@ -19,8 +19,7 @@ use gpui::{AnyElement, SharedString, StyleRefinement};
 use gpui_base::{Progress, ProgressIndicator, ProgressTrack};
 
 use crate::materialize::{
-    Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y,
-    with_active_and_focus, with_hover,
+    Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus, with_hover,
 };
 
 /// The progress root. Its identity comes from `new(id)`, so `id()` is ignored.
@@ -81,8 +80,6 @@ fn warn_ignored_ops(behavior: &Behavior, states: &StateStyles, component: &str) 
         );
     }
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
-            "state styles on a {component} are ignored; put them on the Progress around it"
-        );
+        tracing::warn!("state styles on a {component} are ignored; put them on the Progress around it");
     }
 }

@@ -12,9 +12,8 @@
 use std::panic::Location;
 
 use gpui::{
-    App, Div, Element, ElementId, InteractiveElement, IntoElement, Overflow, ParentElement,
-    PointRefinement, RenderOnce, ScrollHandle, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, div, prelude::FluentBuilder,
+    App, Div, Element, ElementId, InteractiveElement, IntoElement, Overflow, ParentElement, PointRefinement,
+    RenderOnce, ScrollHandle, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarAxis, StyledExt as _};
 
@@ -35,13 +34,7 @@ where
 {
     #[track_caller]
     pub(crate) fn new(element: E, axis: impl Into<ScrollbarAxis>) -> Self {
-        Self {
-            id: caller_id(),
-            element,
-            axis: axis.into(),
-            mode: None,
-            owned_scroll: None,
-        }
+        Self { id: caller_id(), element, axis: axis.into(), mode: None, owned_scroll: None }
     }
 
     pub(crate) fn track_scroll(mut self, handle: Option<crate::entities::PlainScrollHandle>) -> Self {
@@ -96,7 +89,10 @@ where
     E: InteractiveElement + Styled + ParentElement + Element + 'static,
 {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scroll_handle = self.owned_scroll.as_ref().map(|owned| owned.handle.clone())
+        let scroll_handle = self
+            .owned_scroll
+            .as_ref()
+            .map(|owned| owned.handle.clone())
             .unwrap_or_else(|| scroll_handle_for(&self.id, window, cx));
         let requested = self.owned_scroll.as_ref().and_then(|owned| owned.pending.take());
 
@@ -109,15 +105,11 @@ where
         let content_id = (self.id.clone(), "content");
         let scrollbar_id = (self.id.clone(), "scrollbar");
 
-        let content = self
-            .element
-            .id(content_id)
-            .flex_none()
-            .map(|this| match self.axis {
-                ScrollbarAxis::Vertical => this.h_auto().min_h_full(),
-                ScrollbarAxis::Horizontal => this.w_auto().min_w_full(),
-                ScrollbarAxis::Both => this.size_auto().min_size_full(),
-            });
+        let content = self.element.id(content_id).flex_none().map(|this| match self.axis {
+            ScrollbarAxis::Vertical => this.h_auto().min_h_full(),
+            ScrollbarAxis::Horizontal => this.w_auto().min_w_full(),
+            ScrollbarAxis::Both => this.size_auto().min_size_full(),
+        });
 
         // The wrapper's area has one content child, while script indices name
         // the content's children. Measure those without changing their layout.
@@ -166,20 +158,14 @@ where
             .lock_scroll_axis()
             .child(content);
 
-        div()
-            .id(root_id)
-            .size_full()
-            .refine_style(&root_style)
-            .relative()
-            .child(scroll_area)
-            .child(render_scrollbar(
-                scrollbar_id,
-                &scroll_handle,
-                self.axis,
-                self.mode,
-                window,
-                cx,
-            ))
+        div().id(root_id).size_full().refine_style(&root_style).relative().child(scroll_area).child(render_scrollbar(
+            scrollbar_id,
+            &scroll_handle,
+            self.axis,
+            self.mode,
+            window,
+            cx,
+        ))
     }
 }
 
@@ -201,10 +187,7 @@ fn caller_id() -> ElementId {
 
 #[inline]
 fn scroll_handle_for(id: &ElementId, window: &mut Window, cx: &mut App) -> ScrollHandle {
-    window
-        .use_keyed_state(id.clone(), cx, |_, _| ScrollHandle::default())
-        .read(cx)
-        .clone()
+    window.use_keyed_state(id.clone(), cx, |_, _| ScrollHandle::default()).read(cx).clone()
 }
 
 /// Copies the outer layout styles from the element, so the wrapper can
@@ -254,20 +237,12 @@ fn render_scrollbar(
         return div();
     }
 
-    div()
-        .absolute()
-        .inset_0()
-        .debug_selector(|| "scrollbar-overlay".to_string())
-        .child(
-            Scrollbar::new(scroll_handle)
-                .id(id)
-                .axis(axis)
-                .viewport_from_layout()
-                .map(|bar| match mode {
-                    Some(mode) => bar.mode(mode),
-                    None => bar,
-                }),
-        )
+    div().absolute().inset_0().debug_selector(|| "scrollbar-overlay".to_string()).child(
+        Scrollbar::new(scroll_handle).id(id).axis(axis).viewport_from_layout().map(|bar| match mode {
+            Some(mode) => bar.mode(mode),
+            None => bar,
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -293,26 +268,16 @@ mod tests {
                 .h(px(100.))
                 .child(
                     div().h(px(20.)).flex_shrink_0().child(
-                        canvas(
-                            move |bounds, _, _| header_bounds.set(Some(bounds)),
-                            |_, _, _, _| {},
-                        )
-                        .size_full(),
+                        canvas(move |bounds, _, _| header_bounds.set(Some(bounds)), |_, _, _, _| {}).size_full(),
                     ),
                 )
                 .child(Scrollable::new(
-                    gpui_base::v_flex()
-                        .flex_1()
-                        .children((0..6).map(|_| div().h(px(50.)).flex_shrink_0())),
+                    gpui_base::v_flex().flex_1().children((0..6).map(|_| div().h(px(50.)).flex_shrink_0())),
                     ScrollbarAxis::Vertical,
                 ))
                 .child(
                     div().h(px(20.)).flex_shrink_0().child(
-                        canvas(
-                            move |bounds, _, _| footer_bounds.set(Some(bounds)),
-                            |_, _, _, _| {},
-                        )
-                        .size_full(),
+                        canvas(move |bounds, _, _| footer_bounds.set(Some(bounds)), |_, _, _, _| {}).size_full(),
                     ),
                 )
         }
@@ -336,13 +301,7 @@ mod tests {
 
         // Header and footer stay inside the 100px column, so the area took the
         // 60px left over instead of its content height.
-        assert_eq!(
-            header_bounds.get().expect("header was laid out").top(),
-            px(0.)
-        );
-        assert_eq!(
-            footer_bounds.get().expect("footer was laid out").top(),
-            px(80.)
-        );
+        assert_eq!(header_bounds.get().expect("header was laid out").top(), px(0.));
+        assert_eq!(footer_bounds.get().expect("footer was laid out").top(), px(80.));
     }
 }

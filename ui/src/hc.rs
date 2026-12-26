@@ -24,7 +24,11 @@ const SIZE_CONTROL: u8 = 7;
 
 pub enum Stream {
     Data(Vec<u8>),
-    SizeControl { cols: u16, rows: u16, leads: bool },
+    SizeControl {
+        cols: u16,
+        rows: u16,
+        leads: bool,
+    },
     /// The core ended the stream; the payload says why (e.g. the program exited).
     Closed(Value),
     /// The connection to the core dropped. The program is most likely still
@@ -80,7 +84,11 @@ impl EventLines {
     }
 
     fn note_seen(&mut self, address: &Value, labels: &Value) {
-        let (Some(address), Some(seen)) = (address.as_str(), labels["herdr.seen"].as_str().and_then(|s| s.parse::<u64>().ok())) else { return };
+        let (Some(address), Some(seen)) =
+            (address.as_str(), labels["herdr.seen"].as_str().and_then(|s| s.parse::<u64>().ok()))
+        else {
+            return;
+        };
         let high = self.seen.entry(address.to_owned()).or_default();
         *high = (*high).max(seen);
     }
@@ -105,14 +113,13 @@ impl EventLines {
             }
             let known = machines["machines"].as_array().into_iter().flatten();
             // Preserve normalized names before considering a core's host name.
-            let machine = known.clone().find(|m| m["name"] == prefix || m["id"] == prefix)
-                .or_else(|| {
-                    let mut hosts = known.filter(|m| m["host"] == prefix);
-                    match (hosts.next(), hosts.next()) {
-                        (Some(machine), None) => Some(machine),
-                        _ => None,
-                    }
-                });
+            let machine = known.clone().find(|m| m["name"] == prefix || m["id"] == prefix).or_else(|| {
+                let mut hosts = known.filter(|m| m["host"] == prefix);
+                match (hosts.next(), hosts.next()) {
+                    (Some(machine), None) => Some(machine),
+                    _ => None,
+                }
+            });
             let Some(name) = machine.and_then(|m| m["name"].as_str()) else { continue };
             terminal["parent"] = format!("{name}/{id}").into();
         }
@@ -211,7 +218,9 @@ impl EventLines {
                 } else if changed {
                     t[AGENT_SINCE] = crate::model::now_ms().into();
                 }
-                for key in ["status", "records", "reported"] { t[key] = data[key].clone(); }
+                for key in ["status", "records", "reported"] {
+                    t[key] = data[key].clone();
+                }
             }
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
@@ -238,18 +247,32 @@ struct Routes {
 /// The supported core API generation; a generation change requires a matching app update.
 pub const GENERATION: u64 = 1;
 /// What the app calls on the core: a core without one of them can't run it.
-pub const USES: &[&str] = &["terminal.run", "terminal.list", "terminal.kill", "terminal.label", "terminal.attach", "terminal.keep", "doc.get", "doc.set", "events.subscribe"];
+pub const USES: &[&str] = &[
+    "terminal.run",
+    "terminal.list",
+    "terminal.kill",
+    "terminal.label",
+    "terminal.attach",
+    "terminal.keep",
+    "doc.get",
+    "doc.set",
+    "events.subscribe",
+];
 
 #[derive(Debug)]
 pub struct RpcError(pub Value);
 
 impl RpcError {
-    pub fn kind(&self) -> Option<&str> { self.0.pointer("/data/kind").and_then(Value::as_str) }
+    pub fn kind(&self) -> Option<&str> {
+        self.0.pointer("/data/kind").and_then(Value::as_str)
+    }
 }
 impl std::fmt::Display for RpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0.get("message").and_then(Value::as_str).unwrap_or("core call failed"))?;
-        if let Some(hint) = self.0.pointer("/data/hint").and_then(Value::as_str) { write!(f, " ({hint})")?; }
+        if let Some(hint) = self.0.pointer("/data/hint").and_then(Value::as_str) {
+            write!(f, " ({hint})")?;
+        }
         Ok(())
     }
 }
@@ -294,7 +317,8 @@ pub fn check(hello: &Value) -> Result<(), Mismatch> {
     if generation < GENERATION || semver(&have) < semver(core_min()) {
         return Err(Mismatch::TooOld { have, need: core_min().to_owned() });
     }
-    let methods: Vec<&str> = hello.get("methods").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let methods: Vec<&str> =
+        hello.get("methods").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
     let missing: Vec<String> = USES.iter().filter(|m| !methods.contains(m)).map(|m| m.to_string()).collect();
     if missing.is_empty() { Ok(()) } else { Err(Mismatch::Missing(missing)) }
 }
@@ -380,7 +404,9 @@ impl Core {
             let mut captured = Vec::new();
             let mut buffer = [0u8; 4096];
             while let Ok(n) = stderr.read(&mut buffer) {
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 let _ = std::io::stderr().write_all(&buffer[..n]);
                 captured.extend_from_slice(&buffer[..n.min(65536 - captured.len())]);
             }
@@ -412,8 +438,12 @@ impl Core {
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                if error.is::<ConnectError>() { return Err(error); }
-                if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) { return Err(error.into()); }
+                if error.is::<ConnectError>() {
+                    return Err(error);
+                }
+                if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) {
+                    return Err(error.into());
+                }
                 return Err(error);
             }
         };
@@ -510,7 +540,9 @@ impl Core {
         let (tx, rx) = mpsc::channel();
         {
             let mut routes = self.routes.lock().unwrap();
-            if routes.closed { bail!("{method}: lost the core"); }
+            if routes.closed {
+                bail!("{method}: lost the core");
+            }
             routes.replies.insert(id, tx);
         }
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -521,15 +553,24 @@ impl Core {
             Err(_) => {
                 self.routes.lock().unwrap().replies.remove(&id);
                 Err(anyhow!("{method}: no reply from core"))
-            },
+            }
         }
     }
 
     /// Starts a program in a new core terminal and returns its address (`tN`).
     /// Starts a terminal, here or on another machine (`on`: its name in `hc machine ls`).
-    pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value) -> Result<String> {
+    pub fn run(
+        &self,
+        argv: Vec<String>,
+        cwd: Option<String>,
+        labels: Value,
+        on: Option<&str>,
+        size: Option<(u16, u16)>,
+        display: Value,
+    ) -> Result<String> {
         let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
-        let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
+        let mut params =
+            json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         // Released cores ignore unknown parameters, including when forwarding to another machine.
         if let Some((cols, rows)) = size {
             params["size"] = json!({"cols": cols, "rows": rows});
@@ -548,7 +589,9 @@ impl Core {
         let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("subscription returned no channel"))? as u32;
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
-        for item in r.early.remove(&channel).unwrap_or_default() { let _ = tx.try_send(item); }
+        for item in r.early.remove(&channel).unwrap_or_default() {
+            let _ = tx.try_send(item);
+        }
         r.streams.insert(channel, tx);
         drop(r);
         self.credit(channel, 1024 * 1024);
@@ -591,10 +634,18 @@ impl Core {
         if !closed {
             r.streams.insert(channel, tx);
         }
-        if !closed && self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
+        if !closed
+            && self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input"))
+            && result["automatic_input"] == true
+        {
             r.automatic_input.insert(channel);
         }
-        Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone(), size_control: params["size_control"] == true && result["size_control"] == true })
+        Ok(Attached {
+            channel,
+            stream: rx,
+            terminal: result["terminal"].clone(),
+            size_control: params["size_control"] == true && result["size_control"] == true,
+        })
     }
 
     pub fn input(&self, channel: u32, bytes: &[u8]) {
@@ -606,7 +657,8 @@ impl Core {
     /// Terminal-engine replies are not typing. Older paths require legacy DATA.
     pub fn automatic_input(&self, channel: u32, bytes: &[u8]) {
         if !bytes.is_empty() {
-            let kind = if self.routes.lock().unwrap().automatic_input.contains(&channel) { AUTOMATIC_INPUT } else { DATA };
+            let kind =
+                if self.routes.lock().unwrap().automatic_input.contains(&channel) { AUTOMATIC_INPUT } else { DATA };
             self.send(channel, kind, bytes);
         }
     }
@@ -635,7 +687,12 @@ impl Core {
         let mut routes = self.routes.lock().unwrap();
         if let Some(stream) = routes.streams.get(&channel) {
             stream.close();
-        } else if !routes.closed && !routes.early.remove(&channel).is_some_and(|items| items.iter().any(|item| matches!(item, Stream::Closed(_)))) {
+        } else if !routes.closed
+            && !routes
+                .early
+                .remove(&channel)
+                .is_some_and(|items| items.iter().any(|item| matches!(item, Stream::Closed(_))))
+        {
             // Discard frames already on the wire until CLOSE acknowledges the detach.
             let (discard, _) = async_channel::bounded(1);
             routes.streams.insert(channel, discard);
@@ -663,7 +720,12 @@ pub fn offline() -> Arc<Core> {
     std::mem::forget(frames);
     let (lost_tx, lost) = async_channel::bounded(1);
     std::mem::forget(lost_tx);
-    let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--help")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     Arc::new(Core {
         hello: Value::Null,
         writer,
@@ -683,30 +745,58 @@ mod tests {
         let stderr = json!({"error": {
             "kind": "unavailable", "message": "the core pipe cannot be accessed",
             "hint": "stop it with hc server stop in an elevated terminal"
-        }}).to_string();
-        assert_eq!(connect_error(&stderr).unwrap().to_string(), "the core pipe cannot be accessed\n\nstop it with hc server stop in an elevated terminal");
+        }})
+        .to_string();
+        assert_eq!(
+            connect_error(&stderr).unwrap().to_string(),
+            "the core pipe cannot be accessed\n\nstop it with hc server stop in an elevated terminal"
+        );
         assert!(connect_error("not JSON").is_none());
     }
 
     #[test]
     fn the_event_stream_keeps_the_terminals_as_the_core_has_them() {
         let event = |seq: u64, kind: &str, t: &str, data: Value| {
-            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": kind, "terminal": t, "data": data}}))
+            format!(
+                "{}\n",
+                json!({"method": "event", "params": {"seq": seq, "type": kind, "terminal": t, "data": data}})
+            )
         };
         let rec = |a: &str| json!({"address": a, "state": "live", "title": "", "labels": {}, "status": null});
         let mut lines = EventLines::new(&json!({"seq": 5, "terminals": [rec("t1")]}));
-        let addresses = |l: &EventLines| l.live()["terminals"].as_array().unwrap().iter().map(|t| t["address"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let addresses = |l: &EventLines| {
+            l.live()["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["address"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(addresses(&lines), ["t1"]);
-        assert!(!lines.push(event(5, "title", "t1", json!({"title": "old"})).as_bytes()).terminals, "not newer than the snapshot");
-        let got = lines.push(format!("{}{}", event(6, "created", "t2", rec("t2")), event(7, "title", "t1", json!({"title": "hi"}))).as_bytes());
+        assert!(
+            !lines.push(event(5, "title", "t1", json!({"title": "old"})).as_bytes()).terminals,
+            "not newer than the snapshot"
+        );
+        let got = lines.push(
+            format!("{}{}", event(6, "created", "t2", rec("t2")), event(7, "title", "t1", json!({"title": "hi"})))
+                .as_bytes(),
+        );
         assert!(got.terminals && !got.docs);
         assert_eq!(addresses(&lines), ["t1", "t2"]);
         assert_eq!(lines.live()["terminals"][0]["title"], "hi");
-        lines.push(event(8, "status", "t2", json!({"status": {"state": "working"}, "records": {}, "reported": true})).as_bytes());
-        lines.push(event(9, "foreground", "t2", json!({"pid": 7, "name": "vim", "argv": ["vim"], "cwd": "/src"})).as_bytes());
+        lines.push(
+            event(8, "status", "t2", json!({"status": {"state": "working"}, "records": {}, "reported": true}))
+                .as_bytes(),
+        );
+        lines.push(
+            event(9, "foreground", "t2", json!({"pid": 7, "name": "vim", "argv": ["vim"], "cwd": "/src"})).as_bytes(),
+        );
         assert_eq!(lines.live()["terminals"][1]["status"]["state"], "working");
         assert_eq!(lines.live()["terminals"][1]["foreground"]["cwd"], "/src");
-        lines.push(event(10, "finished", "t1", json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1})).as_bytes());
+        lines.push(
+            event(10, "finished", "t1", json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1}))
+                .as_bytes(),
+        );
         assert_eq!(addresses(&lines), ["t2"], "finished: no longer live");
         lines.push(event(11, "removed", "t2", json!({})).as_bytes());
         assert!(addresses(&lines).is_empty());
@@ -714,7 +804,11 @@ mod tests {
         let got = lines.push(missed.as_bytes());
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
-        assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
+        assert!(
+            lines
+                .push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes())
+                .docs
+        );
     }
 
     #[test]
@@ -749,9 +843,13 @@ mod tests {
     #[test]
     fn a_seen_write_stays_known_under_a_later_lower_one() {
         let labels = |seq: u64, seen: &str| {
-            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": "labels", "terminal": "t1", "data": {"labels": {"herdr.seen": seen}}}}))
+            format!(
+                "{}\n",
+                json!({"method": "event", "params": {"seq": seq, "type": "labels", "terminal": "t1", "data": {"labels": {"herdr.seen": seen}}}})
+            )
         };
-        let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [{"address": "t1", "state": "live", "labels": {}}]}));
+        let mut lines =
+            EventLines::new(&json!({"seq": 1, "terminals": [{"address": "t1", "state": "live", "labels": {}}]}));
         assert_eq!(lines.take_seen(), (HashMap::new(), true), "a snapshot: can't tell");
         // Ours (5), then another client's mark unread (4), in one drain.
         lines.push(format!("{}{}", labels(2, "5"), labels(3, "4")).as_bytes());
@@ -784,18 +882,37 @@ mod tests {
             {"name": "delta", "id": "delta-id", "host": "shared-host"},
             {"name": "epsilon", "id": "epsilon-id", "host": "beta"}
         ]});
-        let parents = |machines: &Value| lines.live_for(&hello, machines)["terminals"].as_array().unwrap()
-            .iter().map(|t| t["parent"].clone()).collect::<Vec<_>>();
-        assert_eq!(parents(&machines), vec![
-            json!("t1"), json!("alpha/t4"), json!("t7"), json!("alpha/t4"),
-            json!("t1"), json!("alpha/t4"), json!("unknown/t1"), Value::Null,
-            json!("shared-host/t4"), json!("beta/t4"),
-        ]);
+        let parents = |machines: &Value| {
+            lines.live_for(&hello, machines)["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["parent"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parents(&machines),
+            vec![
+                json!("t1"),
+                json!("alpha/t4"),
+                json!("t7"),
+                json!("alpha/t4"),
+                json!("t1"),
+                json!("alpha/t4"),
+                json!("unknown/t1"),
+                Value::Null,
+                json!("shared-host/t4"),
+                json!("beta/t4"),
+            ]
+        );
     }
 
     #[test]
     fn document_and_missed_events_survive_arbitrary_frame_boundaries() {
-        for line in [b"{\"method\":\"event\",\"params\":{\"type\":\"doc\"}}\n".as_slice(), b"{\"method\":\"missed\",\"params\":{\"terminals\":[]}}\n".as_slice()] {
+        for line in [
+            b"{\"method\":\"event\",\"params\":{\"type\":\"doc\"}}\n".as_slice(),
+            b"{\"method\":\"missed\",\"params\":{\"terminals\":[]}}\n".as_slice(),
+        ] {
             for at in 1..line.len() {
                 let mut lines = EventLines::default();
                 assert!(!lines.push(&line[..at]).docs);
@@ -804,7 +921,9 @@ mod tests {
             }
             let mut lines = EventLines::default();
             let mut refresh = false;
-            for chunk in line.chunks(3) { refresh |= lines.push(chunk).docs; }
+            for chunk in line.chunks(3) {
+                refresh |= lines.push(chunk).docs;
+            }
             assert!(refresh);
         }
         let mut old = EventLines::default();
@@ -817,7 +936,12 @@ mod tests {
     fn calls_after_disconnect_fail_without_waiting_for_a_reply() {
         let (writer, _frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
-        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let core = Core {
             hello: Value::Null,
             writer,
@@ -836,10 +960,19 @@ mod tests {
     fn run_sends_initial_size_and_display_together() {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
-        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let core = Core {
-            hello: Value::Null, writer, routes: Arc::new(Mutex::new(Routes::default())),
-            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
+            hello: Value::Null,
+            writer,
+            routes: Arc::new(Mutex::new(Routes::default())),
+            next_id: AtomicU64::new(1),
+            child: Mutex::new(child),
+            lost,
         };
         let routes = core.routes.clone();
         let display = json!({"fg": "#25272c", "bg": "#ffffff", "cursor": "#25272c", "cell": [9, 18]});
@@ -850,8 +983,14 @@ mod tests {
             assert_eq!(request["method"], "terminal.run");
             assert_eq!(request["params"]["size"], json!({"cols": 80, "rows": 24}));
             assert_eq!(request["params"]["display"], expected);
-            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
-                .send(Ok(json!({"address": "t1"}))).unwrap();
+            routes
+                .lock()
+                .unwrap()
+                .replies
+                .remove(&request["id"].as_u64().unwrap())
+                .unwrap()
+                .send(Ok(json!({"address": "t1"})))
+                .unwrap();
         });
         assert_eq!(core.run(vec![], None, json!({}), None, Some((80, 24)), display).unwrap(), "t1");
         peer.join().unwrap();
@@ -861,11 +1000,20 @@ mod tests {
     fn an_older_relay_path_gets_an_active_attach_before_its_paint_is_drawn() {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
-        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let routes = Arc::new(Mutex::new(Routes::default()));
         let core = Core {
-            hello: json!({"features": ["size_control"]}), writer, routes: routes.clone(),
-            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
+            hello: json!({"features": ["size_control"]}),
+            writer,
+            routes: routes.clone(),
+            next_id: AtomicU64::new(1),
+            child: Mutex::new(child),
+            lost,
         };
         let peer = std::thread::spawn(move || {
             let request = || {
@@ -878,8 +1026,12 @@ mod tests {
             let reply = |request: Value, channel, paint: &[u8]| {
                 let mut routes = routes.lock().unwrap();
                 routes.early.insert(channel, vec![Stream::Data(paint.to_vec())]);
-                routes.replies.remove(&request["id"].as_u64().unwrap()).unwrap()
-                    .send(Ok(json!({"channel": channel, "size_control": false}))).unwrap();
+                routes
+                    .replies
+                    .remove(&request["id"].as_u64().unwrap())
+                    .unwrap()
+                    .send(Ok(json!({"channel": channel, "size_control": false})))
+                    .unwrap();
             };
             reply(first, 7, b"wrong grid");
             let second = request();
@@ -901,10 +1053,19 @@ mod tests {
     fn replies_are_tagged_only_on_capable_attach_channels() {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
-        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let core = Core {
-            hello: Value::Null, writer, routes: Arc::new(Mutex::new(Routes::default())),
-            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
+            hello: Value::Null,
+            writer,
+            routes: Arc::new(Mutex::new(Routes::default())),
+            next_id: AtomicU64::new(1),
+            child: Mutex::new(child),
+            lost,
         };
         core.routes.lock().unwrap().automatic_input.insert(7);
         core.automatic_input(7, b"\x1b");
@@ -913,12 +1074,15 @@ mod tests {
         core.automatic_input(8, b"old core reply");
         core.automatic_input(7, b"");
         let sent: Vec<_> = frames.try_iter().map(|frame| (frame[4], frame[HEADER..].to_vec())).collect();
-        assert_eq!(sent, vec![
-            (AUTOMATIC_INPUT, b"\x1b".to_vec()),
-            (AUTOMATIC_INPUT, b"[48;24;80t".to_vec()),
-            (DATA, b"x".to_vec()),
-            (DATA, b"old core reply".to_vec()),
-        ]);
+        assert_eq!(
+            sent,
+            vec![
+                (AUTOMATIC_INPUT, b"\x1b".to_vec()),
+                (AUTOMATIC_INPUT, b"[48;24;80t".to_vec()),
+                (DATA, b"x".to_vec()),
+                (DATA, b"old core reply".to_vec()),
+            ]
+        );
     }
 
     #[test]
@@ -969,7 +1133,12 @@ mod tests {
                 }
                 core.automatic_input(viewer.channel, &replies);
                 let size = core.call("terminal.get", json!({"terminal": t})).unwrap();
-                eprintln!("round {round} {name}: {}x{}, replies {:?}", size["cols"], size["rows"], String::from_utf8_lossy(&replies));
+                eprintln!(
+                    "round {round} {name}: {}x{}, replies {:?}",
+                    size["cols"],
+                    size["rows"],
+                    String::from_utf8_lossy(&replies)
+                );
                 assert_eq!(size["cols"], expected);
             }
         }
@@ -994,9 +1163,15 @@ mod tests {
     #[test]
     fn a_core_serves_the_app_by_generation_version_and_methods() {
         assert_eq!(check(&hello(1, "9.9.9", USES)), Ok(()));
-        assert_eq!(check(&hello(1, "0.0.1", USES)), Err(Mismatch::TooOld { have: "0.0.1".into(), need: core_min().into() }));
+        assert_eq!(
+            check(&hello(1, "0.0.1", USES)),
+            Err(Mismatch::TooOld { have: "0.0.1".into(), need: core_min().into() })
+        );
         assert_eq!(check(&hello(2, "9.9.9", USES)), Err(Mismatch::Newer { generation: 2 }));
-        assert_eq!(check(&hello(1, "9.9.9", &["terminal.run"])), Err(Mismatch::Missing(USES[1..].iter().map(|m| m.to_string()).collect())));
+        assert_eq!(
+            check(&hello(1, "9.9.9", &["terminal.run"])),
+            Err(Mismatch::Missing(USES[1..].iter().map(|m| m.to_string()).collect()))
+        );
         // 0.10 is newer than 0.9 (numbers, not text).
         assert!(semver("0.10.0") > semver("0.9.3"));
     }

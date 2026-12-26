@@ -2,9 +2,7 @@
 
 use gpui::{AnyElement, IntoElement as _, StyleRefinement, prelude::FluentBuilder as _};
 
-use crate::materialize::{
-    Behavior, Children, StateStyles, warn_unhonoured_a11y, warn_without_surface,
-};
+use crate::materialize::{Behavior, Children, StateStyles, warn_unhonoured_a11y, warn_without_surface};
 
 pub(in crate::materialize) fn fps_monitor(
     refinement: StyleRefinement,
@@ -19,8 +17,6 @@ pub(in crate::materialize) fn fps_monitor(
 
     gpui_fps::fps_monitor(window, cx)
         .when_some(behavior.anchor, |monitor, anchor| monitor.anchor(anchor))
-        .when_some(behavior.frame_budget, |monitor, budget| {
-            monitor.frame_budget(budget)
-        })
+        .when_some(behavior.frame_budget, |monitor, budget| monitor.frame_budget(budget))
         .into_any_element()
 }

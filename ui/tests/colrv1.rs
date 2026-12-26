@@ -1,13 +1,14 @@
 #![cfg(target_os = "linux")]
 
 // Run focused renderer tests with the app's normal test suite.
+#[rustfmt::skip]
 #[path = "../vendor/gpui-pre-wgpu/src/colr.rs"]
 mod colr;
 
 use gpui::{
-    AppContext, Bounds, Context, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId,
-    HeadlessAppContext, Hsla, IntoElement, LineLayout, Pixels, PlatformTextSystem, Render,
-    RenderGlyphParams, Size, Styled, TextRenderingMode, Window, canvas, point, px, rgb, size,
+    AppContext, Bounds, Context, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, HeadlessAppContext, Hsla,
+    IntoElement, LineLayout, Pixels, PlatformTextSystem, Render, RenderGlyphParams, Size, Styled, TextRenderingMode,
+    Window, canvas, point, px, rgb, size,
 };
 use gpui_wgpu::CosmicTextSystem;
 use std::borrow::Cow;
@@ -78,9 +79,7 @@ impl Render for ColorScene {
         canvas(
             |_, _, _| (),
             move |_, _, window, _| {
-                window
-                    .paint_emoji_with_color(point(px(4.), px(40.)), font, glyph, px(28.), color)
-                    .unwrap();
+                window.paint_emoji_with_color(point(px(4.), px(40.)), font, glyph, px(28.), color).unwrap();
             },
         )
         .size_full()
@@ -102,10 +101,7 @@ impl Render for RepeatedColorScene {
                 for i in 0..100 {
                     window
                         .paint_emoji_with_color(
-                            point(
-                                px(4. + (i % 10) as f32 * 32.),
-                                px(32. + (i / 10) as f32 * 32.),
-                            ),
+                            point(px(4. + (i % 10) as f32 * 32.), px(32. + (i / 10) as f32 * 32.)),
                             font,
                             glyph,
                             font_size,
@@ -126,30 +122,16 @@ fn repeated_foreground_glyphs_render_once_per_live_variant() {
     for font_size in [14., 28.] {
         let inner = system();
         inner
-            .add_fonts(vec![Cow::Borrowed(include_bytes!(
-                "../vendor/gpui-pre-wgpu/test-assets/COLRProbe.ttf"
-            ))])
+            .add_fonts(vec![Cow::Borrowed(include_bytes!("../vendor/gpui-pre-wgpu/test-assets/COLRProbe.ttf"))])
             .unwrap();
         let font = inner.font_id(&gpui::font("COLR Probe")).unwrap();
         let glyph = inner.glyph_for_char(font, '\u{e000}').unwrap();
-        let text = Arc::new(CountingText {
-            inner,
-            rasters: AtomicUsize::new(0),
-            native_keys: false,
-        });
-        let mut cx = HeadlessAppContext::with_platform(
-            text.clone(),
-            Arc::new(()),
-            gpui_platform::current_headless_renderer,
-        );
+        let text = Arc::new(CountingText { inner, rasters: AtomicUsize::new(0), native_keys: false });
+        let mut cx =
+            HeadlessAppContext::with_platform(text.clone(), Arc::new(()), gpui_platform::current_headless_renderer);
         let window = cx
             .open_window(size(px(328.), px(328.)), |_, cx| {
-                cx.new(|_| RepeatedColorScene {
-                    font,
-                    glyph,
-                    font_size: px(font_size),
-                    color: Hsla::black(),
-                })
+                cx.new(|_| RepeatedColorScene { font, glyph, font_size: px(font_size), color: Hsla::black() })
             })
             .unwrap();
         assert_eq!(
@@ -157,45 +139,29 @@ fn repeated_foreground_glyphs_render_once_per_live_variant() {
             1,
             "initial policy discovery must also supply the bounds and upload image"
         );
-        for (index, color) in [
-            rgb(0xff0000).into(),
-            rgb(0x0000ff).into(),
-            Hsla {
-                a: 0.5,
-                ..rgb(0xff0000).into()
-            },
-        ]
-        .into_iter()
-        .enumerate()
+        for (index, color) in [rgb(0xff0000).into(), rgb(0x0000ff).into(), Hsla { a: 0.5, ..rgb(0xff0000).into() }]
+            .into_iter()
+            .enumerate()
         {
             let before = text.inner.glyph_image_render_count();
             let before_uploads = text.rasters.load(Ordering::Relaxed);
             for frame in 0..3 {
                 cx.update_window(window.into(), |scene, window, cx| {
-                    scene
-                        .downcast::<RepeatedColorScene>()
-                        .unwrap()
-                        .update(cx, |scene, cx| {
-                            scene.color = color;
-                            cx.notify();
-                        });
+                    scene.downcast::<RepeatedColorScene>().unwrap().update(cx, |scene, cx| {
+                        scene.color = color;
+                        cx.notify();
+                    });
                     let _ = window.draw(cx);
                     let image = window.render_to_image().unwrap();
                     if frame == 2 {
                         if let Ok(dir) = std::env::var("COLR_EVIDENCE") {
-                            image
-                                .save(format!("{dir}/foreground-{font_size}-{index}.png"))
-                                .unwrap();
+                            image.save(format!("{dir}/foreground-{font_size}-{index}.png")).unwrap();
                         }
                     }
                 })
                 .unwrap();
             }
-            counts.push((
-                font_size,
-                index,
-                text.inner.glyph_image_render_count() - before,
-            ));
+            counts.push((font_size, index, text.inner.glyph_image_render_count() - before));
             assert_eq!(text.rasters.load(Ordering::Relaxed) - before_uploads, 1);
         }
     }
@@ -214,44 +180,24 @@ fn palette_and_native_color_glyphs_reuse_one_atlas_upload() {
         let line = layout(&inner, "🚀");
         let run = &line.runs[0];
         let (font, glyph) = (run.font_id, run.glyphs[0].id);
-        let text = Arc::new(CountingText {
-            inner,
-            rasters: AtomicUsize::new(0),
-            native_keys,
-        });
-        let mut cx = HeadlessAppContext::with_platform(
-            text.clone(),
-            Arc::new(()),
-            gpui_platform::current_headless_renderer,
-        );
+        let text = Arc::new(CountingText { inner, rasters: AtomicUsize::new(0), native_keys });
+        let mut cx =
+            HeadlessAppContext::with_platform(text.clone(), Arc::new(()), gpui_platform::current_headless_renderer);
         let window = cx
-            .open_window(size(px(64.), px(64.)), |_, cx| {
-                cx.new(|_| ColorScene {
-                    font,
-                    glyph,
-                    color: Hsla::black(),
-                })
-            })
+            .open_window(size(px(64.), px(64.)), |_, cx| cx.new(|_| ColorScene { font, glyph, color: Hsla::black() }))
             .unwrap();
         for i in 0..64 {
             cx.update_window(window.into(), |scene, window, cx| {
-                scene
-                    .downcast::<ColorScene>()
-                    .unwrap()
-                    .update(cx, |scene, cx| {
-                        scene.color = rgb(i * 123457).into();
-                        cx.notify();
-                    });
+                scene.downcast::<ColorScene>().unwrap().update(cx, |scene, cx| {
+                    scene.color = rgb(i * 123457).into();
+                    cx.notify();
+                });
                 let _ = window.draw(cx);
                 window.render_to_image().unwrap();
             })
             .unwrap();
         }
-        assert_eq!(
-            text.rasters.load(Ordering::Relaxed),
-            1,
-            "native_keys={native_keys}"
-        );
+        assert_eq!(text.rasters.load(Ordering::Relaxed), 1, "native_keys={native_keys}");
     }
 }
 
@@ -259,28 +205,14 @@ fn palette_and_native_color_glyphs_reuse_one_atlas_upload() {
 fn rejected_outline_uploads_to_real_color_atlas() {
     let _gpu = GPU_TEST.lock().unwrap();
     let inner = system();
-    inner
-        .add_fonts(vec![Cow::Owned(rejected_with_outline())])
-        .unwrap();
+    inner.add_fonts(vec![Cow::Owned(rejected_with_outline())]).unwrap();
     let font = inner.font_id(&gpui::font("COLR Probe")).unwrap();
     let glyph = inner.glyph_for_char(font, '\u{e000}').unwrap();
-    let text = Arc::new(CountingText {
-        inner,
-        rasters: AtomicUsize::new(0),
-        native_keys: false,
-    });
-    let mut cx = HeadlessAppContext::with_platform(
-        text,
-        Arc::new(()),
-        gpui_platform::current_headless_renderer,
-    );
+    let text = Arc::new(CountingText { inner, rasters: AtomicUsize::new(0), native_keys: false });
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
     let window = cx
         .open_window(size(px(64.), px(64.)), |_, cx| {
-            cx.new(|_| ColorScene {
-                font,
-                glyph,
-                color: rgb(0xff0000).into(),
-            })
+            cx.new(|_| ColorScene { font, glyph, color: rgb(0xff0000).into() })
         })
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
@@ -295,48 +227,25 @@ fn rejected_outline_uploads_to_real_color_atlas() {
 fn foreground_variants_retire_after_leaving_both_live_scenes() {
     let _gpu = GPU_TEST.lock().unwrap();
     let inner = system();
-    inner
-        .add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../vendor/gpui-pre-wgpu/test-assets/COLRProbe.ttf"
-        ))])
-        .unwrap();
+    inner.add_fonts(vec![Cow::Borrowed(include_bytes!("../vendor/gpui-pre-wgpu/test-assets/COLRProbe.ttf"))]).unwrap();
     let font = inner.font_id(&gpui::font("COLR Probe")).unwrap();
     let glyph = inner.glyph_for_char(font, '\u{e000}').unwrap();
-    let text = Arc::new(CountingText {
-        inner,
-        rasters: AtomicUsize::new(0),
-        native_keys: false,
-    });
-    let mut cx = HeadlessAppContext::with_platform(
-        text.clone(),
-        Arc::new(()),
-        gpui_platform::current_headless_renderer,
-    );
+    let text = Arc::new(CountingText { inner, rasters: AtomicUsize::new(0), native_keys: false });
+    let mut cx =
+        HeadlessAppContext::with_platform(text.clone(), Arc::new(()), gpui_platform::current_headless_renderer);
     let window = cx
-        .open_window(size(px(64.), px(64.)), |_, cx| {
-            cx.new(|_| ColorScene {
-                font,
-                glyph,
-                color: Hsla::black(),
-            })
-        })
+        .open_window(size(px(64.), px(64.)), |_, cx| cx.new(|_| ColorScene { font, glyph, color: Hsla::black() }))
         .unwrap();
     let mut before_returning_to_red = 0;
-    for (index, color) in [0xff0000, 0x00ff00, 0x0000ff, 0xffffff, 0xff0000]
-        .into_iter()
-        .enumerate()
-    {
+    for (index, color) in [0xff0000, 0x00ff00, 0x0000ff, 0xffffff, 0xff0000].into_iter().enumerate() {
         if index == 4 {
             before_returning_to_red = text.rasters.load(Ordering::Relaxed);
         }
         cx.update_window(window.into(), |scene, window, cx| {
-            scene
-                .downcast::<ColorScene>()
-                .unwrap()
-                .update(cx, |scene, cx| {
-                    scene.color = rgb(color).into();
-                    cx.notify();
-                });
+            scene.downcast::<ColorScene>().unwrap().update(cx, |scene, cx| {
+                scene.color = rgb(color).into();
+                cx.notify();
+            });
             let _ = window.draw(cx);
             let image = window.render_to_image().unwrap();
             let expected = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
@@ -354,23 +263,12 @@ fn foreground_variants_retire_after_leaving_both_live_scenes() {
 const COLOR: &[u8] = include_bytes!("../vendor/gpui-pre-wgpu/test-assets/Noto-COLRv1-subset.ttf");
 fn system() -> CosmicTextSystem {
     let system = CosmicTextSystem::new_without_system_fonts("Geist");
-    system
-        .add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../assets/fonts/Geist.ttf"
-        ))])
-        .unwrap();
+    system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/Geist.ttf"))]).unwrap();
     system
 }
 fn layout(system: &CosmicTextSystem, text: &str) -> gpui::LineLayout {
     let id = system.font_id(&gpui::font("Geist")).unwrap();
-    system.layout_line(
-        text,
-        px(14.0),
-        &[FontRun {
-            len: text.len(),
-            font_id: id,
-        }],
-    )
+    system.layout_line(text, px(14.0), &[FontRun { len: text.len(), font_id: id }])
 }
 fn params(id: gpui::FontId, glyph: &gpui::ShapedGlyph) -> RenderGlyphParams {
     RenderGlyphParams {
@@ -388,10 +286,7 @@ fn params(id: gpui::FontId, glyph: &gpui::ShapedGlyph) -> RenderGlyphParams {
 
 fn table_offset(font: &[u8], tag: &[u8; 4]) -> usize {
     let count = u16::from_be_bytes(font[4..6].try_into().unwrap()) as usize;
-    let at = (0..count)
-        .map(|i| 12 + i * 16)
-        .find(|i| &font[*i..*i + 4] == tag)
-        .unwrap();
+    let at = (0..count).map(|i| 12 + i * 16).find(|i| &font[*i..*i + 4] == tag).unwrap();
     u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize
 }
 
@@ -411,11 +306,7 @@ fn add_ascii_m_alias(font: &mut [u8]) {
             let at = sub + 16 + group * 12;
             let start = u32::from_be_bytes(font[at..at + 4].try_into().unwrap());
             let end = u32::from_be_bytes(font[at + 4..at + 8].try_into().unwrap());
-            let previous = if group == 0 {
-                0
-            } else {
-                u32::from_be_bytes(font[at - 8..at - 4].try_into().unwrap())
-            };
+            let previous = if group == 0 { 0 } else { u32::from_be_bytes(font[at - 8..at - 4].try_into().unwrap()) };
             if start > 109 && start == end && previous < 109 {
                 font[at..at + 4].copy_from_slice(&109u32.to_be_bytes());
                 font[at + 4..at + 8].copy_from_slice(&109u32.to_be_bytes());
@@ -469,21 +360,13 @@ fn configured_system(broken: bool) -> (CosmicTextSystem, gpui::FontId) {
 fn configured_system_with_fonts(broken: bool, real: bool) -> (CosmicTextSystem, gpui::FontId) {
     let system = if real {
         let system = CosmicTextSystem::new("Geist");
-        system
-            .add_fonts(vec![Cow::Borrowed(include_bytes!(
-                "../assets/fonts/Geist.ttf"
-            ))])
-            .unwrap();
+        system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/Geist.ttf"))]).unwrap();
         system
     } else {
         system()
     };
-    let mut fonts = vec![
-        Cow::Borrowed(
-            include_bytes!("fonts/NotoEmoji-Regular.ttf").as_slice(),
-        ),
-        Cow::Owned(next_emoji()),
-    ];
+    let mut fonts =
+        vec![Cow::Borrowed(include_bytes!("fonts/NotoEmoji-Regular.ttf").as_slice()), Cow::Owned(next_emoji())];
     if broken {
         fonts.push(Cow::Owned(broken_color()));
     }
@@ -509,35 +392,18 @@ fn recovery_keeps_validated_face_in_same_family() {
     let os2 = table_offset(&bold, b"OS/2");
     bold[os2 + 4..os2 + 6].copy_from_slice(&700u16.to_be_bytes());
     let system = system();
-    system
-        .add_fonts(vec![Cow::Owned(broken), Cow::Owned(bold)])
-        .unwrap();
+    system.add_fonts(vec![Cow::Owned(broken), Cow::Owned(bold)]).unwrap();
     let id = system.font_id(&gpui::font("COLR Probe")).unwrap();
     for _ in 0..2 {
-        let line = system.layout_line(
-            "\u{e000}",
-            px(28.0),
-            &[FontRun {
-                len: 3,
-                font_id: id,
-            }],
-        );
+        let line = system.layout_line("\u{e000}", px(28.0), &[FontRun { len: 3, font_id: id }]);
         let run = &line.runs[0];
-        assert_eq!(
-            system.font_weight_and_style(run.font_id).unwrap().0.0,
-            700.0
-        );
+        assert_eq!(system.font_weight_and_style(run.font_id).unwrap().0.0, 700.0);
         let p = params(run.font_id, &run.glyphs[0]);
         let bounds = system.glyph_raster_bounds(&p).unwrap();
         let (_, bytes) = system.rasterize_glyph(&p, bounds).unwrap();
         assert!(bytes.chunks_exact(4).any(|p| p[3] != 0));
     }
-    assert!(
-        !system
-            .all_font_names()
-            .iter()
-            .any(|name| name.starts_with("__gpui_color_fallback_"))
-    );
+    assert!(!system.all_font_names().iter().any(|name| name.starts_with("__gpui_color_fallback_")));
 }
 
 fn rejected_with_outline() -> Vec<u8> {
@@ -546,34 +412,18 @@ fn rejected_with_outline() -> Vec<u8> {
 #[test]
 fn rejected_color_with_base_outline_returns_tinted_color_sprite() {
     let system = system();
-    system
-        .add_fonts(vec![Cow::Owned(rejected_with_outline())])
-        .unwrap();
+    system.add_fonts(vec![Cow::Owned(rejected_with_outline())]).unwrap();
     let id = system.font_id(&gpui::font("COLR Probe")).unwrap();
-    let line = system.layout_line(
-        "\u{e000}",
-        px(28.0),
-        &[FontRun {
-            len: 3,
-            font_id: id,
-        }],
-    );
+    let line = system.layout_line("\u{e000}", px(28.0), &[FontRun { len: 3, font_id: id }]);
     let run = &line.runs[0];
     assert!(run.glyphs[0].is_emoji);
     let mut p = params(run.font_id, &run.glyphs[0]);
     p.foreground = [255, 0, 0, 128];
     let bounds = system.glyph_raster_bounds(&p).unwrap();
     let (_, bytes) = system.rasterize_glyph(&p, bounds).unwrap();
-    assert_eq!(
-        bytes.len(),
-        (bounds.size.width.0 * bounds.size.height.0 * 4) as usize
-    );
+    assert_eq!(bytes.len(), (bounds.size.width.0 * bounds.size.height.0 * 4) as usize);
     assert!(bytes.chunks_exact(4).any(|p| p[3] > 100));
-    assert!(
-        bytes
-            .chunks_exact(4)
-            .all(|p| p[0] == 0 && p[1] == 0 && p[2] == p[3] && p[3] <= 128)
-    );
+    assert!(bytes.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == p[3] && p[3] <= 128));
 }
 
 #[test]
@@ -598,24 +448,9 @@ fn failed_color_cluster_relayouts_metrics_including_rtl() {
     };
     let (actual, id) = make(true);
     let (expected, expected_id) = make(false);
-    for text in ["A🚀B", "🚀A🚀B🚀", "A🚀\u{200d}🚀B", "אב🚀גד", "Aאב🚀גדB"]
-    {
-        let a = actual.layout_line(
-            text,
-            px(28.0),
-            &[FontRun {
-                len: text.len(),
-                font_id: id,
-            }],
-        );
-        let b = expected.layout_line(
-            text,
-            px(28.0),
-            &[FontRun {
-                len: text.len(),
-                font_id: expected_id,
-            }],
-        );
+    for text in ["A🚀B", "🚀A🚀B🚀", "A🚀\u{200d}🚀B", "אב🚀גד", "Aאב🚀גדB"] {
+        let a = actual.layout_line(text, px(28.0), &[FontRun { len: text.len(), font_id: id }]);
+        let b = expected.layout_line(text, px(28.0), &[FontRun { len: text.len(), font_id: expected_id }]);
         assert_eq!(a.width, b.width, "{text}");
         assert_eq!(a.ascent, b.ascent, "{text}");
         assert_eq!(a.descent, b.descent, "{text}");
@@ -631,34 +466,15 @@ fn failed_color_cluster_relayouts_metrics_including_rtl() {
 #[test]
 fn configured_next_family_wins_over_platform_fallback() {
     let (system, id) = configured_system(true);
-    let line = system.layout_line(
-        "🚀",
-        px(28.0),
-        &[FontRun {
-            len: "🚀".len(),
-            font_id: id,
-        }],
-    );
+    let line = system.layout_line("🚀", px(28.0), &[FontRun { len: "🚀".len(), font_id: id }]);
     let run = &line.runs[0];
-    assert_eq!(
-        system.advance(run.font_id, run.glyphs[0].id).unwrap().width,
-        3000.0
-    );
+    assert_eq!(system.advance(run.font_id, run.glyphs[0].id).unwrap().width, 3000.0);
 }
 
 #[test]
 fn repeated_failed_clusters_reuse_resolution_across_lines_and_sizes() {
     let (system, id) = configured_system_with_fonts(true, true);
-    let shape = |text: &str, size| {
-        system.layout_line(
-            text,
-            px(size),
-            &[FontRun {
-                len: text.len(),
-                font_id: id,
-            }],
-        )
-    };
+    let shape = |text: &str, size| system.layout_line(text, px(size), &[FontRun { len: text.len(), font_id: id }]);
     let begin = std::time::Instant::now();
     let single = shape("🚀", 14.0);
     let first = begin.elapsed();
@@ -668,10 +484,7 @@ fn repeated_failed_clusters_reuse_resolution_across_lines_and_sizes() {
     let elapsed = begin.elapsed();
     assert!(many.width > single.width * 1000.0);
     // A generous relative bound tolerates noisy CI, but not 1000 database clones.
-    assert!(
-        elapsed < first * 20 + std::time::Duration::from_millis(100),
-        "first={first:?}, repeated={elapsed:?}"
-    );
+    assert!(elapsed < first * 20 + std::time::Duration::from_millis(100), "first={first:?}, repeated={elapsed:?}");
 }
 
 #[test]
@@ -680,45 +493,20 @@ fn emoji_only_face_is_allowed_in_fallback_chain_not_as_primary() {
     system.add_fonts(vec![Cow::Borrowed(COLOR)]).unwrap();
     assert!(system.font_id(&gpui::font("Noto Color Emoji")).is_err());
     let mut font = gpui::font("Geist");
-    font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
-        "Noto Color Emoji".into(),
-    ]));
+    font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec!["Noto Color Emoji".into()]));
     let id = system.font_id(&font).unwrap();
-    let line = system.layout_line(
-        "🚀",
-        px(14.0),
-        &[FontRun {
-            len: "🚀".len(),
-            font_id: id,
-        }],
-    );
-    assert!(
-        line.runs
-            .iter()
-            .flat_map(|r| &r.glyphs)
-            .all(|g| g.is_emoji && g.id != GlyphId(0))
-    );
+    let line = system.layout_line("🚀", px(14.0), &[FontRun { len: "🚀".len(), font_id: id }]);
+    assert!(line.runs.iter().flat_map(|r| &r.glyphs).all(|g| g.is_emoji && g.id != GlyphId(0)));
     assert!(system.font_id(&gpui::font("Noto Color Emoji")).is_err());
 }
 
 #[test]
 fn valid_transparent_composite_does_not_trigger_font_replacement() {
     let system = system();
-    system
-        .add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../vendor/gpui-pre-wgpu/test-assets/COLRProbe.ttf"
-        ))])
-        .unwrap();
+    system.add_fonts(vec![Cow::Borrowed(include_bytes!("../vendor/gpui-pre-wgpu/test-assets/COLRProbe.ttf"))]).unwrap();
     let id = system.font_id(&gpui::font("COLR Probe")).unwrap();
     let text = "Ц";
-    let line = system.layout_line(
-        text,
-        px(28.0),
-        &[FontRun {
-            len: text.len(),
-            font_id: id,
-        }],
-    );
+    let line = system.layout_line(text, px(28.0), &[FontRun { len: text.len(), font_id: id }]);
     assert_eq!(line.runs.len(), 1);
     assert_eq!(line.runs[0].font_id, id);
     let glyph = &line.runs[0].glyphs[0];
@@ -736,21 +524,10 @@ fn foreground_color_reaches_color_sprite_and_its_cache_key() {
     assert!(colr::uses_foreground(probe, 0, 5));
     assert!(!colr::uses_foreground(probe, 0, 2));
     let system = system();
-    system
-        .add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../vendor/gpui-pre-wgpu/test-assets/COLRProbe.ttf"
-        ))])
-        .unwrap();
+    system.add_fonts(vec![Cow::Borrowed(include_bytes!("../vendor/gpui-pre-wgpu/test-assets/COLRProbe.ttf"))]).unwrap();
     let id = system.font_id(&gpui::font("COLR Probe")).unwrap();
     let text = "\u{e000}";
-    let line = system.layout_line(
-        text,
-        px(28.0),
-        &[FontRun {
-            len: text.len(),
-            font_id: id,
-        }],
-    );
+    let line = system.layout_line(text, px(28.0), &[FontRun { len: text.len(), font_id: id }]);
     let run = &line.runs[0];
     let glyph = &run.glyphs[0];
     assert!(glyph.is_emoji);
@@ -763,21 +540,13 @@ fn foreground_color_reaches_color_sprite_and_its_cache_key() {
         let (_, bytes) = system.rasterize_glyph(&p, bounds).unwrap();
         assert!(bytes.chunks_exact(4).any(|p| p[3] > 100));
         if color == [255; 4] {
-            assert!(
-                bytes
-                    .chunks_exact(4)
-                    .any(|p| p[0] == 255 && p[1] == 255 && p[2] == 255)
-            );
+            assert!(bytes.chunks_exact(4).any(|p| p[0] == 255 && p[1] == 255 && p[2] == 255));
         }
         if color == [0, 0, 0, 255] {
             assert!(bytes.chunks_exact(4).all(|p| p[..3] == [0; 3]));
         }
         if color[3] == 128 {
-            assert!(
-                bytes
-                    .chunks_exact(4)
-                    .all(|p| p[3] <= 128 && p[0] == 0 && p[1] == 0)
-            );
+            assert!(bytes.chunks_exact(4).all(|p| p[3] <= 128 && p[0] == 0 && p[1] == 0));
         }
         results.push(bytes);
     }
@@ -793,21 +562,13 @@ fn empty_color_font_falls_back_without_changing_text_or_spaces() {
     for i in 0..count {
         let entry = 12 + i * 16;
         if &broken[entry..entry + 4] == b"COLR" {
-            let offset =
-                u32::from_be_bytes(broken[entry + 8..entry + 12].try_into().unwrap()) as usize;
+            let offset = u32::from_be_bytes(broken[entry + 8..entry + 12].try_into().unwrap()) as usize;
             broken[offset..offset + 2].copy_from_slice(&0u16.to_be_bytes());
         }
     }
     let system = system();
     let baseline = layout(&system, "ASCII  text");
-    system
-        .add_fonts(vec![
-            Cow::Owned(broken),
-            Cow::Borrowed(include_bytes!(
-                "fonts/NotoEmoji-Regular.ttf"
-            )),
-        ])
-        .unwrap();
+    system.add_fonts(vec![Cow::Owned(broken), Cow::Borrowed(include_bytes!("fonts/NotoEmoji-Regular.ttf"))]).unwrap();
     let emoji = layout(&system, "🚀");
     assert!(!emoji.runs.is_empty());
     for run in &emoji.runs {
@@ -836,14 +597,8 @@ fn empty_color_font_falls_back_without_changing_text_or_spaces() {
 #[test]
 fn colrv1_color_is_detected_by_glyph_not_postscript_name() {
     let mut font = COLOR.to_vec();
-    let old: Vec<u8> = "NotoColorEmoji"
-        .encode_utf16()
-        .flat_map(u16::to_be_bytes)
-        .collect();
-    let new: Vec<u8> = "TestColorEmoji"
-        .encode_utf16()
-        .flat_map(u16::to_be_bytes)
-        .collect();
+    let old: Vec<u8> = "NotoColorEmoji".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let new: Vec<u8> = "TestColorEmoji".encode_utf16().flat_map(u16::to_be_bytes).collect();
     assert_eq!(old.len(), new.len());
     let mut changed = false;
     for i in 0..=font.len() - old.len() {
@@ -864,10 +619,7 @@ fn colrv1_color_is_detected_by_glyph_not_postscript_name() {
             let bounds = system.glyph_raster_bounds(&params).unwrap();
             assert!(bounds.size.width.0 > 0 && bounds.size.height.0 > 0);
             let (_, bytes) = system.rasterize_glyph(&params, bounds).unwrap();
-            assert_eq!(
-                bytes.len(),
-                (bounds.size.width.0 * bounds.size.height.0 * 4) as usize
-            );
+            assert_eq!(bytes.len(), (bounds.size.width.0 * bounds.size.height.0 * 4) as usize);
         }
     }
 }
@@ -884,10 +636,7 @@ fn drawable_colrv1_stays_color_and_uploads_premultiplied_bgra() {
             let bounds = system.glyph_raster_bounds(&params).unwrap();
             assert!(bounds.size.width.0 > 0 && bounds.size.height.0 > 0);
             let (_, bytes) = system.rasterize_glyph(&params, bounds).unwrap();
-            assert_eq!(
-                bytes.len(),
-                (bounds.size.width.0 * bounds.size.height.0 * 4) as usize
-            );
+            assert_eq!(bytes.len(), (bounds.size.width.0 * bounds.size.height.0 * 4) as usize);
             let expected = colr::render(COLOR, 0, glyph.id.0, 14.0).unwrap();
             assert_eq!(bounds.origin.x.0, expected.placement.left);
             assert_eq!(bounds.origin.y.0, -expected.placement.top);

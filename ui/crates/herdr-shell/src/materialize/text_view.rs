@@ -13,9 +13,9 @@ use std::{
 };
 
 use gpui::{
-    App, Asset, Bounds, Element, ElementId, GlobalElementId, ImageCacheError, ImageSource,
-    InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, SharedString, SharedUri,
-    SvgRenderer, WeakEntity, Window, http_client::HttpClient,
+    App, Asset, Bounds, Element, ElementId, GlobalElementId, ImageCacheError, ImageSource, InspectorElementId,
+    IntoElement, LayoutId, Pixels, RenderImage, SharedString, SharedUri, SvgRenderer, WeakEntity, Window,
+    http_client::HttpClient,
 };
 use gpui_base::TextView;
 use image::AnimationDecoder as _;
@@ -72,8 +72,7 @@ impl Element for PolicyTextView {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.view
-            .prepaint(id, inspector_id, bounds, state, window, cx)
+        self.view.prepaint(id, inspector_id, bounds, state, window, cx)
     }
 
     fn paint(
@@ -86,17 +85,11 @@ impl Element for PolicyTextView {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.view
-            .paint(id, inspector_id, bounds, state, prepaint, window, cx);
+        self.view.paint(id, inspector_id, bounds, state, prepaint, window, cx);
     }
 }
 
-fn image_sources(
-    view: TextView,
-    policy: Rc<Policy>,
-    window: &mut Window,
-    cx: &mut App,
-) -> TextView {
+fn image_sources(view: TextView, policy: Rc<Policy>, window: &mut Window, cx: &mut App) -> TextView {
     let key = SharedString::from(format!(
         "{}/shell-images/{:p}",
         view.id().expect("TextView has an element id"),
@@ -114,10 +107,7 @@ fn image_sources(
             }
         })
         .detach();
-        DocumentImages {
-            policy,
-            used: HashSet::new(),
-        }
+        DocumentImages { policy, used: HashSet::new() }
     });
     view.image_source(move |uri| {
         let images = images.clone();
@@ -145,13 +135,8 @@ impl Asset for DocumentImage {
     type Source = (WeakEntity<DocumentImages>, SharedUri);
     type Output = ImageResult;
 
-    fn load(
-        (owner, uri): Self::Source,
-        cx: &mut App,
-    ) -> impl Future<Output = ImageResult> + Send + 'static {
-        let capabilities = owner
-            .upgrade()
-            .map(|images| images.read(cx).policy.capabilities().clone());
+    fn load((owner, uri): Self::Source, cx: &mut App) -> impl Future<Output = ImageResult> + Send + 'static {
+        let capabilities = owner.upgrade().map(|images| images.read(cx).policy.capabilities().clone());
         let client = cx.http_client();
         let renderer = cx.svg_renderer();
         let timeout = cx.background_executor().timer(IMAGE_TIMEOUT);
@@ -165,9 +150,7 @@ impl Asset for DocumentImage {
                 },
                 async move {
                     timeout.await;
-                    Err(ImageCacheError::Asset(
-                        "TextView image request timed out".into(),
-                    ))
+                    Err(ImageCacheError::Asset("TextView image request timed out".into()))
                 },
             )
             .await
@@ -177,8 +160,7 @@ impl Asset for DocumentImage {
 
 fn denied_image() -> ImageCacheError {
     ImageCacheError::Asset(
-        "TextView images require an absolute HTTP(S) URL and a capabilities.network GET grant"
-            .into(),
+        "TextView images require an absolute HTTP(S) URL and a capabilities.network GET grant".into(),
     )
 }
 
@@ -191,13 +173,7 @@ fn image_url(capabilities: &Capabilities, value: &str) -> Result<reqwest::Url, I
     if !url.username().is_empty() || url.password().is_some() {
         return Err(denied_image());
     }
-    if !capabilities.may_request(
-        url.scheme(),
-        url.host_str().unwrap_or_default(),
-        url.port(),
-        "GET",
-        url.path(),
-    ) {
+    if !capabilities.may_request(url.scheme(), url.host_str().unwrap_or_default(), url.port(), "GET", url.path()) {
         return Err(denied_image());
     }
     Ok(url)
@@ -215,9 +191,7 @@ async fn request_image(
         let mut response = client.get(url.as_str(), ().into(), false).await?;
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             if redirects == MAX_REDIRECTS {
-                return Err(ImageCacheError::Asset(
-                    "Too many TextView image redirects".into(),
-                ));
+                return Err(ImageCacheError::Asset("Too many TextView image redirects".into()));
             }
             let next = response
                 .headers()
@@ -226,9 +200,7 @@ async fn request_image(
                 .and_then(|location| url.join(location).ok())
                 .ok_or_else(|| ImageCacheError::Asset("Invalid TextView image redirect".into()))?;
             if url.scheme() == "https" && next.scheme() == "http" {
-                return Err(ImageCacheError::Asset(
-                    "TextView image HTTPS downgrade refused".into(),
-                ));
+                return Err(ImageCacheError::Asset("TextView image HTTPS downgrade refused".into()));
             }
             // The next iteration re-authorizes scheme, host, port, GET and path.
             url = next;
@@ -240,15 +212,9 @@ async fn request_image(
             ));
         }
         let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .take(MAX_IMAGE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .await?;
+        response.body_mut().take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes).await?;
         if bytes.len() as u64 > MAX_IMAGE_BYTES {
-            return Err(ImageCacheError::Asset(
-                "TextView image exceeds the 8 MiB limit".into(),
-            ));
+            return Err(ImageCacheError::Asset("TextView image exceeds the 8 MiB limit".into()));
         }
         return Ok(bytes);
     }
@@ -260,14 +226,12 @@ async fn request_image(
 fn decode_image(bytes: Vec<u8>, renderer: SvgRenderer) -> ImageResult {
     let Ok(format) = image::guess_format(&bytes) else {
         refuse_svg_file_references(&bytes)?;
-        return renderer
-            .render_single_frame(&bytes, 1.0)
-            .map_err(Into::into);
+        return renderer.render_single_frame(&bytes, 1.0).map_err(Into::into);
     };
     let frames = match format {
-        image::ImageFormat::Gif => animation_frames(
-            image::codecs::gif::GifDecoder::new(Cursor::new(&bytes))?.into_frames(),
-        )?,
+        image::ImageFormat::Gif => {
+            animation_frames(image::codecs::gif::GifDecoder::new(Cursor::new(&bytes))?.into_frames())?
+        }
         image::ImageFormat::WebP => {
             let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes))?;
             if decoder.has_animation() {
@@ -277,9 +241,7 @@ fn decode_image(bytes: Vec<u8>, renderer: SvgRenderer) -> ImageResult {
                 static_frame(decoder)?
             }
         }
-        _ => static_frame(
-            image::ImageReader::with_format(Cursor::new(&bytes), format).into_decoder()?,
-        )?,
+        _ => static_frame(image::ImageReader::with_format(Cursor::new(&bytes), format).into_decoder()?)?,
     };
     Ok(Arc::new(RenderImage::new(frames)))
 }
@@ -303,12 +265,9 @@ fn refuse_svg_file_references(bytes: &[u8]) -> Result<(), ImageCacheError> {
         },
         ..Default::default()
     };
-    usvg::Tree::from_data(bytes, &options)
-        .map_err(|error| ImageCacheError::Usvg(Arc::new(error)))?;
+    usvg::Tree::from_data(bytes, &options).map_err(|error| ImageCacheError::Usvg(Arc::new(error)))?;
     if references_file.load(Ordering::Relaxed) {
-        return Err(ImageCacheError::Asset(
-            "TextView SVG images cannot reference files".into(),
-        ));
+        return Err(ImageCacheError::Asset("TextView SVG images cannot reference files".into()));
     }
     Ok(())
 }
@@ -326,9 +285,7 @@ fn static_frame(
     Ok(smallvec::smallvec![image::Frame::new(data)])
 }
 
-fn animation_frames(
-    frames: image::Frames<'_>,
-) -> Result<smallvec::SmallVec<[image::Frame; 1]>, ImageCacheError> {
+fn animation_frames(frames: image::Frames<'_>) -> Result<smallvec::SmallVec<[image::Frame; 1]>, ImageCacheError> {
     let mut decoded = smallvec::SmallVec::new();
     for frame in frames {
         match frame {
@@ -342,9 +299,7 @@ fn animation_frames(
         }
     }
     if decoded.is_empty() {
-        return Err(ImageCacheError::Asset(
-            "TextView image has no decodable frames".into(),
-        ));
+        return Err(ImageCacheError::Asset("TextView image has no decodable frames".into()));
     }
     Ok(decoded)
 }

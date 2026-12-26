@@ -56,8 +56,7 @@
 use std::fmt::Write as _;
 
 use rquickjs::{
-    Array, Ctx, Error as JsError, Exception, FromJs, IntoJs, Module, Object, Promise,
-    Result as JsResult, Value,
+    Array, Ctx, Error as JsError, Exception, FromJs, IntoJs, Module, Object, Promise, Result as JsResult, Value,
     function::{Func, Rest},
     loader::{ImportAttributes, Loader, Resolver},
     module::Declared,
@@ -98,17 +97,12 @@ pub(super) fn bridge_array_len(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<usi
         return Err(Exception::throw_type(ctx, "array length is not a number"));
     };
     if !length.is_finite() || length < 0.0 || length.fract() != 0.0 {
-        return Err(Exception::throw_type(
-            ctx,
-            "array length must be a finite non-negative integer",
-        ));
+        return Err(Exception::throw_type(ctx, "array length must be a finite non-negative integer"));
     }
     if length > MAX_BRIDGE_ARRAY_ITEMS as f64 {
         return Err(Exception::throw_range(
             ctx,
-            &format!(
-                "array has {length:.0} items, over the {MAX_BRIDGE_ARRAY_ITEMS}-item bridge limit"
-            ),
+            &format!("array has {length:.0} items, over the {MAX_BRIDGE_ARRAY_ITEMS}-item bridge limit"),
         ));
     }
     Ok(length as usize)
@@ -121,10 +115,7 @@ pub(super) fn bridge_array_len(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<usi
 /// declared. The name is in the `__` space the sandbox withholds from scripts.
 pub fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     let globals = ctx.globals();
-    globals.set(
-        "__host_function",
-        Func::from(|module: String, function: String| Binding { module, function }),
-    )?;
+    globals.set("__host_function", Func::from(|module: String, function: String| Binding { module, function }))?;
     // A free function rather than a bound closure, and called through an arrow
     // in the generated module rather than returned from one. `Promise<'js>`
     // borrows the context lifetime, and a closure cannot be inferred as
@@ -144,18 +135,20 @@ fn host_async_call<'js>(
     // Argument checking happens here, on the main thread and inside the calling
     // script's scope, so a refusal is a thrown `TypeError` at the call site
     // rather than a rejected promise the script has to await to hear about.
-    let work = host_modules::dispatch_async(&module, &function, &arguments).map_err(|error| {
-        Exception::throw_message(&ctx, &format!("`{module}.{function}`: {error}"))
-    })?;
+    let work = host_modules::dispatch_async(&module, &function, &arguments)
+        .map_err(|error| Exception::throw_message(&ctx, &format!("`{module}.{function}`: {error}")))?;
 
-    let cancelled = host_modules::modules().get(&module)
+    let cancelled = host_modules::modules()
+        .get(&module)
         .map_err(|error| Exception::throw_message(&ctx, error.message()))?
-        .cancellation_value(&function).map(Bridged);
-    scheduler::awaiting_cancellable(&ctx, ASYNC_API, async move {
-        work.await
-            .map(Bridged)
-            .map_err(|error| format!("`{module}.{function}`: {error}"))
-    }, cancelled)
+        .cancellation_value(&function)
+        .map(Bridged);
+    scheduler::awaiting_cancellable(
+        &ctx,
+        ASYNC_API,
+        async move { work.await.map(Bridged).map_err(|error| format!("`{module}.{function}`: {error}")) },
+        cancelled,
+    )
 }
 
 /// What an asynchronous host call is called in task diagnostics.
@@ -202,9 +195,7 @@ impl Resolver for HostModuleLoader {
         }
 
         let registry = host_modules::modules();
-        let found = registry
-            .get(name)
-            .map_err(|_| JsError::new_resolving(base, name))?;
+        let found = registry.get(name).map_err(|_| JsError::new_resolving(base, name))?;
         Ok(format!("{name}{GENERATION_TAG}{}", surface_key(found)))
     }
 }
@@ -223,9 +214,7 @@ impl Loader for HostModuleLoader {
         };
 
         let registry = host_modules::modules();
-        let found = registry
-            .get(module)
-            .map_err(|error| Exception::throw_message(ctx, error.message()))?;
+        let found = registry.get(module).map_err(|error| Exception::throw_message(ctx, error.message()))?;
         if surface_key(found) != generation {
             return Err(Exception::throw_message(
                 ctx,
@@ -258,25 +247,18 @@ impl Loader for HostModuleLoader {
                      __host_async_call({module:?}, {function:?}, ...args);"
                 )
             } else {
-                writeln!(
-                    source,
-                    "export const {function} = __host_function({module:?}, {function:?});"
-                )
+                writeln!(source, "export const {function} = __host_function({module:?}, {function:?});")
             };
         }
         for component in found.component_names() {
             if !is_identifier(component) {
                 return Err(Exception::throw_message(
                     ctx,
-                    &format!(
-                        "HostModule `{module}` component `{component}` is not a JavaScript identifier"
-                    ),
+                    &format!("HostModule `{module}` component `{component}` is not a JavaScript identifier"),
                 ));
             }
-            let _ = writeln!(
-                source,
-                "export const {component} = globalThis.__gpui.component({module:?}, {component:?});"
-            );
+            let _ =
+                writeln!(source, "export const {component} = globalThis.__gpui.component({module:?}, {component:?});");
         }
 
         Module::declare(ctx.clone(), name, source)
@@ -304,17 +286,13 @@ pub(super) fn link_key() -> String {
     registry
         .module_names()
         .into_iter()
-        .map(|name| {
-            format!("{name}:{};", surface_key(registry.get(name).expect("registered module")))
-        })
+        .map(|name| format!("{name}:{};", surface_key(registry.get(name).expect("registered module"))))
         .collect()
 }
 
 fn is_identifier(name: &str) -> bool {
     let mut characters = name.chars();
-    characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
+    characters.next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
         && characters.all(|it| it.is_ascii_alphanumeric() || it == '_' || it == '$')
 }
 
@@ -331,35 +309,30 @@ struct Binding {
 impl<'js> IntoJs<'js> for Binding {
     fn into_js(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
         let Self { module, function } = self;
-        Func::from(
-            move |ctx: Ctx<'_>, arguments: Rest<Argument>| -> JsResult<Bridged> {
-                let arguments = HostArguments::new(arguments.0.into_iter().map(|it| it.0));
-                // Timed so a script render can be told apart from the host work
-                // inside it: `quotes()` reading a board out of an entity is not
-                // the script describing itself, and charging it to JavaScript
-                // would be a lie in the flattering direction.
-                // Looked up and released before dispatching: a host function
-                // reaches for the ambient `App` itself, and holding it across
-                // the call would be two borrows of one thing.
-                let runtime = scope::current_runtime()
-                    .or_else(|| scope::with_current_app(|cx| ShellRuntime::global(cx)).flatten());
-                let dispatched = match &runtime {
-                    Some(runtime) => runtime
-                        .metrics()
-                        .time_native(|| host_modules::dispatch(&module, &function, &arguments)),
-                    None => host_modules::dispatch(&module, &function, &arguments),
-                };
-                match dispatched {
-                    Ok(value) => Ok(Bridged(value)),
-                    // The registry's messages never name their own function, so
-                    // the call site is named exactly once.
-                    Err(error) => Err(Exception::throw_message(
-                        &ctx,
-                        &format!("`{module}.{function}`: {error}"),
-                    )),
+        Func::from(move |ctx: Ctx<'_>, arguments: Rest<Argument>| -> JsResult<Bridged> {
+            let arguments = HostArguments::new(arguments.0.into_iter().map(|it| it.0));
+            // Timed so a script render can be told apart from the host work
+            // inside it: `quotes()` reading a board out of an entity is not
+            // the script describing itself, and charging it to JavaScript
+            // would be a lie in the flattering direction.
+            // Looked up and released before dispatching: a host function
+            // reaches for the ambient `App` itself, and holding it across
+            // the call would be two borrows of one thing.
+            let runtime =
+                scope::current_runtime().or_else(|| scope::with_current_app(|cx| ShellRuntime::global(cx)).flatten());
+            let dispatched = match &runtime {
+                Some(runtime) => {
+                    runtime.metrics().time_native(|| host_modules::dispatch(&module, &function, &arguments))
                 }
-            },
-        )
+                None => host_modules::dispatch(&module, &function, &arguments),
+            };
+            match dispatched {
+                Ok(value) => Ok(Bridged(value)),
+                // The registry's messages never name their own function, so
+                // the call site is named exactly once.
+                Err(error) => Err(Exception::throw_message(&ctx, &format!("`{module}.{function}`: {error}"))),
+            }
+        })
         .into_js(ctx)
     }
 }
@@ -397,9 +370,9 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
     if let Some(array) = value.as_array() {
         let length = bridge_array_len(ctx, &array)?;
         let mut values = Vec::new();
-        values.try_reserve_exact(length).map_err(|_| {
-            Exception::throw_range(ctx, "host array could not be reserved within memory limits")
-        })?;
+        values
+            .try_reserve_exact(length)
+            .map_err(|_| Exception::throw_range(ctx, "host array could not be reserved within memory limits"))?;
         for index in 0..length {
             values.push(from_js(ctx, array.get(index)?, depth + 1)?);
         }
@@ -474,9 +447,7 @@ mod tests {
         let runtime = JsRuntime::new().expect("runtime");
         let context = JsContext::full(&runtime).expect("context");
         context.with(|ctx| {
-            let value: Value = ctx
-                .eval("const values = []; values.length = 0xffffffff; values")
-                .expect("sparse array");
+            let value: Value = ctx.eval("const values = []; values.length = 0xffffffff; values").expect("sparse array");
             let error = match Argument::from_js(&ctx, value) {
                 Ok(_) => panic!("the bridge must refuse a huge sparse array"),
                 Err(error) => error,
@@ -487,10 +458,7 @@ mod tests {
                 .as_exception()
                 .and_then(|exception| exception.message())
                 .unwrap_or_else(|| format!("{thrown:?}"));
-            assert!(
-                message.contains("array") && message.contains("limit"),
-                "{message}"
-            );
+            assert!(message.contains("array") && message.contains("limit"), "{message}");
         });
     }
 
@@ -530,10 +498,7 @@ mod tests {
 
     #[test]
     fn a_resolved_name_round_trips_through_its_generation_tag() {
-        assert_eq!(
-            HostModuleLoader::untag(&format!("market{GENERATION_TAG}7")),
-            Some(("market", "7"))
-        );
+        assert_eq!(HostModuleLoader::untag(&format!("market{GENERATION_TAG}7")), Some(("market", "7")));
         assert_eq!(HostModuleLoader::untag("market"), None);
     }
 }

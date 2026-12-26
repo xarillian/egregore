@@ -37,8 +37,16 @@ fn link_text(rows: &[Row]) -> (String, Vec<Spot>) {
     let mut spots = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let blank = |s: &Spot| row.text[s.byte..].starts_with(' ');
-        let start = if i > 0 && !rows[i - 1].wraps { row.spots.iter().position(|s| !blank(s)).unwrap_or(row.spots.len()) } else { 0 };
-        let end = if i + 1 < rows.len() && !row.wraps { row.spots.iter().rposition(|s| !blank(s)).map_or(0, |e| e + 1) } else { row.spots.len() };
+        let start = if i > 0 && !rows[i - 1].wraps {
+            row.spots.iter().position(|s| !blank(s)).unwrap_or(row.spots.len())
+        } else {
+            0
+        };
+        let end = if i + 1 < rows.len() && !row.wraps {
+            row.spots.iter().rposition(|s| !blank(s)).map_or(0, |e| e + 1)
+        } else {
+            row.spots.len()
+        };
         if start >= end {
             continue;
         }
@@ -57,7 +65,13 @@ impl Row {
     fn full(&self, cols: u16) -> bool {
         // Cells a program may leave blank at the edge of its own width.
         const EDGE: u16 = 4;
-        self.wraps || self.spots.iter().rev().find(|s| !self.text[s.byte..].starts_with(' ')).is_some_and(|s| s.x + s.width + EDGE >= cols)
+        self.wraps
+            || self
+                .spots
+                .iter()
+                .rev()
+                .find(|s| !self.text[s.byte..].starts_with(' '))
+                .is_some_and(|s| s.x + s.width + EDGE >= cols)
     }
 }
 
@@ -66,7 +80,8 @@ fn word_range(text: &str, at: usize) -> std::ops::Range<usize> {
     if text[at..].starts_with(char::is_whitespace) {
         return at..at;
     }
-    let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let start =
+        text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
     let end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
     start..end
 }
@@ -97,7 +112,12 @@ impl Links<'_> {
     /// new lines themselves. `find` is told when its text holds lines joined; a
     /// link found there wins when it's longer. A matched unresolved path is
     /// considered only after those normal link and peek decisions.
-    pub fn find(&self, col: u16, row: u16, mut find: impl FnMut(&str, usize, LinkScan) -> Option<std::ops::Range<usize>>) -> Option<LinkHit> {
+    pub fn find(
+        &self,
+        col: u16,
+        row: u16,
+        mut find: impl FnMut(&str, usize, LinkScan) -> Option<std::ops::Range<usize>>,
+    ) -> Option<LinkHit> {
         if col >= self.columns() || usize::from(row) >= self.term.screen_lines() {
             return None;
         }
@@ -160,7 +180,9 @@ impl Links<'_> {
             for up in joined.saturating_sub(down_most)..=joined.min(up_most) {
                 let start = up_most - up;
                 let (text, spots) = link_text(&rows[start..start + group + joined]);
-                let Some(at) = spots.iter().position(|s| s.y == hovered && s.x <= col && col < s.x + s.width) else { continue };
+                let Some(at) = spots.iter().position(|s| s.y == hovered && s.x <= col && col < s.x + s.width) else {
+                    continue;
+                };
                 let word = &text[word_range(&text, spots[at].byte)];
                 if tried.iter().any(|t| t == word) {
                     continue;
@@ -179,7 +201,8 @@ impl Links<'_> {
             Some((_, text, spots, at)) => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Joined),
             None if fresh => hit,
             None => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Plain),
-        }.or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
+        }
+        .or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
     }
 
     fn columns(&self) -> u16 {
@@ -216,7 +239,15 @@ impl Links<'_> {
     }
 
     /// The link `find` sees in `text` at spot `at`.
-    fn link_in(&self, text: &str, spots: &[Spot], top: u32, at: usize, find: &mut impl FnMut(&str, usize, LinkScan) -> Option<std::ops::Range<usize>>, scan: LinkScan) -> Option<LinkHit> {
+    fn link_in(
+        &self,
+        text: &str,
+        spots: &[Spot],
+        top: u32,
+        at: usize,
+        find: &mut impl FnMut(&str, usize, LinkScan) -> Option<std::ops::Range<usize>>,
+        scan: LinkScan,
+    ) -> Option<LinkHit> {
         let (target, chosen): (String, Vec<&Spot>) = match spots[at].uri.clone() {
             Some(uri) => {
                 let same = |s: &&Spot| s.uri.as_deref() == Some(&*uri);
@@ -231,7 +262,13 @@ impl Links<'_> {
         };
         let mut spans = Spans::new();
         for s in chosen {
-            let Some(vy) = s.y.checked_sub(top).and_then(|vy| u16::try_from(vy).ok()).filter(|vy| usize::from(*vy) < self.term.screen_lines()) else { continue };
+            let Some(vy) =
+                s.y.checked_sub(top)
+                    .and_then(|vy| u16::try_from(vy).ok())
+                    .filter(|vy| usize::from(*vy) < self.term.screen_lines())
+            else {
+                continue;
+            };
             let end = s.x + s.width - 1;
             match spans.last_mut() {
                 Some(last) if last.0 == vy => last.2 = end,

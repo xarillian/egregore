@@ -13,8 +13,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn current_gpui_kit_dts() -> String {
-    herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default())
-        .replace("\r\n", "\n")
+    herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default()).replace("\r\n", "\n")
 }
 
 fn current_herdr_dts() -> String {
@@ -75,26 +74,18 @@ fn strip_comments(source: &str) -> String {
         out.push(ch);
         i += ch.len_utf8();
     }
-    out.lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    out.lines().map(str::trim_end).filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 fn write_lf(path: &Path, content: &str) {
-    std::fs::write(path, content.replace("\r\n", "\n"))
-        .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    std::fs::write(path, content.replace("\r\n", "\n")).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
 }
 
 #[test]
 fn api_baseline_matches_generated() {
     let api_dir = repo_root().join("api");
     let mut stale = Vec::new();
-    for (name, current) in [
-        ("gpui-kit.d.ts", current_gpui_kit_dts()),
-        ("herdr.d.ts", current_herdr_dts()),
-    ] {
+    for (name, current) in [("gpui-kit.d.ts", current_gpui_kit_dts()), ("herdr.d.ts", current_herdr_dts())] {
         let path = api_dir.join(name);
         let committed = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("missing {} ({e}); run `just api-update`", path.display()))

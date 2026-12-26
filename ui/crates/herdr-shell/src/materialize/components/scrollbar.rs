@@ -26,9 +26,9 @@
 //! sitting there hit-testable and refusing to move.
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, IntoElement, ListState, ParentElement, Pixels, Point,
-    Refineable as _, ScrollHandle, SharedString, Size, StatefulInteractiveElement, StyleRefinement,
-    Styled, UniformListScrollHandle, Window, div, px,
+    AnyElement, App, Bounds, ElementId, IntoElement, ListState, ParentElement, Pixels, Point, Refineable as _,
+    ScrollHandle, SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled, UniformListScrollHandle,
+    Window, div, px,
 };
 use gpui_base::{ElementExt as _, Scrollbar, ScrollbarAxis, ScrollbarHandle};
 
@@ -63,17 +63,13 @@ pub(in crate::materialize) fn scrollbar(
     }
 
     let target = SharedString::from(id);
-    let handle = shared_scroll_position(&ElementId::Name(target.clone()), window, cx)
-        .read(cx)
-        .clone();
+    let handle = shared_scroll_position(&ElementId::Name(target.clone()), window, cx).read(cx).clone();
     warn_if_unclaimed(&target, &handle, window, cx);
 
     // `new(...)` is both axes, and `Scrollbar.horizontal`/`.vertical` narrow it
     // through the same `axis` a radio group uses — one spelling of orientation
     // in the script API rather than two.
-    let axis = behavior
-        .axis
-        .map_or(ScrollbarAxis::Both, ScrollbarAxis::from);
+    let axis = behavior.axis.map_or(ScrollbarAxis::Both, ScrollbarAxis::from);
     let mut bar = Scrollbar::new(&handle)
         // Left alone, the id is `Scrollbar::new`'s call site — this line — which
         // every scrollbar in the application would then share, along with its
@@ -151,21 +147,15 @@ fn scroll_position(identity: &ElementId, window: &mut Window, cx: &mut App) -> S
     // frame, and an area that read its handle back out of it would be handed a
     // fresh, unscrolled one every frame -- it would stop scrolling entirely
     // rather than merely lose the bar.
-    let handle = window
-        .use_keyed_state((identity.clone(), "scroll-area"), cx, |_, _| {
-            ScrollHandle::default()
-        })
-        .read(cx)
-        .clone();
+    let handle =
+        window.use_keyed_state((identity.clone(), "scroll-area"), cx, |_, _| ScrollHandle::default()).read(cx).clone();
     let shared = shared_scroll_position(identity, window, cx);
     if !matches!(shared.read(cx), SharedScroll::Handle(_)) {
         warn_about_two_scrollers(identity, window, cx);
     }
     // Last one described wins the bar, which is what two scroll areas sharing
     // a name have always done.
-    shared.update(cx, |shared, _| {
-        *shared = SharedScroll::Handle(handle.clone())
-    });
+    shared.update(cx, |shared, _| *shared = SharedScroll::Handle(handle.clone()));
     handle
 }
 
@@ -175,10 +165,7 @@ fn scroll_position(identity: &ElementId, window: &mut Window, cx: &mut App) -> S
 /// every time they are materialized, so the condition is true for as long as
 /// the description stands.
 fn warn_about_two_scrollers(identity: &ElementId, window: &mut Window, cx: &mut App) {
-    let reported =
-        window.use_keyed_state((identity.clone(), "scroll-name-collision"), cx, |_, _| {
-            false
-        });
+    let reported = window.use_keyed_state((identity.clone(), "scroll-name-collision"), cx, |_, _| false);
     if *reported.read(cx) {
         return;
     }
@@ -295,19 +282,11 @@ struct ScrollTarget {
 /// zero-sized viewport cannot move either.
 ///
 /// Reported once. A warning repeated every frame is a warning nobody reads.
-fn warn_if_unclaimed(
-    target: &SharedString,
-    handle: &SharedScroll,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn warn_if_unclaimed(target: &SharedString, handle: &SharedScroll, window: &mut Window, cx: &mut App) {
     let viewport = handle.viewport_bounds().size;
     let unclaimed = viewport.width <= px(0.) || viewport.height <= px(0.);
-    let state = window.use_keyed_state(
-        (ElementId::Name(target.clone()), "scroll-target"),
-        cx,
-        |_, _| ScrollTarget::default(),
-    );
+    let state =
+        window.use_keyed_state((ElementId::Name(target.clone()), "scroll-target"), cx, |_, _| ScrollTarget::default());
     state.update(cx, |state, _| {
         if !state.rendered_once {
             state.rendered_once = true;

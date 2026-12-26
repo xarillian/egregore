@@ -21,31 +21,15 @@ mod process;
 mod websocket;
 
 #[cfg(test)]
-pub(super) fn direct_test_http_client()
--> std::result::Result<reqwest::blocking::Client, reqwest::Error> {
+pub(super) fn direct_test_http_client() -> std::result::Result<reqwest::blocking::Client, reqwest::Error> {
     fetch::direct_test_client()
 }
 
-pub(super) const NAMES: &[&str] = &[
-    "buffer",
-    "console",
-    "crypto",
-    "fs/promises",
-    "net",
-    "os",
-    "path",
-    "process",
-    "url",
-    "websocket",
-    "zlib",
-];
+pub(super) const NAMES: &[&str] =
+    &["buffer", "console", "crypto", "fs/promises", "net", "os", "path", "process", "url", "websocket", "zlib"];
 
 pub(super) fn resolver() -> BuiltinResolver {
-    NAMES
-        .iter()
-        .fold(BuiltinResolver::default(), |resolver, name| {
-            resolver.with_module(*name)
-        })
+    NAMES.iter().fold(BuiltinResolver::default(), |resolver, name| resolver.with_module(*name))
 }
 
 pub(super) fn loader() -> ModuleLoader {

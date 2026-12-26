@@ -55,7 +55,8 @@ impl AppAssets {
     /// like `C:` or `\\server` is refused the same way, and would replace the root).
     fn escaped(&self, error: &std::io::Error, resolved: &std::path::Path) -> Option<PathBuf> {
         let names = resolved.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        (self.follow_links && names && error.kind() == std::io::ErrorKind::PermissionDenied).then(|| self.root.join(resolved))
+        (self.follow_links && names && error.kind() == std::io::ErrorKind::PermissionDenied)
+            .then(|| self.root.join(resolved))
     }
 
     pub fn root(&self) -> &PathBuf {
@@ -128,14 +129,10 @@ impl AssetSource for AppAssets {
 
                 let size = file.metadata()?.len();
                 if size > MAX_ASSET_BYTES {
-                    anyhow::bail!(
-                        "asset `{path}` is {size} bytes, over the {MAX_ASSET_BYTES}-byte limit"
-                    );
+                    anyhow::bail!("asset `{path}` is {size} bytes, over the {MAX_ASSET_BYTES}-byte limit");
                 }
                 let mut bytes = Vec::with_capacity(size as usize);
-                file.by_ref()
-                    .take(MAX_ASSET_BYTES + 1)
-                    .read_to_end(&mut bytes)?;
+                file.by_ref().take(MAX_ASSET_BYTES + 1).read_to_end(&mut bytes)?;
                 if bytes.len() as u64 > MAX_ASSET_BYTES {
                     anyhow::bail!("asset `{path}` grew over the {MAX_ASSET_BYTES}-byte limit");
                 }
@@ -243,8 +240,7 @@ mod tests {
     use super::*;
 
     fn sandbox(name: &str) -> PathBuf {
-        let base =
-            std::env::temp_dir().join(format!("gpui-shell-assets-{}-{name}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("gpui-shell-assets-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("app")).expect("an application");
         base
@@ -278,11 +274,7 @@ mod tests {
             }
             assert!(!reported.insert("missing-256.svg".to_owned()));
             assert!(reported.insert("missing-0.svg".to_owned()));
-            assert!(
-                reported.len() <= MAX_REPORTED_MISSING_ASSETS,
-                "kept {} paths",
-                reported.len()
-            );
+            assert!(reported.len() <= MAX_REPORTED_MISSING_ASSETS, "kept {} paths", reported.len());
         });
     }
 
@@ -293,9 +285,7 @@ mod tests {
         let file = std::fs::File::create(&path).expect("asset");
         file.set_len(MAX_ASSET_BYTES + 1).expect("sparse asset");
 
-        let error = AppAssets::new(base.join("app"))
-            .load("huge.svg")
-            .expect_err("oversized asset must fail");
+        let error = AppAssets::new(base.join("app")).load("huge.svg").expect_err("oversized asset must fail");
         assert!(error.to_string().contains("asset") && error.to_string().contains("limit"));
         let _ = std::fs::remove_dir_all(base);
     }
@@ -328,14 +318,7 @@ mod tests {
             assets.load("icons/secret.svg").is_err(),
             "an asset was read through a symlink out of the application directory"
         );
-        assert_eq!(
-            assets
-                .load("real.svg")
-                .expect("an ordinary asset")
-                .expect("its bytes")
-                .as_ref(),
-            b"real"
-        );
+        assert_eq!(assets.load("real.svg").expect("an ordinary asset").expect("its bytes").as_ref(), b"real");
         assert!(assets.resolve("../outside/secret.svg").is_none());
 
         let _ = std::fs::remove_dir_all(&base);
