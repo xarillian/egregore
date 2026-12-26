@@ -10,7 +10,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Component, Path};
 
 use egregore_contracts::error::{Error, Result};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 /// One file to change.
@@ -238,10 +238,20 @@ fn open_file(root: &OwnedFd, parts: &[&str], flags: OFlags) -> std::result::Resu
     Ok(Some(File::from(file)))
 }
 
-/// Opens `name` in `dir` without leaving `dir` or following any symlink.
+/// Opens `name` in `dir` without leaving `dir` or following any symlink. `name` is one component from [`parts`].
+#[cfg(target_os = "linux")]
 fn beneath(dir: &OwnedFd, name: &str, flags: OFlags, mode: Mode) -> std::result::Result<OwnedFd, Errno> {
+    use rustix::fs::ResolveFlags;
+
     let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
     rustix::fs::openat2(dir, name, flags | OFlags::CLOEXEC | OFlags::NOFOLLOW, mode, resolve)
+}
+
+/// Opens `name` in `dir` without leaving `dir` or following any symlink. `name` is one component from [`parts`], so
+/// `NOFOLLOW` covers the whole path.
+#[cfg(not(target_os = "linux"))]
+fn beneath(dir: &OwnedFd, name: &str, flags: OFlags, mode: Mode) -> std::result::Result<OwnedFd, Errno> {
+    rustix::fs::openat(dir, name, flags | OFlags::CLOEXEC | OFlags::NOFOLLOW, mode)
 }
 
 fn open_dir(path: &Path) -> Result<OwnedFd> {
