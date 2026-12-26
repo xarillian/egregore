@@ -39,7 +39,7 @@ The commands for the window in `ui/` are under `cargo xtask ui`, which lists the
 | `cargo xtask ui api` | Regenerates the mod API declarations in `ui/api/`. `--bless` also accepts a change that breaks existing mods |
 | `cargo xtask ui notices` | Regenerates `ui/THIRD-PARTY-NOTICES` |
 
-`check` leaves the window out, because its first build takes minutes and the `stop` hook runs `check` in every session. `.github/workflows/ui.yml` runs `ui check` and `ui mods` on Linux and macOS when `ui/`, `crates/config`, `crates/foundation`, or `xtask` changes.
+`check` leaves the window out, because its first build takes minutes and the `stop` hook runs `check` in every session. The `Window` job of the `CI` workflow runs `ui check` and `ui mods` on Linux and macOS, and a failure blocks the merge. It skips the tests when `ui/`, `crates/config`, `crates/foundation`, and `xtask` have not changed.
 
 ## Fuzz targets
 

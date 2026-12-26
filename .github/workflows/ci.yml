@@ -90,6 +90,10 @@ jobs:
       - name: Verify self-hosting factory config
         run: cargo run --package egregore --locked -- diagnose
 
+  window:
+    name: Window
+    uses: ./.github/workflows/ui.yml
+
   mutants:
     name: Mutation testing
     if: github.event_name == 'pull_request'
@@ -98,7 +102,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [lint, test, diagnose, mutants]
+    needs: [lint, test, diagnose, window, mutants]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
