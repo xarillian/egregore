@@ -2010,7 +2010,7 @@ fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
 }
 
 /// What a key press sends to the program, encoded once, in the mode the program
-/// asked for (as Ghostty does).
+/// asked for.
 fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     key_bytes_with_alt_override(vt, ev, false)
 }

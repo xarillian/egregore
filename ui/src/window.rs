@@ -8741,7 +8741,7 @@ export default class Probe extends View {
         assert_eq!(term.update(cx, |t, _| t.program_background()), Some(crate::vt::Rgb(173, 55, 79)));
         assert_eq!(crate::mods::shared("probe.color"), Some(json!("#ad374f")));
 
-        // Ghostty releases the hold during resize. The first resized draw is normal.
+        // A resize releases the hold. The first resized draw is normal.
         output(cx, b"\x1b[?2026h\x1b[?1049l");
         assert_eq!(crate::mods::shared("probe.color"), Some(json!("#ad374f")));
         cx.simulate_resize(gpui::size(gpui::px(184.), height));
