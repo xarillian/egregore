@@ -69,7 +69,7 @@ Run all checks after edits and before committing:
 ```sh
 cargo xtask check                         # every check, past failures
 cargo run --package egregore -- diagnose  # machine and factory configuration, which `check` leaves out
-cargo xtask ui                            # the window's format and tests, after a change to `ui/` or `crates/config`
+cargo xtask ui check                      # the window's format and tests, after a change to `ui/` or `crates/config`
 ```
 
 `check` does not include the mutation tests. The `Mutation testing` job of the `CI` workflow includes them on every pull request, and a score below the floor blocks the merge. Before you open a pull request, run them on the branch's diff:

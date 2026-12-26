@@ -1,15 +1,64 @@
-//! The checks of `ui/`, a Cargo workspace of its own.
+//! The commands for `ui/`, a Cargo workspace of its own.
+
+use clap::Subcommand;
 
 use crate::runner::{Invocation, Result, Runner, run};
 
-/// Checks the format of the window's code, then runs its tests.
-pub(crate) fn check(runner: &dyn Runner) -> Result<()> {
-    // `--all` would also check the vendored crates.
-    let packages = ["-p", "herdr-app", "-p", "herdr-shell", "-p", "terminal"];
-    run(runner, &cargo(["fmt", "--manifest-path", "ui/Cargo.toml"]).args(packages).args(["--", "--check"]))?;
-    run(runner, &cargo(["test", "--manifest-path", "ui/Cargo.toml", "--workspace", "--locked"]))
+/// Commands for the window in `ui/`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Task {
+    /// Check the format of the window's code, then run its tests
+    Check,
+    /// Test the bundled mods, and check the command reference (needs Bun)
+    Mods,
+    /// Regenerate the command reference in `ui/docs/commands.md` (needs Bun)
+    Docs,
+    /// Regenerate the mod API declarations in `ui/api/`
+    Api {
+        /// Also accept a change that breaks existing mods
+        #[arg(long)]
+        bless: bool,
+    },
+    /// Regenerate the third-party license notices (needs Bun and cargo-about)
+    Notices,
 }
 
-fn cargo<const N: usize>(args: [&str; N]) -> Invocation {
-    Invocation::new("cargo", args)
+impl Task {
+    pub(crate) fn run(&self, runner: &dyn Runner) -> Result<()> {
+        self.invocations().iter().try_for_each(|invocation| run(runner, invocation))
+    }
+
+    fn invocations(&self) -> Vec<Invocation> {
+        match self {
+            // `--all` would also check the vendored crates.
+            Self::Check => vec![
+                cargo("fmt").args(["-p", "herdr-app", "-p", "herdr-shell", "-p", "terminal", "--", "--check"]),
+                cargo("test").args(["--workspace", "--locked"]),
+            ],
+            Self::Mods => vec![
+                Invocation::new("bun", ["install", "--cwd=ui", "--frozen-lockfile"]),
+                bun("test:scripts"),
+                build(),
+                bun("scripts/docs.ts").arg("check"),
+            ],
+            Self::Docs => vec![build(), bun("scripts/docs.ts").arg("generate")],
+            Self::Api { bless } => {
+                let writer = if *bless { "bless_api_baseline" } else { "update_api_baseline" };
+                vec![cargo("test").args(["--locked", "--test", "api_lock", writer, "--", "--ignored"])]
+            }
+            Self::Notices => vec![bun("scripts/notices.ts")],
+        }
+    }
+}
+
+fn build() -> Invocation {
+    cargo("build").arg("--locked")
+}
+
+fn cargo(subcommand: &str) -> Invocation {
+    Invocation::new("cargo", [subcommand, "--manifest-path", "ui/Cargo.toml"])
+}
+
+fn bun(script: &str) -> Invocation {
+    Invocation::new("bun", ["run", "--cwd=ui", script])
 }

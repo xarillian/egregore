@@ -38,10 +38,11 @@ enum Command {
     Check,
     #[command(flatten)]
     Single(Check),
-    /// Check the format of the window in `ui/`, and run its tests
+    /// Check, test, and regenerate parts of the window in `ui/`
     ///
-    /// `check` leaves these out, because a first build of the window takes minutes.
-    Ui,
+    /// `check` leaves the window out, because its first build takes minutes.
+    #[command(subcommand)]
+    Ui(ui::Task),
     /// Regenerate the committed config schemas and the config reference in the wiki
     Schemas,
     /// Run and score the mutation tests for this branch's diff
@@ -120,7 +121,7 @@ fn dispatch(
     match command {
         Command::Check => checks::run_checks(runner, stderr),
         Command::Single(check) => check.run(runner),
-        Command::Ui => ui::check(runner),
+        Command::Ui(task) => task.run(runner),
         Command::Schemas => run(runner, &schemas_invocation()),
         Command::Mutants { base, workspace } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
@@ -264,6 +265,15 @@ mod tests {
         let expected = [
             ("schemas", "cargo run --locked --package egregore-config --example generate_schemas -- ."),
             ("clippy", "cargo clippy --workspace --all-targets --locked -- -D warnings"),
+            (
+                "ui api",
+                "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock update_api_baseline -- --ignored",
+            ),
+            (
+                "ui api --bless",
+                "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored",
+            ),
+            ("ui notices", "bun run --cwd=ui scripts/notices.ts"),
         ];
 
         for (line, command) in expected {
@@ -277,18 +287,19 @@ mod tests {
     }
 
     #[test]
-    fn ui_checks_the_format_of_the_window_and_then_runs_its_tests() {
+    fn ui_check_tests_the_window_only_when_it_is_formatted() {
         // Setup
         let formatted = FakeRunner::default();
         let unformatted = FakeRunner::default().answer("cargo fmt", 1, "");
 
         // Execute
-        let passed = xtask(&["ui"], &formatted);
-        let failed = xtask(&["ui"], &unformatted);
+        let passed = xtask(&["ui", "check"], &formatted);
+        let failed = xtask(&["ui", "check"], &unformatted);
 
         // Assert
         assert_eq!(passed, Ok(()));
         assert!(failed.expect_err("fmt fails").contains("exited with 1"));
+        assert_eq!(unformatted.lines().len(), 1);
         assert_eq!(
             formatted.lines(),
             [

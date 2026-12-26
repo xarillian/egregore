@@ -99,7 +99,7 @@ fn third_party_notices_are_current_and_complete() {
         for path in component["files"].as_array().unwrap() {
             let path = path.as_str().unwrap();
             inputs.insert(path);
-            assert!(notices.contains(read(path).trim()), "{path} missing from THIRD-PARTY-NOTICES; run just notices");
+            assert!(notices.contains(read(path).trim()), "{path} missing from THIRD-PARTY-NOTICES; run cargo xtask ui notices");
         }
     }
     for path in inputs {
@@ -114,7 +114,7 @@ fn third_party_notices_are_current_and_complete() {
         let hash = format!("{:x}", Sha256::digest(content.as_bytes()));
         assert!(
             notices.lines().any(|line| line == format!("Input-SHA256: {hash} {path}")),
-            "{path} changed; review licenses and run just notices"
+            "{path} changed; review licenses and run cargo xtask ui notices"
         );
     }
     assert!(notices.contains("Cargo dependencies"));

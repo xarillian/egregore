@@ -1,6 +1,6 @@
 Herdr third-party notices
 =========================
-Regenerate with just notices. See licenses/README.md.
+Regenerate with cargo xtask ui notices. See licenses/README.md.
 
 Input-SHA256: df0de18804e5685d7b1c3bf72ebbdd6c1f4ce7ebb453abd7f054d9f832c54ac8 Cargo.lock
 Input-SHA256: b2a3d6357c7b5594aa185d9f1f24e9754ebbed253dac02943b5be08393e20c28 Cargo.toml
@@ -26,12 +26,12 @@ Input-SHA256: 3f941b3b89cf7b8370ceb83cc76d2120d471b58735d8ca60238a751a48d7f72f l
 Input-SHA256: a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 licenses/CC0-1.0.txt
 Input-SHA256: 22c1bd99806822d9b184c4e5079ff3845b1e9fcaaabfd3a6e48dd9f443fd4cff licenses/QuickJS-source.txt
 Input-SHA256: 96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171 licenses/QuickJS.txt
-Input-SHA256: 8a75dcae95536cbaa32e69f548ac65beedd41c778ee2ee34c6cb31b9cf5c2bbe licenses/README.md
+Input-SHA256: 37ec8f2d2b2b3bf2085c4c43fa726e925b49b8c1830f1ffd4fa0b405f25310c9 licenses/README.md
 Input-SHA256: f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a licenses/Taffy-LICENSE.txt
 Input-SHA256: e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96 licenses/Unicode.txt
 Input-SHA256: 01927e8e13b5523cb1c440ed25dbf0cce3f757dfd769ecaad40463bf068703e3 licenses/inventory.json
 Input-SHA256: d78ac01638fd241bde2eb2952e75c40e5f5fc8dce026971b547265d3845e8333 scripts/notices.hbs
-Input-SHA256: b72254346b6bb1b9bf4debda3628dd4850e6a63f633629efc3ffc3e6ba9ca90b scripts/notices.ts
+Input-SHA256: 827b256efbffd72a685fb469ac39bebdcb64f1511a69952ec6893be5187ca4e0 scripts/notices.ts
 Input-SHA256: 931d7bde4b1373f7a8f4ec6e2f8d9a9859a36b2c17b2e8b52e42162eb6ba4d1f vendor/gpui-kit/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 vendor/gpui-kit/LICENSE-APACHE
 Input-SHA256: 2738c5f86caab96d98e5f4ef4104c5f2ad19bf22e0fcf3972368bb30a8e7ddef vendor/gpui-kit/crates/base/Cargo.toml
