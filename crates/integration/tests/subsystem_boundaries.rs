@@ -227,23 +227,35 @@ fn ledger_migration_v2_drops_all_seven_retired_ram_tables() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// Returns the manifest path of each package in the Cargo workspace at `workspace`, by package name.
+fn workspace_manifests(workspace: &Path) -> Result<BTreeMap<String, PathBuf>, Box<dyn std::error::Error>> {
+    let output = std::process::Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(workspace)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("cargo metadata failed in {}", workspace.display()).into());
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let packages = metadata["packages"].as_array().ok_or("cargo metadata named no packages")?;
+    packages
+        .iter()
+        .map(|package| {
+            let text = |key: &str| package[key].as_str().ok_or_else(|| format!("a package without `{key}`"));
+            Ok((text("name")?.to_owned(), PathBuf::from(text("manifest_path")?)))
+        })
+        .collect()
+}
+
 #[test]
 fn mutants_policy_classifies_every_workspace_package_without_stale_entries() {
     // Setup
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let metadata_output = std::process::Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(&root)
-        .output()
-        .expect("cargo metadata");
-    assert!(metadata_output.status.success(), "cargo metadata failed");
-    let metadata: serde_json::Value = serde_json::from_slice(&metadata_output.stdout).expect("metadata json");
-    let workspace_pkgs: BTreeSet<String> = metadata["packages"]
-        .as_array()
-        .expect("packages")
+    let root = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("repository root");
+    let manifests: BTreeMap<String, PathBuf> = [root.clone(), root.join("ui")]
         .iter()
-        .filter_map(|p| p["name"].as_str().map(str::to_owned))
+        .flat_map(|workspace| workspace_manifests(workspace).expect("packages"))
         .collect();
+    let workspace_pkgs: BTreeSet<String> = manifests.keys().cloned().collect();
     let policy_raw = fs::read_to_string(root.join(".cargo/mutants-policy.toml")).expect("read policy");
     let policy: toml::Value = toml::from_str(&policy_raw).expect("parse policy");
 
@@ -262,21 +274,17 @@ fn mutants_policy_classifies_every_workspace_package_without_stale_entries() {
     let subsystem_dirs: BTreeSet<PathBuf> = policy["subsystems"]
         .as_table()
         .expect("subsystems")
-        .values()
-        .flat_map(|dirs| dirs.as_array().expect("subsystem directories"))
-        .map(|dir| PathBuf::from(dir.as_str().expect("directory")))
-        .collect();
-    let workspace_root = Path::new(metadata["workspace_root"].as_str().expect("workspace_root"));
-    let package_dirs: BTreeSet<PathBuf> = metadata["packages"]
-        .as_array()
-        .expect("packages")
         .iter()
-        .filter_map(|p| {
-            let manifest = Path::new(p["manifest_path"].as_str()?);
-            let rel = manifest.strip_prefix(workspace_root).ok()?;
-            rel.parent().map(Path::to_path_buf)
+        .flat_map(|(subsystem, dirs)| {
+            let workspace = if subsystem == "ui" { root.join("ui") } else { root.clone() };
+            dirs.as_array()
+                .expect("subsystem directories")
+                .iter()
+                .map(move |dir| workspace.join(dir.as_str().expect("directory")))
         })
         .collect();
+    let package_dirs: BTreeSet<PathBuf> =
+        manifests.values().filter_map(|manifest| manifest.parent().map(Path::to_path_buf)).collect();
     let outside_subsystems: Vec<&PathBuf> =
         package_dirs.iter().filter(|dir| !subsystem_dirs.iter().any(|subsystem| dir.starts_with(subsystem))).collect();
     let empty_subsystem_dirs: Vec<&PathBuf> =
