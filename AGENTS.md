@@ -35,6 +35,7 @@
 - Workspace lints are opt-in per crate. Every crate's Cargo.toml has `[lints]` with `workspace = true`, except `crates/foundation/contracts-gen`, whose generated code carries `#[allow(...)]`.
 - Every crate root (`lib.rs`, `main.rs`) opens with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`, except `oneironautics/src/main.rs`.
 - Do not fight the linter or work around it. It is there for a reason.
+- `ui/` is a separate Cargo workspace, and the workspace lints do not cover it. Follow these rules in the code you write there anyway. `ui/AGENTS.md` holds its own.
 - Use `From`/`Into` and `TryFrom`/`TryInto`, not numeric `as` casts. `as` silently truncates or wraps across 32-bit/64-bit targets.
 
 ## Comments
@@ -68,9 +69,10 @@ Run all checks after edits and before committing:
 ```sh
 cargo xtask check                         # every check, past failures
 cargo run --package egregore -- diagnose  # machine and factory configuration, which `check` leaves out
+cargo xtask ui                            # the window's format and tests, after a change to `ui/` or `crates/config`
 ```
 
-`check` does not include the mutation tests. The `Mutation testing` workflow includes them on every pull request that changes Rust code. Before you open a pull request, run them on the branch's diff:
+`check` does not include the mutation tests. The `Mutation testing` job of the `CI` workflow includes them on every pull request, and a score below the floor blocks the merge. Before you open a pull request, run them on the branch's diff:
 
 ```sh
 git fetch origin main  # `mutants` diffs against `origin/main` and does not fetch it
@@ -78,7 +80,7 @@ cargo xtask mutants
 ```
 
 - Never run `cargo mutants` or the `cargo-mutants` binary directly. A mutant can allocate without end and crash the machine. `cargo xtask mutants` and `cargo xtask mutants-subsystem <subsystem>` run under a memory and CPU cap.
-- In a servitor's sandbox, `cargo xtask mutants` fails because systemd is not reachable. Open the pull request without a local run, and read the result of the `Mutation testing` workflow.
+- In a servitor's sandbox, `cargo xtask mutants` fails because systemd is not reachable. Open the pull request without a local run, and read the result of the `Mutation testing` job.
 - Rerun one failed check by name, such as `cargo xtask clippy`. `cargo xtask help` will list them.
 - Run `git add -N <file>` on new files before `cargo xtask mutants`, which skips untracked files.
 - `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.

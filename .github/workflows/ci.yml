@@ -90,14 +90,21 @@ jobs:
       - name: Verify self-hosting factory config
         run: cargo run --package egregore --locked -- diagnose
 
+  mutants:
+    name: Mutation testing
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/mutants-pr.yml
+
   ci:
     name: CI
     if: always()
-    needs: [lint, test, diagnose]
+    needs: [lint, test, diagnose, mutants]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require every CI job to pass
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
+          # Only a pull request has a diff to mutate.
+          allowed-skips: ${{ github.event_name != 'pull_request' && 'mutants' || '' }}
           jobs: ${{ toJSON(needs) }}

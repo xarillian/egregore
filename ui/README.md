@@ -122,8 +122,8 @@ See the [command reference](docs/commands.md) for arguments.
 
 For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTING.md).
 
-Use Rust 1.95.0, the version used in [CI](.github/workflows/ci.yml).
-Linux needs the development packages listed in that workflow.
+`rust-toolchain.toml` in the repository root pins the Rust version.
+Linux needs the packages that `scripts/ci-apt` lists.
 
 ```sh
 git clone https://github.com/herdrdev/herdr-app.git
