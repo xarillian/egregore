@@ -324,7 +324,11 @@ impl WarmWorker {
         events_tx: &broadcast::Sender<WorkerLogEvent>,
     ) -> Result<RawTurnResult> {
         let encoded = self.codec.encode_turn(prompt);
-        self.write_line(&encoded).await?;
+        match self.write_line(&encoded).await {
+            // The worker exited before it read the prompt. Its output and stderr, read below, say why.
+            Err(Error::Io(err)) if err.kind() == io::ErrorKind::BrokenPipe => {}
+            written => written?,
+        }
 
         let read_fut = self.read_turn_events(agent_name, events_tx);
         match timeout(Duration::from_secs(max_turn_secs.max(1)), read_fut).await {
@@ -923,9 +927,11 @@ mod tests {
             .expect("write script");
         let cfg = spawn_config("auditor", &script, &dir, 60, 300_000);
         let mut pool = WarmWorkerPool::new();
+        // A prompt larger than a pipe holds cannot be written whole to a worker that never reads it.
+        let prompt = "hello ".repeat(200_000);
 
         // Execute
-        let out = pool.run_turn(&cfg, "hello", 500).await.expect("turn outcome");
+        let out = pool.run_turn(&cfg, &prompt, 500).await.expect("turn outcome");
 
         // Assert
         assert_eq!(out.outcome, TurnOutcome::Error);
