@@ -1,0 +1,291 @@
+105 29 0
+|jwilm@kurast.local ➜  ~/code/alacritty  ./colors.pl
+  19-21 Named(Green) Named(Background) None 0002 -
+  22-38 Named(Cyan) Named(Background) None 0002 -
+  40-50 Named(Magenta) Named(Background) None 0000 -
+|System colors:
+|
+  0-1 Named(Foreground) Indexed(0) None 0000 -
+  2-3 Named(Foreground) Indexed(1) None 0000 -
+  4-5 Named(Foreground) Indexed(2) None 0000 -
+  6-7 Named(Foreground) Indexed(3) None 0000 -
+  8-9 Named(Foreground) Indexed(4) None 0000 -
+  10-11 Named(Foreground) Indexed(5) None 0000 -
+  12-13 Named(Foreground) Indexed(6) None 0000 -
+  14-15 Named(Foreground) Indexed(7) None 0000 -
+|
+  0-1 Named(Foreground) Indexed(8) None 0000 -
+  2-3 Named(Foreground) Indexed(9) None 0000 -
+  4-5 Named(Foreground) Indexed(10) None 0000 -
+  6-7 Named(Foreground) Indexed(11) None 0000 -
+  8-9 Named(Foreground) Indexed(12) None 0000 -
+  10-11 Named(Foreground) Indexed(13) None 0000 -
+  12-13 Named(Foreground) Indexed(14) None 0000 -
+  14-15 Named(Foreground) Indexed(15) None 0000 -
+|
+|Color cube, 6x6x6:
+|
+  0-1 Named(Foreground) Indexed(16) None 0000 -
+  2-3 Named(Foreground) Indexed(17) None 0000 -
+  4-5 Named(Foreground) Indexed(18) None 0000 -
+  6-7 Named(Foreground) Indexed(19) None 0000 -
+  8-9 Named(Foreground) Indexed(20) None 0000 -
+  10-11 Named(Foreground) Indexed(21) None 0000 -
+  13-14 Named(Foreground) Indexed(52) None 0000 -
+  15-16 Named(Foreground) Indexed(53) None 0000 -
+  17-18 Named(Foreground) Indexed(54) None 0000 -
+  19-20 Named(Foreground) Indexed(55) None 0000 -
+  21-22 Named(Foreground) Indexed(56) None 0000 -
+  23-24 Named(Foreground) Indexed(57) None 0000 -
+  26-27 Named(Foreground) Indexed(88) None 0000 -
+  28-29 Named(Foreground) Indexed(89) None 0000 -
+  30-31 Named(Foreground) Indexed(90) None 0000 -
+  32-33 Named(Foreground) Indexed(91) None 0000 -
+  34-35 Named(Foreground) Indexed(92) None 0000 -
+  36-37 Named(Foreground) Indexed(93) None 0000 -
+  39-40 Named(Foreground) Indexed(124) None 0000 -
+  41-42 Named(Foreground) Indexed(125) None 0000 -
+  43-44 Named(Foreground) Indexed(126) None 0000 -
+  45-46 Named(Foreground) Indexed(127) None 0000 -
+  47-48 Named(Foreground) Indexed(128) None 0000 -
+  49-50 Named(Foreground) Indexed(129) None 0000 -
+  52-53 Named(Foreground) Indexed(160) None 0000 -
+  54-55 Named(Foreground) Indexed(161) None 0000 -
+  56-57 Named(Foreground) Indexed(162) None 0000 -
+  58-59 Named(Foreground) Indexed(163) None 0000 -
+  60-61 Named(Foreground) Indexed(164) None 0000 -
+  62-63 Named(Foreground) Indexed(165) None 0000 -
+  65-66 Named(Foreground) Indexed(196) None 0000 -
+  67-68 Named(Foreground) Indexed(197) None 0000 -
+  69-70 Named(Foreground) Indexed(198) None 0000 -
+  71-72 Named(Foreground) Indexed(199) None 0000 -
+  73-74 Named(Foreground) Indexed(200) None 0000 -
+  75-76 Named(Foreground) Indexed(201) None 0000 -
+|
+  0-1 Named(Foreground) Indexed(22) None 0000 -
+  2-3 Named(Foreground) Indexed(23) None 0000 -
+  4-5 Named(Foreground) Indexed(24) None 0000 -
+  6-7 Named(Foreground) Indexed(25) None 0000 -
+  8-9 Named(Foreground) Indexed(26) None 0000 -
+  10-11 Named(Foreground) Indexed(27) None 0000 -
+  13-14 Named(Foreground) Indexed(58) None 0000 -
+  15-16 Named(Foreground) Indexed(59) None 0000 -
+  17-18 Named(Foreground) Indexed(60) None 0000 -
+  19-20 Named(Foreground) Indexed(61) None 0000 -
+  21-22 Named(Foreground) Indexed(62) None 0000 -
+  23-24 Named(Foreground) Indexed(63) None 0000 -
+  26-27 Named(Foreground) Indexed(94) None 0000 -
+  28-29 Named(Foreground) Indexed(95) None 0000 -
+  30-31 Named(Foreground) Indexed(96) None 0000 -
+  32-33 Named(Foreground) Indexed(97) None 0000 -
+  34-35 Named(Foreground) Indexed(98) None 0000 -
+  36-37 Named(Foreground) Indexed(99) None 0000 -
+  39-40 Named(Foreground) Indexed(130) None 0000 -
+  41-42 Named(Foreground) Indexed(131) None 0000 -
+  43-44 Named(Foreground) Indexed(132) None 0000 -
+  45-46 Named(Foreground) Indexed(133) None 0000 -
+  47-48 Named(Foreground) Indexed(134) None 0000 -
+  49-50 Named(Foreground) Indexed(135) None 0000 -
+  52-53 Named(Foreground) Indexed(166) None 0000 -
+  54-55 Named(Foreground) Indexed(167) None 0000 -
+  56-57 Named(Foreground) Indexed(168) None 0000 -
+  58-59 Named(Foreground) Indexed(169) None 0000 -
+  60-61 Named(Foreground) Indexed(170) None 0000 -
+  62-63 Named(Foreground) Indexed(171) None 0000 -
+  65-66 Named(Foreground) Indexed(202) None 0000 -
+  67-68 Named(Foreground) Indexed(203) None 0000 -
+  69-70 Named(Foreground) Indexed(204) None 0000 -
+  71-72 Named(Foreground) Indexed(205) None 0000 -
+  73-74 Named(Foreground) Indexed(206) None 0000 -
+  75-76 Named(Foreground) Indexed(207) None 0000 -
+|
+  0-1 Named(Foreground) Indexed(28) None 0000 -
+  2-3 Named(Foreground) Indexed(29) None 0000 -
+  4-5 Named(Foreground) Indexed(30) None 0000 -
+  6-7 Named(Foreground) Indexed(31) None 0000 -
+  8-9 Named(Foreground) Indexed(32) None 0000 -
+  10-11 Named(Foreground) Indexed(33) None 0000 -
+  13-14 Named(Foreground) Indexed(64) None 0000 -
+  15-16 Named(Foreground) Indexed(65) None 0000 -
+  17-18 Named(Foreground) Indexed(66) None 0000 -
+  19-20 Named(Foreground) Indexed(67) None 0000 -
+  21-22 Named(Foreground) Indexed(68) None 0000 -
+  23-24 Named(Foreground) Indexed(69) None 0000 -
+  26-27 Named(Foreground) Indexed(100) None 0000 -
+  28-29 Named(Foreground) Indexed(101) None 0000 -
+  30-31 Named(Foreground) Indexed(102) None 0000 -
+  32-33 Named(Foreground) Indexed(103) None 0000 -
+  34-35 Named(Foreground) Indexed(104) None 0000 -
+  36-37 Named(Foreground) Indexed(105) None 0000 -
+  39-40 Named(Foreground) Indexed(136) None 0000 -
+  41-42 Named(Foreground) Indexed(137) None 0000 -
+  43-44 Named(Foreground) Indexed(138) None 0000 -
+  45-46 Named(Foreground) Indexed(139) None 0000 -
+  47-48 Named(Foreground) Indexed(140) None 0000 -
+  49-50 Named(Foreground) Indexed(141) None 0000 -
+  52-53 Named(Foreground) Indexed(172) None 0000 -
+  54-55 Named(Foreground) Indexed(173) None 0000 -
+  56-57 Named(Foreground) Indexed(174) None 0000 -
+  58-59 Named(Foreground) Indexed(175) None 0000 -
+  60-61 Named(Foreground) Indexed(176) None 0000 -
+  62-63 Named(Foreground) Indexed(177) None 0000 -
+  65-66 Named(Foreground) Indexed(208) None 0000 -
+  67-68 Named(Foreground) Indexed(209) None 0000 -
+  69-70 Named(Foreground) Indexed(210) None 0000 -
+  71-72 Named(Foreground) Indexed(211) None 0000 -
+  73-74 Named(Foreground) Indexed(212) None 0000 -
+  75-76 Named(Foreground) Indexed(213) None 0000 -
+|
+  0-1 Named(Foreground) Indexed(34) None 0000 -
+  2-3 Named(Foreground) Indexed(35) None 0000 -
+  4-5 Named(Foreground) Indexed(36) None 0000 -
+  6-7 Named(Foreground) Indexed(37) None 0000 -
+  8-9 Named(Foreground) Indexed(38) None 0000 -
+  10-11 Named(Foreground) Indexed(39) None 0000 -
+  13-14 Named(Foreground) Indexed(70) None 0000 -
+  15-16 Named(Foreground) Indexed(71) None 0000 -
+  17-18 Named(Foreground) Indexed(72) None 0000 -
+  19-20 Named(Foreground) Indexed(73) None 0000 -
+  21-22 Named(Foreground) Indexed(74) None 0000 -
+  23-24 Named(Foreground) Indexed(75) None 0000 -
+  26-27 Named(Foreground) Indexed(106) None 0000 -
+  28-29 Named(Foreground) Indexed(107) None 0000 -
+  30-31 Named(Foreground) Indexed(108) None 0000 -
+  32-33 Named(Foreground) Indexed(109) None 0000 -
+  34-35 Named(Foreground) Indexed(110) None 0000 -
+  36-37 Named(Foreground) Indexed(111) None 0000 -
+  39-40 Named(Foreground) Indexed(142) None 0000 -
+  41-42 Named(Foreground) Indexed(143) None 0000 -
+  43-44 Named(Foreground) Indexed(144) None 0000 -
+  45-46 Named(Foreground) Indexed(145) None 0000 -
+  47-48 Named(Foreground) Indexed(146) None 0000 -
+  49-50 Named(Foreground) Indexed(147) None 0000 -
+  52-53 Named(Foreground) Indexed(178) None 0000 -
+  54-55 Named(Foreground) Indexed(179) None 0000 -
+  56-57 Named(Foreground) Indexed(180) None 0000 -
+  58-59 Named(Foreground) Indexed(181) None 0000 -
+  60-61 Named(Foreground) Indexed(182) None 0000 -
+  62-63 Named(Foreground) Indexed(183) None 0000 -
+  65-66 Named(Foreground) Indexed(214) None 0000 -
+  67-68 Named(Foreground) Indexed(215) None 0000 -
+  69-70 Named(Foreground) Indexed(216) None 0000 -
+  71-72 Named(Foreground) Indexed(217) None 0000 -
+  73-74 Named(Foreground) Indexed(218) None 0000 -
+  75-76 Named(Foreground) Indexed(219) None 0000 -
+|
+  0-1 Named(Foreground) Indexed(40) None 0000 -
+  2-3 Named(Foreground) Indexed(41) None 0000 -
+  4-5 Named(Foreground) Indexed(42) None 0000 -
+  6-7 Named(Foreground) Indexed(43) None 0000 -
+  8-9 Named(Foreground) Indexed(44) None 0000 -
+  10-11 Named(Foreground) Indexed(45) None 0000 -
+  13-14 Named(Foreground) Indexed(76) None 0000 -
+  15-16 Named(Foreground) Indexed(77) None 0000 -
+  17-18 Named(Foreground) Indexed(78) None 0000 -
+  19-20 Named(Foreground) Indexed(79) None 0000 -
+  21-22 Named(Foreground) Indexed(80) None 0000 -
+  23-24 Named(Foreground) Indexed(81) None 0000 -
+  26-27 Named(Foreground) Indexed(112) None 0000 -
+  28-29 Named(Foreground) Indexed(113) None 0000 -
+  30-31 Named(Foreground) Indexed(114) None 0000 -
+  32-33 Named(Foreground) Indexed(115) None 0000 -
+  34-35 Named(Foreground) Indexed(116) None 0000 -
+  36-37 Named(Foreground) Indexed(117) None 0000 -
+  39-40 Named(Foreground) Indexed(148) None 0000 -
+  41-42 Named(Foreground) Indexed(149) None 0000 -
+  43-44 Named(Foreground) Indexed(150) None 0000 -
+  45-46 Named(Foreground) Indexed(151) None 0000 -
+  47-48 Named(Foreground) Indexed(152) None 0000 -
+  49-50 Named(Foreground) Indexed(153) None 0000 -
+  52-53 Named(Foreground) Indexed(184) None 0000 -
+  54-55 Named(Foreground) Indexed(185) None 0000 -
+  56-57 Named(Foreground) Indexed(186) None 0000 -
+  58-59 Named(Foreground) Indexed(187) None 0000 -
+  60-61 Named(Foreground) Indexed(188) None 0000 -
+  62-63 Named(Foreground) Indexed(189) None 0000 -
+  65-66 Named(Foreground) Indexed(220) None 0000 -
+  67-68 Named(Foreground) Indexed(221) None 0000 -
+  69-70 Named(Foreground) Indexed(222) None 0000 -
+  71-72 Named(Foreground) Indexed(223) None 0000 -
+  73-74 Named(Foreground) Indexed(224) None 0000 -
+  75-76 Named(Foreground) Indexed(225) None 0000 -
+|
+  0-1 Named(Foreground) Indexed(46) None 0000 -
+  2-3 Named(Foreground) Indexed(47) None 0000 -
+  4-5 Named(Foreground) Indexed(48) None 0000 -
+  6-7 Named(Foreground) Indexed(49) None 0000 -
+  8-9 Named(Foreground) Indexed(50) None 0000 -
+  10-11 Named(Foreground) Indexed(51) None 0000 -
+  13-14 Named(Foreground) Indexed(82) None 0000 -
+  15-16 Named(Foreground) Indexed(83) None 0000 -
+  17-18 Named(Foreground) Indexed(84) None 0000 -
+  19-20 Named(Foreground) Indexed(85) None 0000 -
+  21-22 Named(Foreground) Indexed(86) None 0000 -
+  23-24 Named(Foreground) Indexed(87) None 0000 -
+  26-27 Named(Foreground) Indexed(118) None 0000 -
+  28-29 Named(Foreground) Indexed(119) None 0000 -
+  30-31 Named(Foreground) Indexed(120) None 0000 -
+  32-33 Named(Foreground) Indexed(121) None 0000 -
+  34-35 Named(Foreground) Indexed(122) None 0000 -
+  36-37 Named(Foreground) Indexed(123) None 0000 -
+  39-40 Named(Foreground) Indexed(154) None 0000 -
+  41-42 Named(Foreground) Indexed(155) None 0000 -
+  43-44 Named(Foreground) Indexed(156) None 0000 -
+  45-46 Named(Foreground) Indexed(157) None 0000 -
+  47-48 Named(Foreground) Indexed(158) None 0000 -
+  49-50 Named(Foreground) Indexed(159) None 0000 -
+  52-53 Named(Foreground) Indexed(190) None 0000 -
+  54-55 Named(Foreground) Indexed(191) None 0000 -
+  56-57 Named(Foreground) Indexed(192) None 0000 -
+  58-59 Named(Foreground) Indexed(193) None 0000 -
+  60-61 Named(Foreground) Indexed(194) None 0000 -
+  62-63 Named(Foreground) Indexed(195) None 0000 -
+  65-66 Named(Foreground) Indexed(226) None 0000 -
+  67-68 Named(Foreground) Indexed(227) None 0000 -
+  69-70 Named(Foreground) Indexed(228) None 0000 -
+  71-72 Named(Foreground) Indexed(229) None 0000 -
+  73-74 Named(Foreground) Indexed(230) None 0000 -
+  75-76 Named(Foreground) Indexed(231) None 0000 -
+|Grayscale ramp:
+|
+  0-1 Named(Foreground) Indexed(232) None 0000 -
+  2-3 Named(Foreground) Indexed(233) None 0000 -
+  4-5 Named(Foreground) Indexed(234) None 0000 -
+  6-7 Named(Foreground) Indexed(235) None 0000 -
+  8-9 Named(Foreground) Indexed(236) None 0000 -
+  10-11 Named(Foreground) Indexed(237) None 0000 -
+  12-13 Named(Foreground) Indexed(238) None 0000 -
+  14-15 Named(Foreground) Indexed(239) None 0000 -
+  16-17 Named(Foreground) Indexed(240) None 0000 -
+  18-19 Named(Foreground) Indexed(241) None 0000 -
+  20-21 Named(Foreground) Indexed(242) None 0000 -
+  22-23 Named(Foreground) Indexed(243) None 0000 -
+  24-25 Named(Foreground) Indexed(244) None 0000 -
+  26-27 Named(Foreground) Indexed(245) None 0000 -
+  28-29 Named(Foreground) Indexed(246) None 0000 -
+  30-31 Named(Foreground) Indexed(247) None 0000 -
+  32-33 Named(Foreground) Indexed(248) None 0000 -
+  34-35 Named(Foreground) Indexed(249) None 0000 -
+  36-37 Named(Foreground) Indexed(250) None 0000 -
+  38-39 Named(Foreground) Indexed(251) None 0000 -
+  40-41 Named(Foreground) Indexed(252) None 0000 -
+  42-43 Named(Foreground) Indexed(253) None 0000 -
+  44-45 Named(Foreground) Indexed(254) None 0000 -
+  46-47 Named(Foreground) Indexed(255) None 0000 -
+|jwilm@kurast.local ➜  ~/code/alacritty
+  19-21 Named(Green) Named(Background) None 0002 -
+  22-38 Named(Cyan) Named(Background) None 0002 -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

@@ -1,0 +1,45 @@
+139 35 0
+| UL  ~/…/tests/ref/zerowidth  zerowidth-slice  echo "( <0361>° <035c>ʖ <0361>°)"
+  0-3 Named(Black) Named(BrightRed) None 0000 -
+  4-28 Named(White) Named(BrightBlack) None 0000 -
+  29-45 Named(Black) Named(BrightRed) None 0000 -
+  55-60 Named(Foreground) Named(Background) None 0001 -
+  63-68 Named(Foreground) Named(Background) None 0001 -
+  71-76 Named(Foreground) Named(Background) None 0001 -
+|( ͡° ͜ʖ ͡°)
+| UL  ~/…/tests/ref/zerowidth  zerowidth-slice
+  0-3 Named(Black) Named(BrightRed) None 0000 -
+  4-28 Named(White) Named(BrightBlack) None 0000 -
+  29-45 Named(Black) Named(BrightRed) None 0000 -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

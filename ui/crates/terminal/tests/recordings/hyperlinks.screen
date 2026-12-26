@@ -1,0 +1,38 @@
+140 32 0
+|sh-5.2$ cat alacritty_terminal/tests/ref/hyperlinks/alacritty.recording
+|sh-5.1$ printf '\e]8;;https://example.com\e\\foo\e]8;;\e\\\n'
+|foo
+  0-2 Named(Foreground) Named(Background) None 0000 https://example.com
+|sh-5.1$ printf '\e]8;;https://example.com\e\\foo\e]8;;\e\\\n'
+|foo
+  0-2 Named(Foreground) Named(Background) None 0000 https://example.com
+|sh-5.1$ printf '\e]8;id=42;https://example.com\e\\bar\e]8;;\e\\\n'
+|bar
+  0-2 Named(Foreground) Named(Background) None 0000 https://example.com
+|sh-5.1$ printf '\e]8;id=42;https://example.com\e\\bar\e]8;;\e\\\n'
+|bar
+  0-2 Named(Foreground) Named(Background) None 0000 https://example.com
+|sh-5.1$
+|exit
+|sh-5.2$ printf '\e]8;id=hello;http://example.com/naoheu;ntahoeu\e\\This is a link\e]8;id=hello;\e\\\n'
+|This is a link
+  0-13 Named(Foreground) Named(Background) None 0000 http://example.com/naoheu;ntahoeu
+|sh-5.2$ exit
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

@@ -1,0 +1,63 @@
+157 40 0
+|fork on  colored-underlines-v3 via 🦀 v1.59.0 ➜ echo -e '\e[58;2;255;0;255m\e[4:1mUNDERLINE\e[4:2mDOUBLE\e[58:5:196m\e[4:3mUh̷̗ERCURL\e[4:4mDOTTED\e[4:5mDASHE
+  0-3 Named(Blue) Named(Background) None 0002 -
+  8-30 Named(Magenta) Named(Background) None 0002 -
+  36-36 Named(Red) Named(Background) None 0022 -
+  37-37 Named(Red) Named(Background) None 0042 -
+  38-46 Named(Red) Named(Background) None 0002 -
+  47-47 Named(White) Named(Background) None 0002 -
+  49-52 Named(BrightGreen) Named(Background) None 0002 -
+  57-155 Named(BrightGreen) Named(Background) None 0000 -
+  156-156 Named(BrightGreen) Named(Background) None 0010 -
+|D\e[59mNOT_COLORED_DASH\e[0m'
+  0-28 Named(BrightGreen) Named(Background) None 0000 -
+|UNDERLINEDOUBLEUh̷̗ERCURLDOTTEDDASHEDNOT_COLORED_DASH
+  0-8 Named(Foreground) Named(Background) Some(Spec(Rgb { r: 255, g: 0, b: 255 })) 0008 -
+  9-14 Named(Foreground) Named(Background) Some(Spec(Rgb { r: 255, g: 0, b: 255 })) 0800 -
+  15-22 Named(Foreground) Named(Background) Some(Indexed(196)) 1000 -
+  23-28 Named(Foreground) Named(Background) Some(Indexed(196)) 2000 -
+  29-34 Named(Foreground) Named(Background) Some(Indexed(196)) 4000 -
+  35-50 Named(Foreground) Named(Background) None 4000 -
+|fork on  colored-underlines-v3 via 🦀 v1.59.0 ➜
+  0-3 Named(Blue) Named(Background) None 0002 -
+  8-30 Named(Magenta) Named(Background) None 0002 -
+  36-36 Named(Red) Named(Background) None 0022 -
+  37-37 Named(Red) Named(Background) None 0042 -
+  38-46 Named(Red) Named(Background) None 0002 -
+  47-47 Named(White) Named(Background) None 0002 -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
