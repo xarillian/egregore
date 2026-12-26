@@ -544,7 +544,7 @@ export default class Welcome extends View {
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .child(image("frame/welcome/egregore.png").w(24).h(24).rounded(6).flex_none())
+          .child(image(`frame/welcome/egregore${settings().dark ? "" : "-light"}.png`).w(24).h(24).rounded(6).flex_none())
           .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Welcome to egregore"))
           .child(div().px(6).py(0.5).rounded(5).border_1().border_color(t.input).text_color(t.muted).text_size(10.5).font_semibold().child("BETA"))
           .child(div().flex_1())

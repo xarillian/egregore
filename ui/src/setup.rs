@@ -15,7 +15,8 @@ use gpui::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const ICON: &[u8] = include_bytes!("../assets/icons/egregore.png");
+const DARK_ICON: &[u8] = include_bytes!("../assets/icons/egregore.png");
+const LIGHT_ICON: &[u8] = include_bytes!("../assets/icons/egregore-light.png");
 const LINUX_CORE_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/core/install.sh | sh";
 #[cfg(not(windows))]
 const CORE_INSTALL: &str = LINUX_CORE_INSTALL;
@@ -77,7 +78,8 @@ pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App
         app_id: Some("egregore-ui".into()),
         ..Default::default()
     };
-    let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
+    let icon = if settings::get().dark { DARK_ICON } else { LIGHT_ICON };
+    let icon = Arc::new(Image::from_bytes(ImageFormat::Png, icon.to_vec()));
     cx.open_window(options, |_, cx| cx.new(|_| Setup { need, state: State::Ready, requests: Some(requests), icon }))
         .expect("cannot open the egregore window");
     cx.activate(true);
