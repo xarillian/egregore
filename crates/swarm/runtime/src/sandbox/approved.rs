@@ -248,11 +248,14 @@ fn beneath(dir: &OwnedFd, name: &str, flags: OFlags, mode: Mode) -> std::result:
     rustix::fs::openat2(dir, name, flags | OFlags::CLOEXEC | OFlags::NOFOLLOW, mode, resolve)
 }
 
-/// Opens `name` in `dir` without leaving `dir` or following any symlink. `name` is one component from [`parts`], so
-/// `NOFOLLOW` covers the whole path.
 #[cfg(not(target_os = "linux"))]
-fn beneath(dir: &OwnedFd, name: &str, flags: OFlags, mode: Mode) -> std::result::Result<OwnedFd, Errno> {
-    rustix::fs::openat(dir, name, flags | OFlags::CLOEXEC | OFlags::NOFOLLOW, mode)
+use open_component as beneath;
+
+/// Does what `beneath` does without `openat2`, which only Linux has. `name` is one component from [`parts`], so
+/// `NOFOLLOW` covers the whole path.
+#[cfg(any(test, not(target_os = "linux")))]
+fn open_component(dir: &OwnedFd, name: &str, flags: OFlags, mode: Mode) -> std::result::Result<OwnedFd, Errno> {
+    rustix::fs::openat(dir, name, flags.union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW), mode)
 }
 
 fn open_dir(path: &Path) -> Result<OwnedFd> {

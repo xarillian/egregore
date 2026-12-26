@@ -2,7 +2,11 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{Applied, ApprovedChange, FileMode, Held, NewContent, apply_approved, read_beneath};
+use rustix::fs::{Mode, OFlags};
+
+use super::{
+    Applied, ApprovedChange, FileMode, Held, NewContent, apply_approved, open_component, open_dir, read_beneath,
+};
 
 fn scratch(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("egregore-approved-{label}-{}", std::process::id()));
@@ -90,6 +94,24 @@ fn a_symlink_cannot_lead_the_write_out_of_the_worktree() {
         ("mine\n".into(), "mine\n".into())
     );
     assert!(!dir.join("wt/.git").exists());
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn opening_a_component_refuses_a_symlink_and_closes_the_file_in_child_processes() {
+    // Setup
+    let dir = scratch("component");
+    write(&dir.join("file"), "text\n");
+    symlink(dir.join("file"), dir.join("link")).expect("symlink");
+    let root = open_dir(&dir).expect("open the directory");
+
+    // Execute
+    let [file, link] = ["file", "link"].map(|name| open_component(&root, name, OFlags::RDONLY, Mode::empty()));
+
+    // Assert
+    let flags = rustix::io::fcntl_getfd(file.expect("the file opens")).expect("descriptor flags");
+    assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
+    assert!(link.is_err());
     drop(fs::remove_dir_all(&dir));
 }
 
