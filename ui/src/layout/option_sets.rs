@@ -33,26 +33,19 @@ impl Sets {
             .map(|(value, nodes)| {
                 let valid = match option {
                     LayoutOption::Switch { .. } => matches!(value.as_str(), "off" | "on"),
-                    LayoutOption::Choice { choices, .. } => {
-                        choices.iter().any(|choice| &choice.value == value)
-                    }
+                    LayoutOption::Choice { choices, .. } => choices.iter().any(|choice| &choice.value == value),
                 };
                 if !valid {
                     return Err(format!("set has an unknown value {value:?}"));
                 }
-                let nodes = nodes
-                    .as_object()
-                    .ok_or_else(|| format!("set {value:?} must map node ids to fields"))?;
+                let nodes = nodes.as_object().ok_or_else(|| format!("set {value:?} must map node ids to fields"))?;
                 let patches = nodes
                     .iter()
                     .map(|(id, raw)| {
                         let mut fields = Vec::new();
                         read_fields(raw, &mut Vec::new(), &mut fields)
                             .map_err(|error| format!("set {value:?}, node {id:?}: {error}"))?;
-                        Ok(Patch {
-                            id: id.clone(),
-                            fields,
-                        })
+                        Ok(Patch { id: id.clone(), fields })
                     })
                     .collect::<Result<_, String>>()?;
                 Ok((value.clone(), patches))
@@ -74,19 +67,12 @@ impl Sets {
         for (value, patches) in &self.0 {
             for patch in patches {
                 let id = &patch.id;
-                let mut targets = root
-                    .walk()
-                    .into_iter()
-                    .filter(|node| !id.is_empty() && node.id == *id);
-                let target = targets
-                    .next()
-                    .ok_or_else(|| format!("set {value:?}: unknown node {id:?}"))?;
+                let mut targets = root.walk().into_iter().filter(|node| !id.is_empty() && node.id == *id);
+                let target = targets.next().ok_or_else(|| format!("set {value:?}: unknown node {id:?}"))?;
                 if targets.next().is_some() {
                     return Err(format!("set {value:?}: ambiguous node {id:?}"));
                 }
-                patch
-                    .edit(&mut target.clone())
-                    .map_err(|error| format!("set {value:?}, node {id:?}: {error}"))?;
+                patch.edit(&mut target.clone()).map_err(|error| format!("set {value:?}, node {id:?}: {error}"))?;
             }
         }
         Ok(())
@@ -138,13 +124,10 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
             ) => true,
             (
                 ["content", "pane"],
-                "gap" | "background" | "shadow" | "border" | "focus" | "focus_lone" | "veil"
-                | "radius" | "corners" | "lone",
+                "gap" | "background" | "shadow" | "border" | "focus" | "focus_lone" | "veil" | "radius" | "corners"
+                | "lone",
             ) => true,
-            (
-                ["content", "pane", "header"],
-                "height" | "position" | "reveal" | "program_background",
-            ) => true,
+            (["content", "pane", "header"], "height" | "position" | "reveal" | "program_background") => true,
             _ => false,
         };
         path.push(name.clone());
@@ -154,12 +137,10 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
             }
             read_fields(value, path, fields)?;
         } else if allowed {
-            if value.is_null() && matches!(name.as_str(), "hidden" | "lone" | "program_background")
-            {
+            if value.is_null() && matches!(name.as_str(), "hidden" | "lone" | "program_background") {
                 return Err(format!("{} must be a boolean", path.join(".")));
             }
-            validate_literal(path, value)
-                .map_err(|error| format!("{}: {error}", path.join(".")))?;
+            validate_literal(path, value).map_err(|error| format!("{}: {error}", path.join(".")))?;
             fields.push((path.clone(), value.clone()));
         } else {
             return Err(format!("field {} cannot be set", path.join(".")));
@@ -171,11 +152,8 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
 
 fn validate_literal(path: &[String], value: &Value) -> Result<(), &'static str> {
     let field = path.last().unwrap().as_str();
-    let number_in = |value: &Value, min: f64, max: f64| {
-        value
-            .as_f64()
-            .is_some_and(|number| (min..=max).contains(&number))
-    };
+    let number_in =
+        |value: &Value, min: f64, max: f64| value.as_f64().is_some_and(|number| (min..=max).contains(&number));
     let nonnegative = |value: &Value| number_in(value, 0.0, f64::from(f32::MAX));
     if value.is_null() {
         return Ok(());
@@ -188,10 +166,9 @@ fn validate_literal(path: &[String], value: &Value) -> Result<(), &'static str> 
         "font_size" => number_in(value, 6.0, 72.0),
         "font_weight" | "font_weight_bold" => number_in(value, 100.0, 900.0),
         "terminal_opacity" | "veil" => number_in(value, 0.0, 1.0),
-        "padding" | "terminal_padding" => value.as_array().map_or_else(
-            || nonnegative(value),
-            |values| values.iter().all(nonnegative),
-        ),
+        "padding" | "terminal_padding" => {
+            value.as_array().map_or_else(|| nonnegative(value), |values| values.iter().all(nonnegative))
+        }
         _ => true,
     };
     if !valid {
@@ -206,9 +183,7 @@ fn validate_literal(path: &[String], value: &Value) -> Result<(), &'static str> 
         return Err("px must be finite and nonnegative");
     }
     if let Some(weight) = object.get("weight")
-        && !weight
-            .as_f64()
-            .is_some_and(|weight| (weight as f32).is_finite() && (weight as f32) > 0.0)
+        && !weight.as_f64().is_some_and(|weight| (weight as f32).is_finite() && (weight as f32) > 0.0)
     {
         return Err("weight must be finite and positive");
     }
@@ -261,9 +236,7 @@ impl Patch {
             let mut json = serde_json::to_value(&*target).map_err(|error| error.to_string())?;
             for (path, value) in &self.fields {
                 if path.len() > 1 && json.pointer("/content/pane").is_none() {
-                    return Err(
-                        "content.pane requires an existing pane style on a tab block".into(),
-                    );
+                    return Err("content.pane requires an existing pane style on a tab block".into());
                 }
                 if path.len() == 4 && json.pointer("/content/pane/header").is_none() {
                     return Err("content.pane.header requires an existing pane header".into());
@@ -292,9 +265,7 @@ fn put(value: &mut Value, path: &[String], replacement: Value) {
     let (key, parents) = path.split_last().unwrap();
     let mut parent = value;
     for segment in parents {
-        parent = parent
-            .get_mut(segment)
-            .expect("patch parents were validated");
+        parent = parent.get_mut(segment).expect("patch parents were validated");
     }
     if replacement.is_null() {
         if let Some(object) = parent.as_object_mut() {
@@ -308,15 +279,10 @@ fn put(value: &mut Value, path: &[String], replacement: Value) {
 impl LayoutOption {
     fn set_values(&self) -> (&str, Vec<&str>) {
         match self {
-            Self::Switch { default, .. } => {
-                (if *default { "on" } else { "off" }, vec!["off", "on"])
+            Self::Switch { default, .. } => (if *default { "on" } else { "off" }, vec!["off", "on"]),
+            Self::Choice { default, choices, .. } => {
+                (default, choices.iter().map(|choice| choice.value.as_str()).collect())
             }
-            Self::Choice {
-                default, choices, ..
-            } => (
-                default,
-                choices.iter().map(|choice| choice.value.as_str()).collect(),
-            ),
         }
     }
 }
@@ -330,17 +296,13 @@ struct Dependency<'a> {
 
 impl Patch {
     fn hidden(&self) -> Option<bool> {
-        self.fields
-            .iter()
-            .find(|(path, _)| path[0] == "hidden")
-            .and_then(|(_, value)| value.as_bool())
+        self.fields.iter().find(|(path, _)| path[0] == "hidden").and_then(|(_, value)| value.as_bool())
     }
 }
 
 impl Node {
     pub(crate) fn has_option_sets(&self) -> bool {
-        self.option_entries()
-            .any(|entry| entry.sets.0.values().any(|patches| !patches.is_empty()))
+        self.option_entries().any(|entry| entry.sets.0.values().any(|patches| !patches.is_empty()))
     }
 
     fn mod_dependencies(&self) -> Vec<Dependency<'_>> {
@@ -363,30 +325,15 @@ impl Node {
             path.push(&node.id);
             let optional = optional || node.hidden || hideable.contains(node.id.as_str());
             let header = match &node.kind {
-                Kind::Block {
-                    content:
-                        Content::Context {
-                            pane: Some(pane), ..
-                        },
-                } => pane.header.as_ref(),
+                Kind::Block { content: Content::Context { pane: Some(pane), .. } } => pane.header.as_ref(),
                 Kind::Stack { header, .. } => header.as_ref(),
                 _ => None,
             };
             if let Some(name) = header.and_then(header_mod) {
-                result.push(Dependency {
-                    path: path.clone(),
-                    name,
-                    optional: false,
-                    float: None,
-                });
+                result.push(Dependency { path: path.clone(), name, optional: false, float: None });
             }
             if let Some(Content::Mod { name, .. }) = node.content() {
-                result.push(Dependency {
-                    path: path.clone(),
-                    name,
-                    optional,
-                    float: None,
-                });
+                result.push(Dependency { path: path.clone(), name, optional, float: None });
             }
             for float in &node.floating {
                 if let Content::Mod { name, .. } = &float.content {
@@ -416,10 +363,7 @@ impl Node {
     }
 
     pub(crate) fn required_option_mods(&self) -> impl Iterator<Item = &str> {
-        self.mod_dependencies()
-            .into_iter()
-            .filter(|dep| !dep.optional)
-            .map(|dep| dep.name)
+        self.mod_dependencies().into_iter().filter(|dep| !dep.optional).map(|dep| dep.name)
     }
 
     pub(crate) fn project_options(
@@ -431,11 +375,8 @@ impl Node {
         if !self.has_option_sets() {
             return None;
         }
-        let dependencies: Vec<_> = authored
-            .mod_dependencies()
-            .into_iter()
-            .filter(|dep| dep.optional && !installed(dep.name))
-            .collect();
+        let dependencies: Vec<_> =
+            authored.mod_dependencies().into_iter().filter(|dep| dep.optional && !installed(dep.name)).collect();
         let options: Vec<_> = self
             .option_entries()
             .filter(|entry| !entry.sets.0.is_empty())
@@ -451,19 +392,9 @@ impl Node {
                 Some((entry, default, choices, selected))
             })
             .collect();
-        let patches_for = |index: usize, value: &str| {
-            options[index]
-                .0
-                .sets
-                .0
-                .get(value)
-                .map_or(&[][..], Vec::as_slice)
-        };
+        let patches_for = |index: usize, value: &str| options[index].0.sets.0.get(value).map_or(&[][..], Vec::as_slice);
         let mut availability = Map::new();
-        let mut active: Vec<_> = options
-            .iter()
-            .map(|(_, _, _, selected)| Some(*selected))
-            .collect();
+        let mut active: Vec<_> = options.iter().map(|(_, _, _, selected)| Some(*selected)).collect();
         let missing_blocks = dependencies
             .iter()
             .filter(|dep| dep.float.is_none())
@@ -471,18 +402,12 @@ impl Node {
             .collect();
         let mut suppressed = Vec::new();
         if !dependencies.is_empty() {
-            let clicked: BTreeMap<_, _> = self
-                .walk()
-                .into_iter()
-                .map(|node| (node.id.as_str(), node.hidden))
-                .collect();
+            let clicked: BTreeMap<_, _> = self.walk().into_iter().map(|node| (node.id.as_str(), node.hidden)).collect();
             let visibility = |override_value: Option<(usize, &str)>, active: &[Option<&str>]| {
                 let mut hidden = clicked.clone();
                 for (index, selected) in active.iter().enumerate() {
-                    let selected = override_value
-                        .filter(|(other, _)| *other == index)
-                        .map(|(_, value)| value)
-                        .or(*selected);
+                    let selected =
+                        override_value.filter(|(other, _)| *other == index).map(|(_, value)| value).or(*selected);
                     if let Some(value) = selected {
                         for patch in patches_for(index, value) {
                             if let Some(value) = patch.hidden() {
@@ -505,26 +430,14 @@ impl Node {
                 {
                     return false;
                 }
-                dependency
-                    .path
-                    .iter()
-                    .all(|id| hidden.get(id) == Some(&false))
+                dependency.path.iter().all(|id| hidden.get(id) == Some(&false))
             };
             let requested = active.clone();
             for (index, (entry, default, choices, selected)) in options.iter().enumerate() {
-                if !entry
-                    .sets
-                    .0
-                    .values()
-                    .flatten()
-                    .any(|patch| patch.hidden().is_some())
-                {
+                if !entry.sets.0.values().flatten().any(|patch| patch.hidden().is_some()) {
                     continue;
                 }
-                let trials: Vec<_> = choices
-                    .iter()
-                    .map(|value| visibility(Some((index, value)), &requested))
-                    .collect();
+                let trials: Vec<_> = choices.iter().map(|value| visibility(Some((index, value)), &requested)).collect();
                 let mut blocked = Map::new();
                 for (value, trial) in choices.iter().zip(&trials) {
                     let missing: BTreeSet<_> = dependencies
@@ -532,10 +445,9 @@ impl Node {
                         .filter(|dep| visible(dep, trial))
                         .filter(|dep| {
                             trials.iter().any(|other| !visible(dep, other))
-                                || patches_for(index, value).iter().any(|patch| {
-                                    patch.hidden() == Some(false)
-                                        && dep.path.contains(&patch.id.as_str())
-                                })
+                                || patches_for(index, value)
+                                    .iter()
+                                    .any(|patch| patch.hidden() == Some(false) && dep.path.contains(&patch.id.as_str()))
                         })
                         .map(|dep| dep.name)
                         .collect();
@@ -544,28 +456,21 @@ impl Node {
                     }
                 }
                 if blocked.contains_key(*selected) {
-                    active[index] = std::iter::once(default)
-                        .chain(choices)
-                        .copied()
-                        .find(|value| !blocked.contains_key(*value));
+                    active[index] =
+                        std::iter::once(default).chain(choices).copied().find(|value| !blocked.contains_key(*value));
                 }
                 if !blocked.is_empty() {
-                    availability.insert(
-                        entry.key.clone(),
-                        serde_json::json!({"blocked": blocked, "active": active[index]}),
-                    );
+                    availability
+                        .insert(entry.key.clone(), serde_json::json!({"blocked": blocked, "active": active[index]}));
                 }
             }
             let final_visibility = visibility(None, &active);
-            suppressed.extend(
-                dependencies
-                    .iter()
-                    .filter(|dep| visible(dep, &final_visibility))
-                    .map(|dep| match dep.float {
-                        Some(id) => Suppression::Float(id.to_owned()),
-                        None => Suppression::Block(dep.path.last().unwrap().to_string()),
-                    }),
-            );
+            suppressed.extend(dependencies.iter().filter(|dep| visible(dep, &final_visibility)).map(|dep| {
+                match dep.float {
+                    Some(id) => Suppression::Float(id.to_owned()),
+                    None => Suppression::Block(dep.path.last().unwrap().to_string()),
+                }
+            }));
         }
         let mut tree = self.clone();
         let mut applied = Vec::new();
@@ -591,13 +496,7 @@ impl Node {
                 }
             }
         }
-        Some(Projection {
-            tree,
-            unavailable: Value::Object(availability),
-            applied,
-            suppressed,
-            missing_blocks,
-        })
+        Some(Projection { tree, unavailable: Value::Object(availability), applied, suppressed, missing_blocks })
     }
 }
 
@@ -610,9 +509,7 @@ impl Projection {
     }
 
     pub(crate) fn binds(&self, node: &str, field: &str) -> bool {
-        self.applied
-            .iter()
-            .any(|patch| patch.id == node && patch.fields.iter().any(|(path, _)| path[0] == field))
+        self.applied.iter().any(|patch| patch.id == node && patch.fields.iter().any(|(path, _)| path[0] == field))
     }
 
     pub(crate) fn missing_mod(&self, node: &str) -> Option<&str> {
@@ -645,46 +542,23 @@ mod tests {
     fn sets_reject_unknown_nodes_and_nonvisual_or_invalid_fields() {
         for (sets, expected) in [
             (json!({"on": {"unknown": {"hidden": true}}}), "unknown node"),
-            (
-                json!({"on": {"side": {"content": {"mod": "another"}}}}),
-                "content.mod",
-            ),
+            (json!({"on": {"side": {"content": {"mod": "another"}}}}), "content.mod"),
             (json!({"on": {"root": {"children": []}}}), "children"),
             (json!({"on": {"side": {"type": "row"}}}), "type"),
-            (
-                json!({"maybe": {"side": {"hidden": false}}}),
-                "unknown value",
-            ),
+            (json!({"maybe": {"side": {"hidden": false}}}), "unknown value"),
             (json!({"on": {"root": {"theme": "ink"}}}), "field theme"),
-            (
-                json!({"on": {"root": {"font_size": 0, "background": "accent"}}}),
-                "font_size",
-            ),
+            (json!({"on": {"root": {"font_size": 0, "background": "accent"}}}), "font_size"),
             (json!({"on": {"root": {"gap": -1}}}), "gap"),
             (json!({"on": {"side": {"size": {"px": -60}}}}), "px"),
             (json!({"on": {"side": {"size": {"weight": 0}}}}), "weight"),
-            (
-                json!({"on": {"side": {"size": {"px": 60, "weight": 2}}}}),
-                "size",
-            ),
-            (
-                json!({"on": {"side": {"content": {"pane": {"gap": 4}}}}}),
-                "requires an existing pane style",
-            ),
-            (
-                json!({"on": {"main": {"content": {"pane": {"header": {"height": 10}}}}}}),
-                "existing pane header",
-            ),
+            (json!({"on": {"side": {"size": {"px": 60, "weight": 2}}}}), "size"),
+            (json!({"on": {"side": {"content": {"pane": {"gap": 4}}}}}), "requires an existing pane style"),
+            (json!({"on": {"main": {"content": {"pane": {"header": {"height": 10}}}}}}), "existing pane header"),
         ] {
             let mut source = layout();
             source["options"]["meter"]["set"] = sets;
-            let error = serde_json::from_value::<Node>(source)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("meter") && error.contains(expected),
-                "{error}"
-            );
+            let error = serde_json::from_value::<Node>(source).unwrap_err().to_string();
+            assert!(error.contains("meter") && error.contains(expected), "{error}");
         }
     }
 
@@ -696,36 +570,19 @@ mod tests {
         let saved = json!({"spacing":"wide", "meter":true});
         let values = authored.resolve_options(&saved);
         clicks.find_mut("side").unwrap().hidden = false;
-        let blocked = clicks
-            .project_options(&authored, &values, |name| name != "meter")
-            .unwrap();
+        let blocked = clicks.project_options(&authored, &values, |name| name != "meter").unwrap();
         assert!(blocked.tree.find("side").unwrap().hidden);
-        assert_eq!(
-            blocked.unavailable,
-            json!({"meter":{"blocked":{"on":["meter"]},"active":"off"}})
-        );
+        assert_eq!(blocked.unavailable, json!({"meter":{"blocked":{"on":["meter"]},"active":"off"}}));
         assert!(!clicks.find("side").unwrap().hidden);
-        assert_eq!(
-            serde_json::to_value(&blocked.tree).unwrap()["children"][0]["content"]["pane"]["gap"],
-            6.0
-        );
+        assert_eq!(serde_json::to_value(&blocked.tree).unwrap()["children"][0]["content"]["pane"]["gap"], 6.0);
 
-        let shown = clicks
-            .project_options(&authored, &values, |_| true)
-            .unwrap();
+        let shown = clicks.project_options(&authored, &values, |_| true).unwrap();
         assert!(!shown.tree.find("side").unwrap().hidden);
-        assert_eq!(
-            shown.tree.find("side").unwrap().size,
-            Some(super::super::Size::Px { px: 160.0 })
-        );
+        assert_eq!(shown.tree.find("side").unwrap().size, Some(super::super::Size::Px { px: 160.0 }));
         let defaults = authored.resolve_options(&Value::Null);
-        let off_missing = clicks
-            .project_options(&authored, &defaults, |_| false)
-            .unwrap();
+        let off_missing = clicks.project_options(&authored, &defaults, |_| false).unwrap();
         assert!(off_missing.tree.find("side").unwrap().hidden);
-        let off = clicks
-            .project_options(&authored, &defaults, |_| true)
-            .unwrap();
+        let off = clicks.project_options(&authored, &defaults, |_| true).unwrap();
         assert_eq!(off.tree, clicks);
     }
 
@@ -737,22 +594,16 @@ mod tests {
         source["options"]["meter"]["set"] = json!({"on": {"side": {"hidden": true}}});
         let authored: Node = serde_json::from_value(source).unwrap();
         let values = authored.resolve_options(&json!({"meter": false}));
-        let shown = authored
-            .project_options(&authored, &values, |_| false)
-            .unwrap();
+        let shown = authored.project_options(&authored, &values, |_| false).unwrap();
         assert!(shown.tree.find("side").unwrap().hidden);
-        assert_eq!(
-            shown.unavailable,
-            json!({"meter":{"blocked":{"off":["meter"]},"active":"on"}})
-        );
+        assert_eq!(shown.unavailable, json!({"meter":{"blocked":{"off":["meter"]},"active":"on"}}));
     }
 
     #[test]
     fn availability_accounts_for_a_later_ancestor_option_and_a_saved_click() {
         let mut source = layout();
         let side = source["children"][1].take();
-        source["children"][1] =
-            json!({"id": "row", "type": "row", "hidden": true, "children": [side]});
+        source["children"][1] = json!({"id": "row", "type": "row", "hidden": true, "children": [side]});
         source["options"]["ancestor"] = json!({
             "kind":"switch","label":"Ancestor","default":false,
             "set":{"on":{"row":{"hidden":false}}}
@@ -761,14 +612,9 @@ mod tests {
         let mut clicked = authored.clone();
         clicked.find_mut("row").unwrap().hidden = false;
         let values = authored.resolve_options(&json!({"meter":true,"ancestor":true}));
-        let shown = clicked
-            .project_options(&authored, &values, |_| false)
-            .unwrap();
+        let shown = clicked.project_options(&authored, &values, |_| false).unwrap();
         assert!(shown.tree.find("side").unwrap().hidden);
-        assert_eq!(
-            shown.unavailable["meter"]["blocked"]["on"],
-            json!(["meter"])
-        );
+        assert_eq!(shown.unavailable["meter"]["blocked"]["on"], json!(["meter"]));
         assert!(!clicked.find("row").unwrap().hidden);
 
         let mut reversed = serde_json::to_value(&authored).unwrap();
@@ -778,9 +624,7 @@ mod tests {
         let reversed: Node = serde_json::from_value(reversed).unwrap();
         let mut reversed_clicks = reversed.clone();
         reversed_clicks.find_mut("row").unwrap().hidden = false;
-        let again = reversed_clicks
-            .project_options(&reversed, &values, |_| false)
-            .unwrap();
+        let again = reversed_clicks.project_options(&reversed, &values, |_| false).unwrap();
         assert_eq!(again.unavailable, shown.unavailable);
         assert!(again.tree.find("side").unwrap().hidden);
     }
@@ -792,40 +636,23 @@ mod tests {
             json!({"radii":[11,8,0,4.25],"outside":"chrome"});
         let authored: Node = serde_json::from_value(source.clone()).unwrap();
         let values = authored.resolve_options(&json!({"spacing":"wide"}));
-        let shown = authored
-            .project_options(&authored, &values, |_| true)
-            .unwrap();
+        let shown = authored.project_options(&authored, &values, |_| true).unwrap();
         let rounded = serde_json::to_value(&shown.tree).unwrap();
-        assert_eq!(
-            rounded["children"][0]["content"]["pane"]["corners"]["radii"],
-            json!([11.0, 8.0, 0.0, 4.25])
-        );
+        assert_eq!(rounded["children"][0]["content"]["pane"]["corners"]["radii"], json!([11.0, 8.0, 0.0, 4.25]));
         let default = authored.resolve_options(&Value::Null);
-        let off = authored
-            .project_options(&authored, &default, |_| true)
-            .unwrap();
+        let off = authored.project_options(&authored, &default, |_| true).unwrap();
         assert_eq!(off.tree, authored);
-        source["options"]["spacing"]["set"]["wide"]["main"]["content"]["pane"]["corners"]["radii"]
-            [2] = json!(-1);
-        assert!(
-            serde_json::from_value::<Node>(source)
-                .unwrap_err()
-                .to_string()
-                .contains("corner")
-        );
+        source["options"]["spacing"]["set"]["wide"]["main"]["content"]["pane"]["corners"]["radii"][2] = json!(-1);
+        assert!(serde_json::from_value::<Node>(source).unwrap_err().to_string().contains("corner"));
     }
 
     #[test]
     fn headers_remain_required_even_when_an_option_can_hide_their_owner() {
         let mut source = layout();
         source["children"][0]["hidden"] = json!(true);
-        source["children"][0]["content"]["pane"]["header"] =
-            json!({"content":{"mod":"pane-header"}});
+        source["children"][0]["content"]["pane"]["header"] = json!({"content":{"mod":"pane-header"}});
         let authored: Node = serde_json::from_value(source).unwrap();
-        assert_eq!(
-            authored.required_option_mods().collect::<Vec<_>>(),
-            vec!["pane-header"]
-        );
+        assert_eq!(authored.required_option_mods().collect::<Vec<_>>(), vec!["pane-header"]);
     }
 
     #[test]
@@ -835,9 +662,7 @@ mod tests {
         let authored: Node = serde_json::from_value(source).unwrap();
         let mut clicked = authored.clone();
         clicked.find_mut("side").unwrap().hidden = false;
-        let shown = clicked
-            .project_options(&authored, &authored.resolve_options(&Value::Null), |_| true)
-            .unwrap();
+        let shown = clicked.project_options(&authored, &authored.resolve_options(&Value::Null), |_| true).unwrap();
         assert!(shown.tree.find("side").unwrap().hidden);
         assert!(shown.binds("side", "hidden"));
         assert!(!clicked.find("side").unwrap().hidden);

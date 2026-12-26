@@ -4,15 +4,7 @@ use rquickjs::{
     module::{Declarations, Exports, ModuleDef},
 };
 
-const EXPORTS: &[&str] = &[
-    "readFile",
-    "writeFile",
-    "readdir",
-    "exists",
-    "unlink",
-    "rmdir",
-    "mkdir",
-];
+const EXPORTS: &[&str] = &["readFile", "writeFile", "readdir", "exists", "unlink", "rmdir", "mkdir"];
 
 pub(super) struct FsModule;
 

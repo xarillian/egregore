@@ -113,12 +113,7 @@ impl SourceWatcher {
     /// [`poll`]: Self::poll
     pub(crate) fn new(directory: PathBuf) -> Result<Self> {
         let stamp = scan(&directory)?;
-        Ok(Self {
-            directory,
-            debounce: DEFAULT_DEBOUNCE,
-            stamp,
-            changed_at: None,
-        })
+        Ok(Self { directory, debounce: DEFAULT_DEBOUNCE, stamp, changed_at: None })
     }
 
     /// Sets the debounce window: how long the tree has to stay still before a
@@ -228,10 +223,7 @@ fn scan_with_limit(directory: &Path, max_files: usize) -> Result<TreeStamp> {
             };
 
             if stamp.files >= max_files {
-                bail!(
-                    "source watch for `{}` exceeds the {max_files}-file limit",
-                    directory.display()
-                );
+                bail!("source watch for `{}` exceeds the {max_files}-file limit", directory.display());
             }
 
             stamp.files += 1;
@@ -250,8 +242,7 @@ fn scan_with_limit(directory: &Path, max_files: usize) -> Result<TreeStamp> {
 
 /// Whether a file name is script source the runtime would evaluate.
 fn is_source(name: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(_, extension)| SOURCE_EXTENSIONS.contains(&extension))
+    name.rsplit_once('.').is_some_and(|(_, extension)| SOURCE_EXTENSIONS.contains(&extension))
 }
 
 /// Reloads an application in place, keeping the window and its entity.
@@ -416,22 +407,12 @@ impl ShellRuntime {
     /// the window through `AnyWindowHandle::update` or `App::update_window`,
     /// not through `WindowHandle::<ShellRoot>::update`, which leases the root
     /// view for the length of its closure.
-    pub fn watch(
-        self: &Rc<Self>,
-        root: &Entity<ShellRoot>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Watcher> {
+    pub fn watch(self: &Rc<Self>, root: &Entity<ShellRoot>, window: &mut Window, cx: &mut App) -> Result<Watcher> {
         let (view, application_root, entry) = {
             let root = root.read(cx);
-            let application = root
-                .application()
-                .context("this ShellRoot does not contain a loaded script application")?;
-            (
-                application.view.clone(),
-                application.root.clone(),
-                application.entry.clone(),
-            )
+            let application =
+                root.application().context("this ShellRoot does not contain a loaded script application")?;
+            (application.view.clone(), application.root.clone(), application.entry.clone())
         };
         if !Rc::ptr_eq(&view.read(cx).runtime(), self) {
             bail!("this ShellRoot belongs to a different gpui-shell runtime");
@@ -443,22 +424,12 @@ impl ShellRuntime {
     /// itself (one OS watcher for many applications instead of a polling loop
     /// each). Same rules as [`Self::watch`]: a failed reload keeps the last
     /// good view and returns the error.
-    pub fn reload_now(
-        self: &Rc<Self>,
-        root: &Entity<ShellRoot>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<()> {
+    pub fn reload_now(self: &Rc<Self>, root: &Entity<ShellRoot>, window: &mut Window, cx: &mut App) -> Result<()> {
         let (view, application_root, entry) = {
             let root = root.read(cx);
-            let application = root
-                .application()
-                .context("this ShellRoot does not contain a loaded script application")?;
-            (
-                application.view.clone(),
-                application.root.clone(),
-                application.entry.clone(),
-            )
+            let application =
+                root.application().context("this ShellRoot does not contain a loaded script application")?;
+            (application.view.clone(), application.root.clone(), application.entry.clone())
         };
         reload(self, &view, &application_root, &entry, window, cx)
     }
@@ -545,22 +516,15 @@ pub(crate) fn reload(
     // whole context is the clean form, and belongs behind the engine seam
     // rather than here.
     let loaded = {
-        let (_scope, _) = scope::enter_with_runtime(
-            runtime,
-            window,
-            cx,
-            scope::ScopePhase::Task,
-            Some(view.clone()),
-            policy.clone(),
-        );
-        runtime
-            .load_app(directory, entry)
-            .with_context(|| format!("reloading {}", directory.display()))
-            .and_then(|view_type| {
+        let (_scope, _) =
+            scope::enter_with_runtime(runtime, window, cx, scope::ScopePhase::Task, Some(view.clone()), policy.clone());
+        runtime.load_app(directory, entry).with_context(|| format!("reloading {}", directory.display())).and_then(
+            |view_type| {
                 runtime
                     .instantiate_for_view(&view_type, view.clone(), window, cx)
                     .with_context(|| format!("rebuilding the view from {}", directory.display()))
-            })
+            },
+        )
     };
 
     let object = match loaded {
@@ -571,9 +535,7 @@ pub(crate) fn reload(
     let previous = view.read(cx).object().application_generation();
     let replacement = object.application_generation();
     if let Some(previous) = previous
-        && replacement
-            .as_ref()
-            .is_none_or(|replacement| !Rc::ptr_eq(&previous, replacement))
+        && replacement.as_ref().is_none_or(|replacement| !Rc::ptr_eq(&previous, replacement))
     {
         runtime.release_application_generation(&previous, cx);
     }
@@ -602,11 +564,8 @@ mod tests {
         fn new(label: &str) -> Self {
             static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-            let unique = format!(
-                "gpui-shell-watch-{label}-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            );
+            let unique =
+                format!("gpui-shell-watch-{label}-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
             let path = std::env::temp_dir().join(unique);
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).expect("creating the temporary tree");
@@ -633,9 +592,7 @@ mod tests {
         let tree = TempTree::new("quiet");
         tree.write("main.js", "export default class {}\n");
 
-        let mut watcher = SourceWatcher::new(tree.path().to_path_buf())
-            .unwrap()
-            .with_debounce(Duration::ZERO);
+        let mut watcher = SourceWatcher::new(tree.path().to_path_buf()).unwrap().with_debounce(Duration::ZERO);
 
         assert!(!watcher.poll().unwrap());
         assert!(!watcher.poll().unwrap());
@@ -646,17 +603,12 @@ mod tests {
         let tree = TempTree::new("touched");
         tree.write("main.js", "export default class {}\n");
 
-        let mut watcher = SourceWatcher::new(tree.path().to_path_buf())
-            .unwrap()
-            .with_debounce(Duration::ZERO);
+        let mut watcher = SourceWatcher::new(tree.path().to_path_buf()).unwrap().with_debounce(Duration::ZERO);
         assert!(!watcher.poll().unwrap());
 
         tree.write("main.js", "export default class { render() {} }\n");
         assert!(watcher.poll().unwrap(), "an edited source file is a change");
-        assert!(
-            !watcher.poll().unwrap(),
-            "the change is reported once, not per poll"
-        );
+        assert!(!watcher.poll().unwrap(), "the change is reported once, not per poll");
     }
 
     #[test]
@@ -664,9 +616,7 @@ mod tests {
         let tree = TempTree::new("non-source");
         tree.write("main.js", "export default class {}\n");
 
-        let mut watcher = SourceWatcher::new(tree.path().to_path_buf())
-            .unwrap()
-            .with_debounce(Duration::ZERO);
+        let mut watcher = SourceWatcher::new(tree.path().to_path_buf()).unwrap().with_debounce(Duration::ZERO);
 
         tree.write("README.md", "notes\n");
         assert!(!watcher.poll().unwrap());
@@ -678,9 +628,7 @@ mod tests {
         tree.write("main.js", "export default class {}\n");
 
         let window = Duration::from_millis(300);
-        let mut watcher = SourceWatcher::new(tree.path().to_path_buf())
-            .unwrap()
-            .with_debounce(window);
+        let mut watcher = SourceWatcher::new(tree.path().to_path_buf()).unwrap().with_debounce(window);
 
         // An editor's save: several writes in quick succession. None of them may
         // reload on its own, because the module is only whole after the last.
@@ -692,10 +640,7 @@ mod tests {
         assert!(!watcher.poll().unwrap());
 
         std::thread::sleep(window + Duration::from_millis(120));
-        assert!(
-            watcher.poll().unwrap(),
-            "the settled burst reloads exactly once"
-        );
+        assert!(watcher.poll().unwrap(), "the settled burst reloads exactly once");
         assert!(!watcher.poll().unwrap());
     }
 
@@ -704,9 +649,7 @@ mod tests {
         let tree = TempTree::new("missing");
         tree.write("main.js", "export default class {}\n");
 
-        let mut watcher = SourceWatcher::new(tree.path().to_path_buf())
-            .unwrap()
-            .with_debounce(Duration::ZERO);
+        let mut watcher = SourceWatcher::new(tree.path().to_path_buf()).unwrap().with_debounce(Duration::ZERO);
         assert!(!watcher.poll().unwrap());
 
         std::fs::remove_dir_all(tree.path()).expect("removing the tree");
@@ -720,9 +663,7 @@ mod tests {
     #[test]
     fn never_existing_directory_is_quiet() {
         let path = std::env::temp_dir().join("gpui-shell-watch-does-not-exist");
-        let mut watcher = SourceWatcher::new(path)
-            .unwrap()
-            .with_debounce(Duration::ZERO);
+        let mut watcher = SourceWatcher::new(path).unwrap().with_debounce(Duration::ZERO);
 
         assert!(!watcher.poll().unwrap());
         assert!(!watcher.poll().unwrap());
@@ -735,18 +676,12 @@ mod tests {
         std::fs::create_dir_all(tree.path().join("lib")).expect("creating a nested directory");
         std::fs::create_dir_all(tree.path().join(".cache")).expect("creating a hidden directory");
 
-        let mut watcher = SourceWatcher::new(tree.path().to_path_buf())
-            .unwrap()
-            .with_debounce(Duration::ZERO);
+        let mut watcher = SourceWatcher::new(tree.path().to_path_buf()).unwrap().with_debounce(Duration::ZERO);
 
         std::fs::write(tree.path().join(".cache/main.js"), "ignored\n").expect("writing");
-        assert!(
-            !watcher.poll().unwrap(),
-            "hidden directories are not application source"
-        );
+        assert!(!watcher.poll().unwrap(), "hidden directories are not application source");
 
-        std::fs::write(tree.path().join("lib/helper.js"), "export const a = 1;\n")
-            .expect("writing");
+        std::fs::write(tree.path().join("lib/helper.js"), "export const a = 1;\n").expect("writing");
         assert!(watcher.poll().unwrap(), "a nested source file is watched");
     }
 
@@ -769,8 +704,7 @@ mod tests {
         tree.write("main.js", "export default class {}\n");
         tree.write("README.md", "application notes\n");
 
-        let stamp = scan_with_limit(tree.path(), 1)
-            .expect("one source plus a README should fit a one-source limit");
+        let stamp = scan_with_limit(tree.path(), 1).expect("one source plus a README should fit a one-source limit");
         assert_eq!(stamp.files, 1);
     }
 
@@ -779,8 +713,8 @@ mod tests {
         let tree = TempTree::new("zero-source-limit");
         tree.write("README.md", "application notes\n");
 
-        let stamp = scan_with_limit(tree.path(), 0)
-            .expect("non-source files should not consume the source-file budget");
+        let stamp =
+            scan_with_limit(tree.path(), 0).expect("non-source files should not consume the source-file budget");
         assert_eq!(stamp.files, 0);
     }
 }

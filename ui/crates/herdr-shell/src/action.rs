@@ -62,10 +62,7 @@ impl Action for ShellAction {
     /// action, and the answer would be the first binding in the keymap for
     /// every action alike.
     fn partial_eq(&self, action: &dyn Action) -> bool {
-        action
-            .as_any()
-            .downcast_ref::<Self>()
-            .is_some_and(|other| other.id == self.id)
+        action.as_any().downcast_ref::<Self>().is_some_and(|other| other.id == self.id)
     }
 
     fn name(&self) -> &'static str {
@@ -84,15 +81,12 @@ impl Action for ShellAction {
     }
 
     fn build(value: serde_json::Value) -> anyhow::Result<Box<dyn Action>> {
-        let id = value
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "a `gpui_shell::ShellAction` needs the script's own name for it: \
+        let id = value.get("id").and_then(serde_json::Value::as_str).ok_or_else(|| {
+            anyhow::anyhow!(
+                "a `gpui_shell::ShellAction` needs the script's own name for it: \
                      `{{ \"id\": \"save\" }}`"
-                )
-            })?;
+            )
+        })?;
         Ok(Box::new(Self::new(id.to_owned())))
     }
 }

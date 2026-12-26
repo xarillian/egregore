@@ -23,8 +23,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, StyleRefinement,
-    Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, StyleRefinement, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_base::{Avatar, AvatarFallback, AvatarImage};
 
@@ -74,14 +74,9 @@ pub(in crate::materialize) fn avatar(
         );
     }
 
-    let mut element = Avatar::new()
-        .when_some(
-            image.and_then(|slot| avatar_image(arena, slot, window, cx)),
-            Avatar::image,
-        )
-        .when_some(
-            fallback
-                .map(|slot| avatar_fallback(runtime, snapshot, arena, slot, inherited, window, cx)),
+    let mut element =
+        Avatar::new().when_some(image.and_then(|slot| avatar_image(arena, slot, window, cx)), Avatar::image).when_some(
+            fallback.map(|slot| avatar_fallback(runtime, snapshot, arena, slot, inherited, window, cx)),
             Avatar::fallback,
         );
     element.style().refine(&refinement);
@@ -103,12 +98,7 @@ pub(in crate::materialize) fn avatar(
 /// from, so it is reported and dropped rather than silently rendered as a
 /// child: a slot element is detached from the tree, and a dropped one would
 /// simply vanish.
-fn avatar_image(
-    arena: &SpecArena,
-    slot: SpecId,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<AvatarImage> {
+fn avatar_image(arena: &SpecArena, slot: SpecId, window: &mut Window, cx: &mut App) -> Option<AvatarImage> {
     let node = arena.node(slot)?;
     let Some(Component::AvatarImage(path)) = node.component() else {
         tracing::warn!(
@@ -147,9 +137,7 @@ fn avatar_fallback(
     }
     let (refinement, _, _) = resolve_slot(arena, slot, "AvatarFallback", window, cx);
     fallback.style().refine(&refinement);
-    fallback.extend(crate::materialize::materialize_children(
-        runtime, snapshot, arena, slot, inherited, window, cx,
-    ));
+    fallback.extend(crate::materialize::materialize_children(runtime, snapshot, arena, slot, inherited, window, cx));
     fallback
 }
 

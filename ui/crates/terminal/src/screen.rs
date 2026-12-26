@@ -118,8 +118,16 @@ impl Screen {
         let cursor_cell = cursor_cell(term);
         Self {
             cursor: cursor_cell.and_then(|(x, y)| {
-                let tail = rows.get(usize::from(y)).zip(x.checked_sub(1)).is_some_and(|(row, left)| row[usize::from(left)].wide);
-                Some(Cursor { x: if tail { x - 1 } else { x }, y, shape: shape(term.cursor_shape())?, color: term.colors.cursor() })
+                let tail = rows
+                    .get(usize::from(y))
+                    .zip(x.checked_sub(1))
+                    .is_some_and(|(row, left)| row[usize::from(left)].wide);
+                Some(Cursor {
+                    x: if tail { x - 1 } else { x },
+                    y,
+                    shape: shape(term.cursor_shape())?,
+                    color: term.colors.cursor(),
+                })
             }),
             rows,
             cursor_cell,
@@ -182,7 +190,12 @@ fn read_row(row: &Row<GridCell>, colors: &Colors, selected: SelectedColumns) -> 
         .zip(0..)
         .map(|(column, x)| Cell {
             wide: is_wide(row, column),
-            ..read_cell(&row[column], colors, if column < written { Blank::Space } else { Blank::Empty }, is_selected(x))
+            ..read_cell(
+                &row[column],
+                colors,
+                if column < written { Blank::Space } else { Blank::Empty },
+                is_selected(x),
+            )
         })
         .collect()
 }

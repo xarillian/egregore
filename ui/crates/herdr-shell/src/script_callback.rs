@@ -38,10 +38,7 @@ impl ScriptCallbackRoute {
     pub(crate) fn new(runtime: Weak<ShellRuntime>, callback: CallbackId) -> Self {
         let id = NEXT_ROUTE.with(|next| {
             let id = next.get();
-            next.set(
-                id.checked_add(1)
-                    .expect("script callback route id space exhausted"),
-            );
+            next.set(id.checked_add(1).expect("script callback route id space exhausted"));
             id
         });
         ROUTES.with_borrow_mut(|routes| {
@@ -51,11 +48,8 @@ impl ScriptCallbackRoute {
     }
 
     pub(crate) fn emit(&self, payload: HostValue, window: &mut Window, cx: &mut App) {
-        let target = ROUTES.with_borrow(|routes| {
-            routes
-                .get(&self.0.0)
-                .map(|target| (target.runtime.clone(), target.callback))
-        });
+        let target =
+            ROUTES.with_borrow(|routes| routes.get(&self.0.0).map(|target| (target.runtime.clone(), target.callback)));
         let Some((runtime, callback)) = target else {
             return;
         };

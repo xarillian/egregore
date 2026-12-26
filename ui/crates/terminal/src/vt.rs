@@ -222,13 +222,17 @@ impl Vt {
     }
 
     pub fn might_render_alt(&self) -> bool {
-        self.rendered_alt_screen() || self.alt_screen() || self.term.held.as_ref().is_some_and(|held| held.screen.alt_screen)
+        self.rendered_alt_screen()
+            || self.alt_screen()
+            || self.term.held.as_ref().is_some_and(|held| held.screen.alt_screen)
     }
 }
 
 /// The number of bytes at the end of `bytes` that start a UTF-8 character and do not finish it.
 fn unfinished_character(bytes: &[u8]) -> usize {
-    let starts_one = |tail: &[u8]| std::str::from_utf8(tail).is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none());
+    let starts_one = |tail: &[u8]| {
+        std::str::from_utf8(tail).is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+    };
     (1..=bytes.len().min(3)).find(|length| starts_one(&bytes[bytes.len() - length..])).unwrap_or(0)
 }
 
@@ -256,7 +260,8 @@ impl Vt {
             Some(held) => held.screen.clone(),
             None => Screen::capture(&mut self.term),
         };
-        let all = self.drawn.as_ref().is_none_or(|drawn| drawn.look != screen.look || drawn.rows.len() != screen.rows.len());
+        let all =
+            self.drawn.as_ref().is_none_or(|drawn| drawn.look != screen.look || drawn.rows.len() != screen.rows.len());
         self.drawn = Some(screen.clone());
         Frame {
             rows: screen.rows,
@@ -368,7 +373,8 @@ impl Vt {
         let mut selection = Selection::new(start, end);
         if mode == "line" {
             let edges = (Column(0), self.term.last_column());
-            (selection.anchor.column, selection.head.column) = if start.line <= end.line { edges } else { (edges.1, edges.0) };
+            (selection.anchor.column, selection.head.column) =
+                if start.line <= end.line { edges } else { (edges.1, edges.0) };
         }
         self.term.selection = Some(selection);
         self.reveal(to.row);
@@ -495,7 +501,12 @@ impl Vt {
     }
 
     /// The link at a viewport cell. See [`Links::find`].
-    pub fn link_at(&self, col: u16, row: u16, find: impl FnMut(&str, usize, LinkScan) -> Option<std::ops::Range<usize>>) -> Option<LinkHit> {
+    pub fn link_at(
+        &self,
+        col: u16,
+        row: u16,
+        find: impl FnMut(&str, usize, LinkScan) -> Option<std::ops::Range<usize>>,
+    ) -> Option<LinkHit> {
         Links { term: &self.term }.find(col, row, find)
     }
 }
@@ -592,7 +603,11 @@ impl Vt {
         let mode = self.term.mode();
         let legacy = LegacyModes {
             cursor_keys: if mode.contains(TermMode::APP_CURSOR) { CursorKeys::Application } else { CursorKeys::Normal },
-            other_keys: if mode.contains(TermMode::MODIFY_OTHER_KEYS) { OtherKeys::WithModifiers } else { OtherKeys::Plain },
+            other_keys: if mode.contains(TermMode::MODIFY_OTHER_KEYS) {
+                OtherKeys::WithModifiers
+            } else {
+                OtherKeys::Plain
+            },
         };
         keys::encode(press, self.term.keyboard_modes(), legacy).into_bytes()
     }
@@ -610,7 +625,14 @@ mod tests {
 
     #[test]
     fn a_program_that_never_ends_its_update_loses_the_hold_at_the_deadline() {
-        let theme = Theme { fg: Rgb(255, 255, 255), bg: Rgb(0, 0, 0), cursor: Rgb(255, 255, 255), selection_bg: Rgb(0, 0, 255), palette16: [Rgb(0, 0, 0); 16], minimum_contrast: 1.0 };
+        let theme = Theme {
+            fg: Rgb(255, 255, 255),
+            bg: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            selection_bg: Rgb(0, 0, 255),
+            palette16: [Rgb(0, 0, 0); 16],
+            minimum_contrast: 1.0,
+        };
         let mut vt = Vt::new(20, 3, &theme);
         vt.write(b"before\x1b[?2026h\r\x1b[Kafter");
         let held = vt.frame();

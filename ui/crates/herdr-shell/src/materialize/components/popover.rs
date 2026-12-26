@@ -54,17 +54,17 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Refineable as _,
-    SharedString, StyleRefinement, Styled as _, div, prelude::FluentBuilder as _,
+    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Refineable as _, SharedString,
+    StyleRefinement, Styled as _, div, prelude::FluentBuilder as _,
 };
 use gpui_base::{HoverCard, Popover, Popup};
 
 use crate::{
     engine::ShellRuntime,
     materialize::{
-        Behavior, Children, Slots, StateStyles, dispatch_change, take_slot, tracked_focus,
-        warn_ignored_key, warn_unhonoured_a11y, warn_unread_slots, warn_unsupported,
-        warn_without_surface, with_active_and_focus, with_aria, with_gpui_focus, with_hover,
+        Behavior, Children, Slots, StateStyles, dispatch_change, take_slot, tracked_focus, warn_ignored_key,
+        warn_unhonoured_a11y, warn_unread_slots, warn_unsupported, warn_without_surface, with_active_and_focus,
+        with_aria, with_gpui_focus, with_hover,
     },
 };
 
@@ -118,12 +118,9 @@ pub(in crate::materialize) fn popup(
     // styles land, its state styles land, and GPUI's own focus and
     // accessibility builders reach it — it keeps the interactivity it was
     // given rather than rebuilding one in `render`.
-    let mut popup = Popup::new(
-        SharedString::from(id),
-        trigger.unwrap_or_else(|| div().into_any_element()),
-    )
-    .when_some(behavior.anchor, |popup, anchor| popup.anchor(anchor))
-    .when_some(content, |popup, content| popup.content(content));
+    let mut popup = Popup::new(SharedString::from(id), trigger.unwrap_or_else(|| div().into_any_element()))
+        .when_some(behavior.anchor, |popup, anchor| popup.anchor(anchor))
+        .when_some(content, |popup, content| popup.content(content));
     popup.style().refine(&refinement);
 
     let focus = tracked_focus(runtime, &behavior, "Popup");
@@ -153,10 +150,7 @@ pub(in crate::materialize) fn popover(
     warn_without_surface("Popover", &refinement, &states, &children);
     warn_unsupported(
         "Popover",
-        &[
-            ("open_delay", behavior.open_delay.is_some()),
-            ("close_delay", behavior.close_delay.is_some()),
-        ],
+        &[("open_delay", behavior.open_delay.is_some()), ("close_delay", behavior.close_delay.is_some())],
     );
 
     let trigger = take_slot(&mut slots, "trigger");
@@ -184,19 +178,10 @@ pub(in crate::materialize) fn popover(
         })
         .when_some(behavior.open, |popover, open| popover.open(open))
         .when_some(behavior.anchor, |popover, anchor| popover.anchor(anchor))
-        .when_some(behavior.mouse_button, |popover, button| {
-            popover.mouse_button(button)
-        })
-        .when_some(behavior.overlay_closable, |popover, closable| {
-            popover.overlay_closable(closable)
-        })
-        .when_some(
-            tracked_focus(runtime, &behavior, "Popover"),
-            |popover, focus| popover.track_focus(&focus),
-        )
-        .when_some(content, |popover, content| {
-            popover.content(move |_, _, _| content)
-        })
+        .when_some(behavior.mouse_button, |popover, button| popover.mouse_button(button))
+        .when_some(behavior.overlay_closable, |popover, closable| popover.overlay_closable(closable))
+        .when_some(tracked_focus(runtime, &behavior, "Popover"), |popover, focus| popover.track_focus(&focus))
+        .when_some(content, |popover, content| popover.content(move |_, _, _| content))
         .when_some(behavior.on_open_change, |popover, callback| {
             let runtime = Rc::downgrade(runtime);
             popover.on_open_change(move |open, window, cx| {
@@ -234,9 +219,7 @@ pub(in crate::materialize) fn hover_card(
     let content = take_slot(&mut slots, "content");
     warn_unread_slots(&slots, "HoverCard");
     if trigger.is_none() {
-        tracing::warn!(
-            "a HoverCard with no `trigger` renders nothing, and there is nothing to hover"
-        );
+        tracing::warn!("a HoverCard with no `trigger` renders nothing, and there is nothing to hover");
     }
 
     HoverCard::new(SharedString::from(id))

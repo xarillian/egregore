@@ -141,24 +141,10 @@ pub struct BackgroundSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BackgroundKind {
-    Solid {
-        color: String,
-    },
-    LinearGradient {
-        angle: f32,
-        from: (String, f32),
-        to: (String, f32),
-        color_space: String,
-    },
-    PatternSlash {
-        color: String,
-        width: f32,
-        interval: f32,
-    },
-    Checkerboard {
-        color: String,
-        size: f32,
-    },
+    Solid { color: String },
+    LinearGradient { angle: f32, from: (String, f32), to: (String, f32), color_space: String },
+    PatternSlash { color: String, width: f32, interval: f32 },
+    Checkerboard { color: String, size: f32 },
 }
 
 #[derive(Clone)]
@@ -458,11 +444,7 @@ pub struct RegisteredComponentSpec {
 
 impl RegisteredComponentSpec {
     #[allow(dead_code)] // Constructed by descriptor-driven QuickJS installation in the next layer.
-    pub fn new(
-        id: crate::ComponentId,
-        name: &'static str,
-        payload: crate::ComponentPayload,
-    ) -> Self {
+    pub fn new(id: crate::ComponentId, name: &'static str, payload: crate::ComponentPayload) -> Self {
         Self { id, name, payload }
     }
 
@@ -490,10 +472,7 @@ pub struct ChildViewSpec {
 }
 
 impl ChildViewSpec {
-    pub(crate) fn new(
-        handle: crate::entities::EntityHandle,
-        view: gpui::Entity<crate::view::ScriptView>,
-    ) -> Self {
+    pub(crate) fn new(handle: crate::entities::EntityHandle, view: gpui::Entity<crate::view::ScriptView>) -> Self {
         Self { handle, view }
     }
 
@@ -508,10 +487,7 @@ impl ChildViewSpec {
 
 impl std::fmt::Debug for ChildViewSpec {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ChildViewSpec")
-            .field("handle", &self.handle)
-            .finish_non_exhaustive()
+        formatter.debug_struct("ChildViewSpec").field("handle", &self.handle).finish_non_exhaustive()
     }
 }
 
@@ -550,13 +526,7 @@ impl VirtualListSpec {
         get_key: CallbackId,
         render_items: CallbackId,
     ) -> Self {
-        Self {
-            id,
-            axis,
-            sizes,
-            get_key,
-            render_items,
-        }
+        Self { id, axis, sizes, get_key, render_items }
     }
 
     /// The name that pairs the list with a `Scrollbar`, and its GPUI identity.
@@ -608,20 +578,8 @@ pub struct ListSpec {
 }
 
 impl ListSpec {
-    pub fn new(
-        id: String,
-        kind: ListKind,
-        item_count: usize,
-        get_key: CallbackId,
-        render_items: CallbackId,
-    ) -> Self {
-        Self {
-            id,
-            kind,
-            item_count,
-            get_key,
-            render_items,
-        }
+    pub fn new(id: String, kind: ListKind, item_count: usize, get_key: CallbackId, render_items: CallbackId) -> Self {
+        Self { id, kind, item_count, get_key, render_items }
     }
 
     /// The identity the script gave, also the name a `Scrollbar` pairs with.
@@ -923,11 +881,7 @@ pub(crate) struct Slot {
 
 impl Slot {
     pub(crate) fn new(node: SpecId, site: SlotSite, argument: u16) -> Self {
-        Self {
-            node,
-            site,
-            argument,
-        }
+        Self { node, site, argument }
     }
 
     pub(crate) fn node(&self) -> SpecId {
@@ -986,23 +940,12 @@ impl Template {
         arity: usize,
         application: Option<Rc<crate::runtime::ApplicationGeneration>>,
     ) -> Self {
-        Self {
-            arena,
-            root,
-            slots,
-            arity,
-            application,
-        }
+        Self { arena, root, slots, arity, application }
     }
 
     /// Whether this template belongs to the application generation given.
-    pub(crate) fn belongs_to(
-        &self,
-        application: &Rc<crate::runtime::ApplicationGeneration>,
-    ) -> bool {
-        self.application
-            .as_ref()
-            .is_some_and(|owner| Rc::ptr_eq(owner, application))
+    pub(crate) fn belongs_to(&self, application: &Rc<crate::runtime::ApplicationGeneration>) -> bool {
+        self.application.as_ref().is_some_and(|owner| Rc::ptr_eq(owner, application))
     }
 
     pub(crate) fn arena(&self) -> &SpecArena {
@@ -1089,10 +1032,7 @@ impl SpecArena {
 
     pub fn push(&mut self, component: Component) -> SpecId {
         self.structure = mix(self.structure, component.shape());
-        self.nodes.push(SpecNode {
-            component: Some(component),
-            ..Default::default()
-        });
+        self.nodes.push(SpecNode { component: Some(component), ..Default::default() });
         self.parented.push(false);
         self.claimed.push(false);
         (self.nodes.len() - 1) as SpecId
@@ -1114,10 +1054,7 @@ impl SpecArena {
     /// same rule: GPUI cannot mount one entity at two positions in a tree, and
     /// a dock area is an entity. Sharing the table is safe because both handles
     /// come from one store and no id is reused.
-    pub(crate) fn push_dock_area(
-        &mut self,
-        handle: crate::entities::EntityHandle,
-    ) -> Result<SpecId, SpecError> {
+    pub(crate) fn push_dock_area(&mut self, handle: crate::entities::EntityHandle) -> Result<SpecId, SpecError> {
         if !self.mounted_views.insert(handle) {
             return Err(SpecError::DuplicateChildView);
         }
@@ -1168,10 +1105,7 @@ impl SpecArena {
         // The tree is the half of the shape the nodes themselves do not carry:
         // the same components in a different arrangement are a different
         // structure, and a template could not fill one from the other.
-        self.structure = mix(
-            mix(self.structure, u64::from(parent)),
-            u64::from(child) ^ (1 << 32),
-        );
+        self.structure = mix(mix(self.structure, u64::from(parent)), u64::from(child) ^ (1 << 32));
         self.parented[child as usize] = true;
         self.nodes[parent as usize].children.push(child);
         Ok(())
@@ -1233,16 +1167,8 @@ impl SpecArena {
     ///
     /// `base` is what [`Self::graft`] returned less the template's own root, so
     /// that a slot recorded against the template's ids reaches the copy.
-    pub(crate) fn write_slot(
-        &mut self,
-        base: SpecId,
-        slot: &Slot,
-        value: SlotValue,
-    ) -> Result<(), SpecError> {
-        let node = self
-            .nodes
-            .get_mut((slot.node() + base) as usize)
-            .ok_or(SpecError::Expired)?;
+    pub(crate) fn write_slot(&mut self, base: SpecId, slot: &Slot, value: SlotValue) -> Result<(), SpecError> {
+        let node = self.nodes.get_mut((slot.node() + base) as usize).ok_or(SpecError::Expired)?;
 
         match (slot.site(), value) {
             (SlotSite::Text, SlotValue::Text(text)) => {
@@ -1254,9 +1180,7 @@ impl SpecArena {
                     SpecOp::ParamStyle(_, arguments) | SpecOp::Method(_, arguments) => arguments,
                     _ => return Err(SpecError::Expired),
                 };
-                *arguments
-                    .get_mut(argument as usize)
-                    .ok_or(SpecError::Expired)? = bridged;
+                *arguments.get_mut(argument as usize).ok_or(SpecError::Expired)? = bridged;
             }
             (SlotSite::Handler { op }, SlotValue::Handler(callback)) => {
                 match node.ops.get_mut(op as usize).ok_or(SpecError::Expired)? {
@@ -1290,11 +1214,7 @@ impl SpecArena {
         }
         if self.parented[index] {
             return Err(SpecError::AlreadyParented {
-                component: self.nodes[index]
-                    .component
-                    .as_ref()
-                    .map(Component::name)
-                    .unwrap_or("element"),
+                component: self.nodes[index].component.as_ref().map(Component::name).unwrap_or("element"),
             });
         }
         Ok(())
@@ -1398,9 +1318,7 @@ impl SpecArena {
         }
         for op in node.ops() {
             match op {
-                SpecOp::NullaryStyle(index) => {
-                    out.push_str(&format!(" .{}", crate::style::nullary_name(*index)))
-                }
+                SpecOp::NullaryStyle(index) => out.push_str(&format!(" .{}", crate::style::nullary_name(*index))),
                 SpecOp::ParamStyle(name, args) => out.push_str(&format!(" .{name}{args:?}")),
                 SpecOp::Method("transition", args) => {
                     if let [
@@ -1410,9 +1328,7 @@ impl SpecArena {
                         Bridged::Str(easing),
                     ] = args.as_slice()
                     {
-                        out.push_str(&format!(
-                            " :transition({property}, {duration}ms, {delay}ms, {easing})"
-                        ));
+                        out.push_str(&format!(" :transition({property}, {duration}ms, {delay}ms, {easing})"));
                     } else {
                         out.push_str(" :transition(?)");
                     }
@@ -1425,17 +1341,13 @@ impl SpecArena {
                         Bridged::Number(epsilon),
                     ] = args.as_slice()
                     {
-                        out.push_str(&format!(
-                            " :spring({property}, {response}ms, {damping}, {epsilon})"
-                        ));
+                        out.push_str(&format!(" :spring({property}, {response}ms, {damping}, {epsilon})"));
                     } else {
                         out.push_str(" :spring(?)");
                     }
                 }
                 SpecOp::Method(name, args) => out.push_str(&format!(" :{name}{args:?}")),
-                SpecOp::RegisteredMethod(method) => {
-                    out.push_str(&format!(" :{}(registered)", method.name()))
-                }
+                SpecOp::RegisteredMethod(method) => out.push_str(&format!(" :{}(registered)", method.name())),
                 SpecOp::Callback(name, _) => out.push_str(&format!(" :{name}(fn)")),
                 SpecOp::ActionCallback(id, _) => out.push_str(&format!(" :on_action({id}, fn)")),
                 SpecOp::StateStyle(name, node) => {
@@ -1444,13 +1356,10 @@ impl SpecArena {
                         Some(state) => {
                             for op in state.ops() {
                                 match op {
-                                    SpecOp::NullaryStyle(index) => out.push_str(&format!(
-                                        ".{}",
-                                        crate::style::nullary_name(*index)
-                                    )),
-                                    SpecOp::ParamStyle(name, args) => {
-                                        out.push_str(&format!(".{name}{args:?}"))
+                                    SpecOp::NullaryStyle(index) => {
+                                        out.push_str(&format!(".{}", crate::style::nullary_name(*index)))
                                     }
+                                    SpecOp::ParamStyle(name, args) => out.push_str(&format!(".{name}{args:?}")),
                                     _ => {}
                                 }
                             }
@@ -1504,10 +1413,9 @@ impl std::fmt::Display for SpecError {
                 "this element belongs to a previous render pass; elements are single-use values \
                  and must be rebuilt each time render runs",
             ),
-            SpecError::AlreadyParented { component } => write!(
-                f,
-                "element `{component}` was already added to a parent; elements are single-use values"
-            ),
+            SpecError::AlreadyParented { component } => {
+                write!(f, "element `{component}` was already added to a parent; elements are single-use values")
+            }
             SpecError::Claimed => f.write_str(
                 "this element was given to a method that takes one — a state style's \
                  declarations, or a named slot such as content — and cannot also be added \
@@ -1581,10 +1489,7 @@ mod tests {
         let node = arena.push(Component::Div);
         arena.reset();
 
-        assert_eq!(
-            arena.push_op(node, SpecOp::NullaryStyle(0)).unwrap_err(),
-            SpecError::Expired
-        );
+        assert_eq!(arena.push_op(node, SpecOp::NullaryStyle(0)).unwrap_err(), SpecError::Expired);
     }
 
     #[test]
@@ -1603,13 +1508,8 @@ mod tests {
         let root = arena.push(Component::Collapsible);
         let content = arena.push(Component::Text("body".into()));
         arena.claim(content).unwrap();
-        arena
-            .push_op(root, SpecOp::Slot("content", content))
-            .unwrap();
+        arena.push_op(root, SpecOp::Slot("content", content)).unwrap();
 
-        assert_eq!(
-            arena.debug_tree(root),
-            "Collapsible\n  @content\n    text \"body\"\n"
-        );
+        assert_eq!(arena.debug_tree(root), "Collapsible\n  @content\n    text \"body\"\n");
     }
 }

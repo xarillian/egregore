@@ -21,7 +21,9 @@ pub(super) fn same_machine(paths: &DraggedPaths, target: &str) -> Result<bool, &
     match paths.on.as_deref() {
         None => Ok(false),
         Some(source) if target.split_once('/').map(|(machine, _)| machine) == Some(source) => Ok(true),
-        Some(_) => Err("Drop these files into a terminal on their own machine. Copying from another machine is not supported yet."),
+        Some(_) => Err(
+            "Drop these files into a terminal on their own machine. Copying from another machine is not supported yet.",
+        ),
     }
 }
 
@@ -35,7 +37,11 @@ pub(super) fn upload_refusal(path: &std::path::Path) -> Option<&'static str> {
 }
 
 /// Paths as the destination shell reads them, with a trailing space, never Enter.
-pub(super) fn quote_paths(paths: impl IntoIterator<Item = String>, target: &str, local_windows: bool) -> Result<String, &'static str> {
+pub(super) fn quote_paths(
+    paths: impl IntoIterator<Item = String>,
+    target: &str,
+    local_windows: bool,
+) -> Result<String, &'static str> {
     let paths: Vec<_> = paths.into_iter().collect();
     validate_paths(&paths)?;
     // Remote Files and file transfers currently target Unix machines, even from Windows.
@@ -63,7 +69,10 @@ mod tests {
     use super::*;
 
     fn paths(on: Option<&str>) -> DraggedPaths {
-        DraggedPaths { paths: vec!["/work/中文 O'Brien/notes.txt".into(), "/work/a folder".into()], on: on.map(str::to_owned) }
+        DraggedPaths {
+            paths: vec!["/work/中文 O'Brien/notes.txt".into(), "/work/a folder".into()],
+            on: on.map(str::to_owned),
+        }
     }
 
     #[test]
@@ -118,10 +127,16 @@ mod tests {
                 assert_eq!(text, format!("'/work/中文 O{apostrophe}Brien/notes.txt' '/work/a folder' "));
                 let mut vt = crate::vt::new(80, 24);
                 for bracketed in [false, true] {
-                    if bracketed { vt.write(b"\x1b[?2004h"); }
+                    if bracketed {
+                        vt.write(b"\x1b[?2004h");
+                    }
                     let bytes = vt.paste_bytes(&text);
                     assert!(!bytes.contains(&b'\r') && !bytes.contains(&b'\n'));
-                    let expected = if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.as_bytes().to_vec() };
+                    let expected = if bracketed {
+                        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+                    } else {
+                        text.as_bytes().to_vec()
+                    };
                     assert_eq!(bytes, expected);
                 }
             }
@@ -137,7 +152,10 @@ mod tests {
             for target in ["t1", "remote/t1"] {
                 for local_windows in [false, true] {
                     assert!(quote_paths(files.paths.clone(), target, local_windows).is_err(), "{path:?}");
-                    assert!(quote_paths(vec!["/work/safe.txt".into(), path.into()], target, local_windows).is_err(), "{path:?}");
+                    assert!(
+                        quote_paths(vec!["/work/safe.txt".into(), path.into()], target, local_windows).is_err(),
+                        "{path:?}"
+                    );
                 }
             }
         }
@@ -150,7 +168,9 @@ mod tests {
     fn folder_uploads_are_refused_one_by_one() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
-            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = Scratch(std::env::temp_dir().join(format!("herdr-paths-{}-{stamp}", std::process::id())));

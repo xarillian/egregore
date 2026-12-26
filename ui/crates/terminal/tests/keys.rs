@@ -84,10 +84,24 @@ fn a_program_that_asks_for_other_keys_gets_every_modifier() {
 #[test]
 fn control_with_a_character_sends_its_control_byte() {
     let keys = [
-        ('c', "\x03"), ('z', "\x1a"), (' ', "\0"), ('2', "\0"), ('3', "\x1b"), ('4', "\x1c"), ('5', "\x1d"), ('6', "\x1e"), ('7', "\x1f"), ('8', "\x7f"),
-        ('9', "9"), ('/', "\x1f"), ('\\', "\x1c"), (']', "\x1d"),
+        ('c', "\x03"),
+        ('z', "\x1a"),
+        (' ', "\0"),
+        ('2', "\0"),
+        ('3', "\x1b"),
+        ('4', "\x1c"),
+        ('5', "\x1d"),
+        ('6', "\x1e"),
+        ('7', "\x1f"),
+        ('8', "\x7f"),
+        ('9', "9"),
+        ('/', "\x1f"),
+        ('\\', "\x1c"),
+        (']', "\x1d"),
         // Tab, Enter, and Escape have the bytes of these.
-        ('i', "\x1b[105;5u"), ('m', "\x1b[109;5u"), ('[', "\x1b[91;5u"),
+        ('i', "\x1b[105;5u"),
+        ('m', "\x1b[109;5u"),
+        ('[', "\x1b[91;5u"),
     ];
     for (c, expected) in keys {
         let text = c.to_string();
@@ -116,7 +130,11 @@ fn kitty_reports_what_the_program_asked_for() {
     assert_eq!(sent("\x1b[>13u", colon), "\x1b[59:58;2u", "with the shifted key");
     assert_eq!(sent("\x1b[>25u", colon), "\x1b[59;2;58u", "with the text");
     assert_eq!(sent("\x1b[>25u", KeyPress::new(Key::Char('a'), NONE).typing("a", NONE)), "\x1b[97;;97u");
-    assert_eq!(sent("\x1b[>25u", KeyPress::new(Key::Char('a'), CTRL).typing("a", NONE)), "\x1b[97;5u", "a chord types nothing");
+    assert_eq!(
+        sent("\x1b[>25u", KeyPress::new(Key::Char('a'), CTRL).typing("a", NONE)),
+        "\x1b[97;5u",
+        "a chord types nothing"
+    );
     assert_eq!(sent("\x1b[>3u", KeyPress::new(Key::Up, NONE)), "\x1b[1;1:1A", "with the kind of event");
 }
 
@@ -129,7 +147,8 @@ fn arrows_follow_the_cursor_key_mode() {
 
 #[test]
 fn an_option_key_that_types_characters_is_not_alt() {
-    let press = |mods, option_as_alt| KeyPress { option_as_alt, ..KeyPress::new(Key::Char('b'), mods).typing("b", NONE) };
+    let press =
+        |mods, option_as_alt| KeyPress { option_as_alt, ..KeyPress::new(Key::Char('b'), mods).typing("b", NONE) };
     let right = ALT.union(Mods::RIGHT_ALT);
     let option_types = if cfg!(target_os = "macos") { "b" } else { "\x1bb" };
 

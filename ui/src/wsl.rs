@@ -12,14 +12,12 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static DISTRO: OnceLock<Option<String>> = OnceLock::new();
-static ENV: Mutex<EnvState> = Mutex::new(EnvState {
-    value: None,
-    failure: None,
-});
+static ENV: Mutex<EnvState> = Mutex::new(EnvState { value: None, failure: None });
 const WSL_TIMEOUT: Duration = Duration::from_secs(30);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const ENV_BACKOFF: Duration = Duration::from_secs(5);
-const TIMEOUT_ERROR: &str = "WSL did not respond; is the distro starting? Try again or check that the selected distribution starts.";
+const TIMEOUT_ERROR: &str =
+    "WSL did not respond; is the distro starting? Try again or check that the selected distribution starts.";
 
 #[derive(Default)]
 struct EnvState {
@@ -28,11 +26,7 @@ struct EnvState {
 }
 
 impl EnvState {
-    fn get(
-        &mut self,
-        now: Instant,
-        probe: impl FnOnce() -> Result<Env, String>,
-    ) -> Result<Env, String> {
+    fn get(&mut self, now: Instant, probe: impl FnOnce() -> Result<Env, String>) -> Result<Env, String> {
         if let Some(value) = &self.value {
             return Ok(value.clone());
         }
@@ -68,12 +62,7 @@ fn cached_path(
     convert: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
     let key = (distro.to_owned(), direction.to_owned(), path.to_owned());
-    if let Some((_, value)) = cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|(k, _)| *k == key)
-    {
+    if let Some((_, value)) = cache.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
         return Ok(value.clone());
     }
     // Do not hold the lock while WSL starts; unrelated conversions can proceed.
@@ -98,9 +87,7 @@ struct Env {
 /// Sets the WSL distribution this process uses for "This computer" (Windows only).
 pub fn init(distro: Option<String>) {
     let active = if cfg!(windows) {
-        distro
-            .map(|d| d.trim().to_owned())
-            .filter(|d| !d.is_empty())
+        distro.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty())
     } else {
         let _ = distro;
         None
@@ -126,9 +113,7 @@ pub fn prepend_path(dir: &Path) {
 
 fn environment() -> Result<Env, String> {
     let distro = active().ok_or("WSL is not active")?;
-    ENV.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(Instant::now(), || query_env(distro))
+    ENV.lock().unwrap_or_else(|e| e.into_inner()).get(Instant::now(), || query_env(distro))
 }
 
 fn env() -> Option<Env> {
@@ -143,27 +128,15 @@ fn query_env(distro: &str) -> Result<Env, String> {
     require_success(&out, &format!("Cannot reach WSL ({distro})"))?;
     let text = decode_output(&out.stdout);
     let mut lines = text.lines();
-    let home = lines.next().filter(|s| s.starts_with('/')).ok_or_else(|| {
-        format!(
-            "Cannot read the environment in WSL ({distro}); check that the distribution starts."
-        )
-    })?;
-    let shell = lines
+    let home = lines
         .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("/bin/sh")
-        .to_owned();
-    let login_path = lines
-        .filter_map(|line| line.strip_prefix("herdr-path:"))
-        .last()
-        .unwrap_or("/usr/local/bin:/usr/bin:/bin");
+        .filter(|s| s.starts_with('/'))
+        .ok_or_else(|| format!("Cannot read the environment in WSL ({distro}); check that the distribution starts."))?;
+    let shell = lines.next().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("/bin/sh").to_owned();
+    let login_path =
+        lines.filter_map(|line| line.strip_prefix("herdr-path:")).last().unwrap_or("/usr/local/bin:/usr/bin:/bin");
     let path = merge_linux_path(home, login_path);
-    Ok(Env {
-        home: PathBuf::from(home),
-        shell,
-        path,
-    })
+    Ok(Env { home: PathBuf::from(home), shell, path })
 }
 
 // A regular file avoids filling a pipe before the shell exits, without leaving
@@ -192,10 +165,7 @@ fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) 
         let path = std::env::temp_dir().join(format!(
             "herdr-wsl-env-{}-{}-{}-{stream}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         ));
         let mut options = std::fs::OpenOptions::new();
@@ -211,10 +181,7 @@ fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) 
             options.share_mode(7);
         } // Allow cleanup even if a descendant inherits an output handle.
         let file = options.open(&path).map_err(io_error)?;
-        Ok(OutputFile {
-            file: Some(file),
-            path,
-        })
+        Ok(OutputFile { file: Some(file), path })
     };
     let mut stdout = capture("out")?;
     let mut stderr = capture("err")?;
@@ -225,40 +192,20 @@ fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) 
         file.write_all(bytes).map_err(io_error)?;
         file.seek(SeekFrom::Start(0)).map_err(io_error)?;
         Stdio::from(file.try_clone().map_err(io_error)?)
-    } else { Stdio::null() };
+    } else {
+        Stdio::null()
+    };
     command
         .stdin(input)
-        .stdout(
-            stdout
-                .file
-                .as_ref()
-                .unwrap()
-                .try_clone()
-                .map_err(io_error)?,
-        )
-        .stderr(
-            stderr
-                .file
-                .as_ref()
-                .unwrap()
-                .try_clone()
-                .map_err(io_error)?,
-        );
+        .stdout(stdout.file.as_ref().unwrap().try_clone().map_err(io_error)?)
+        .stderr(stderr.file.as_ref().unwrap().try_clone().map_err(io_error)?);
     let mut child = command.spawn().map_err(io_error)?;
     drop(command);
     let deadline = Instant::now() + timeout;
     let status = loop {
         let mut check = || -> Result<Option<std::process::ExitStatus>, String> {
             for output in [&stdout, &stderr] {
-                if output
-                    .file
-                    .as_ref()
-                    .unwrap()
-                    .metadata()
-                    .map_err(io_error)?
-                    .len()
-                    > LIMIT
-                {
+                if output.file.as_ref().unwrap().metadata().map_err(io_error)?.len() > LIMIT {
                     return Err("WSL output exceeds 1 MiB".into());
                 }
             }
@@ -281,19 +228,13 @@ fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) 
         let file = output.file.as_mut().unwrap();
         file.seek(SeekFrom::Start(0)).map_err(io_error)?;
         let mut bytes = Vec::new();
-        file.take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(io_error)?;
+        file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(io_error)?;
         if bytes.len() as u64 > LIMIT {
             return Err("WSL output exceeds 1 MiB".into());
         }
         Ok(bytes)
     };
-    Ok(Output {
-        status,
-        stdout: read(&mut stdout)?,
-        stderr: read(&mut stderr)?,
-    })
+    Ok(Output { status, stdout: read(&mut stdout)?, stderr: read(&mut stderr)? })
 }
 
 fn require_success(out: &Output, context: &str) -> Result<(), String> {
@@ -301,14 +242,7 @@ fn require_success(out: &Output, context: &str) -> Result<(), String> {
         return Ok(());
     }
     let detail = decode_output(&out.stderr);
-    Err(format!(
-        "{context}: {}",
-        if detail.trim().is_empty() {
-            "WSL command failed"
-        } else {
-            detail.trim()
-        }
-    ))
+    Err(format!("{context}: {}", if detail.trim().is_empty() { "WSL command failed" } else { detail.trim() }))
 }
 
 fn merge_linux_path(home: &str, login_path: &str) -> String {
@@ -324,11 +258,7 @@ fn merge_linux_path(home: &str, login_path: &str) -> String {
         "/usr/bin".into(),
         "/bin".into(),
     ];
-    let mut dirs: Vec<String> = login_path
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let mut dirs: Vec<String> = login_path.split(':').filter(|s| !s.is_empty()).map(str::to_owned).collect();
     for u in usual {
         if !dirs.contains(&u) {
             dirs.push(u);
@@ -427,11 +357,7 @@ pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
     }
     c.args(["--cd", &home, "-e", "env", "--"]);
     if let Some(e) = env {
-        let path = match EXTRA_PATH
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_deref()
-        {
+        let path = match EXTRA_PATH.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
             Some(extra) => path_with_core_first(&e.path, extra),
             None => e.path.clone(),
         };
@@ -465,17 +391,21 @@ fn write_text_with(mut cmd: Command, path: &str, text: &str, expected: Option<&s
     let mut input = expected.unwrap_or_default().as_bytes().to_vec();
     let expected_len = input.len();
     input.extend_from_slice(text.as_bytes());
-    cmd.args(["-c", write_text_script(), "sh", path,
-        if expected.is_some() { "1" } else { "0" }, &expected_len.to_string(), &text.len().to_string()]);
+    cmd.args([
+        "-c",
+        write_text_script(),
+        "sh",
+        path,
+        if expected.is_some() { "1" } else { "0" },
+        &expected_len.to_string(),
+        &text.len().to_string(),
+    ]);
     let out = run_wsl_input(cmd, WSL_TIMEOUT, Some(&input))?;
     require_success(&out, "Cannot save file in WSL")
 }
 
 fn path_with_core_first(path: &str, dir: &str) -> String {
-    std::iter::once(dir)
-        .chain(path.split(':').filter(|p| *p != dir))
-        .collect::<Vec<_>>()
-        .join(":")
+    std::iter::once(dir).chain(path.split(':').filter(|p| *p != dir)).collect::<Vec<_>>().join(":")
 }
 
 /// Scripts run through `sh`, as text it can parse: a checkout can hand the
@@ -535,13 +465,10 @@ pub fn install_core(releases: &str) -> Result<PathBuf, String> {
     let out = run_wsl_timed(cmd, INSTALL_TIMEOUT)?;
     if !out.status.success() {
         let err = decode_output(&out.stderr).trim().to_owned();
-        return Err(if err.is_empty() {
-            "the installer failed in WSL".into()
-        } else {
-            err
-        });
+        return Err(if err.is_empty() { "the installer failed in WSL".into() } else { err });
     }
-    probe_core(OsStr::new(""), "installed")?.map(PathBuf::from)
+    probe_core(OsStr::new(""), "installed")?
+        .map(PathBuf::from)
         .ok_or_else(|| "installed in WSL, but herdr-core doesn't run".into())
 }
 
@@ -554,10 +481,7 @@ pub fn decode_output(bytes: &[u8]) -> String {
             && bytes.len() % 2 == 0
             && bytes.iter().skip(1).step_by(2).filter(|&&b| b == 0).count() * 2 >= bytes.len() / 2)
     {
-        let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
     } else {
         String::from_utf8_lossy(bytes).replace('\0', "")
@@ -576,25 +500,15 @@ pub(crate) fn guest_path(path: &Path, distro: &str) -> Option<String> {
     let normalized = if let Some(rest) = normalized.strip_prefix("//?/UNC/") {
         format!("//{rest}")
     } else {
-        normalized
-            .strip_prefix("//?/")
-            .unwrap_or(&normalized)
-            .to_owned()
+        normalized.strip_prefix("//?/").unwrap_or(&normalized).to_owned()
     };
     for prefix in ["//wsl.localhost/", "//wsl$/"] {
-        if normalized
-            .get(..prefix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-        {
+        if normalized.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix)) {
             let rest = &normalized[prefix.len()..];
             let (d, tail) = rest.split_once('/').unwrap_or((rest, ""));
             if d.eq_ignore_ascii_case(distro) {
                 let tail = tail.trim_start_matches('/');
-                return Some(if tail.is_empty() {
-                    "/".into()
-                } else {
-                    format!("/{tail}")
-                });
+                return Some(if tail.is_empty() { "/".into() } else { format!("/{tail}") });
             }
         }
     }
@@ -618,9 +532,7 @@ pub fn linux_path(path: &Path, distro: &str) -> Result<String, String> {
 }
 
 fn convert_path(path: &str, distro: &str, direction: &str) -> Result<String, String> {
-    cached_path(&PATH_CACHE, distro, direction, path, || {
-        convert_path_uncached(path, distro, direction)
-    })
+    cached_path(&PATH_CACHE, distro, direction, path, || convert_path_uncached(path, distro, direction))
 }
 
 fn convert_path_uncached(path: &str, distro: &str, direction: &str) -> Result<String, String> {
@@ -628,10 +540,7 @@ fn convert_path_uncached(path: &str, distro: &str, direction: &str) -> Result<St
     cmd.args(["-d", distro, "-e", "wslpath", "-a", direction, path]);
     let out = run_wsl_timed(cmd, WSL_TIMEOUT)?;
     if !out.status.success() {
-        return Err(format!(
-            "Cannot convert {path} for WSL: {}",
-            decode_output(&out.stderr).trim()
-        ));
+        return Err(format!("Cannot convert {path} for WSL: {}", decode_output(&out.stderr).trim()));
     }
     converted_path(&out.stdout, path, direction)
 }
@@ -645,10 +554,7 @@ fn converted_path(bytes: &[u8], path: &str, direction: &str) -> Result<String, S
     Ok(text.to_owned())
 }
 
-fn host_path_with(
-    path: &Path,
-    convert: impl FnOnce(&str) -> Result<String, String>,
-) -> Result<PathBuf, String> {
+fn host_path_with(path: &Path, convert: impl FnOnce(&str) -> Result<String, String>) -> Result<PathBuf, String> {
     let s = path.to_string_lossy();
     if !s.starts_with('/') || s.starts_with("//") {
         return Ok(path.to_path_buf());
@@ -657,9 +563,7 @@ fn host_path_with(
     // `link/..` must not lose Linux's symlink and mount-boundary semantics, and
     // `note ` or `note.` must not alias the separate guest file `note`.
     if s.contains('\\')
-        || s.split('/').any(|part| {
-            part == ".." || (part != "." && (part.ends_with(' ') || part.ends_with('.')))
-        })
+        || s.split('/').any(|part| part == ".." || (part != "." && (part.ends_with(' ') || part.ends_with('.'))))
     {
         return Err("Cannot access a WSL path containing a literal backslash, '..', or a name ending in a space or period through Windows. Use a guest command instead.".into());
     }
@@ -698,10 +602,7 @@ pub fn file_link_paths(path: &Path) -> Result<(PathBuf, PathBuf), String> {
 }
 
 pub fn linux_path_if_active(path: &Path) -> Result<String, String> {
-    active().map_or_else(
-        || Ok(path.to_string_lossy().into_owned()),
-        |d| linux_path(path, d),
-    )
+    active().map_or_else(|| Ok(path.to_string_lossy().into_owned()), |d| linux_path(path, d))
 }
 
 #[cfg(test)]
@@ -714,9 +615,12 @@ mod tests {
     #[test]
     fn guest_exec_requires_the_working_directory() {
         let run = |dir: &Path| {
-            Command::new("sh").args(["-c", EXEC_IN_DIR, "sh"]).arg(dir)
+            Command::new("sh")
+                .args(["-c", EXEC_IN_DIR, "sh"])
+                .arg(dir)
                 .args(["printf", "%s", "literal $HOME; *"])
-                .output().unwrap()
+                .output()
+                .unwrap()
         };
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let valid = run(root);
@@ -743,10 +647,19 @@ mod tests {
     #[test]
     fn guest_saves_preserve_modes_links_and_reject_stale_content() {
         let _guard = CAPTURE_TESTS.lock().unwrap();
-        use std::os::unix::{ffi::OsStrExt, fs::{PermissionsExt, symlink}};
-        let root = std::env::temp_dir().join(format!("herdr-guest-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        use std::os::unix::{
+            ffi::OsStrExt,
+            fs::{PermissionsExt, symlink},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "herdr-guest-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         std::fs::create_dir_all(&root).unwrap();
-        let save = |path: &Path, text: &str, expected| write_text_with(Command::new("sh"), path.to_str().unwrap(), text, expected);
+        let save = |path: &Path, text: &str, expected| {
+            write_text_with(Command::new("sh"), path.to_str().unwrap(), text, expected)
+        };
         for mode in [0o600, 0o755] {
             let path = root.join(format!("日本語 ' $x back\\slash {mode}. \n"));
             save(&path, "original\n", None).unwrap();
@@ -775,20 +688,20 @@ mod tests {
             assert!(save(&path, "bad", None).is_err());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\0日本語\n");
         }
-        assert!(!std::fs::read_dir(&root).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with(".herdr-app-write")));
+        assert!(
+            !std::fs::read_dir(&root).unwrap().any(|p| p
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".herdr-app-write"))
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn converted_paths_decode_utf16le_and_require_absolute_guest_paths() {
-        let bytes: Vec<u8> = "\u{feff}/home/日本語/file\r\n"
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        assert_eq!(
-            converted_path(&bytes, "fixture", "-u").unwrap(),
-            "/home/日本語/file"
-        );
+        let bytes: Vec<u8> = "\u{feff}/home/日本語/file\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(converted_path(&bytes, "fixture", "-u").unwrap(), "/home/日本語/file");
         assert!(converted_path(b"relative\n", "fixture", "-u").is_err());
         assert!(converted_path(b"\n", "fixture", "-w").is_err());
     }
@@ -796,26 +709,15 @@ mod tests {
     #[test]
     fn path_cache_hits_are_scoped_to_distro_direction_and_literal_path() {
         let cache = Mutex::new(VecDeque::new());
+        assert_eq!(cached_path(&cache, "Ubuntu", "-w", "/home/a b", || Ok("UNC".into())).unwrap(), "UNC");
         assert_eq!(
-            cached_path(&cache, "Ubuntu", "-w", "/home/a b", || Ok("UNC".into())).unwrap(),
+            cached_path(&cache, "Ubuntu", "-w", "/home/a b", || panic!("cache hit must not spawn")).unwrap(),
             "UNC"
         );
-        assert_eq!(
-            cached_path(&cache, "Ubuntu", "-w", "/home/a b", || panic!(
-                "cache hit must not spawn"
-            ))
-            .unwrap(),
-            "UNC"
-        );
-        for (distro, direction, path) in [
-            ("Debian", "-w", "/home/a b"),
-            ("Ubuntu", "-u", "/home/a b"),
-            ("Ubuntu", "-w", "/home/A b"),
-        ] {
-            assert_eq!(
-                cached_path(&cache, distro, direction, path, || Ok("other".into())).unwrap(),
-                "other"
-            );
+        for (distro, direction, path) in
+            [("Debian", "-w", "/home/a b"), ("Ubuntu", "-u", "/home/a b"), ("Ubuntu", "-w", "/home/A b")]
+        {
+            assert_eq!(cached_path(&cache, distro, direction, path, || Ok("other".into())).unwrap(), "other");
         }
         assert_eq!(cache.lock().unwrap().len(), 4);
     }
@@ -825,28 +727,16 @@ mod tests {
         let cache = Mutex::new(VecDeque::new());
         assert!(cached_path(&cache, "Ubuntu", "-u", "bad", || Err("starting".into())).is_err());
         assert!(cache.lock().unwrap().is_empty());
-        assert_eq!(
-            cached_path(&cache, "Ubuntu", "-u", "bad", || Ok("recovered".into())).unwrap(),
-            "recovered"
-        );
+        assert_eq!(cached_path(&cache, "Ubuntu", "-u", "bad", || Ok("recovered".into())).unwrap(), "recovered");
         for n in 0..PATH_CACHE_CAP {
-            cached_path(&cache, "Ubuntu", "-u", &n.to_string(), || {
-                Ok(format!("/{n}"))
-            })
-            .unwrap();
+            cached_path(&cache, "Ubuntu", "-u", &n.to_string(), || Ok(format!("/{n}"))).unwrap();
         }
         assert_eq!(cache.lock().unwrap().len(), PATH_CACHE_CAP);
-        assert_eq!(
-            cached_path(&cache, "Ubuntu", "-u", "bad", || Ok("new probe".into())).unwrap(),
-            "new probe"
-        );
+        assert_eq!(cached_path(&cache, "Ubuntu", "-u", "bad", || Ok("new probe".into())).unwrap(), "new probe");
         assert_eq!(cache.lock().unwrap().len(), PATH_CACHE_CAP);
         let recent = (PATH_CACHE_CAP - 1).to_string();
         assert_eq!(
-            cached_path(&cache, "Ubuntu", "-u", &recent, || panic!(
-                "recent entry must remain"
-            ))
-            .unwrap(),
+            cached_path(&cache, "Ubuntu", "-u", &recent, || panic!("recent entry must remain")).unwrap(),
             format!("/{recent}")
         );
     }
@@ -854,38 +744,18 @@ mod tests {
     #[test]
     fn environment_retries_after_backoff_and_caches_only_success() {
         let mut state = EnvState::default();
-        assert!(
-            state
-                .get(Instant::now(), || Err("cold boot".into()))
-                .is_err()
-        );
+        assert!(state.get(Instant::now(), || Err("cold boot".into())).is_err());
         let at = state.failure.as_ref().unwrap().0;
-        assert!(
-            state
-                .get(at + ENV_BACKOFF / 2, || panic!(
-                    "backoff must suppress probes"
-                ))
-                .is_err()
-        );
+        assert!(state.get(at + ENV_BACKOFF / 2, || panic!("backoff must suppress probes")).is_err());
         assert!(state.value.is_none());
         let value = state
             .get(at + ENV_BACKOFF, || {
-                Ok(Env {
-                    home: "/home/test".into(),
-                    shell: "/bin/bash".into(),
-                    path: "/usr/bin".into(),
-                })
+                Ok(Env { home: "/home/test".into(), shell: "/bin/bash".into(), path: "/usr/bin".into() })
             })
             .unwrap();
         assert_eq!(value.home, Path::new("/home/test"));
         assert!(state.failure.is_none());
-        assert_eq!(
-            state
-                .get(at + ENV_BACKOFF, || panic!("success must stay cached"))
-                .unwrap()
-                .shell,
-            "/bin/bash"
-        );
+        assert_eq!(state.get(at + ENV_BACKOFF, || panic!("success must stay cached")).unwrap().shell, "/bin/bash");
     }
 
     #[cfg(unix)]
@@ -898,15 +768,8 @@ mod tests {
             stderr: b"distribution unavailable".to_vec(),
         };
         assert_eq!(core_probe_result(&output(3, b"")), Ok(None));
-        assert!(
-            core_probe_result(&output(1, b""))
-                .unwrap_err()
-                .contains("distribution unavailable")
-        );
-        assert_eq!(
-            core_probe_result(&output(0, b"/home/test/hc\n")),
-            Ok(Some("/home/test/hc".into()))
-        );
+        assert!(core_probe_result(&output(1, b"")).unwrap_err().contains("distribution unavailable"));
+        assert_eq!(core_probe_result(&output(0, b"/home/test/hc\n")), Ok(Some("/home/test/hc".into())));
         assert!(core_probe_result(&output(0, b"")).is_err());
     }
 
@@ -919,41 +782,24 @@ mod tests {
         let before: Vec<_> = std::fs::read_dir(std::env::temp_dir())
             .unwrap()
             .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with(&format!("herdr-wsl-env-{}-", std::process::id()))
-            })
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("herdr-wsl-env-{}-", std::process::id())))
             .map(|e| e.path())
             .collect();
-        let bytes = run_wsl_timed(chatty, Duration::from_secs(2))
-            .unwrap()
-            .stdout;
+        let bytes = run_wsl_timed(chatty, Duration::from_secs(2)).unwrap().stdout;
         assert_eq!(bytes.len(), 262144 + 9);
         assert!(bytes.ends_with(b"guest-env"));
         let mut oversized = Command::new("sh");
         oversized.args(["-c", "head -c 2097152 /dev/zero"]);
-        assert!(
-            run_wsl_timed(oversized, Duration::from_secs(2))
-                .unwrap_err()
-                .contains("output exceeds")
-        );
+        assert!(run_wsl_timed(oversized, Duration::from_secs(2)).unwrap_err().contains("output exceeds"));
         let mut slow = Command::new("sh");
         slow.args(["-c", "exec sleep 2"]);
         let start = std::time::Instant::now();
-        assert_eq!(
-            run_wsl_timed(slow, Duration::from_millis(50)).unwrap_err(),
-            TIMEOUT_ERROR
-        );
+        assert_eq!(run_wsl_timed(slow, Duration::from_millis(50)).unwrap_err(), TIMEOUT_ERROR);
         assert!(start.elapsed() < Duration::from_secs(1));
         let after: Vec<_> = std::fs::read_dir(std::env::temp_dir())
             .unwrap()
             .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with(&format!("herdr-wsl-env-{}-", std::process::id()))
-            })
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("herdr-wsl-env-{}-", std::process::id())))
             .map(|e| e.path())
             .collect();
         assert_eq!(before, after, "capture files must be removed on all paths");
@@ -962,8 +808,7 @@ mod tests {
     #[test]
     fn decodes_wsl_output() {
         let text = "Ubuntu\r\n日本語\r\n";
-        let utf16: Vec<_> = [0xfeff].into_iter().chain(text.encode_utf16())
-            .flat_map(u16::to_le_bytes).collect();
+        let utf16: Vec<_> = [0xfeff].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
         assert_eq!(decode_output(text.as_bytes()), "Ubuntu\n日本語\n");
         assert_eq!(decode_output(&utf16), "Ubuntu\n日本語\n");
     }
@@ -983,7 +828,9 @@ mod tests {
             return;
         }
         let output = decode_output(&out.stdout);
-        let Some(distro) = output.lines().map(str::trim)
+        let Some(distro) = output
+            .lines()
+            .map(str::trim)
             .find(|name| !name.is_empty() && !name.to_ascii_lowercase().starts_with("docker-desktop"))
         else {
             eprintln!("skipping: no WSL distribution installed");
@@ -1018,17 +865,8 @@ mod tests {
         };
         for configured in [core.to_str().unwrap(), "~/.local/bin/hc", ""] {
             let out = probe(configured, Path::new("/bin/false"));
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert_eq!(
-                String::from_utf8(out.stdout)
-                    .unwrap()
-                    .trim_end_matches('\n'),
-                core.to_str().unwrap()
-            );
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end_matches('\n'), core.to_str().unwrap());
         }
         // A login shell may itself live at a path containing spaces.
         let login = root.join("login shell");
@@ -1036,41 +874,20 @@ mod tests {
         std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = probe("", &login);
         assert!(out.status.success());
-        assert_eq!(
-            String::from_utf8(out.stdout)
-                .unwrap()
-                .trim_end_matches('\n'),
-            core.to_str().unwrap()
-        );
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end_matches('\n'), core.to_str().unwrap());
         // A configured executable that isn't hc must not prevent usual-dir discovery.
         let fake = root.join("not hc");
         std::fs::write(&fake, "#!/bin/sh\necho other\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            probe(fake.to_str().unwrap(), Path::new("/bin/false"))
-                .status
-                .success()
-        );
+        assert!(probe(fake.to_str().unwrap(), Path::new("/bin/false")).status.success());
         // A Windows core left in settings must be skipped, without even running it.
         let windows = root.join("hc.ExE");
         let marker = root.join("host-was-run");
-        std::fs::write(
-            &windows,
-            format!(
-                "#!/bin/sh\nprintf ran > '{}'\necho 'hc 0.1.0'\n",
-                marker.display()
-            ),
-        )
-        .unwrap();
+        std::fs::write(&windows, format!("#!/bin/sh\nprintf ran > '{}'\necho 'hc 0.1.0'\n", marker.display())).unwrap();
         std::fs::set_permissions(&windows, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = probe(windows.to_str().unwrap(), Path::new("/bin/false"));
         assert!(out.status.success());
-        assert_eq!(
-            String::from_utf8(out.stdout)
-                .unwrap()
-                .trim_end_matches('\n'),
-            core.to_str().unwrap()
-        );
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end_matches('\n'), core.to_str().unwrap());
         assert!(!marker.exists());
         // An extensionless symlink must not execute PE bytes, in either probe mode.
         std::fs::write(&windows, format!("MZ=1\nprintf ran > '{}'\necho 'hc 0.1.0'\n", marker.display())).unwrap();
@@ -1078,16 +895,21 @@ mod tests {
         std::os::unix::fs::symlink(&windows, &alias).unwrap();
         let out = probe(alias.to_str().unwrap(), Path::new("/bin/false"));
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), core.to_str().unwrap());
-        let version = |bin: &Path| Command::new("/bin/sh")
-            .args(["-c", find_core_script(), "sh"]).arg(bin).arg("version").output().unwrap();
+        let version = |bin: &Path| {
+            Command::new("/bin/sh").args(["-c", find_core_script(), "sh"]).arg(bin).arg("version").output().unwrap()
+        };
         assert_eq!(version(&alias).status.code(), Some(3));
         assert!(!marker.exists());
         assert!(version(&core).status.success(), "guest scripts are valid cores");
         // Install must return the freshly installed binary, not the first hc on PATH.
         let installed = root.join("herdr-core");
         std::os::unix::fs::symlink(&core, &installed).unwrap();
-        let out = Command::new("/bin/sh").args(["-c", find_core_script(), "sh", "", "installed"])
-            .env("HC_INSTALL_DIR", &root).env("PATH", &bin).output().unwrap();
+        let out = Command::new("/bin/sh")
+            .args(["-c", find_core_script(), "sh", "", "installed"])
+            .env("HC_INSTALL_DIR", &root)
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), installed.to_str().unwrap());
         std::fs::remove_dir_all(root).unwrap();
@@ -1096,10 +918,7 @@ mod tests {
     #[test]
     fn selected_core_is_first_even_when_already_in_path() {
         assert_eq!(
-            path_with_core_first(
-                "/usr/local/bin:/opt/chosen/bin:/usr/bin:/opt/chosen/bin",
-                "/opt/chosen/bin"
-            ),
+            path_with_core_first("/usr/local/bin:/opt/chosen/bin:/usr/bin:/opt/chosen/bin", "/opt/chosen/bin"),
             "/opt/chosen/bin:/usr/local/bin:/usr/bin"
         );
     }
@@ -1114,10 +933,7 @@ mod tests {
             "/home/alice/dir./note",
         ] {
             assert!(
-                host_path_with(Path::new(path), |_| panic!(
-                    "unsafe path must not reach Windows"
-                ))
-                .is_err(),
+                host_path_with(Path::new(path), |_| panic!("unsafe path must not reach Windows")).is_err(),
                 "{path}"
             );
         }
@@ -1141,46 +957,20 @@ mod tests {
             "/drives/c/Users/Alice Smith/project "
         );
         assert!(linux_path_with(drive, "Ubuntu", |_| Err("drive not mounted".into())).is_err());
+        assert_eq!(linux_path(Path::new("/home/alice/src"), "Ubuntu").unwrap(), "/home/alice/src");
         assert_eq!(
-            linux_path(Path::new("/home/alice/src"), "Ubuntu").unwrap(),
-            "/home/alice/src"
-        );
-        assert_eq!(
-            linux_path(
-                Path::new(r"\\wsl.localhost\Ubuntu\home\alice\repo"),
-                "Ubuntu"
-            )
-            .unwrap(),
+            linux_path(Path::new(r"\\wsl.localhost\Ubuntu\home\alice\repo"), "Ubuntu").unwrap(),
             "/home/alice/repo"
         );
-        assert_eq!(
-            linux_path(Path::new(r"\\wsl$\ubuntu\home\alice"), "Ubuntu").unwrap(),
-            "/home/alice"
-        );
-        assert_eq!(
-            linux_path(Path::new(r"\\wsl.localhost\Ubuntu"), "Ubuntu").unwrap(),
-            "/"
-        );
-        assert_eq!(
-            linux_path(
-                Path::new(r"\\?\UNC\WSL.LOCALHOST\Ubuntu\home\alice"),
-                "Ubuntu"
-            )
-            .unwrap(),
-            "/home/alice"
-        );
+        assert_eq!(linux_path(Path::new(r"\\wsl$\ubuntu\home\alice"), "Ubuntu").unwrap(), "/home/alice");
+        assert_eq!(linux_path(Path::new(r"\\wsl.localhost\Ubuntu"), "Ubuntu").unwrap(), "/");
+        assert_eq!(linux_path(Path::new(r"\\?\UNC\WSL.LOCALHOST\Ubuntu\home\alice"), "Ubuntu").unwrap(), "/home/alice");
 
         for (guest, converted) in [
-            (
-                "/home/alice/repo",
-                r"\\wsl.localhost\Ubuntu\home\alice\repo",
-            ),
+            ("/home/alice/repo", r"\\wsl.localhost\Ubuntu\home\alice\repo"),
             ("/", r"\\wsl.localhost\Ubuntu\"),
             // With automount disabled, /mnt/c is an ordinary guest directory.
-            (
-                "/mnt/c/Users/alice",
-                r"\\wsl.localhost\Ubuntu\mnt\c\Users\alice",
-            ),
+            ("/mnt/c/Users/alice", r"\\wsl.localhost\Ubuntu\mnt\c\Users\alice"),
             // A custom automount root must use the converter's drive result.
             ("/drives/c/Users/alice", r"C:\Users\alice"),
         ] {
@@ -1191,9 +981,6 @@ mod tests {
             .unwrap();
             assert_eq!(result, PathBuf::from(converted));
         }
-        assert_eq!(
-            host_path(Path::new(r"C:\Users\alice"), "Ubuntu").unwrap(),
-            PathBuf::from(r"C:\Users\alice")
-        );
+        assert_eq!(host_path(Path::new(r"C:\Users\alice"), "Ubuntu").unwrap(), PathBuf::from(r"C:\Users\alice"));
     }
 }

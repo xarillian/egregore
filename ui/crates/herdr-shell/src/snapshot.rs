@@ -100,10 +100,7 @@ impl RenderSnapshot {
 
     pub(crate) fn application_owner(
         &self,
-    ) -> Option<(
-        Rc<crate::runtime::ApplicationGeneration>,
-        gpui::WeakEntity<crate::ScriptView>,
-    )> {
+    ) -> Option<(Rc<crate::runtime::ApplicationGeneration>, gpui::WeakEntity<crate::ScriptView>)> {
         Some((self.inner.application.clone()?, self.inner.view.clone()?))
     }
 

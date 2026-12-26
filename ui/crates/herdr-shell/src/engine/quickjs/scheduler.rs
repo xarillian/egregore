@@ -57,14 +57,11 @@ use std::{
 };
 
 use async_channel;
-use gpui::{
-    AnyWindowHandle, AsyncApp, BackgroundExecutor, Entity, EntityId, ForegroundExecutor, WeakEntity,
-};
+use gpui::{AnyWindowHandle, AsyncApp, BackgroundExecutor, Entity, EntityId, ForegroundExecutor, WeakEntity};
 #[cfg(test)]
 use rquickjs::Runtime as JsRuntime;
 use rquickjs::{
-    Ctx, Exception, FromJs, Function, IntoJs, Object, Persistent, Promise, Result as JsResult,
-    Value,
+    Ctx, Exception, FromJs, Function, IntoJs, Object, Persistent, Promise, Result as JsResult, Value,
     function::{Func, Opt, This},
 };
 
@@ -143,11 +140,7 @@ pub fn drain_jobs(runtime: &JsRuntime) {
 
 /// Drains the ordinary event-loop batch unless this shell runtime has entered
 /// terminal job-queue quarantine.
-pub(super) fn drain_runtime_jobs(
-    runtime: &Rc<ShellRuntime>,
-    window: &mut gpui::Window,
-    cx: &mut gpui::App,
-) {
+pub(super) fn drain_runtime_jobs(runtime: &Rc<ShellRuntime>, window: &mut gpui::Window, cx: &mut gpui::App) {
     if runtime.job_queue_error().is_none() {
         if let Err(error) = runtime.flush_pending_nested_views(window, cx) {
             tracing::error!("error applying a nested view operation: {error}");
@@ -166,11 +159,7 @@ pub(super) fn drain_runtime_jobs(
 /// The production batch pairs every completed QuickJS job with any nested-view
 /// operation it requested. Applying that operation here keeps all JavaScript
 /// execution outside `Context::with` while the job's owner scope is still live.
-fn drain_runtime_job_batch(
-    runtime: &Rc<ShellRuntime>,
-    window: &mut gpui::Window,
-    cx: &mut gpui::App,
-) -> bool {
+fn drain_runtime_job_batch(runtime: &Rc<ShellRuntime>, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
     for _ in 0..MAX_JOBS_PER_DRAIN {
         let pending_checkpoint = runtime.pending_nested.borrow().len();
         match runtime.js_runtime.execute_pending_job() {
@@ -184,10 +173,7 @@ fn drain_runtime_job_batch(
             }
             Ok(false) => return true,
             Err(exception) => {
-                runtime
-                    .pending_nested
-                    .borrow_mut()
-                    .truncate(pending_checkpoint);
+                runtime.pending_nested.borrow_mut().truncate(pending_checkpoint);
                 let message = exception.0.with(|ctx| {
                     let thrown = ctx.catch();
                     describe_value(&ctx, &thrown)
@@ -248,10 +234,7 @@ pub(crate) fn drain_jobs_transactionally(
             }
             Ok(false) => return Ok(()),
             Err(exception) => {
-                runtime
-                    .pending_nested
-                    .borrow_mut()
-                    .truncate(pending_checkpoint);
+                runtime.pending_nested.borrow_mut().truncate(pending_checkpoint);
                 let message = exception.0.with(|ctx| {
                     let thrown = ctx.catch();
                     describe_value(&ctx, &thrown)
@@ -260,11 +243,7 @@ pub(crate) fn drain_jobs_transactionally(
             }
         }
     }
-    if runtime.js_runtime.is_job_pending() {
-        Err(runtime.fail_job_queue())
-    } else {
-        Ok(())
-    }
+    if runtime.js_runtime.is_job_pending() { Err(runtime.fail_job_queue()) } else { Ok(()) }
 }
 
 /// Queues a drain on GPUI's event loop instead of running one here.
@@ -321,14 +300,8 @@ pub fn drain_after_render(
                     tracing::debug!("deferred drain dropped: its owner or policy was cancelled");
                     return;
                 };
-                let (guard, _) = scope::enter_with_runtime(
-                    &runtime,
-                    window,
-                    cx,
-                    ScopePhase::Task,
-                    Some(view),
-                    task.policy(),
-                );
+                let (guard, _) =
+                    scope::enter_with_runtime(&runtime, window, cx, ScopePhase::Task, Some(view), task.policy());
                 drain_runtime_jobs(&runtime, window, cx);
                 drop(guard);
             });
@@ -352,11 +325,7 @@ pub fn drain_after_render(
 pub fn shutdown(runtime: &ShellRuntime) {
     let runtime = runtime as *const ShellRuntime;
     TASKS.with_borrow_mut(|tasks| {
-        let owned: Vec<_> = tasks
-            .values()
-            .filter(|task| task.runtime.as_ptr() == runtime)
-            .cloned()
-            .collect();
+        let owned: Vec<_> = tasks.values().filter(|task| task.runtime.as_ptr() == runtime).cloned().collect();
         for task in &owned {
             task.cancelled.set(true);
             task.cancel_work();
@@ -376,12 +345,7 @@ pub(crate) fn cancel_policy(policy: &Rc<Policy>) {
     TASKS.with_borrow_mut(|tasks| {
         let owned: Vec<_> = tasks
             .values()
-            .filter(|task| {
-                task.policy
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|candidate| Rc::ptr_eq(candidate, policy))
-            })
+            .filter(|task| task.policy.borrow().as_ref().is_some_and(|candidate| Rc::ptr_eq(candidate, policy)))
             .cloned()
             .collect();
         tasks.retain(|_, task| !owned.iter().any(|owned| owned.id == task.id));
@@ -414,13 +378,11 @@ pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneratio
     });
     if !stranded.is_empty() {
         let summary = stranded.iter().map(|(api, n)| format!("{n} {api}")).collect::<Vec<_>>().join(", ");
-        tracing::warn!("a reload stranded script tasks that will never settle ({summary}); re-register background work from init()");
+        tracing::warn!(
+            "a reload stranded script tasks that will never settle ({summary}); re-register background work from init()"
+        );
     }
-    cancel_where(|task| {
-        task.application
-            .as_ref()
-            .is_some_and(|candidate| Rc::ptr_eq(candidate, generation))
-    });
+    cancel_where(|task| task.application.as_ref().is_some_and(|candidate| Rc::ptr_eq(candidate, generation)));
 }
 
 /// Cancels tasks owned by exactly one retained script view.
@@ -431,11 +393,7 @@ pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneratio
 pub(crate) fn cancel_view(runtime: &Rc<ShellRuntime>, entity_id: EntityId) {
     let runtime = Rc::as_ptr(runtime);
     cancel_where(|task| {
-        task.runtime.as_ptr() == runtime
-            && task
-                .owner
-                .as_ref()
-                .is_some_and(|owner| owner.entity_id() == entity_id)
+        task.runtime.as_ptr() == runtime && task.owner.as_ref().is_some_and(|owner| owner.entity_id() == entity_id)
     });
 }
 
@@ -450,28 +408,18 @@ pub(super) struct TaskCheckpoint {
 pub(super) fn checkpoint_runtime_tasks(runtime: &Rc<ShellRuntime>) -> TaskCheckpoint {
     let runtime = Rc::as_ptr(runtime);
     let ids = TASKS.with_borrow(|tasks| {
-        tasks
-            .values()
-            .filter(|task| task.runtime.as_ptr() == runtime)
-            .map(|task| task.id)
-            .collect()
+        tasks.values().filter(|task| task.runtime.as_ptr() == runtime).map(|task| task.id).collect()
     });
     TaskCheckpoint { runtime, ids }
 }
 
 pub(super) fn rollback_runtime_tasks(checkpoint: TaskCheckpoint) {
-    cancel_where(|task| {
-        task.runtime.as_ptr() == checkpoint.runtime && !checkpoint.ids.contains(&task.id)
-    });
+    cancel_where(|task| task.runtime.as_ptr() == checkpoint.runtime && !checkpoint.ids.contains(&task.id));
 }
 
 fn cancel_where(mut predicate: impl FnMut(&TaskState) -> bool) {
     TASKS.with_borrow_mut(|tasks| {
-        let cancelled: Vec<_> = tasks
-            .values()
-            .filter(|task| predicate(task))
-            .cloned()
-            .collect();
+        let cancelled: Vec<_> = tasks.values().filter(|task| predicate(task)).cloned().collect();
         tasks.retain(|_, task| !cancelled.iter().any(|cancelled| cancelled.id == task.id));
         for task in &cancelled {
             task.cancelled.set(true);
@@ -518,18 +466,16 @@ fn js_sleep<'js>(ctx: Ctx<'js>, ms: Opt<f64>) -> JsResult<Promise<'js>> {
 
     let task = register(
         &ctx,
-        TaskState::new(
-            API,
-            scope::current_view().map(|view| view.downgrade()),
-            Some(Persistent::save(&ctx, resolve)),
-        ),
+        TaskState::new(API, scope::current_view().map(|view| view.downgrade()), Some(Persistent::save(&ctx, resolve))),
     )?;
 
     if SYNCHRONOUS_CLOSE.with_borrow(|pending| pending.is_some()) {
         let due = std::time::Instant::now() + delay;
         SYNCHRONOUS_CLOSE.with_borrow_mut(|pending| {
             pending.as_mut().expect("synchronous close scope").push(Box::new(move |runtime| {
-                if std::time::Instant::now() < due { return false; }
+                if std::time::Instant::now() < due {
+                    return false;
+                }
                 if matches!(task.readiness(), Readiness::Ready(_))
                     && let Some(resolve) = task.take_callback()
                     && let Err(error) = runtime.with_js(|ctx| resolve.restore(ctx)?.call::<_, ()>(()))
@@ -555,13 +501,9 @@ fn js_sleep<'js>(ctx: Ctx<'js>, ms: Opt<f64>) -> JsResult<Promise<'js>> {
             if let Readiness::Ready(owner) = sleeping.readiness()
                 && let Some(resolve) = sleeping.take_callback()
             {
-                resume(
-                    &host,
-                    &sleeping.policy(),
-                    sleeping.application.clone(),
-                    owner,
-                    move |ctx, _| resolve.restore(ctx)?.call::<_, ()>(()),
-                );
+                resume(&host, &sleeping.policy(), sleeping.application.clone(), owner, move |ctx, _| {
+                    resolve.restore(ctx)?.call::<_, ()>(())
+                });
             }
             finish(&sleeping);
         })
@@ -580,19 +522,8 @@ fn js_sleep<'js>(ctx: Ctx<'js>, ms: Opt<f64>) -> JsResult<Promise<'js>> {
 /// The `cx` passed to `asyncFn` is valid until its first `await`, and only when
 /// there is a host call in progress — at module top level there is no window
 /// yet, and the argument is `undefined`.
-fn js_spawn<'js>(
-    ctx: Ctx<'js>,
-    body: Function<'js>,
-    opts: Opt<Value<'js>>,
-) -> JsResult<Object<'js>> {
-    let task = register(
-        &ctx,
-        TaskState::new(
-            "cx.spawn(fn)",
-            owner_from_options(&ctx, opts.0.as_ref())?,
-            None,
-        ),
-    )?;
+fn js_spawn<'js>(ctx: Ctx<'js>, body: Function<'js>, opts: Opt<Value<'js>>) -> JsResult<Object<'js>> {
+    let task = register(&ctx, TaskState::new("cx.spawn(fn)", owner_from_options(&ctx, opts.0.as_ref())?, None))?;
 
     // An async `cx`, always — including at module top level, where the old
     // call-scoped one had to be omitted and the body was handed `undefined`.
@@ -615,20 +546,8 @@ fn js_spawn<'js>(
 }
 
 /// `gpui.timer.after(ms, fn, opts?)`.
-fn js_timer_after<'js>(
-    ctx: Ctx<'js>,
-    ms: f64,
-    handler: Function<'js>,
-    opts: Opt<Value<'js>>,
-) -> JsResult<Object<'js>> {
-    schedule(
-        ctx,
-        "cx.timer.after(ms, fn)",
-        ms,
-        handler,
-        opts,
-        Repeat::Once,
-    )
+fn js_timer_after<'js>(ctx: Ctx<'js>, ms: f64, handler: Function<'js>, opts: Opt<Value<'js>>) -> JsResult<Object<'js>> {
+    schedule(ctx, "cx.timer.after(ms, fn)", ms, handler, opts, Repeat::Once)
 }
 
 /// `gpui.timer.every(ms, fn, opts?)`.
@@ -637,20 +556,8 @@ fn js_timer_after<'js>(
 /// next wait, so a slow callback delays the following tick rather than piling
 /// ticks up behind it. §12.5 leaves throttling an invisible window to host
 /// policy; this implementation keeps ticking.
-fn js_timer_every<'js>(
-    ctx: Ctx<'js>,
-    ms: f64,
-    handler: Function<'js>,
-    opts: Opt<Value<'js>>,
-) -> JsResult<Object<'js>> {
-    schedule(
-        ctx,
-        "cx.timer.every(ms, fn)",
-        ms,
-        handler,
-        opts,
-        Repeat::Forever,
-    )
+fn js_timer_every<'js>(ctx: Ctx<'js>, ms: f64, handler: Function<'js>, opts: Opt<Value<'js>>) -> JsResult<Object<'js>> {
+    schedule(ctx, "cx.timer.every(ms, fn)", ms, handler, opts, Repeat::Forever)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -671,11 +578,7 @@ fn schedule<'js>(
     let host = host(&ctx, api)?;
     let task = register(
         &ctx,
-        TaskState::new(
-            api,
-            owner_from_options(&ctx, opts.0.as_ref())?,
-            Some(Persistent::save(&ctx, handler)),
-        ),
+        TaskState::new(api, owner_from_options(&ctx, opts.0.as_ref())?, Some(Persistent::save(&ctx, handler))),
     )?;
 
     let ticking = task.clone();
@@ -703,11 +606,7 @@ fn schedule<'js>(
                     // A timer handler is resumed script code like any other, so
                     // its `cx` is the async flavor: a handler that awaits keeps
                     // a usable context instead of having to reach for `with_cx`.
-                    |ctx, _generation| {
-                        callback
-                            .restore(ctx)?
-                            .call::<_, ()>((context_object(ctx, binding.clone())?,))
-                    },
+                    |ctx, _generation| callback.restore(ctx)?.call::<_, ()>((context_object(ctx, binding.clone())?,)),
                 );
 
                 if repeat == Repeat::Once {
@@ -842,15 +741,8 @@ fn resume(
 
         // `enter_with` and not `enter`: there is no enclosing frame to inherit
         // from out here, so `enter` would reach for the default policy.
-        let (guard, generation) = scope::enter_with_application(
-            &runtime,
-            window,
-            cx,
-            ScopePhase::Task,
-            owner,
-            policy,
-            application,
-        );
+        let (guard, generation) =
+            scope::enter_with_application(&runtime, window, cx, ScopePhase::Task, owner, policy, application);
         if let Err(error) = runtime.with_js(|ctx| body(ctx, generation)) {
             tracing::error!("error in script task: {error}");
         }
@@ -932,8 +824,7 @@ impl TaskState {
             owner,
             policy: RefCell::new(Some(scope::policy())),
             application: scope::current_application_generation(),
-            runtime: scope::current_runtime()
-                .map_or_else(std::rc::Weak::new, |runtime| Rc::downgrade(&runtime)),
+            runtime: scope::current_runtime().map_or_else(std::rc::Weak::new, |runtime| Rc::downgrade(&runtime)),
             cancelled: Cell::new(false),
             done: Cell::new(false),
             rejection: RefCell::new(None),
@@ -955,10 +846,7 @@ impl TaskState {
         if self.cancelled.get()
             || self.done.get()
             || self.policy.borrow().is_none()
-            || self
-                .application
-                .as_ref()
-                .is_some_and(|generation| !generation.is_active())
+            || self.application.as_ref().is_some_and(|generation| !generation.is_active())
         {
             return Readiness::Cancelled;
         }
@@ -972,10 +860,7 @@ impl TaskState {
     }
 
     fn policy(&self) -> Rc<Policy> {
-        self.policy
-            .borrow()
-            .clone()
-            .expect("a ready scheduler task must retain its policy")
+        self.policy.borrow().clone().expect("a ready scheduler task must retain its policy")
     }
 
     fn take_callback(&self) -> Option<Persistent<Function<'static>>> {
@@ -1057,37 +942,27 @@ pub(super) fn deferred<'js>(
     let host = host(ctx, api)?;
     let task = register(
         ctx,
-        TaskState::new(
-            api,
-            scope::current_view().map(|view| view.downgrade()),
-            Some(Persistent::save(ctx, resolve)),
-        )
-        .with_rejection(Persistent::save(ctx, reject)),
+        TaskState::new(api, scope::current_view().map(|view| view.downgrade()), Some(Persistent::save(ctx, resolve)))
+            .with_rejection(Persistent::save(ctx, reject)),
     )?;
     Ok(Box::new(move |outcome| {
         if let Readiness::Ready(owner) = task.readiness() {
             let resolve = task.take_callback();
             let reject = task.take_rejection();
             let policy = task.policy();
-            resume(
-                &host,
-                &policy,
-                task.application.clone(),
-                owner,
-                move |ctx, _| match outcome {
-                    Ok(()) => match resolve {
-                        Some(resolve) => resolve.restore(ctx)?.call::<_, ()>(()),
-                        None => Ok(()),
-                    },
-                    Err(message) => match reject {
-                        Some(reject) => {
-                            let error = Exception::from_message(ctx.clone(), &message)?;
-                            reject.restore(ctx)?.call::<_, ()>((error,))
-                        }
-                        None => Ok(()),
-                    },
+            resume(&host, &policy, task.application.clone(), owner, move |ctx, _| match outcome {
+                Ok(()) => match resolve {
+                    Some(resolve) => resolve.restore(ctx)?.call::<_, ()>(()),
+                    None => Ok(()),
                 },
-            );
+                Err(message) => match reject {
+                    Some(reject) => {
+                        let error = Exception::from_message(ctx.clone(), &message)?;
+                        reject.restore(ctx)?.call::<_, ()>((error,))
+                    }
+                    None => Ok(()),
+                },
+            });
         }
         finish(&task);
     }))
@@ -1095,20 +970,13 @@ pub(super) fn deferred<'js>(
 
 /// Creates a promise settled by an actor thread without moving any QuickJS or
 /// foreground-executor state off the main thread.
-pub(super) fn actor_deferred<'js>(
-    ctx: &Ctx<'js>,
-    api: &'static str,
-) -> JsResult<(Promise<'js>, ActorCompletion)> {
+pub(super) fn actor_deferred<'js>(ctx: &Ctx<'js>, api: &'static str) -> JsResult<(Promise<'js>, ActorCompletion)> {
     let host = host(ctx, api)?;
     let (promise, resolve, reject) = ctx.promise()?;
     let task = register(
         ctx,
-        TaskState::new(
-            api,
-            scope::current_view().map(|view| view.downgrade()),
-            Some(Persistent::save(ctx, resolve)),
-        )
-        .with_rejection(Persistent::save(ctx, reject)),
+        TaskState::new(api, scope::current_view().map(|view| view.downgrade()), Some(Persistent::save(ctx, resolve)))
+            .with_rejection(Persistent::save(ctx, reject)),
     )?;
     let (completion, receiver) = async_channel::bounded(1);
     let running = task.clone();
@@ -1137,25 +1005,19 @@ fn settle_actor_task(task: &Rc<TaskState>, host: &Host, outcome: std::result::Re
     if let Readiness::Ready(owner) = task.readiness() {
         let resolve = task.take_callback();
         let reject = task.take_rejection();
-        resume(
-            &host,
-            &task.policy(),
-            task.application.clone(),
-            owner,
-            move |ctx, _| match outcome {
-                Ok(()) => match resolve {
-                    Some(resolve) => resolve.restore(ctx)?.call::<_, ()>(()),
-                    None => Ok(()),
-                },
-                Err(message) => match reject {
-                    Some(reject) => {
-                        let error = Exception::from_message(ctx.clone(), &message)?;
-                        reject.restore(ctx)?.call::<_, ()>((error,))
-                    }
-                    None => Ok(()),
-                },
+        resume(&host, &task.policy(), task.application.clone(), owner, move |ctx, _| match outcome {
+            Ok(()) => match resolve {
+                Some(resolve) => resolve.restore(ctx)?.call::<_, ()>(()),
+                None => Ok(()),
             },
-        );
+            Err(message) => match reject {
+                Some(reject) => {
+                    let error = Exception::from_message(ctx.clone(), &message)?;
+                    reject.restore(ctx)?.call::<_, ()>((error,))
+                }
+                None => Ok(()),
+            },
+        });
     }
     finish(&task);
 }
@@ -1166,10 +1028,7 @@ fn settle_actor_task(task: &Rc<TaskState>, host: &Host, outcome: std::result::Re
 /// channel on a short timer, never occupying a shared background worker, so a
 /// pending read cannot prevent a write or close command from being submitted to
 /// the actor.
-pub(super) fn actor_blocking<'js, T>(
-    ctx: &Ctx<'js>,
-    api: &'static str,
-) -> JsResult<(Promise<'js>, ActorCompletion<T>)>
+pub(super) fn actor_blocking<'js, T>(ctx: &Ctx<'js>, api: &'static str) -> JsResult<(Promise<'js>, ActorCompletion<T>)>
 where
     T: for<'a> IntoJs<'a> + Send + 'static,
 {
@@ -1177,12 +1036,8 @@ where
     let (promise, resolve, reject) = ctx.promise()?;
     let task = register(
         ctx,
-        TaskState::new(
-            api,
-            scope::current_view().map(|view| view.downgrade()),
-            Some(Persistent::save(ctx, resolve)),
-        )
-        .with_rejection(Persistent::save(ctx, reject)),
+        TaskState::new(api, scope::current_view().map(|view| view.downgrade()), Some(Persistent::save(ctx, resolve)))
+            .with_rejection(Persistent::save(ctx, reject)),
     )?;
     let (completion, receiver) = async_channel::bounded(1);
     let running = task.clone();
@@ -1204,25 +1059,19 @@ where
             if let Readiness::Ready(owner) = running.readiness() {
                 let resolve = running.take_callback();
                 let reject = running.take_rejection();
-                resume(
-                    &host,
-                    &running.policy(),
-                    running.application.clone(),
-                    owner,
-                    move |ctx, _| match outcome {
-                        Ok(value) => match resolve {
-                            Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
-                            None => Ok(()),
-                        },
-                        Err(message) => match reject {
-                            Some(reject) => {
-                                let error = Exception::from_message(ctx.clone(), &message)?;
-                                reject.restore(ctx)?.call::<_, ()>((error,))
-                            }
-                            None => Ok(()),
-                        },
+                resume(&host, &running.policy(), running.application.clone(), owner, move |ctx, _| match outcome {
+                    Ok(value) => match resolve {
+                        Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
+                        None => Ok(()),
                     },
-                );
+                    Err(message) => match reject {
+                        Some(reject) => {
+                            let error = Exception::from_message(ctx.clone(), &message)?;
+                            reject.restore(ctx)?.call::<_, ()>((error,))
+                        }
+                        None => Ok(()),
+                    },
+                });
             }
             finish(&running);
         })
@@ -1254,22 +1103,21 @@ where
     let (cancel, cancelled) = async_channel::bounded::<()>(1);
     let task = register(
         ctx,
-        TaskState::new(
-            api,
-            scope::current_view().map(|view| view.downgrade()),
-            Some(Persistent::save(ctx, resolve)),
-        )
-        .with_rejection(Persistent::save(ctx, reject))
-        .with_cancellation(move || {
-            let _ = cancel.try_send(());
-        }),
+        TaskState::new(api, scope::current_view().map(|view| view.downgrade()), Some(Persistent::save(ctx, resolve)))
+            .with_rejection(Persistent::save(ctx, reject))
+            .with_cancellation(move || {
+                let _ = cancel.try_send(());
+            }),
     )?;
 
     if SYNCHRONOUS_CLOSE.with_borrow(|pending| pending.is_some()) {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let outcome = smol::block_on(smol::future::or(
-                async move { let _ = cancelled.recv().await; None },
+                async move {
+                    let _ = cancelled.recv().await;
+                    None
+                },
                 async move { Some(work.await) },
             ));
             let _ = sender.send(outcome);
@@ -1279,7 +1127,10 @@ where
                 let outcome = match receiver.try_recv() {
                     Ok(Some(outcome)) => outcome,
                     Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-                    _ => { finish(&task); return true; }
+                    _ => {
+                        finish(&task);
+                        return true;
+                    }
                 };
                 if matches!(task.readiness(), Readiness::Ready(_)) {
                     let resolve = task.take_callback();
@@ -1318,13 +1169,9 @@ where
             if let Readiness::Ready(owner) = running.readiness() {
                 let resolve = running.take_callback();
                 let reject = running.take_rejection();
-                resume(
-                    &host,
-                    &running.policy(),
-                    running.application.clone(),
-                    owner,
-                    move |ctx, _| settle_awaited(ctx, resolve, reject, outcome),
-                );
+                resume(&host, &running.policy(), running.application.clone(), owner, move |ctx, _| {
+                    settle_awaited(ctx, resolve, reject, outcome)
+                });
             }
             finish(&running);
         })
@@ -1345,13 +1192,23 @@ where
 {
     let Some(value) = cancellation_value else { return awaiting(ctx, api, work) };
     let (stop, stopped) = async_channel::bounded::<()>(1);
-    let promise = awaiting(ctx, api, smol::future::or(
-        async move { let _ = stopped.recv().await; Ok(value) },
-        work,
-    ))?;
-    promise.as_object().expect("a promise is an object").set("cancel", Func::from(move || {
-        let _ = stop.try_send(());
-    }))?;
+    let promise = awaiting(
+        ctx,
+        api,
+        smol::future::or(
+            async move {
+                let _ = stopped.recv().await;
+                Ok(value)
+            },
+            work,
+        ),
+    )?;
+    promise.as_object().expect("a promise is an object").set(
+        "cancel",
+        Func::from(move || {
+            let _ = stop.try_send(());
+        }),
+    )?;
     Ok(promise)
 }
 
@@ -1399,12 +1256,8 @@ where
 
     let task = register(
         ctx,
-        TaskState::new(
-            api,
-            scope::current_view().map(|view| view.downgrade()),
-            Some(Persistent::save(ctx, resolve)),
-        )
-        .with_rejection(Persistent::save(ctx, reject)),
+        TaskState::new(api, scope::current_view().map(|view| view.downgrade()), Some(Persistent::save(ctx, resolve)))
+            .with_rejection(Persistent::save(ctx, reject)),
     )?;
 
     let running = task.clone();
@@ -1416,25 +1269,19 @@ where
             if let Readiness::Ready(owner) = running.readiness() {
                 let resolve = running.take_callback();
                 let reject = running.take_rejection();
-                resume(
-                    &host,
-                    &running.policy(),
-                    running.application.clone(),
-                    owner,
-                    move |ctx, _| match outcome {
-                        Ok(value) => match resolve {
-                            Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
-                            None => Ok(()),
-                        },
-                        Err(message) => match reject {
-                            Some(reject) => {
-                                let error = Exception::from_message(ctx.clone(), &message)?;
-                                reject.restore(ctx)?.call::<_, ()>((error,))
-                            }
-                            None => Ok(()),
-                        },
+                resume(&host, &running.policy(), running.application.clone(), owner, move |ctx, _| match outcome {
+                    Ok(value) => match resolve {
+                        Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
+                        None => Ok(()),
                     },
-                );
+                    Err(message) => match reject {
+                        Some(reject) => {
+                            let error = Exception::from_message(ctx.clone(), &message)?;
+                            reject.restore(ctx)?.call::<_, ()>((error,))
+                        }
+                        None => Ok(()),
+                    },
+                });
             }
             finish(&running);
         })
@@ -1457,13 +1304,9 @@ where
     let (promise, resolve, reject) = ctx.promise()?;
     let task = register(
         ctx,
-        TaskState::new(
-            api,
-            scope::current_view().map(|view| view.downgrade()),
-            Some(Persistent::save(ctx, resolve)),
-        )
-        .with_rejection(Persistent::save(ctx, reject))
-        .with_cancellation(cancel),
+        TaskState::new(api, scope::current_view().map(|view| view.downgrade()), Some(Persistent::save(ctx, resolve)))
+            .with_rejection(Persistent::save(ctx, reject))
+            .with_cancellation(cancel),
     )?;
 
     let running = task.clone();
@@ -1495,25 +1338,19 @@ where
             if let Readiness::Ready(owner) = running.readiness() {
                 let resolve = running.take_callback();
                 let reject = running.take_rejection();
-                resume(
-                    &host,
-                    &running.policy(),
-                    running.application.clone(),
-                    owner,
-                    move |ctx, _| match outcome {
-                        Ok(value) => match resolve {
-                            Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
-                            None => Ok(()),
-                        },
-                        Err(message) => match reject {
-                            Some(reject) => {
-                                let error = Exception::from_message(ctx.clone(), &message)?;
-                                reject.restore(ctx)?.call::<_, ()>((error,))
-                            }
-                            None => Ok(()),
-                        },
+                resume(&host, &running.policy(), running.application.clone(), owner, move |ctx, _| match outcome {
+                    Ok(value) => match resolve {
+                        Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
+                        None => Ok(()),
                     },
-                );
+                    Err(message) => match reject {
+                        Some(reject) => {
+                            let error = Exception::from_message(ctx.clone(), &message)?;
+                            reject.restore(ctx)?.call::<_, ()>((error,))
+                        }
+                        None => Ok(()),
+                    },
+                });
             }
             finish(&running);
         })
@@ -1541,16 +1378,18 @@ impl SynchronousClose {
 }
 impl Drop for SynchronousClose {
     fn drop(&mut self) {
-        SYNCHRONOUS_CLOSE.with_borrow_mut(|pending| { pending.take(); });
+        SYNCHRONOUS_CLOSE.with_borrow_mut(|pending| {
+            pending.take();
+        });
     }
 }
 pub(super) fn poll_synchronous_close(runtime: &Rc<ShellRuntime>) {
-    let mut pending = SYNCHRONOUS_CLOSE.with_borrow_mut(|slot| {
-        slot.as_mut().map(std::mem::take).unwrap_or_default()
-    });
+    let mut pending = SYNCHRONOUS_CLOSE.with_borrow_mut(|slot| slot.as_mut().map(std::mem::take).unwrap_or_default());
     pending.retain_mut(|poll| !poll(runtime));
     SYNCHRONOUS_CLOSE.with_borrow_mut(|slot| {
-        if let Some(slot) = slot { slot.extend(pending); }
+        if let Some(slot) = slot {
+            slot.extend(pending);
+        }
     });
 }
 
@@ -1562,12 +1401,8 @@ fn register<'js>(ctx: &Ctx<'js>, task: TaskState) -> JsResult<Rc<TaskState>> {
 
 fn try_register(task: TaskState) -> std::result::Result<Rc<TaskState>, String> {
     let runtime = task.runtime.as_ptr();
-    let outstanding = TASKS.with_borrow(|tasks| {
-        tasks
-            .values()
-            .filter(|running| running.runtime.as_ptr() == runtime)
-            .count()
-    });
+    let outstanding =
+        TASKS.with_borrow(|tasks| tasks.values().filter(|running| running.runtime.as_ptr() == runtime).count());
     if outstanding >= MAX_OUTSTANDING_TASKS_PER_RUNTIME {
         return Err(format!(
             "{} exceeded the per-runtime outstanding host task limit of {MAX_OUTSTANDING_TASKS_PER_RUNTIME}",
@@ -1632,10 +1467,7 @@ fn is_done(id: TaskId) -> bool {
 /// resolve the current view's script instance back to its entity, and a task
 /// that quietly took the wrong owner would keep running after the panel it was
 /// meant to follow had closed — exactly the bug ownership exists to prevent.
-fn owner_from_options<'js>(
-    ctx: &Ctx<'js>,
-    opts: Option<&Value<'js>>,
-) -> JsResult<Option<WeakEntity<ScriptView>>> {
+fn owner_from_options<'js>(ctx: &Ctx<'js>, opts: Option<&Value<'js>>) -> JsResult<Option<WeakEntity<ScriptView>>> {
     let current = scope::current_view();
     let default = || Ok(current.as_ref().map(Entity::downgrade));
 
@@ -1665,8 +1497,8 @@ fn owner_from_options<'js>(
     // A reload runs the new build's `init` while the view still holds the old
     // instance (it is swapped in only once init succeeds), so the instance
     // being initialised is the running view too.
-    let is_initializing = current.is_some()
-        && scope::current_runtime().is_some_and(|runtime| runtime.is_initializing(ctx, owner));
+    let is_initializing =
+        current.is_some() && scope::current_runtime().is_some_and(|runtime| runtime.is_initializing(ctx, owner));
 
     if is_current || is_initializing {
         default()
@@ -1687,10 +1519,7 @@ fn duration(ctx: &Ctx<'_>, api: &str, ms: f64) -> JsResult<Duration> {
         ));
     }
     Duration::try_from_secs_f64(ms / 1000.0).map_err(|_| {
-        Exception::throw_range(
-            ctx,
-            &format!("{api} milliseconds are outside the supported duration range"),
-        )
+        Exception::throw_range(ctx, &format!("{api} milliseconds are outside the supported duration range"))
     })
 }
 
@@ -1783,10 +1612,7 @@ mod tests {
         drain_jobs(&runtime);
 
         context.with(|ctx| {
-            assert!(
-                ctx.globals().get::<_, bool>("resumed").expect("resumed"),
-                "draining must run the queued reaction"
-            );
+            assert!(ctx.globals().get::<_, bool>("resumed").expect("resumed"), "draining must run the queued reaction");
         });
     }
 
@@ -1815,9 +1641,7 @@ mod tests {
         let message = context.with(|ctx| {
             install_module(&ctx);
 
-            let error = ctx
-                .eval::<Value, _>("__sleep(10)")
-                .expect_err("sleep must refuse to schedule");
+            let error = ctx.eval::<Value, _>("__sleep(10)").expect_err("sleep must refuse to schedule");
             describe(&ctx, error)
         });
 
@@ -1831,9 +1655,7 @@ mod tests {
         let message = context.with(|ctx| {
             install_module(&ctx);
 
-            let error = ctx
-                .eval::<Value, _>("__sleep(-1)")
-                .expect_err("a negative delay must be refused");
+            let error = ctx.eval::<Value, _>("__sleep(-1)").expect_err("a negative delay must be refused");
             describe(&ctx, error)
         });
 
@@ -1849,10 +1671,8 @@ mod tests {
 
         context.with(|ctx| {
             install_module(&ctx);
-            ctx.eval::<Value, _>(
-                "globalThis.handle = __spawn(async () => { throw new Error(\"boom\"); });",
-            )
-            .expect("spawn");
+            ctx.eval::<Value, _>("globalThis.handle = __spawn(async () => { throw new Error(\"boom\"); });")
+                .expect("spawn");
 
             assert!(
                 !ctx.eval::<bool, _>("handle.is_done()").expect("is_done"),
@@ -1906,10 +1726,8 @@ mod tests {
 
         context.with(|ctx| {
             install_module(&ctx);
-            ctx.eval::<Value, _>(
-                "globalThis.handle = __spawn(() => { throw new Error(\"boom\"); });",
-            )
-            .expect("spawn must absorb the throw");
+            ctx.eval::<Value, _>("globalThis.handle = __spawn(() => { throw new Error(\"boom\"); });")
+                .expect("spawn must absorb the throw");
 
             assert!(ctx.eval::<bool, _>("handle.is_done()").expect("is_done"));
         });
@@ -1921,10 +1739,8 @@ mod tests {
 
         context.with(|ctx| {
             install_module(&ctx);
-            ctx.eval::<Value, _>(
-                "globalThis.handle = __spawn(async () => { await Promise.resolve(); });",
-            )
-            .expect("spawn");
+            ctx.eval::<Value, _>("globalThis.handle = __spawn(async () => { await Promise.resolve(); });")
+                .expect("spawn");
 
             assert!(!ctx.eval::<bool, _>("handle.is_done()").expect("is_done"));
             ctx.eval::<Value, _>("handle.cancel()").expect("cancel");
@@ -1957,15 +1773,9 @@ mod tests {
 
         cancel(task.id);
 
-        assert!(
-            matches!(task.readiness(), Readiness::Cancelled),
-            "a cancelled timer must not fire on its next tick"
-        );
+        assert!(matches!(task.readiness(), Readiness::Cancelled), "a cancelled timer must not fire on its next tick");
         assert!(is_done(task.id), "a cancelled task reports itself done");
-        assert!(
-            TASKS.with_borrow(|tasks| !tasks.contains_key(&task.id)),
-            "cancelling reaps the registry entry"
-        );
+        assert!(TASKS.with_borrow(|tasks| !tasks.contains_key(&task.id)), "cancelling reaps the registry entry");
     }
 
     #[test]
@@ -1983,18 +1793,13 @@ mod tests {
     fn shutting_down_one_runtime_keeps_another_runtimes_tasks() {
         let first = ShellRuntime::new_isolated().expect("first runtime");
         let second = ShellRuntime::new_isolated().expect("second runtime");
-        let first_task =
-            register_unchecked(TaskState::new("first", None, None).with_runtime(&first));
-        let second_task =
-            register_unchecked(TaskState::new("second", None, None).with_runtime(&second));
+        let first_task = register_unchecked(TaskState::new("first", None, None).with_runtime(&first));
+        let second_task = register_unchecked(TaskState::new("second", None, None).with_runtime(&second));
 
         shutdown(&first);
 
         assert!(is_done(first_task.id));
-        assert!(
-            !is_done(second_task.id),
-            "dropping one runtime cancelled another runtime's task"
-        );
+        assert!(!is_done(second_task.id), "dropping one runtime cancelled another runtime's task");
         finish(&second_task);
     }
 
@@ -2025,18 +1830,15 @@ mod tests {
 
         // The replacement can create work before an old event re-enters during
         // reload. A task-id checkpoint would put these on the wrong sides.
-        let replacement = TaskState::new("replacement", None, None)
-            .with_application(replacement_generation.clone());
+        let replacement = TaskState::new("replacement", None, None).with_application(replacement_generation.clone());
         replacement.policy.replace(Some(reloaded_policy.clone()));
         let replacement = register_unchecked(replacement);
 
-        let old =
-            TaskState::new("reentrant old", None, None).with_application(old_generation.clone());
+        let old = TaskState::new("reentrant old", None, None).with_application(old_generation.clone());
         old.policy.replace(Some(reloaded_policy.clone()));
         let old = register_unchecked(old);
         let unrelated_generation = ApplicationGeneration::new(3);
-        let unrelated =
-            TaskState::new("unrelated", None, None).with_application(unrelated_generation);
+        let unrelated = TaskState::new("unrelated", None, None).with_application(unrelated_generation);
         unrelated.policy.replace(Some(other_policy));
         let unrelated = register_unchecked(unrelated);
 
@@ -2059,45 +1861,29 @@ mod tests {
         runtime
             .with_js(|ctx| {
                 ctx.globals().set("deferred_drain_ran", false)?;
-                ctx.eval::<(), _>(
-                    "Promise.resolve().then(() => { globalThis.deferred_drain_ran = true; });",
-                )
+                ctx.eval::<(), _>("Promise.resolve().then(() => { globalThis.deferred_drain_ran = true; });")
             })
             .expect("queue promise job");
         assert!(runtime.js_runtime.is_job_pending());
 
-        let object = runtime.context.with(|ctx| {
-            ViewObject::unscoped(Persistent::save(
-                &ctx,
-                Object::new(ctx.clone()).expect("object"),
-            ))
-        });
+        let object = runtime
+            .context
+            .with(|ctx| ViewObject::unscoped(Persistent::save(&ctx, Object::new(ctx.clone()).expect("object"))));
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime.clone(), object)));
         let weak_view = view.downgrade();
         let policy = Rc::new(Policy::default());
 
-        context.update(|window, cx| {
-            drain_after_render(&runtime, view.clone(), policy.clone(), window, cx)
-        });
+        context.update(|window, cx| drain_after_render(&runtime, view.clone(), policy.clone(), window, cx));
         cancel_policy(&policy);
         drop(view);
         context.update(|_, _| {});
 
-        assert_eq!(
-            Rc::strong_count(&policy),
-            1,
-            "a cancelled render drain retained the unloaded plugin policy"
-        );
-        assert!(
-            weak_view.upgrade().is_none(),
-            "a queued render drain retained the unloaded plugin view"
-        );
+        assert_eq!(Rc::strong_count(&policy), 1, "a cancelled render drain retained the unloaded plugin policy");
+        assert!(weak_view.upgrade().is_none(), "a queued render drain retained the unloaded plugin view");
         context.run_until_parked();
-        let ran = runtime
-            .with_js(|ctx| ctx.globals().get::<_, bool>("deferred_drain_ran"))
-            .expect("read marker");
+        let ran = runtime.with_js(|ctx| ctx.globals().get::<_, bool>("deferred_drain_ran")).expect("read marker");
         assert!(!ran, "a cancelled policy resumed its queued promise job");
 
         std::mem::forget(runtime);
@@ -2110,12 +1896,9 @@ mod tests {
         use gpui::AppContext as _;
 
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let object = runtime.context.with(|ctx| {
-            ViewObject::unscoped(Persistent::save(
-                &ctx,
-                Object::new(ctx.clone()).expect("object"),
-            ))
-        });
+        let object = runtime
+            .context
+            .with(|ctx| ViewObject::unscoped(Persistent::save(&ctx, Object::new(ctx.clone()).expect("object"))));
 
         let view = cx.update(|cx| cx.new(|_| ScriptView::new(runtime.clone(), object)));
         let task = register_unchecked(TaskState::new("test", Some(view.downgrade()), None));
@@ -2139,11 +1922,7 @@ struct Empty;
 
 #[cfg(test)]
 impl gpui::Render for Empty {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::div()
     }
 }
@@ -2163,9 +1942,8 @@ mod policy_capture_tests {
     /// at creation is what makes the task keep its own.
     #[test]
     fn a_task_records_the_policy_it_was_created_under() {
-        let plugin = crate::policy::Policy::new().with_capabilities(
-            Capabilities::new().read_roots([std::path::PathBuf::from("/tmp/p")]),
-        );
+        let plugin = crate::policy::Policy::new()
+            .with_capabilities(Capabilities::new().read_roots([std::path::PathBuf::from("/tmp/p")]));
         crate::policy::set_default(plugin);
         let expected = crate::policy::default();
 

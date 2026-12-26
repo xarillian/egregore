@@ -46,14 +46,12 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Empty, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Window, div,
+    AnyElement, AnyView, App, AppContext as _, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
 };
 use gpui_base::dock::{
-    DockAreaRenderer, DockContext, DockPlacement, DropIndicator, DropPlaceholderBounds, Panel,
-    PanelBuildContext, PanelEvent, PanelId, PanelInfo, PanelState, PanelView, TabGroupContext,
-    TabGroupRenderer,
+    DockAreaRenderer, DockContext, DockPlacement, DropIndicator, DropPlaceholderBounds, Panel, PanelBuildContext,
+    PanelEvent, PanelId, PanelInfo, PanelState, PanelView, TabGroupContext, TabGroupRenderer,
 };
 use serde_json::{Value, json};
 
@@ -168,38 +166,17 @@ pub trait PanelScript: 'static {
     ///
     /// Called after [`Self::build`], with a real host call available, so this
     /// one may open a scope and touch entities.
-    fn deserialize(
-        &self,
-        view: &Entity<ScriptView>,
-        data: &Value,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-    }
+    fn deserialize(&self, view: &Entity<ScriptView>, data: &Value, window: &mut Window, cx: &mut App) {}
 
     /// The panel became, or stopped being, the one its group displays.
     ///
     /// A tab that is not displayed is not rendered at all, so this is the only
     /// way a panel learns that it is back on screen — which is when a script
     /// refreshes something it stopped keeping up to date while hidden.
-    fn set_active(
-        &self,
-        view: &Entity<ScriptView>,
-        active: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-    }
+    fn set_active(&self, view: &Entity<ScriptView>, active: bool, window: &mut Window, cx: &mut App) {}
 
     /// The panel's container was zoomed in or out around it.
-    fn set_zoomed(
-        &self,
-        view: &Entity<ScriptView>,
-        zoomed: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-    }
+    fn set_zoomed(&self, view: &Entity<ScriptView>, zoomed: bool, window: &mut Window, cx: &mut App) {}
 
     /// The panel left the layout and its view is about to be dropped.
     ///
@@ -234,11 +211,7 @@ impl ScriptPanel {
     /// returned. A name that does not already carry the `shell:` prefix gets
     /// it, so the namespace guarantee holds however the panel was built.
     pub fn new(name: &str, view: Entity<ScriptView>, cx: &mut App) -> Self {
-        let name = if name.starts_with(NAME_PREFIX) {
-            intern(name)
-        } else {
-            intern(&format!("{NAME_PREFIX}{name}"))
-        };
+        let name = if name.starts_with(NAME_PREFIX) { intern(name) } else { intern(&format!("{NAME_PREFIX}{name}")) };
 
         Self {
             name,
@@ -308,11 +281,7 @@ impl Panel for ScriptPanel {
     /// its place in the tree survives; only the payload is absent.
     fn dump(&self, cx: &App) -> PanelState {
         let mut state = PanelState::new(self.name);
-        if let Some(value) = self
-            .script
-            .as_ref()
-            .and_then(|script| script.serialize(&self.view, cx))
-        {
+        if let Some(value) = self.script.as_ref().and_then(|script| script.serialize(&self.view, cx)) {
             state.info = PanelInfo::panel(value);
         }
         state
@@ -355,10 +324,7 @@ impl Render for ScriptPanel {
     /// wrapper that shrink-wrapped would leave the script's own root — which
     /// the script *does* style — with nothing to fill.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .child(self.view.clone())
+        div().track_focus(&self.focus_handle).size_full().child(self.view.clone())
     }
 }
 
@@ -383,12 +349,7 @@ impl Render for ScriptPanel {
 /// module keeps the same promise one step further in: a registered panel whose
 /// [`PanelScript::build`] fails is carried forward the same way rather than
 /// losing its state.
-pub fn register_panel(
-    application: &str,
-    panel: &str,
-    script: Rc<dyn PanelScript>,
-    cx: &mut App,
-) -> &'static str {
+pub fn register_panel(application: &str, panel: &str, script: Rc<dyn PanelScript>, cx: &mut App) -> &'static str {
     let name = panel_name(application, panel);
 
     gpui_base::dock::register_panel(cx, name, move |context: PanelBuildContext, window, cx| {
@@ -442,11 +403,7 @@ struct RetainedPanel {
 
 impl RetainedPanel {
     fn new(name: &'static str, state: PanelState, cx: &mut Context<Self>) -> Self {
-        Self {
-            name,
-            state,
-            focus_handle: cx.focus_handle(),
-        }
+        Self { name, state, focus_handle: cx.focus_handle() }
     }
 }
 
@@ -496,22 +453,12 @@ pub trait DockChrome: 'static {
     }
 
     /// What a group with no displayed panel shows.
-    fn empty_group(
-        &self,
-        group: &TabGroupContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
+    fn empty_group(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         None
     }
 
     /// The hint showing where a dragged panel would land.
-    fn drop_indicator(
-        &self,
-        indicator: DropIndicator,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
+    fn drop_indicator(&self, indicator: DropIndicator, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         None
     }
 
@@ -526,13 +473,7 @@ pub trait DockChrome: 'static {
     /// to: the extent lived in base's `DockSkin::render_dock`, this hook
     /// replaced that method whole, and its default handed the content straight
     /// back, so every script-drawn dock came out with no width at all.
-    fn dock(
-        &self,
-        dock: &DockContext,
-        content: AnyElement,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    fn dock(&self, dock: &DockContext, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
         content
     }
 }
@@ -612,15 +553,11 @@ impl DockContexts {
     }
 
     fn record_tab_group(&self, group: &TabGroupContext) {
-        self.tab_groups
-            .borrow_mut()
-            .insert(group.node().as_u64(), group.clone());
+        self.tab_groups.borrow_mut().insert(group.node().as_u64(), group.clone());
     }
 
     fn record_dock(&self, dock: &DockContext) {
-        self.docks
-            .borrow_mut()
-            .insert(dock.placement(), dock.clone());
+        self.docks.borrow_mut().insert(dock.placement(), dock.clone());
     }
 
     pub(crate) fn tab_group(&self, node: u64) -> Option<TabGroupContext> {
@@ -801,11 +738,7 @@ pub struct ScriptDockSkin {
 
 impl ScriptDockSkin {
     pub fn new(chrome: Rc<dyn DockChrome>) -> Self {
-        Self {
-            chrome,
-            contexts: Rc::new(DockContexts::default()),
-            slots: Rc::new(DockChromeSlots::default()),
-        }
+        Self { chrome, contexts: Rc::new(DockContexts::default()), slots: Rc::new(DockChromeSlots::default()) }
     }
 
     /// Shares the slots the chrome reads, so the frame being described and the
@@ -827,11 +760,7 @@ impl ScriptDockSkin {
     }
 
     fn clone_skin(&self) -> Self {
-        Self {
-            chrome: self.chrome.clone(),
-            contexts: self.contexts.clone(),
-            slots: self.slots.clone(),
-        }
+        Self { chrome: self.chrome.clone(), contexts: self.contexts.clone(), slots: self.slots.clone() }
     }
 }
 
@@ -855,27 +784,15 @@ impl Default for ScriptDockSkin {
 ///
 /// The scope inherits the enclosing view, if any: the chrome is drawn on
 /// behalf of whatever view is being rendered and owns no view of its own.
-fn in_layout_scope<R>(
-    window: &mut Window,
-    cx: &mut App,
-    f: impl FnOnce(&mut Window, &mut App) -> R,
-) -> R {
+fn in_layout_scope<R>(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
     let (_guard, _generation) = scope::enter(window, cx, ScopePhase::Layout, scope::current_view());
     f(window, cx)
 }
 
 impl DockAreaRenderer for ScriptDockSkin {
-    fn render_dock(
-        &self,
-        dock: &DockContext,
-        content: AnyElement,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    fn render_dock(&self, dock: &DockContext, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
         self.contexts.record_dock(dock);
-        in_layout_scope(window, cx, |window, cx| {
-            self.chrome.dock(dock, content, window, cx)
-        })
+        in_layout_scope(window, cx, |window, cx| self.chrome.dock(dock, content, window, cx))
     }
 
     fn tab_group_renderer(&self) -> Rc<dyn TabGroupRenderer> {
@@ -884,18 +801,11 @@ impl DockAreaRenderer for ScriptDockSkin {
 }
 
 impl TabGroupRenderer for ScriptDockSkin {
-    fn render_tab_bar(
-        &self,
-        group: &TabGroupContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    fn render_tab_bar(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> AnyElement {
         // Recorded here rather than in `render_empty`, because this hook runs
         // for every group and that one only for a group with nothing to show.
         self.contexts.record_tab_group(group);
-        in_layout_scope(window, cx, |window, cx| {
-            self.chrome.tab_bar(group, window, cx)
-        })
+        in_layout_scope(window, cx, |window, cx| self.chrome.tab_bar(group, window, cx))
     }
 
     /// Nothing at all while the group is folded away.
@@ -904,13 +814,7 @@ impl TabGroupRenderer for ScriptDockSkin {
     /// trait's default still renders the panel into it -- so the pane the user
     /// folded away went on paying for itself behind the fold. The host's own
     /// `TabPanel` has always drawn a collapsed group empty.
-    fn render_active_panel(
-        &self,
-        panel: AnyView,
-        group: &TabGroupContext,
-        _: &mut Window,
-        _: &mut App,
-    ) -> AnyElement {
+    fn render_active_panel(&self, panel: AnyView, group: &TabGroupContext, _: &mut Window, _: &mut App) -> AnyElement {
         if group.is_collapsed() {
             return Empty.into_any_element();
         }
@@ -918,27 +822,13 @@ impl TabGroupRenderer for ScriptDockSkin {
         panel.into_any_element()
     }
 
-    fn render_empty(
-        &self,
-        group: &TabGroupContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
+    fn render_empty(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         self.contexts.record_tab_group(group);
-        in_layout_scope(window, cx, |window, cx| {
-            self.chrome.empty_group(group, window, cx)
-        })
+        in_layout_scope(window, cx, |window, cx| self.chrome.empty_group(group, window, cx))
     }
 
-    fn render_drop_indicator(
-        &self,
-        indicator: DropIndicator,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        in_layout_scope(window, cx, |window, cx| {
-            self.chrome.drop_indicator(indicator, window, cx)
-        })
+    fn render_drop_indicator(&self, indicator: DropIndicator, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        in_layout_scope(window, cx, |window, cx| self.chrome.drop_indicator(indicator, window, cx))
     }
 }
 
@@ -1187,9 +1077,7 @@ return Inbox
         let name = context.update(|_, cx| register_panel("mail", "fixed", script.clone(), cx));
 
         let saved = context.update(|window, cx| {
-            let object = runtime
-                .instantiate(&view_type, window, cx)
-                .expect("instance");
+            let object = runtime.instantiate(&view_type, window, cx).expect("instance");
             let view = cx.new(|_| ScriptView::new(runtime.clone(), object));
             let panel = cx.new(|cx| {
                 ScriptPanel::new(name, view, cx)
@@ -1214,13 +1102,8 @@ return Inbox
         });
 
         context.read(|cx| {
-            let panel_id = area
-                .read(cx)
-                .layout(DockPlacement::Center)
-                .expect("center")
-                .panels()
-                .next()
-                .expect("restored panel");
+            let panel_id =
+                area.read(cx).layout(DockPlacement::Center).expect("center").panels().next().expect("restored panel");
             let panel = area.read(cx).panel(panel_id).expect("live panel");
             assert!(!panel.closable(cx));
             assert!(!panel.zoomable(cx));
@@ -1256,9 +1139,7 @@ return Inbox
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
         let panel = context.update(|window, cx| {
-            let object = runtime
-                .instantiate(&view_type, window, cx)
-                .expect("instance");
+            let object = runtime.instantiate(&view_type, window, cx).expect("instance");
             let view = cx.new(|_| ScriptView::new(runtime.clone(), object));
             cx.new(|cx| ScriptPanel::new(panel_name("mail", "inbox"), view, cx))
         });
@@ -1281,9 +1162,7 @@ return Inbox
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
         let panel = context.update(|window, cx| {
-            let object = runtime
-                .instantiate(&view_type, window, cx)
-                .expect("instance");
+            let object = runtime.instantiate(&view_type, window, cx).expect("instance");
             let view = cx.new(|_| ScriptView::new(runtime.clone(), object));
             cx.new(|cx| ScriptPanel::new("TabPanel", view, cx))
         });
@@ -1297,17 +1176,11 @@ return Inbox
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
-        let (script, restored) = probe(
-            &runtime,
-            &view_type,
-            Some(json!({ "filter": "unread", "sort": 2 })),
-        );
+        let (script, restored) = probe(&runtime, &view_type, Some(json!({ "filter": "unread", "sort": 2 })));
         let name = context.update(|_, cx| register_panel("mail", "inbox", script.clone(), cx));
 
         let saved = context.update(|window, cx| {
-            let object = runtime
-                .instantiate(&view_type, window, cx)
-                .expect("instance");
+            let object = runtime.instantiate(&view_type, window, cx).expect("instance");
             let view = cx.new(|_| ScriptView::new(runtime.clone(), object));
             let panel = cx.new(|cx| ScriptPanel::new(name, view, cx).with_script(script.clone()));
             let area = cx.new(|cx| DockArea::new("workspace", Some(1), window, cx));
@@ -1318,10 +1191,7 @@ return Inbox
         });
 
         let written = leaf(&saved.center, name).expect("the panel is in the saved layout");
-        assert_eq!(
-            written.info,
-            PanelInfo::panel(json!({ "filter": "unread", "sort": 2 }))
-        );
+        assert_eq!(written.info, PanelInfo::panel(json!({ "filter": "unread", "sort": 2 })));
 
         // A fresh area rebuilds the panel through the registry, which is the
         // path a restart takes.
@@ -1355,19 +1225,12 @@ return Inbox
         let name = context.update(|_, cx| register_panel("mail", "outbox", script.clone(), cx));
 
         let saved = context.update(|window, cx| {
-            let object = runtime
-                .instantiate(&view_type, window, cx)
-                .expect("instance");
+            let object = runtime.instantiate(&view_type, window, cx).expect("instance");
             let view = cx.new(|_| ScriptView::new(runtime.clone(), object));
             let panel = cx.new(|cx| ScriptPanel::new(name, view, cx).with_script(script.clone()));
             let area = cx.new(|cx| DockArea::new("workspace", None, window, cx));
             area.update(cx, |area, cx| {
-                area.set_dock(
-                    DockPlacement::Bottom,
-                    DockLayout::tabs().panel(panel),
-                    window,
-                    cx,
-                );
+                area.set_dock(DockPlacement::Bottom, DockLayout::tabs().panel(panel), window, cx);
                 area.dump(cx)
             })
         });
@@ -1384,19 +1247,9 @@ return Inbox
             })
         });
 
+        assert!(restored.borrow().is_empty(), "an absent payload is not handed to deserialize");
         assert!(
-            restored.borrow().is_empty(),
-            "an absent payload is not handed to deserialize"
-        );
-        assert!(
-            leaf(
-                reloaded
-                    .bottom_dock
-                    .expect("the bottom dock came back")
-                    .panel(),
-                name
-            )
-            .is_some(),
+            leaf(reloaded.bottom_dock.expect("the bottom dock came back").panel(), name).is_some(),
             "the panel came back in the dock it was saved in"
         );
     }
@@ -1421,9 +1274,7 @@ return Inbox
         let name = context.update(|_, cx| register_panel("mail", "drafts", script.clone(), cx));
 
         let saved = context.update(|window, cx| {
-            let object = runtime
-                .instantiate(&view_type, window, cx)
-                .expect("instance");
+            let object = runtime.instantiate(&view_type, window, cx).expect("instance");
             let view = cx.new(|_| ScriptView::new(runtime.clone(), object));
             let panel = cx.new(|cx| ScriptPanel::new(name, view, cx).with_script(script.clone()));
             let area = cx.new(|cx| DockArea::new("workspace", None, window, cx));

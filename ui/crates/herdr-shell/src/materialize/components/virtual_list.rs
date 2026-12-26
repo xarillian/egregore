@@ -60,9 +60,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Axis, Bounds, Context, ElementId, Empty, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Refineable as _, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, canvas, div,
+    AnyElement, App, Axis, Bounds, Context, ElementId, Empty, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Refineable as _, Render, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Window, canvas, div,
 };
 use gpui_base::{VirtualListScrollHandle, h_virtual_list, v_virtual_list};
 
@@ -92,11 +92,7 @@ use crate::{
 ///
 /// Shared with [`super::list`], which has the same two: what a list draws is
 /// whatever its item renderer returns, and the list itself has no hit state.
-pub(in crate::materialize) fn warn_lazy_list_misuse(
-    name: &str,
-    children: &Children,
-    states: &StateStyles,
-) {
+pub(in crate::materialize) fn warn_lazy_list_misuse(name: &str, children: &Children, states: &StateStyles) {
     if !children.is_empty() {
         tracing::warn!(
             "children are dropped on a {name}: its contents are whatever the item renderer \
@@ -150,16 +146,11 @@ pub(in crate::materialize) fn virtual_list(
     let weak = Rc::downgrade(runtime);
     let get_key = spec.get_key();
     let render_items = spec.render_items();
-    let handlers = ItemHandlers {
-        click: behavior.on_item_click,
-        secondary_click: behavior.on_item_secondary_click,
-    };
-    let describe = move |_: &mut VirtualItems,
-                         range: Range<usize>,
-                         window: &mut Window,
-                         cx: &mut Context<VirtualItems>| {
-        render_range(&weak, get_key, render_items, handlers, range, window, cx)
-    };
+    let handlers = ItemHandlers { click: behavior.on_item_click, secondary_click: behavior.on_item_secondary_click };
+    let describe =
+        move |_: &mut VirtualItems, range: Range<usize>, window: &mut Window, cx: &mut Context<VirtualItems>| {
+            render_range(&weak, get_key, render_items, handlers, range, window, cx)
+        };
 
     let sizes = spec.sizes().clone();
     let mut list = match spec.axis() {
@@ -211,16 +202,13 @@ fn scroll_position(
 
     let scroll = owned.unwrap_or_else(|| {
         window
-            .use_keyed_state((identity.clone(), "virtual-list-scroll"), cx, |_, _| {
-                VirtualListScrollHandle::new()
-            })
+            .use_keyed_state((identity.clone(), "virtual-list-scroll"), cx, |_, _| VirtualListScrollHandle::new())
             .read(cx)
             .clone()
     });
 
-    shared_scroll_position(identity, window, cx).update(cx, |shared, _| {
-        *shared = SharedScroll::Handle(scroll.base_handle().clone())
-    });
+    shared_scroll_position(identity, window, cx)
+        .update(cx, |shared, _| *shared = SharedScroll::Handle(scroll.base_handle().clone()));
 
     scroll
 }
@@ -243,9 +231,7 @@ pub(in crate::materialize) fn render_range(
     };
 
     runtime.metrics().time_frame_script(|| {
-        let Some(described) =
-            runtime.render_virtual_items(render_items, get_key, range.clone(), window, cx)
-        else {
+        let Some(described) = runtime.render_virtual_items(render_items, get_key, range.clone(), window, cx) else {
             return Vec::new();
         };
 
@@ -269,11 +255,7 @@ pub(in crate::materialize) fn render_range(
             .zip(described.keys())
             .map(|(root, key)| {
                 let item = materialize_subtree(&runtime, described.arena(), *root, window, cx);
-                if handlers.is_empty() {
-                    item
-                } else {
-                    clickable(item, key.clone(), handlers, &runtime)
-                }
+                if handlers.is_empty() { item } else { clickable(item, key.clone(), handlers, &runtime) }
             })
             .collect()
     })
@@ -314,17 +296,8 @@ impl ItemHandlers {
 /// A secondary press is reported with the row's own box, the way a press on
 /// any other element is reported with that element's, so `local_position`
 /// means the same thing in both handlers.
-fn clickable(
-    item: AnyElement,
-    key: String,
-    handlers: ItemHandlers,
-    runtime: &Rc<ShellRuntime>,
-) -> AnyElement {
-    let mut row = div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "gpui-shell-virtual-item:{key}"
-        ))))
-        .size_full();
+fn clickable(item: AnyElement, key: String, handlers: ItemHandlers, runtime: &Rc<ShellRuntime>) -> AnyElement {
+    let mut row = div().id(ElementId::Name(SharedString::from(format!("gpui-shell-virtual-item:{key}")))).size_full();
     if let Some(callback) = handlers.secondary_click {
         let runtime = Rc::downgrade(runtime);
         let key = key.clone();
@@ -338,14 +311,7 @@ fn clickable(
             // position -- where it would have been in flow -- so placed after
             // the content it would land one row down, and report a press ten
             // pixels into a row as thirty pixels above it.
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, _, _| writer.set(Some(bounds)),
-                )
-                .absolute()
-                .size_full(),
-            )
+            .child(canvas(|_, _, _| (), move |bounds, _, _, _| writer.set(Some(bounds))).absolute().size_full())
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 if let Some(runtime) = runtime.upgrade() {
                     runtime.dispatch_item_mouse_button(

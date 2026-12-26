@@ -152,8 +152,13 @@ impl MouseReports {
             MouseAction::Motion if report == self.last_motion => return Vec::new(),
             MouseAction::Motion => report.clone(),
             // A focus click must not start a drag in the same cell.
-            MouseAction::Press => encode(MouseEvent { action: MouseAction::Motion, ..event }, modes, size).unwrap_or_default(),
-            MouseAction::Release => encode(MouseEvent { action: MouseAction::Motion, button: None, ..event }, modes, size).unwrap_or_default(),
+            MouseAction::Press => {
+                encode(MouseEvent { action: MouseAction::Motion, ..event }, modes, size).unwrap_or_default()
+            }
+            MouseAction::Release => {
+                encode(MouseEvent { action: MouseAction::Motion, button: None, ..event }, modes, size)
+                    .unwrap_or_default()
+            }
         };
         self.last_motion = motion;
         report
@@ -165,7 +170,8 @@ fn encode(event: MouseEvent, modes: MouseModes, size: GridSize) -> Option<Vec<u8
     let button = event.button;
     let wanted = match tracking {
         MouseTracking::Presses => {
-            event.action == MouseAction::Press && matches!(button, Some(MouseButton::Left | MouseButton::Middle | MouseButton::Right))
+            event.action == MouseAction::Press
+                && matches!(button, Some(MouseButton::Left | MouseButton::Middle | MouseButton::Right))
         }
         MouseTracking::Clicks => event.action != MouseAction::Motion,
         MouseTracking::Drags => button.is_some(),

@@ -103,9 +103,7 @@
 //! names in [`RESERVED_SPECIFIERS`] are refused at registration, where the
 //! author can still see the sentence.
 
-use std::{
-    cell::Cell, collections::BTreeMap, fmt, fmt::Write as _, future::Future, pin::Pin, rc::Rc,
-};
+use std::{cell::Cell, collections::BTreeMap, fmt, fmt::Write as _, future::Future, pin::Pin, rc::Rc};
 
 use crate::component::ComponentFactory;
 
@@ -168,10 +166,7 @@ impl HostValue {
 
     /// The value of one object field, or `None` for a non-object.
     pub fn get(&self, key: &str) -> Option<&HostValue> {
-        self.as_object()?
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
+        self.as_object()?.iter().find(|(name, _)| name == key).map(|(_, value)| value)
     }
 
     /// The type name used in error messages.
@@ -277,9 +272,7 @@ pub struct HostArguments {
 
 impl HostArguments {
     pub fn new(values: impl IntoIterator<Item = HostValue>) -> Self {
-        Self {
-            values: values.into_iter().collect(),
-        }
+        Self { values: values.into_iter().collect() }
     }
 
     pub fn len(&self) -> usize {
@@ -297,54 +290,37 @@ impl HostArguments {
     /// The argument at `index`, or an error naming the position.
     pub fn value(&self, index: usize) -> Result<&HostValue, HostError> {
         self.values.get(index).ok_or_else(|| {
-            HostError::new(format!(
-                "argument {} is missing; {} were passed",
-                index + 1,
-                self.values.len()
-            ))
+            HostError::new(format!("argument {} is missing; {} were passed", index + 1, self.values.len()))
         })
     }
 
     pub fn string(&self, index: usize) -> Result<&str, HostError> {
         let value = self.value(index)?;
-        value
-            .as_str()
-            .ok_or_else(|| mistyped(index, "a string", value))
+        value.as_str().ok_or_else(|| mistyped(index, "a string", value))
     }
 
     pub fn number(&self, index: usize) -> Result<f64, HostError> {
         let value = self.value(index)?;
-        value
-            .as_number()
-            .ok_or_else(|| mistyped(index, "a number", value))
+        value.as_number().ok_or_else(|| mistyped(index, "a number", value))
     }
 
     /// A number that has to be whole — an identifier, a count, an index.
     pub fn integer(&self, index: usize) -> Result<i64, HostError> {
         let number = self.number(index)?;
         if number.fract() != 0. {
-            return Err(HostError::new(format!(
-                "argument {} must be a whole number, got {number}",
-                index + 1
-            )));
+            return Err(HostError::new(format!("argument {} must be a whole number, got {number}", index + 1)));
         }
         Ok(number as i64)
     }
 
     pub fn boolean(&self, index: usize) -> Result<bool, HostError> {
         let value = self.value(index)?;
-        value
-            .as_bool()
-            .ok_or_else(|| mistyped(index, "a boolean", value))
+        value.as_bool().ok_or_else(|| mistyped(index, "a boolean", value))
     }
 }
 
 fn mistyped(index: usize, expected: &str, got: &HostValue) -> HostError {
-    HostError::new(format!(
-        "argument {} must be {expected}, got {}",
-        index + 1,
-        got.describe()
-    ))
+    HostError::new(format!("argument {} must be {expected}, got {}", index + 1, got.describe()))
 }
 
 /// A host function said no.
@@ -359,9 +335,7 @@ pub struct HostError {
 
 impl HostError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
+        Self { message: message.into() }
     }
 
     pub fn message(&self) -> &str {
@@ -447,12 +421,7 @@ impl HostModule {
     pub fn component(
         mut self,
         name: impl Into<String>,
-        build: impl for<'a> Fn(
-            crate::ComponentArgs<'a>,
-            &mut gpui::Window,
-            &mut gpui::App,
-        ) -> gpui::AnyElement
-        + 'static,
+        build: impl for<'a> Fn(crate::ComponentArgs<'a>, &mut gpui::Window, &mut gpui::App) -> gpui::AnyElement + 'static,
     ) -> Self {
         let name = name.into();
         self.functions.remove(&name);
@@ -467,12 +436,10 @@ impl HostModule {
     }
 
     pub(crate) fn resolve_component(&self, name: &str) -> Result<ComponentFactory, HostError> {
-        self.components.get(name).cloned().ok_or_else(|| {
-            HostError::new(format!(
-                "HostModule `{}` has no component `{name}`",
-                self.name
-            ))
-        })
+        self.components
+            .get(name)
+            .cloned()
+            .ok_or_else(|| HostError::new(format!("HostModule `{}` has no component `{name}`", self.name)))
     }
 
     pub fn name(&self) -> &str {
@@ -484,11 +451,7 @@ impl HostModule {
     /// The body must not call back into the script engine; see the module
     /// header. It may read and write host state, and may ask a view to
     /// re-render — the notification is delivered after the call unwinds.
-    pub fn function(
-        mut self,
-        name: impl Into<String>,
-        body: impl Fn(&HostArguments) -> HostResult + 'static,
-    ) -> Self {
+    pub fn function(mut self, name: impl Into<String>, body: impl Fn(&HostArguments) -> HostResult + 'static) -> Self {
         let name = name.into();
         self.components.remove(&name);
         self.async_functions.remove(&name);
@@ -639,12 +602,8 @@ impl HostModule {
     /// in the generated module, and which is which is the return type's
     /// business, not the import's.
     pub fn function_names(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = self
-            .functions
-            .keys()
-            .chain(self.async_functions.keys())
-            .map(String::as_str)
-            .collect();
+        let mut names: Vec<&str> =
+            self.functions.keys().chain(self.async_functions.keys()).map(String::as_str).collect();
         names.sort_unstable();
         names
     }
@@ -706,8 +665,7 @@ impl HostModule {
                     .strip_prefix("export function ")
                     .or_else(|| line.strip_prefix("export declare function "))
                     .or_else(|| line.strip_prefix("export const "))?;
-                let end =
-                    rest.find(|it: char| !it.is_ascii_alphanumeric() && it != '_' && it != '$');
+                let end = rest.find(|it: char| !it.is_ascii_alphanumeric() && it != '_' && it != '$');
                 Some(&rest[..end.unwrap_or(rest.len())])
             })
             .collect();
@@ -718,20 +676,13 @@ impl HostModule {
             .chain(self.component_names())
             .filter(|name| !declared.contains(name))
             .collect();
-        let extra: Vec<&str> = declared
-            .iter()
-            .copied()
-            .filter(|name| !self.has_export(name))
-            .collect();
+        let extra: Vec<&str> = declared.iter().copied().filter(|name| !self.has_export(name)).collect();
 
         if missing.is_empty() && extra.is_empty() {
             return Ok(());
         }
 
-        let mut message = format!(
-            "HostModule `{}` declares a different set of exports than it registers",
-            self.name
-        );
+        let mut message = format!("HostModule `{}` declares a different set of exports than it registers", self.name);
         if !missing.is_empty() {
             let _ = write!(message, "; registered but not declared: {}", list(&missing));
         }
@@ -755,11 +706,7 @@ impl HostModule {
     /// The argument checking inside `body` happens here, on the main thread and
     /// inside the caller's scope, which is why this is fallible separately from
     /// the future it returns.
-    pub fn begin(
-        &self,
-        function: &str,
-        arguments: &HostArguments,
-    ) -> Result<HostFuture, HostError> {
+    pub fn begin(&self, function: &str, arguments: &HostArguments) -> Result<HostFuture, HostError> {
         let Some(body) = self.async_functions.get(function) else {
             return Err(self.no_such_function(function));
         };
@@ -861,31 +808,19 @@ impl HostModules {
                  gpui_shell::export_module(...)."
             )
         } else {
-            format!(
-                "unknown HostModule `{name}`; this Host registered: {}",
-                list(&self.module_names())
-            )
+            format!("unknown HostModule `{name}`; this Host registered: {}", list(&self.module_names()))
         }))
     }
 
     /// Resolves and calls in one step. Reached through [`dispatch`], which adds
     /// the re-entry guard.
-    pub(crate) fn call(
-        &self,
-        module: &str,
-        function: &str,
-        arguments: &HostArguments,
-    ) -> HostResult {
+    pub(crate) fn call(&self, module: &str, function: &str, arguments: &HostArguments) -> HostResult {
         self.get(module)?.call(function, arguments)
     }
 }
 
 fn list(names: &[&str]) -> String {
-    if names.is_empty() {
-        "nothing".to_owned()
-    } else {
-        names.join(", ")
-    }
+    if names.is_empty() { "nothing".to_owned() } else { names.join(", ") }
 }
 
 thread_local! {
@@ -959,11 +894,7 @@ pub(crate) fn dispatch(module: &str, function: &str, arguments: &HostArguments) 
 /// there is no engine to re-enter, so nothing needs to be held across it. That
 /// is also why a nested *asynchronous* call is not a special case: the body
 /// that would make one is not running under this guard by the time it could.
-pub(crate) fn dispatch_async(
-    module: &str,
-    function: &str,
-    arguments: &HostArguments,
-) -> Result<HostFuture, HostError> {
+pub(crate) fn dispatch_async(module: &str, function: &str, arguments: &HostArguments) -> Result<HostFuture, HostError> {
     if IN_CALL.with(Cell::get) {
         return Err(HostError::new(format!(
             "`{module}.{function}` was reached from inside another host call: \
@@ -1002,17 +933,14 @@ mod tests {
         modules.insert(
             HostModule::new("workspace")
                 .function("project_name", |_| Ok(HostValue::from("gpui-component")))
-                .function("open_count", |arguments| {
-                    Ok(HostValue::from(arguments.len()))
-                })
+                .function("open_count", |arguments| Ok(HostValue::from(arguments.len())))
                 .function("echo", |arguments| Ok(arguments.value(0)?.clone()))
                 .function("close", |arguments| {
                     let id = arguments.integer(0)?;
                     Err(HostError::new(format!("tab {id} is already closed")))
                 }),
         );
-        modules
-            .insert(HostModule::new("editor").function("line_count", |_| Ok(HostValue::from(12))));
+        modules.insert(HostModule::new("editor").function("line_count", |_| Ok(HostValue::from(12))));
         modules
     }
 
@@ -1020,18 +948,12 @@ mod tests {
     fn a_registered_function_is_callable_and_returns_its_value() {
         let modules = registry();
         assert_eq!(
-            modules
-                .call("workspace", "project_name", &HostArguments::default())
-                .unwrap(),
+            modules.call("workspace", "project_name", &HostArguments::default()).unwrap(),
             HostValue::Str("gpui-component".into())
         );
         assert_eq!(
             modules
-                .call(
-                    "workspace",
-                    "open_count",
-                    &HostArguments::new([HostValue::from(1), HostValue::from(2)])
-                )
+                .call("workspace", "open_count", &HostArguments::new([HostValue::from(1), HostValue::from(2)]))
                 .unwrap(),
             HostValue::Number(2.)
         );
@@ -1039,20 +961,13 @@ mod tests {
 
     #[test]
     fn an_unregistered_module_reports_the_registered_ones() {
-        let error = registry()
-            .call("workspce", "project_name", &HostArguments::default())
-            .unwrap_err();
-        assert_eq!(
-            error.message(),
-            "unknown HostModule `workspce`; this Host registered: editor, workspace"
-        );
+        let error = registry().call("workspce", "project_name", &HostArguments::default()).unwrap_err();
+        assert_eq!(error.message(), "unknown HostModule `workspce`; this Host registered: editor, workspace");
     }
 
     #[test]
     fn an_empty_registry_says_the_host_granted_nothing() {
-        let error = HostModules::new()
-            .call("workspace", "project_name", &HostArguments::default())
-            .unwrap_err();
+        let error = HostModules::new().call("workspace", "project_name", &HostArguments::default()).unwrap_err();
         // Both halves of the sentence are the invariant, not incidental
         // wording: a host that granted nothing has not wired its extension
         // surface up, and telling that author "unknown module" would send them
@@ -1072,36 +987,19 @@ mod tests {
 
     #[test]
     fn an_unknown_function_reports_what_the_module_provides() {
-        let error = registry()
-            .call("editor", "line_cont", &HostArguments::default())
-            .unwrap_err();
-        assert_eq!(
-            error.message(),
-            "HostModule `editor` has no function `line_cont`; it provides: line_count"
-        );
+        let error = registry().call("editor", "line_cont", &HostArguments::default()).unwrap_err();
+        assert_eq!(error.message(), "HostModule `editor` has no function `line_cont`; it provides: line_count");
     }
 
     #[test]
     fn a_failing_function_surfaces_its_message() {
-        let error = registry()
-            .call(
-                "workspace",
-                "close",
-                &HostArguments::new([HostValue::from(7)]),
-            )
-            .unwrap_err();
+        let error = registry().call("workspace", "close", &HostArguments::new([HostValue::from(7)])).unwrap_err();
         assert_eq!(error.message(), "tab 7 is already closed");
     }
 
     #[test]
     fn a_mistyped_argument_names_its_position_and_what_arrived() {
-        let error = registry()
-            .call(
-                "workspace",
-                "close",
-                &HostArguments::new([HostValue::from("seven")]),
-            )
-            .unwrap_err();
+        let error = registry().call("workspace", "close", &HostArguments::new([HostValue::from("seven")])).unwrap_err();
         assert_eq!(error.message(), "argument 1 must be a number, got a string");
     }
 
@@ -1121,15 +1019,10 @@ mod tests {
             )
             .into();
 
-        let returned = registry()
-            .call("workspace", "echo", &HostArguments::new([value.clone()]))
-            .unwrap();
+        let returned = registry().call("workspace", "echo", &HostArguments::new([value.clone()])).unwrap();
 
         assert_eq!(returned, value);
-        assert_eq!(
-            returned.get("name").and_then(HostValue::as_str),
-            Some("release")
-        );
+        assert_eq!(returned.get("name").and_then(HostValue::as_str), Some("release"));
         assert!(returned.get("owner").is_some_and(HostValue::is_null));
         assert_eq!(
             returned
@@ -1143,11 +1036,7 @@ mod tests {
 
     #[test]
     fn a_repeated_field_replaces_the_earlier_value_in_place() {
-        let value: HostValue = HostObject::new()
-            .field("id", 1)
-            .field("title", "Tag")
-            .field("id", 2)
-            .into();
+        let value: HostValue = HostObject::new().field("id", 1).field("title", "Tag").field("id", 2).into();
 
         assert_eq!(
             value,
@@ -1160,35 +1049,17 @@ mod tests {
 
     #[test]
     fn a_reserved_name_is_refused_and_says_who_owns_it() {
-        assert!(
-            HostModule::new("market")
-                .function("quotes", |_| Ok(HostValue::Null))
-                .validate()
-                .is_ok()
-        );
+        assert!(HostModule::new("market").function("quotes", |_| Ok(HostValue::Null)).validate().is_ok());
 
-        let error = HostModule::new("path")
-            .function("join", |_| Ok(HostValue::Null))
-            .validate()
-            .unwrap_err();
-        assert!(
-            error.message().contains("the runtime's own module names"),
-            "{}",
-            error.message()
-        );
+        let error = HostModule::new("path").function("join", |_| Ok(HostValue::Null)).validate().unwrap_err();
+        assert!(error.message().contains("the runtime's own module names"), "{}", error.message());
         assert!(error.message().contains("websocket"), "{}", error.message());
     }
 
     #[test]
     fn exporting_a_reserved_name_fails_rather_than_silently_dropping_it() {
-        assert!(
-            add_module(HostModule::new("console").function("log", |_| Ok(HostValue::Null)))
-                .is_err()
-        );
-        assert!(
-            modules().is_empty(),
-            "the refused module must not be installed"
-        );
+        assert!(add_module(HostModule::new("console").function("log", |_| Ok(HostValue::Null))).is_err());
+        assert!(modules().is_empty(), "the refused module must not be installed");
     }
 
     #[test]
@@ -1201,9 +1072,7 @@ mod tests {
                  export function quotes(): Quote[];\n\
                  export function watch(symbol: string): boolean;\n",
             );
-        module
-            .validate()
-            .expect("a face that names exactly the registered functions is valid");
+        module.validate().expect("a face that names exactly the registered functions is valid");
     }
 
     /// The drift this check exists for: the host renamed a function and the
@@ -1215,33 +1084,19 @@ mod tests {
             .declarations("export function prices(): unknown[];\n")
             .validate()
             .unwrap_err();
-        assert!(
-            error
-                .message()
-                .contains("registered but not declared: quotes"),
-            "{}",
-            error.message()
-        );
-        assert!(
-            error
-                .message()
-                .contains("declared but not registered: prices"),
-            "{}",
-            error.message()
-        );
+        assert!(error.message().contains("registered but not declared: quotes"), "{}", error.message());
+        assert!(error.message().contains("declared but not registered: prices"), "{}", error.message());
     }
 
     /// A helper type is not an export, and must not be read as a missing one.
     #[test]
     fn only_exported_functions_are_read_as_exports() {
-        let module = HostModule::new("market")
-            .function("quotes", |_| Ok(HostValue::Null))
-            .declarations(
-                "// export function commented(): void;\n\
+        let module = HostModule::new("market").function("quotes", |_| Ok(HostValue::Null)).declarations(
+            "// export function commented(): void;\n\
                  export interface Quote { symbol: string }\n\
                  type Row = Quote;\n\
                  export function quotes(): Quote[];\n",
-            );
+        );
         assert!(module.validate().is_ok(), "{:?}", module.validate());
     }
 
@@ -1251,21 +1106,14 @@ mod tests {
         modules.insert(HostModule::new("workspace").function("first", |_| Ok(HostValue::Null)));
         modules.insert(HostModule::new("workspace").function("second", |_| Ok(HostValue::Null)));
 
-        assert_eq!(
-            modules.get("workspace").unwrap().function_names(),
-            vec!["second"]
-        );
+        assert_eq!(modules.get("workspace").unwrap().function_names(), vec!["second"]);
     }
 
     #[test]
     fn the_installed_registry_is_what_dispatch_calls() {
-        add_module(HostModule::new("editor").function("line_count", |_| Ok(HostValue::from(12))))
-            .unwrap();
+        add_module(HostModule::new("editor").function("line_count", |_| Ok(HostValue::from(12)))).unwrap();
 
-        assert_eq!(
-            dispatch("editor", "line_count", &HostArguments::default()).unwrap(),
-            HostValue::Number(12.)
-        );
+        assert_eq!(dispatch("editor", "line_count", &HostArguments::default()).unwrap(), HostValue::Number(12.));
 
         clear_modules();
         assert!(
@@ -1279,27 +1127,16 @@ mod tests {
     fn a_host_function_cannot_reach_a_second_one() {
         add_module(
             HostModule::new("loop")
-                .function("outer", |_| {
-                    dispatch("loop", "inner", &HostArguments::default())
-                })
+                .function("outer", |_| dispatch("loop", "inner", &HostArguments::default()))
                 .function("inner", |_| Ok(HostValue::Null)),
         )
         .unwrap();
 
         let error = dispatch("loop", "outer", &HostArguments::default()).unwrap_err();
-        assert!(
-            error
-                .message()
-                .contains("may not call back into the script engine"),
-            "{}",
-            error.message()
-        );
+        assert!(error.message().contains("may not call back into the script engine"), "{}", error.message());
 
         // The guard is released even after a refusal, so the next call works.
-        assert_eq!(
-            dispatch("loop", "inner", &HostArguments::default()).unwrap(),
-            HostValue::Null
-        );
+        assert_eq!(dispatch("loop", "inner", &HostArguments::default()).unwrap(), HostValue::Null);
 
         clear_modules();
     }

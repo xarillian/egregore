@@ -21,17 +21,11 @@ pub(super) struct SourceFiles {
 
 impl SourceFiles {
     pub(super) fn record(&self, path: &Path) {
-        self.files
-            .borrow_mut()
-            .entry(path.to_path_buf())
-            .or_insert_with(|| stamp(path));
+        self.files.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| stamp(path));
     }
 
     pub(super) fn current(&self) -> bool {
-        self.files
-            .borrow()
-            .iter()
-            .all(|(path, previous)| stamp(path) == *previous)
+        self.files.borrow().iter().all(|(path, previous)| stamp(path) == *previous)
     }
 }
 
@@ -45,10 +39,7 @@ pub(super) fn fingerprint(
     field(&mut hash, root.as_os_str().as_encoded_bytes());
     field(&mut hash, entry.as_bytes());
     field(&mut hash, host_modules::link_key().as_bytes());
-    field(
-        &mut hash,
-        format!("{:?}", scope::policy().capabilities()).as_bytes(),
-    );
+    field(&mut hash, format!("{:?}", scope::policy().capabilities()).as_bytes());
     if let Some(revision) = revision {
         hash.update([1]);
         hash.update(revision.to_le_bytes());
@@ -79,10 +70,7 @@ mod tests {
             let scratch = std::path::PathBuf::from("/var/tmp");
             #[cfg(not(target_os = "linux"))]
             let scratch = std::env::temp_dir();
-            let directory = tempfile::Builder::new()
-                .prefix("shell-code-cache-")
-                .tempdir_in(scratch)
-                .unwrap();
+            let directory = tempfile::Builder::new().prefix("shell-code-cache-").tempdir_in(scratch).unwrap();
             Self { path: directory.path().to_path_buf(), _directory: directory }
         }
         fn write(&self, name: &str, source: impl AsRef<[u8]>) {
@@ -94,9 +82,7 @@ mod tests {
 
     fn value(runtime: &Rc<ShellRuntime>, tree: &Tree) -> String {
         let class = runtime.load_app(&tree.path, "main.js").unwrap();
-        runtime
-            .with_js(|ctx| class.value.clone().restore(ctx)?.get("value"))
-            .unwrap()
+        runtime.with_js(|ctx| class.value.clone().restore(ctx)?.get("value")).unwrap()
     }
 
     #[test]
@@ -109,20 +95,11 @@ mod tests {
                 }
                 let tree = Tree::new();
                 tree.write("main.js", format!("import {{value}} from './{directory}/part.js'; export default class {{ static value = value; }}"));
-                tree.write(
-                    &format!("{directory}/part.js"),
-                    "export const value = 'one';",
-                );
+                tree.write(&format!("{directory}/part.js"), "export const value = 'one';");
                 assert_eq!(value(&runtime, &tree), "one");
-                tree.write(
-                    &format!("{directory}/part.js"),
-                    "export const value = 'second';",
-                );
+                tree.write(&format!("{directory}/part.js"), "export const value = 'second';");
                 assert_eq!(value(&runtime, &tree), "second");
-                tree.write(
-                    "main.js",
-                    "export default class { static value = 'new entry'; }",
-                );
+                tree.write("main.js", "export default class { static value = 'new entry'; }");
                 assert_eq!(value(&runtime, &tree), "new entry");
             }
         }
@@ -163,28 +140,16 @@ mod tests {
         for oom in [false, true] {
             let runtime = ShellRuntime::new_isolated().unwrap();
             let tree = Tree::new();
-            tree.write(
-                "main.js",
-                "for(let i=0;i<100000;i++) {} export default class { static value = 'ok'; }",
-            );
+            tree.write("main.js", "for(let i=0;i<100000;i++) {} export default class { static value = 'ok'; }");
             if oom {
                 runtime.js_runtime.set_memory_limit(1);
             } else {
-                runtime
-                    .js_runtime
-                    .set_interrupt_handler(Some(Box::new(|| true)));
+                runtime.js_runtime.set_interrupt_handler(Some(Box::new(|| true)));
             }
             assert!(runtime.load_app(&tree.path, "main.js").is_err());
-            assert!(
-                runtime.code_cache.borrow().is_empty(),
-                "transient failure must not be cached"
-            );
-            runtime
-                .js_runtime
-                .set_memory_limit(sandbox::memory_limit_bytes());
-            runtime
-                .js_runtime
-                .set_interrupt_handler(Some(Box::new(sandbox::interrupt_handler())));
+            assert!(runtime.code_cache.borrow().is_empty(), "transient failure must not be cached");
+            runtime.js_runtime.set_memory_limit(sandbox::memory_limit_bytes());
+            runtime.js_runtime.set_interrupt_handler(Some(Box::new(sandbox::interrupt_handler())));
             assert_eq!(value(&runtime, &tree), "ok");
         }
     }
@@ -197,8 +162,7 @@ mod tests {
             tree.write("main.js", "import './part.js'; export default class { static value = 'ok'; }");
             tree.write("part.js", [0xff, 0xfe]);
             if oversized {
-                std::fs::File::create(tree.path.join("part.js")).unwrap()
-                    .set_len(MAX_MODULE_BYTES + 1).unwrap();
+                std::fs::File::create(tree.path.join("part.js")).unwrap().set_len(MAX_MODULE_BYTES + 1).unwrap();
             }
             for _ in 0..20 {
                 assert!(runtime.load_app(&tree.path, "main.js").is_err());
@@ -230,7 +194,16 @@ mod tests {
     #[test]
     fn source_io_caches_only_known_deterministic_kinds() {
         use std::io::{Error, ErrorKind};
-        for kind in [ErrorKind::Interrupted, ErrorKind::WouldBlock, ErrorKind::TimedOut, ErrorKind::OutOfMemory, ErrorKind::ResourceBusy, ErrorKind::Other, ErrorKind::Unsupported, ErrorKind::UnexpectedEof] {
+        for kind in [
+            ErrorKind::Interrupted,
+            ErrorKind::WouldBlock,
+            ErrorKind::TimedOut,
+            ErrorKind::OutOfMemory,
+            ErrorKind::ResourceBusy,
+            ErrorKind::Other,
+            ErrorKind::Unsupported,
+            ErrorKind::UnexpectedEof,
+        ] {
             assert!(transient_source_io(&Error::from(kind)), "{kind:?}");
         }
         for kind in [ErrorKind::InvalidData, ErrorKind::PermissionDenied, ErrorKind::NotFound] {
@@ -305,10 +278,7 @@ fn stamp(path: &Path) -> [u8; 32] {
     match std::fs::metadata(path) {
         Ok(metadata) => {
             hash.update(metadata.len().to_le_bytes());
-            field(
-                &mut hash,
-                format!("{:?}", metadata.permissions()).as_bytes(),
-            );
+            field(&mut hash, format!("{:?}", metadata.permissions()).as_bytes());
             field(&mut hash, format!("{:?}", metadata.modified()).as_bytes());
         }
         Err(error) => field(&mut hash, format!("{:?}", error.kind()).as_bytes()),

@@ -6,24 +6,25 @@ mod bench;
 mod commands;
 mod control;
 mod core_bin;
+mod feedback;
 mod files;
 mod hc;
 mod keys;
 mod layout;
 mod layout_sync;
 mod links;
-mod model;
-mod mirror;
-mod mirror_sync;
-mod place;
-mod persist;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
-mod mods;
+mod mirror;
+mod mirror_sync;
 mod mod_files;
+mod model;
+mod mods;
+mod persist;
+mod place;
 mod process_cwd;
 mod programs;
 mod remote_shell;
@@ -33,7 +34,6 @@ mod sound;
 mod spawn;
 mod sprites;
 mod telemetry;
-mod feedback;
 mod terminal;
 mod update;
 mod update_notes;
@@ -92,12 +92,16 @@ fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
 }
 
 fn prepare_wsl_check() -> Result<(), String> {
-    if !cfg!(windows) || !settings::path().try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    if !cfg!(windows) || !settings::path().try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
     let Ok(choices) = settings::load_connection_choices() else { return Ok(()) };
     wsl::init(choices.wsl);
     if let Some(distro) = wsl::active() {
         // A check runs real mod operations. Never fall back to an unvalidated `hc`.
-        let bin = core_bin::find(choices.core.as_deref())?.ok_or_else(|| format!("No guest herdr-core found in WSL ({distro}); install it in Setup before checking mods."))?;
+        let bin = core_bin::find(choices.core.as_deref())?.ok_or_else(|| {
+            format!("No guest herdr-core found in WSL ({distro}); install it in Setup before checking mods.")
+        })?;
         core_bin::use_core(bin);
     }
     Ok(())
@@ -113,12 +117,16 @@ fn main() {
     }
     // `herdr-app check <mod>` / `herdr-app types <mod>`: gpui-shell's own checker, with Herdr's module installed.
     if matches!(args.get(1).map(String::as_str), Some("check" | "types")) {
-        if args[1] == "check" && let Err(error) = prepare_wsl_check() {
+        if args[1] == "check"
+            && let Err(error) = prepare_wsl_check()
+        {
             eprintln!("herdr-app check: {error}");
             std::process::exit(1);
         }
         mods::install_check_policy();
-        if args[1] == "check" && let Some(path) = link_check_path(&args[2..]) {
+        if args[1] == "check"
+            && let Some(path) = link_check_path(&args[2..])
+        {
             let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
             match mods::check_link_mod(dir) {
                 Ok(true) if dir.join("link.js").is_file() && !dir.join("main.js").is_file() => {
@@ -259,28 +267,30 @@ fn main() {
 
 /// The main window, on a connected core.
 pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) {
-            let (window_bounds, display_id) = place::initial(cx);
-            let options = WindowOptions {
-                window_bounds: Some(window_bounds),
-                display_id,
-                // macOS: always see-through, so a layout can draw its own title bar
-                // live; the app drags the window (window/titlebar.rs).
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Herdr".into()),
-                    // Windows: hidden for good (it can't change live); the app draws it.
-                    appears_transparent: cfg!(any(target_os = "macos", windows)),
-                    traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(7.0))),
-                }),
-                app_owns_titlebar_drag: cfg!(target_os = "macos"),
-                // Linux: open with the title bar the shipped layouts draw. Turning the
-                // system's off on the first render, while KWin maps the window, shrinks
-                // it to 20x20; turning it on later (a "system" layout) is fine.
-                window_decorations: Some(WindowDecorations::Client),
-                // Herdr Dev and other side-by-side builds get their own dock icon.
-                app_id: Some(std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into())),
-                ..Default::default()
-            };
-            cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
-                .expect("cannot open the Herdr window");
-            cx.activate(true);
+    let (window_bounds, display_id) = place::initial(cx);
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        display_id,
+        // macOS: always see-through, so a layout can draw its own title bar
+        // live; the app drags the window (window/titlebar.rs).
+        titlebar: Some(TitlebarOptions {
+            title: Some("Herdr".into()),
+            // Windows: hidden for good (it can't change live); the app draws it.
+            appears_transparent: cfg!(any(target_os = "macos", windows)),
+            traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(7.0))),
+        }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        // Linux: open with the title bar the shipped layouts draw. Turning the
+        // system's off on the first render, while KWin maps the window, shrinks
+        // it to 20x20; turning it on later (a "system" layout) is fine.
+        window_decorations: Some(WindowDecorations::Client),
+        // Herdr Dev and other side-by-side builds get their own dock icon.
+        app_id: Some(
+            std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into()),
+        ),
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
+        .expect("cannot open the Herdr window");
+    cx.activate(true);
 }

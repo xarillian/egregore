@@ -195,11 +195,7 @@ fn repeated_gpui_renders_do_not_re_enter_the_script(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(cx, TOGGLE);
 
     render_once(&mut context, &view);
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        1,
-        "the first render must build"
-    );
+    assert_eq!(runtime.metrics().read().script_renders(), 1, "the first render must build");
 
     for _ in 0..64 {
         render_once(&mut context, &view);
@@ -216,9 +212,7 @@ fn repeated_gpui_renders_do_not_re_enter_the_script(cx: &mut TestAppContext) {
 fn shell_root_reuses_a_clean_views_materialized_subtree(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(cx, TOGGLE);
     context.update(|window, cx| {
-        window.replace_root(cx, |window, cx| {
-            crate::root::ShellRoot::new(view.clone().into(), window, cx)
-        })
+        window.replace_root(cx, |window, cx| crate::root::ShellRoot::new(view.clone().into(), window, cx))
     });
 
     context.update(|window, cx| window.draw(cx).clear(cx));
@@ -258,9 +252,7 @@ fn shell_root_reuses_a_clean_views_materialized_subtree(cx: &mut TestAppContext)
 fn shell_fps_monitor_never_requests_a_frame(cx: &mut TestAppContext) {
     let (_runtime, mut context, view) = script_view(cx, FPS_MONITOR);
     context.update(|window, cx| {
-        window.replace_root(cx, |window, cx| {
-            crate::root::ShellRoot::new(view.clone().into(), window, cx)
-        })
+        window.replace_root(cx, |window, cx| crate::root::ShellRoot::new(view.clone().into(), window, cx))
     });
 
     context.update(|window, cx| window.draw(cx).clear(cx));
@@ -303,22 +295,13 @@ export default class Panel extends View {
     let before_frames = runtime.metrics().read();
     let mut native_frames = 0;
     for _ in 0..120 {
-        context
-            .executor()
-            .advance_clock(std::time::Duration::from_millis(2));
+        context.executor().advance_clock(std::time::Duration::from_millis(2));
         native_frames += context.update(|window, cx| window.simulate_next_frame(cx));
         render_once(&mut context, &view);
     }
-    assert!(
-        native_frames > 1,
-        "retargeting width must schedule native animation frames"
-    );
+    assert!(native_frames > 1, "retargeting width must schedule native animation frames");
     let after_frames = runtime.metrics().read();
-    assert_eq!(
-        after_frames.script_renders(),
-        2,
-        "120 native animation frames must not enter QuickJS"
-    );
+    assert_eq!(after_frames.script_renders(), 2, "120 native animation frames must not enter QuickJS");
     assert!(
         after_frames.materializations() >= before_frames.materializations() + 120,
         "animation frames must repeatedly materialize the retained snapshot"
@@ -354,10 +337,7 @@ export default class Indicator extends View {
     render_once(&mut context, &view);
 
     let pending = context.update(|window, cx| window.simulate_next_frame(cx));
-    assert_eq!(
-        pending, 1,
-        "retargeting left must schedule a native spring frame"
-    );
+    assert_eq!(pending, 1, "retargeting left must schedule a native spring frame");
     assert_eq!(runtime.metrics().read().script_renders(), 2);
 }
 
@@ -369,11 +349,7 @@ fn a_script_notify_causes_exactly_one_rebuild(cx: &mut TestAppContext) {
     assert_eq!(runtime.metrics().read().script_renders(), 1);
 
     render_once(&mut context, &view);
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        1,
-        "a clean frame must not rebuild"
-    );
+    assert_eq!(runtime.metrics().read().script_renders(), 1, "a clean frame must not rebuild");
 
     let callback = click_target(&mut context, &view);
     context.update(|window, cx| runtime.dispatch_change(callback, true, window, cx));
@@ -386,11 +362,7 @@ fn a_script_notify_causes_exactly_one_rebuild(cx: &mut TestAppContext) {
     );
 
     render_once(&mut context, &view);
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        2,
-        "and the frame after that must be clean again"
-    );
+    assert_eq!(runtime.metrics().read().script_renders(), 2, "and the frame after that must be clean again");
 }
 
 #[gpui::test]
@@ -398,9 +370,7 @@ fn notify_from_an_input_subscription_rebuilds_its_own_view(cx: &mut TestAppConte
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let view_type = runtime
-        .load_source("input-subscription.js", INPUT_SUBSCRIPTION)
-        .expect("load");
+    let view_type = runtime.load_source("input-subscription.js", INPUT_SUBSCRIPTION).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let view = context
@@ -408,16 +378,10 @@ fn notify_from_an_input_subscription_rebuilds_its_own_view(cx: &mut TestAppConte
         .expect("instantiate under the final ScriptView owner");
     render_once(&mut context, &view);
 
-    let input = runtime
-        .entities()
-        .first_input()
-        .expect("the script created an input state");
+    let input = runtime.entities().first_input().expect("the script created an input state");
     context.update(|_, cx| {
         input.update(cx, |_, cx| {
-            cx.emit(gpui_base::input::InputEvent::PressEnter {
-                secondary: false,
-                shift: false,
-            });
+            cx.emit(gpui_base::input::InputEvent::PressEnter { secondary: false, shift: false });
         });
     });
     context.run_until_parked();
@@ -472,20 +436,12 @@ fn a_bare_notify_repaints_without_running_the_script(cx: &mut TestAppContext) {
     // hover, an animation, a parent laying out again.
     view.update(&mut context, |_, cx| cx.notify());
     render_once(&mut context, &view);
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        1,
-        "a bare notify must not re-run the script"
-    );
+    assert_eq!(runtime.metrics().read().script_renders(), 1, "a bare notify must not re-run the script");
 
     // What a host does when it changed state the script reads.
     view.update(&mut context, |view, cx| view.refresh(cx));
     render_once(&mut context, &view);
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        2,
-        "refresh must re-run the script"
-    );
+    assert_eq!(runtime.metrics().read().script_renders(), 2, "refresh must re-run the script");
 }
 
 #[gpui::test]
@@ -511,9 +467,7 @@ fn a_handler_survives_the_frames_that_follow_its_render(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_cloned_snapshot_retires_its_callback_generation_only_after_the_last_clone(
-    cx: &mut TestAppContext,
-) {
+fn a_cloned_snapshot_retires_its_callback_generation_only_after_the_last_clone(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(cx, TOGGLE);
     render_once(&mut context, &view);
     let callback = click_target(&mut context, &view);
@@ -541,10 +495,7 @@ fn a_failed_render_still_draws_the_interface_under_it(cx: &mut TestAppContext) {
     render_once(&mut context, &view);
     render_once(&mut context, &view);
 
-    assert!(
-        snapshot_text(&mut context, &view).contains("good"),
-        "the kept snapshot must still be the one being drawn"
-    );
+    assert!(snapshot_text(&mut context, &view).contains("good"), "the kept snapshot must still be the one being drawn");
 }
 
 #[gpui::test]
@@ -659,11 +610,7 @@ fn a_palette_change_rebuilds_the_snapshot(cx: &mut TestAppContext) {
     });
     render_once(&mut context, &view);
 
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        2,
-        "a palette change must reach script views"
-    );
+    assert_eq!(runtime.metrics().read().script_renders(), 2, "a palette change must reach script views");
 }
 
 #[gpui::test]
@@ -692,11 +639,8 @@ fn an_appearance_only_change_rebuilds_the_snapshot(cx: &mut TestAppContext) {
 /// outside a paint would not be much of a test.
 fn render_once(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
     let view = view.clone();
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(400.), gpui::px(300.)),
-        move |_, _| view.into_any_element(),
-    );
+    context
+        .draw(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)), move |_, _| view.into_any_element());
 }
 
 /// The first `on_change` handler in the view's published snapshot.
@@ -710,40 +654,28 @@ fn click_target(context: &mut VisualTestContext, view: &Entity<ScriptView>) -> C
 }
 
 fn first_change_callback(snapshot: &RenderSnapshot) -> Option<CallbackId> {
-    (0..snapshot.len() as u32)
-        .filter_map(|id| snapshot.arena().node(id))
-        .flat_map(|node| node.ops())
-        .find_map(|op| match op {
+    (0..snapshot.len() as u32).filter_map(|id| snapshot.arena().node(id)).flat_map(|node| node.ops()).find_map(|op| {
+        match op {
             SpecOp::Callback("on_change", id) => Some(*id),
             _ => None,
-        })
+        }
+    })
 }
 
 /// Reads the published description without entering the VM — which is also what
 /// makes this safe to call between assertions about the render count.
 fn snapshot_text(context: &mut VisualTestContext, view: &Entity<ScriptView>) -> String {
-    context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    })
+    context.update(|_, cx| view.read(cx).snapshot().map(RenderSnapshot::debug_tree).unwrap_or_default())
 }
 
 /// Flips `FLAKY`'s `fail` field by rendering a replacement instance.
 ///
 /// The script has no host-reachable setter, so the flag is set the way a script
 /// would set it: through a fresh object whose `init` starts it true.
-fn set_flag(
-    context: &mut VisualTestContext,
-    view: &Entity<ScriptView>,
-    runtime: &std::rc::Rc<ShellRuntime>,
-) {
+fn set_flag(context: &mut VisualTestContext, view: &Entity<ScriptView>, runtime: &std::rc::Rc<ShellRuntime>) {
     let source = FLAKY.replace("this.fail = false", "this.fail = true");
     let view_type = runtime.load_source("flaky-failing", &source).expect("load");
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
     view.update(context, |view, _| view.replace_object(object));
 }
 
@@ -754,9 +686,7 @@ fn another_view(
 ) -> Entity<ScriptView> {
     let view_type = runtime.load_source("second", source).expect("load");
     context.update(|window, cx| {
-        let object = runtime
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
         cx.new(|_| ScriptView::new(runtime.clone(), object))
     })
 }
@@ -765,11 +695,7 @@ fn another_view(
 fn script_view(
     cx: &mut TestAppContext,
     source: &str,
-) -> (
-    std::rc::Rc<ShellRuntime>,
-    VisualTestContext,
-    Entity<ScriptView>,
-) {
+) -> (std::rc::Rc<ShellRuntime>, VisualTestContext, Entity<ScriptView>) {
     cx.update(|cx| crate::init(cx));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -780,9 +706,7 @@ fn script_view(
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let view = context.update(|window, cx| {
-        let object = runtime
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
         cx.new(|_| ScriptView::new(runtime.clone(), object))
     });
 
@@ -792,11 +716,7 @@ fn script_view(
 struct Empty;
 
 impl gpui::Render for Empty {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::div()
     }
 }

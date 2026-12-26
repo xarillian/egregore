@@ -15,17 +15,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
-    Refineable as _, StyleRefinement, Styled as _, div,
+    AnyElement, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Refineable as _,
+    StyleRefinement, Styled as _, div,
 };
 use gpui_base::input::{InputBase, Textarea};
 
 use crate::{
     engine::ShellRuntime,
     entities::EntityHandle,
-    materialize::{
-        Behavior, Children, StateStyles, warn_unhonoured_a11y, with_active_and_focus, with_hover,
-    },
+    materialize::{Behavior, Children, StateStyles, warn_unhonoured_a11y, with_active_and_focus, with_hover},
 };
 
 pub(in crate::materialize) fn textarea(
@@ -46,13 +44,12 @@ pub(in crate::materialize) fn textarea(
     };
 
     let focus_target = state.clone();
-    let mut frame = InputBase::new(("gpui-shell-textarea", handle))
-        .flex()
-        .items_start()
-        .w_full()
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+    let mut frame = InputBase::new(("gpui-shell-textarea", handle)).flex().items_start().w_full().on_mouse_down(
+        MouseButton::Left,
+        move |_, window, cx| {
             focus_target.update(cx, |state, cx| state.focus(window, cx));
-        });
+        },
+    );
 
     frame.style().refine(&refinement);
     frame.extend(children);
@@ -60,26 +57,15 @@ pub(in crate::materialize) fn textarea(
     let frame = with_active_and_focus(frame, &states);
     let callbacks = crate::InlineTokenCallbacks::new(
         &state,
-        behavior
-            .token
-            .map(|id| crate::ComponentElementCallback::from_runtime(runtime, id)),
-        behavior
-            .on_token_click
-            .map(|id| crate::ComponentCallback::from_runtime(runtime, id)),
+        behavior.token.map(|id| crate::ComponentElementCallback::from_runtime(runtime, id)),
+        behavior.on_token_click.map(|id| crate::ComponentCallback::from_runtime(runtime, id)),
     )
-    .with_hover(
-        &state,
-        behavior
-            .on_token_hover
-            .map(|id| crate::ComponentCallback::from_runtime(runtime, id)),
-    );
+    .with_hover(&state, behavior.on_token_hover.map(|id| crate::ComponentCallback::from_runtime(runtime, id)));
     let textarea = callbacks.apply_hover(
         callbacks.apply(
             Textarea::new(&state),
             |input, render| input.token(move |token, window, cx| render(token, window, cx)),
-            |input, listen| {
-                input.on_token_click(move |event, window, cx| listen(event, window, cx))
-            },
+            |input, listen| input.on_token_click(move |event, window, cx| listen(event, window, cx)),
         ),
         |input, listen| input.on_token_hover(move |event, window, cx| listen(event, window, cx)),
     );

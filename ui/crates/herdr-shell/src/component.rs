@@ -18,26 +18,17 @@ impl ComponentFactory {
     pub(crate) fn new(
         build: impl for<'a> Fn(ComponentArgs<'a>, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
-        Self {
-            build: Rc::new(build),
-        }
+        Self { build: Rc::new(build) }
     }
 
-    pub(crate) fn build(
-        &self,
-        args: ComponentArgs<'_>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    pub(crate) fn build(&self, args: ComponentArgs<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
         (self.build)(args, window, cx)
     }
 }
 
 impl fmt::Debug for ComponentFactory {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ComponentFactory")
-            .finish_non_exhaustive()
+        formatter.debug_struct("ComponentFactory").finish_non_exhaustive()
     }
 }
 

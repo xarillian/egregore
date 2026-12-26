@@ -48,21 +48,15 @@ fn connect<'js>(ctx: Ctx<'js>, host_name: String, port: u16) -> Result<Promise<'
     if !host::capabilities().may_reach(&normalized) {
         return Err(Exception::throw_type(
             &ctx,
-            &format!(
-                "network access to `{normalized}` is not granted; add it to capabilities.network.hosts"
-            ),
+            &format!("network access to `{normalized}` is not granted; add it to capabilities.network.hosts"),
         ));
     }
     scheduler::blocking(&ctx, "net.connect(host, port)", move || {
         let operation = format!("{host_name}:{port}");
         let (stream, _) = network_connect::connect_tcp(&host_name, port, TIMEOUT, &operation)?;
-        let stream = Async::new(stream)
-            .map_err(|error| format!("setting up socket I/O for {operation} failed: {error}"))?;
-        Ok(Socket {
-            stream,
-            read: Mutex::new(()),
-            write: Mutex::new(()),
-        })
+        let stream =
+            Async::new(stream).map_err(|error| format!("setting up socket I/O for {operation} failed: {error}"))?;
+        Ok(Socket { stream, read: Mutex::new(()), write: Mutex::new(()) })
     })
 }
 
@@ -130,30 +124,28 @@ impl<'js> IntoJs<'js> for Socket {
         let reader = connection.clone();
         socket.set(
             "read",
-            Func::from(
-                move |ctx: Ctx<'js>, size: Opt<usize>| -> Result<Promise<'js>> {
-                    let size = size.0.unwrap_or(64 * 1024);
-                    if size > IO_LIMIT {
-                        return Err(Exception::throw_range(
-                            &ctx,
-                            &format!("socket read exceeded the {IO_LIMIT} byte limit"),
-                        ));
+            Func::from(move |ctx: Ctx<'js>, size: Opt<usize>| -> Result<Promise<'js>> {
+                let size = size.0.unwrap_or(64 * 1024);
+                if size > IO_LIMIT {
+                    return Err(Exception::throw_range(
+                        &ctx,
+                        &format!("socket read exceeded the {IO_LIMIT} byte limit"),
+                    ));
+                }
+                let stream = reader.clone();
+                scheduler::awaiting(&ctx, "socket.read(size)", async move {
+                    let _read = stream.read.lock().await;
+                    let mut bytes = vec![0; size];
+                    let count = socket_io((&stream.stream).read(&mut bytes))
+                        .await
+                        .map_err(|error| format!("socket read failed: {error}"))?;
+                    if count == 0 {
+                        return Ok(ReadChunk(None));
                     }
-                    let stream = reader.clone();
-                    scheduler::awaiting(&ctx, "socket.read(size)", async move {
-                        let _read = stream.read.lock().await;
-                        let mut bytes = vec![0; size];
-                        let count = socket_io((&stream.stream).read(&mut bytes))
-                            .await
-                            .map_err(|error| format!("socket read failed: {error}"))?;
-                        if count == 0 {
-                            return Ok(ReadChunk(None));
-                        }
-                        bytes.truncate(count);
-                        Ok(ReadChunk(Some(bytes)))
-                    })
-                },
-            ),
+                    bytes.truncate(count);
+                    Ok(ReadChunk(Some(bytes)))
+                })
+            }),
         )?;
         socket.set(
             "close",

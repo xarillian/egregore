@@ -59,7 +59,10 @@ pub fn initial(cx: &App) -> (WindowBounds, Option<DisplayId>) {
     };
     let [x, y, w, h] = p.bounds;
     let (w, h) = (w.max(480.0), h.max(320.0));
-    let display = p.display.as_deref().and_then(|want| cx.displays().into_iter().find(|d| uuid(d.as_ref()).as_deref() == Some(want)));
+    let display = p
+        .display
+        .as_deref()
+        .and_then(|want| cx.displays().into_iter().find(|d| uuid(d.as_ref()).as_deref() == Some(want)));
     let at = point(px(x), px(y));
     let bounds = match &display {
         Some(d) if !cfg!(target_os = "linux") && d.bounds().contains(&at) => Bounds::new(at, size(px(w), px(h))),
@@ -85,7 +88,9 @@ fn note(window: &Window, cx: &App) -> Option<Place> {
         let mut n = n.borrow_mut();
         // Maximized on X11 reports the maximized size: keep the windowed one.
         let bounds = match (state, n.as_ref()) {
-            (State::Windowed, _) | (_, None) => [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)],
+            (State::Windowed, _) | (_, None) => {
+                [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)]
+            }
             (_, Some(prev)) => prev.bounds,
         };
         let place = Place { state, bounds, display };

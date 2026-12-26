@@ -37,14 +37,8 @@ pub(in crate::materialize) fn radio(
     warn_ignored_key(&behavior, "Radio");
     // `Radio::render` announces `Role::RadioButton` and mirrors `checked` into
     // `aria_selected`, so those two would be overwritten rather than honoured.
-    warn_unhonoured_a11y(
-        &behavior,
-        "Radio",
-        &["track_focus", "tab_index", "tab_stop"],
-    );
-    let mut radio = Radio::new(SharedString::from(id))
-        .checked(behavior.checked)
-        .disabled(behavior.disabled);
+    warn_unhonoured_a11y(&behavior, "Radio", &["track_focus", "tab_index", "tab_stop"]);
+    let mut radio = Radio::new(SharedString::from(id)).checked(behavior.checked).disabled(behavior.disabled);
 
     if let Some(focus) = tracked_focus(runtime, &behavior, "Radio") {
         radio = radio.track_focus(&focus);

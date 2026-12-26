@@ -12,7 +12,11 @@ fn resize_queues_a_report_only_when_the_program_requested_it() {
     vt.resize(30, 5, 9, 18);
     assert!(vt.take_replies().is_empty(), "a shell receives no resize input");
     vt.write(b"\x1b[?2048h");
-    assert_eq!(vt.take_replies(), b"\x1b[48;5;30;90;270t", "enabling reports current geometry before pixel mouse input");
+    assert_eq!(
+        vt.take_replies(),
+        b"\x1b[48;5;30;90;270t",
+        "enabling reports current geometry before pixel mouse input"
+    );
     vt.resize(40, 6, 9, 18);
     assert_eq!(vt.take_replies(), b"\x1b[48;6;40;108;360t");
     assert!(vt.take_replies().is_empty(), "the report is sent only once");
@@ -38,7 +42,8 @@ fn osc52_writes_are_decoded_and_bounded() {
     vt.write(b"\x1b]52;p;aGk=\x07");
     let expected = if cfg!(target_os = "linux") { Some("hi".into()) } else { None };
     assert_eq!(vt.take_clipboard(), [None, expected]);
-    for sequence in [b"\x1b]52;c;?\x07".as_slice(), b"\x1b]52;c;%%%\x07", b"\x1b]52;c;/w==\x07", b"\x1b]52;s;aGk=\x07"] {
+    for sequence in [b"\x1b]52;c;?\x07".as_slice(), b"\x1b]52;c;%%%\x07", b"\x1b]52;c;/w==\x07", b"\x1b]52;s;aGk=\x07"]
+    {
         vt.write(sequence);
         assert_eq!(vt.take_clipboard(), [None, None]);
         assert!(vt.take_replies().is_empty());

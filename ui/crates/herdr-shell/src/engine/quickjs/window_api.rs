@@ -28,17 +28,13 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     globals.set(
         "__window_rem_size",
         Func::from(|ctx: Ctx<'_>| -> JsResult<f32> {
-            read(&ctx, "window.rem_size()", |window| {
-                f32::from(window.rem_size())
-            })
+            read(&ctx, "window.rem_size()", |window| f32::from(window.rem_size()))
         }),
     )?;
     globals.set(
         "__window_line_height",
         Func::from(|ctx: Ctx<'_>| -> JsResult<f32> {
-            read(&ctx, "window.line_height()", |window| {
-                f32::from(window.line_height())
-            })
+            read(&ctx, "window.line_height()", |window| f32::from(window.line_height()))
         }),
     )?;
     globals.set("__window_viewport_size", Func::from(viewport_size))?;
@@ -47,9 +43,7 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     globals.set(
         "__window_appearance",
         Func::from(|ctx: Ctx<'_>| -> JsResult<String> {
-            read(&ctx, "window.appearance()", |window| {
-                appearance_name(window.appearance()).to_owned()
-            })
+            read(&ctx, "window.appearance()", |window| appearance_name(window.appearance()).to_owned())
         }),
     )?;
     // Three host functions rather than one answering three flags. An earlier
@@ -65,15 +59,11 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     )?;
     globals.set(
         "__window_is_fullscreen",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
-            read(&ctx, "window.is_fullscreen()", Window::is_fullscreen)
-        }),
+        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> { read(&ctx, "window.is_fullscreen()", Window::is_fullscreen) }),
     )?;
     globals.set(
         "__window_is_maximized",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
-            read(&ctx, "window.is_maximized()", Window::is_maximized)
-        }),
+        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> { read(&ctx, "window.is_maximized()", Window::is_maximized) }),
     )?;
 
     // The mutations. Refused from `render` for the reason `cx.notify()` is:
@@ -89,56 +79,42 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     )?;
     globals.set(
         "__window_refresh",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.refresh()", |window, _| window.refresh())
-        }),
+        Func::from(|ctx: Ctx<'_>| -> JsResult<()> { write(&ctx, "window.refresh()", |window, _| window.refresh()) }),
     )?;
     globals.set(
         "__window_focus_next",
         Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.focus_next()", |window, app| {
-                window.focus_next(app)
-            })
+            write(&ctx, "window.focus_next()", |window, app| window.focus_next(app))
         }),
     )?;
     globals.set(
         "__window_focus_prev",
         Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.focus_prev()", |window, app| {
-                window.focus_prev(app)
-            })
+            write(&ctx, "window.focus_prev()", |window, app| window.focus_prev(app))
         }),
     )?;
     globals.set(
         "__window_activate",
         Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.activate_window()", |window, _| {
-                window.activate_window()
-            })
+            write(&ctx, "window.activate_window()", |window, _| window.activate_window())
         }),
     )?;
     globals.set(
         "__window_minimize",
         Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.minimize_window()", |window, _| {
-                window.minimize_window()
-            })
+            write(&ctx, "window.minimize_window()", |window, _| window.minimize_window())
         }),
     )?;
     globals.set(
         "__window_zoom",
         Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.zoom_window()", |window, _| {
-                window.zoom_window()
-            })
+            write(&ctx, "window.zoom_window()", |window, _| window.zoom_window())
         }),
     )?;
     globals.set(
         "__window_toggle_fullscreen",
         Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.toggle_fullscreen()", |window, _| {
-                window.toggle_fullscreen()
-            })
+            write(&ctx, "window.toggle_fullscreen()", |window, _| window.toggle_fullscreen())
         }),
     )?;
 
@@ -195,22 +171,13 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
     let mut parsed = Vec::with_capacity(bindings.len());
     for (index, binding) in bindings.iter().enumerate() {
         let keystroke: String = binding.get("keystroke").map_err(|_| {
-            Exception::throw_type(
-                &ctx,
-                &format!("binding {index} needs a `keystroke`, such as \"cmd-s\""),
-            )
+            Exception::throw_type(&ctx, &format!("binding {index} needs a `keystroke`, such as \"cmd-s\""))
         })?;
         let action: String = binding.get("action").map_err(|_| {
-            Exception::throw_type(
-                &ctx,
-                &format!("binding {index} needs an `action`, such as \"save\""),
-            )
+            Exception::throw_type(&ctx, &format!("binding {index} needs an `action`, such as \"save\""))
         })?;
         if action.is_empty() {
-            return Err(Exception::throw_type(
-                &ctx,
-                &format!("binding {index} has an empty `action`"),
-            ));
+            return Err(Exception::throw_type(&ctx, &format!("binding {index} has an empty `action`")));
         }
         let context: Option<String> = binding.get("context").ok();
         // `KeyBinding::new` panics on a bad keystroke or a bad predicate, and a
@@ -225,10 +192,7 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
             })?;
         }
         if keystroke.split_whitespace().next().is_none() {
-            return Err(Exception::throw_type(
-                &ctx,
-                &format!("binding {index} has an empty `keystroke`"),
-            ));
+            return Err(Exception::throw_type(&ctx, &format!("binding {index} has an empty `keystroke`")));
         }
         if let Some(context) = context.as_deref() {
             gpui::KeyBindingContextPredicate::parse(context).map_err(|error| {
@@ -281,9 +245,7 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
 /// both the `Ctx` it takes and the `Object` it answers, and a closure cannot
 /// unify the two.
 fn viewport_size<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
-    let size = read(&ctx, "window.viewport_size()", |window| {
-        window.viewport_size()
-    })?;
+    let size = read(&ctx, "window.viewport_size()", |window| window.viewport_size())?;
     let object = Object::new(ctx)?;
     object.set("width", f32::from(size.width))?;
     object.set("height", f32::from(size.height))?;
@@ -301,9 +263,7 @@ fn bounds<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
 }
 
 fn mouse_position<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
-    let position = read(&ctx, "window.mouse_position()", |window| {
-        window.mouse_position()
-    })?;
+    let position = read(&ctx, "window.mouse_position()", |window| window.mouse_position())?;
     let object = Object::new(ctx)?;
     object.set("x", f32::from(position.x))?;
     object.set("y", f32::from(position.y))?;
@@ -355,10 +315,7 @@ fn write(ctx: &Ctx<'_>, api: &str, body: impl FnOnce(&mut Window, &mut gpui::App
     }
 
     scope::with_current(|window, app| body(window, app)).ok_or_else(|| {
-        Exception::throw_type(
-            ctx,
-            &format!("{api} needs a live host call; call it from an event handler or a task"),
-        )
+        Exception::throw_type(ctx, &format!("{api} needs a live host call; call it from an event handler or a task"))
     })
 }
 
@@ -378,9 +335,6 @@ mod tests {
              what the script draws on"
         );
         assert_eq!(super::appearance_name(WindowAppearance::Dark), "dark");
-        assert_eq!(
-            super::appearance_name(WindowAppearance::VibrantDark),
-            "dark"
-        );
+        assert_eq!(super::appearance_name(WindowAppearance::VibrantDark), "dark");
     }
 }

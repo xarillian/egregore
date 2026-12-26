@@ -63,7 +63,11 @@ fn pane_mut(n: &mut Node) -> Option<&mut PaneFrame> {
 impl PaneClick {
     fn of(n: &Node) -> Option<Self> {
         let p = pane(n)?;
-        Some(Self { header_height: p.header.as_ref().and_then(|h| h.height), border: p.border.clone(), focus: p.focus.clone() })
+        Some(Self {
+            header_height: p.header.as_ref().and_then(|h| h.height),
+            border: p.border.clone(),
+            focus: p.focus.clone(),
+        })
     }
 
     fn apply(&self, n: &mut Node) {
@@ -89,7 +93,12 @@ pub struct FloatState {
 
 impl NodeState {
     fn is_empty(&self) -> bool {
-        self.size.is_none() && self.hidden.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none()
+        self.size.is_none()
+            && self.hidden.is_none()
+            && self.active.is_none()
+            && self.background.is_none()
+            && self.font_size.is_none()
+            && self.pane.is_none()
     }
 }
 
@@ -239,7 +248,9 @@ impl State {
         let floats = |root: &Node| root.walk().into_iter().flat_map(|n| n.floating.clone()).collect::<Vec<_>>();
         let (of, nf) = (floats(old), floats(new));
         for (id, fs) in self.floats.iter_mut() {
-            let (Some(o), Some(n)) = (of.iter().find(|f| &f.id == id), nf.iter().find(|f| &f.id == id)) else { continue };
+            let (Some(o), Some(n)) = (of.iter().find(|f| &f.id == id), nf.iter().find(|f| &f.id == id)) else {
+                continue;
+            };
             if o.edge != n.edge {
                 fs.edge = None;
             }
@@ -342,7 +353,8 @@ mod tests {
         let mut shown = file.clone();
         state.apply(&mut shown);
         assert_eq!(shown, now);
-        shown.find_mut("main").unwrap().kind = Kind::Block { content: Content::Mod { name: "other".into(), props: Value::Null } };
+        shown.find_mut("main").unwrap().kind =
+            Kind::Block { content: Content::Mod { name: "other".into(), props: Value::Null } };
         assert_ne!(without_clicks(&file, &shown), file);
     }
 
@@ -416,5 +428,4 @@ mod tests {
             assert!(out.is_empty(), "{}: nodes without an id: {out:?}", path.display());
         }
     }
-
 }

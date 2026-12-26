@@ -121,19 +121,13 @@ mod tests {
         let names = role_names();
         assert!(names.len() > 150, "the role table looks truncated");
         for name in &names {
-            assert!(
-                role_from_name(name).is_some(),
-                "`{name}` is declared but does not parse"
-            );
+            assert!(role_from_name(name).is_some(), "`{name}` is declared but does not parse");
         }
     }
 
     #[test]
     fn names_are_the_snake_case_of_the_variant_they_mirror() {
-        assert_eq!(
-            role_from_name("list_box_option"),
-            Some(gpui::Role::ListBoxOption)
-        );
+        assert_eq!(role_from_name("list_box_option"), Some(gpui::Role::ListBoxOption));
         assert_eq!(role_from_name("combo_box"), Some(gpui::Role::ComboBox));
         assert_eq!(role_from_name("check_box"), Some(gpui::Role::CheckBox));
         assert!(role_names().contains(&"list_box_option".to_owned()));

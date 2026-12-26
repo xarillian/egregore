@@ -25,10 +25,8 @@ impl<'a> TabFrame<'a> {
 
     pub(super) fn new(style: &'a PaneFrame, panes: usize, shown: &Node) -> Option<Self> {
         let split = panes > 1;
-        (style.lone || split).then_some(Self {
-            style,
-            show_focus: style.focus_lone.unwrap_or(true) || (split && !shown.is_pane()),
-        })
+        (style.lone || split)
+            .then_some(Self { style, show_focus: style.focus_lone.unwrap_or(true) || (split && !shown.is_pane()) })
     }
 
     pub(super) fn border(self, focused: bool) -> Option<&'a Line> {
@@ -98,9 +96,13 @@ fn shares(children: &[&Node], available: f32, zoom: f32) -> Vec<f32> {
             violations.push((i, sizes[i] - share));
         }
         let total_violation = violations.iter().map(|(_, violation)| violation).sum::<f32>();
-        if total_violation == 0.0 { break; }
+        if total_violation == 0.0 {
+            break;
+        }
         for (i, violation) in violations {
-            if (total_violation > 0.0 && violation <= 0.0) || (total_violation < 0.0 && violation >= 0.0) { continue; }
+            if (total_violation > 0.0 && violation <= 0.0) || (total_violation < 0.0 && violation >= 0.0) {
+                continue;
+            }
             left -= sizes[i];
             pending.retain(|&j| j != i);
         }
@@ -108,8 +110,17 @@ fn shares(children: &[&Node], available: f32, zoom: f32) -> Vec<f32> {
     sizes
 }
 
-fn block_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&PaneFrame>, focused: &HashSet<String>, zoom: f32) -> Option<Bounds<Pixels>> {
-    if n.hidden { return None; }
+fn block_bounds(
+    n: &Node,
+    bounds: Bounds<Pixels>,
+    target: &str,
+    frame: Option<&PaneFrame>,
+    focused: &HashSet<String>,
+    zoom: f32,
+) -> Option<Bounds<Pixels>> {
+    if n.hidden {
+        return None;
+    }
     let border = node_border(n, focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
     let mut origin = bounds.origin + point(px(border), px(border));
     let size = inset(bounds.size, 2.0 * border, 2.0 * border);
@@ -124,24 +135,40 @@ fn block_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&P
             let row = n.axis() == Some(Axis::Row);
             let children: Vec<_> = children.iter().filter(|n| !n.hidden).collect();
             let separator = separator_width(n, gap(n, frame)) * zoom;
-            let available = f32::from(if row { size.width } else { size.height }) - separator * children.len().saturating_sub(1) as f32;
+            let available = f32::from(if row { size.width } else { size.height })
+                - separator * children.len().saturating_sub(1) as f32;
             for (child, span) in children.iter().zip(shares(&children, available, zoom)) {
                 let size = if row { gpui::size(px(span), size.height) } else { gpui::size(size.width, px(span)) };
-                if let Some(bounds) = block_bounds(child, Bounds::new(origin, size), target, frame, focused, zoom) { return Some(bounds); }
-                if row { origin.x += px(span + separator); } else { origin.y += px(span + separator); }
+                if let Some(bounds) = block_bounds(child, Bounds::new(origin, size), target, frame, focused, zoom) {
+                    return Some(bounds);
+                }
+                if row {
+                    origin.x += px(span + separator);
+                } else {
+                    origin.y += px(span + separator);
+                }
             }
             None
         }
         Kind::Stack { header, .. } => {
             let height = header.as_ref().map_or(0.0, header_height) * zoom;
-            if header.as_ref().is_some_and(|h| !h.bottom()) { origin.y += px(height); }
+            if header.as_ref().is_some_and(|h| !h.bottom()) {
+                origin.y += px(height);
+            }
             block_bounds(n.active_child()?, Bounds::new(origin, inset(size, 0.0, height)), target, frame, focused, zoom)
         }
         _ => None,
     }
 }
 
-fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<TabFrame<'_>>, focused: &HashSet<String>, zoom: f32) -> Option<Size<Pixels>> {
+fn pane_size(
+    n: &Node,
+    size: Size<Pixels>,
+    target: &str,
+    frame: Option<TabFrame<'_>>,
+    focused: &HashSet<String>,
+    zoom: f32,
+) -> Option<Size<Pixels>> {
     let bounds = block_bounds(n, Bounds::new(Point::default(), size), target, frame.map(|f| f.style), focused, zoom)?;
     let n = n.find(target)?;
     let (y, x) = padding(n);
@@ -170,7 +197,8 @@ mod tests {
             "focus_lone": false,
             "focus": { "width": 3, "color": "accent" },
             "header": { "height": 10, "content": { "mod": "pane" } }
-        })).unwrap();
+        }))
+        .unwrap();
         let tab = Tab::new("tab", "", "a", "t1");
         let size = gpui::size(px(100.), px(80.));
         let focused = HashSet::from(["a".into()]);
@@ -196,7 +224,8 @@ mod tests {
         let mut style: PaneFrame = serde_json::from_value(json!({
             "focus_lone": false,
             "focus": { "width": 3, "color": "accent" }
-        })).unwrap();
+        }))
+        .unwrap();
         let mut tab = Tab::new("tab", "", "a", "t1");
         let other = Node::block("b", Content::Terminal { terminal: "t2".into() });
         assert!(tab.root.split("a", Axis::Row, other, "row".into()));
@@ -247,7 +276,14 @@ impl AppWindow {
     }
 
     /// `shown`: the tree on screen; `panes`: how many the tab has (its frame needs more than one, or `lone`).
-    fn displayed_size(&self, shown: &Node, panes: usize, pane: &str, focused: &HashSet<String>, window: &Window) -> Option<(u16, u16)> {
+    fn displayed_size(
+        &self,
+        shown: &Node,
+        panes: usize,
+        pane: &str,
+        focused: &HashSet<String>,
+        window: &Window,
+    ) -> Option<(u16, u16)> {
         let (context, area) = self.context_area()?;
         let frame = match context.content() {
             Some(Content::Context { pane: Some(frame), .. }) => TabFrame::new(frame, panes, shown),
@@ -274,14 +310,22 @@ impl AppWindow {
         let bounds = Bounds::new(origin, inset(area, 2.0 * x * zoom, 2.0 * y * zoom));
         let focused = tab.root.path_to(from)?.into_iter().collect();
         let geometry = |id: &str| block_bounds(&tab.root, bounds, id, frame, &focused, zoom);
-        let candidates = tab.root.visible_blocks().into_iter().filter(|n| n.is_pane() && n.id != from)
+        let candidates = tab
+            .root
+            .visible_blocks()
+            .into_iter()
+            .filter(|n| n.is_pane() && n.id != from)
             .filter_map(|n| Some((n.id.clone(), geometry(&n.id)?)));
         nearest(geometry(from)?, dir, candidates, &self.pane_history)
     }
 
     /// The block tabs show in, and the area it was last drawn with.
     fn context_area(&self) -> Option<(&Node, Size<Pixels>)> {
-        let context = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))?;
+        let context = self
+            .shown_chrome()
+            .visible_blocks()
+            .into_iter()
+            .find(|n| matches!(n.content(), Some(Content::Context { .. })))?;
         let size = self.bounds.borrow().get(&context.id)?.size;
         (size.width > px(0.0) && size.height > px(0.0)).then_some((context, size))
     }

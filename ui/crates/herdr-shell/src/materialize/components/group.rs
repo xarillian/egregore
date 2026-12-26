@@ -23,8 +23,7 @@ use gpui::{AnyElement, SharedString, StyleRefinement};
 use gpui_base::{RadioGroup, ToggleGroup};
 
 use crate::materialize::{
-    Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y,
-    with_active_and_focus, with_hover,
+    Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus, with_hover,
 };
 
 /// A set of radios. Its identity comes from `new(id)`, so `id()` is ignored.

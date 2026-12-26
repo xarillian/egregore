@@ -8,7 +8,9 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &Settings, _| crate::mods::request(crate::mods::Request::Run { name: "app.settings".into(), args: serde_json::Value::Null }));
+    cx.on_action(|_: &Settings, _| {
+        crate::mods::request(crate::mods::Request::Run { name: "app.settings".into(), args: serde_json::Value::Null })
+    });
     refresh_menus(cx);
 }
 
@@ -183,7 +185,10 @@ mod tests {
         let items = all(&menus);
         let key = |title: &str| {
             let (_, action) = items.iter().find(|(t, _)| t == title).unwrap();
-            keymap.bindings_for_action(action.as_ref()).next().map(|b| b.keystrokes()[0].unparse(gpui::OperatingSystem::Mac))
+            keymap
+                .bindings_for_action(action.as_ref())
+                .next()
+                .map(|b| b.keystrokes()[0].unparse(gpui::OperatingSystem::Mac))
         };
         assert_eq!(key("New Tab").as_deref(), Some("cmd-t"));
         assert_eq!(key("Split Right").as_deref(), Some("cmd-d"));
@@ -196,11 +201,19 @@ mod tests {
 
     #[gpui::test]
     fn clipboard_items_show_personal_keys(cx: &mut gpui::TestAppContext) {
-        let keymap = Keymap::new(cx.read(|cx| crate::keys::parse(r#"{"global":{"cmd-alt-c":"terminal.copy","cmd-alt-v":"terminal.paste"}}"#, cx)).unwrap());
+        let keymap = Keymap::new(
+            cx.read(|cx| {
+                crate::keys::parse(r#"{"global":{"cmd-alt-c":"terminal.copy","cmd-alt-v":"terminal.paste"}}"#, cx)
+            })
+            .unwrap(),
+        );
         let items = all(&menus(&[], None));
         for (title, shortcut) in [("Copy", "cmd-alt-c"), ("Paste", "cmd-alt-v")] {
             let (_, action) = items.iter().find(|(name, _)| name == title).unwrap();
-            assert_eq!(keymap.bindings_for_action(action.as_ref()).next().unwrap().keystrokes()[0], gpui::KeyBinding::new(shortcut, gpui::NoAction, None).keystrokes()[0]);
+            assert_eq!(
+                keymap.bindings_for_action(action.as_ref()).next().unwrap().keystrokes()[0],
+                gpui::KeyBinding::new(shortcut, gpui::NoAction, None).keystrokes()[0]
+            );
         }
     }
 

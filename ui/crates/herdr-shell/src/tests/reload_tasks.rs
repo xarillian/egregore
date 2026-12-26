@@ -57,8 +57,7 @@ impl App {
         std::fs::write(self.directory.join("main.js"), source).expect("source");
         self.revision.set(self.revision.get() + 1);
         let (runtime, directory) = (self.runtime.clone(), self.directory.clone());
-        self.context
-            .update(|window, cx| crate::watch::reload(&runtime, view, &directory, "main.js", window, cx))
+        self.context.update(|window, cx| crate::watch::reload(&runtime, view, &directory, "main.js", window, cx))
     }
 
     fn settle(&mut self) {
@@ -68,14 +67,10 @@ impl App {
 
     fn text(&mut self, view: &Entity<ScriptView>) -> String {
         let drawn = view.clone();
-        self.context.draw(
-            gpui::Point::default(),
-            gpui::size(gpui::px(400.), gpui::px(300.)),
-            move |_, _| drawn.into_any_element(),
-        );
-        self.context.update(|_, cx| {
-            view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default()
-        })
+        self.context.draw(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)), move |_, _| {
+            drawn.into_any_element()
+        });
+        self.context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
     }
 
     fn dirty(&mut self, view: &Entity<ScriptView>) -> bool {

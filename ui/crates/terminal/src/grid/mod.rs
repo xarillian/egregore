@@ -148,9 +148,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     pub fn scroll_display(&mut self, scroll: Scroll) {
         self.display_offset = match scroll {
-            Scroll::Delta(count) => {
-                min(max((self.display_offset as i32) + count, 0) as usize, self.history_size())
-            },
+            Scroll::Delta(count) => min(max((self.display_offset as i32) + count, 0) as usize, self.history_size()),
             Scroll::Top => self.history_size(),
             Scroll::Bottom => 0,
         };
@@ -551,7 +549,7 @@ impl<'a, T> Iterator for GridIterator<'a, T> {
             Point { column, .. } if column >= self.grid.last_column() => {
                 self.point.column = Column(0);
                 self.point.line += 1;
-            },
+            }
             _ => self.point.column += Column(1),
         }
 
@@ -596,7 +594,7 @@ impl<T> BidirectionalIterator for GridIterator<'_, T> {
             Point { column: Column(0), .. } => {
                 self.point.column = last_column;
                 self.point.line -= 1;
-            },
+            }
             _ => self.point.column -= Column(1),
         }
 

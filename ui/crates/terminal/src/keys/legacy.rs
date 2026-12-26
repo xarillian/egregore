@@ -75,7 +75,13 @@ fn function_key(key: Key, mods: Mods, modes: LegacyModes) -> Option<String> {
         Key::Function(1) => keypad('P'),
         Key::Function(2) => keypad('Q'),
         // The modified form of F3 is taken: `CSI 1;2R` is also a cursor position report.
-        Key::Function(3) => if plain { "\x1bOR".to_owned() } else { number(13) },
+        Key::Function(3) => {
+            if plain {
+                "\x1bOR".to_owned()
+            } else {
+                number(13)
+            }
+        }
         Key::Function(4) => keypad('S'),
         Key::Function(5) => number(15),
         Key::Function(n @ 6..=10) => number(n + 11),

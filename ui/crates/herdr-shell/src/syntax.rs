@@ -2,9 +2,7 @@
 use std::{collections::HashMap, ops::Range, sync::LazyLock};
 
 use gpui::{Context, HighlightStyle, SharedString, Window};
-use gpui_base::input::{
-    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
-};
+use gpui_base::input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope};
 use syntect::{
     parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
@@ -47,10 +45,7 @@ impl SyntectHighlighter {
         }
 
         let name = scopes.scopes.iter().rev().find_map(|scope| {
-            *self
-                .semantic_names
-                .entry(*scope)
-                .or_insert_with(|| semantic_name(*scope, self.syntax.name == "Markdown"))
+            *self.semantic_names.entry(*scope).or_insert_with(|| semantic_name(*scope, self.syntax.name == "Markdown"))
         });
         if let Some(name) = name {
             self.highlights.push((range, name));
@@ -79,9 +74,7 @@ impl SyntectHighlighter {
 }
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
-    SYNTAX_SET
-        .find_syntax_by_token(language)
-        .or_else(|| SYNTAX_SET.find_syntax_by_extension(language))
+    SYNTAX_SET.find_syntax_by_token(language).or_else(|| SYNTAX_SET.find_syntax_by_extension(language))
 }
 
 impl InputHighlighter for SyntectHighlighter {
@@ -101,11 +94,7 @@ impl InputHighlighter for SyntectHighlighter {
         // Read the rope once and reuse that string for folding too.
         let text = text.to_string();
         self.reparse(&text);
-        self.fold_ranges = if folding {
-            brace_fold_ranges(&text)
-        } else {
-            Vec::new()
-        };
+        self.fold_ranges = if folding { brace_fold_ranges(&text) } else { Vec::new() };
     }
 
     fn styles(
@@ -206,34 +195,15 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
 /// marker and URL: the list item's own text stays plain.
 fn markup_name(scope: &str) -> Option<&'static str> {
     const NAMES: &[(&[&str], &str)] = &[
-        (
-            &["markup.heading", "punctuation.definition.heading"],
-            "heading",
-        ),
+        (&["markup.heading", "punctuation.definition.heading"], "heading"),
         (&["markup.bold", "punctuation.definition.bold"], "strong"),
-        (
-            &["markup.italic", "punctuation.definition.italic"],
-            "emphasis",
-        ),
+        (&["markup.italic", "punctuation.definition.italic"], "emphasis"),
         (&["markup.raw", "punctuation.definition.raw"], "code"),
-        (
-            &["markup.quote", "punctuation.definition.blockquote"],
-            "quote",
-        ),
-        (
-            &[
-                "markup.list.numbered.bullet",
-                "markup.list.unnumbered.bullet",
-                "punctuation.definition.list_item",
-            ],
-            "list",
-        ),
+        (&["markup.quote", "punctuation.definition.blockquote"], "quote"),
+        (&["markup.list.numbered.bullet", "markup.list.unnumbered.bullet", "punctuation.definition.list_item"], "list"),
         (&["markup.underline.link"], "link"),
     ];
-    NAMES
-        .iter()
-        .find(|(prefixes, _)| prefixes.iter().any(|prefix| scope.starts_with(prefix)))
-        .map(|(_, name)| *name)
+    NAMES.iter().find(|(prefixes, _)| prefixes.iter().any(|prefix| scope.starts_with(prefix))).map(|(_, name)| *name)
 }
 
 /// HERDR: a Markdown name a mod gave no color takes the color of a code name,
@@ -326,11 +296,7 @@ mod tests {
 
     #[test]
     fn resolved_styles_cover_the_requested_range_without_gaps() {
-        let runs = resolve_styles(
-            &[(2..4, "keyword"), (6..8, "string")],
-            &(0..10),
-            &SyntaxStyles::default(),
-        );
+        let runs = resolve_styles(&[(2..4, "keyword"), (6..8, "string")], &(0..10), &SyntaxStyles::default());
         let ranges: Vec<_> = runs.into_iter().map(|(range, _)| range).collect();
         assert_eq!(ranges, vec![0..2, 2..4, 4..6, 6..8, 8..10]);
     }
@@ -359,8 +325,7 @@ mod tests {
 
     #[test]
     fn markdown_shows_its_structure() {
-        let text =
-            "# Title\n\n- item with `code` and **bold** and *it*\n\n> quote\n\n[x](http://x)\n";
+        let text = "# Title\n\n- item with `code` and **bold** and *it*\n\n> quote\n\n[x](http://x)\n";
         let names = highlight_names("markdown", text);
         assert_eq!(highlight_names("md", text), names);
         for expected in [
@@ -384,12 +349,7 @@ mod tests {
     fn restructuredtext_keeps_its_existing_syntax() {
         let names = highlight_names("rst", "**strong** and *emphasis* and ``literal``.\n");
         assert!(names.contains(&("**", "punctuation")), "{names:?}");
-        assert!(
-            !names
-                .iter()
-                .any(|(text, _)| matches!(*text, "strong" | "emphasis" | "literal")),
-            "{names:?}"
-        );
+        assert!(!names.iter().any(|(text, _)| matches!(*text, "strong" | "emphasis" | "literal")), "{names:?}");
     }
 
     #[test]
@@ -400,16 +360,10 @@ mod tests {
         let style = styles.style("heading").unwrap();
         assert_eq!(style.color, Some(keyword));
         assert_eq!(style.font_weight, Some(gpui::FontWeight::BOLD));
-        assert_eq!(
-            styles.style("emphasis").unwrap().font_style,
-            Some(gpui::FontStyle::Italic)
-        );
+        assert_eq!(styles.style("emphasis").unwrap().font_style, Some(gpui::FontStyle::Italic));
         assert!(styles.style("code").unwrap().color.is_some());
 
-        let styles = SyntaxStyles(HashMap::from([
-            ("keyword".into(), keyword),
-            ("heading".into(), heading),
-        ]));
+        let styles = SyntaxStyles(HashMap::from([("keyword".into(), keyword), ("heading".into(), heading)]));
         assert_eq!(styles.style("heading").unwrap().color, Some(heading));
     }
 }

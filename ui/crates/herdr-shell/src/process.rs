@@ -43,22 +43,14 @@ pub(crate) struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            timeout: Duration::from_secs(30),
-            stdout: 8 * 1024 * 1024,
-            stderr: 8 * 1024 * 1024,
-        }
+        Self { timeout: Duration::from_secs(30), stdout: 8 * 1024 * 1024, stderr: 8 * 1024 * 1024 }
     }
 }
 
 #[cfg(test)]
 impl Limits {
     fn for_test(timeout: Duration, output: usize) -> Self {
-        Self {
-            timeout,
-            stdout: output,
-            stderr: output,
-        }
+        Self { timeout, stdout: output, stderr: output }
     }
 }
 
@@ -88,15 +80,11 @@ pub(crate) fn run_bounded(
         .stderr(Stdio::piped());
     configure_process_tree(&mut command_builder);
     let mut process_tree = ProcessTree::new()?;
-    let mut child = command_builder
-        .spawn()
-        .map_err(|error| format!("running `{command}` failed: {error}"))?;
+    let mut child = command_builder.spawn().map_err(|error| format!("running `{command}` failed: {error}"))?;
     if let Err(error) = process_tree.attach(&child) {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!(
-            "isolating `{command}` process tree failed: {error}"
-        ));
+        return Err(format!("isolating `{command}` process tree failed: {error}"));
     }
 
     let stdout = child.stdout.take().expect("piped stdout");
@@ -169,9 +157,8 @@ fn resolve_executable(command: &str, path: Option<&OsStr>) -> Result<PathBuf, St
     if command_path.components().count() > 1 {
         return Ok(command_path.to_path_buf());
     }
-    let path = path.ok_or_else(|| {
-        format!("running `{command}` failed: the host PATH environment variable is not set")
-    })?;
+    let path =
+        path.ok_or_else(|| format!("running `{command}` failed: the host PATH environment variable is not set"))?;
     for directory in std::env::split_paths(path) {
         let candidate = directory.join(command);
         if executable_file(&candidate) {
@@ -187,16 +174,13 @@ fn resolve_executable(command: &str, path: Option<&OsStr>) -> Result<PathBuf, St
             }
         }
     }
-    Err(format!(
-        "running `{command}` failed: executable was not found on the host PATH"
-    ))
+    Err(format!("running `{command}` failed: executable was not found on the host PATH"))
 }
 
 #[cfg(unix)]
 fn executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
-    path.metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
@@ -303,9 +287,8 @@ impl ProcessTree {
     fn new() -> Result<Self, String> {
         use windows::{
             Win32::System::JobObjects::{
-                CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject,
+                CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectExtendedLimitInformation, SetInformationJobObject,
             },
             core::PCWSTR,
         };
@@ -360,8 +343,7 @@ fn resume_suspended_process(process_id: u32) -> Result<(), String> {
         Foundation::CloseHandle,
         System::{
             Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
-                Thread32Next,
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
             },
             Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
@@ -370,10 +352,7 @@ fn resume_suspended_process(process_id: u32) -> Result<(), String> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }
         .map_err(|error| format!("snapshotting Windows threads failed: {error}"))?;
     let result = (|| {
-        let mut entry = THREADENTRY32 {
-            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
+        let mut entry = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
         unsafe { Thread32First(snapshot, &mut entry) }
             .map_err(|error| format!("enumerating Windows threads failed: {error}"))?;
         let thread_id = loop {
@@ -381,9 +360,7 @@ fn resume_suspended_process(process_id: u32) -> Result<(), String> {
                 break entry.th32ThreadID;
             }
             if unsafe { Thread32Next(snapshot, &mut entry) }.is_err() {
-                return Err(format!(
-                    "the suspended Windows process {process_id} had no primary thread"
-                ));
+                return Err(format!("the suspended Windows process {process_id} had no primary thread"));
             }
         };
         let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, thread_id) }
@@ -445,18 +422,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resolves_a_bare_command_from_the_host_path_before_clearing_the_environment() {
-        let directory =
-            std::env::temp_dir().join(format!("gpui-shell-command-path-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("gpui-shell-command-path-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("test directory");
         let executable = directory.join("outside-default-path");
         std::fs::write(&executable, "#!/bin/sh\nprintf resolved").expect("test executable");
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
-            .expect("executable permissions");
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).expect("executable permissions");
 
         assert_eq!(
-            resolve_executable("outside-default-path", Some(directory.as_os_str()))
-                .expect("command on PATH"),
+            resolve_executable("outside-default-path", Some(directory.as_os_str())).expect("command on PATH"),
             executable
         );
         assert!(resolve_executable("missing", Some(OsStr::new("/not/here"))).is_err());
@@ -482,13 +456,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn child_does_not_inherit_the_host_environment() {
-        let result = run_bounded(
-            "/usr/bin/env",
-            &[],
-            Limits::for_test(Duration::from_secs(2), 1024),
-            Cancellation::new(),
-        )
-        .expect("environment probe");
+        let result =
+            run_bounded("/usr/bin/env", &[], Limits::for_test(Duration::from_secs(2), 1024), Cancellation::new())
+                .expect("environment probe");
 
         assert_eq!(result.stdout, "");
         assert_eq!(result.stderr, "");
@@ -587,11 +557,7 @@ mod tests {
         let started = Instant::now();
         let error = run_bounded(
             "cmd.exe",
-            &[
-                "/D".into(),
-                "/C".into(),
-                "ping.exe -n 20 127.0.0.1 >NUL".into(),
-            ],
+            &["/D".into(), "/C".into(), "ping.exe -n 20 127.0.0.1 >NUL".into()],
             Limits::for_test(Duration::from_millis(100), 1024),
             Cancellation::new(),
         )
@@ -609,11 +575,7 @@ mod tests {
         let started = Instant::now();
         let error = run_bounded(
             "cmd.exe",
-            &[
-                "/D".into(),
-                "/C".into(),
-                "ping.exe -n 20 127.0.0.1 >NUL".into(),
-            ],
+            &["/D".into(), "/C".into(), "ping.exe -n 20 127.0.0.1 >NUL".into()],
             Limits::for_test(Duration::from_secs(2), 1024),
             cancellation,
         )
@@ -629,10 +591,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!(
             "gpui-shell-job-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let child_script = directory.join("child.cmd");
@@ -640,10 +599,7 @@ mod tests {
         let marker = directory.join("descendant-survived");
         std::fs::write(
             &child_script,
-            format!(
-                "@ping.exe -n 3 127.0.0.1 >NUL\r\n@echo survived>\"{}\"\r\n",
-                marker.display()
-            ),
+            format!("@ping.exe -n 3 127.0.0.1 >NUL\r\n@echo survived>\"{}\"\r\n", marker.display()),
         )
         .unwrap();
         std::fs::write(
@@ -657,21 +613,14 @@ mod tests {
 
         let error = run_bounded(
             "cmd.exe",
-            &[
-                "/D".into(),
-                "/C".into(),
-                parent_script.into_os_string().into_string().unwrap(),
-            ],
+            &["/D".into(), "/C".into(), parent_script.into_os_string().into_string().unwrap()],
             Limits::for_test(Duration::from_millis(100), 1024),
             Cancellation::new(),
         )
         .expect_err("timeout");
         assert!(error.contains("timed out"), "{error}");
         std::thread::sleep(Duration::from_secs(3));
-        assert!(
-            !marker.exists(),
-            "a descendant escaped the Windows Job Object"
-        );
+        assert!(!marker.exists(), "a descendant escaped the Windows Job Object");
 
         let _ = std::fs::remove_dir_all(directory);
     }

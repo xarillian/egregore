@@ -12,11 +12,7 @@ pub(super) enum Scope<'a> {
 
 impl<'a> Scope<'a> {
     pub(super) fn root(blur: bool, background: Hsla) -> Self {
-        if !blur && background.a == 1. {
-            Self::Available(None)
-        } else {
-            Self::Disabled
-        }
+        if !blur && background.a == 1. { Self::Available(None) } else { Self::Disabled }
     }
 
     pub(super) fn below(self, node: &Node) -> Self {
@@ -78,10 +74,8 @@ pub(super) struct Cut {
 impl Cut {
     fn new(corners: &crate::layout::Corners) -> Option<Self> {
         let outside = settings::try_color(&corners.outside)?;
-        (outside.a == 1. && corners.radii.iter().any(|radius| *radius != 0.)).then_some(Self {
-            radii: corners.radii,
-            outside,
-        })
+        (outside.a == 1. && corners.radii.iter().any(|radius| *radius != 0.))
+            .then_some(Self { radii: corners.radii, outside })
     }
 }
 
@@ -140,10 +134,7 @@ impl Cover {
     }
 
     fn from_cut(cut: Cut) -> Rc<Self> {
-        Rc::new(Self {
-            cut,
-            paint: RefCell::default(),
-        })
+        Rc::new(Self { cut, paint: RefCell::default() })
     }
 
     pub(super) fn with_conflict(self: &Rc<Self>, el: Div) -> Div {
@@ -151,12 +142,7 @@ impl Cover {
         el.on_paint(move |bounds, _, _| cover.paint.borrow_mut().conflicting.push(bounds))
     }
 
-    pub(super) fn with_frame(
-        self: &Rc<Self>,
-        el: Div,
-        style: &PaneFrame,
-        line: Option<&Line>,
-    ) -> Div {
+    pub(super) fn with_frame(self: &Rc<Self>, el: Div, style: &PaneFrame, line: Option<&Line>) -> Div {
         if style.radius.unwrap_or(0.) != 0. {
             return self.with_conflict(el);
         }
@@ -166,20 +152,15 @@ impl Cover {
             return el;
         }
         let arc_supported = outline == Outline::Supported;
-        let line = line.filter(|_| arc_supported).and_then(|line| {
-            visible_color(line).map(|color| (settings::z(line.width), arc_color(color, base)))
-        });
+        let line = line
+            .filter(|_| arc_supported)
+            .and_then(|line| visible_color(line).map(|color| (settings::z(line.width), arc_color(color, base))));
         let cover = self.clone();
         el.on_paint(move |bounds, window, _| {
             let mut paint = cover.paint.borrow_mut();
             paint.outlines.push((bounds, arc_supported));
             if let Some((width, color)) = line {
-                paint.frames.push(Frame {
-                    bounds,
-                    clip: window.content_mask().bounds,
-                    width,
-                    color,
-                });
+                paint.frames.push(Frame { bounds, clip: window.content_mask().bounds, width, color });
             }
         })
     }
@@ -189,14 +170,7 @@ impl Cover {
             .relative()
             .size_full()
             .child(el)
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| self.paint(bounds, window),
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(canvas(|_, _, _| (), move |bounds, _, window, _| self.paint(bounds, window)).absolute().inset_0())
             .into_any_element()
     }
 
@@ -204,10 +178,7 @@ impl Cover {
         let scale = window.scale_factor();
         let bounds = snap_bounds(bounds, scale);
         let max_radius = bounds.size.width.0.min(bounds.size.height.0) * 0.5;
-        let radii = self
-            .cut
-            .radii
-            .map(|r| (f32::from(settings::z(r.min(MAX_RADIUS))) * scale).min(max_radius));
+        let radii = self.cut.radii.map(|r| (f32::from(settings::z(r.min(MAX_RADIUS))) * scale).min(max_radius));
         let tiles = [(false, false), (true, false), (true, true), (false, true)]
             .into_iter()
             .zip(radii)
@@ -215,10 +186,7 @@ impl Cover {
             .collect::<smallvec::SmallVec<[_; 4]>>();
         let paint = self.paint.take();
         if tiles.iter().any(|corner| {
-            paint
-                .conflicting
-                .iter()
-                .any(|b| !corner.tile.intersect(&snap_bounds(*b, scale)).is_empty())
+            paint.conflicting.iter().any(|b| !corner.tile.intersect(&snap_bounds(*b, scale)).is_empty())
                 || paint.outlines.iter().any(|(pane, arc_supported)| {
                     corner.conflicts_with_outline(snap_bounds(*pane, scale), bounds, *arc_supported)
                 })
@@ -230,24 +198,12 @@ impl Cover {
                 for frame in &paint.frames {
                     let clip = corner.frame_clip(frame, bounds, scale);
                     if !clip.is_empty() {
-                        corner.paint(
-                            window,
-                            clip,
-                            2.,
-                            stroke_pixels(frame.width, scale),
-                            frame.color,
-                        );
+                        corner.paint(window, clip, 2., stroke_pixels(frame.width, scale), frame.color);
                     }
                 }
             });
             window.paint_layer(|window| {
-                corner.paint(
-                    window,
-                    corner.tile,
-                    corner.radius.ceil() + 2.,
-                    0.,
-                    self.cut.outside,
-                );
+                corner.paint(window, corner.tile, corner.radius.ceil() + 2., 0., self.cut.outside);
             });
         }
     }
@@ -277,12 +233,7 @@ fn opaque_frame_background(background: Option<&Paint>) -> Option<Hsla> {
 }
 
 fn frame_outline(style: &PaneFrame, base: Option<Hsla>) -> Outline {
-    let mut colors = style
-        .border
-        .iter()
-        .chain(&style.focus)
-        .filter_map(visible_color)
-        .peekable();
+    let mut colors = style.border.iter().chain(&style.focus).filter_map(visible_color).peekable();
     if colors.peek().is_none() {
         Outline::None
     } else if base.is_none() && colors.any(|color| color.a < 1.) {
@@ -320,11 +271,7 @@ impl Corner {
             return None;
         }
         let x = if right { bounds.right() } else { bounds.left() };
-        let y = if bottom {
-            bounds.bottom()
-        } else {
-            bounds.top()
-        };
+        let y = if bottom { bounds.bottom() } else { bounds.top() };
         let point = point(x, y);
         Some(Self {
             point,
@@ -343,16 +290,8 @@ impl Corner {
     }
 
     fn shares_edge(&self, bounds: Bounds<ScaledPixels>, container: Bounds<ScaledPixels>) -> bool {
-        let flush_x = if self.right {
-            bounds.right() == container.right()
-        } else {
-            bounds.left() == container.left()
-        };
-        let flush_y = if self.bottom {
-            bounds.bottom() == container.bottom()
-        } else {
-            bounds.top() == container.top()
-        };
+        let flush_x = if self.right { bounds.right() == container.right() } else { bounds.left() == container.left() };
+        let flush_y = if self.bottom { bounds.bottom() == container.bottom() } else { bounds.top() == container.top() };
         flush_x || flush_y
     }
 
@@ -369,28 +308,15 @@ impl Corner {
         if self.shares_edge(pane, container) {
             return !arc_supported;
         }
-        let x = if self.right {
-            overlap.right()
-        } else {
-            overlap.left()
-        };
-        let y = if self.bottom {
-            overlap.bottom()
-        } else {
-            overlap.top()
-        };
+        let x = if self.right { overlap.right() } else { overlap.left() };
+        let y = if self.bottom { overlap.bottom() } else { overlap.top() };
         let dx = (x.0 - self.point.x.0).abs() + 0.5;
         let dy = (y.0 - self.point.y.0).abs() + 0.5;
         // The nearest outlined pixel must have full coverage under the cut.
         (self.radius - dx).hypot(self.radius - dy) > self.radius - 0.5
     }
 
-    fn frame_clip(
-        &self,
-        frame: &Frame,
-        container: Bounds<ScaledPixels>,
-        scale: f32,
-    ) -> Bounds<ScaledPixels> {
+    fn frame_clip(&self, frame: &Frame, container: Bounds<ScaledPixels>, scale: f32) -> Bounds<ScaledPixels> {
         let bounds = snap_bounds(frame.bounds, scale);
         if !self.shares_edge(bounds, container) {
             return Bounds::default();
@@ -400,34 +326,19 @@ impl Corner {
         if interior.is_empty() {
             return Bounds::default();
         }
-        self.tile
-            .intersect(&interior)
-            .intersect(&cover_bounds(frame.clip, scale))
+        self.tile.intersect(&interior).intersect(&cover_bounds(frame.clip, scale))
     }
 
-    fn paint(
-        &self,
-        window: &mut Window,
-        clip: Bounds<ScaledPixels>,
-        outset: f32,
-        stroke: f32,
-        color: Hsla,
-    ) {
+    fn paint(&self, window: &mut Window, clip: Bounds<ScaledPixels>, outset: f32, stroke: f32, color: Hsla) {
         let scale = window.scale_factor();
         // Keep all clipped pixels in the quadrant whose origin is the corner.
         let side = ScaledPixels((self.radius + outset).ceil() * 2. + 2.);
         let lo = ScaledPixels(outset);
         let hi = side - lo;
-        let origin = self.point
-            - point(
-                if self.right { hi } else { lo },
-                if self.bottom { hi } else { lo },
-            );
+        let origin = self.point - point(if self.right { hi } else { lo }, if self.bottom { hi } else { lo });
         let bounds = Bounds::new(origin, size(side, side)).map(|v| px(v.0 / scale));
         let radius = px((self.radius + outset) / scale);
-        let mask = ContentMask {
-            bounds: mask_bounds(clip, scale),
-        };
+        let mask = ContentMask { bounds: mask_bounds(clip, scale) };
         // The shader interpolates RGB even at alpha zero.
         window.with_content_mask(Some(mask), |window| {
             window.paint_quad(quad(
@@ -457,12 +368,8 @@ fn snap_bounds(bounds: Bounds<Pixels>, scale: f32) -> Bounds<ScaledPixels> {
 
 fn cover_bounds(bounds: Bounds<Pixels>, scale: f32) -> Bounds<ScaledPixels> {
     Bounds::from_corners(
-        bounds
-            .origin
-            .map(|v| ScaledPixels((f32::from(v) * scale).floor())),
-        bounds
-            .bottom_right()
-            .map(|v| ScaledPixels((f32::from(v) * scale).ceil())),
+        bounds.origin.map(|v| ScaledPixels((f32::from(v) * scale).floor())),
+        bounds.bottom_right().map(|v| ScaledPixels((f32::from(v) * scale).ceil())),
     )
 }
 
@@ -474,10 +381,7 @@ fn mask_bounds(bounds: Bounds<ScaledPixels>, scale: f32) -> Bounds<Pixels> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Corner, Cover, Frame, Scope, arc_color, c, cover_bounds, mask_bounds, snap_bounds,
-        stroke_pixels,
-    };
+    use super::{Corner, Cover, Frame, Scope, arc_color, c, cover_bounds, mask_bounds, snap_bounds, stroke_pixels};
     use crate::layout::Node;
     use gpui::{Bounds, Context, IntoElement, Render, Window, div, point, px, size};
     use serde_json::{Value, json};
@@ -487,9 +391,7 @@ mod tests {
             "type": "row", "children": [],
             "corners": { "radii": [11, 11, 11, 11], "outside": "#101010" }
         });
-        node.as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
+        node.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
         serde_json::from_value(node).unwrap()
     }
 
@@ -554,12 +456,7 @@ mod tests {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
         let snapped = snap_bounds(bounds, 1.);
         let corner = Corner::new(snapped, 11., false, false).unwrap();
-        for (x, y, draws_arc) in [
-            (0., 0., true),
-            (3., 0., true),
-            (0., 3., true),
-            (1., 1., false),
-        ] {
+        for (x, y, draws_arc) in [(0., 0., true), (3., 0., true), (0., 3., true), (1., 1., false)] {
             let pane = Frame {
                 bounds: Bounds::new(point(px(x), px(y)), size(px(40.), px(40.))),
                 clip: bounds,
@@ -591,11 +488,9 @@ mod tests {
         ] {
             assert!(scope.for_tab(&node(backdrop), &tab, &frame_style).pane_cover().is_none());
         }
-        for look in [
-            json!({"radius": 1}),
-            json!({"shadow": "sm"}),
-            json!({"focus": {"width": 1, "color": "#ffffff80"}}),
-        ] {
+        for look in
+            [json!({"radius": 1}), json!({"shadow": "sm"}), json!({"focus": {"width": 1, "color": "#ffffff80"}})]
+        {
             assert!(scope.for_tab(&desk, &tab, &frame(look)).pane_cover().is_none());
         }
         let styled_split = node(json!({"corners": null, "background": "#202020", "children": [
@@ -622,16 +517,10 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(super::frame_outline(&style, None), super::Outline::Conflict);
-            assert_eq!(
-                super::frame_outline(&style, Some(c("#101010"))),
-                super::Outline::Supported
-            );
+            assert_eq!(super::frame_outline(&style, Some(c("#101010"))), super::Outline::Supported);
         }
-        for focus in [
-            json!(null),
-            json!({"width": 0, "color": "#00ff0080"}),
-            json!({"width": 1, "color": "#00ff0000"}),
-        ] {
+        for focus in [json!(null), json!({"width": 0, "color": "#00ff0080"}), json!({"width": 1, "color": "#00ff0000"})]
+        {
             let style = serde_json::from_value(json!({"focus": focus})).unwrap();
             assert_eq!(super::frame_outline(&style, None), super::Outline::None);
         }
@@ -640,10 +529,7 @@ mod tests {
             "focus": {"width": 1, "color": "#ffffff"}
         }))
         .unwrap();
-        assert_eq!(
-            super::frame_outline(&resting, None),
-            super::Outline::Conflict
-        );
+        assert_eq!(super::frame_outline(&resting, None), super::Outline::Conflict);
     }
 
     #[test]
@@ -661,18 +547,9 @@ mod tests {
         let window = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
         let window = snap_bounds(window, 1.);
         let corner = Corner::new(window, 11., false, false).unwrap();
-        for (x, y, cut) in [
-            (0., 1., false),
-            (1., 1., true),
-            (3., 3., true),
-            (4., 4., false),
-            (3., 4., false),
-        ] {
+        for (x, y, cut) in [(0., 1., false), (1., 1., true), (3., 3., true), (4., 4., false), (3., 4., false)] {
             let pane = Bounds::new(point(px(x), px(y)), size(px(40.), px(40.)));
-            assert_eq!(
-                corner.conflicts_with_outline(snap_bounds(pane, 1.), window, true),
-                cut
-            );
+            assert_eq!(corner.conflicts_with_outline(snap_bounds(pane, 1.), window, true), cut);
         }
     }
 

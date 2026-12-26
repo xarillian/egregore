@@ -4,7 +4,14 @@ use terminal::{Mods, MouseAction, MouseButton, MouseEvent, Vt};
 
 use support::theme;
 
-fn report(vt: &mut Vt, action: MouseAction, button: Option<MouseButton>, (x, y): (f32, f32), cell: (f32, f32), button_held: bool) -> Vec<u8> {
+fn report(
+    vt: &mut Vt,
+    action: MouseAction,
+    button: Option<MouseButton>,
+    (x, y): (f32, f32),
+    cell: (f32, f32),
+    button_held: bool,
+) -> Vec<u8> {
     vt.encode_mouse(MouseEvent { action, button, mods: Mods::empty(), x, y, button_held }, cell)
 }
 
@@ -30,7 +37,10 @@ fn mouse_hover_tracks_only_changed_cells_and_respects_button_mode() {
     assert_eq!(report(&mut vt, MouseAction::Motion, None, (25.0, 5.0), size, false), b"\x1b[<35;3;1M");
     vt.write(b"\x1b[?1002h");
     assert!(report(&mut vt, MouseAction::Motion, None, (35.0, 5.0), size, false).is_empty());
-    assert_eq!(report(&mut vt, MouseAction::Motion, Some(MouseButton::Left), (35.0, 5.0), size, true), b"\x1b[<32;4;1M");
+    assert_eq!(
+        report(&mut vt, MouseAction::Motion, Some(MouseButton::Left), (35.0, 5.0), size, true),
+        b"\x1b[<32;4;1M"
+    );
     vt.write(b"\x1b[?1003h\x1b[?1016h");
     assert_eq!(report(&mut vt, MouseAction::Motion, None, (15.0, 5.0), size, false), b"\x1b[<35;15;5M");
     assert_eq!(report(&mut vt, MouseAction::Motion, None, (16.0, 5.0), size, false), b"\x1b[<35;16;5M");
@@ -70,5 +80,8 @@ fn button_motion_needs_the_views_press_ownership_gate() {
     let mut vt = Vt::new(80, 2, &theme());
     vt.write(b"\x1b[?1002h\x1b[?1006h");
     // Ghostty trusts the event's button even if this pane never saw a press.
-    assert_eq!(report(&mut vt, MouseAction::Motion, Some(MouseButton::Left), (35.0, 5.0), (10.0, 20.0), false), b"\x1b[<32;4;1M");
+    assert_eq!(
+        report(&mut vt, MouseAction::Motion, Some(MouseButton::Left), (35.0, 5.0), (10.0, 20.0), false),
+        b"\x1b[<32;4;1M"
+    );
 }

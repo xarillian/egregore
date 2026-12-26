@@ -56,8 +56,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Axis, IntoElement as _, Position, Refineable as _, StyleRefinement,
-    Styled as _, div, relative,
+    AnyElement, App, Axis, IntoElement as _, Position, Refineable as _, StyleRefinement, Styled as _, div, relative,
 };
 use gpui_base::{Slider, SliderIndicator, SliderThumb, SliderTrack};
 
@@ -65,8 +64,8 @@ use crate::{
     engine::ShellRuntime,
     entities::EntityHandle,
     materialize::{
-        Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y,
-        with_active_and_focus, with_hover,
+        Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus,
+        with_hover,
     },
     spec::{Component, SpecArena, SpecId, SpecNode},
 };
@@ -76,11 +75,7 @@ use crate::{
 /// Called from `materialize_node` rather than from [`slider`] below, because it
 /// needs the arena and the node's address in it — and the dispatch that reaches
 /// the components has neither. See the module comment for what goes wrong.
-pub(in crate::materialize) fn warn_without_indicator(
-    arena: &SpecArena,
-    node: SpecId,
-    handle: EntityHandle,
-) {
+pub(in crate::materialize) fn warn_without_indicator(arena: &SpecArena, node: SpecId, handle: EntityHandle) {
     if records_bounds(arena, node, handle) {
         return;
     }
@@ -120,9 +115,7 @@ pub(in crate::materialize) fn slider(
     // without a word.
     warn_unstateful(&states, "Slider", "SliderTrack");
 
-    let slider = Slider::new(&state)
-        .axis(axis(&behavior))
-        .disabled(behavior.disabled);
+    let slider = Slider::new(&state).axis(axis(&behavior)).disabled(behavior.disabled);
     finish(slider, refinement, children)
 }
 
@@ -151,9 +144,7 @@ pub(in crate::materialize) fn slider_track(
         );
     }
 
-    let track = SliderTrack::new(&state)
-        .axis(axis(&behavior))
-        .disabled(behavior.disabled);
+    let track = SliderTrack::new(&state).axis(axis(&behavior)).disabled(behavior.disabled);
     let track = with_hover(track, &states);
     finish(track, refinement, children)
 }
@@ -192,12 +183,7 @@ pub(in crate::materialize) fn slider_indicator(
     if let Some(fill) = behavior.range_style.clone() {
         let mut element = div();
         element.style().refine(&fill);
-        span(
-            element.style(),
-            axis(&behavior),
-            percentage.start,
-            percentage.end,
-        );
+        span(element.style(), axis(&behavior), percentage.start, percentage.end);
         all.push(element.into_any_element());
     }
     all.extend(children);
@@ -225,17 +211,10 @@ pub(in crate::materialize) fn slider_thumb(
     };
 
     let percentage = state.read(cx).percentage();
-    let along = if behavior.start {
-        percentage.start
-    } else {
-        percentage.end
-    };
+    let along = if behavior.start { percentage.start } else { percentage.end };
     pin(&mut refinement, axis(&behavior), along);
 
-    let thumb = SliderThumb::new(&state)
-        .axis(axis(&behavior))
-        .start(behavior.start)
-        .disabled(behavior.disabled);
+    let thumb = SliderThumb::new(&state).axis(axis(&behavior)).start(behavior.start).disabled(behavior.disabled);
     let thumb = with_hover(thumb, &states);
     let thumb = with_active_and_focus(thumb, &states);
     finish(thumb, refinement, children)

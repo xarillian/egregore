@@ -27,10 +27,7 @@ struct CachedTheme {
 
 pub(crate) fn sync(cx: &App) -> ThemeSnapshotKey {
     let theme = Theme::global(cx);
-    let key = ThemeSnapshotKey {
-        tokens: theme.tokens,
-        appearance: theme.appearance,
-    };
+    let key = ThemeSnapshotKey { tokens: theme.tokens, appearance: theme.appearance };
     CACHED.with(|cached| {
         let mut cached = cached.borrow_mut();
         if cached.key.as_ref() != Some(&key) {
@@ -55,8 +52,7 @@ fn with_tokens<R>(read: impl FnOnce(&SemanticThemeTokens) -> R) -> Option<R> {
     // whether it has a theme before `read` is handed to it, because `read` can
     // only be given away once and the cache is still to try.
     if with_current_app(|cx| cx.has_global::<Theme>()) == Some(true) {
-        return with_current_app(|cx| cx.try_global::<Theme>().map(|theme| read(&theme.tokens)))
-            .flatten();
+        return with_current_app(|cx| cx.try_global::<Theme>().map(|theme| read(&theme.tokens))).flatten();
     }
     // Materializing a description runs outside every call scope, so this is
     // the only palette that path can see.
@@ -65,14 +61,10 @@ fn with_tokens<R>(read: impl FnOnce(&SemanticThemeTokens) -> R) -> Option<R> {
 
 pub(crate) fn snapshot() -> ThemeSnapshotKey {
     CACHED.with(|cached| {
-        cached
-            .borrow()
-            .key
-            .clone()
-            .unwrap_or_else(|| ThemeSnapshotKey {
-                tokens: SemanticThemeTokens::default(),
-                appearance: gpui_base::ThemeAppearance::default(),
-            })
+        cached.borrow().key.clone().unwrap_or_else(|| ThemeSnapshotKey {
+            tokens: SemanticThemeTokens::default(),
+            appearance: gpui_base::ThemeAppearance::default(),
+        })
     })
 }
 
@@ -172,13 +164,7 @@ mod tests {
     use super::*;
 
     fn field_names<T: serde::Serialize>(value: &T) -> Vec<String> {
-        let mut names: Vec<_> = serde_json::to_value(value)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
+        let mut names: Vec<_> = serde_json::to_value(value).unwrap().as_object().unwrap().keys().cloned().collect();
         names.sort();
         names
     }
@@ -191,18 +177,9 @@ mod tests {
 
     #[test]
     fn token_names_match_gpui_base_fields() {
-        assert_eq!(
-            field_names(&ColorTokens::default()),
-            sorted(color_token_names())
-        );
-        assert_eq!(
-            field_names(&SpacingTokens::default()),
-            sorted(spacing_token_names())
-        );
-        assert_eq!(
-            field_names(&RadiusTokens::default()),
-            sorted(radius_token_names())
-        );
+        assert_eq!(field_names(&ColorTokens::default()), sorted(color_token_names()));
+        assert_eq!(field_names(&SpacingTokens::default()), sorted(spacing_token_names()));
+        assert_eq!(field_names(&RadiusTokens::default()), sorted(radius_token_names()));
     }
 
     #[test]

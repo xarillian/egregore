@@ -25,8 +25,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, SharedString,
-    StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, SharedString, StyleRefinement, Styled as _,
+    Window, div, prelude::FluentBuilder as _,
 };
 use gpui_base::{Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger};
 
@@ -97,14 +97,11 @@ pub(in crate::materialize) fn accordion_item(
         .open(open)
         .disabled(behavior.disabled)
         .when_some(
-            header.map(|slot| {
-                accordion_header(runtime, snapshot, arena, slot, inherited, window, cx)
-            }),
+            header.map(|slot| accordion_header(runtime, snapshot, arena, slot, inherited, window, cx)),
             AccordionItem::header,
         )
         .when_some(
-            panel
-                .map(|slot| accordion_panel(runtime, snapshot, arena, slot, inherited, window, cx)),
+            panel.map(|slot| accordion_panel(runtime, snapshot, arena, slot, inherited, window, cx)),
             AccordionItem::panel,
         );
     element.style().refine(&refinement);
@@ -133,8 +130,7 @@ fn accordion_header(
         );
     }
 
-    let (refinement, behavior, mut slots) =
-        resolve_slot(arena, slot, "AccordionHeader", window, cx);
+    let (refinement, behavior, mut slots) = resolve_slot(arena, slot, "AccordionHeader", window, cx);
     let trigger = take_slot_spec(&mut slots, "trigger")
         .map(|slot| accordion_trigger(runtime, snapshot, arena, slot, inherited, window, cx))
         // `AccordionHeader::new` takes a trigger and there is no way not to
@@ -151,9 +147,7 @@ fn accordion_header(
         header = header.id(key);
     }
     header.style().refine(&refinement);
-    header.extend(materialize_children(
-        runtime, snapshot, arena, slot, inherited, window, cx,
-    ));
+    header.extend(materialize_children(runtime, snapshot, arena, slot, inherited, window, cx));
     header
 }
 
@@ -200,9 +194,7 @@ fn accordion_trigger(
         );
     }
     trigger.style().refine(&refinement);
-    trigger.extend(materialize_children(
-        runtime, snapshot, arena, slot, inherited, window, cx,
-    ));
+    trigger.extend(materialize_children(runtime, snapshot, arena, slot, inherited, window, cx));
     trigger
 }
 
@@ -239,9 +231,7 @@ fn accordion_panel(
         panel = panel.id(key);
     }
     panel.style().refine(&refinement);
-    panel.extend(materialize_children(
-        runtime, snapshot, arena, slot, inherited, window, cx,
-    ));
+    panel.extend(materialize_children(runtime, snapshot, arena, slot, inherited, window, cx));
     panel
 }
 

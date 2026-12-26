@@ -66,19 +66,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Focusable as _, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Refineable as _, SharedString, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _,
+    AnyElement, App, Focusable as _, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
+    Refineable as _, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_base::OtpInput;
 
 use crate::{
     engine::ShellRuntime,
     entities::EntityHandle,
-    materialize::{
-        Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y,
-        warn_unsupported,
-    },
+    materialize::{Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y, warn_unsupported},
 };
 
 /// What a masked cell shows in place of its digit.
@@ -115,13 +111,7 @@ pub(in crate::materialize) fn otp_input(
     warn_unhonoured_a11y(&behavior, "OtpInput", &[]);
     warn_unsupported(
         "OtpInput",
-        &[
-            ("on_click", behavior.on_click.is_some()),
-            (
-                "accessibility_label",
-                behavior.accessibility_label.is_some(),
-            ),
-        ],
+        &[("on_click", behavior.on_click.is_some()), ("accessibility_label", behavior.accessibility_label.is_some())],
     );
     // Named separately from the two above because the call has somewhere to go,
     // just not here: the code is state, so what changed is the state's to
@@ -176,25 +166,20 @@ pub(in crate::materialize) fn otp_input(
         let focus_target = state.clone();
         div()
             .map(|cell| refine(cell, behavior.cell_style.as_ref()))
-            .when(active == Some(index), |cell| {
-                refine(cell, behavior.cell_active_style.as_ref())
-            })
+            .when(active == Some(index), |cell| refine(cell, behavior.cell_active_style.as_ref()))
             // Base focuses on Tab, but a code is something a pointer user
             // clicks *at* rather than tabs to, and the root's own box is the
             // gaps between the cells.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 focus_target.update(cx, |state, cx| state.focus(window, cx));
             })
-            .map(
-                |cell| match cell_content(&value, index, masked, active, caret_visible) {
-                    CellContent::Digit(digit) => cell.child(SharedString::from(digit.to_string())),
-                    CellContent::Caret => cell
-                        .when_some(behavior.caret_style.as_ref(), |cell, style| {
-                            cell.child(refine(div(), Some(style)))
-                        }),
-                    CellContent::Empty => cell,
-                },
-            )
+            .map(|cell| match cell_content(&value, index, masked, active, caret_visible) {
+                CellContent::Digit(digit) => cell.child(SharedString::from(digit.to_string())),
+                CellContent::Caret => {
+                    cell.when_some(behavior.caret_style.as_ref(), |cell, style| cell.child(refine(div(), Some(style))))
+                }
+                CellContent::Empty => cell,
+            })
             .into_any_element()
     }));
     // After the cells, because the cells are what an `OtpInput` is. A script
@@ -238,13 +223,7 @@ enum CellContent {
 /// Masking is decided here because base decides nothing about it: `OtpState`
 /// holds the flag and draws no cells, so what a masked cell shows is the
 /// shell's answer to give.
-fn cell_content(
-    value: &str,
-    index: usize,
-    masked: bool,
-    active: Option<usize>,
-    caret_visible: bool,
-) -> CellContent {
+fn cell_content(value: &str, index: usize, masked: bool, active: Option<usize>, caret_visible: bool) -> CellContent {
     match value.chars().nth(index) {
         Some(_) if masked => CellContent::Digit(MASK_CHAR),
         Some(digit) => CellContent::Digit(digit),
@@ -276,27 +255,12 @@ mod tests {
     #[test]
     fn a_cell_shows_its_digit_masked_or_the_caret() {
         let active = Some(2);
-        assert_eq!(
-            cell_content("12", 0, false, active, true),
-            CellContent::Digit('1')
-        );
-        assert_eq!(
-            cell_content("12", 0, true, active, true),
-            CellContent::Digit(MASK_CHAR)
-        );
-        assert_eq!(
-            cell_content("12", 2, false, active, true),
-            CellContent::Caret
-        );
+        assert_eq!(cell_content("12", 0, false, active, true), CellContent::Digit('1'));
+        assert_eq!(cell_content("12", 0, true, active, true), CellContent::Digit(MASK_CHAR));
+        assert_eq!(cell_content("12", 2, false, active, true), CellContent::Caret);
         // Half of every blink, and every cell that is not the active one.
-        assert_eq!(
-            cell_content("12", 2, false, active, false),
-            CellContent::Empty
-        );
-        assert_eq!(
-            cell_content("12", 3, false, active, true),
-            CellContent::Empty
-        );
+        assert_eq!(cell_content("12", 2, false, active, false), CellContent::Empty);
+        assert_eq!(cell_content("12", 3, false, active, true), CellContent::Empty);
         assert_eq!(cell_content("12", 2, false, None, true), CellContent::Empty);
     }
 }

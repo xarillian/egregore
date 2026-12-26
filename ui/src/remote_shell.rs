@@ -2,11 +2,21 @@
 
 pub fn check(commands: &[String]) -> Vec<String> {
     let posix = "for c; do unalias -- \"$c\" 2>/dev/null; command -v \"$c\" >/dev/null 2>&1 && printf 'herdr-has:%s\\n' \"$c\"; done; printf '\\nherdr-check-complete\\n'";
-    in_shell(posix, "for c in $argv[2..]; command -v $c >/dev/null 2>&1; and printf 'herdr-has:%s\\n' $c; end; printf '\\nherdr-check-complete\\n'", posix, commands.to_vec())
+    in_shell(
+        posix,
+        "for c in $argv[2..]; command -v $c >/dev/null 2>&1; and printf 'herdr-has:%s\\n' $c; end; printf '\\nherdr-check-complete\\n'",
+        posix,
+        commands.to_vec(),
+    )
 }
 
 pub fn launch(command: Vec<String>) -> Vec<String> {
-    in_shell("\"$@\"; exec \"$0\" -li", "command $argv[2..]; exec $argv[1] -li", "\"$@\"; exec \"${SHELL:-sh}\" -i", command)
+    in_shell(
+        "\"$@\"; exec \"$0\" -li",
+        "command $argv[2..]; exec $argv[1] -li",
+        "\"$@\"; exec \"${SHELL:-sh}\" -i",
+        command,
+    )
 }
 
 /// Select the shell there, not the viewer's shell. The core may have started
@@ -45,7 +55,11 @@ mod tests {
         fn new() -> Self {
             use std::os::unix::fs::PermissionsExt;
             static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!("herdr-shell-{}-{} 'home", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let dir = std::env::temp_dir().join(format!(
+                "herdr-shell-{}-{} 'home",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::create_dir_all(dir.join("agent bin")).unwrap();
             let login = "export HERDR_TEST_LOGIN=loaded\nexport HERDR_TEST_BIN=\"$HOME/agent bin\"\n";
             let interactive = "export PATH=\"$HERDR_TEST_BIN:$PATH\"\nprintf 'rc greeting without newline'\nsleep 0.1\nfixture_function() { :; }\nalias missing_agent='printf alias'\n";
@@ -100,7 +114,8 @@ mod tests {
 
     fn finds_agents(shell: &str) {
         let home = Home::new();
-        let commands = ["fixture_agent", "fixture_function", "missing_agent", "missing'command;false"].map(String::from);
+        let commands =
+            ["fixture_agent", "fixture_function", "missing_agent", "missing'command;false"].map(String::from);
         let out = home.run(check(&commands), Some(shell));
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("herdr-has:fixture_agent\n"), "{stdout:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -113,7 +128,11 @@ mod tests {
         let cmd = ["fixture_agent", "a 'quoted' task; $(not-a-command)\nnext line", ""].map(String::from).to_vec();
         let out = home.run(launch(cmd), Some(shell));
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(stdout.contains("<loaded>\n<a 'quoted' task; $(not-a-command)\nnext line>\n<>\n"), "{stdout:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            stdout.contains("<loaded>\n<a 'quoted' task; $(not-a-command)\nnext line>\n<>\n"),
+            "{stdout:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
@@ -149,12 +168,19 @@ mod tests {
         let home = Home::new();
         let config = home.0.join(".config/fish");
         std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(config.join("config.fish"), "if status is-interactive\nset -gx PATH \"$HOME/agent bin\" $PATH\necho rc greeting\nsleep 0.1\nend\n").unwrap();
+        std::fs::write(
+            config.join("config.fish"),
+            "if status is-interactive\nset -gx PATH \"$HOME/agent bin\" $PATH\necho rc greeting\nsleep 0.1\nend\n",
+        )
+        .unwrap();
         let out = home.run(check(&["fixture_agent".into(), "missing_agent".into()]), Some(shell));
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("herdr-has:fixture_agent\n"), "{stdout:?}");
         assert!(!stdout.contains("herdr-has:missing"), "{stdout:?}");
-        let out = home.run(launch(vec!["fixture_agent".into(), "a 'quoted' task; $(not-a-command)".into(), "".into()]), Some(shell));
+        let out = home.run(
+            launch(vec!["fixture_agent".into(), "a 'quoted' task; $(not-a-command)".into(), "".into()]),
+            Some(shell),
+        );
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("<a 'quoted' task; $(not-a-command)>\n<>\n"), "{stdout:?}");
     }
@@ -198,7 +224,8 @@ mod tests {
         std::fs::write(home.0.join(".tcshrc"), "# scratch shell home\n").unwrap();
         let out = home.run(check(&["printf".into()]), Some("/bin/tcsh"));
         assert!(String::from_utf8(out.stdout).unwrap().contains("herdr-has:printf\n"));
-        let out = home.run(launch(vec!["/usr/bin/printf".into(), "%s".into(), "literal 'argument'".into()]), Some("/bin/tcsh"));
+        let out = home
+            .run(launch(vec!["/usr/bin/printf".into(), "%s".into(), "literal 'argument'".into()]), Some("/bin/tcsh"));
         assert!(String::from_utf8(out.stdout).unwrap().contains("literal 'argument'"));
     }
 

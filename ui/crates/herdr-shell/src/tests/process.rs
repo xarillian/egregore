@@ -133,10 +133,7 @@ fn process_promise_exposes_status_and_both_streams(cx: &mut TestAppContext) {
     draw(&mut context, &object);
 
     let settled = snapshot_text(&mut context, &object);
-    assert!(
-        settled.contains("7|out|err"),
-        "JavaScript did not observe the complete process result: {settled}"
-    );
+    assert!(settled.contains("7|out|err"), "JavaScript did not observe the complete process result: {settled}");
 }
 
 #[cfg(unix)]
@@ -149,10 +146,7 @@ fn process_start_failure_rejects_the_javascript_promise(cx: &mut TestAppContext)
     draw(&mut context, &object);
 
     let settled = snapshot_text(&mut context, &object);
-    assert!(
-        settled.contains("rejected:"),
-        "promise did not reject: {settled}"
-    );
+    assert!(settled.contains("rejected:"), "promise did not reject: {settled}");
     assert!(
         settled.contains(command) && settled.contains("failed"),
         "the rejection did not identify the failed command: {settled}"
@@ -162,8 +156,7 @@ fn process_start_failure_rejects_the_javascript_promise(cx: &mut TestAppContext)
 #[cfg(unix)]
 #[gpui::test]
 fn process_output_limit_rejects_the_javascript_promise(cx: &mut TestAppContext) {
-    let (_runtime, object, mut context) =
-        probe(cx, "/bin/sh", "process-output-limit.js", OUTPUT_LIMIT_PROBE);
+    let (_runtime, object, mut context) = probe(cx, "/bin/sh", "process-output-limit.js", OUTPUT_LIMIT_PROBE);
 
     context.run_until_parked();
     draw(&mut context, &object);
@@ -181,14 +174,11 @@ fn process_is_denied_and_ambient_authority_is_absent_on_every_platform(cx: &mut 
     crate::set_capabilities(Capabilities::new());
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let view_type = runtime
-        .load_source("process-denial.js", DENIAL_PROBE)
-        .expect("load script");
+    let view_type = runtime.load_source("process-denial.js", DENIAL_PROBE).expect("load script");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate script view");
+    let view =
+        context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate script view");
     draw(&mut context, &view);
     context.run_until_parked();
     draw(&mut context, &view);
@@ -207,15 +197,9 @@ fn probe(
     command: &str,
     name: &str,
     source: &str,
-) -> (
-    std::rc::Rc<ShellRuntime>,
-    Entity<ScriptView>,
-    VisualTestContext,
-) {
+) -> (std::rc::Rc<ShellRuntime>, Entity<ScriptView>, VisualTestContext) {
     cx.update(crate::init);
-    crate::set_capabilities(
-        Capabilities::new().execute(ExecuteGrant::Allowed(vec![command.to_owned()])),
-    );
+    crate::set_capabilities(Capabilities::new().execute(ExecuteGrant::Allowed(vec![command.to_owned()])));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -223,38 +207,25 @@ fn probe(
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate script view");
+    let object =
+        context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate script view");
     (runtime, object, context)
 }
 
 fn draw(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
     let view = view.clone();
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(400.), gpui::px(300.)),
-        move |_, _| view.into_any_element(),
-    );
+    context
+        .draw(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)), move |_, _| view.into_any_element());
 }
 
 fn snapshot_text(context: &mut VisualTestContext, view: &Entity<ScriptView>) -> String {
-    context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    })
+    context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
 }
 
 struct Empty;
 
 impl gpui::Render for Empty {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::div()
     }
 }

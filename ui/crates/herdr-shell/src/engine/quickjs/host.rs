@@ -39,8 +39,7 @@ use std::{
 
 use gpui::{App, ClipboardItem};
 use rquickjs::{
-    Ctx, Error as JsError, Exception, FromJs, IntoJs, Object, Promise, Result as JsResult,
-    TypedArray, Value,
+    Ctx, Error as JsError, Exception, FromJs, IntoJs, Object, Promise, Result as JsResult, TypedArray, Value,
     function::{Func, Opt, Rest},
 };
 use serde_json::Value as Json;
@@ -112,10 +111,7 @@ pub fn install(_ctx: &Ctx<'_>, module: &Object<'_>) -> JsResult<()> {
 /// `TextView` default link handler.
 fn open_url(ctx: Ctx<'_>, url: String) -> JsResult<()> {
     if !is_openable_url(&url) {
-        return Err(Exception::throw_type(
-            &ctx,
-            "cx.open_url(url) expects an absolute HTTP(S) URL with a host",
-        ));
+        return Err(Exception::throw_type(&ctx, "cx.open_url(url) expects an absolute HTTP(S) URL with a host"));
     }
     with_app(&ctx, "cx.open_url(url)", move |app| app.open_url(&url))
 }
@@ -132,11 +128,7 @@ fn open_url(ctx: Ctx<'_>, url: String) -> JsResult<()> {
 ///
 /// Named functions rather than closures because the returned promise borrows
 /// the context, and only a signature can say so.
-pub(super) fn read_file<'js>(
-    ctx: Ctx<'js>,
-    path: String,
-    encoding: Opt<Value<'js>>,
-) -> JsResult<Promise<'js>> {
+pub(super) fn read_file<'js>(ctx: Ctx<'js>, path: String, encoding: Opt<Value<'js>>) -> JsResult<Promise<'js>> {
     let encoding = ReadEncoding::from_value(&ctx, encoding.0)?;
     let grant = grant(&ctx, &path, Access::Read)?;
     let name = grant.describe();
@@ -149,13 +141,8 @@ pub(super) fn read_file<'js>(
         // it returns. Asking a *path* for a size and then asking it again for
         // the bytes is two resolutions, and nothing says they name the same
         // inode.
-        let mut file = dir
-            .open(&relative)
-            .map_err(|error| message("read", &name, &error))?;
-        let size = file
-            .metadata()
-            .map(|metadata| metadata.len())
-            .map_err(|error| message("read", &name, &error))?;
+        let mut file = dir.open(&relative).map_err(|error| message("read", &name, &error))?;
+        let size = file.metadata().map(|metadata| metadata.len()).map_err(|error| message("read", &name, &error))?;
         if size > MAX_READ_BYTES {
             return Err(too_large(&name, size));
         }
@@ -180,28 +167,15 @@ pub(super) fn read_file<'js>(
     })
 }
 
-pub(super) fn write_file<'js>(
-    ctx: Ctx<'js>,
-    path: String,
-    contents: Value<'js>,
-) -> JsResult<Promise<'js>> {
+pub(super) fn write_file<'js>(ctx: Ctx<'js>, path: String, contents: Value<'js>) -> JsResult<Promise<'js>> {
     let contents = if contents.is_string() {
         String::from_js(&ctx, contents)?.into_bytes()
     } else {
-        let bytes = TypedArray::<u8>::from_js(&ctx, contents).map_err(|_| {
-            Exception::throw_type(
-                &ctx,
-                "fs.writeFile(path, contents) expects a string or Uint8Array",
-            )
-        })?;
+        let bytes = TypedArray::<u8>::from_js(&ctx, contents)
+            .map_err(|_| Exception::throw_type(&ctx, "fs.writeFile(path, contents) expects a string or Uint8Array"))?;
         bytes
             .as_bytes()
-            .ok_or_else(|| {
-                Exception::throw_type(
-                    &ctx,
-                    "fs.writeFile(path, contents) received a detached Uint8Array",
-                )
-            })?
+            .ok_or_else(|| Exception::throw_type(&ctx, "fs.writeFile(path, contents) received a detached Uint8Array"))?
             .to_vec()
     };
     let grant = grant(&ctx, &path, Access::Write)?;
@@ -209,25 +183,17 @@ pub(super) fn write_file<'js>(
     if contents.len() > MAX_WRITE_BYTES {
         return Err(Exception::throw_range(
             &ctx,
-            &format!(
-                "`{name}` write is {} bytes, over the {MAX_WRITE_BYTES}-byte fs.writeFile limit",
-                contents.len()
-            ),
+            &format!("`{name}` write is {} bytes, over the {MAX_WRITE_BYTES}-byte fs.writeFile limit", contents.len()),
         ));
     }
     let (dir, relative) = grant.into_parts();
 
     scheduler::blocking(&ctx, "fs.writeFile(path, contents)", move || {
-        dir.write(&relative, contents)
-            .map_err(|error| message("write", &name, &error))
+        dir.write(&relative, contents).map_err(|error| message("write", &name, &error))
     })
 }
 
-pub(super) fn list_dir<'js>(
-    ctx: Ctx<'js>,
-    path: String,
-    options: Opt<Value<'js>>,
-) -> JsResult<Promise<'js>> {
+pub(super) fn list_dir<'js>(ctx: Ctx<'js>, path: String, options: Opt<Value<'js>>) -> JsResult<Promise<'js>> {
     let with_file_types = readdir_with_file_types(&ctx, options.0)?;
     let grant = grant(&ctx, &path, Access::Read)?;
     let name = grant.describe();
@@ -238,9 +204,7 @@ pub(super) fn list_dir<'js>(
         if with_file_types {
             Ok(DirectoryListing::Entries(entries))
         } else {
-            Ok(DirectoryListing::Names(
-                entries.into_iter().map(|entry| entry.name).collect(),
-            ))
+            Ok(DirectoryListing::Names(entries.into_iter().map(|entry| entry.name).collect()))
         }
     })
 }
@@ -270,17 +234,11 @@ impl ReadEncoding {
             }
             options.get::<_, String>("encoding")?
         } else {
-            return Err(Exception::throw_type(
-                ctx,
-                "fs.readFile encoding must be \"utf8\" or { encoding: \"utf8\" }",
-            ));
+            return Err(Exception::throw_type(ctx, "fs.readFile encoding must be \"utf8\" or { encoding: \"utf8\" }"));
         };
         match encoding.to_ascii_lowercase().as_str() {
             "utf8" | "utf-8" => Ok(Self::Utf8),
-            _ => Err(Exception::throw_type(
-                ctx,
-                "fs.readFile only supports UTF-8 text decoding",
-            )),
+            _ => Err(Exception::throw_type(ctx, "fs.readFile only supports UTF-8 text decoding")),
         }
     }
 }
@@ -304,10 +262,7 @@ fn readdir_with_file_types<'js>(ctx: &Ctx<'js>, value: Option<Value<'js>>) -> Js
         return Ok(false);
     };
     let Some(options) = value.into_object() else {
-        return Err(Exception::throw_type(
-            ctx,
-            "fs.readdir options must be { withFileTypes: boolean }",
-        ));
+        return Err(Exception::throw_type(ctx, "fs.readdir options must be { withFileTypes: boolean }"));
     };
     for key in options.keys::<String>() {
         let key = key?;
@@ -318,9 +273,7 @@ fn readdir_with_file_types<'js>(ctx: &Ctx<'js>, value: Option<Value<'js>>) -> Js
             ));
         }
     }
-    Ok(options
-        .get::<_, Option<bool>>("withFileTypes")?
-        .unwrap_or(false))
+    Ok(options.get::<_, Option<bool>>("withFileTypes")?.unwrap_or(false))
 }
 
 /// A denied path throws rather than answering `false`: "you may not look" and
@@ -330,9 +283,7 @@ pub(super) fn exists<'js>(ctx: Ctx<'js>, path: String) -> JsResult<Promise<'js>>
     let grant = grant(&ctx, &path, Access::Read)?;
     let (dir, relative) = grant.into_parts();
 
-    scheduler::blocking(&ctx, "fs.exists(path)", move || {
-        Ok(dir.try_exists(&relative).unwrap_or(false))
-    })
+    scheduler::blocking(&ctx, "fs.exists(path)", move || Ok(dir.try_exists(&relative).unwrap_or(false)))
 }
 
 /// Deleting a file, and deleting a directory, are two calls.
@@ -348,8 +299,7 @@ pub(super) fn remove_file<'js>(ctx: Ctx<'js>, path: String) -> JsResult<Promise<
     let (dir, relative) = grant.into_parts();
 
     scheduler::blocking(&ctx, "fs.unlink(path)", move || {
-        dir.remove_file(&relative)
-            .map_err(|error| message("remove", &name, &error))
+        dir.remove_file(&relative).map_err(|error| message("remove", &name, &error))
     })
 }
 
@@ -360,8 +310,7 @@ pub(super) fn remove_dir<'js>(ctx: Ctx<'js>, path: String) -> JsResult<Promise<'
     let (dir, relative) = grant.into_parts();
 
     scheduler::blocking(&ctx, "fs.rmdir(path)", move || {
-        dir.remove_dir(&relative)
-            .map_err(|error| message("remove", &name, &error))
+        dir.remove_dir(&relative).map_err(|error| message("remove", &name, &error))
     })
 }
 
@@ -372,22 +321,14 @@ pub(super) fn remove_dir<'js>(ctx: Ctx<'js>, path: String) -> JsResult<Promise<'
 /// runtime a script author has used. This used to be spelled `create_dir_all`
 /// and was always recursive — a name that said what it did, but only by not
 /// being the name everyone knows.
-pub(super) fn mkdir<'js>(
-    ctx: Ctx<'js>,
-    path: String,
-    options: Opt<MakeDirectory>,
-) -> JsResult<Promise<'js>> {
+pub(super) fn mkdir<'js>(ctx: Ctx<'js>, path: String, options: Opt<MakeDirectory>) -> JsResult<Promise<'js>> {
     let grant = grant(&ctx, &path, Access::Write)?;
     let name = grant.describe();
     let (dir, relative) = grant.into_parts();
     let recursive = options.0.unwrap_or_default().recursive;
 
     scheduler::blocking(&ctx, "fs.mkdir(path, options)", move || {
-        let made = if recursive {
-            dir.create_dir_all(&relative)
-        } else {
-            dir.create_dir(&relative)
-        };
+        let made = if recursive { dir.create_dir_all(&relative) } else { dir.create_dir(&relative) };
         made.map_err(|error| message("create", &name, &error))
     })
 }
@@ -426,9 +367,7 @@ impl<'js> FromJs<'js> for MakeDirectory {
             }
         }
 
-        Ok(Self {
-            recursive: object.get::<_, Option<bool>>("recursive")?.unwrap_or(false),
-        })
+        Ok(Self { recursive: object.get::<_, Option<bool>>("recursive")?.unwrap_or(false) })
     }
 }
 
@@ -501,10 +440,7 @@ fn read_dir(dir: &cap_std::fs::Dir, path: &Path) -> std::io::Result<Vec<Dirent>>
         let name = entry.file_name().to_string_lossy().into_owned();
         name_bytes += name.len();
         check_readdir_budget(entries.len(), name_bytes)?;
-        entries.push(Dirent {
-            name,
-            is_dir: entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false),
-        });
+        entries.push(Dirent { name, is_dir: entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) });
     }
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(entries)
@@ -523,9 +459,7 @@ fn check_readdir_budget(entries: usize, name_bytes: usize) -> std::io::Result<()
 /// The single path gate. Nothing in this module touches the filesystem except
 /// through a [`Grant`] it got back from here.
 fn grant(ctx: &Ctx<'_>, path: &str, access: Access) -> JsResult<Grant> {
-    capabilities()
-        .open(Path::new(path), access)
-        .map_err(|error| Exception::throw_type(ctx, &denial(&error)))
+    capabilities().open(Path::new(path), access).map_err(|error| Exception::throw_type(ctx, &denial(&error)))
 }
 
 /// Turns a [`CapabilityError`] into a message that always ends in the manifest
@@ -533,10 +467,9 @@ fn grant(ctx: &Ctx<'_>, path: &str, access: Access) -> JsResult<Grant> {
 /// bounds, which leaves an author guessing at the fix.
 fn denial(error: &CapabilityError) -> String {
     match error {
-        CapabilityError::OutsideRoots { access, .. } => format!(
-            "{error}; add its directory to capabilities.fs.{} in the manifest",
-            access_key(*access)
-        ),
+        CapabilityError::OutsideRoots { access, .. } => {
+            format!("{error}; add its directory to capabilities.fs.{} in the manifest", access_key(*access))
+        }
         other => other.to_string(),
     }
 }
@@ -558,9 +491,7 @@ fn access_key(access: Access) -> &'static str {
 fn drive_store(host: &scheduler::Host, policy: &Rc<Policy>) {
     // Settling is done outside `with_local_storage`, always: a `flush` resolving from
     // here re-enters script, which may call `localStorage.setItem`.
-    let stalled = policy
-        .with_local_storage(Storage::take_stalled)
-        .unwrap_or_default();
+    let stalled = policy.with_local_storage(Storage::take_stalled).unwrap_or_default();
     for wake in stalled {
         wake();
     }
@@ -586,9 +517,7 @@ fn drive_store(host: &scheduler::Host, policy: &Rc<Policy>) {
             // be in force now. This runs outside any host call, so an ambient
             // lookup would find the *default* store and leave this one wedged
             // with a write in flight that never completes.
-            let woken = policy
-                .with_local_storage(|store| store.finish_write(revision, result))
-                .unwrap_or_default();
+            let woken = policy.with_local_storage(|store| store.finish_write(revision, result)).unwrap_or_default();
             for wake in woken {
                 wake();
             }
@@ -620,9 +549,7 @@ fn flush<'js>(ctx: Ctx<'js>) -> JsResult<Promise<'js>> {
     // `with_local_storage` also enforces the capability, so a denied flush throws here
     // rather than resolving quietly.
     let settled = with_local_storage(&ctx, |store| {
-        store
-            .ensure_waiter_capacity()
-            .map_err(|error| fail(&ctx, &error))?;
+        store.ensure_waiter_capacity().map_err(|error| fail(&ctx, &error))?;
         Ok(store.is_settled())
     })?;
     let (promise, resolve, reject) = ctx.promise()?;
@@ -635,9 +562,7 @@ fn flush<'js>(ctx: Ctx<'js>) -> JsResult<Promise<'js>> {
     }
     let settle = scheduler::deferred(&ctx, "localStorage.flush()", resolve, reject)?;
 
-    if let Some(settle) = with_local_storage(&ctx, |store| {
-        store.wait(settle).map_err(|error| fail(&ctx, &error))
-    })? {
+    if let Some(settle) = with_local_storage(&ctx, |store| store.wait(settle).map_err(|error| fail(&ctx, &error)))? {
         settle(Ok(()));
         return Ok(promise);
     }
@@ -661,14 +586,12 @@ fn install_storage(ctx: &Ctx<'_>) -> JsResult<()> {
 
     globals.set(
         "__storage_get",
-        Func::from(
-            |ctx: Ctx<'_>, session: bool, key: String| -> JsResult<Option<String>> {
-                with_storage(&ctx, session, |store| {
-                    let values = store.values().map_err(|error| fail(&ctx, &error))?;
-                    Ok(values.get(&key).map(text_of))
-                })
-            },
-        ),
+        Func::from(|ctx: Ctx<'_>, session: bool, key: String| -> JsResult<Option<String>> {
+            with_storage(&ctx, session, |store| {
+                let values = store.values().map_err(|error| fail(&ctx, &error))?;
+                Ok(values.get(&key).map(text_of))
+            })
+        }),
     )?;
 
     // `setItem` and `removeItem` answer from the cache and mark it dirty; the
@@ -677,27 +600,20 @@ fn install_storage(ctx: &Ctx<'_>) -> JsResult<()> {
     // API they mirror is synchronous.
     globals.set(
         "__storage_set",
-        Func::from(
-            |ctx: Ctx<'_>, session: bool, key: String, value: String| -> JsResult<()> {
-                with_storage(&ctx, session, |store| {
-                    store
-                        .set(key, Json::String(value))
-                        .map_err(|error| fail(&ctx, &error))
-                })?;
-                schedule_persist(&ctx);
-                Ok(())
-            },
-        ),
+        Func::from(|ctx: Ctx<'_>, session: bool, key: String, value: String| -> JsResult<()> {
+            with_storage(&ctx, session, |store| {
+                store.set(key, Json::String(value)).map_err(|error| fail(&ctx, &error))
+            })?;
+            schedule_persist(&ctx);
+            Ok(())
+        }),
     )?;
 
     globals.set(
         "__storage_remove",
         Func::from(|ctx: Ctx<'_>, session: bool, key: String| -> JsResult<()> {
             with_storage(&ctx, session, |store| {
-                store
-                    .values()
-                    .map_err(|error| fail(&ctx, &error))?
-                    .remove(&key);
+                store.values().map_err(|error| fail(&ctx, &error))?.remove(&key);
                 store.touch();
                 Ok(())
             })?;
@@ -726,9 +642,7 @@ fn install_storage(ctx: &Ctx<'_>) -> JsResult<()> {
     globals.set(
         "__storage_length",
         Func::from(|ctx: Ctx<'_>, session: bool| -> JsResult<usize> {
-            with_storage(&ctx, session, |store| {
-                Ok(store.values().map_err(|error| fail(&ctx, &error))?.len())
-            })
+            with_storage(&ctx, session, |store| Ok(store.values().map_err(|error| fail(&ctx, &error))?.len()))
         }),
     )?;
 
@@ -738,14 +652,12 @@ fn install_storage(ctx: &Ctx<'_>) -> JsResult<()> {
     // order a browser gives you, for the same reason — nobody promised sorted.
     globals.set(
         "__storage_key",
-        Func::from(
-            |ctx: Ctx<'_>, session: bool, index: usize| -> JsResult<Option<String>> {
-                with_storage(&ctx, session, |store| {
-                    let values = store.values().map_err(|error| fail(&ctx, &error))?;
-                    Ok(values.keys().nth(index).cloned())
-                })
-            },
-        ),
+        Func::from(|ctx: Ctx<'_>, session: bool, index: usize| -> JsResult<Option<String>> {
+            with_storage(&ctx, session, |store| {
+                let values = store.values().map_err(|error| fail(&ctx, &error))?;
+                Ok(values.keys().nth(index).cloned())
+            })
+        }),
     )?;
 
     // The one addition to the Web Storage surface. A browser's `setItem` is
@@ -774,30 +686,18 @@ fn text_of(value: &Json) -> String {
 /// `sessionStorage` needs no capability: it never leaves memory, and a script
 /// that runs already holds its own memory. `localStorage` writes a file the
 /// host placed, so it needs both the grant and the placement.
-fn with_storage<R>(
-    ctx: &Ctx<'_>,
-    session: bool,
-    body: impl FnOnce(&mut Storage) -> JsResult<R>,
-) -> JsResult<R> {
+fn with_storage<R>(ctx: &Ctx<'_>, session: bool, body: impl FnOnce(&mut Storage) -> JsResult<R>) -> JsResult<R> {
     if session {
-        return scope::policy()
-            .with_session_storage(body)
-            .expect("a policy always has its session storage");
+        return scope::policy().with_session_storage(body).expect("a policy always has its session storage");
     }
     with_local_storage(ctx, body)
 }
 
 /// Gates every `localStorage` entry point on the capability and on the host
 /// having said where the file lives.
-fn with_local_storage<R>(
-    ctx: &Ctx<'_>,
-    body: impl FnOnce(&mut Storage) -> JsResult<R>,
-) -> JsResult<R> {
+fn with_local_storage<R>(ctx: &Ctx<'_>, body: impl FnOnce(&mut Storage) -> JsResult<R>) -> JsResult<R> {
     if !capabilities().has_storage() {
-        return Err(Exception::throw_type(
-            ctx,
-            &CapabilityError::StorageDenied.to_string(),
-        ));
+        return Err(Exception::throw_type(ctx, &CapabilityError::StorageDenied.to_string()));
     }
 
     match scope::policy().with_local_storage(body) {
@@ -860,12 +760,7 @@ pub(super) fn to_json(ctx: &Ctx<'_>, value: &Value<'_>, depth: usize) -> JsResul
         }
         return serde_json::Number::from_f64(number)
             .map(Json::Number)
-            .ok_or_else(|| {
-                Exception::throw_type(
-                    ctx,
-                    "NaN and Infinity have no JSON form and cannot be stored",
-                )
-            });
+            .ok_or_else(|| Exception::throw_type(ctx, "NaN and Infinity have no JSON form and cannot be stored"));
     }
     if let Some(text) = value.as_string() {
         return Ok(Json::String(text.to_string()?));
@@ -876,9 +771,7 @@ pub(super) fn to_json(ctx: &Ctx<'_>, value: &Value<'_>, depth: usize) -> JsResul
         items.try_reserve_exact(length).map_err(|_| {
             Exception::throw_range(
                 ctx,
-                &format!(
-                    "array could not be reserved within the {MAX_BRIDGE_ARRAY_ITEMS}-item bridge limit"
-                ),
+                &format!("array could not be reserved within the {MAX_BRIDGE_ARRAY_ITEMS}-item bridge limit"),
             )
         })?;
         for index in 0..length {
@@ -887,10 +780,7 @@ pub(super) fn to_json(ctx: &Ctx<'_>, value: &Value<'_>, depth: usize) -> JsResul
         return Ok(Json::Array(items));
     }
     if value.is_function() {
-        return Err(Exception::throw_type(
-            ctx,
-            "a function cannot be stored; the store holds data, not behaviour",
-        ));
+        return Err(Exception::throw_type(ctx, "a function cannot be stored; the store holds data, not behaviour"));
     }
     if let Some(object) = value.as_object() {
         let mut map = serde_json::Map::new();
@@ -917,18 +807,14 @@ fn read_from_clipboard(ctx: Ctx<'_>) -> JsResult<Option<String>> {
     if !capabilities().is_clipboard_readable() {
         return Err(Exception::throw_type(&ctx, CLIPBOARD_READ_DENIED));
     }
-    with_app(&ctx, "cx.read_from_clipboard()", |app| {
-        app.read_from_clipboard().and_then(|item| item.text())
-    })
+    with_app(&ctx, "cx.read_from_clipboard()", |app| app.read_from_clipboard().and_then(|item| item.text()))
 }
 
 fn write_to_clipboard(ctx: Ctx<'_>, text: String) -> JsResult<()> {
     if !capabilities().is_clipboard_writable() {
         return Err(Exception::throw_type(&ctx, CLIPBOARD_WRITE_DENIED));
     }
-    with_app(&ctx, "cx.write_to_clipboard(text)", move |app| {
-        app.write_to_clipboard(ClipboardItem::new_string(text))
-    })
+    with_app(&ctx, "cx.write_to_clipboard(text)", move |app| app.write_to_clipboard(ClipboardItem::new_string(text)))
 }
 
 /// Read and write are separate grants, so the denial names the half that was
@@ -948,9 +834,7 @@ fn with_app<R>(ctx: &Ctx<'_>, what: &str, body: impl FnOnce(&mut App) -> R) -> J
     scope::with_current_app(body).ok_or_else(|| {
         Exception::throw_type(
             ctx,
-            &format!(
-                "{what} needs a live host call; call it from render, an event handler or a task"
-            ),
+            &format!("{what} needs a live host call; call it from render, an event handler or a task"),
         )
     })
 }
@@ -1088,14 +972,10 @@ mod tests {
             let module = Object::new(ctx.clone()).expect("creating the module object");
             install(&ctx, &module).expect("installing the host surface");
             ctx.globals().set("gpui", module).expect("binding `gpui`");
-            ctx.globals()
-                .set("readFile", Func::from(read_file))
-                .expect("binding the FS test adapter");
+            ctx.globals().set("readFile", Func::from(read_file)).expect("binding the FS test adapter");
             // `console` is a global installed by the standard runtime, which
             // these tests do not load. It is this same object.
-            ctx.globals()
-                .set("console", log_object(&ctx).expect("log object"))
-                .expect("binding `console`");
+            ctx.globals().set("console", log_object(&ctx).expect("log object")).expect("binding `console`");
             body(&ctx)
         })
     }
@@ -1107,10 +987,7 @@ mod tests {
             Ok(_) => panic!("`{source}` was expected to throw"),
             Err(JsError::Exception) => {
                 let thrown = ctx.catch();
-                thrown
-                    .as_exception()
-                    .and_then(|exception| exception.message())
-                    .unwrap_or_else(|| format!("{thrown:?}"))
+                thrown.as_exception().and_then(|exception| exception.message()).unwrap_or_else(|| format!("{thrown:?}"))
             }
             Err(error) => panic!("`{source}` failed without an exception: {error}"),
         }
@@ -1119,19 +996,11 @@ mod tests {
     #[test]
     fn a_read_outside_the_granted_root_names_the_manifest_key() {
         let directory = TempDir::new();
-        crate::capability::install(
-            Capabilities::new().read_roots([directory.path().to_path_buf()]),
-        );
+        crate::capability::install(Capabilities::new().read_roots([directory.path().to_path_buf()]));
 
         let message = with_host(|ctx| error_of(ctx, "readFile('../../etc/passwd')"));
-        assert!(
-            message.contains("outside every granted read root"),
-            "unexpected message: {message}"
-        );
-        assert!(
-            message.contains("capabilities.fs.read"),
-            "the denial must name the manifest key: {message}"
-        );
+        assert!(message.contains("outside every granted read root"), "unexpected message: {message}");
+        assert!(message.contains("capabilities.fs.read"), "the denial must name the manifest key: {message}");
     }
 
     #[test]
@@ -1149,21 +1018,15 @@ mod tests {
         set_storage_path(directory.path().join("storage.json"));
 
         let message = with_host(|ctx| error_of(ctx, "__storage_get(false, 'theme')"));
-        assert!(
-            message.contains("capabilities.storage"),
-            "unexpected message: {message}"
-        );
+        assert!(message.contains("capabilities.storage"), "unexpected message: {message}");
     }
 
     /// `sessionStorage` never leaves memory, so there is nothing to grant.
     #[test]
     fn session_storage_needs_no_capability() {
         with_host(|ctx| {
-            ctx.eval::<(), _>("__storage_set(true, 'theme', 'dark')")
-                .expect("session storage is ungated");
-            let value: String = ctx
-                .eval("__storage_get(true, 'theme')")
-                .expect("reading it back");
+            ctx.eval::<(), _>("__storage_set(true, 'theme', 'dark')").expect("session storage is ungated");
+            let value: String = ctx.eval("__storage_get(true, 'theme')").expect("reading it back");
             assert_eq!(value, "dark");
         });
     }
@@ -1180,26 +1043,18 @@ mod tests {
             // with structure goes through `JSON.stringify` on the way in — and
             // `setItem` converting what it is handed is the API's behaviour
             // rather than a shortcut taken here.
-            ctx.eval::<(), _>(
-                "__storage_set(false, 'window', JSON.stringify({ title: 'Notes', size: [640, 480] }))",
-            )
-            .expect("storing a serialized object");
+            ctx.eval::<(), _>("__storage_set(false, 'window', JSON.stringify({ title: 'Notes', size: [640, 480] }))")
+                .expect("storing a serialized object");
 
-            let title: String = ctx
-                .eval("JSON.parse(__storage_get(false, 'window')).title")
-                .expect("reading it back");
+            let title: String = ctx.eval("JSON.parse(__storage_get(false, 'window')).title").expect("reading it back");
             assert_eq!(title, "Notes");
 
             assert!(
-                ctx.eval::<Option<String>, _>("__storage_get(false, 'missing')")
-                    .expect("an unset key")
-                    .is_none(),
+                ctx.eval::<Option<String>, _>("__storage_get(false, 'missing')").expect("an unset key").is_none(),
                 "an unset key is null, which is what getItem promises"
             );
 
-            let length: usize = ctx
-                .eval("__storage_length(false)")
-                .expect("reading the length");
+            let length: usize = ctx.eval("__storage_length(false)").expect("reading the length");
             assert_eq!(length, 1);
         });
 
@@ -1217,13 +1072,9 @@ mod tests {
         set_storage_path(directory.path().join("storage.json"));
 
         with_host(|ctx| {
-            ctx.eval::<(), _>(
-                "__storage_set(false, 'theme', 'dark'); __storage_remove(false, 'theme')",
-            )
-            .expect("setting then removing");
-            let length: usize = ctx
-                .eval("__storage_length(false)")
-                .expect("reading the length");
+            ctx.eval::<(), _>("__storage_set(false, 'theme', 'dark'); __storage_remove(false, 'theme')")
+                .expect("setting then removing");
+            let length: usize = ctx.eval("__storage_length(false)").expect("reading the length");
             assert_eq!(length, 0);
         });
     }
@@ -1237,17 +1088,14 @@ mod tests {
         set_storage_path(directory.path().join("storage.json"));
 
         with_host(|ctx| {
-            ctx.eval::<(), _>("__storage_set(false, 'b', '2'); __storage_set(false, 'a', '1')")
-                .expect("two keys");
+            ctx.eval::<(), _>("__storage_set(false, 'b', '2'); __storage_set(false, 'a', '1')").expect("two keys");
             // Insertion order, and the point of the assertion is that it is
             // *an* order that holds, not which one.
             let first: String = ctx.eval("__storage_key(false, 0)").expect("first key");
             let second: String = ctx.eval("__storage_key(false, 1)").expect("second key");
             assert_eq!((first.as_str(), second.as_str()), ("b", "a"));
             assert!(
-                ctx.eval::<Option<String>, _>("__storage_key(false, 2)")
-                    .expect("past the end")
-                    .is_none(),
+                ctx.eval::<Option<String>, _>("__storage_key(false, 2)").expect("past the end").is_none(),
                 "an index past the end is null, not an error"
             );
 
@@ -1259,26 +1107,16 @@ mod tests {
 
     #[test]
     fn the_clipboard_fails_cleanly_outside_a_host_call() {
-        crate::capability::install(
-            Capabilities::new()
-                .clipboard_read(true)
-                .clipboard_write(true),
-        );
+        crate::capability::install(Capabilities::new().clipboard_read(true).clipboard_write(true));
 
         let message = with_host(|ctx| error_of(ctx, "__clipboard_read_text()"));
-        assert!(
-            message.contains("needs a live host call"),
-            "unexpected message: {message}"
-        );
+        assert!(message.contains("needs a live host call"), "unexpected message: {message}");
     }
 
     #[test]
     fn the_clipboard_denial_names_the_half_that_is_missing() {
         let message = with_host(|ctx| error_of(ctx, "__clipboard_write_text('x')"));
-        assert!(
-            message.contains("capabilities.clipboard.write"),
-            "unexpected message: {message}"
-        );
+        assert!(message.contains("capabilities.clipboard.write"), "unexpected message: {message}");
     }
 
     /// Nothing this module installs is reachable by importing it.
@@ -1322,42 +1160,31 @@ mod tests {
         crate::capability::install(Capabilities::new());
 
         let message = with_host(|ctx| error_of(ctx, "__open_url('https://example.com/x')"));
-        assert!(
-            message.contains("needs a live host call"),
-            "unexpected message: {message}"
-        );
-        assert!(
-            !message.contains("capabilities"),
-            "open_url must not ask for a grant: {message}"
-        );
+        assert!(message.contains("needs a live host call"), "unexpected message: {message}");
+        assert!(!message.contains("capabilities"), "open_url must not ask for a grant: {message}");
     }
 
     #[test]
     fn logging_needs_no_capability_and_takes_extra_arguments() {
         with_host(|ctx| {
-            ctx.eval::<(), _>("console.info('loaded', 3, { ok: true })")
-                .expect("logging is always available");
+            ctx.eval::<(), _>("console.info('loaded', 3, { ok: true })").expect("logging is always available");
         });
     }
 
     #[test]
     fn logging_a_sparse_huge_array_is_safely_unprintable() {
         with_host(|ctx| {
-            ctx.eval::<(), _>(
-                "const values = []; values.length = 0xffffffff; console.info(values)",
-            )
-            .expect("logging an oversized value must not panic or require a capability");
+            ctx.eval::<(), _>("const values = []; values.length = 0xffffffff; console.info(values)")
+                .expect("logging an oversized value must not panic or require a capability");
         });
     }
 
     #[test]
     fn readdir_budget_rejects_entry_and_name_aggregate_overflow() {
-        let entry_error =
-            check_readdir_budget(MAX_READDIR_ENTRIES, 1).expect_err("entry limit must reject");
+        let entry_error = check_readdir_budget(MAX_READDIR_ENTRIES, 1).expect_err("entry limit must reject");
         assert!(entry_error.to_string().contains("entry"));
 
-        let name_error = check_readdir_budget(0, MAX_READDIR_NAME_BYTES + 1)
-            .expect_err("name-byte limit must reject");
+        let name_error = check_readdir_budget(0, MAX_READDIR_NAME_BYTES + 1).expect_err("name-byte limit must reject");
         assert!(name_error.to_string().contains("name-byte"));
     }
 }

@@ -37,7 +37,8 @@ impl Selection {
     /// Returns `None` once the text left the region.
     pub fn rotate(mut self, region: &Range<Line>, delta: i32, last_column: Column) -> Option<Self> {
         let backwards = self.anchor > self.head;
-        let (start, end) = if backwards { (&mut self.head, &mut self.anchor) } else { (&mut self.anchor, &mut self.head) };
+        let (start, end) =
+            if backwards { (&mut self.head, &mut self.anchor) } else { (&mut self.anchor, &mut self.head) };
         // What scrolls off the top of the screen goes to the history, and stays selected.
         let to_history = region.start == 0;
         let moves = |point: &Point| (to_history || point.line >= region.start) && point.line < region.end;

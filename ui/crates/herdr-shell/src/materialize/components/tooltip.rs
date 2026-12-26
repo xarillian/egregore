@@ -47,8 +47,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AppContext as _, Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled as _, Window,
+    AppContext as _, Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled as _, Window,
 };
 use gpui_base::{ElementExt as _, Theme, Tooltip, TooltipRequest};
 
@@ -131,8 +131,7 @@ where
             // create — and strand — a fresh entity on every frame the tooltip
             // is up.
             let label = cx.new(|_| TooltipLabel { text: text.clone() });
-            let request =
-                TooltipRequest::new(trigger_bounds.get(), move |_, _| label.clone().into());
+            let request = TooltipRequest::new(trigger_bounds.get(), move |_, _| label.clone().into());
             overlay.update(cx, |overlay, cx| overlay.request_show(request, window, cx));
         })
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -170,8 +169,5 @@ pub(in crate::materialize) fn warn_unhonoured_tooltip(component: &Component, beh
 /// control is, and a plain element, which is how a script gives one to anything
 /// else. Widening this is adding one call per component, not a new mechanism.
 fn honours_tooltip(component: &Component) -> bool {
-    matches!(
-        component,
-        Component::Div | Component::HFlex | Component::VFlex | Component::Button(_)
-    )
+    matches!(component, Component::Div | Component::HFlex | Component::VFlex | Component::Button(_))
 }

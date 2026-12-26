@@ -4,8 +4,7 @@ use rquickjs::{
 };
 
 pub(super) fn install(ctx: &Ctx<'_>) -> Result<()> {
-    ctx.globals()
-        .set("console", super::super::host::log_object(ctx)?)
+    ctx.globals().set("console", super::super::host::log_object(ctx)?)
 }
 
 pub(super) struct ConsoleModule;

@@ -134,7 +134,11 @@ impl Search {
         if !self.is_active() {
             return SearchProgress::default();
         }
-        SearchProgress { total: self.total(), selected: self.selected_index(), complete: self.searched.start <= term.first_row() }
+        SearchProgress {
+            total: self.total(),
+            selected: self.selected_index(),
+            complete: self.searched.start <= term.first_row(),
+        }
     }
 
     fn total(&self) -> usize {
@@ -154,7 +158,9 @@ impl Search {
         let selected = self.selected?;
         let position = match self.history.binary_search_by_key(&selected.start, |found| found.start) {
             Ok(position) => position,
-            Err(_) => self.history.len() + self.screen.binary_search_by_key(&selected.start, |found| found.start).ok()?,
+            Err(_) => {
+                self.history.len() + self.screen.binary_search_by_key(&selected.start, |found| found.start).ok()?
+            }
         };
         Some(self.total() - 1 - position)
     }
@@ -236,7 +242,10 @@ impl LineText {
         found.extend(self.text.match_indices(needle).filter_map(|(byte, text)| {
             let (_, first_row, first, _) = *cell_at(byte)?;
             let (_, last_row, _, last) = *cell_at(byte + text.len() - 1)?;
-            Some(Match { start: Position { row: first_row, column: first }, end: Position { row: last_row, column: last } })
+            Some(Match {
+                start: Position { row: first_row, column: first },
+                end: Position { row: last_row, column: last },
+            })
         }));
     }
 }

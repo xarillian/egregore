@@ -117,7 +117,9 @@ fn graphics_keep_low_contrast_colors_in_frames() {
     let mut vt = Vt::new(8, 2, &theme());
     vt.set_theme(Theme { minimum_contrast: 1.6, ..theme() });
     let fg = Rgb(30, 31, 40);
-    for code in (0x2500..=0x259f).chain(0xe0b0..=0xe0d7).chain(0x1fb00..=0x1fbff).chain(0x1cc00..=0x1cebf).chain([0x23fa]) {
+    for code in
+        (0x2500..=0x259f).chain(0xe0b0..=0xe0d7).chain(0x1fb00..=0x1fbff).chain(0x1cc00..=0x1cebf).chain([0x23fa])
+    {
         let ch = char::from_u32(code).unwrap();
         vt.write(format!("\x1b[H\x1b[38;2;30;31;40;48;2;32;33;42m{ch}X").as_bytes());
         let frame = vt.frame();
@@ -160,7 +162,10 @@ fn cells_carry_the_underline_style_and_its_color() {
     vt.write(b"\x1b[4:3m\x1b[58:2::255:0:0ma\x1b[58;2;0;255;0mb\x1b[58:5:196mc\x1b[58;5;1md\x1b[59me\x1b[24m\x1b[58:2::255:0:0mf\x1b[0m");
     let frame = vt.frame();
     let colors: Vec<_> = frame.rows[1][..6].iter().map(|c| c.underline_color).collect();
-    assert_eq!(colors, [Some(Rgb(255, 0, 0)), Some(Rgb(0, 255, 0)), Some(Rgb(255, 0, 0)), Some(theme().palette16[1]), None, None]);
+    assert_eq!(
+        colors,
+        [Some(Rgb(255, 0, 0)), Some(Rgb(0, 255, 0)), Some(Rgb(255, 0, 0)), Some(theme().palette16[1]), None, None]
+    );
     assert!(frame.rows[1][..5].iter().all(|c| c.underline == Some(Underline::Curly) && c.fg == Rgb(1, 2, 3)));
     assert_eq!(frame.rows[1][5].underline, None);
 
@@ -178,7 +183,16 @@ fn underline_color_set_before_the_underline_appears_with_it() {
     let frame = vt.frame();
     let cells: Vec<_> = frame.rows[0][..5].iter().map(|c| (c.underline, c.underline_color)).collect();
     let (red, own) = (Some(Rgb(255, 0, 0)), Some(Rgb(1, 2, 3)));
-    assert_eq!(cells, [(None, None), (Some(Underline::Double), red), (None, None), (Some(Underline::Single), red), (Some(Underline::Single), own)]);
+    assert_eq!(
+        cells,
+        [
+            (None, None),
+            (Some(Underline::Double), red),
+            (None, None),
+            (Some(Underline::Single), red),
+            (Some(Underline::Single), own)
+        ]
+    );
 }
 
 #[test]

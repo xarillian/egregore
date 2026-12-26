@@ -57,10 +57,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "herdr-persist-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         let links = root.join("links");
         std::fs::create_dir_all(&links).unwrap();

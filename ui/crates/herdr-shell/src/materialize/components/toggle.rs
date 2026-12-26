@@ -35,14 +35,8 @@ pub(in crate::materialize) fn toggle(
     warn_ignored_key(&behavior, "Toggle");
     // `Toggle::render` announces `Role::Button` itself; the pressed state
     // reaches a screen reader through `pressed`, not through `aria_selected`.
-    warn_unhonoured_a11y(
-        &behavior,
-        "Toggle",
-        &["track_focus", "tab_index", "tab_stop"],
-    );
-    let mut toggle = Toggle::new(SharedString::from(id))
-        .pressed(behavior.pressed)
-        .disabled(behavior.disabled);
+    warn_unhonoured_a11y(&behavior, "Toggle", &["track_focus", "tab_index", "tab_stop"]);
+    let mut toggle = Toggle::new(SharedString::from(id)).pressed(behavior.pressed).disabled(behavior.disabled);
 
     if let Some(focus) = tracked_focus(runtime, &behavior, "Toggle") {
         toggle = toggle.track_focus(&focus);

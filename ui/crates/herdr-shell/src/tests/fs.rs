@@ -82,11 +82,7 @@ fn every_fs_call_settles_through_a_promise(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&directory).expect("a granted root");
 
     cx.update(|cx| crate::init(cx));
-    crate::set_capabilities(
-        Capabilities::new()
-            .read_roots([directory.clone()])
-            .write_roots([directory.clone()]),
-    );
+    crate::set_capabilities(Capabilities::new().read_roots([directory.clone()]).write_roots([directory.clone()]));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -94,18 +90,13 @@ fn every_fs_call_settles_through_a_promise(cx: &mut TestAppContext) {
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
 
     // Nothing has happened yet: the calls returned promises and the work is on
     // a background thread. That is the property this whole change is about.
     draw(&mut context, &view);
     let before = snapshot_text(&mut context, &view);
-    assert!(
-        before.contains("pending"),
-        "the first render should have found the work still in flight, got: {before}"
-    );
+    assert!(before.contains("pending"), "the first render should have found the work still in flight, got: {before}");
 
     context.run_until_parked();
     draw(&mut context, &view);
@@ -139,17 +130,12 @@ fn an_oversized_read_is_refused_by_name(cx: &mut TestAppContext) {
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let source = PROBE.replace(
-        r#"await fs.writeFile("notes.txt", "hello");"#,
-        r#"await fs.readFile("big.bin");"#,
-    );
+    let source = PROBE.replace(r#"await fs.writeFile("notes.txt", "hello");"#, r#"await fs.readFile("big.bin");"#);
     let view_type = runtime.load_source("big.js", &source).expect("load");
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     context.run_until_parked();
     draw(&mut context, &view);
 
@@ -164,8 +150,7 @@ fn an_oversized_read_is_refused_by_name(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_oversized_write_is_refused_before_reaching_disk(cx: &mut TestAppContext) {
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-fs-big-write-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-fs-big-write-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("a granted root");
     cx.update(crate::init);
@@ -180,17 +165,12 @@ fn an_oversized_write_is_refused_before_reaching_disk(cx: &mut TestAppContext) {
     let view_type = runtime.load_source("big-write.js", &source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     context.run_until_parked();
     draw(&mut context, &view);
 
     let rendered = snapshot_text(&mut context, &view);
-    assert!(
-        rendered.contains("write") && rendered.contains("limit"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("write") && rendered.contains("limit"), "{rendered}");
     assert!(!directory.join("notes.txt").exists());
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -198,10 +178,7 @@ fn an_oversized_write_is_refused_before_reaching_disk(cx: &mut TestAppContext) {
 #[gpui::test]
 fn fs_is_denied_by_default_through_the_javascript_module(cx: &mut TestAppContext) {
     let rendered = denial_probe(cx, Capabilities::new(), "notes.txt");
-    assert!(
-        rendered.contains("rejected:") && rendered.contains("capabilities.fs.read"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("rejected:") && rendered.contains("capabilities.fs.read"), "{rendered}");
 }
 
 #[cfg(unix)]
@@ -218,11 +195,7 @@ fn fs_module_cannot_follow_a_symlink_out_of_a_granted_root(cx: &mut TestAppConte
     std::fs::write(outside.join("secret.txt"), "secret").expect("secret");
     symlink(&outside, root.join("escape")).expect("escape symlink");
 
-    let rendered = denial_probe(
-        cx,
-        Capabilities::new().read_roots([root]),
-        "escape/secret.txt",
-    );
+    let rendered = denial_probe(cx, Capabilities::new().read_roots([root]), "escape/secret.txt");
     assert!(rendered.contains("rejected:"), "{rendered}");
     assert!(!rendered.contains("unexpectedly allowed"), "{rendered}");
     let _ = std::fs::remove_dir_all(&base);
@@ -237,9 +210,7 @@ fn denial_probe(cx: &mut TestAppContext, capabilities: Capabilities, path: &str)
     let view_type = runtime.load_source("fs-denial.js", &source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     context.run_until_parked();
     draw(&mut context, &view);
     snapshot_text(&mut context, &view)
@@ -248,11 +219,7 @@ fn denial_probe(cx: &mut TestAppContext, capabilities: Capabilities, path: &str)
 struct Empty;
 
 impl gpui::Render for Empty {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::div()
     }
 }
@@ -316,9 +283,7 @@ fn the_store_answers_from_memory_and_persists_off_thread(cx: &mut TestAppContext
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
 
     // The cache answered during `init`, before anything reached the disk.
     draw(&mut context, &view);
@@ -332,10 +297,7 @@ fn the_store_answers_from_memory_and_persists_off_thread(cx: &mut TestAppContext
     draw(&mut context, &view);
 
     let settled = snapshot_text(&mut context, &view);
-    assert!(
-        settled.contains("flushed"),
-        "flush never resolved: {settled}"
-    );
+    assert!(settled.contains("flushed"), "flush never resolved: {settled}");
 
     // It reached the disk, atomically, and the removed key did not. The value
     // is the JSON the script serialized, stored as the string it is — a
@@ -344,14 +306,8 @@ fn the_store_answers_from_memory_and_persists_off_thread(cx: &mut TestAppContext
     let written = std::fs::read_to_string(&file).expect("the storage file exists");
     assert!(written.contains("Notes"), "{written}");
     assert!(written.contains("\"theme\": \"dark\""), "{written}");
-    assert!(
-        !written.contains("scratch"),
-        "the removed key must not land, and neither must the session one: {written}"
-    );
-    assert!(
-        !directory.join("store.json.tmp").exists(),
-        "the temporary file should have been renamed away"
-    );
+    assert!(!written.contains("scratch"), "the removed key must not land, and neither must the session one: {written}");
+    assert!(!directory.join("store.json.tmp").exists(), "the temporary file should have been renamed away");
 
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -388,8 +344,7 @@ export default class Probe extends View {
 /// tight loop. A later explicit durability request is allowed to retry it.
 #[gpui::test]
 fn a_failed_store_write_parks_until_flush_explicitly_retries_it(cx: &mut TestAppContext) {
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-store-retry-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-store-retry-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("a directory for the store test");
     let file = directory.join("store.json");
@@ -403,21 +358,14 @@ fn a_failed_store_write_parks_until_flush_explicitly_retries_it(cx: &mut TestApp
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let view_type = runtime
-        .load_source("store-retry.js", STORE_RETRY_PROBE)
-        .expect("load");
+    let view_type = runtime.load_source("store-retry.js", STORE_RETRY_PROBE).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
 
     draw(&mut context, &view);
     context.run_until_parked();
-    assert!(
-        file.is_dir(),
-        "the failed revision should park without replacing its target"
-    );
+    assert!(file.is_dir(), "the failed revision should park without replacing its target");
 
     std::fs::remove_dir(&file).expect("make the store path writable");
     let callback = first_change_callback(&mut context, &view);
@@ -426,10 +374,7 @@ fn a_failed_store_write_parks_until_flush_explicitly_retries_it(cx: &mut TestApp
     draw(&mut context, &view);
 
     let rendered = snapshot_text(&mut context, &view);
-    assert!(
-        rendered.contains("flushed"),
-        "flush did not retry: {rendered}"
-    );
+    assert!(rendered.contains("flushed"), "flush did not retry: {rendered}");
     let written = std::fs::read_to_string(&file).expect("the retried storage write landed");
     assert!(written.contains("\"attempt\": \"1\""), "{written}");
 
@@ -458,8 +403,7 @@ export default class CleanFlush extends View {
 }
 "#;
 
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-clean-flush-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-clean-flush-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("directory for clean store");
     let file = directory.join("store.json");
@@ -470,45 +414,30 @@ export default class CleanFlush extends View {
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let view_type = runtime
-        .load_source("clean_flush.js", CLEAN_FLUSH_PROBE)
-        .expect("load");
+    let view_type = runtime.load_source("clean_flush.js", CLEAN_FLUSH_PROBE).expect("load");
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
 
     draw(&mut context, &view);
     context.run_until_parked();
     draw(&mut context, &view);
 
     let settled = snapshot_text(&mut context, &view);
-    assert!(
-        settled.contains("flushed"),
-        "localStorage.flush() on a clean store never resolved: {settled}"
-    );
+    assert!(settled.contains("flushed"), "localStorage.flush() on a clean store never resolved: {settled}");
 
     let _ = std::fs::remove_dir_all(&directory);
 }
 
 fn draw(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
     let view = view.clone();
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(400.), gpui::px(300.)),
-        move |_, _| view.into_any_element(),
-    );
+    context
+        .draw(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)), move |_, _| view.into_any_element());
 }
 
 fn snapshot_text(context: &mut VisualTestContext, view: &Entity<ScriptView>) -> String {
-    context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    })
+    context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
 }
 
 fn first_change_callback(context: &mut VisualTestContext, view: &Entity<ScriptView>) -> CallbackId {
@@ -521,11 +450,10 @@ fn first_change_callback(context: &mut VisualTestContext, view: &Entity<ScriptVi
 }
 
 fn first_change_callback_in_snapshot(snapshot: &RenderSnapshot) -> Option<CallbackId> {
-    (0..snapshot.len() as u32)
-        .filter_map(|id| snapshot.arena().node(id))
-        .flat_map(|node| node.ops())
-        .find_map(|op| match op {
+    (0..snapshot.len() as u32).filter_map(|id| snapshot.arena().node(id)).flat_map(|node| node.ops()).find_map(|op| {
+        match op {
             SpecOp::Callback("on_change", id) => Some(*id),
             _ => None,
-        })
+        }
+    })
 }

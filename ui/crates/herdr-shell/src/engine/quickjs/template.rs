@@ -116,12 +116,7 @@ impl ShellRuntime {
         }
 
         let saved = std::mem::take(&mut *self.arena.borrow_mut());
-        *self.discovery.borrow_mut() = Some(Discovery {
-            arity,
-            slots: Vec::new(),
-            saved,
-            owner,
-        });
+        *self.discovery.borrow_mut() = Some(Discovery { arity, slots: Vec::new(), saved, owner });
         Ok(())
     }
 
@@ -144,12 +139,7 @@ impl ShellRuntime {
 
         let root = root
             .filter(|root| (*root as usize) < recorded.len())
-            .ok_or_else(|| {
-                Exception::throw_type(
-                    ctx,
-                    "a template body must return one element built inside it",
-                )
-            })?;
+            .ok_or_else(|| Exception::throw_type(ctx, "a template body must return one element built inside it"))?;
 
         if recorded.mounts_an_entity() {
             return Err(Exception::throw_type(
@@ -213,27 +203,14 @@ impl ShellRuntime {
             ));
         }
 
-        let template = self
-            .templates
-            .borrow()
-            .get(id as usize)
-            .cloned()
-            .flatten()
-            .ok_or_else(|| {
-                Exception::throw_type(
-                    ctx,
-                    "this template belongs to an application that has been unloaded",
-                )
-            })?;
+        let template = self.templates.borrow().get(id as usize).cloned().flatten().ok_or_else(|| {
+            Exception::throw_type(ctx, "this template belongs to an application that has been unloaded")
+        })?;
 
         if arguments.len() != template.arity() {
             return Err(Exception::throw_type(
                 ctx,
-                &format!(
-                    "this template takes {} argument(s) and was given {}",
-                    template.arity(),
-                    arguments.len()
-                ),
+                &format!("this template takes {} argument(s) and was given {}", template.arity(), arguments.len()),
             ));
         }
 
@@ -251,9 +228,7 @@ impl ShellRuntime {
 
         let mut arena = self.arena.borrow_mut();
         for (slot, value) in template.slots().iter().zip(values) {
-            arena
-                .write_slot(base, slot, value)
-                .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
+            arena.write_slot(base, slot, value).map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
         }
 
         Ok(root)
@@ -269,10 +244,7 @@ impl ShellRuntime {
     ) -> JsResult<SlotValue> {
         match slot.site() {
             SlotSite::Text => Ok(SlotValue::Text(text_of(ctx, argument)?)),
-            SlotSite::Argument {
-                op,
-                argument: index,
-            } => {
+            SlotSite::Argument { op, argument: index } => {
                 let value = super::bridge(ctx, argument)?;
                 // The check the ordinary path runs while recording. It could
                 // not run then — the value did not exist — so it runs here,
@@ -294,14 +266,9 @@ impl ShellRuntime {
             }
             SlotSite::Handler { .. } => {
                 let handler = argument.as_function().ok_or_else(|| {
-                    Exception::throw_type(
-                        ctx,
-                        "this template argument fills a handler and must be a function",
-                    )
+                    Exception::throw_type(ctx, "this template argument fills a handler and must be a function")
                 })?;
-                Ok(SlotValue::Handler(
-                    self.register_handler(Persistent::save(ctx, handler.clone())),
-                ))
+                Ok(SlotValue::Handler(self.register_handler(Persistent::save(ctx, handler.clone()))))
             }
         }
     }
@@ -355,17 +322,7 @@ impl ShellRuntime {
     ) -> JsResult<()> {
         self.require_discovery(ctx)?;
         let op = self.last_op_index(ctx, id)?;
-        self.note_slot(
-            ctx,
-            Slot::new(
-                id,
-                SlotSite::Argument {
-                    op,
-                    argument: argument_in_op,
-                },
-                argument,
-            ),
-        )
+        self.note_slot(ctx, Slot::new(id, SlotSite::Argument { op, argument: argument_in_op }, argument))
     }
 
     /// Registers one script function and answers the id a description holds it
@@ -393,10 +350,7 @@ impl ShellRuntime {
     pub(super) fn retire_templates(&self, application: &std::rc::Rc<ApplicationGeneration>) {
         let mut templates = self.templates.borrow_mut();
         for slot in templates.iter_mut() {
-            if slot
-                .as_ref()
-                .is_some_and(|template| template.belongs_to(application))
-            {
+            if slot.as_ref().is_some_and(|template| template.belongs_to(application)) {
                 *slot = None;
             }
         }
@@ -427,12 +381,8 @@ impl ShellRuntime {
             .map(|node| node.ops().len())
             .filter(|count| *count > 0)
             .ok_or_else(|| Exception::throw_type(ctx, "no operation to attach a slot to"))?;
-        u16::try_from(count - 1).map_err(|_| {
-            Exception::throw_type(
-                ctx,
-                "one element recorded more operations than a template can address",
-            )
-        })
+        u16::try_from(count - 1)
+            .map_err(|_| Exception::throw_type(ctx, "one element recorded more operations than a template can address"))
     }
 
     fn note_slot(&self, ctx: &Ctx<'_>, slot: Slot) -> JsResult<()> {
@@ -451,11 +401,8 @@ impl ShellRuntime {
 /// A slot-filled handler carries [`UNFILLED`] and a matching note; anything else
 /// is a closure the body created, which a template cannot hold.
 fn inline_handler(arena: &SpecArena, slots: &[Slot]) -> Option<&'static str> {
-    let filled = |node: SpecId, op: u16| {
-        slots
-            .iter()
-            .any(|slot| slot.node() == node && slot.site() == SlotSite::Handler { op })
-    };
+    let filled =
+        |node: SpecId, op: u16| slots.iter().any(|slot| slot.node() == node && slot.site() == SlotSite::Handler { op });
 
     for id in 0..arena.len() as SpecId {
         let Some(node) = arena.node(id) else { continue };
@@ -480,11 +427,7 @@ fn inline_handler(arena: &SpecArena, slots: &[Slot]) -> Option<&'static str> {
 
 /// The first declared parameter that reached no builder call.
 fn unused_argument(arity: usize, slots: &[Slot]) -> Option<usize> {
-    (0..arity).find(|argument| {
-        !slots
-            .iter()
-            .any(|slot| slot.argument() as usize == *argument)
-    })
+    (0..arity).find(|argument| !slots.iter().any(|slot| slot.argument() as usize == *argument))
 }
 
 /// What a text slot writes, from the same three types `.child(value)` accepts.
@@ -519,11 +462,7 @@ mod tests {
         struct Host;
 
         impl gpui::Render for Host {
-            fn render(
-                &mut self,
-                _: &mut gpui::Window,
-                _: &mut gpui::Context<Self>,
-            ) -> impl gpui::IntoElement {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
                 gpui::div()
             }
         }
@@ -546,29 +485,24 @@ export default class Board extends View {
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let view_type = context.update(|window, cx| {
             let (_owner, _) = crate::scope::enter_with_application(
-                &runtime, window, cx, crate::scope::ScopePhase::Event,
-                None, crate::policy::default(), Some(application.clone()),
+                &runtime,
+                window,
+                cx,
+                crate::scope::ScopePhase::Event,
+                None,
+                crate::policy::default(),
+                Some(application.clone()),
             );
             let mut view_type = runtime.load_source("templates.js", SOURCE).expect("load");
             view_type.application = Some(Rc::clone(&application));
             view_type
         });
-        let object = context.update(|window, cx| {
-            runtime
-                .instantiate(&view_type, window, cx)
-                .expect("instantiate")
-        });
+        let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx).expect("instantiate"));
 
         context.update(|window, cx| {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("render");
+            runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render");
         });
-        assert_eq!(
-            runtime.live_template_count(),
-            1,
-            "the render should have defined the row template"
-        );
+        assert_eq!(runtime.live_template_count(), 1, "the render should have defined the row template");
 
         context.update(|_, _| runtime.release_application_generation_without_context(&application));
         assert_eq!(

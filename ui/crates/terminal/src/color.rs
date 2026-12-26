@@ -42,14 +42,17 @@ pub fn readable(fg: Rgb, bg: Rgb, minimum: f32) -> Rgb {
 /// Whether `text` draws rather than writes: box drawing, blocks, braille, Powerline, legacy
 /// computing symbols, and ⏺. Such a cell keeps its color however low the contrast is.
 pub fn is_graphic(text: &str) -> bool {
-    matches!(text.chars().next(), Some(
-        '\u{2500}'..='\u{259f}'
-        | '\u{2800}'..='\u{28ff}'
-        | '\u{e0b0}'..='\u{e0d7}'
-        | '\u{1fb00}'..='\u{1fbff}'
-        | '\u{1cc00}'..='\u{1cebf}'
-        | '\u{23fa}'
-    ))
+    matches!(
+        text.chars().next(),
+        Some(
+            '\u{2500}'..='\u{259f}'
+            | '\u{2800}'..='\u{28ff}'
+            | '\u{e0b0}'..='\u{e0d7}'
+            | '\u{1fb00}'..='\u{1fbff}'
+            | '\u{1cc00}'..='\u{1cebf}'
+            | '\u{23fa}',
+        )
+    )
 }
 
 /// The colors 16 to 255 of the 256-color palette: a 6×6×6 cube, then 24 grays.

@@ -100,13 +100,20 @@ pub fn installed(commands: &[String], on: Option<&str>) -> Result<Vec<String>, S
                 }
                 r => r,
             };
-            result.map(|(code, out, err)| (code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned()))
+            result.map(|(code, out, err)| {
+                (code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned())
+            })
         }
         None if cfg!(windows) && crate::wsl::active().is_none() => {
             // The core refreshes user/system PATH; the app may have inherited only the system PATH.
             let mut args = vec!["exec".into(), "--".into(), crate::window::shell()];
             args.extend(installed_powershell(commands));
-            crate::mods::run_blocking(&crate::core_bin::path().to_string_lossy(), &args, None, std::time::Duration::from_secs(30))
+            crate::mods::run_blocking(
+                &crate::core_bin::path().to_string_lossy(),
+                &args,
+                None,
+                std::time::Duration::from_secs(30),
+            )
         }
         None => return installed_here(&crate::window::shell(), commands),
     };
@@ -130,7 +137,8 @@ fn installed_result(commands: &[String], result: Result<(i32, String, String), S
     if code != 0 || !out.lines().any(|line| line == "herdr-check-complete") {
         return Err(format!("could not check installed agents (exit {code}): {}", err.trim()));
     }
-    let found: std::collections::HashSet<&str> = out.split("herdr-has:").skip(1).filter_map(|s| s.split_whitespace().next()).collect();
+    let found: std::collections::HashSet<&str> =
+        out.split("herdr-has:").skip(1).filter_map(|s| s.split_whitespace().next()).collect();
     Ok(commands.iter().filter(|c| found.contains(c.as_str())).cloned().collect())
 }
 
@@ -206,7 +214,9 @@ pub fn of(app: Option<&str>, argv: &[String]) -> Value {
 /// How the app calls an agent ("Kiro finished"), from its 7501 `app`: the
 /// name `of` shows for it (the person's `programs.json` included), else the `app`.
 pub fn name(app: &str) -> String {
-    TABLE.with(|t| find(&t.borrow(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned()))).unwrap_or_else(|| app.to_owned())
+    TABLE
+        .with(|t| find(&t.borrow(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned())))
+        .unwrap_or_else(|| app.to_owned())
 }
 
 /// An agent's 7501 `app` as a name Herdr ships (`claude` for `claude-code`),
@@ -320,7 +330,11 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
         && t.shells.iter().any(|s| s == base(&argv[0]))
         && argv[1].starts_with('-')
         && argv[1].ends_with('c')
-        && (argv[2].contains("\"$@\"") || matches!(argv[2].as_str(), "command $argv[2..]; exec $argv[1] -i" | "command $argv[2..]; exec $argv[1] -li"))
+        && (argv[2].contains("\"$@\"")
+            || matches!(
+                argv[2].as_str(),
+                "command $argv[2..]; exec $argv[1] -i" | "command $argv[2..]; exec $argv[1] -li"
+            ))
     {
         return resolve(t, None, &argv[4..]);
     }
@@ -341,7 +355,8 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
         for arg in argv[1..].iter().filter(|a| !a.starts_with('-')) {
             // A script's name without its extension (`vite.js`), never a module path (`http.server`).
             let name = base(arg);
-            let stem = [".js", ".mjs", ".cjs", ".ts", ".py", ".rb"].iter().find_map(|x| name.strip_suffix(x)).unwrap_or(name);
+            let stem =
+                [".js", ".mjs", ".cjs", ".ts", ".py", ".rb"].iter().find_map(|x| name.strip_suffix(x)).unwrap_or(name);
             if let Some((key, e)) = find(t, stem).filter(|(k, _)| !t.interpreters.iter().any(|i| i == k)) {
                 return shown(key, e, None, false, false);
             }
@@ -411,7 +426,12 @@ mod tests {
     #[test]
     fn powershell_finds_installed_commands() {
         let commands = ["cmd.exe".into(), "herdr_missing_agent_440".into()];
-        let result = crate::mods::run_blocking("powershell.exe", &installed_powershell(&commands), None, std::time::Duration::from_secs(30));
+        let result = crate::mods::run_blocking(
+            "powershell.exe",
+            &installed_powershell(&commands),
+            None,
+            std::time::Duration::from_secs(30),
+        );
         assert_eq!(installed_result(&commands, result).unwrap(), ["cmd.exe"]);
     }
 
@@ -430,10 +450,7 @@ mod tests {
         assert!(startable().iter().any(|a| a["key"] == "cursor" && a["run"] == json!(["agent"])));
         // A person's own key still beats a built-in `match` (python matches python3).
         let mut personal = t();
-        personal.programs.insert(
-            "python3".into(),
-            Entry { name: Some("Project Python".into()), ..Entry::default() },
-        );
+        personal.programs.insert("python3".into(), Entry { name: Some("Project Python".into()), ..Entry::default() });
         assert_eq!(resolve(&personal, None, &["python3".into()])["key"], "python3");
         assert_eq!(resolve(&personal, None, &["python3".into()])["name"], "Project Python");
         assert_eq!(key(None, &["/bin/zsh"]), "shell");
@@ -447,10 +464,25 @@ mod tests {
         assert_eq!(key(None, &["uv", "run", "pytest"]), "pytest");
         assert_eq!(key(None, &["mytool"]), "program");
         assert_eq!(key(None, &["/bin/zsh", "-ic", "\"$@\"; exec \"$0\" -i", "/bin/zsh", "vi", "x"]), "vim");
-        assert_eq!(key(None, &["/usr/bin/fish", "-ic", "command $argv[2..]; exec $argv[1] -i", "/usr/bin/fish", "vi", "x"]), "vim");
+        assert_eq!(
+            key(None, &["/usr/bin/fish", "-ic", "command $argv[2..]; exec $argv[1] -i", "/usr/bin/fish", "vi", "x"]),
+            "vim"
+        );
         // macOS starts agents from a login shell (`-lic`, then `exec fish -li`).
         assert_eq!(key(None, &["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh", "cursor-agent"]), "cursor");
-        assert_eq!(key(None, &["/opt/homebrew/bin/fish", "-lic", "command $argv[2..]; exec $argv[1] -li", "/opt/homebrew/bin/fish", "cursor-agent"]), "cursor");
+        assert_eq!(
+            key(
+                None,
+                &[
+                    "/opt/homebrew/bin/fish",
+                    "-lic",
+                    "command $argv[2..]; exec $argv[1] -li",
+                    "/opt/homebrew/bin/fish",
+                    "cursor-agent"
+                ]
+            ),
+            "cursor"
+        );
         let line = powershell_line(&["codex".into(), "fix it".into()]);
         assert_eq!(key(None, &["pwsh.exe", "-NoExit", "-Command", &line]), "codex");
         assert_eq!(key(None, &[r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoExit", "-Command", &line]), "codex");
@@ -468,7 +500,10 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        assert_eq!(installed_result(&commands, Ok((0, String::from_utf8(out.stdout).unwrap(), String::new()))).unwrap(), ["issue57_function", "printf"]);
+        assert_eq!(
+            installed_result(&commands, Ok((0, String::from_utf8(out.stdout).unwrap(), String::new()))).unwrap(),
+            ["issue57_function", "printf"]
+        );
     }
 
     #[cfg(unix)]
@@ -499,7 +534,10 @@ mod tests {
     #[test]
     fn installed_check_failures_are_not_missing_agents() {
         let commands = ["claude".into()];
-        assert_eq!(installed_result(&commands, Ok((0, "\nherdr-check-complete\n".into(), String::new()))).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            installed_result(&commands, Ok((0, "\nherdr-check-complete\n".into(), String::new()))).unwrap(),
+            Vec::<String>::new()
+        );
         assert!(installed_result(&commands, Err("machine offline".into())).unwrap_err().contains("machine offline"));
         for (code, output) in [(1, "herdr-check-complete\n"), (0, ""), (0, "herdr-has:claude\n")] {
             assert!(installed_result(&commands, Ok((code, output.into(), "shell failed".into()))).is_err());

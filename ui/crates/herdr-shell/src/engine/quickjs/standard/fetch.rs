@@ -20,18 +20,14 @@ fn fetch<'js>(ctx: Ctx<'js>, url: String, options: Opt<FetchOptions>) -> Result<
         .map_err(|error| Exception::throw_type(&ctx, &format!("invalid fetch URL: {error}")))?;
     let options = options.0.unwrap_or_default();
     let capabilities = host::capabilities();
-    authorize_request(&capabilities, &options.method, &initial)
-        .map_err(|error| Exception::throw_type(&ctx, &error))?;
+    authorize_request(&capabilities, &options.method, &initial).map_err(|error| Exception::throw_type(&ctx, &error))?;
 
     #[cfg(test)]
-    let injected_client =
-        crate::scope::current_runtime().and_then(|runtime| runtime.test_http_client());
+    let injected_client = crate::scope::current_runtime().and_then(|runtime| runtime.test_http_client());
     #[cfg(not(test))]
     let injected_client = None;
 
-    scheduler::blocking(&ctx, "fetch(url, options)", move || {
-        request(capabilities, initial, options, injected_client)
-    })
+    scheduler::blocking(&ctx, "fetch(url, options)", move || request(capabilities, initial, options, injected_client))
 }
 
 /// The intentionally small, data-only request surface. It keeps HTTP traffic
@@ -44,11 +40,7 @@ struct FetchOptions {
 
 impl Default for FetchOptions {
     fn default() -> Self {
-        Self {
-            method: reqwest::Method::GET,
-            headers: reqwest::header::HeaderMap::new(),
-            body: Vec::new(),
-        }
+        Self { method: reqwest::Method::GET, headers: reqwest::header::HeaderMap::new(), body: Vec::new() }
     }
 }
 
@@ -68,9 +60,7 @@ impl<'js> FromJs<'js> for FetchOptions {
             if !matches!(key.as_str(), "method" | "headers" | "body") {
                 return Err(Exception::throw_type(
                     ctx,
-                    &format!(
-                        "unknown option `{key}` for fetch(url, options); expected method, headers or body"
-                    ),
+                    &format!("unknown option `{key}` for fetch(url, options); expected method, headers or body"),
                 ));
             }
         }
@@ -81,11 +71,7 @@ impl<'js> FromJs<'js> for FetchOptions {
         };
         let headers = parse_headers(ctx, object.get("headers")?)?;
         let body = parse_body(ctx, object.get("body")?)?;
-        Ok(Self {
-            method,
-            headers,
-            body,
-        })
+        Ok(Self { method, headers, body })
     }
 }
 
@@ -103,10 +89,7 @@ impl<'js> FromJs<'js> for FetchOptions {
 /// Known methods are upper-cased on the way through, as `fetch` does.
 fn parse_method(ctx: &Ctx<'_>, method: &str) -> Result<reqwest::Method> {
     reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes()).map_err(|_| {
-        Exception::throw_type(
-            ctx,
-            &format!("fetch(url, options).method `{method}` is not an HTTP method"),
-        )
+        Exception::throw_type(ctx, &format!("fetch(url, options).method `{method}` is not an HTTP method"))
     })
 }
 
@@ -115,39 +98,21 @@ fn parse_headers<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<reqwest::head
         return Ok(reqwest::header::HeaderMap::new());
     }
     let Some(object) = value.into_object() else {
-        return Err(Exception::throw_type(
-            ctx,
-            "fetch(url, options).headers expects a plain object of string values",
-        ));
+        return Err(Exception::throw_type(ctx, "fetch(url, options).headers expects a plain object of string values"));
     };
 
     let mut headers = reqwest::header::HeaderMap::new();
     for entry in object.props::<String, Value>() {
         let (name, value) = entry?;
         if prohibited_header(&name) {
-            return Err(Exception::throw_type(
-                ctx,
-                &format!("fetch(url, options).headers may not set `{name}`"),
-            ));
+            return Err(Exception::throw_type(ctx, &format!("fetch(url, options).headers may not set `{name}`")));
         }
-        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-            Exception::throw_type(
-                ctx,
-                "fetch(url, options).headers has an invalid header name",
-            )
-        })?;
-        let value = String::from_js(ctx, value).map_err(|_| {
-            Exception::throw_type(
-                ctx,
-                "fetch(url, options).headers expects string header values",
-            )
-        })?;
-        let value = reqwest::header::HeaderValue::from_str(&value).map_err(|_| {
-            Exception::throw_type(
-                ctx,
-                "fetch(url, options).headers has an invalid header value",
-            )
-        })?;
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| Exception::throw_type(ctx, "fetch(url, options).headers has an invalid header name"))?;
+        let value = String::from_js(ctx, value)
+            .map_err(|_| Exception::throw_type(ctx, "fetch(url, options).headers expects string header values"))?;
+        let value = reqwest::header::HeaderValue::from_str(&value)
+            .map_err(|_| Exception::throw_type(ctx, "fetch(url, options).headers has an invalid header value"))?;
         headers.append(name, value);
     }
     Ok(headers)
@@ -176,18 +141,11 @@ fn parse_body<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Vec<u8>> {
     if value.is_string() {
         return limited_body(ctx, String::from_js(ctx, value)?.into_bytes());
     }
-    let bytes = TypedArray::<u8>::from_js(ctx, value).map_err(|_| {
-        Exception::throw_type(
-            ctx,
-            "fetch(url, options).body expects a string or Uint8Array",
-        )
-    })?;
-    let bytes = bytes.as_bytes().ok_or_else(|| {
-        Exception::throw_type(
-            ctx,
-            "fetch(url, options).body received a detached Uint8Array",
-        )
-    })?;
+    let bytes = TypedArray::<u8>::from_js(ctx, value)
+        .map_err(|_| Exception::throw_type(ctx, "fetch(url, options).body expects a string or Uint8Array"))?;
+    let bytes = bytes
+        .as_bytes()
+        .ok_or_else(|| Exception::throw_type(ctx, "fetch(url, options).body received a detached Uint8Array"))?;
     limited_body(ctx, bytes.to_vec())
 }
 
@@ -207,13 +165,7 @@ fn authorize_request(
     url: &reqwest::Url,
 ) -> std::result::Result<(), String> {
     let host_name = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    if capabilities.may_request(
-        url.scheme(),
-        &host_name,
-        url.port(),
-        method.as_str(),
-        url.path(),
-    ) {
+    if capabilities.may_request(url.scheme(), &host_name, url.port(), method.as_str(), url.path()) {
         Ok(())
     } else {
         Err(format!(
@@ -231,9 +183,7 @@ fn request(
 ) -> std::result::Result<FetchResponse, String> {
     let client = match injected_client {
         Some(client) => client,
-        None => client_builder()
-            .build()
-            .map_err(|error| format!("creating HTTP client failed: {error}"))?,
+        None => client_builder().build().map_err(|error| format!("creating HTTP client failed: {error}"))?,
     };
 
     let mut method = options.method;
@@ -253,9 +203,7 @@ fn request(
                 .ok_or_else(|| format!("redirect from {url} has no Location header"))?
                 .to_str()
                 .map_err(|error| format!("redirect from {url} has an invalid Location: {error}"))?;
-            let next = url
-                .join(location)
-                .map_err(|error| format!("redirect from {url} is invalid: {error}"))?;
+            let next = url.join(location).map_err(|error| format!("redirect from {url} is invalid: {error}"))?;
             rewrite_redirect_request(response.status(), &mut method, &mut headers, &mut body);
             authorize_redirect(&capabilities, &method, &url, &next, &headers)?;
             url = next;
@@ -270,15 +218,9 @@ fn request(
             .read_to_end(&mut bytes)
             .map_err(|error| format!("reading response from {final_url} failed: {error}"))?;
         if bytes.len() as u64 > MAX_BODY_BYTES {
-            return Err(format!(
-                "response body from {final_url} exceeded the {MAX_BODY_BYTES} byte limit"
-            ));
+            return Err(format!("response body from {final_url} exceeded the {MAX_BODY_BYTES} byte limit"));
         }
-        return Ok(FetchResponse {
-            status,
-            url: final_url,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        });
+        return Ok(FetchResponse { status, url: final_url, body: String::from_utf8_lossy(&bytes).into_owned() });
     }
     Err(format!("fetch exceeded the {MAX_REDIRECTS} redirect limit"))
 }
@@ -300,8 +242,7 @@ fn rewrite_redirect_request(
     headers: &mut reqwest::header::HeaderMap,
     body: &mut Vec<u8>,
 ) {
-    let becomes_get = ((status == reqwest::StatusCode::MOVED_PERMANENTLY
-        || status == reqwest::StatusCode::FOUND)
+    let becomes_get = ((status == reqwest::StatusCode::MOVED_PERMANENTLY || status == reqwest::StatusCode::FOUND)
         && *method == reqwest::Method::POST)
         || (status == reqwest::StatusCode::SEE_OTHER && *method != reqwest::Method::HEAD);
     if becomes_get {
@@ -313,14 +254,11 @@ fn rewrite_redirect_request(
 }
 
 fn client_builder() -> reqwest::blocking::ClientBuilder {
-    reqwest::blocking::Client::builder()
-        .timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+    reqwest::blocking::Client::builder().timeout(TIMEOUT).redirect(reqwest::redirect::Policy::none())
 }
 
 #[cfg(test)]
-pub(super) fn direct_test_client() -> std::result::Result<reqwest::blocking::Client, reqwest::Error>
-{
+pub(super) fn direct_test_client() -> std::result::Result<reqwest::blocking::Client, reqwest::Error> {
     client_builder().no_proxy().build()
 }
 
@@ -331,12 +269,9 @@ fn authorize_redirect(
     next: &reqwest::Url,
     headers: &reqwest::header::HeaderMap,
 ) -> std::result::Result<(), String> {
-    authorize_request(capabilities, method, next)
-        .map_err(|error| format!("redirect target refused: {error}"))?;
+    authorize_request(capabilities, method, next).map_err(|error| format!("redirect target refused: {error}"))?;
     if current.scheme() == "https" && next.scheme() != "https" {
-        return Err(format!(
-            "redirect from {current} to {next} refused because it is an HTTPS downgrade"
-        ));
+        return Err(format!("redirect from {current} to {next} refused because it is an HTTPS downgrade"));
     }
     if *method != reqwest::Method::GET && !same_origin(current, next) {
         return Err(format!(
@@ -361,11 +296,7 @@ fn authorize_redirect(
 /// one, even when both hosts are individually capability-granted.
 fn same_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
     left.scheme() == right.scheme()
-        && left.host_str().is_some_and(|host| {
-            right
-                .host_str()
-                .is_some_and(|other| host.eq_ignore_ascii_case(other))
-        })
+        && left.host_str().is_some_and(|host| right.host_str().is_some_and(|other| host.eq_ignore_ascii_case(other)))
         && left.port_or_known_default() == right.port_or_known_default()
 }
 
@@ -384,11 +315,9 @@ mod tests {
         ] {
             assert!(follows_location(status), "status {status}");
         }
-        for status in [
-            reqwest::StatusCode::MULTIPLE_CHOICES,
-            reqwest::StatusCode::NOT_MODIFIED,
-            reqwest::StatusCode::USE_PROXY,
-        ] {
+        for status in
+            [reqwest::StatusCode::MULTIPLE_CHOICES, reqwest::StatusCode::NOT_MODIFIED, reqwest::StatusCode::USE_PROXY]
+        {
             assert!(!follows_location(status), "status {status}");
         }
     }
@@ -396,38 +325,16 @@ mod tests {
     #[test]
     fn redirect_statuses_apply_fetch_method_and_body_rewrites() {
         for (status, initial, expected) in [
-            (
-                reqwest::StatusCode::MOVED_PERMANENTLY,
-                reqwest::Method::POST,
-                reqwest::Method::GET,
-            ),
-            (
-                reqwest::StatusCode::FOUND,
-                reqwest::Method::POST,
-                reqwest::Method::GET,
-            ),
-            (
-                reqwest::StatusCode::SEE_OTHER,
-                reqwest::Method::PUT,
-                reqwest::Method::GET,
-            ),
-            (
-                reqwest::StatusCode::TEMPORARY_REDIRECT,
-                reqwest::Method::POST,
-                reqwest::Method::POST,
-            ),
-            (
-                reqwest::StatusCode::PERMANENT_REDIRECT,
-                reqwest::Method::POST,
-                reqwest::Method::POST,
-            ),
+            (reqwest::StatusCode::MOVED_PERMANENTLY, reqwest::Method::POST, reqwest::Method::GET),
+            (reqwest::StatusCode::FOUND, reqwest::Method::POST, reqwest::Method::GET),
+            (reqwest::StatusCode::SEE_OTHER, reqwest::Method::PUT, reqwest::Method::GET),
+            (reqwest::StatusCode::TEMPORARY_REDIRECT, reqwest::Method::POST, reqwest::Method::POST),
+            (reqwest::StatusCode::PERMANENT_REDIRECT, reqwest::Method::POST, reqwest::Method::POST),
         ] {
             let mut method = initial;
             let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(
-                reqwest::header::CONTENT_TYPE,
-                reqwest::header::HeaderValue::from_static("application/json"),
-            );
+            headers
+                .insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
             let mut body = b"side effect".to_vec();
 
             rewrite_redirect_request(status, &mut method, &mut headers, &mut body);
@@ -445,33 +352,21 @@ mod tests {
 
     #[test]
     fn authorization_never_follows_a_cross_origin_redirect() {
-        let capabilities = crate::Capabilities::new().network_hosts([
-            "api.example.test".to_owned(),
-            "login.example.test".to_owned(),
-        ]);
+        let capabilities =
+            crate::Capabilities::new().network_hosts(["api.example.test".to_owned(), "login.example.test".to_owned()]);
         let current = reqwest::Url::parse("https://api.example.test/v1/quote").expect("URL");
         let next = reqwest::Url::parse("https://login.example.test/continue").expect("URL");
         let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::AUTHORIZATION,
-            reqwest::header::HeaderValue::from_static("Bearer secret"),
-        );
+        headers.insert(reqwest::header::AUTHORIZATION, reqwest::header::HeaderValue::from_static("Bearer secret"));
 
-        let error = authorize_redirect(
-            &capabilities,
-            &reqwest::Method::GET,
-            &current,
-            &next,
-            &headers,
-        )
-        .expect_err("authorization must not cross origins");
+        let error = authorize_redirect(&capabilities, &reqwest::Method::GET, &current, &next, &headers)
+            .expect_err("authorization must not cross origins");
         assert!(error.contains("cross-origin redirect"), "{error}");
     }
 
     #[test]
     fn https_redirects_never_downgrade_to_plain_http() {
-        let capabilities =
-            crate::Capabilities::new().network_hosts(["api.example.test".to_owned()]);
+        let capabilities = crate::Capabilities::new().network_hosts(["api.example.test".to_owned()]);
         let current = reqwest::Url::parse("https://api.example.test/start").expect("URL");
         let next = reqwest::Url::parse("http://api.example.test/continue").expect("URL");
 
@@ -488,10 +383,8 @@ mod tests {
 
     #[test]
     fn a_post_is_never_replayed_across_origins() {
-        let capabilities = crate::Capabilities::new().network_hosts([
-            "api.example.test".to_owned(),
-            "login.example.test".to_owned(),
-        ]);
+        let capabilities =
+            crate::Capabilities::new().network_hosts(["api.example.test".to_owned(), "login.example.test".to_owned()]);
         let current = reqwest::Url::parse("https://api.example.test/token").expect("URL");
         let next = reqwest::Url::parse("https://login.example.test/token").expect("URL");
 
@@ -509,8 +402,8 @@ mod tests {
 
     #[test]
     fn caller_supplied_headers_never_follow_a_cross_origin_redirect() {
-        let capabilities = crate::Capabilities::new()
-            .network_hosts(["api.example.test".to_owned(), "cdn.example.test".to_owned()]);
+        let capabilities =
+            crate::Capabilities::new().network_hosts(["api.example.test".to_owned(), "cdn.example.test".to_owned()]);
         let current = reqwest::Url::parse("https://api.example.test/data").expect("URL");
         let next = reqwest::Url::parse("https://cdn.example.test/data").expect("URL");
         let mut headers = reqwest::header::HeaderMap::new();
@@ -519,30 +412,21 @@ mod tests {
             reqwest::header::HeaderValue::from_static("secret"),
         );
 
-        let error = authorize_redirect(
-            &capabilities,
-            &reqwest::Method::GET,
-            &current,
-            &next,
-            &headers,
-        )
-        .expect_err("caller-supplied headers belong to the original origin");
+        let error = authorize_redirect(&capabilities, &reqwest::Method::GET, &current, &next, &headers)
+            .expect_err("caller-supplied headers belong to the original origin");
         assert!(error.contains("request headers"), "{error}");
     }
 
     #[test]
     fn an_http_rule_cannot_be_bypassed_with_an_unlisted_method_or_path() {
-        let capabilities =
-            crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new(
-                "api.example.test",
-                ["GET"],
-                ["/v1/read/profile"],
-                std::iter::empty::<&str>(),
-            )]);
-        let allowed =
-            reqwest::Url::parse("https://api.example.test/v1/read/profile").expect("allowed URL");
-        let denied =
-            reqwest::Url::parse("https://api.example.test/v1/write/item").expect("denied URL");
+        let capabilities = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new(
+            "api.example.test",
+            ["GET"],
+            ["/v1/read/profile"],
+            std::iter::empty::<&str>(),
+        )]);
+        let allowed = reqwest::Url::parse("https://api.example.test/v1/read/profile").expect("allowed URL");
+        let denied = reqwest::Url::parse("https://api.example.test/v1/write/item").expect("denied URL");
 
         assert!(authorize_request(&capabilities, &reqwest::Method::GET, &allowed).is_ok());
         assert!(authorize_request(&capabilities, &reqwest::Method::POST, &allowed).is_err());
@@ -551,22 +435,17 @@ mod tests {
 
     #[test]
     fn an_http_rule_is_bound_to_scheme_effective_port_and_path_segments() {
-        let capabilities =
-            crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new(
-                "api.example.test",
-                ["GET"],
-                std::iter::empty::<&str>(),
-                ["/v1/account"],
-            )]);
-        let https =
-            reqwest::Url::parse("https://api.example.test/v1/account/profile").expect("HTTPS URL");
-        let plaintext =
-            reqwest::Url::parse("http://api.example.test/v1/account/profile").expect("HTTP URL");
+        let capabilities = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new(
+            "api.example.test",
+            ["GET"],
+            std::iter::empty::<&str>(),
+            ["/v1/account"],
+        )]);
+        let https = reqwest::Url::parse("https://api.example.test/v1/account/profile").expect("HTTPS URL");
+        let plaintext = reqwest::Url::parse("http://api.example.test/v1/account/profile").expect("HTTP URL");
         let alternate_port =
-            reqwest::Url::parse("https://api.example.test:8443/v1/account/profile")
-                .expect("alternate-port URL");
-        let adjacent = reqwest::Url::parse("https://api.example.test/v1/accounts-delete")
-            .expect("adjacent path URL");
+            reqwest::Url::parse("https://api.example.test:8443/v1/account/profile").expect("alternate-port URL");
+        let adjacent = reqwest::Url::parse("https://api.example.test/v1/accounts-delete").expect("adjacent path URL");
 
         assert!(authorize_request(&capabilities, &reqwest::Method::GET, &https).is_ok());
         assert!(authorize_request(&capabilities, &reqwest::Method::GET, &plaintext).is_err());
@@ -576,13 +455,12 @@ mod tests {
 
     #[test]
     fn a_redirect_is_checked_against_http_method_and_path_rules() {
-        let capabilities =
-            crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new(
-                "api.example.test",
-                ["GET"],
-                ["/allowed"],
-                std::iter::empty::<&str>(),
-            )]);
+        let capabilities = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new(
+            "api.example.test",
+            ["GET"],
+            ["/allowed"],
+            std::iter::empty::<&str>(),
+        )]);
         let current = reqwest::Url::parse("https://api.example.test/allowed").expect("URL");
         let next = reqwest::Url::parse("https://api.example.test/admin").expect("URL");
 
@@ -606,11 +484,7 @@ mod tests {
             ("https://other.example.test/next", false),
             ("https://api.example.test:8443/next", false),
         ] {
-            assert_eq!(
-                same_origin(&origin, &reqwest::Url::parse(candidate).expect("URL")),
-                expected,
-                "{candidate}"
-            );
+            assert_eq!(same_origin(&origin, &reqwest::Url::parse(candidate).expect("URL")), expected, "{candidate}");
         }
     }
 }

@@ -138,11 +138,7 @@ impl Policy {
     /// which is already unique among the plugins it loaded.
     pub fn with_application(mut self, name: impl AsRef<str>) -> Self {
         let name = name.as_ref().trim();
-        self.application = if name.is_empty() {
-            Rc::from(DEFAULT_APPLICATION)
-        } else {
-            Rc::from(name)
-        };
+        self.application = if name.is_empty() { Rc::from(DEFAULT_APPLICATION) } else { Rc::from(name) };
         self
     }
 
@@ -232,10 +228,7 @@ impl Policy {
 
     /// The session storage. Always `Some`; the `Option` is only so that the two
     /// fields have one shape.
-    pub(crate) fn with_session_storage<R>(
-        &self,
-        body: impl FnOnce(&mut Storage) -> R,
-    ) -> Option<R> {
+    pub(crate) fn with_session_storage<R>(&self, body: impl FnOnce(&mut Storage) -> R) -> Option<R> {
         self.session.borrow_mut().as_mut().map(body)
     }
 }
@@ -325,14 +318,9 @@ mod tests {
         let held = default();
         assert!(!held.capabilities().has_read_access());
 
-        update_default(|policy| {
-            policy.with_capabilities(Capabilities::new().read_roots([PathBuf::from("/tmp")]))
-        });
+        update_default(|policy| policy.with_capabilities(Capabilities::new().read_roots([PathBuf::from("/tmp")])));
 
-        assert!(
-            !held.capabilities().has_read_access(),
-            "the grant a view is holding is frozen"
-        );
+        assert!(!held.capabilities().has_read_access(), "the grant a view is holding is frozen");
         assert!(default().capabilities().has_read_access());
     }
 
@@ -356,8 +344,7 @@ mod tests {
     fn two_policies_do_not_share_components() {
         let first = Policy::new()
             .with_host_module(
-                crate::HostModule::new("cards")
-                    .component("Quote", |_, _, _| gpui::div().into_any_element()),
+                crate::HostModule::new("cards").component("Quote", |_, _, _| gpui::div().into_any_element()),
             )
             .expect("first policy");
         let second = Policy::new();
@@ -378,9 +365,7 @@ mod tests {
 
         held.with_local_storage(|store| store.touch());
         assert!(
-            default()
-                .with_local_storage(|store| store.is_dirty())
-                .expect("the copy has the same store"),
+            default().with_local_storage(|store| store.is_dirty()).expect("the copy has the same store"),
             "the two handles are one store"
         );
     }

@@ -39,7 +39,10 @@
 //! Rust, and `script_render_time` is no longer all of the script's cost. Both
 //! remain the right number for the question each asks.
 
-use std::{cell::Cell, time::{Duration, Instant}};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 /// A reading of the runtime's counters.
 ///
@@ -106,10 +109,7 @@ impl RuntimeMetrics {
 
     /// What one script render costs without the host calls inside it.
     pub fn mean_script_only(&self) -> Duration {
-        mean(
-            self.script_render_time.saturating_sub(self.native_time),
-            self.script_renders,
-        )
+        mean(self.script_render_time.saturating_sub(self.native_time), self.script_renders)
     }
 
     /// What one script render spends in host functions.
@@ -183,28 +183,16 @@ impl RuntimeMetrics {
     pub fn since(&self, earlier: &Self) -> Self {
         Self {
             script_renders: self.script_renders.saturating_sub(earlier.script_renders),
-            script_render_time: self
-                .script_render_time
-                .saturating_sub(earlier.script_render_time),
+            script_render_time: self.script_render_time.saturating_sub(earlier.script_render_time),
             // A maximum cannot be differenced. Reporting the run's worst is the
             // honest answer for a reading that covers part of it.
             slowest_script_render: self.slowest_script_render,
             native_time: self.native_time.saturating_sub(earlier.native_time),
-            frame_script_calls: self
-                .frame_script_calls
-                .saturating_sub(earlier.frame_script_calls),
-            materializations: self
-                .materializations
-                .saturating_sub(earlier.materializations),
-            materialize_time: self
-                .materialize_time
-                .saturating_sub(earlier.materialize_time),
-            structure_repeats: self
-                .structure_repeats
-                .saturating_sub(earlier.structure_repeats),
-            structure_changes: self
-                .structure_changes
-                .saturating_sub(earlier.structure_changes),
+            frame_script_calls: self.frame_script_calls.saturating_sub(earlier.frame_script_calls),
+            materializations: self.materializations.saturating_sub(earlier.materializations),
+            materialize_time: self.materialize_time.saturating_sub(earlier.materialize_time),
+            structure_repeats: self.structure_repeats.saturating_sub(earlier.structure_repeats),
+            structure_changes: self.structure_changes.saturating_sub(earlier.structure_changes),
         }
     }
 }
@@ -242,10 +230,8 @@ impl Metrics {
         let elapsed = elapsed_nanos(started);
 
         self.script_renders.set(self.script_renders.get() + 1);
-        self.script_render_nanos
-            .set(self.script_render_nanos.get() + elapsed);
-        self.slowest_script_render_nanos
-            .set(self.slowest_script_render_nanos.get().max(elapsed));
+        self.script_render_nanos.set(self.script_render_nanos.get() + elapsed);
+        self.slowest_script_render_nanos.set(self.slowest_script_render_nanos.get().max(elapsed));
         result
     }
 
@@ -259,8 +245,7 @@ impl Metrics {
     pub fn time_native<R>(&self, call: impl FnOnce() -> R) -> R {
         let started = Instant::now();
         let result = call();
-        self.native_nanos
-            .set(self.native_nanos.get() + elapsed_nanos(started));
+        self.native_nanos.set(self.native_nanos.get() + elapsed_nanos(started));
         result
     }
 
@@ -278,10 +263,8 @@ impl Metrics {
     pub fn time_frame_script<R>(&self, build: impl FnOnce() -> R) -> R {
         let started = Instant::now();
         let result = build();
-        self.frame_script_calls
-            .set(self.frame_script_calls.get() + 1);
-        self.materialize_nanos
-            .set(self.materialize_nanos.get() + elapsed_nanos(started));
+        self.frame_script_calls.set(self.frame_script_calls.get() + 1);
+        self.materialize_nanos.set(self.materialize_nanos.get() + elapsed_nanos(started));
         result
     }
 
@@ -290,8 +273,7 @@ impl Metrics {
         let started = Instant::now();
         let result = build();
         self.materializations.set(self.materializations.get() + 1);
-        self.materialize_nanos
-            .set(self.materialize_nanos.get() + elapsed_nanos(started));
+        self.materialize_nanos.set(self.materialize_nanos.get() + elapsed_nanos(started));
         result
     }
 
@@ -301,11 +283,7 @@ impl Metrics {
     /// Called only when there *was* a predecessor. A view's first build is not
     /// a data point about whether structure repeats.
     pub fn record_structure(&self, repeated: bool) {
-        let counter = if repeated {
-            &self.structure_repeats
-        } else {
-            &self.structure_changes
-        };
+        let counter = if repeated { &self.structure_repeats } else { &self.structure_changes };
         counter.set(counter.get() + 1);
     }
 
