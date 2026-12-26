@@ -57,8 +57,7 @@ pub(crate) fn limit_slice(runner: &dyn Runner, cpus: usize) -> Result<()> {
         .arg(format!("CPUQuota={}%", cpus * 50));
     run(runner, &limits).map_err(|err| {
         format!(
-            "{err}\n\nMutation tests need a systemd user session.\nOn a pull request, they run in the `Mutation testing` \
-             workflow."
+            "{err}\n\nMutation tests need a systemd user session.\nOn a pull request, they run in the `Mutation testing` job."
         )
     })
 }
@@ -90,7 +89,7 @@ mod tests {
         let refused = limit_slice(&runner, 16).expect_err("no systemd user session");
 
         // Assert
-        assert!(refused.contains("exited with 1") && refused.contains("`Mutation testing` workflow"), "{refused}");
+        assert!(refused.contains("exited with 1") && refused.contains("`Mutation testing` job"), "{refused}");
     }
 
     #[test]
