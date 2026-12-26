@@ -1,41 +1,18 @@
-# Herdr
+# egregore-ui
 
-Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
+egregore's desktop window: terminals and coding agents, arranged in spaces, tabs, and panes. It is a fork of [Herdr's desktop app](https://github.com/herdrdev/herdr-app) at v0.1.21 (Apache 2.0). The terminals run in [herdr-core](https://github.com/herdrdev/herdr-core), which stays upstream and keeps them alive when the window closes.
+
+The window has its own home, `~/.config/egregore-ui`, and its own socket, so it runs beside Herdr. Both read the same spaces, tabs, and splits from herdr-core.
 
 ## Install
 
-### Linux and macOS
+From the repository root:
 
 ```sh
-curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+cargo install --locked --path ui
 ```
 
-Linux needs a desktop session and a working Vulkan driver. macOS builds are available for Apple Silicon; Intel Mac users can [build from source](#build-from-source). Linux builds are x86-64 and ARM64.
-
-The installer adds Herdr to your apps and puts the command in `~/.local/bin`.
-Add that folder to your PATH if the installer asks.
-On macOS the app lives in `~/Applications/Herdr.app`.
-For drag-and-drop installation on Apple Silicon, download [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag Herdr to Applications.
-
-On macOS (Apple Silicon), you can also install with [Homebrew](https://brew.sh/):
-
-```sh
-brew install --cask herdr-app
-```
-
-### Windows
-
-Run in PowerShell on x64 Windows with curl and tar installed (Windows 10 1803 or newer):
-
-```powershell
-irm https://releases.herdr.dev/app/install.ps1 | iex
-```
-
-Herdr appears in the Start menu. The installer adds `%LOCALAPPDATA%\Programs\herdr-app` to your user PATH. Open a new terminal to pick it up.
-
-The shell and PowerShell installers download and run code. Read the [shell installer](distribution/install.sh) or [PowerShell installer](distribution/install.ps1) first if you prefer.
-They also install [herdr-core](https://github.com/herdrdev/herdr-core) if it is missing.
-The app can help install or update a core it cannot use.
+Linux needs a desktop session, a working Vulkan driver, and the packages that `scripts/ci-apt` lists. macOS needs Apple Silicon and `capnp`. If herdr-core is missing, the window offers to install it.
 
 ## Find your work
 
@@ -74,10 +51,10 @@ Remote work keeps running when your local window closes or your laptop sleeps, a
 
 Open the command palette to find an action by name, or open Settings to change fonts, colors, sounds and other preferences.
 Settings > Look also adjusts terminal line height, cell width and scroll speed. All default to 100%; layouts can override them with `terminal_line_height` (0.8–2), `terminal_cell_width` (0.8–2) and `terminal_scroll_speed` (0.1–5).
-The built-in layouts include Herdr, Terminals and Herdr 98.
+The built-in layouts include egregore, Terminals and Herdr 98.
 A **layout** arranges the window. **Mods** are small JavaScript programs that draw its panels, menus and dialogs.
 
-Duplicate a shipped layout or mod before changing its structure or code. Your copies stay yours; Herdr updates the shipped ones on start.
+Duplicate a shipped layout or mod before changing its structure or code. Your copies stay yours; egregore updates the shipped ones on start.
 Save a personal layout, mod or key file and the window reloads it.
 A broken edit keeps the last good version and reports the error.
 
@@ -95,43 +72,11 @@ Mods are trusted code, not sandboxed extensions. Read [security and privacy](doc
 
 ## For agents
 
-```sh
-herdr-app --skill
-```
+`egregore-ui --skill` prints the guide for driving the window. `egregore-ui ls` and `egregore-ui status` inspect the open window, and `egregore-ui commands` lists every command, even without one. See the [command reference](docs/commands.md) for arguments.
 
-This prints the agent guide for driving the window. The herdr-core skill points agents here.
-Use herdr-core for running and coordinating programs; use the app to change what you see.
+## Develop
 
-```sh
-herdr-app ls
-herdr-app status
-herdr-app commands
-```
-
-The first two inspect the open window. The command list also works without one.
-See the [command reference](docs/commands.md) for arguments.
-
-## Build from source
-
-For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTING.md).
-
-`rust-toolchain.toml` in the repository root pins the Rust version.
-Linux needs the packages that `scripts/ci-apt` lists.
-
-```sh
-git clone https://github.com/herdrdev/herdr-app.git
-cd herdr-app
-just build
-just test
-just install
-```
-
-Install [just](https://github.com/casey/just) to use these recipes.
-The platform installer builds a release and adds the app to your desktop.
-On Linux it links to this checkout, so keep the checkout in place.
-Quit and reopen Herdr to use the new build.
-
-Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
+`cargo xtask ui` lists the commands that check, test, and regenerate parts of the window. `mods`, `docs`, and `notices` need [Bun](https://bun.sh). [AGENTS.md](AGENTS.md) holds the rules for a change.
 
 To compare drawing changes on Windows, Linux or macOS, run the same fixed workloads against each build:
 

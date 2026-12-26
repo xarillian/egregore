@@ -1,5 +1,5 @@
 //! Every command the app runs, defined once. Keys, menus, mods and
-//! `herdr-app do` all run these; key checks, `herdr-app commands` and the docs come
+//! `egregore-ui do` all run these; key checks, `egregore-ui commands` and the docs come
 //! from this list. Mods' own commands are `<mod>.<command>`.
 
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "terminal.right_click",
         &[req("to"), opt("terminal")],
-        "Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: \"program\" or \"menu\" (Herdr's, the default). Shift+right-click is always the menu.",
+        "Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: \"program\" or \"menu\" (egregore's, the default). Shift+right-click is always the menu.",
     ),
     cmd(
         "terminal.pin",
@@ -166,7 +166,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "terminal.scroll",
         &[opt("lines"), opt("pages"), opt("to"), opt("terminal")],
-        "Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: \"top\" (oldest history) or \"bottom\" (the live screen). This scrolls Herdr's view, not the program.",
+        "Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: \"top\" (oldest history) or \"bottom\" (the live screen). This scrolls egregore's view, not the program.",
     ),
     cmd(
         "terminal.send_key",
@@ -299,7 +299,7 @@ pub fn missing(c: &Command, args: &Value) -> Option<&'static str> {
     })
 }
 
-/// The list as data, for `herdr-app commands` and mods.
+/// The list as data, for `egregore-ui commands` and mods.
 pub fn listing() -> Value {
     Value::Array(
         COMMANDS
@@ -383,7 +383,7 @@ mod tests {
         let move_ = find("space.move").unwrap();
         assert_eq!(missing(move_, &json!({ "id": " ", "index": 1 })), Some("id"));
         assert_eq!(missing(move_, &json!({ "id": "sp1", "index": 1 })), None);
-        // Names are optional: none is Herdr's automatic one.
+        // Names are optional: none is egregore's automatic one.
         assert_eq!(missing(find("space.new").unwrap(), &json!({})), None);
     }
 }

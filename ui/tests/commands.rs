@@ -29,10 +29,10 @@ export default class Probe extends View {
         if let Some(text) = original {
             std::fs::write(&path, text).unwrap();
         }
-        let output = Command::new(env!("CARGO_BIN_EXE_herdr-app"))
+        let output = Command::new(env!("CARGO_BIN_EXE_egregore-ui"))
             .arg("check")
             .arg(&module)
-            .env("HERDR_APP_HOME", &home)
+            .env("EGREGORE_UI_HOME", &home)
             .env("HC_SESSION", format!("check-shared-{}", std::process::id()))
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("XDG_STATE_HOME", root.join("state"))
@@ -82,10 +82,10 @@ export default class Probe extends View {
 "#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_herdr-app"))
+    let output = Command::new(env!("CARGO_BIN_EXE_egregore-ui"))
         .arg("check")
         .arg(&module)
-        .env("HERDR_APP_HOME", &home)
+        .env("EGREGORE_UI_HOME", &home)
         .env("HC_SESSION", format!("check-wsl-{}", std::process::id()))
         .output()
         .unwrap();
@@ -107,10 +107,10 @@ fn check_rejects_wsl(distro: &str) -> String {
     std::fs::write(home.join("settings.json"), serde_json::json!({ "wsl": distro }).to_string()).unwrap();
     // This link-only mod would pass without a desktop if the checker ignored discovery failure.
     std::fs::write(module.join("link.js"), "export function handleLink() { return false; }").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_herdr-app"))
+    let output = Command::new(env!("CARGO_BIN_EXE_egregore-ui"))
         .arg("check")
         .arg(module)
-        .env("HERDR_APP_HOME", &home)
+        .env("EGREGORE_UI_HOME", &home)
         .env("HC_SESSION", format!("check-rejected-{}", std::process::id()))
         .output()
         .unwrap();
@@ -123,7 +123,7 @@ fn check_rejects_wsl(distro: &str) -> String {
 #[test]
 fn check_stops_before_loading_a_mod_if_its_distro_is_unreachable() {
     let error = check_rejects_wsl(&format!("HerdrMissingTest-{}", std::process::id()));
-    assert!(error.contains("herdr-app check:") && error.contains("WSL"), "{error}");
+    assert!(error.contains("egregore-ui check:") && error.contains("WSL"), "{error}");
 }
 
 #[cfg(windows)]
@@ -137,12 +137,15 @@ fn check_stops_before_loading_a_mod_if_no_guest_core_was_validated() {
 #[test]
 fn commands_need_no_window_or_app_home() {
     let home = std::env::temp_dir().join(format!(
-        "herdr-app-commands-{}-{}",
+        "egregore-ui-commands-{}-{}",
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
     ));
-    let output =
-        Command::new(env!("CARGO_BIN_EXE_herdr-app")).arg("commands").env("HERDR_APP_HOME", &home).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_egregore-ui"))
+        .arg("commands")
+        .env("EGREGORE_UI_HOME", &home)
+        .output()
+        .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let commands: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let commands = commands.as_array().unwrap();

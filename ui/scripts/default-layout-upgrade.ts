@@ -8,14 +8,14 @@ const [released, candidate] = process.argv.slice(2).map(path => resolve(path));
 assert(released && candidate, "Pass the 0.1.18 release binary and the candidate binary.");
 assert(process.platform === "linux", "This test needs the Linux sandbox.");
 const name = "default-upgrade-" + process.pid;
-const home = "/var/tmp/herdr-app-" + name + "/home";
+const home = "/var/tmp/egregore-ui-" + name + "/home";
 const offlineSession = name + "-offline";
-const env = { ...process.env, HERDR_APP_SANDBOX: name, HERDR_APP_HOME: home };
+const env = { ...process.env, EGREGORE_UI_SANDBOX: name, EGREGORE_UI_HOME: home };
 let binary = released;
 
 function sandbox(...args: string[]) {
   const out = Bun.spawnSync(["scripts/sandbox", ...args], {
-    env: { ...env, HERDR_APP_BIN: binary }, stderr: "inherit",
+    env: { ...env, EGREGORE_UI_BIN: binary }, stderr: "inherit",
     stdout: args[0] === "restart" || args[0] === "down" ? "inherit" : "pipe",
   });
   const stdout = out.stdout?.toString() ?? "";

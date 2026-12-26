@@ -2,11 +2,11 @@
 # Linux regression using the app and a real core in an isolated sandbox.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export HERDR_APP_SANDBOX="${HERDR_APP_SANDBOX:-lifetime-$$}"
-root="/var/tmp/herdr-app-$HERDR_APP_SANDBOX"
-export HERDR_APP_HOME="$root/home" XDG_CONFIG_HOME="$root/config"
+export EGREGORE_UI_SANDBOX="${EGREGORE_UI_SANDBOX:-lifetime-$$}"
+root="/var/tmp/egregore-ui-$EGREGORE_UI_SANDBOX"
+export EGREGORE_UI_HOME="$root/home" XDG_CONFIG_HOME="$root/config"
 unset HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE
-app=${HERDR_APP_BIN:-./target/debug/herdr-app}
+app=${EGREGORE_UI_BIN:-./target/debug/egregore-ui}
 sandbox() { scripts/sandbox "$@"; }
 trap 'sandbox down' EXIT
 sandbox up

@@ -2,7 +2,7 @@
 //!
 //! When `wsl` is set in `settings.json` on Windows, `herdr-core` (`hc`), local
 //! terminals, and local mod commands run inside that distribution via `wsl.exe`
-//! while `herdr-app` itself and `~/.config/herdr-app` stay on the Windows host.
+//! while `egregore-ui` itself and `~/.config/egregore-ui` stay on the Windows host.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -293,14 +293,14 @@ pub fn keep_awake(start: bool) {
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$lock = [Threading.Mutex]::new($false, 'Local\HerdrAppWslKeepAwake')
+$lock = [Threading.Mutex]::new($false, 'Local\EgregoreUiWslKeepAwake')
 if (!$lock.WaitOne(5000)) { return }
 try {
     $distro = $env:HERDR_WSL_DISTRO
     if ($distro -match '[\s"]') {
         $distro = '"' + ($distro -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
     }
-    $arguments = '-d ' + $distro + ' --exec sh -c "exec tail -f /dev/null" herdr-app-keep-awake'
+    $arguments = '-d ' + $distro + ' --exec sh -c "exec tail -f /dev/null" egregore-ui-keep-awake'
     $session = (Get-Process -Id $PID).SessionId
     $keepers = Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe' AND SessionId = $session" |
         Where-Object { $_.CommandLine -and $_.CommandLine.TrimEnd().EndsWith(" $arguments", [StringComparison]::OrdinalIgnoreCase) }
@@ -693,7 +693,7 @@ mod tests {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".herdr-app-write"))
+                .starts_with(".egregore-ui-write"))
         );
         std::fs::remove_dir_all(root).unwrap();
     }

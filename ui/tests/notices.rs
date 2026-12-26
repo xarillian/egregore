@@ -34,10 +34,10 @@ fn manifest_inputs(manifest: &str) -> String {
 
 #[test]
 fn lock_fingerprint_tracks_third_party_packages_only() {
-    let workspace = BTreeSet::from(["herdr-app"]);
+    let workspace = BTreeSet::from(["egregore-ui"]);
     let lock = r#"
 [[package]]
-name = "herdr-app"
+name = "egregore-ui"
 version = "0.1.7"
 [[package]]
 name = "registry-dep"
@@ -99,7 +99,10 @@ fn third_party_notices_are_current_and_complete() {
         for path in component["files"].as_array().unwrap() {
             let path = path.as_str().unwrap();
             inputs.insert(path);
-            assert!(notices.contains(read(path).trim()), "{path} missing from THIRD-PARTY-NOTICES; run cargo xtask ui notices");
+            assert!(
+                notices.contains(read(path).trim()),
+                "{path} missing from THIRD-PARTY-NOTICES; run cargo xtask ui notices"
+            );
         }
     }
     for path in inputs {

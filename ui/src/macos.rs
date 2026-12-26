@@ -71,16 +71,16 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
         .map(|name| command(name, &format!("layout.switch:{name}")).checked(Some(name.as_str()) == shown))
         .chain([MenuItem::separator(), command("Next Layout", "layout.switch")]);
     vec![
-        Menu::new("Herdr").items([
+        Menu::new("egregore").items([
             command("Settings…", "app.settings"),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            command("Hide Herdr", "app.hide"),
+            command("Hide egregore", "app.hide"),
             command("Hide Others", "app.hide_others"),
             command("Show All", "app.show_all"),
             MenuItem::separator(),
-            command("Quit Herdr", "app.quit"),
+            command("Quit egregore", "app.quit"),
         ]),
         Menu::new("File").items([
             command("New Tab", "tab.new"),
@@ -126,7 +126,7 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Previous Agent", "agent.prev"),
         ]),
         Menu::new("Help")
-            .items([command("Keyboard Shortcuts", "app.help"), command("Welcome to Herdr", "app.welcome")]),
+            .items([command("Keyboard Shortcuts", "app.help"), command("Welcome to egregore", "app.welcome")]),
     ]
 }
 
@@ -186,7 +186,7 @@ mod tests {
         assert_eq!(key("New Tab").as_deref(), Some("cmd-t"));
         assert_eq!(key("Split Right").as_deref(), Some("cmd-d"));
         assert_eq!(key("Settings…").as_deref(), Some("cmd-,"));
-        assert_eq!(key("Quit Herdr").as_deref(), Some("cmd-q"));
+        assert_eq!(key("Quit egregore").as_deref(), Some("cmd-q"));
         assert_eq!(key("Copy").as_deref(), Some("cmd-c"));
         assert_eq!(key("Toggle Sidebar").as_deref(), Some("cmd-b"));
         assert_eq!(key("Minimize").as_deref(), Some("cmd-m"));
