@@ -1,8 +1,12 @@
-//! Writes generated files whole, so a reader never sees half of one.
+//! Writes files whole, so a reader never sees half of one.
 
-use std::fs::{self, Permissions};
-use std::io;
-use std::path::Path;
+use std::fs::{self, File, Permissions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::error::Result;
 
 /// Whether [`write_if_changed`] replaced the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +38,70 @@ pub fn write_if_changed(path: &Path, text: &str, permissions: Option<Permissions
     }
     fs::rename(&staged, path)?;
     Ok(Publication::Written)
+}
+
+/// A file's new text, written beside the file and waiting to replace it in one rename.
+#[must_use]
+#[derive(Debug)]
+pub struct StagedFile {
+    staged: PathBuf,
+    target: PathBuf,
+}
+
+impl StagedFile {
+    fn new(target: &Path, text: &str) -> Result<Self> {
+        if let Some(dir) = target.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        static STAGED: AtomicU64 = AtomicU64::new(0);
+        let staged =
+            target.with_extension(format!("egregore-tmp-{}-{}", process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
+        let file = Self { staged, target: target.to_path_buf() };
+        let mut staged = File::create(&file.staged)?;
+        staged.write_all(text.as_bytes())?;
+        staged.sync_all()?;
+        if let Ok(replaced) = fs::metadata(target) {
+            fs::set_permissions(&file.staged, replaced.permissions())?;
+        }
+        Ok(file)
+    }
+
+    /// Renames the staged copy over the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Io`] when the rename fails, which leaves the file as it was.
+    pub fn replace(self) -> Result<()> {
+        fs::rename(&self.staged, &self.target)?;
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if self.staged.exists() {
+            drop(fs::remove_file(&self.staged));
+        }
+    }
+}
+
+/// Writes `text` beside the file at `path`, preserving symlinks when replacing it.
+///
+/// # Errors
+///
+/// Returns [`crate::error::Error::Io`] when the directory cannot be created or the staged copy cannot be written.
+pub fn stage_through_links(path: &Path, text: &str) -> Result<StagedFile> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    StagedFile::new(&target, text)
+}
+
+/// Replaces the file at `path` with `text` in one rename, keeping its permissions and symlinks.
+///
+/// # Errors
+///
+/// Returns [`crate::error::Error::Io`] when the directory cannot be created or the file cannot be written or renamed.
+pub fn write_through_links(path: &Path, text: &str) -> Result<()> {
+    stage_through_links(path, text)?.replace()
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use egregore_contracts::files::stage_through_links;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
@@ -14,7 +15,6 @@ use egregore_factory_rules::migration::{
     ConfigFile, ConfigText, Migration, MissingManifest, listed_project_paths, migrate,
 };
 use egregore_swarm_runtime::git::checkout_root;
-use egregore_swarm_runtime::stage_through_links;
 
 #[derive(Args)]
 pub(crate) struct MigrateArgs {
