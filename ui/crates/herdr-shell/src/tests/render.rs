@@ -5791,7 +5791,7 @@ export default class Code extends View {
         })
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
-    context.simulate_keystrokes("ctrl-c");
+    context.simulate_keystrokes("secondary-c");
     context.update(|_, cx| {
         assert_eq!(
             cx.read_from_clipboard()
