@@ -1,6 +1,8 @@
 // Windows: a window app, but tests inherit Cargo's console for their child processes.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod app_bundle;
 mod badge;
 mod bench;
 mod commands;
@@ -159,7 +161,10 @@ fn main() {
     }
 
     #[cfg(target_os = "macos")]
-    core_bin::fill_path();
+    {
+        app_bundle::enter();
+        core_bin::fill_path();
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("EGREGORE_UI_LOG")
@@ -200,7 +205,6 @@ fn main() {
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
         .with_assets(herdr_shell::AppAssets::new(mods::app_dir()).following_links())
         .run(move |cx| {
-            badge::set_app_icon();
             let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");

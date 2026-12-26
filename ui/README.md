@@ -12,7 +12,7 @@ From the repository root:
 cargo install --locked --path ui
 ```
 
-Linux needs a desktop session, a working Vulkan driver, and the packages that `scripts/ci-apt` lists. macOS needs Apple Silicon and `capnp`. If herdr-core is missing, the window offers to install it.
+Linux needs a desktop session, a working Vulkan driver, and the packages that `scripts/ci-apt` lists. macOS needs Apple Silicon and `capnp`. If herdr-core is missing, the window offers to install it. On macOS, the window keeps a copy of itself in `~/Applications/egregore.app` and runs from there, so that the Dock shows its name and icon.
 
 ## Find your work
 
