@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
@@ -73,9 +73,7 @@ export default class SheetSide extends View {
     const label = machine ?? "This computer";
     const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
-    const { app, mode } = updates();
-    const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
-      .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
+    const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"));
     if (narrow) return h_flex().size_full().items_center().justify_center()
       .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
       .child(settings.w(22));

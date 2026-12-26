@@ -89,15 +89,8 @@ Linux and Windows keep Ctrl+A for the shell; bind `terminal.select_all` in `keys
 
 [Layouts and mods](docs/mods.md) · [Commands](docs/commands.md)
 
-## Updates and privacy
+## Security
 
-Settings → Updates lets you choose Automatic, Notify only, or Off. Automatic checks hourly, downloads updates, and applies them on quit or restart. Notify only checks hourly and lets you choose when to download and restart. Off checks only when you click Check now. Your terminals keep running through an update.
-Package managers can set `HERDR_APP_NO_UPDATE=1` to disable in-app updates.
-On macOS, Finder and Dock launches don’t inherit shell environment variables. Set `"updates": "off"` in `settings.json` to turn off automatic updates for GUI installs, including Homebrew casks.
-What's New opens after select updates and is available from the command palette.
-Builds from source do not update themselves.
-
-Usage telemetry is on by default in releases. Turn it off in Settings → Privacy.
 Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
 
 ## For agents

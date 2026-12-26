@@ -125,14 +125,6 @@ import {
   themes,
   fonts,
   updates,
-  presentUpdateNotes,
-  telemetry,
-  feedbackPreview,
-  feedbackPasteImage,
-  feedbackPickImages,
-  feedbackAttachImages,
-  feedbackClearImages,
-  sendFeedback,
   settings,
   keys,
   openOverlay,
@@ -453,12 +445,6 @@ export default class KitchenSink extends View {
     void themes();
     void fonts();
     void updates();
-    presentUpdateNotes(["0.1.18"]);
-    void telemetry();
-    const preview = feedbackPreview("test", "test@example.com", 0);
-    void feedbackPasteImage();
-    void feedbackAttachImages(["pixel.png"]);
-    feedbackClearImages();
     void settings();
     void keys();
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });
@@ -489,8 +475,6 @@ export default class KitchenSink extends View {
       await knownAgents();
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
-      await feedbackPickImages();
-      await sendFeedback(preview.body, []);
       await nextCommand();
       await localStorage.flush();
       this.events.push("async-done");

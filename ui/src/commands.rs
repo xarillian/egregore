@@ -219,12 +219,6 @@ pub const COMMANDS: &[Command] = &[
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),
     cmd("app.welcome", &[], "Show the welcome again."),
-    cmd("app.whats_new", &[], "Show what this release brought (it opens once by itself after an update)."),
-    cmd(
-        "app.feedback",
-        &[opt("message"), opt("from")],
-        "Draft feedback for the person to review and send (from: person or agent).",
-    ),
     cmd(
         "app.palette",
         &[],
@@ -233,18 +227,14 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "app.settings",
         &[opt("section")],
-        "Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).",
+        "Open Settings. Sections are look, machines, alerts, and keyboard (macOS only).",
     ),
-    cmd("app.check_updates", &[], "Look for a newer Herdr and herdr-core now, even when automatic checks are off."),
-    cmd("app.download_update", &[], "Download an available Herdr update and stage it for restart."),
-    cmd("app.update_core", &[], "Update herdr-core to its latest release of this generation; terminals keep running."),
     cmd("app.reset", &[], "The escape hatch: set the shown layout and keys aside, back to the default screen."),
     cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json)."),
     cmd("app.zoom_in", &[], "Make everything bigger."),
     cmd("app.zoom_out", &[], "Make everything smaller."),
     cmd("app.zoom_reset", &[], "Back to normal size."),
-    cmd("app.update", &[], "Restart into the update Herdr downloaded (your terminals keep running)."),
-    cmd("app.restart", &[], "Restart Herdr without requiring a downloaded update (your terminals keep running)."),
+    cmd("app.restart", &[], "Restart the app (your terminals keep running)."),
     cmd("app.quit", &[], "Quit (macOS)."),
     cmd("app.hide", &[], "Hide the app (macOS)."),
     cmd("app.hide_others", &[], "Hide other apps (macOS)."),

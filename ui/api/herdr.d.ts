@@ -381,12 +381,8 @@ export function themes(): { name: string; light: boolean; colors: Record<string,
 /** The font families on this machine, by name. */
 export function fonts(): string[];
 
-/** Herdr's and herdr-core's versions and what's waiting. `app.available` can be downloaded and
- *  `app.ready` is staged for restart. `app.updates` indicates that this installation can update
- *  itself. `core.managed` names the package manager that owns the core, if there is one.
- *  `mode` is the setting. `off_because` names the environment override when set.
- *  `checks` indicates that a manual check is supported. `checking` indicates a check in progress.
- *  `checked` records the last successful check in unix seconds and clears on failure. */
+/** The versions of the app and the core. `core.managed` names the package manager that owns the core,
+ *  if there is one. The app never updates itself, so the other fields always say that nothing waits. */
 export function updates(): {
   app: { version: string; available: string | null; ready: string | null; updates: boolean; downloading: boolean; error: string | null };
   notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
@@ -398,37 +394,6 @@ export function updates(): {
   checks: boolean;
   checking: boolean;
 };
-
-/** Record only spotlight versions actually shown expanded, never collapsed headlines. */
-export function presentUpdateNotes(versions: string[]): null;
-
-/** Anonymous usage data (one report per day, never terminal content). `enabled`: collecting now;
- *  `setting`: settings.json's `telemetry`; `off_because`: an env var that turns it off for this run
- *  (DO_NOT_TRACK, HERDR_TELEMETRY, CI); `sends`: false for a build from source (it never sends).
- *  `draft`: today's report so far; `queued`: finished days waiting to go, exactly as they'll be
- *  sent; `last_sent`: the last one the server took (`at`: unix seconds). Null until it starts. */
-export function telemetry(): {
-  enabled: boolean;
-  setting: boolean;
-  off_because: string | null;
-  sends: boolean;
-  endpoint: string;
-  draft: Record<string, unknown> | null;
-  queued: Record<string, unknown>[];
-  last_sent: { at: number; report: Record<string, unknown> } | null;
-} | null;
-
-/** The explicit feedback draft. Sending is restricted to the app-owned feedback frame. */
-export function feedbackPreview(message: string, email: string, images?: number): { body: import("gpui-kit").HostValue; available: boolean };
-/** The clipboard's image, kept for the form (`path` for `image()`); null when it holds none. Frame-only. */
-export function feedbackPasteImage(): { path: string } | { error: string } | null;
-/** Picks image files (at most 3), each kept like a pasted one. Frame-only. */
-export function feedbackPickImages(): Promise<({ path: string } | { error: string })[]>;
-/** Attaches dropped image paths (at most 3), using the picker's conversion and limits. Frame-only. */
-export function feedbackAttachImages(paths: string[]): ({ path: string } | { error: string })[];
-/** Drops the form's kept screenshots. Frame-only. */
-export function feedbackClearImages(): null;
-export function sendFeedback(body: import("gpui-kit").HostValue, images?: string[]): Promise<string | null>;
 
 /** What the app runs with: the shown layout's look (theme name, fonts, sizes, terminal
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the

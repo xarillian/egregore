@@ -72,9 +72,6 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
         .chain([MenuItem::separator(), command("Next Layout", "layout.switch")]);
     vec![
         Menu::new("Herdr").items([
-            command("What's New", "app.whats_new"),
-            command("Check for Updates…", "app.settings:updates"),
-            MenuItem::separator(),
             command("Settings…", "app.settings"),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
@@ -128,12 +125,8 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Next Agent", "agent.next"),
             command("Previous Agent", "agent.prev"),
         ]),
-        Menu::new("Help").items([
-            command("Keyboard Shortcuts", "app.help"),
-            command("Welcome to Herdr", "app.welcome"),
-            MenuItem::separator(),
-            command("Send Feedback…", "app.feedback"),
-        ]),
+        Menu::new("Help")
+            .items([command("Keyboard Shortcuts", "app.help"), command("Welcome to Herdr", "app.welcome")]),
     ]
 }
 
