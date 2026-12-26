@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum as _};
 
 mod checks;
 mod crate_boundaries;
@@ -17,8 +17,10 @@ mod mutants;
 mod run_cap;
 mod runner;
 mod setup;
+mod ui;
 
 use checks::Check;
+use mutants::Workspace;
 use run_cap::{Machine, Turn};
 use runner::{Invocation, Result, Runner, SystemRunner, read, run};
 
@@ -36,6 +38,10 @@ enum Command {
     Check,
     #[command(flatten)]
     Single(Check),
+    /// Check the format of the window in `ui/`, and run its tests
+    ///
+    /// `check` leaves these out, because a first build of the window takes minutes.
+    Ui,
     /// Regenerate the committed config schemas and the config reference in the wiki
     Schemas,
     /// Run and score the mutation tests for this branch's diff
@@ -47,11 +53,17 @@ enum Command {
         /// Ref the branch is compared with
         #[arg(long, default_value = "origin/main")]
         base: String,
+        /// Workspace whose mutants run [default: each one in turn]
+        #[arg(long)]
+        workspace: Option<Workspace>,
     },
     /// Run the mutation tests of one subsystem's packages, for the weekly workflow
     MutantsSubsystem {
         /// Name of the subsystem in `.cargo/mutants-policy.toml`, such as `foundation`
         subsystem: String,
+        /// Part of the mutants to run, such as `0/8`
+        #[arg(long)]
+        shard: Option<String>,
     },
     /// Name the capped commands to run in place of `cargo mutants`, which is an alias for this one
     #[command(hide = true, disable_help_flag = true)]
@@ -108,17 +120,21 @@ fn dispatch(
     match command {
         Command::Check => checks::run_checks(runner, stderr),
         Command::Single(check) => check.run(runner),
+        Command::Ui => ui::check(runner),
         Command::Schemas => run(runner, &schemas_invocation()),
-        Command::Mutants { base } => {
+        Command::Mutants { base, workspace } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
             let _turn = mutation_turn(machine, stderr)?;
             let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
-            mutants::run_diff(runner, machine, &base, summary.as_deref(), stdout)
+            let workspaces = workspace.map_or_else(|| Workspace::value_variants().to_vec(), |one| vec![one]);
+            workspaces
+                .into_iter()
+                .try_for_each(|one| mutants::run_diff(runner, machine, one, &base, summary.as_deref(), stdout))
         }
-        Command::MutantsSubsystem { subsystem } => {
+        Command::MutantsSubsystem { subsystem, shard } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
             let _turn = mutation_turn(machine, stderr)?;
-            mutants::run_subsystem(runner, machine, &subsystem)
+            mutants::run_subsystem(runner, machine, &subsystem, shard.as_deref())
         }
         Command::PlainMutants { .. } => mutants::refuse_plain_mutants(),
         Command::MutantsScore { results_dir } => {
@@ -258,6 +274,28 @@ mod tests {
             // Assert
             assert_eq!(runner.lines(), [command]);
         }
+    }
+
+    #[test]
+    fn ui_checks_the_format_of_the_window_and_then_runs_its_tests() {
+        // Setup
+        let formatted = FakeRunner::default();
+        let unformatted = FakeRunner::default().answer("cargo fmt", 1, "");
+
+        // Execute
+        let passed = xtask(&["ui"], &formatted);
+        let failed = xtask(&["ui"], &unformatted);
+
+        // Assert
+        assert_eq!(passed, Ok(()));
+        assert!(failed.expect_err("fmt fails").contains("exited with 1"));
+        assert_eq!(
+            formatted.lines(),
+            [
+                "cargo fmt --manifest-path ui/Cargo.toml -p herdr-app -p herdr-shell -p terminal -- --check",
+                "cargo test --manifest-path ui/Cargo.toml --workspace --locked",
+            ]
+        );
     }
 
     #[test]

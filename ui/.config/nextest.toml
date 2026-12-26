@@ -1,0 +1,7 @@
+# The mutation tests retry a failing test, so one that fails under load does not count as a caught mutant.
+[profile.mutants]
+fail-fast = true
+flaky-result = "pass"
+retries = { backoff = "exponential", count = 2, delay = "1s", jitter = true }
+# `shot_pixels` has its own `main`, which nextest cannot list tests from.
+default-filter = "not binary(shot_pixels)"
