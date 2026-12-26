@@ -21,7 +21,7 @@ pub enum HerdrNotifyAction {
 }
 
 impl HerdrNotifyAction {
-    /// Returns the `herdr-app do` action name.
+    /// Returns the window's name for the action.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

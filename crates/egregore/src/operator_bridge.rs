@@ -67,7 +67,7 @@ async fn round(bridge: &Live<Option<OperatorBridge>>, store: &StoreHandle, now: 
     }
 }
 
-/// The bridge's own thread. `hc` and `herdr-app` block, so they stay off the RPC `LocalSet`.
+/// The bridge's own thread. `hc` and `egregore-ui` block, so they stay off the RPC `LocalSet`.
 pub(crate) struct BridgeThread {
     stop: Option<oneshot::Sender<()>>,
     join: Option<thread::JoinHandle<()>>,
@@ -209,14 +209,14 @@ mod tests {
         dir
     }
 
-    /// Builds a bridge whose `herdr-app` appends each call to the returned log and exits with `exit_code`.
+    /// Builds a bridge whose `egregore-ui` appends each call to the returned log and exits with `exit_code`.
     fn recording_herdr(dir: &Path, exit_code: u8) -> (OperatorBridge, PathBuf) {
         let hc = dir.join("hc");
-        let app = dir.join("herdr-app");
+        let app = dir.join("egregore-ui");
         let calls = dir.join("calls.log");
         write_executable(&hc, "#!/bin/sh\necho '{\"address\":\"t9\"}'\n").expect("fake hc");
         write_executable(&app, &format!("#!/bin/sh\necho \"$@\" >> {}\nexit {exit_code}\n", calls.display()))
-            .expect("fake herdr-app");
+            .expect("fake egregore-ui");
         let herdr = HerdrBridge::with_bins(
             HerdrFocusAction::Focus,
             hc.display().to_string(),

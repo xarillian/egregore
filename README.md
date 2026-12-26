@@ -14,7 +14,7 @@ See [the specification vault](docs/wiki/egregore.md) for the full spec on labels
 
 ## Pipeline
 
-1. **Workspace launch.** Running bare `egregore` in a Herdr terminal turns that terminal into the paused daemon's interface, with no polling or agent launches. One of its startup steps starts `egregore-aeon` in a pane beside it, in the same tab: to its right in a wide pane, below it in a tall one. The operator answers decisions, approvals, and spec reviews in the interface.
+1. **Workspace launch.** Running bare `egregore` opens egregore's window with the paused daemon's interface, with no polling or agent launches. Closing the window stops the daemon. On a machine without the window, the interface runs in a Herdr terminal. One of the interface's startup steps starts `egregore-aeon` in a pane beside it, in the same tab: to its right in a wide pane, below it in a tall one. The operator answers decisions, approvals, and spec reviews in the interface.
 2. **Daemon polling.** `egregore daemon run` switches a standby daemon in Herdr to polling (or starts a foreground polling loop when no daemon terminal is live). `egregore daemon pause` returns the daemon to standby at once. The pass in progress applies nothing more, and an issue triage verdict not yet posted is dropped. Running agents keep working.
 3. **Issue triage.** On GitHub, an issue's status is its stage. While polling, the daemon triages open issues in `Todo` (`egregore triage issue`) when a slot is free, and claims each passing issue by moving it to `In progress`. Failing issues receive `egregore:under-specified`, a comment listing what is missing, and move to `Backlog`. GitLab uses stage labels, and Linear uses workflow states.
 4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `duplicate` and a comment showing where each criterion is met.
@@ -32,13 +32,14 @@ Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 cargo xtask install --root ~/.local
 ```
 
-That installs `egregore`. The memory log is a second binary, `oneironautics`. To have it too, install it into the same root:
+That installs `egregore`. The desktop window is a second binary, `egregore-ui` (see [`ui/`](ui/README.md) for what it needs), and the memory log is a third, `oneironautics`. Install the ones you want into the same root:
 
 ```sh
+cargo install --locked --path ui --root ~/.local
 cargo install --locked --path oneironautics --root ~/.local
 ```
 
-From then on `cargo xtask install --root ~/.local` and `egregore update` update both, so they come from the same commit.
+From then on `cargo xtask install --root ~/.local` and `egregore update` update all of them, so they come from the same commit.
 
 Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
@@ -47,7 +48,7 @@ Egregore gives Claude Code agents the code intelligence plugin of each language 
 - The `rust-analyzer-lsp@claude-plugins-official` plugin, installed in Claude Code. `claude plugin list` lists it.
 - The `rust-analyzer` binary for the toolchain in `rust-toolchain.toml`. That toolchain installs only `rustfmt` and `clippy`, so run `cargo xtask setup` in the checkout, and again after the `channel` changes. It reports a `rust-analyzer` that does not work and prints the command that installs it.
 
-`egregore update` builds the head of `main` and installs it over the running binary, and over an `oneironautics` installed beside it. `egregore --version` and `oneironautics --version` print the commit a binary was built from.
+`egregore update` builds the head of `main` and installs it over the running binary, and over an `oneironautics` or `egregore-ui` installed beside it. Each binary's `--version` prints the commit it was built from.
 
 To onboard a repository:
 
@@ -65,7 +66,7 @@ Run `egregore <command> --help` for flags.
 
 | Command | Purpose |
 |---|---|
-| `egregore` | Run the paused daemon's interface in this terminal, and start the aeon beside it. |
+| `egregore` | Open egregore's window with the paused daemon's interface, and the aeon beside it. |
 | `egregore daemon run` | Start polling and dispatching work, or resume a standby daemon in Herdr (`--once` for a single pass). |
 | `egregore daemon pause` | Pause a running daemon. The pass in progress stops before its next step. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
@@ -82,7 +83,7 @@ Run `egregore <command> --help` for flags.
 | `egregore sync` | Provision labels, merge rule, and workflow file. |
 | `egregore diagnose` | Verify tools, credentials, config, merge rule, and local models. |
 | `egregore tally`, `brief` | Print override and hold rates, or print or `--send` the morning digest. |
-| `egregore update` | Install the head of `main` over the running binary, and over `oneironautics` if it is installed beside it. |
+| `egregore update` | Install the head of `main` over the running binary, and over `oneironautics` and `egregore-ui` where they are installed beside it. |
 
 `hook` and `token` are hidden internal commands for agent lifecycle hooks and GitHub App git credentials.
 

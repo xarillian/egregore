@@ -1,15 +1,17 @@
 //! Herdr focus/peek notification bridge for `divining` (never invokes `hc send`).
 
+use std::path::PathBuf;
 use std::process::Command;
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::window::desktop_program;
 use serde::Deserialize;
 
 const AEON_TERMINAL_NAME: &str = "aeon";
 const LEGACY_AEON_TERMINAL_NAME: &str = "egregore-aeon";
 const LEGACY_DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
 
-/// Action `herdr-app do` performs on the aeon terminal for operator notifications.
+/// Action the window's `do` command performs on the aeon terminal for operator notifications.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HerdrFocusAction {
     #[default]
@@ -18,7 +20,7 @@ pub enum HerdrFocusAction {
 }
 
 impl HerdrFocusAction {
-    /// Returns the `herdr-app do` action string.
+    /// Returns the window's name for the action.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -34,7 +36,7 @@ impl HerdrFocusAction {
 pub struct HerdrBridge {
     action: HerdrFocusAction,
     hc_bin: String,
-    app_bin: String,
+    app_bin: PathBuf,
     target_name: String,
     fallback_names: Vec<String>,
 }
@@ -46,7 +48,7 @@ impl HerdrBridge {
         Self {
             action,
             hc_bin: "hc".to_owned(),
-            app_bin: "herdr-app".to_owned(),
+            app_bin: desktop_program(),
             target_name: AEON_TERMINAL_NAME.to_owned(),
             fallback_names: vec![LEGACY_AEON_TERMINAL_NAME.to_owned(), LEGACY_DEMIURGE_TERMINAL_NAME.to_owned()],
         }
@@ -57,7 +59,7 @@ impl HerdrBridge {
     pub fn with_bins(
         action: HerdrFocusAction,
         hc_bin: impl Into<String>,
-        app_bin: impl Into<String>,
+        app_bin: impl Into<PathBuf>,
         target_name: impl Into<String>,
     ) -> Self {
         Self {
@@ -80,7 +82,7 @@ impl HerdrBridge {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] or [`Error::Io`] if lookup or `herdr-app do` fails.
+    /// Returns [`Error::Config`] or [`Error::Io`] if lookup or the window's command fails.
     pub fn notify_operator(&self) -> Result<()> {
         let address = self.resolve_aeon_address()?;
         let action = self.action.as_str();
@@ -89,7 +91,10 @@ impl HerdrBridge {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
             let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
-            return Err(Error::Config(format!("`{} do {action} --terminal {address}` failed: {detail}", self.app_bin)));
+            return Err(Error::Config(format!(
+                "`{} do {action} --terminal {address}` failed: {detail}",
+                self.app_bin.display()
+            )));
         }
         Ok(())
     }

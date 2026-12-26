@@ -12,7 +12,7 @@ tags: [egregore/reference]
 | [[Jev]] (TypeSafe) | Hosted decision model | `TYPESAFE_API_KEY` |
 | `chorus-decide` | Local decision model | See [[Chorus]] and [[Local decision models]] |
 | [[Chorus]] (`chorus-llm`, `chorus-rust`) | Local inference runtime behind local decision models | Maintainer's own projects |
-| [[Herdr]] | Terminals the agents run in | `hc` and `herdr-app` |
+| [[Herdr]] | Terminals the agents run in | `hc` |
 | Cap'n Proto | Inter-subsystem and cross-process RPC with object capabilities | See [[Capabilities and IPC]] |
 | Resend | Sends the [[Morning digest]] | `RESEND_API_KEY` |
 | SQLite | `egregore.db` (`divining` and durable factory ledger) and `memory.db` (`oneironautics`) | Local WAL files; `swarm` owns zero SQLite tables |
