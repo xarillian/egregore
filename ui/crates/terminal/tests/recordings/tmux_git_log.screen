@@ -1,0 +1,84 @@
+105 29 0
+|* bdd2181 - (2 hours ago) Add support for recording/running ref tests - Joe Wilm
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-24 Named(Green) Named(Background) None 0002 -
+  70-79 Named(Green) Named(Background) None 0000 -
+| (HEAD -> ref-tests, origin/ref-tests)
+  0-37 Named(Red) Named(Background) None 0002 -
+|| *   d629f72 - (2 days ago) WIP on master: d97996e Make bindings configurable f
+  0-0 Named(Red) Named(Background) None 0000 -
+  6-12 Named(Blue) Named(Background) None 0002 -
+  16-27 Named(Green) Named(Background) None 0002 -
+|rom alacritty.yml - Joe Wilm (refs/stash)
+  18-27 Named(Green) Named(Background) None 0000 -
+  28-40 Named(Red) Named(Background) None 0002 -
+|| |\
+  0-0 Named(Red) Named(Background) None 0000 -
+  2-2 Named(Red) Named(Background) None 0000 -
+  3-3 Named(Yellow) Named(Background) None 0000 -
+||/ /
+  0-1 Named(Red) Named(Background) None 0000 -
+  3-3 Named(Yellow) Named(Background) None 0000 -
+|| * 5908bde - (2 days ago) index on master: d97996e Make bindings configurable f
+  0-0 Named(Red) Named(Background) None 0000 -
+  4-10 Named(Blue) Named(Background) None 0002 -
+  14-25 Named(Green) Named(Background) None 0002 -
+|rom alacritty.yml - Joe Wilm
+  18-27 Named(Green) Named(Background) None 0000 -
+||/
+  0-1 Named(Red) Named(Background) None 0000 -
+|* d97996e - (4 days ago) Make bindings configurable from alacritty.yml - Joe Wil
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  71-79 Named(Green) Named(Background) None 0000 -
+|m (origin/master, origin/bindings-v2, origin/HEAD, master, bindings-v2)
+  0-0 Named(Green) Named(Background) None 0000 -
+  1-70 Named(Red) Named(Background) None 0002 -
+|* cb2bc4e - (4 days ago) Fix test for Cell layout - Joe Wilm
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  50-59 Named(Green) Named(Background) None 0000 -
+|* cbb9167 - (5 days ago) Redraw screen on focus - Joe Wilm
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  48-57 Named(Green) Named(Background) None 0000 -
+|* 8360ab4 - (8 days ago) Fallback to received chars when no bindings - Joe Wilm
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  69-78 Named(Green) Named(Background) None 0000 -
+|* 6925daa - (8 days ago) Fix/add some keybindings - Joe Wilm
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  50-59 Named(Green) Named(Background) None 0000 -
+|* e426013 - (8 days ago) Fix alacritty shutdown when shell exits on macOS - Joe
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  74-79 Named(Green) Named(Background) None 0000 -
+|Wilm
+  0-3 Named(Green) Named(Background) None 0000 -
+|* 8cbd768 - (8 days ago) Fix resize on macOS leaving screen blank - Joe Wilm
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  66-75 Named(Green) Named(Background) None 0000 -
+|* a652b4a - (8 days ago) Rustup - Joe Wilm
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  32-41 Named(Green) Named(Background) None 0000 -
+|* 8cbd768 - (8 days ago) Fix resize
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+|                                    on macOS leaving screen blank - Joe Wilm
+  66-75 Named(Green) Named(Background) None 0000 -
+|* a652b4a - (8 days ago) Rustup - Joe Wilm
+  2-8 Named(Blue) Named(Background) None 0002 -
+  12-23 Named(Green) Named(Background) None 0002 -
+  32-41 Named(Green) Named(Background) None 0000 -
+|:
+|1:git*
+  0-5 Named(Black) Named(Yellow) None 0000 -
+  6-79 Named(Black) Named(Blue) None 0000 -
+|
+|
+|
+|
+|

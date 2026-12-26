@@ -1,0 +1,33 @@
+106 30 0
+|[kchibisov@NightLord alacritty]$ printf "\e[31;1;7;4;9md\n"
+|d
+  0-0 Named(Red) Named(Background) None 020b -
+|[kchibisov@NightLord alacritty]$ printf "\ed\n"
+  0-46 Named(Red) Named(Background) None 020b -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

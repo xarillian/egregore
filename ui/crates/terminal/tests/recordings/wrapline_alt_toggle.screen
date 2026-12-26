@@ -1,0 +1,46 @@
+139 35 0
+| UL  /…/tests/ref/wrapline_alt_t…  fix_newline_flag  for i in {1..$(tput cols)}; do echo -ne "a"; done && echo -ne "\e[?1049h" && echo -ne
+  0-3 Indexed(0) Indexed(9) None 0000 -
+  4-33 Indexed(7) Indexed(8) None 0000 -
+  34-51 Indexed(0) Indexed(9) None 0000 -
+  138-138 Named(Foreground) Named(Background) None 0010 -
+|"x" && echo -ne "\e[?1049l" && echo -ne "a"
+|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  138-138 Named(Foreground) Named(Background) None 0010 -
+|a%
+  1-1 Named(Foreground) Named(Background) None 0003 -
+  138-138 Named(Foreground) Named(Background) None 0010 -
+| UL  /…/tests/ref/wrapline_alt_t…  fix_newline_flag  exit
+  0-3 Indexed(0) Indexed(9) None 0000 -
+  4-33 Indexed(7) Indexed(8) None 0000 -
+  34-51 Indexed(0) Indexed(9) None 0000 -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

@@ -1,0 +1,36 @@
+105 29 0
+|jwilm@jwilm-desk ➜  ~/code/alacritty  printf "f\e[10b"
+  17-19 Named(Green) Named(Background) None 0002 -
+  20-36 Named(Cyan) Named(Background) None 0002 -
+  38-43 Named(Magenta) Named(Background) None 0000 -
+  45-53 Named(Yellow) Named(Background) None 0000 -
+|jwilm@jwilm-desk ➜  ~/code/alacritty
+  17-19 Named(Green) Named(Background) None 0002 -
+  20-36 Named(Cyan) Named(Background) None 0002 -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

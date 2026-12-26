@@ -1,0 +1,519 @@
+172 47 0
+| 847         }                                                                                        847,1         60%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-13 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  14-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 848     }                                                                                            848,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-9 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  10-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 849 }                                                                                                849,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-5 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 66, g: 66, b: 66 }) None 0000 -
+  6-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+|     }
+  0-4 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-5 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  6-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 850                                                                                                  850,0-1       61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-108 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  109-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 851 impl<'a> Drop for RenderApi<'a> {                                                                851,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-8 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  9-9 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  10-11 Spec(Rgb { r: 223, g: 101, b: 102 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0004 -
+  12-12 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-13 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  14-17 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  18-18 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  19-21 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  22-31 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  32-32 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  33-34 Spec(Rgb { r: 223, g: 101, b: 102 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0004 -
+  35-35 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  36-37 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  38-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 852     fn drop(&mut self) {                                                                         852,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-8 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  9-10 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  11-11 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  12-15 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-16 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-17 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  18-20 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-21 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  22-25 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  26-28 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  29-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 853         if !self.batch.is_empty() {                                                              853,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-14 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-15 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-16 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-27 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  28-35 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  36-39 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  40-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 854             self.render_batch();                                                                 854,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-21 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  22-33 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  34-36 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  37-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 855         }                                                                                        855,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-13 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  14-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 856     }                                                                                            856,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-9 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  10-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 857 }                               {                                                                857,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-5 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 66, g: 66, b: 66 }) None 0000 -
+  6-36 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  37-37 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 66, g: 66, b: 66 }) None 0000 -
+  38-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+|     }                               {
+  0-4 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-5 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  6-36 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  37-37 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  38-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 858                                                                                                  858,0-1       61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-108 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  109-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 859 impl ShaderProgram {                                                                             859,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-8 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  9-24 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  25-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 860     pub fn activate(&self) {                                                                     860,1         61%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-8 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  9-11 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  12-12 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-14 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-15 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-23 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  24-24 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  25-25 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  26-29 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  30-32 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  33-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 861         unsafe {                                                                                 861,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-18 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  19-20 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 862             gl::UseProgram(self.id);                                                             862,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-30 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  31-31 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  32-35 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  36-40 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  41-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 863         }                                                                                        863,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-13 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  14-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 864     }                                                                                            864,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-9 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  10-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 865                                                                                                  865,0-1       62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-108 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  109-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 866     pub fn deactivate(&self) {                                                                   866,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-8 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  9-11 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  12-12 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-14 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-15 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-25 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  26-26 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  27-27 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  28-31 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  32-34 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  35-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 867         unsafe {                                                                                 867,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-18 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  19-20 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 868             gl::UseProgram(0);                                                                   868,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-30 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  31-31 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  32-32 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  33-34 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  35-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 869         }                                                                                        869,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-13 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  14-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 870     }                                                                                            870,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-9 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  10-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 871                                                                                                  871,0-1       62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-108 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  109-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 872     pub fn new(                                                                                  872,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-8 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  9-11 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  12-12 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-14 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-15 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-18 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  19-19 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  20-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 873         config: &Config,                                                                         873,1         62%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-20 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-21 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  22-28 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  29-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 874         size: Size<Pixels<u32>>                                                                  874,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-22 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  23-23 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  24-29 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  30-30 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  31-33 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  34-35 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  36-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 875     ) -> Result<ShaderProgram, ShaderCreationError> {                                            875,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-10 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  11-12 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-13 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  14-19 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  20-20 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-54 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  55-55 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  56-57 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  58-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 876         let vertex_source = if cfg!(feature = "live-shader-reload") {                            876,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-15 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-30 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  31-31 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  32-32 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  33-34 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  35-35 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  36-39 Spec(Rgb { r: 223, g: 101, b: 102 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  40-48 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  49-49 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  50-50 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  51-70 Spec(Rgb { r: 197, g: 209, b: 92 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  71-73 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  74-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 877             None                                                                                 877,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 878         } else {                                                                                 878,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-14 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-18 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  19-20 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 879             Some(TEXT_SHADER_V)                                                                  879,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-35 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  36-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 880         };                                                                                       880,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-14 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 881         let vertex_shader = ShaderProgram::create_shader(                                        881,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-15 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-30 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  31-31 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  32-32 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  33-47 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  48-60 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  61-61 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  62-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 882             TEXT_SHADER_V_PATH,                                                                  882,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-35 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  36-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 883             gl::VERTEX_SHADER,                                                                   883,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-34 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  35-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 884             vertex_source                                                                        884,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-29 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  30-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 885         )?;                                                                                      885,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-13 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  14-14 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-15 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 886         let frag_source = if cfg!(feature = "live-shader-reload") {                              886,1         63%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-15 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-28 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  29-29 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  30-30 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  31-32 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  33-33 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  34-37 Spec(Rgb { r: 223, g: 101, b: 102 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  38-46 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  47-47 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  48-48 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  49-68 Spec(Rgb { r: 197, g: 209, b: 92 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  69-71 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  72-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 887             None                                                                                 887,1         64%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 888         } else {                                                                                 888,1         64%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-14 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-18 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  19-20 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 889             Some(TEXT_SHADER_F)                                                                  889,1         64%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-16 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  17-20 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  21-35 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  36-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 890         };                                                                                       890,1         64%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-14 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  15-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+| 891         let fragment_shader = ShaderProgram::create_shader(                                      891,1         64%
+  0-4 Spec(Rgb { r: 66, g: 66, b: 66 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  5-12 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  13-15 Spec(Rgb { r: 207, g: 171, b: 224 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  16-32 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  33-33 Spec(Rgb { r: 129, g: 202, b: 191 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  34-34 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  35-49 Spec(Rgb { r: 237, g: 158, b: 86 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  50-62 Spec(Rgb { r: 140, g: 182, b: 225 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  63-63 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  64-101 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  102-106 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  107-115 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  116-118 Spec(Rgb { r: 234, g: 234, b: 234 }) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
+  119-171 Named(Foreground) Spec(Rgb { r: 0, g: 0, b: 0 }) None 0000 -
