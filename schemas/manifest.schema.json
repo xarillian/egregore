@@ -4,481 +4,164 @@
   "description": "A repository's project manifest, `.agents/egregore.toml`.",
   "properties": {
     "agents": {
-      "additionalProperties": false,
-      "description": "What each agent role receives on top of the baseline. Paths are relative to the repository root.",
-      "properties": {
-        "aeon": {
-          "additionalProperties": false,
-          "description": "What one role receives on top of the baseline.",
-          "properties": {
-            "antigravity": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "What one role receives on top of the baseline.",
+        "properties": {
+          "antigravity": {
+            "additionalProperties": false,
+            "description": "Settings and hooks only Antigravity reads.",
+            "properties": {
+              "hooks": {
+                "description": "Hooks file merged into the user's Antigravity hooks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "settings": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Antigravity `config.json` settings, such as `plugins`, merged over the user's.",
+                "type": "object"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "claude": {
+            "additionalProperties": false,
+            "description": "Settings only Claude Code reads.",
+            "properties": {
+              "settings": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.",
+                "type": "object"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "commands": {
+            "default": [],
+            "description": "Slash command or prompt template files.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "context_files": {
+            "default": [],
+            "description": "Instruction files added to the agent's context.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "exclude_skills": {
+            "default": [],
+            "description": "Skills, or directories of them, taken back out of what `skills` gives.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mcp_servers": {
+            "additionalProperties": {
               "additionalProperties": false,
-              "description": "Settings and hooks only Antigravity reads.",
+              "description": "An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.",
               "properties": {
-                "hooks": {
-                  "description": "Hooks file merged into the user's Antigravity hooks.",
+                "command": {
+                  "description": "Command that starts a stdio server.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "env": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Environment variables for the `command`.",
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "HTTP headers sent to the `url`.",
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "url": {
+                  "description": "URL of an HTTP server.",
                   "type": [
                     "string",
                     "null"
                   ]
-                },
-                "settings": {
-                  "additionalProperties": true,
-                  "default": {},
-                  "description": "Antigravity `config.json` settings, such as `plugins`, merged over the user's.",
-                  "type": "object"
                 }
               },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "claude": {
-              "additionalProperties": false,
-              "description": "Settings only Claude Code reads.",
-              "properties": {
-                "settings": {
-                  "additionalProperties": true,
-                  "default": {},
-                  "description": "Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.",
-                  "type": "object"
-                }
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "commands": {
-              "default": [],
-              "description": "Slash command or prompt template files.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "context_files": {
-              "default": [],
-              "description": "Instruction files added to the agent's context.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "exclude_skills": {
-              "default": [],
-              "description": "Skills, or directories of them, taken back out of what `skills` gives.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "mcp_servers": {
-              "additionalProperties": {
-                "additionalProperties": false,
-                "description": "An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.",
-                "properties": {
-                  "command": {
-                    "description": "Command that starts a stdio server.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": [
-                      "array",
-                      "null"
-                    ]
-                  },
-                  "env": {
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "description": "Environment variables for the `command`.",
-                    "type": [
-                      "object",
-                      "null"
-                    ]
-                  },
-                  "headers": {
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "description": "HTTP headers sent to the `url`.",
-                    "type": [
-                      "object",
-                      "null"
-                    ]
-                  },
-                  "url": {
-                    "description": "URL of an HTTP server.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                },
-                "type": "object"
-              },
-              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
               "type": "object"
             },
-            "no_context": {
-              "default": false,
-              "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
-              "type": "boolean"
-            },
-            "pi": {
-              "additionalProperties": false,
-              "description": "Extensions only pi loads.",
-              "properties": {
-                "extensions": {
-                  "default": [],
-                  "description": "pi extensions loaded on top of the user's own packages.",
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "skills": {
-              "default": [],
-              "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "user_mcp_servers": {
-              "default": [],
-              "description": "Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            }
+            "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
+            "type": "object"
           },
-          "type": "object"
+          "no_context": {
+            "default": false,
+            "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
+            "type": "boolean"
+          },
+          "pi": {
+            "additionalProperties": false,
+            "description": "Extensions only pi loads.",
+            "properties": {
+              "extensions": {
+                "default": [],
+                "description": "pi extensions loaded on top of the user's own packages.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "skills": {
+            "default": [],
+            "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "user_mcp_servers": {
+            "default": [],
+            "description": "Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
         },
-        "implementation": {
-          "additionalProperties": false,
-          "description": "What one role receives on top of the baseline.",
-          "properties": {
-            "antigravity": {
-              "additionalProperties": false,
-              "description": "Settings and hooks only Antigravity reads.",
-              "properties": {
-                "hooks": {
-                  "description": "Hooks file merged into the user's Antigravity hooks.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "settings": {
-                  "additionalProperties": true,
-                  "default": {},
-                  "description": "Antigravity `config.json` settings, such as `plugins`, merged over the user's.",
-                  "type": "object"
-                }
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "claude": {
-              "additionalProperties": false,
-              "description": "Settings only Claude Code reads.",
-              "properties": {
-                "settings": {
-                  "additionalProperties": true,
-                  "default": {},
-                  "description": "Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.",
-                  "type": "object"
-                }
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "commands": {
-              "default": [],
-              "description": "Slash command or prompt template files.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "context_files": {
-              "default": [],
-              "description": "Instruction files added to the agent's context.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "exclude_skills": {
-              "default": [],
-              "description": "Skills, or directories of them, taken back out of what `skills` gives.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "mcp_servers": {
-              "additionalProperties": {
-                "additionalProperties": false,
-                "description": "An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.",
-                "properties": {
-                  "command": {
-                    "description": "Command that starts a stdio server.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": [
-                      "array",
-                      "null"
-                    ]
-                  },
-                  "env": {
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "description": "Environment variables for the `command`.",
-                    "type": [
-                      "object",
-                      "null"
-                    ]
-                  },
-                  "headers": {
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "description": "HTTP headers sent to the `url`.",
-                    "type": [
-                      "object",
-                      "null"
-                    ]
-                  },
-                  "url": {
-                    "description": "URL of an HTTP server.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                },
-                "type": "object"
-              },
-              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
-              "type": "object"
-            },
-            "no_context": {
-              "default": false,
-              "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
-              "type": "boolean"
-            },
-            "pi": {
-              "additionalProperties": false,
-              "description": "Extensions only pi loads.",
-              "properties": {
-                "extensions": {
-                  "default": [],
-                  "description": "pi extensions loaded on top of the user's own packages.",
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "skills": {
-              "default": [],
-              "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "user_mcp_servers": {
-              "default": [],
-              "description": "Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            }
-          },
-          "type": "object"
-        },
-        "spec": {
-          "additionalProperties": false,
-          "description": "What one role receives on top of the baseline.",
-          "properties": {
-            "antigravity": {
-              "additionalProperties": false,
-              "description": "Settings and hooks only Antigravity reads.",
-              "properties": {
-                "hooks": {
-                  "description": "Hooks file merged into the user's Antigravity hooks.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "settings": {
-                  "additionalProperties": true,
-                  "default": {},
-                  "description": "Antigravity `config.json` settings, such as `plugins`, merged over the user's.",
-                  "type": "object"
-                }
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "claude": {
-              "additionalProperties": false,
-              "description": "Settings only Claude Code reads.",
-              "properties": {
-                "settings": {
-                  "additionalProperties": true,
-                  "default": {},
-                  "description": "Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.",
-                  "type": "object"
-                }
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "commands": {
-              "default": [],
-              "description": "Slash command or prompt template files.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "context_files": {
-              "default": [],
-              "description": "Instruction files added to the agent's context.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "exclude_skills": {
-              "default": [],
-              "description": "Skills, or directories of them, taken back out of what `skills` gives.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "mcp_servers": {
-              "additionalProperties": {
-                "additionalProperties": false,
-                "description": "An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.",
-                "properties": {
-                  "command": {
-                    "description": "Command that starts a stdio server.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": [
-                      "array",
-                      "null"
-                    ]
-                  },
-                  "env": {
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "description": "Environment variables for the `command`.",
-                    "type": [
-                      "object",
-                      "null"
-                    ]
-                  },
-                  "headers": {
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "description": "HTTP headers sent to the `url`.",
-                    "type": [
-                      "object",
-                      "null"
-                    ]
-                  },
-                  "url": {
-                    "description": "URL of an HTTP server.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                },
-                "type": "object"
-              },
-              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
-              "type": "object"
-            },
-            "no_context": {
-              "default": false,
-              "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
-              "type": "boolean"
-            },
-            "pi": {
-              "additionalProperties": false,
-              "description": "Extensions only pi loads.",
-              "properties": {
-                "extensions": {
-                  "default": [],
-                  "description": "pi extensions loaded on top of the user's own packages.",
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "skills": {
-              "default": [],
-              "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "user_mcp_servers": {
-              "default": [],
-              "description": "Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            }
-          },
-          "type": "object"
-        }
+        "type": "object"
       },
+      "description": "What each agent role receives on top of the baseline. Paths are relative to the repository root.",
       "type": "object"
     },
     "ci": {

@@ -185,6 +185,8 @@ pub(crate) fn draw(
             unread_posts: model.unread(),
             working_agents: model.agents.working,
             waiting_agents: model.agents.waiting,
+            archons_active: model.agents.archons_active,
+            archons_total: model.agents.archons_total,
             aeon: &model.agents.aeon,
             mode: look.mode,
         };
@@ -1519,6 +1521,8 @@ mod tests {
             unread_posts,
             working_agents: 0,
             waiting_agents: 0,
+            archons_active: 0,
+            archons_total: 0,
             aeon: "aeon",
             mode: Mode::Day,
         };
@@ -1533,6 +1537,33 @@ mod tests {
         assert_ne!(none[(8, 0)].fg, BAUHAUS_RED.color());
         assert_eq!(some[(8, 0)].fg, BAUHAUS_RED.color());
         assert!(text(&some).lines().skip(3).all(|row| row.trim().is_empty()), "{}", text(&some));
+    }
+
+    #[test]
+    fn the_board_widget_shows_archon_counts_only_when_registered() {
+        // Setup
+        let area = Rect::new(0, 0, 50, 4);
+        let with_archons = crate::board::SlotContext {
+            unread_posts: 0,
+            working_agents: 1,
+            waiting_agents: 0,
+            archons_active: 1,
+            archons_total: 2,
+            aeon: "aeon",
+            mode: Mode::Day,
+        };
+        let without_archons = crate::board::SlotContext { archons_active: 0, archons_total: 0, ..with_archons };
+        let (mut shown, mut hidden) = (Buffer::empty(area), Buffer::empty(area));
+
+        // Execute
+        crate::board::SlotWidget::render(&BoardLinkWidget, area, &with_archons, &mut shown);
+        crate::board::SlotWidget::render(&BoardLinkWidget, area, &without_archons, &mut hidden);
+
+        // Assert
+        let shown_text = text(&shown);
+        let hidden_text = text(&hidden);
+        assert!(shown_text.contains("1/2 archons"), "{shown_text}");
+        assert!(!hidden_text.contains("archons"), "{hidden_text}");
     }
 
     #[test]

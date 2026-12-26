@@ -14,23 +14,29 @@ use std::time::Duration;
 use clap::{Args, Subcommand};
 
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::xdg::resolve_swarm_socket_path;
+use egregore_contracts::{Controller, LogBlock, LogRecord, LogTone, Rested, SleepInhibitor, Slept};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
 use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon_log::DaemonLog as _;
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog as _};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_factory_rules::secrets::Secret;
+use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
     PassContext, ProjectRoster as _, launch_stop, run_once,
 };
+use egregore_factory_workflows::time::regina_hour;
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
-use egregore_swarm_daemon::run_supervision_loop;
+use egregore_swarm_daemon::{
+    AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, RouteOutcome, ensure_aeon_running, prompt_aeon_watch,
+    run_supervision_loop,
+};
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -41,9 +47,10 @@ use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataServer};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use egregore_swarm_server::{SwarmHandle, rpc_polling_state, rpc_set_polling_state};
+use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend, rpc_polling_state, rpc_set_polling_state};
+use egregore_swarm_store::SwarmStore;
 
-use crate::commands::workspace::{focus_shown_pane, summon_aeon};
+use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
 use crate::credentials::{LocalCredentials, missing_secret, secret, secrets_file, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
@@ -51,6 +58,7 @@ use crate::interface::{
 };
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
 use crate::operator_bridge::OperatorBridge;
+use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::wiring::{
@@ -160,7 +168,7 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
 /// daemon and the interface see the change at once. Without a daemon, it writes only the ledger, which the next daemon
 /// starts from. Returns the state before the change.
 fn set_polling_state(state: DaemonPollingState, ledger_path: Option<&Path>) -> Result<DaemonPollingState> {
-    let swarm = runtime_socket_path("swarm")?;
+    let swarm = resolve_swarm_socket_path()?;
     let answered = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let previous = rpc_polling_state(&service).await?;
         rpc_set_polling_state(&service, state, now_epoch_secs()).await?;
@@ -293,6 +301,14 @@ fn run_foreground(
     let resting = shutdown.clone();
     let slots = Live::new(daemon_cfg.clone());
     let (stop_slots, stop_state) = (slots.clone(), runtime_state.clone());
+    let manual_wakes = ManualWakeQueue::default();
+    let persistent_pool = PersistentPoolHandle::new()?;
+    let (on_prepare_attach, on_complete_attach) = persistent_pool.attach_hooks();
+    let persistent_backend = Arc::new(
+        SwarmStoreBackend::new(SwarmStore::open(&db_path)?)
+            .with_wake_hook(manual_wakes.hook(shutdown.clone()))
+            .with_attach_hooks(on_prepare_attach, on_complete_attach),
+    );
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub: Arc::clone(&log_hub),
@@ -308,6 +324,7 @@ fn run_foreground(
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         launch_stop: Arc::new(move |now| launch_stop(&stop_slots.current(), &stop_state, now)),
         now_epoch_secs: Arc::new(now_epoch_secs),
+        persistent: Some(persistent_backend),
     };
     let issue_config = Live::new(daemon_cfg.clone());
     let rpc_host = DaemonRpcHost::start(
@@ -325,15 +342,18 @@ fn run_foreground(
         Face::Console => AeonPlace::OwnTab,
     };
     let own_egregore = env::current_exe()?;
+    let sandbox = sandbox_host(&mut startup, &own_egregore)?;
     let builder = MachineBuilder {
         config_path: config_path.map(Path::to_path_buf),
-        sandbox: sandbox_host(&mut startup, &own_egregore)?,
+        sandbox: sandbox.clone(),
         aeon_place,
         board_sockets: rpc_host.board_sockets(),
         own_egregore,
     };
     let machine = Live::new(builder.build(&daemon_cfg)?);
     let strata_server = StrataServer::for_machine()?;
+    let mut persistent_runner =
+        PersistentRunner::new(persistent_pool.clone(), sandbox, manual_wakes, strata_server.clone(), shutdown.clone())?;
     let strata = LiveStrata::new(machine.clone(), strata_server.clone());
     let launcher = LiveLauncher::new(strata.clone());
     let live = LiveMachine {
@@ -343,7 +363,7 @@ fn run_foreground(
         credentials,
         issue_config,
         bridge,
-        slots,
+        slots: slots.clone(),
         strata: strata.clone(),
         interface: (face == Face::Interface).then(|| sender.clone()),
     };
@@ -366,7 +386,8 @@ fn run_foreground(
         ..PassContext::default()
     };
 
-    let keeper = StrataKeeper::new(&strata_server, &strata, &launcher, log);
+    let keeper_launcher = StrataUserLauncher { inner: &launcher, persistent_pool };
+    let keeper = StrataKeeper::new(&strata_server, &strata, &keeper_launcher, log);
     startup.begin("strata", "looking for idle Strata servers")?;
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
@@ -382,13 +403,16 @@ fn run_foreground(
         log,
         decision_model: &judge,
     };
+    let aeon_store = SwarmStore::open(&db_path)?;
+    // Recover any turns interrupted by a previous daemon crash before evaluating persistent agents.
+    let _recovered: usize = aeon_store.recover_interrupted_turns(now_epoch_secs())?;
     startup.begin("aeon", "summoning aeon")?;
     // Release this machine before the loop, which may replace it.
     {
         let current = machine.current();
         let herdr = &current.herdr;
         if face == Face::Interface {
-            match summon_aeon(&daemon_cfg, &deps, herdr, &start_dir, &cli_help) {
+            match summon_aeon(&daemon_cfg, &deps, &aeon_store, herdr, &start_dir, &cli_help) {
                 Err(err) => startup.warn(&format!("the aeon did not start: {err}"))?,
                 Ok(()) => {
                     if let Err(err) = focus_shown_pane(&daemon_cfg, herdr) {
@@ -412,16 +436,30 @@ fn run_foreground(
     // The interface drew every startup record itself, so its log follows only what comes after them.
     let drawn = log_hub.last_seq();
     let ran = match mode {
-        RunMode::Once => run_once(
-            &daemon_cfg,
-            &projects.handles(),
-            &deps,
-            &mut inhibitor,
-            now_epoch_secs,
-            || live.digest_delivery(),
-            &context,
-        )
-        .map(drop),
+        RunMode::Once => {
+            let now = now_epoch_secs();
+            supervise_aeon(&daemon_cfg, &aeon_store, &deps, &start_dir, &cli_help, now, AeonLaunchPolicy::Strict)?;
+            drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &ledger, &runtime_state, now)?);
+            let once_result = run_once(
+                &daemon_cfg,
+                &projects.handles(),
+                &deps,
+                &mut inhibitor,
+                now_epoch_secs,
+                || live.digest_delivery(),
+                &context,
+            )
+            .map(drop);
+            drop(persistent_runner.drain_in_flight(
+                &daemon_cfg,
+                &aeon_store,
+                &specs,
+                &runtime_state,
+                now_epoch_secs,
+            )?);
+            persistent_runner.shutdown();
+            once_result
+        }
         RunMode::Loop(interval_override) => thread::scope(|scope| {
             let kept = scope.spawn(|| {
                 keeper.keep(STRATA_TENDING_INTERVAL, |duration| shutdown.sleep(duration), || !shutdown.requested());
@@ -449,15 +487,28 @@ fn run_foreground(
                 connect_digest: || live.digest_delivery(),
                 stderr,
             };
-            let mut factory = FactoryController::new(&mut projects, &deps, &context, options);
+            let factory = FactoryController::new(&mut projects, &deps, &context, options);
+            let mut controller = SwarmAeonController {
+                factory,
+                config: slots.clone(),
+                store: &aeon_store,
+                specs: &specs,
+                ledger: &ledger,
+                persistent_runner: &mut persistent_runner,
+                structured_log: log,
+                deps: &deps,
+                cwd: &start_dir,
+                cli_help: &cli_help,
+            };
             let supervised = run_supervision_loop(
-                &mut factory,
+                &mut controller,
                 &runtime_state,
                 &mut inhibitor,
                 STANDBY_STEP,
                 |duration| shutdown.sleep(duration),
                 || !shutdown.requested(),
             );
+            controller.persistent_runner.shutdown();
             shutdown.request();
             let joined = |what: &str| Error::Config(format!("the thread that {what} panicked"));
             if let Some(log_sub) = log_sub {
@@ -478,6 +529,166 @@ fn run_foreground(
     ran?;
     tended?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Wraps the host [`egregore_contracts::HarnessLauncher`] for [`StrataKeeper`] so warm and in-flight persistent
+/// workers are counted as active users of their Strata models without altering factory slot counts.
+struct StrataUserLauncher<'a, L> {
+    inner: &'a L,
+    persistent_pool: PersistentPoolHandle,
+}
+
+impl<L: egregore_contracts::HarnessLauncher> egregore_contracts::HarnessLauncher for StrataUserLauncher<'_, L> {
+    fn list_terminals(&self) -> Result<Vec<egregore_contracts::TerminalInfo>> {
+        let mut terminals = self.inner.list_terminals()?;
+        terminals.extend(self.persistent_pool.active_worker_terminals());
+        Ok(terminals)
+    }
+
+    fn launch(&self, spec: &egregore_contracts::AgentLaunchSpec) -> Result<egregore_contracts::LaunchOutcome> {
+        self.inner.launch(spec)
+    }
+
+    fn launch_aeon(&self, spec: &egregore_contracts::AeonLaunchSpec) -> Result<egregore_contracts::LaunchOutcome> {
+        self.inner.launch_aeon(spec)
+    }
+
+    fn send(&self, address: &str, text: &str) -> Result<()> {
+        self.inner.send(address, text)
+    }
+
+    fn kill_and_remove(&self, address: &str) -> Result<()> {
+        self.inner.kill_and_remove(address)
+    }
+
+    fn name_pending_tabs(
+        &self,
+        terminals: &[egregore_contracts::TerminalInfo],
+    ) -> Result<Vec<egregore_contracts::NamedTab>> {
+        self.inner.name_pending_tabs(terminals)
+    }
+}
+
+/// Composite controller that supervises `aeon` and configured persistent agents beside the factory pass loop.
+struct SwarmAeonController<'a, C> {
+    factory: C,
+    config: Live<DaemonConfig>,
+    store: &'a SwarmStore,
+    specs: &'a DiviningSpecStore,
+    ledger: &'a egregore_factory_ledger::SqliteLedger,
+    persistent_runner: &'a mut PersistentRunner,
+    structured_log: &'a FaceLog,
+    deps: &'a DaemonDeps<'a>,
+    cwd: &'a Path,
+    cli_help: &'a str,
+}
+
+impl<C: Controller> Controller for SwarmAeonController<'_, C> {
+    fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
+        let cfg = self.config.current();
+        let now = now_epoch_secs();
+        if let Err(err) =
+            supervise_aeon(&cfg, self.store, self.deps, self.cwd, self.cli_help, now, AeonLaunchPolicy::BestEffort)
+        {
+            drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
+        }
+        match self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.deps.runtime_state, now) {
+            Ok(outcomes) => {
+                for (agent_name, outcome) in outcomes {
+                    emit_persistent_outcome(self.structured_log, &agent_name, &outcome, now);
+                }
+            }
+            Err(err) => {
+                drop(self.deps.log.record(&DaemonEvent::CallFailed {
+                    repo: None,
+                    call: "route persistent agents",
+                    error: &err,
+                }));
+            }
+        }
+        self.factory.tick(inhibitor);
+    }
+
+    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration) -> Slept) -> Rested {
+        self.factory.rest(inhibitor, sleep)
+    }
+
+    fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
+        self.factory.polling_changed(state, inhibitor);
+    }
+}
+
+/// Publishes archon wake and hold events to the daemon log so `Panel::Log` and
+/// `egregore archon tail` display them live.
+fn emit_persistent_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutcome, now: u64) {
+    let (verb, tone, text) = match outcome {
+        RouteOutcome::Slept { .. } => return,
+        RouteOutcome::Held { reason, retry_at } if reason.is_refusal() => (
+            "agent-held",
+            LogTone::Warning,
+            format!("archon `{agent_name}` wake held ({reason:?}, retry at {retry_at})"),
+        ),
+        RouteOutcome::Held { .. } => return,
+        RouteOutcome::Dispatched { batch_id, trigger, outcome } => {
+            let tone = match outcome {
+                egregore_swarm_core::BatchOutcome::Failed | egregore_swarm_core::BatchOutcome::RateLimited => {
+                    LogTone::Warning
+                }
+                egregore_swarm_core::BatchOutcome::Running
+                | egregore_swarm_core::BatchOutcome::Completed
+                | egregore_swarm_core::BatchOutcome::Silent => LogTone::Quiet,
+            };
+            (
+                "agent-wake",
+                tone,
+                format!("archon `{agent_name}` {trigger} batch {batch_id} finished: {}", outcome.as_str()),
+            )
+        }
+    };
+    drop(log.structured().emit(&LogRecord {
+        seq: 0,
+        timestamp: log.structured().local_time(now),
+        verb: verb.to_owned(),
+        sentences: vec![text.clone()],
+        text,
+        tone,
+        block: LogBlock::None,
+        next_pass: None,
+    }));
+}
+
+/// Ensures the `aeon` terminal is running and delivers any due scheduled watch prompt via `swarm/daemon`.
+fn supervise_aeon(
+    daemon_cfg: &DaemonConfig,
+    store: &SwarmStore,
+    deps: &DaemonDeps<'_>,
+    cwd: &Path,
+    cli_help: &str,
+    now: u64,
+    policy: AeonLaunchPolicy,
+) -> Result<()> {
+    let Some(aeon_cfg) = &daemon_cfg.aeon else {
+        return Ok(());
+    };
+    let terminals = deps.launcher.list_terminals()?;
+    let environment = aeon_environment(daemon_cfg, cwd)?;
+    let sections = [factory_aeon_section(daemon_cfg, aeon_cfg)];
+    let services = AeonServices { store, runtime_state: deps.runtime_state, launcher: deps.launcher };
+    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.log, event);
+    let launched = ensure_aeon_running(
+        daemon_cfg,
+        &services,
+        &terminals,
+        AeonSite { cwd, environment: &environment, sections: &sections, cli_help },
+        (regina_hour(now), now),
+        policy,
+        &mut record,
+    )?;
+    if launched.is_none() {
+        let aeon = terminals.iter().find(|terminal| is_aeon_terminal(terminal));
+        let _sent = prompt_aeon_watch(daemon_cfg, &services, aeon, now, factory_aeon_watch_prompt(), &mut record)?;
+    }
+    Ok(())
 }
 
 /// Returns what this machine offers every servitor's sandbox, warning when bubblewrap is not installed.
@@ -704,5 +915,122 @@ mod tests {
 
         // Assert
         assert!(waited.is_err());
+    }
+
+    #[test]
+    fn emit_persistent_outcome_publishes_refusals_and_dispatches_but_skips_settling_holds() {
+        // Setup
+        use crate::interface::FaceLog;
+        use egregore_contracts::LogTone;
+        use egregore_swarm_daemon::RouteOutcome;
+        use egregore_swarm_runtime::daemon_log::LogHub;
+        use std::io;
+        use std::sync::Arc;
+
+        let hub = Arc::new(LogHub::new(16));
+        let log = FaceLog::Interface(
+            egregore_swarm_runtime::daemon_log::StructuredLogWriter::console_only(io::sink())
+                .with_hub(Arc::clone(&hub)),
+        );
+
+        // Execute
+        super::emit_persistent_outcome(
+            &log,
+            "herald",
+            &RouteOutcome::Held { reason: egregore_swarm_core::HoldReason::Settling, retry_at: 200 },
+            100,
+        );
+        super::emit_persistent_outcome(
+            &log,
+            "herald",
+            &RouteOutcome::Held { reason: egregore_swarm_core::HoldReason::HarnessCooling, retry_at: 300 },
+            101,
+        );
+        super::emit_persistent_outcome(
+            &log,
+            "herald",
+            &RouteOutcome::Dispatched {
+                batch_id: "batch-1".to_owned(),
+                trigger: egregore_swarm_core::TriggerKind::Mailbox,
+                outcome: egregore_swarm_core::BatchOutcome::Completed,
+            },
+            102,
+        );
+        let records = hub.recent_after(0, 10);
+
+        // Assert
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].verb, "agent-held");
+        assert_eq!(records[0].tone, LogTone::Warning);
+        assert_eq!(records[1].verb, "agent-wake");
+        assert_eq!(records[1].tone, LogTone::Quiet);
+    }
+
+    #[test]
+    fn strata_user_launcher_forwards_kill_and_remove_to_inner_launcher() {
+        // Setup
+        use egregore_contracts::{
+            AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalInfo,
+        };
+        use std::sync::Mutex;
+
+        struct StubLauncher {
+            killed: Mutex<Vec<String>>,
+        }
+        impl HarnessLauncher for StubLauncher {
+            fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
+                Ok(vec![TerminalInfo {
+                    address: "t-inner".to_owned(),
+                    name: Some("spec-1".to_owned()),
+                    cwd: std::path::PathBuf::from("/tmp"),
+                    status_state: "idle".to_owned(),
+                    labels: std::collections::BTreeMap::new(),
+                    activity: egregore_contracts::TerminalActivity::default(),
+                }])
+            }
+            fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+                Ok(LaunchOutcome::Launched {
+                    terminal_address: "t-1".to_owned(),
+                    tab: egregore_contracts::TabNaming::Named,
+                })
+            }
+            fn launch_aeon(&self, _spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
+                Ok(LaunchOutcome::Launched {
+                    terminal_address: "t-aeon".to_owned(),
+                    tab: egregore_contracts::TabNaming::Named,
+                })
+            }
+            fn send(&self, _address: &str, _text: &str) -> Result<()> {
+                Ok(())
+            }
+            fn kill_and_remove(&self, address: &str) -> Result<()> {
+                self.killed
+                    .lock()
+                    .map_err(|err| egregore_contracts::Error::Config(err.to_string()))?
+                    .push(address.to_owned());
+                Ok(())
+            }
+            fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+                Ok(vec![NamedTab { address: "t-inner".to_owned(), name: "tab-1".to_owned() }])
+            }
+        }
+
+        let inner = StubLauncher { killed: Mutex::new(Vec::new()) };
+        let pool = crate::persistent_runner::PersistentPoolHandle::new().expect("pool");
+        let wrapper = super::StrataUserLauncher { inner: &inner, persistent_pool: pool.clone() };
+
+        // Execute
+        let terminals = wrapper.list_terminals().expect("list_terminals");
+        let tabs = wrapper.name_pending_tabs(&terminals).expect("name_pending_tabs");
+        wrapper.kill_and_remove("t-42").expect("kill_and_remove");
+        let killed = inner.killed.lock().expect("lock").clone();
+        pool.shutdown();
+
+        // Assert
+        assert_eq!(terminals.len(), 1);
+        assert_eq!(terminals[0].address, "t-inner");
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].name, "tab-1");
+        assert_eq!(killed, vec!["t-42".to_owned()]);
     }
 }

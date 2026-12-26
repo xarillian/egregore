@@ -8,6 +8,7 @@ use std::fmt;
 pub mod antigravity;
 pub mod environment;
 pub mod launch;
+pub mod stdio;
 pub mod transcript;
 
 pub use egregore_contracts::{CiCheck, HookKind, HookVerdict, UsageLimit};

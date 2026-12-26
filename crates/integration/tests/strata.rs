@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::MODEL_LABEL;
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -28,9 +27,7 @@ use egregore_factory_rules::ports::{
     TerminalActivity, TerminalInfo,
 };
 use egregore_factory_rules::strata::StrataModel;
-use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
-use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use support::TestDaemonLog as DaemonLogWriter;
 use support::TestResult;
 use support::{MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
@@ -431,24 +428,40 @@ fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResul
     ))?;
     let herdr = support::fake_hc_launcher(&machine.path("fake_hc.sh"));
     let launcher = StrataLauncher::new(&herdr, config.strata.clone(), machine.server(plenty_of_ram));
-    let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&machine.dir.path)?;
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
-    let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
-    let deps = DaemonDeps {
-        worktrees: &LocalWorktreeManager,
-        launcher: &launcher,
-        ledger: &ledger,
-        runtime_state: &test_swarm,
-        mirrors: &test_mirrors,
-        specs: support::spec_store::empty_specs(),
-        board: support::spec_store::empty_specs(),
-        log: &log,
-        decision_model: &|_| Ok(None),
+    let swarm_store = egregore_swarm_store::SwarmStore::open_in_memory()?;
+    let env = egregore_factory_rules::environment::AgentEnvironment::aeon_outside_projects(&config.agents);
+    let services =
+        egregore_swarm_daemon::AeonServices { store: &swarm_store, runtime_state: &test_swarm, launcher: &launcher };
+    let mut record = |event: &egregore_swarm_daemon::AeonEvent<'_>| match event {
+        egregore_swarm_daemon::AeonEvent::LaunchFailed { error } => {
+            use egregore_factory_rules::daemon_log::DaemonLog as _;
+            log.record(&egregore_factory_rules::daemon_log::DaemonEvent::CallFailed {
+                repo: None,
+                call: "launch aeon",
+                error,
+            })
+        }
+        egregore_swarm_daemon::AeonEvent::RoleWithoutContext { .. }
+        | egregore_swarm_daemon::AeonEvent::Launched { .. }
+        | egregore_swarm_daemon::AeonEvent::TabNamingPending { .. }
+        | egregore_swarm_daemon::AeonEvent::ModelRateLimited { .. }
+        | egregore_swarm_daemon::AeonEvent::Unavailable { .. }
+        | egregore_swarm_daemon::AeonEvent::WatchPrompted { .. }
+        | egregore_swarm_daemon::AeonEvent::WatchSendFailed { .. } => Ok(()),
     };
-    let ctx = PassContext { daemon_cwd: Some(&machine.dir.path), ..PassContext::default() };
-
-    let refusal = run_pass(&config, &[], &deps, 14, 10_000, &ctx).expect_err("refused").to_string();
+    let refusal = egregore_swarm_daemon::ensure_aeon_running(
+        &config,
+        &services,
+        &[],
+        egregore_swarm_daemon::AeonSite { cwd: &machine.dir.path, environment: &env, sections: &[], cli_help: "" },
+        (14, 10_000),
+        egregore_swarm_daemon::AeonLaunchPolicy::Strict,
+        &mut record,
+    )
+    .expect_err("refused")
+    .to_string();
 
     assert!(refusal.contains("did not serve"), "{refusal}");
     let messages = logged_messages(&machine.dir.path)?;

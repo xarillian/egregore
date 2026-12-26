@@ -493,6 +493,7 @@ dependencies = [
  "egregore-swarm-daemon",
  "egregore-swarm-runtime",
  "egregore-swarm-server",
+ "egregore-swarm-store",
  "egregore-test-support",
  "jiff",
  "oneironautics",
@@ -745,6 +746,7 @@ dependencies = [
  "egregore-swarm-daemon",
  "egregore-swarm-runtime",
  "egregore-swarm-server",
+ "egregore-swarm-store",
  "egregore-test-support",
  "jiff",
  "rusqlite",
@@ -792,6 +794,7 @@ dependencies = [
  "egregore-config",
  "egregore-contracts",
  "egregore-harness-core",
+ "jiff",
  "proptest",
 ]
 
@@ -799,8 +802,13 @@ dependencies = [
 name = "egregore-swarm-daemon"
 version = "0.1.0"
 dependencies = [
+ "egregore-config",
  "egregore-contracts",
+ "egregore-harness-core",
  "egregore-swarm-core",
+ "egregore-swarm-runtime",
+ "egregore-swarm-store",
+ "jiff",
 ]
 
 [[package]]
@@ -809,6 +817,9 @@ version = "0.1.0"
 dependencies = [
  "egregore-config",
  "egregore-contracts",
+ "egregore-harness-adapters",
+ "egregore-harness-core",
+ "egregore-swarm-core",
  "egregore-test-support",
  "jiff",
  "proptest",
@@ -829,8 +840,18 @@ dependencies = [
  "egregore-ipc",
  "egregore-swarm-core",
  "egregore-swarm-runtime",
+ "egregore-swarm-store",
  "proptest",
  "tokio",
+]
+
+[[package]]
+name = "egregore-swarm-store"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "egregore-swarm-core",
+ "rusqlite",
 ]
 
 [[package]]

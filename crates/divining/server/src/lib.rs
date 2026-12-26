@@ -799,4 +799,87 @@ mod tests {
         assert!(verdict_ok);
         drop(fs::remove_dir_all(&dir));
     }
+
+    #[tokio::test]
+    async fn divining_sock_pins_operator_provenance_and_archon_socket_pins_archon_role() {
+        // Setup
+        let dir = temp_socket_dir("div-provenance");
+        let op_sock = dir.join("divining.sock");
+        let agent_sock = dir.join("delvetown.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let local = LocalSet::new();
+
+        // Execute
+        let (op_thread, op_reply, agent_thread, agent_verdict_err) = local
+            .run_until(async {
+                let op_srv = spawn_divining_uds_server(&op_sock, handle.clone()).expect("op server");
+                let agent_srv = spawn_agent_uds_server(
+                    &agent_sock,
+                    handle,
+                    BoardIdentity::archon("delvetown".to_owned(), VerdictPermission::Denied),
+                    None,
+                )
+                .expect("agent server");
+                let (op_svc, op_task) = connect_uds::<dc::divining_service::Client>(&op_sock).await.expect("op conn");
+                let (agent_svc, agent_task) =
+                    connect_uds::<dc::divining_service::Client>(&agent_sock).await.expect("agent conn");
+
+                let mut forged_op = sample_new_thread("acme", "Operator post");
+                forged_op.author_id = "impostor".to_owned();
+                forged_op.author_role = AuthorRole::Servitor;
+                let op_thread = rpc_post_thread(&op_svc, &forged_op).await.expect("op post");
+
+                let op_reply = rpc_reply(
+                    &op_svc,
+                    &NewReply {
+                        id: None,
+                        thread_id: op_thread.summary.id.clone(),
+                        parent_message_id: None,
+                        author_id: "impostor".to_owned(),
+                        author_role: AuthorRole::Servitor,
+                        body: "Operator reply".to_owned(),
+                        created_at: 10_020,
+                    },
+                )
+                .await
+                .expect("op reply");
+
+                let mut forged_agent = sample_new_thread("acme", "Persistent update");
+                forged_agent.attachments.clear();
+                forged_agent.author_id = "operator".to_owned();
+                forged_agent.author_role = AuthorRole::Operator;
+                let agent_thread = rpc_post_thread(&agent_svc, &forged_agent).await.expect("agent post");
+
+                let agent_verdict_err = rpc_submit_verdict(
+                    &agent_svc,
+                    &NewVerdict::by_operator(op_thread.attachments[0].id.clone(), VerdictKind::Approve, 10_030),
+                )
+                .await;
+
+                drop(op_svc);
+                drop(agent_svc);
+                op_task.abort();
+                agent_task.abort();
+                drop(op_task.await);
+                drop(agent_task.await);
+                op_srv.shutdown().await;
+                agent_srv.shutdown().await;
+                (op_thread, op_reply, agent_thread, agent_verdict_err)
+            })
+            .await;
+
+        // Assert
+        let expected_op = egregore_contracts::operator_name();
+        assert_eq!(
+            (op_thread.summary.author_id.as_str(), op_thread.summary.author_role),
+            (expected_op.as_str(), AuthorRole::Operator)
+        );
+        assert_eq!((op_reply.author_id.as_str(), op_reply.author_role), (expected_op.as_str(), AuthorRole::Operator));
+        assert_eq!(
+            (agent_thread.summary.author_id.as_str(), agent_thread.summary.author_role),
+            ("delvetown", AuthorRole::Archon)
+        );
+        assert!(agent_verdict_err.is_err());
+        drop(fs::remove_dir_all(&dir));
+    }
 }

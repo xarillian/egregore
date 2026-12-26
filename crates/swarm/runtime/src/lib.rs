@@ -17,6 +17,7 @@ pub mod secrets;
 pub mod shutdown;
 pub mod sleep;
 pub mod strata;
+pub mod worker_pool;
 pub mod worktree;
 
 use std::fmt::Write as _;

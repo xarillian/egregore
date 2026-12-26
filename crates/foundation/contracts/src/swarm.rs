@@ -231,6 +231,34 @@ fn shows_the_same(prior: &ActivityMark, seen: &ActivityMark) -> bool {
     prior.state == seen.state && prior.status_message == seen.status_message && prior.foreground == seen.foreground
 }
 
+/// Which harness hook set an agent receives at launch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HookProfile {
+    /// Full task-branch hook set (`Start`, `Guard`, `Secrets`, `Filter`, `Stop`) for coding servitors.
+    #[default]
+    TaskBranch,
+    /// Archon (long-lived persistent agent) hook set (`Secrets`, `Filter`) without task-branch guard or stop gates.
+    Archon,
+}
+
+/// Whether an agent receives Herdr subagent orchestration instructions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SubagentAccess {
+    /// Agent may spawn and coordinate Herdr subagents.
+    Herdr,
+    /// Subagents are unavailable to this agent.
+    #[default]
+    Unavailable,
+}
+
+/// Ordered domain section appended to a persistent agent's standing prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptSection {
+    pub id: String,
+    pub order: u32,
+    pub body: String,
+}
+
 /// Role-agnostic environment data passed from `factory` or `swarm` into [`HarnessCommandBuilder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentBundle {
@@ -240,6 +268,8 @@ pub struct EnvironmentBundle {
     pub declared: DeclaredEnvironment,
     pub baseline_skills: Vec<EmbeddedSkill>,
     pub include_code_intelligence: bool,
+    pub hook_profile: HookProfile,
+    pub subagent_access: SubagentAccess,
     pub claude_disallowed_tools: Vec<String>,
     pub pi_excluded_tools: Vec<String>,
 }

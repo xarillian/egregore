@@ -10,7 +10,11 @@ A coding agent that the daemon launches in a Herdr terminal. Also called a servi
 
 ## Aeon
 
-The one long-lived agent that sits between the operator and the servitors. See [[Aeon]].
+The operator-facing orchestrator and head of the swarm, working alongside any configured [[#Archon|archons]] and supervising coding [[#Servitor|servitors]]. Built in as a resident long-lived agent under `[aeon]`. See [[Aeon]].
+
+## Archon
+
+A long-lived persistent agent supervised by `swarm` that tends a domain, such as a repository, schedule, or inbox, working alongside the [[#Aeon|aeon]]. Configured under `[archons.<name>]` in [[Machine config]] and managed with `egregore archon`. See [[Capabilities and IPC]] and [[Servitor sandbox]].
 
 ## Board
 
@@ -59,10 +63,6 @@ The subsystem owning trackers, forges, classifiers, dependency graphs, durable f
 ## Default branch
 
 The branch pull requests target. Triage reads rules, classifiers, lints, and guardrails from it, so a pull request cannot change how it is judged.
-
-## Aeon
-
-The one long-lived agent that sits between the operator and the servitors. See [[Aeon]].
 
 ## Factory pull request
 
@@ -158,7 +158,7 @@ One of the eight groups of crates whose dependencies `cargo xtask crate-boundari
 
 ## Swarm
 
-The subsystem owning generic agent, slot, mailbox, Herdr, worktree, Strata, secret broker, and `LogStream` orchestration with zero SQLite tables. See [[Workspace and distribution]].
+The subsystem owning generic agent, slot, archon wake routing, durable archon tables in `egregore.db`, Herdr, worktree, Strata, secret broker, and `LogStream` orchestration. See [[Workspace and distribution]].
 
 ## System One
 

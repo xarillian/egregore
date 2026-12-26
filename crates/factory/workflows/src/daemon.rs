@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,14 +16,13 @@ use egregore_factory_rules::daemon::world::{
 };
 use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingIssue};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
-use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     BoardStore, ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
     MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
 };
 
-use crate::aeon::{AeonSite, cool_down_limited_aeon, deliver_aeon_mail, ensure_aeon_running, prompt_aeon_watch};
+use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
@@ -276,29 +274,9 @@ fn run_recorded_pass(
         }
     }
     let mut initial_overlay = PassOverlay::default();
-    let fallback_cwd;
-    let daemon_cwd = match context.daemon_cwd {
-        Some(path) => path,
-        None => {
-            fallback_cwd = std::env::current_dir()?;
-            &fallback_cwd
-        }
-    };
-    let aeon_environment = aeon_environment(daemon_cwd, &config.agents, projects);
-    ensure_aeon_running(
-        config,
-        deps,
-        &observed.snapshot.terminals,
-        AeonSite { cwd: daemon_cwd, environment: &aeon_environment, cli_help: context.cli_help.unwrap_or_default() },
-        (current_hour, now_epoch_secs),
-        &mut initial_overlay,
-        context.policy,
-    )?;
-    // An aeon launched this pass is still starting, so it hears nothing until the next one.
     deliver_aeon_mail(config, deps, &observed, &mut initial_overlay)?;
     let aeon = active_aeon(config, &observed, &initial_overlay);
     cool_down_limited_aeon(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
-    prompt_aeon_watch(config, deps, aeon.as_ref(), now_epoch_secs, &mut initial_overlay)?;
 
     let (overlay, skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
         context.reconcilers,
@@ -342,18 +320,6 @@ fn run_recorded_pass(
 fn active_aeon(config: &DaemonConfig, observed: &ObservedPass, overlay: &PassOverlay) -> Option<TerminalInfo> {
     let ObservedPass { snapshot, diff, ledger, .. } = observed;
     WorldView { config, snapshot, diff, ledger, overlay }.active_aeon().cloned()
-}
-
-/// Returns the environment the machine config and the manifest of the project holding `daemon_cwd` give the aeon,
-/// comparing resolved paths so a project listed through a symlink still holds it.
-fn aeon_environment(daemon_cwd: &Path, machine: &AgentsConfig, projects: &[ProjectHandle<'_>]) -> AgentEnvironment {
-    let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let roots: Vec<PathBuf> = projects.iter().map(|project| resolved(&project.path)).collect();
-    AgentEnvironment::for_aeon(
-        &resolved(daemon_cwd),
-        machine,
-        projects.iter().zip(&roots).map(|(project, root)| (&project.repo, root.as_path(), &project.config.agents)),
-    )
 }
 
 /// Replaces each polled project's held messages in the ledger, an empty list included, so `egregore status` stops

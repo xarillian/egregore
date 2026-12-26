@@ -5,8 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+egregore-config = { workspace = true }
 egregore-contracts = { workspace = true }
+egregore-harness-core = { workspace = true }
 egregore-swarm-core = { workspace = true }
+egregore-swarm-runtime = { workspace = true }
+egregore-swarm-store = { workspace = true }
+jiff = { workspace = true }
 
 [lints]
 workspace = true

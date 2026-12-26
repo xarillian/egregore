@@ -5,6 +5,7 @@
 
 pub mod hooks;
 pub mod launch;
+pub mod stdio;
 pub mod transcript;
 
 #[cfg(test)]

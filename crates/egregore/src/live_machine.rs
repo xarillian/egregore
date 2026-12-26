@@ -265,7 +265,15 @@ impl LiveMachine {
     }
 
     pub(crate) fn digest_delivery(&self) -> Option<DigestDelivery> {
-        digest_delivery(&self.strata.machine.current().config)
+        let mut delivery = digest_delivery(&self.strata.machine.current().config)?;
+        if let Ok(db_path) = crate::wiring::resolve_ledger_path(self.ledger_path.as_deref())
+            && let Ok(store) = egregore_swarm_store::SwarmStore::open(&db_path)
+            && let Ok(Some(section)) =
+                crate::commands::brief::persistent_digest_section(&store, crate::wiring::now_epoch_secs())
+        {
+            delivery.extra_sections.push(section);
+        }
+        Some(delivery)
     }
 }
 
@@ -365,9 +373,11 @@ mod tests {
     fn sandbox_host(dir: &Path) -> SandboxHost {
         SandboxHost {
             bwrap: None,
+            systemd_run: None,
             home: dir.to_path_buf(),
             runtime_dir: None,
             state_dir: dir.to_path_buf(),
+            memory_dir: dir.join(".local/state/oneironautics"),
             broker_socket: dir.join("broker.sock"),
             read_only: Vec::new(),
             writable: Vec::new(),
@@ -396,7 +406,8 @@ mod tests {
     fn an_applied_config_replaces_every_live_value_and_tells_the_interface_its_mode() {
         // Setup
         let fixture = Fixture::started_on("");
-        let changed = "[notify.herdr]\n[aeon]\ninterface_mode = \"night\"\n[sandbox]\nread_only = [\"kept.lock\"]\n";
+        let changed =
+            "[notify.herdr]\n[interface]\ninterface_mode = \"night\"\n[sandbox]\nread_only = [\"kept.lock\"]\n";
 
         // Execute
         fixture.apply(changed);

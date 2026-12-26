@@ -10,34 +10,59 @@ use serde::Deserialize;
 use crate::aeon::{AeonConfig, AeonModelCandidate, is_aeon_terminal};
 use crate::error::{Error, Result};
 use crate::machine::{DaemonConfig, HarnessPoolEntry, ScheduleConfig};
+use crate::persistent::validate_custom_archon_name;
 use crate::stage::AgentStage;
 use egregore_contracts::TerminalInfo;
 use egregore_contracts::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
 
 /// Kind of work an agent launches for. Each role draws its slots from its own pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     Spec,
     Implementation,
     Aeon,
+    Archon(String),
 }
 
 impl Role {
-    /// Every role, in the order `egregore status` lists them.
+    /// Every built-in role, in the order `egregore status` lists them.
     pub const ALL: [Self; 3] = [Self::Spec, Self::Implementation, Self::Aeon];
 
-    /// Roles whose agents hold slots. The aeon holds none, so its pool only orders its model chain.
+    /// Built-in roles whose agents hold slots. The aeon holds none, so its pool only orders its model chain.
     pub const SLOT_HOLDING: [Self; 2] = [Self::Spec, Self::Implementation];
 
-    /// Returns the role's name as `[[role_slots]]` spells it.
+    /// Parses a role name from configuration (`spec`, `implementation`, `aeon`, or a valid persistent agent name).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if `raw` is not a built-in role or a valid custom persistent agent name.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "spec" => Ok(Self::Spec),
+            "implementation" => Ok(Self::Implementation),
+            "aeon" => Ok(Self::Aeon),
+            other => {
+                validate_custom_archon_name(other)?;
+                Ok(Self::Archon(other.to_owned()))
+            }
+        }
+    }
+
+    /// Returns the role's name as `[[role_slots]]` and `[agents.<role>]` spell it.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Self::Spec => "spec",
             Self::Implementation => "implementation",
             Self::Aeon => "aeon",
+            Self::Archon(name) => name.as_str(),
         }
+    }
+
+    /// Returns whether this role is an archon (`aeon` or a configured `[archons.<name>]`).
+    #[must_use]
+    pub const fn is_archon(&self) -> bool {
+        matches!(self, Self::Aeon | Self::Archon(_))
     }
 
     /// Returns the role `terminal` launched with, read from its stage label, or `None` for a terminal the daemon did
@@ -63,6 +88,29 @@ impl Role {
     }
 }
 
+impl<'de> Deserialize<'de> for Role {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for Role {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("Role")
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "description": "Built-in role (`spec`, `implementation`, `aeon`) or the name of a configured `[archons.<name>]` table."
+        })
+    }
+}
+
 impl fmt::Display for Role {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -81,7 +129,7 @@ pub struct RoleSlotEntry {
     pub model: Option<String>,
     /// Reasoning effort the role runs at. Without it, the harness's `default_effort`.
     pub effort: Option<String>,
-    /// Harness-specific agent mode. Only `aeon` entries take one.
+    /// Harness-specific agent mode. Only archon (`aeon` or `[archons.<name>]`) entries take one.
     pub mode: Option<String>,
     /// Agents of the role this entry may run at once during the daytime window.
     pub daytime_slots: usize,
@@ -106,7 +154,7 @@ pub struct PoolEntry {
 impl PoolEntry {
     fn configured(entry: &RoleSlotEntry, harness: &HarnessPoolEntry) -> Self {
         Self {
-            role: entry.role,
+            role: entry.role.clone(),
             harness: entry.harness.clone(),
             model: or_default(entry.model.as_deref(), &harness.default_model),
             effort: or_default(entry.effort.as_deref(), &harness.default_effort),
@@ -117,9 +165,9 @@ impl PoolEntry {
         }
     }
 
-    fn implicit(role: Role, harness: &HarnessPoolEntry) -> Self {
+    fn implicit(role: &Role, harness: &HarnessPoolEntry) -> Self {
         Self {
-            role,
+            role: role.clone(),
             harness: harness.name.clone(),
             model: harness.default_model.clone(),
             effort: harness.default_effort.clone(),
@@ -149,7 +197,7 @@ impl PoolEntry {
     #[must_use]
     pub fn runs(&self, terminal: &TerminalInfo) -> bool {
         let label = |key: &str| terminal.labels.get(key).map_or("", String::as_str);
-        Role::of_terminal(terminal) == Some(self.role)
+        Role::of_terminal(terminal).as_ref() == Some(&self.role)
             && label(HARNESS_LABEL) == self.harness
             && (self.implicit || label(MODEL_LABEL) == self.model)
     }
@@ -165,23 +213,89 @@ fn or_default(value: Option<&str>, default: &str) -> String {
     value.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(default).to_owned()
 }
 
+/// One resolved launch candidate for a configured `[archons.<name>]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchonModelCandidate {
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub mode: Option<String>,
+}
+
 impl DaemonConfig {
     /// Returns `role`'s pool in config order: its `[[role_slots]]` entries, or one implicit entry per
     /// `[harnesses.<name>]` table when it has none.
     ///
-    /// The aeon has no implicit entries. Without `aeon` entries it runs [`AeonConfig::default_chain`].
+    /// Archon roles (`aeon` and `[archons.<name>]`) have no implicit entries. Without `aeon` entries,
+    /// the aeon runs [`AeonConfig::default_chain`].
     #[must_use]
-    pub fn role_pool(&self, role: Role) -> Vec<PoolEntry> {
+    pub fn role_pool(&self, role: &Role) -> Vec<PoolEntry> {
         let configured: Vec<PoolEntry> = self
             .role_slots
             .iter()
-            .filter(|entry| entry.role == role)
+            .filter(|entry| &entry.role == role)
             .filter_map(|entry| Some(PoolEntry::configured(entry, self.harness(&entry.harness)?)))
             .collect();
-        if !configured.is_empty() || role == Role::Aeon {
+        if !configured.is_empty() || role.is_archon() {
             return configured;
         }
         self.harnesses.iter().map(|harness| PoolEntry::implicit(role, harness)).collect()
+    }
+
+    /// Returns the configured launch candidates for a custom archon `name` open at `hour`, falling back to
+    /// the configured `[harnesses.<name>]` defaults when no `[[role_slots]]` entry names `name`.
+    ///
+    /// Effort precedence is `[[role_slots]].effort`, then `[archons.<name>].effort`, then the harness's
+    /// `default_effort`.
+    #[must_use]
+    pub fn archon_candidates(&self, name: &str, hour: u8) -> Vec<ArchonModelCandidate> {
+        let Some(agent) = self.archons.iter().find(|agent| agent.name == name) else {
+            return Vec::new();
+        };
+        let agent_effort = agent.effort.trim();
+        let role = Role::Archon(name.to_owned());
+        let configured: Vec<(&RoleSlotEntry, &HarnessPoolEntry)> = self
+            .role_slots
+            .iter()
+            .filter(|entry| entry.role == role)
+            .filter_map(|entry| Some((entry, self.harness(&entry.harness)?)))
+            .collect();
+        if !configured.is_empty() {
+            return configured
+                .into_iter()
+                .filter(|(entry, _)| self.schedule.slots_at(hour, entry.daytime_slots, entry.nighttime_slots) > 0)
+                .map(|(entry, harness)| {
+                    let effort = entry
+                        .effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .or_else(|| (!agent_effort.is_empty()).then_some(agent_effort))
+                        .unwrap_or(&harness.default_effort)
+                        .to_owned();
+                    ArchonModelCandidate {
+                        harness: entry.harness.clone(),
+                        model: or_default(entry.model.as_deref(), &harness.default_model),
+                        effort,
+                        mode: entry.mode.clone(),
+                    }
+                })
+                .collect();
+        }
+        self.harnesses
+            .iter()
+            .filter(|harness| harness.slot_limit(self.schedule, hour) > 0)
+            .map(|harness| {
+                let effort =
+                    if agent_effort.is_empty() { harness.default_effort.clone() } else { agent_effort.to_owned() };
+                ArchonModelCandidate {
+                    harness: harness.name.clone(),
+                    model: harness.default_model.clone(),
+                    effort,
+                    mode: None,
+                }
+            })
+            .collect()
     }
 
     /// Returns the aeon's launch candidates in order: its pool entries open at `hour`, or
@@ -201,7 +315,7 @@ impl DaemonConfig {
         if self.aeon.is_none() {
             return Vec::new();
         }
-        let pool = self.role_pool(Role::Aeon);
+        let pool = self.role_pool(&Role::Aeon);
         if pool.is_empty() {
             return AeonConfig::default_chain();
         }
@@ -214,21 +328,39 @@ impl DaemonConfig {
     }
 }
 
-/// Checks every `[[role_slots]]` entry against the harnesses, the other entries, and `[aeon]`.
+/// Checks every `[[role_slots]]` entry against the harnesses, the other entries, `[aeon]`, and `[archons]`.
 pub(crate) fn validate_role_slots(config: &DaemonConfig) -> Result<()> {
     for entry in &config.role_slots {
+        require_known_role(config, &entry.role)?;
         require_listed_harness(config, entry)?;
         require_role_options(entry)?;
     }
-    for role in Role::ALL {
+    for role in all_known_roles(config) {
         let pool: Vec<&RoleSlotEntry> = config.role_slots.iter().filter(|entry| entry.role == role).collect();
         if pool.is_empty() {
             continue;
         }
-        require_some_slots(role, &pool)?;
+        require_some_slots(&role, &pool)?;
     }
     reject_duplicate_entries(config)?;
     require_aeon_table(config)
+}
+
+pub(crate) fn require_known_role(config: &DaemonConfig, role: &Role) -> Result<()> {
+    let Role::Archon(name) = role else {
+        return Ok(());
+    };
+    if config.archons.iter().any(|agent| agent.name == *name) {
+        return Ok(());
+    }
+    Err(Error::Config(format!(
+        "unknown role `{name}`: expected `spec`, `implementation`, `aeon`, or a declared [archons.{name}] \
+         table"
+    )))
+}
+
+fn all_known_roles(config: &DaemonConfig) -> Vec<Role> {
+    Role::ALL.into_iter().chain(config.archons.iter().map(|agent| Role::Archon(agent.name.clone()))).collect()
 }
 
 fn require_listed_harness(config: &DaemonConfig, entry: &RoleSlotEntry) -> Result<()> {
@@ -247,16 +379,16 @@ fn require_role_options(entry: &RoleSlotEntry) -> Result<()> {
             "[[role_slots]] entry for role aeon sets effort. Set it in [aeon] instead".to_owned(),
         ));
     }
-    if entry.role != Role::Aeon && entry.mode.is_some() {
+    if !entry.role.is_archon() && entry.mode.is_some() {
         return Err(Error::Config(format!(
-            "[[role_slots]] entry for role {} sets mode, which only aeon entries take",
+            "[[role_slots]] entry for role {} sets mode, which only archon entries take",
             entry.role
         )));
     }
     Ok(())
 }
 
-fn require_some_slots(role: Role, pool: &[&RoleSlotEntry]) -> Result<()> {
+fn require_some_slots(role: &Role, pool: &[&RoleSlotEntry]) -> Result<()> {
     if pool.iter().any(|entry| entry.daytime_slots > 0 || entry.nighttime_slots > 0) {
         return Ok(());
     }
@@ -266,10 +398,10 @@ fn require_some_slots(role: Role, pool: &[&RoleSlotEntry]) -> Result<()> {
 /// Rejects two entries with the same role, harness, and model, which would share their holders so neither limit holds.
 fn reject_duplicate_entries(config: &DaemonConfig) -> Result<()> {
     let mut seen = BTreeSet::new();
-    for role in Role::ALL {
-        for entry in config.role_pool(role).into_iter().filter(|entry| !entry.implicit) {
+    for role in all_known_roles(config) {
+        for entry in config.role_pool(&role).into_iter().filter(|entry| !entry.implicit) {
             let label = entry.label();
-            if !seen.insert((role, entry.harness, entry.model)) {
+            if !seen.insert((role.clone(), entry.harness, entry.model)) {
                 return Err(Error::Config(format!("role {role} lists {label} in [[role_slots]] more than once")));
             }
         }
@@ -347,7 +479,7 @@ nighttime_slots = 2
     fn an_entry_without_a_model_or_effort_takes_its_harness_defaults() {
         let config = parse(ROLE_SLOTS).expect("config");
 
-        let implementation = config.role_pool(Role::Implementation);
+        let implementation = config.role_pool(&Role::Implementation);
 
         assert_eq!(
             implementation.iter().map(labels).collect::<Vec<_>>(),
@@ -359,8 +491,8 @@ nighttime_slots = 2
     fn a_role_without_entries_draws_from_every_harness_pool_in_config_order() {
         let config = parse("").expect("config");
 
-        let spec: Vec<_> = config.role_pool(Role::Spec).iter().map(labels).collect();
-        let implementation: Vec<_> = config.role_pool(Role::Implementation).iter().map(labels).collect();
+        let spec: Vec<_> = config.role_pool(&Role::Spec).iter().map(labels).collect();
+        let implementation: Vec<_> = config.role_pool(&Role::Implementation).iter().map(labels).collect();
 
         let harness_pools = [
             ("claude/sonnet".to_owned(), "high".to_owned(), "true".to_owned()),
@@ -368,7 +500,7 @@ nighttime_slots = 2
         ];
         assert_eq!(spec, harness_pools);
         assert_eq!(implementation, harness_pools);
-        assert!(config.role_pool(Role::Aeon).is_empty(), "the aeon keeps its default chain");
+        assert!(config.role_pool(&Role::Aeon).is_empty(), "the aeon keeps its default chain");
     }
 
     #[test]
@@ -379,7 +511,7 @@ nighttime_slots = 2
 
         assert!(error.contains("reviewer"), "{error}");
         assert!(error.contains("implementation"), "the error lists the roles: {error}");
-        assert!(error.contains("line"), "the error names the line: {error}");
+        assert!(error.contains("archons.reviewer"), "the error names the missing table: {error}");
     }
 
     #[test]
@@ -499,7 +631,7 @@ nighttime_slots = 2
     #[test]
     fn an_entry_runs_the_agents_of_its_role_harness_and_model_only() {
         let config = parse(ROLE_SLOTS).expect("config");
-        let spec = config.role_pool(Role::Spec).remove(0);
+        let spec = config.role_pool(&Role::Spec).remove(0);
         let agent = |stage: &str, harness: &str, model: &str| {
             terminal(&[(STAGE_LABEL, stage), (HARNESS_LABEL, harness), (MODEL_LABEL, model)])
         };
@@ -513,7 +645,7 @@ nighttime_slots = 2
     #[test]
     fn an_implicit_entry_runs_its_roles_agents_on_its_harness_whatever_their_model() {
         let config = parse("").expect("config");
-        let claude = config.role_pool(Role::Implementation).remove(0);
+        let claude = config.role_pool(&Role::Implementation).remove(0);
         let agent = |stage: &str, harness: &str| {
             terminal(&[(STAGE_LABEL, stage), (HARNESS_LABEL, harness), (MODEL_LABEL, "claude-opus")])
         };
@@ -521,5 +653,43 @@ nighttime_slots = 2
         assert!(claude.runs(&agent("implement", "claude")));
         assert!(!claude.runs(&agent("spec", "claude")));
         assert!(!claude.runs(&agent("implement", "pi")));
+    }
+
+    #[test]
+    fn archon_without_role_slots_falls_back_to_harnesses_open_at_that_hour() {
+        // Setup
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 0
+default_model = "sonnet"
+default_effort = "medium"
+
+[harnesses.pi]
+daytime_slots = 0
+nighttime_slots = 2
+default_model = "qwen"
+default_effort = "low"
+
+[archons.watcher]
+effort = "high"
+"#,
+        )
+        .expect("cfg");
+
+        // Execute
+        let day = cfg.archon_candidates("watcher", 12);
+        let night = cfg.archon_candidates("watcher", 2);
+
+        // Assert
+        assert_eq!(day.len(), 1);
+        assert_eq!(day[0].harness, "claude");
+        assert_eq!(day[0].model, "sonnet");
+        assert_eq!(day[0].effort, "high");
+        assert_eq!(night.len(), 1);
+        assert_eq!(night[0].harness, "pi");
+        assert_eq!(night[0].model, "qwen");
+        assert_eq!(night[0].effort, "high");
     }
 }

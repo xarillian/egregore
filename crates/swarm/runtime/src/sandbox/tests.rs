@@ -21,9 +21,11 @@ fn write(path: &Path, text: &str) {
 fn host(home: &Path) -> SandboxHost {
     SandboxHost {
         bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
+        systemd_run: None,
         home: home.to_path_buf(),
         runtime_dir: Some(PathBuf::from("/run/user/1000")),
         state_dir: home.join(".local/state/egregore"),
+        memory_dir: home.join(".local/state/oneironautics"),
         broker_socket: PathBuf::from("/run/user/1000/egregore/broker.sock"),
         read_only: vec![home.join("dotfiles/AGENTS.md")],
         writable: Vec::new(),
@@ -143,4 +145,28 @@ fn the_mounts_after_a_merge_count_the_files_it_adds_and_drop_the_ones_it_removes
     // Assert
     assert_eq!(mounted, [dir.join("ci"), dir.join("new.toml")]);
     drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn resolve_memory_dir_prefers_db_parent_then_xdg_state_then_home_default() {
+    // Setup
+    use std::ffi::OsString;
+    let home = Path::new("/home/tester");
+
+    // Execute
+    let from_db = super::resolve_memory_dir_from(
+        Some(OsString::from("/custom/mem/memory.db")),
+        Some(OsString::from("/xdg/state")),
+        home,
+    );
+    let from_bare_db =
+        super::resolve_memory_dir_from(Some(OsString::from("memory.db")), Some(OsString::from("/xdg/state")), home);
+    let from_empty_xdg = super::resolve_memory_dir_from(Some(OsString::new()), Some(OsString::new()), home);
+    let live = super::resolve_memory_dir(home);
+
+    // Assert
+    assert_eq!(from_db, PathBuf::from("/custom/mem"));
+    assert_eq!(from_bare_db, PathBuf::from("/xdg/state/oneironautics"));
+    assert_eq!(from_empty_xdg, PathBuf::from("/home/tester/.local/state/oneironautics"));
+    assert!(!live.as_os_str().is_empty());
 }

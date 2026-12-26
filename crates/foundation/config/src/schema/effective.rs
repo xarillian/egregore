@@ -67,11 +67,11 @@ pub fn pools(text: &str) -> Result<Vec<Setting>> {
             found.extend(aeon_chain(&config, &document));
             continue;
         }
-        for (index, entry) in config.role_pool(role).iter().enumerate() {
+        for (index, entry) in config.role_pool(&role).iter().enumerate() {
             let source = if entry.implicit {
                 harness_line(&document, &entry.harness)
             } else {
-                role_slot_line(&document, role, index)
+                role_slot_line(&document, &role, index)
             };
             let value = format!(
                 "{}, effort {}, {} day, {} night",
@@ -97,7 +97,7 @@ fn aeon_chain(config: &DaemonConfig, document: &Document<&str>) -> Vec<Setting> 
         return vec![Setting { key: "roles.aeon".to_owned(), value, source: Source::Default }];
     };
     let effort = or_none(&aeon.effort);
-    let pool = config.role_pool(Role::Aeon);
+    let pool = config.role_pool(&Role::Aeon);
     if pool.is_empty() {
         let defaults = AeonConfig::default_chain();
         let models =
@@ -105,7 +105,7 @@ fn aeon_chain(config: &DaemonConfig, document: &Document<&str>) -> Vec<Setting> 
         return chain_settings(models, effort);
     }
     let models =
-        pool.iter().enumerate().map(|(index, entry)| (entry.label(), role_slot_line(document, Role::Aeon, index)));
+        pool.iter().enumerate().map(|(index, entry)| (entry.label(), role_slot_line(document, &Role::Aeon, index)));
     chain_settings(models, effort)
 }
 
@@ -125,7 +125,7 @@ fn or_none(effort: &str) -> &str {
 }
 
 /// Returns the line of the `index`th `role_slots` entry for `role`, or of the `role_slots` key when no entry matches.
-fn role_slot_line(document: &Document<&str>, role: Role, index: usize) -> Source {
+fn role_slot_line(document: &Document<&str>, role: &Role, index: usize) -> Source {
     let entry = entries(document.get("role_slots"))
         .into_iter()
         .filter(|entry| entry.table.get("role").and_then(Item::as_str) == Some(role.as_str()))

@@ -10,16 +10,54 @@ use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{AgentCounts, LogRecord, RepoId};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
+use egregore_swarm_core::{SwarmCapability, SwarmGrants};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
+use crate::persistent::{ArchonSwarmBackend, MuteAction};
 use crate::wire::{
-    from_capnp_polling, list_len, to_capnp_polling, write_activity_mark, write_agent_counts, write_cooldown,
-    write_held_message, write_log_record, write_terminal,
+    from_capnp_closure, from_capnp_polling, list_len, read_mailbox_item_request, to_capnp_enqueue_outcome,
+    to_capnp_polling, write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary,
+    write_cooldown, write_held_message, write_log_record, write_terminal,
 };
+
+/// Identity and attenuated capability grant bound to a per-agent `swarm` socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSwarmIdentity {
+    pub name: String,
+    pub grants: SwarmGrants,
+}
+
+impl AgentSwarmIdentity {
+    /// Returns the code-fixed identity and grant set for the built-in `aeon` agent.
+    #[must_use]
+    pub fn aeon() -> Self {
+        Self { name: "aeon".to_owned(), grants: SwarmGrants::aeon() }
+    }
+
+    /// Returns an attenuated identity for a configured archon (long-lived persistent agent).
+    #[must_use]
+    pub const fn archon(name: String, grants: SwarmGrants) -> Self {
+        Self { name, grants }
+    }
+}
 
 struct SwarmServiceServer {
     handle: SwarmHandle,
+    identity: Option<AgentSwarmIdentity>,
+    peer_pid: Option<i32>,
+}
+
+impl SwarmServiceServer {
+    fn require(&self, cap: SwarmCapability) -> capnp::Result<()> {
+        let Some(identity) = &self.identity else {
+            return Ok(());
+        };
+        if identity.grants.allows(cap) {
+            return Ok(());
+        }
+        Err(capnp::Error::failed(format!("agent `{}` does not hold the `{cap}` swarm capability", identity.name)))
+    }
 }
 
 impl sc::swarm_service::Server for SwarmServiceServer {
@@ -28,6 +66,7 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::ObserverParams,
         mut results: sc::swarm_service::ObserverResults,
     ) -> capnp::Result<()> {
+        self.require(SwarmCapability::Observe)?;
         results.get().set_observer(swarm_observer_client(self.handle.clone()));
         Ok(())
     }
@@ -37,6 +76,7 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::LogStreamParams,
         mut results: sc::swarm_service::LogStreamResults,
     ) -> capnp::Result<()> {
+        self.require(SwarmCapability::Logs)?;
         results.get().set_stream(log_stream_client(self.handle.clone()));
         Ok(())
     }
@@ -46,6 +86,7 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::DaemonControlParams,
         mut results: sc::swarm_service::DaemonControlResults,
     ) -> capnp::Result<()> {
+        self.require(SwarmCapability::DaemonControl)?;
         results.get().set_control(daemon_control_client(self.handle.clone()));
         Ok(())
     }
@@ -55,7 +96,33 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         _params: sc::swarm_service::SwarmControlParams,
         mut results: sc::swarm_service::SwarmControlResults,
     ) -> capnp::Result<()> {
+        self.require(SwarmCapability::SwarmControl)?;
         results.get().set_control(swarm_control_client(self.handle.clone()));
+        Ok(())
+    }
+
+    async fn mailbox_ingress(
+        self: Rc<Self>,
+        _params: sc::swarm_service::MailboxIngressParams,
+        mut results: sc::swarm_service::MailboxIngressResults,
+    ) -> capnp::Result<()> {
+        results.get().set_ingress(capnp_rpc::new_client(MailboxIngressServer {
+            handle: self.handle.clone(),
+            identity: self.identity.clone(),
+        }));
+        Ok(())
+    }
+
+    async fn archon_control(
+        self: Rc<Self>,
+        _params: sc::swarm_service::ArchonControlParams,
+        mut results: sc::swarm_service::ArchonControlResults,
+    ) -> capnp::Result<()> {
+        results.get().set_control(capnp_rpc::new_client(ArchonControlServer {
+            handle: self.handle.clone(),
+            identity: self.identity.clone(),
+            peer_pid: self.peer_pid,
+        }));
         Ok(())
     }
 }
@@ -293,10 +360,296 @@ impl sc::swarm_control::Server for SwarmControlServer {
     }
 }
 
-/// Returns a [`sc::swarm_service::Client`] backed by `handle`.
+struct MailboxIngressServer {
+    handle: SwarmHandle,
+    identity: Option<AgentSwarmIdentity>,
+}
+
+impl MailboxIngressServer {
+    fn backend(&self) -> capnp::Result<Arc<dyn ArchonSwarmBackend>> {
+        self.handle.persistent.clone().ok_or_else(|| capnp::Error::failed("archon store is not enabled".to_owned()))
+    }
+}
+
+impl sc::mailbox_ingress::Server for MailboxIngressServer {
+    async fn enqueue(
+        self: Rc<Self>,
+        params: sc::mailbox_ingress::EnqueueParams,
+        mut results: sc::mailbox_ingress::EnqueueResults,
+    ) -> capnp::Result<()> {
+        if let Some(identity) = &self.identity
+            && !identity.grants.allows(SwarmCapability::MailboxIngress)
+        {
+            return Err(capnp::Error::failed(format!(
+                "agent `{}` does not hold the `mailbox_ingress` swarm capability",
+                identity.name
+            )));
+        }
+        let backend = self.backend()?;
+        let mut item = read_mailbox_item_request(params.get()?.get_item()?)?;
+        if let Some(identity) = &self.identity {
+            // Pin sender provenance to the socket's identity so no agent can forge operator mail.
+            item.peer_id = Some(identity.name.clone());
+            item.peer_role = Some(egregore_swarm_core::PeerRole::Archon);
+        }
+        let (outcome, item_id) = off_thread(move || backend.enqueue(&item)).await?;
+        let mut res = results.get();
+        res.set_outcome(to_capnp_enqueue_outcome(outcome));
+        res.set_item_id(&item_id);
+        Ok(())
+    }
+
+    async fn close_item(
+        self: Rc<Self>,
+        params: sc::mailbox_ingress::CloseItemParams,
+        _results: sc::mailbox_ingress::CloseItemResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (target_agent, _) =
+            resolve_scoped_target(self.identity.as_ref(), p.get_agent()?.to_str()?, "close its own mailbox items")?;
+        let backend = self.backend()?;
+        let item_id = p.get_item_id()?.to_string()?;
+        let closure = from_capnp_closure(p.get_closure()?);
+        let reason = p.get_reason()?.to_string()?;
+        let now = (self.handle.now_epoch_secs)();
+        off_thread(move || backend.close_item(&target_agent, &item_id, closure, &reason, now)).await
+    }
+}
+
+/// Resolves `(target_agent, actor)` for self-scoped archon RPCs: an archon may act on its own
+/// resources without extra grants, whereas the operator or a `swarm_control` holder may name any archon.
+fn resolve_scoped_target(
+    identity: Option<&AgentSwarmIdentity>,
+    requested_agent: &str,
+    self_only_rule: &str,
+) -> capnp::Result<(String, String)> {
+    let trimmed = requested_agent.trim();
+    match identity {
+        None => Ok((trimmed.to_owned(), "operator".to_owned())),
+        Some(identity) if identity.grants.allows(SwarmCapability::SwarmControl) => {
+            let target = if trimmed.is_empty() { identity.name.clone() } else { trimmed.to_owned() };
+            Ok((target, identity.name.clone()))
+        }
+        Some(identity) => {
+            if !trimmed.is_empty() && trimmed != identity.name {
+                return Err(capnp::Error::failed(format!(
+                    "agent `{}` may only {self_only_rule}, not `{trimmed}`",
+                    identity.name
+                )));
+            }
+            Ok((identity.name.clone(), identity.name.clone()))
+        }
+    }
+}
+
+struct ArchonControlServer {
+    handle: SwarmHandle,
+    identity: Option<AgentSwarmIdentity>,
+    peer_pid: Option<i32>,
+}
+
+impl ArchonControlServer {
+    fn backend(&self) -> capnp::Result<Arc<dyn ArchonSwarmBackend>> {
+        self.handle.persistent.clone().ok_or_else(|| capnp::Error::failed("archon store is not enabled".to_owned()))
+    }
+
+    fn require_observe_or_control(&self) -> capnp::Result<()> {
+        let Some(identity) = &self.identity else {
+            return Ok(());
+        };
+        if identity.grants.allows(SwarmCapability::Observe) || identity.grants.allows(SwarmCapability::SwarmControl) {
+            return Ok(());
+        }
+        Err(capnp::Error::failed(format!("agent `{}` does not hold `observe` or `swarm_control`", identity.name)))
+    }
+
+    fn require_control(&self) -> capnp::Result<()> {
+        let Some(identity) = &self.identity else {
+            return Ok(());
+        };
+        if identity.grants.allows(SwarmCapability::SwarmControl) {
+            return Ok(());
+        }
+        Err(capnp::Error::failed(format!(
+            "agent `{}` does not hold the `swarm_control` swarm capability",
+            identity.name
+        )))
+    }
+
+    /// Resolves `(target_agent, actor)` for alarm operations: every archon may manage its own
+    /// alarms without extra `swarm_grants`; only the operator or `swarm_control` may manage
+    /// another archon's alarms.
+    fn resolve_alarm_target(&self, requested_agent: &str) -> capnp::Result<(String, String)> {
+        let (target, actor) = resolve_scoped_target(self.identity.as_ref(), requested_agent, "manage its own alarms")?;
+        if target.is_empty() {
+            return Err(capnp::Error::failed("alarm operation requires an agent name".to_owned()));
+        }
+        Ok((target, actor))
+    }
+}
+
+impl sc::archon_control::Server for ArchonControlServer {
+    async fn list_archons(
+        self: Rc<Self>,
+        _params: sc::archon_control::ListArchonsParams,
+        mut results: sc::archon_control::ListArchonsResults,
+    ) -> capnp::Result<()> {
+        self.require_observe_or_control()?;
+        let backend = self.backend()?;
+        let now = (self.handle.now_epoch_secs)();
+        let archons = off_thread(move || backend.list_archons(now)).await?;
+        let mut out = results.get().init_archons(list_len(archons.len()));
+        for (i, summary) in (0..).zip(&archons) {
+            write_archon_summary(out.reborrow().get(i), summary);
+        }
+        Ok(())
+    }
+
+    async fn set_briefing(
+        self: Rc<Self>,
+        params: sc::archon_control::SetBriefingParams,
+        _results: sc::archon_control::SetBriefingResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let p = params.get()?;
+        let backend = self.backend()?;
+        let agent = p.get_agent()?.to_string()?;
+        let key = p.get_key()?.to_string()?;
+        let body = p.get_body()?.to_string()?;
+        let expires_at = p.get_has_expires_at().then_some(p.get_expires_at());
+        let now = (self.handle.now_epoch_secs)();
+        off_thread(move || backend.set_briefing(&agent, &key, &body, expires_at, now)).await
+    }
+
+    async fn clear_briefing(
+        self: Rc<Self>,
+        params: sc::archon_control::ClearBriefingParams,
+        _results: sc::archon_control::ClearBriefingResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let p = params.get()?;
+        let backend = self.backend()?;
+        let agent = p.get_agent()?.to_string()?;
+        let key = p.get_key()?.to_string()?;
+        off_thread(move || backend.clear_briefing(&agent, &key)).await
+    }
+
+    async fn set_mute(
+        self: Rc<Self>,
+        params: sc::archon_control::SetMuteParams,
+        _results: sc::archon_control::SetMuteResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let p = params.get()?;
+        let backend = self.backend()?;
+        let agent = p.get_agent()?.to_string()?;
+        let peer_id = p.get_peer_id()?.to_string()?;
+        let action = if p.get_muted() { MuteAction::Mute } else { MuteAction::Unmute };
+        let reason = p.get_reason()?.to_string()?;
+        let now = (self.handle.now_epoch_secs)();
+        off_thread(move || backend.set_mute(&agent, &peer_id, action, &reason, now)).await
+    }
+
+    async fn trigger_wake(
+        self: Rc<Self>,
+        params: sc::archon_control::TriggerWakeParams,
+        _results: sc::archon_control::TriggerWakeResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let p = params.get()?;
+        let backend = self.backend()?;
+        let agent = p.get_agent()?.to_string()?;
+        let reason = p.get_reason()?.to_string()?;
+        off_thread(move || backend.trigger_wake(&agent, &reason)).await
+    }
+
+    async fn prepare_attach(
+        self: Rc<Self>,
+        params: sc::archon_control::PrepareAttachParams,
+        mut results: sc::archon_control::PrepareAttachResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let backend = self.backend()?;
+        let agent = params.get()?.get_agent()?.to_string()?;
+        let peer_pid = self.peer_pid;
+        let now = (self.handle.now_epoch_secs)();
+        let prep = off_thread(move || backend.prepare_attach(&agent, peer_pid, now)).await?;
+        let mut res = results.get();
+        res.set_session_id(&prep.session_id);
+        res.set_harness(&prep.harness);
+        res.set_model(&prep.model);
+        Ok(())
+    }
+
+    async fn complete_attach(
+        self: Rc<Self>,
+        params: sc::archon_control::CompleteAttachParams,
+        _results: sc::archon_control::CompleteAttachResults,
+    ) -> capnp::Result<()> {
+        self.require_control()?;
+        let backend = self.backend()?;
+        let agent = params.get()?.get_agent()?.to_string()?;
+        let now = (self.handle.now_epoch_secs)();
+        off_thread(move || backend.complete_attach(&agent, now)).await
+    }
+
+    async fn schedule_alarm(
+        self: Rc<Self>,
+        params: sc::archon_control::ScheduleAlarmParams,
+        mut results: sc::archon_control::ScheduleAlarmResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (target, created_by) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
+        let fire_at = p.get_fire_at();
+        let reason = p.get_reason()?.to_string()?;
+        let backend = self.backend()?;
+        let now = (self.handle.now_epoch_secs)();
+        let alarm = off_thread(move || backend.schedule_alarm(&target, fire_at, &reason, &created_by, now)).await?;
+        write_archon_alarm(results.get().init_alarm(), &alarm);
+        Ok(())
+    }
+
+    async fn cancel_alarm(
+        self: Rc<Self>,
+        params: sc::archon_control::CancelAlarmParams,
+        mut results: sc::archon_control::CancelAlarmResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (target, _) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
+        let alarm_id = p.get_alarm_id()?.to_string()?;
+        let backend = self.backend()?;
+        let cancelled = off_thread(move || backend.cancel_alarm(&target, &alarm_id)).await?;
+        results.get().set_cancelled(cancelled);
+        Ok(())
+    }
+
+    async fn list_alarms(
+        self: Rc<Self>,
+        params: sc::archon_control::ListAlarmsParams,
+        mut results: sc::archon_control::ListAlarmsResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (target, _) = self.resolve_alarm_target(p.get_agent()?.to_str()?)?;
+        let backend = self.backend()?;
+        let alarms = off_thread(move || backend.list_alarms(&target)).await?;
+        let mut out = results.get().init_alarms(list_len(alarms.len()));
+        for (i, alarm) in (0..).zip(&alarms) {
+            write_archon_alarm(out.reborrow().get(i), alarm);
+        }
+        Ok(())
+    }
+}
+
+/// Returns an unrestricted [`sc::swarm_service::Client`] backed by `handle`.
 #[must_use]
 pub fn service_client(handle: SwarmHandle) -> sc::swarm_service::Client {
-    capnp_rpc::new_client(SwarmServiceServer { handle })
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: None, peer_pid: None })
+}
+
+/// Returns a per-agent attenuated [`sc::swarm_service::Client`] enforcing `identity.grants`.
+#[must_use]
+pub fn agent_service_client(handle: SwarmHandle, identity: AgentSwarmIdentity) -> sc::swarm_service::Client {
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: Some(identity), peer_pid: None })
 }
 
 /// Returns a [`sc::swarm_observer::Client`] backed by `handle`.
@@ -330,7 +683,32 @@ pub fn swarm_control_client(handle: SwarmHandle) -> sc::swarm_control::Client {
 /// Returns [`egregore_contracts::error::Error::Io`] or [`egregore_contracts::error::Error::Ipc`] if binding fails.
 pub fn spawn_swarm_uds_server(socket_path: &Path, handle: SwarmHandle) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
+    Ok(spawn_uds_server(listener, move |peer| {
+        let client: sc::swarm_service::Client =
+            capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: None, peer_pid: peer.pid });
+        client.client
+    }))
+}
+
+/// Spawns a per-agent attenuated UDS Cap'n Proto RPC server enforcing `identity.grants`.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::error::Error::Io`] or [`egregore_contracts::error::Error::Ipc`] if binding fails.
+pub fn spawn_agent_swarm_uds_server(
+    socket_path: &Path,
+    handle: SwarmHandle,
+    identity: AgentSwarmIdentity,
+) -> Result<UdsServerHandle> {
+    let listener = PrivateUnixListener::bind(socket_path)?;
+    Ok(spawn_uds_server(listener, move |peer| {
+        let client: sc::swarm_service::Client = capnp_rpc::new_client(SwarmServiceServer {
+            handle: handle.clone(),
+            identity: Some(identity.clone()),
+            peer_pid: peer.pid,
+        });
+        client.client
+    }))
 }
 
 /// Runs an `hc` hook on the blocking pool, so a slow Herdr call does not stall every other RPC on this thread.

@@ -104,9 +104,11 @@ impl Project {
             .ok_or("this test needs bubblewrap: `bwrap` is not on PATH")?;
         let sandbox = Sandbox::new(SandboxHost {
             bwrap: Some(bwrap),
+            systemd_run: None,
             home: self.dir.join("home"),
             runtime_dir: None,
             state_dir: self.dir.join("state"),
+            memory_dir: self.dir.join("home/.local/state/oneironautics"),
             broker_socket: self.dir.join("broker.sock"),
             read_only: vec![self.egregore()],
             writable: vec![self.dir.join("origin.git")],

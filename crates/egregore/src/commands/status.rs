@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 
-use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{ActivityMark, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::Result;
@@ -17,8 +17,10 @@ use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{
-    rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown,
+    ArchonSwarmBackend as _, SwarmStoreBackend, rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown,
+    rpc_is_model_in_cooldown, rpc_list_archons,
 };
+use egregore_swarm_store::SwarmStore;
 
 use crate::credentials::daemon_build;
 use crate::divining_adapter::DiviningSpecStore;
@@ -49,7 +51,7 @@ struct RpcOrMemorySwarmState {
 
 impl RpcOrMemorySwarmState {
     fn open() -> Self {
-        Self { socket: runtime_socket_path("swarm").ok().filter(|p| p.exists()), fallback: InMemorySwarmState::new() }
+        Self { socket: resolve_swarm_socket_path().ok().filter(|p| p.exists()), fallback: InMemorySwarmState::new() }
     }
 
     fn query<T>(&self, op: impl AsyncFnOnce(sc::swarm_service::Client) -> Result<T>) -> Option<T> {
@@ -163,5 +165,93 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
     for line in status.lines() {
         writeln!(out, "{line}")?;
     }
+    let persistent = runtime_state
+        .query(|svc| async move { rpc_list_archons(&svc).await })
+        .or_else(|| {
+            SwarmStore::open(&ledger_path).ok().and_then(|store| SwarmStoreBackend::new(store).list_archons(now).ok())
+        })
+        .unwrap_or_default();
+    write_archons(&mut out, &persistent)?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn write_archons(out: &mut impl io::Write, persistent: &[egregore_swarm_server::ArchonSummary]) -> io::Result<()> {
+    if persistent.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "\nArchons:")?;
+    for agent in persistent {
+        let last = if agent.last_batch_outcome.is_empty() { "none" } else { agent.last_batch_outcome.as_str() };
+        writeln!(
+            out,
+            "  {:<16} ({}, {}) queue={}/{} wakes={} refused={} tokens={} last={}",
+            agent.name,
+            agent.lifecycle,
+            agent.state,
+            agent.queued_waking,
+            agent.queued_passive,
+            agent.wakes_today,
+            agent.refused_wakes_today,
+            agent.last_context_tokens,
+            last
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_swarm_server::ArchonSummary;
+
+    use super::write_archons;
+
+    #[test]
+    fn write_archons_prints_nothing_when_empty_and_formats_rows_otherwise() {
+        // Setup
+        let agents = vec![
+            ArchonSummary {
+                name: "aeon".to_owned(),
+                lifecycle: "resident".to_owned(),
+                state: "awake".to_owned(),
+                queued_waking: 0,
+                queued_passive: 0,
+                wakes_today: 3,
+                refused_wakes_today: 0,
+                last_context_tokens: 1200,
+                next_wake_at: None,
+                last_batch_outcome: String::new(),
+            },
+            ArchonSummary {
+                name: "herald".to_owned(),
+                lifecycle: "on_demand".to_owned(),
+                state: "sleeping".to_owned(),
+                queued_waking: 2,
+                queued_passive: 1,
+                wakes_today: 5,
+                refused_wakes_today: 1,
+                last_context_tokens: 4500,
+                next_wake_at: None,
+                last_batch_outcome: "completed".to_owned(),
+            },
+        ];
+        let mut empty_buf = Vec::new();
+        let mut filled_buf = Vec::new();
+
+        // Execute
+        write_archons(&mut empty_buf, &[]).expect("empty");
+        write_archons(&mut filled_buf, &agents).expect("filled");
+
+        // Assert
+        assert!(empty_buf.is_empty());
+        let rendered = String::from_utf8(filled_buf).expect("utf8");
+        assert!(rendered.contains("Archons:\n"), "{rendered}");
+        assert!(
+            rendered.contains("aeon             (resident, awake) queue=0/0 wakes=3 refused=0 tokens=1200 last=none")
+        );
+        assert!(
+            rendered.contains(
+                "herald           (on_demand, sleeping) queue=2/1 wakes=5 refused=1 tokens=4500 last=completed"
+            )
+        );
+    }
 }

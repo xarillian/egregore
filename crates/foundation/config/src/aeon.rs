@@ -33,6 +33,12 @@ pub struct AeonConfig {
     /// Minutes between the daemon's watch prompts to the aeon.
     #[serde(default = "default_watch_minutes")]
     pub watch_minutes: u64,
+}
+
+/// Terminal interface presentation settings under `[interface]` in `~/.config/egregore/config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InterfaceConfig {
     /// Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon.
     #[serde(default)]
     pub show: ShownPane,
@@ -63,12 +69,7 @@ pub enum InterfaceMode {
 
 impl Default for AeonConfig {
     fn default() -> Self {
-        Self {
-            effort: String::new(),
-            watch_minutes: DEFAULT_WATCH_MINUTES,
-            show: ShownPane::Daemon,
-            interface_mode: InterfaceMode::Auto,
-        }
+        Self { effort: String::new(), watch_minutes: DEFAULT_WATCH_MINUTES }
     }
 }
 

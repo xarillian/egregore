@@ -9,6 +9,7 @@ use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::factory_capnp::issue_desk;
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
+use egregore_contracts::operator_name;
 use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_divining_domain::{
@@ -170,9 +171,26 @@ impl BoardIdentity {
         Self { name, role: AuthorRole::Aeon, verdicts: VerdictPermission::Allowed, specs: SpecPermission::Allowed }
     }
 
+    /// Returns an archon's (long-lived persistent agent's) identity, which posts directly to the board as
+    /// `AuthorRole::Archon` with explicit verdict permission.
+    #[must_use]
+    pub const fn archon(name: String, verdicts: VerdictPermission) -> Self {
+        Self { name, role: AuthorRole::Archon, verdicts, specs: SpecPermission::Denied }
+    }
+
     /// Returns the author whose threads and questions are the only ones this agent may read, or `None` for all.
     fn only_from(&self) -> Option<String> {
         (self.role == AuthorRole::Servitor).then(|| self.name.clone())
+    }
+
+    /// Returns whether this identity may answer servitors' questions on `QuestionDesk`.
+    const fn can_answer_questions(&self) -> bool {
+        matches!(self.role, AuthorRole::Aeon)
+    }
+
+    /// Returns whether this identity may read servitors' questions on `QuestionDesk`.
+    const fn can_read_questions(&self) -> bool {
+        matches!(self.role, AuthorRole::Aeon | AuthorRole::Servitor)
     }
 }
 
@@ -288,10 +306,22 @@ impl dc::divining_service::Server for DiviningServiceServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let agent_raw = text_str(p.get_agent_id()?)?;
-        let pinned_agent = (!agent_raw.trim().is_empty()).then(|| agent_raw.trim().to_owned());
         let board_scope = read_board_scope(p.get_board_scope()?)?;
         let verdicts = if p.get_allow_verdicts() { VerdictPermission::Allowed } else { VerdictPermission::Denied };
-        results.get().set_poster(board_poster_client(self.handle.clone(), pinned_agent, board_scope, verdicts));
+        let (pinned_agent_id, pinned_role) = if agent_raw.trim().is_empty() {
+            // Pin direct `divining.sock` operator writes on the server side so callers cannot forge provenance.
+            (Some(operator_name()), Some(AuthorRole::Operator))
+        } else {
+            (Some(agent_raw.trim().to_owned()), None)
+        };
+        results.get().set_poster(capnp_rpc::new_client(BoardPosterServer {
+            handle: self.handle.clone(),
+            pinned_agent_id,
+            pinned_role,
+            board_scope,
+            verdicts,
+            specs: SpecPermission::Allowed,
+        }));
         Ok(())
     }
 
@@ -539,14 +569,16 @@ impl dc::question_desk::Server for QuestionDeskServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let by = match &self.identity {
-            Some(identity) if identity.only_from().is_some() => {
-                return Err(capnp::Error::from(Error::Validation(
+            Some(identity) if !identity.can_answer_questions() => {
+                let message = if identity.only_from().is_some() {
                     "the aeon answers questions. To add to one of yours, ask again with `egregore divine ask`"
-                        .to_owned(),
-                )));
+                } else {
+                    "only the aeon or the operator may answer servitor questions"
+                };
+                return Err(capnp::Error::from(Error::Validation(message.to_owned())));
             }
             Some(identity) => identity.name.clone(),
-            None => text_str(p.get_actor_id()?)?.to_owned(),
+            None => operator_name(),
         };
         let (id, text) = (text_str(p.get_id()?)?.to_owned(), text_str(p.get_text()?)?.to_owned());
         let answered = self.handle.answer_question(id, by, text, p.get_at()).await?;
@@ -559,6 +591,13 @@ impl dc::question_desk::Server for QuestionDeskServer {
         _params: dc::question_desk::ListParams,
         mut results: dc::question_desk::ListResults,
     ) -> capnp::Result<()> {
+        if let Some(identity) = &self.identity
+            && !identity.can_read_questions()
+        {
+            return Err(capnp::Error::from(Error::Validation(
+                "only the aeon, the operator, or the asking servitor may list servitor questions".to_owned(),
+            )));
+        }
         let mut questions = self.handle.questions().await?;
         if let Some(agent) = self.identity.as_ref().and_then(BoardIdentity::only_from) {
             questions.retain(|question| question.agent == agent);
@@ -822,8 +861,8 @@ impl dc::feed_viewer::Server for FeedViewerServer {
                 id: None,
                 thread_id,
                 parent_message_id: (!parent_raw.is_empty()).then(|| MessageId::parse(parent_raw)).transpose()?,
-                author_id: text_str(p.get_author_id()?)?.to_owned(),
-                author_role: from_capnp_role(p.get_author_role()?),
+                author_id: operator_name(),
+                author_role: AuthorRole::Operator,
                 body: text_str(p.get_body()?)?.to_owned(),
                 created_at: p.get_created_at(),
             })
@@ -843,8 +882,8 @@ impl dc::feed_viewer::Server for FeedViewerServer {
             .handle
             .submit_verdict(NewVerdict {
                 attachment_id: AttachmentId::parse(text_str(p.get_attachment_id()?)?)?,
-                actor_id: text_str(p.get_actor_id()?)?.to_owned(),
-                actor_role: from_capnp_role(p.get_actor_role()?),
+                actor_id: operator_name(),
+                actor_role: AuthorRole::Operator,
                 verdict: from_capnp_verdict_kind(p.get_verdict()?),
                 choice: (!choice_raw.is_empty()).then(|| choice_raw.to_owned()),
                 note: text_str(p.get_note()?)?.to_owned(),
@@ -942,12 +981,12 @@ impl dc::feed_viewer::Server for FeedViewerServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let attachment_id = AttachmentId::parse(text_str(p.get_attachment_id()?)?)?;
-        let actor_id = text_str(p.get_actor_id()?)?.to_owned();
-        let actor_role = from_capnp_role(p.get_actor_role()?);
         let body = text_str(p.get_body()?)?.to_owned();
         let note = text_str(p.get_note()?)?.to_owned();
-        let (spec, resolved) =
-            self.handle.revise_spec(attachment_id, actor_id, actor_role, body, note, p.get_resolved_at()).await?;
+        let (spec, resolved) = self
+            .handle
+            .revise_spec(attachment_id, operator_name(), AuthorRole::Operator, body, note, p.get_resolved_at())
+            .await?;
         let mut res = results.get();
         write_spec(res.reborrow().init_spec(), &spec);
         write_verdict(res.init_resolved(), &resolved);

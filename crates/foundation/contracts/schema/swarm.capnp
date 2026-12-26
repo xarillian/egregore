@@ -130,9 +130,84 @@ interface SwarmControl {
   killAndRemove @1 (terminal :Text) -> ();
 }
 
+enum MailboxPriority {
+  waking @0;
+  passive @1;
+}
+
+enum EnqueueOutcome {
+  queued @0;
+  deduplicated @1;
+  unknownAgent @2;
+}
+
+enum ItemClosure {
+  answered @0;
+  dismissed @1;
+}
+
+struct MailboxItemRequest {
+  agentName @0 :Text;
+  source @1 :Text;
+  dedupeKey @2 :Text;
+  priority @3 :MailboxPriority;
+  peerId @4 :Text;
+  peerRole @5 :Text;
+  threadId @6 :Text;
+  replyChannel @7 :Text;
+  title @8 :Text;
+  body @9 :Text;
+  payloadJson @10 :Text;
+  arrivedAt @11 :UInt64;
+}
+
+struct ArchonSummary {
+  name @0 :Text;
+  lifecycle @1 :Text;
+  state @2 :Text;
+  queuedWaking @3 :UInt32;
+  queuedPassive @4 :UInt32;
+  hasNextWakeAt @5 :Bool;
+  nextWakeAt @6 :UInt64;
+  lastContextTokens @7 :UInt64;
+  wakesToday @8 :UInt32;
+  refusedWakesToday @9 :UInt32;
+  lastBatchOutcome @10 :Text;
+}
+
+struct ArchonAlarmRecord {
+  id @0 :Text;
+  agentName @1 :Text;
+  fireAt @2 :UInt64;
+  reason @3 :Text;
+  createdBy @4 :Text;
+  status @5 :Text;
+  createdAt @6 :UInt64;
+}
+
+interface MailboxIngress {
+  enqueue @0 (item :MailboxItemRequest) -> (outcome :EnqueueOutcome, itemId :Text);
+  closeItem @1 (agent :Text, itemId :Text, closure :ItemClosure, reason :Text) -> ();
+}
+
+interface ArchonControl {
+  listArchons @0 () -> (archons :List(ArchonSummary));
+  setBriefing @1 (agent :Text, key :Text, body :Text, hasExpiresAt :Bool, expiresAt :UInt64) -> ();
+  clearBriefing @2 (agent :Text, key :Text) -> ();
+  setMute @3 (agent :Text, peerId :Text, muted :Bool, reason :Text) -> ();
+  triggerWake @4 (agent :Text, reason :Text) -> ();
+  prepareAttach @5 (agent :Text) -> (sessionId :Text, harness :Text, model :Text);
+  completeAttach @6 (agent :Text) -> ();
+  scheduleAlarm @7 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :ArchonAlarmRecord);
+  cancelAlarm @8 (agent :Text, alarmId :Text) -> (cancelled :Bool);
+  listAlarms @9 (agent :Text) -> (alarms :List(ArchonAlarmRecord));
+}
+
 interface SwarmService {
   observer @0 () -> (observer :SwarmObserver);
   logStream @1 () -> (stream :LogStream);
   daemonControl @2 () -> (control :DaemonControl);
   swarmControl @3 () -> (control :SwarmControl);
+  mailboxIngress @4 () -> (ingress :MailboxIngress);
+  archonControl @5 () -> (control :ArchonControl);
 }

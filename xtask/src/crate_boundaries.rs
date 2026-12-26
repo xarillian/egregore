@@ -76,8 +76,10 @@ fn validate_crate_boundaries(metadata_json: &str) -> Result<Vec<String>> {
         let Some(deps) = pkg.get("dependencies").and_then(Value::as_array) else { continue };
         for dep in deps {
             let Some(to_name) = dep.get("name").and_then(Value::as_str) else { continue };
-            if from_subsystem == Subsystem::Swarm && to_name == "rusqlite" {
-                violations.push(format!("{from_name} (swarm) must not depend on rusqlite (zero SQLite tables)"));
+            if from_subsystem == Subsystem::Swarm && from_name != "egregore-swarm-store" && to_name == "rusqlite" {
+                violations.push(format!(
+                    "{from_name} (swarm) must not depend on rusqlite (only egregore-swarm-store owns SQLite tables)"
+                ));
                 continue;
             }
             let Some(&to_subsystem) = pkg_subsystem.get(to_name) else { continue };
@@ -149,6 +151,11 @@ mod tests {
                     "egregore-swarm-core",
                     "crates/swarm/core/Cargo.toml",
                     &format!("{},{}", dep("egregore-harness-core"), dev_dep("egregore-test-support")),
+                ),
+                pkg(
+                    "egregore-swarm-store",
+                    "crates/swarm/store/Cargo.toml",
+                    &format!("{},{}", dep("egregore-swarm-core"), dep("rusqlite")),
                 ),
                 pkg("egregore-factory-rules", "crates/factory/rules/Cargo.toml", &dep("egregore-contracts")),
                 pkg("egregore-divining-domain", "crates/divining/domain/Cargo.toml", &dep("egregore-contracts")),

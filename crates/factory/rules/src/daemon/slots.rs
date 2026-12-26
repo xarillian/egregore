@@ -102,7 +102,7 @@ impl Slots {
             .collect();
         let entries = Role::SLOT_HOLDING
             .into_iter()
-            .flat_map(|role| world.config.role_pool(role))
+            .flat_map(|role| world.config.role_pool(&role))
             .map(|entry| EntryUse {
                 slots: SlotCount::held(entry_holders(world, &entry).count()),
                 model_cooling: world.is_model_cooling(&entry.harness, &entry.model),
@@ -258,7 +258,11 @@ impl EntryUse {
         if self.model_cooling {
             Some(HoldReason::ModelCooling { harness: entry.harness.clone(), model: entry.model.clone() })
         } else {
-            self.slots.full(limit).map(|slots| HoldReason::RoleFull { role: entry.role, entry: entry.label(), slots })
+            self.slots.full(limit).map(|slots| HoldReason::RoleFull {
+                role: entry.role.clone(),
+                entry: entry.label(),
+                slots,
+            })
         }
     }
 }
@@ -420,15 +424,13 @@ pub enum RoleSlots {
 /// Returns slot use per role: every `spec` and `implementation` entry in pool order, then the live aeon, if any.
 #[must_use]
 pub fn role_slots(world: &WorldView<'_>) -> Vec<RoleSlots> {
-    let entries =
-        Role::SLOT_HOLDING.into_iter().flat_map(|role| world.config.role_pool(role)).map(|entry| RoleSlots::Entry {
-            role: entry.role,
-            entry: entry.label(),
-            limit: entry.slot_limit(world.config.schedule, world.snapshot.current_hour),
-            holders: entry_holders(world, &entry).map(|t| t.address.clone()).collect(),
-            cooling: world.is_harness_cooling(&entry.harness) || world.is_model_cooling(&entry.harness, &entry.model),
-            implicit: entry.implicit,
-        });
+    let entries = Role::SLOT_HOLDING.into_iter().flat_map(|role| world.config.role_pool(&role)).map(|entry| {
+        let label = entry.label();
+        let limit = entry.slot_limit(world.config.schedule, world.snapshot.current_hour);
+        let holders = entry_holders(world, &entry).map(|t| t.address.clone()).collect();
+        let cooling = world.is_harness_cooling(&entry.harness) || world.is_model_cooling(&entry.harness, &entry.model);
+        RoleSlots::Entry { role: entry.role, entry: label, limit, holders, cooling, implicit: entry.implicit }
+    });
     let aeon = world
         .active_terminals()
         .find(|t| is_aeon_terminal(t))
@@ -994,7 +996,7 @@ nighttime_slots = 1
         let forecast = world.forecast();
 
         let launched: Vec<(Role, String)> =
-            forecast.dispatched.iter().map(|plan| (plan.entry.role, plan.entry.label())).collect();
+            forecast.dispatched.iter().map(|plan| (plan.entry.role.clone(), plan.entry.label())).collect();
         assert_eq!(launched, [(Role::Spec, "claude/fable".to_owned())]);
     }
 

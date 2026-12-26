@@ -22,6 +22,7 @@ mod issue_command;
 mod issue_desk;
 mod live_machine;
 mod operator_bridge;
+mod persistent_runner;
 mod projects;
 mod rpc;
 mod wiring;
@@ -61,6 +62,11 @@ enum Commands {
     Daemon {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
+    },
+    /// Manage archons (long-lived persistent agents), their mailboxes, alarms, briefings, muted peers, wakes, and attach.
+    Archon {
+        #[command(subcommand)]
+        action: commands::agent::AgentAction,
     },
     /// Show factory status, active runs, and daemon state.
     Status(commands::status::StatusArgs),
@@ -152,6 +158,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
 
     match command {
         Commands::Daemon { action } => commands::daemon::handle_daemon(action),
+        Commands::Archon { action } => commands::agent::handle_agent(action),
         Commands::Status(args) => commands::status::handle_status(&args),
         Commands::State(args) => commands::state::handle_state(&args),
         Commands::Graph(args) => commands::graph::handle_graph(&args),
@@ -234,6 +241,33 @@ mod tests {
             &["egregore", "hook", "pi", "stop"],
             &["egregore", "hook", "claude", "guard", "{}", "--file", "src/lib.rs"],
             &["egregore", "prompt", "show", "nudge"],
+            &["egregore", "archon", "list"],
+            &["egregore", "archon", "status", "herald"],
+            &[
+                "egregore",
+                "archon",
+                "enqueue",
+                "herald",
+                "--source",
+                "sensor",
+                "--dedupe-key",
+                "k1",
+                "--priority",
+                "waking",
+                "hello",
+            ],
+            &["egregore", "archon", "answer", "mbx-1", "handled"],
+            &["egregore", "archon", "dismiss", "mbx-2", "off-topic"],
+            &["egregore", "archon", "alarm", "set", "--in", "48h", "recheck PR"],
+            &["egregore", "archon", "brief", "herald", "set", "focus", "--until", "2026-12-25", "watch PR 476"],
+            &["egregore", "archon", "brief", "herald", "list"],
+            &["egregore", "archon", "brief", "herald", "clear", "focus"],
+            &["egregore", "archon", "mute", "herald", "add", "bot-1", "noisy"],
+            &["egregore", "archon", "mute", "herald", "remove", "bot-1"],
+            &["egregore", "archon", "mute", "herald", "list"],
+            &["egregore", "archon", "wake", "herald", "manual check"],
+            &["egregore", "archon", "attach", "herald"],
+            &["egregore", "archon", "tail", "herald", "--follow"],
         ];
 
         // Execute / Assert

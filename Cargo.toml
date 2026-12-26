@@ -46,6 +46,7 @@ egregore-swarm-core = { path = "crates/swarm/core" }
 egregore-swarm-daemon = { path = "crates/swarm/daemon" }
 egregore-swarm-runtime = { path = "crates/swarm/runtime" }
 egregore-swarm-server = { path = "crates/swarm/server" }
+egregore-swarm-store = { path = "crates/swarm/store" }
 egregore-test-support = { path = "crates/foundation/test-support" }
 oneironautics = { path = "oneironautics" }
 
@@ -67,7 +68,7 @@ serde_json = "1"
 serde_yaml_ng = "0.10"
 toml = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
-tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "signal", "io-util"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "signal", "io-util", "process"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 ureq = { version = "3", features = ["json"] }
 

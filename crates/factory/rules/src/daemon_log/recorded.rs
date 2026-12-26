@@ -153,7 +153,7 @@ impl DaemonEvent<'_> {
                 notice("warning", LogTone::Warning, format!("Startup warning: {warning}"))
             }
             Self::RoleWithoutContext { repo, role } => {
-                notice("context", LogTone::Warning, describe_role_without_context(*repo, *role))
+                notice("context", LogTone::Warning, describe_role_without_context(*repo, role))
             }
             Self::UnknownAgentState { address, state } => {
                 let line = format!(
@@ -434,7 +434,7 @@ fn describe_pass_start(projects: &[RepoId]) -> String {
     format!("Pass started, polling {}.", names.join(", "))
 }
 
-fn describe_role_without_context(repo: Option<&RepoId>, role: Role) -> String {
+fn describe_role_without_context(repo: Option<&RepoId>, role: &Role) -> String {
     match repo {
         Some(repo) => format!("{role} agents in {repo} get only the baseline: {}", missing_table_notice(role)),
         None => format!(

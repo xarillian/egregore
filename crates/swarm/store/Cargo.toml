@@ -1,0 +1,13 @@
+[package]
+name = "egregore-swarm-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egregore-contracts = { workspace = true }
+egregore-swarm-core = { workspace = true }
+rusqlite = { workspace = true }
+
+[lints]
+workspace = true

@@ -543,7 +543,7 @@ fn cooling_models(
 ) -> Result<BTreeSet<(String, String)>> {
     let models: BTreeSet<(String, String)> = Role::SLOT_HOLDING
         .into_iter()
-        .flat_map(|role| config.role_pool(role))
+        .flat_map(|role| config.role_pool(&role))
         .filter(|entry| !entry.model.trim().is_empty())
         .map(|entry| (entry.harness, entry.model))
         .collect();
