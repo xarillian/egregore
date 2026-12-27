@@ -78,9 +78,7 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     findings.push(check_secret_scanner(BetterleaksScanner.probe()));
     findings.extend(diagnose_compose(&args.repo_path));
     if let Some(cfg) = project_config.as_ref() {
-        let check =
-            AgentIdentityCheck { identity, github_app: github_app_check, linear_auth: linear_identity_mode(identity)? };
-        findings.push(check_agent_identity(cfg, forge_ref, &check));
+        findings.push(diagnose_agent_identity(cfg, forge_ref, identity, github_app_check));
     }
     findings.extend(diagnose_decision_models(&machine_cfg_res, project_config.as_ref()));
     if project_config.as_ref().is_some_and(|cfg| cfg.tracker.kind == TrackerKind::GitHub) {
@@ -103,6 +101,27 @@ fn report(findings: &[DoctorFinding]) -> Result<ExitCode> {
 
 pub(crate) fn diagnose_passes(findings: &[DoctorFinding]) -> bool {
     findings.iter().all(|finding| finding.status != CheckStatus::Fail)
+}
+
+fn diagnose_agent_identity(
+    cfg: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    identity: Identity,
+    github_app: std::result::Result<Option<String>, String>,
+) -> DoctorFinding {
+    let linear_auth = if cfg.tracker.kind == TrackerKind::Linear {
+        linear_identity_mode(identity)
+    } else {
+        Ok(LinearIdentityMode::Unconfigured)
+    };
+    match linear_auth {
+        Ok(linear_auth) => check_agent_identity(cfg, forge, &AgentIdentityCheck { identity, github_app, linear_auth }),
+        Err(err) => DoctorFinding {
+            check: "agent-identity".to_owned(),
+            status: CheckStatus::Fail,
+            detail: format!("cannot read the Linear credentials: {err}"),
+        },
+    }
 }
 
 /// Returns which Linear credential `identity` would act with, looked up without minting anything.
