@@ -13,13 +13,17 @@ fuzz_target!(|input: (&str, u8, u8)| {
     let (column, row) = (u16::from(column) % vt.cols, u16::from(row) % vt.rows);
 
     let link = vt.link_at(column, row, |text, at, _| {
+        if text[at..].starts_with(' ') {
+            return None;
+        }
         let start = text[..at].rfind(' ').map_or(0, |space| space + 1);
         let end = text[at..].find(' ').map_or(text.len(), |space| at + space);
-        (start < end).then_some(start..end)
+        Some(start..end)
     });
 
     if let Some(link) = link {
-        assert!(!link.spans.is_empty());
+        let is_under_mouse = |&(y, first, last): &(u16, u16, u16)| y == row && (first..=last).contains(&column);
+        assert!(link.spans.iter().any(is_under_mouse));
         assert!(link.spans.iter().all(|(row, first, last)| *row < vt.rows && first <= last && *last < vt.cols));
     }
 });
