@@ -372,7 +372,6 @@ default_effort = "high"
         "{runs}"
     );
 
-    // Cooldown persisted in daemon runtime state for claude
     use egregore_contracts::SwarmRuntimeState;
     assert!(test_swarm.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
 
@@ -814,17 +813,14 @@ fn sleep_inhibitor_tracks_active_runs_and_releases_child_process() {
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
     assert!(!inhibitor.is_active());
 
-    // Zero active runs leaves sleep uninhibited.
     update_sleep_inhibitor(&mut inhibitor, 0).expect("release when idle");
     assert!(!inhibitor.is_active());
 
-    // Active run spawns inhibitor process and holds it across subsequent ticks.
     update_sleep_inhibitor(&mut inhibitor, 2).expect("acquire on active runs");
     assert!(inhibitor.is_active());
     update_sleep_inhibitor(&mut inhibitor, 1).expect("keep holding while still busy");
     assert!(inhibitor.is_active());
 
-    // Zero active runs terminates and reaps the inhibitor subprocess.
     update_sleep_inhibitor(&mut inhibitor, 0).expect("release once finished");
     assert!(!inhibitor.is_active());
 

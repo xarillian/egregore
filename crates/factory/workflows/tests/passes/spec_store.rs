@@ -19,7 +19,6 @@ pub(crate) struct MemorySpecStore {
 }
 
 impl MemorySpecStore {
-    /// Creates an empty in-memory spec store.
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()

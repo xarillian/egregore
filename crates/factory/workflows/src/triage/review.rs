@@ -659,7 +659,6 @@ fn publish_verdict(
     Ok(conclusion)
 }
 
-/// Records the review triage verdict `conclusion` on `pr`'s head in the ledger.
 fn record_review_verdict(
     deps: &ReviewDeps<'_>,
     pr: &PullRequest,

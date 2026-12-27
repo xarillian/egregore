@@ -58,7 +58,6 @@ impl FilteredOutput {
         &self.text
     }
 
-    /// Returns how many lines of the original output the filter removed.
     #[must_use]
     pub const fn removed_lines(&self) -> usize {
         self.removed_lines

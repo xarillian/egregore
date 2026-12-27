@@ -88,7 +88,6 @@ impl From<CliHarness> for HarnessKind {
     }
 }
 
-/// Runs the `oneironautics` CLI entrypoint and returns its process exit code.
 #[must_use]
 pub fn run() -> ExitCode {
     match dispatch(Cli::parse()) {

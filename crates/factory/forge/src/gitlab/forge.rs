@@ -13,7 +13,6 @@ use egregore_factory_rules::ports::{
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
 use super::types::*;
-/// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
 use super::*;
 
 impl CodeForge for GitLabAdapter {

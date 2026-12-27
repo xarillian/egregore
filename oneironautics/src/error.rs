@@ -3,7 +3,6 @@
 use std::fmt;
 use std::io;
 
-/// Unified error type returned by `oneironautics` operations.
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),
@@ -13,7 +12,6 @@ pub enum Error {
     Validation(String),
 }
 
-/// Convenience result alias using [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl fmt::Display for Error {

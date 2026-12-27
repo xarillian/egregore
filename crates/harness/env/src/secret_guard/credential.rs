@@ -12,7 +12,6 @@ pub(super) fn exposed_credential_command(script: &Script) -> Option<&'static str
         .or_else(|| exposed_in_substitutions(&script.heredoc_substitutions))
 }
 
-/// Returns which credential command `command` is, if it is one.
 fn credential_command(command: &Command) -> Option<&'static str> {
     let argv: Vec<&str> = command.argv().iter().map(|word| word.text.as_str()).collect();
     match (command.program()?, argv.as_slice()) {

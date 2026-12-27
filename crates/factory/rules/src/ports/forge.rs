@@ -300,7 +300,6 @@ pub struct CommitStatus {
     pub verdict: StatusVerdict,
     /// Where the status links for details, or empty when it links nowhere.
     pub target_url: String,
-    /// When the forge recorded this status.
     pub created_at_epoch_secs: u64,
 }
 
@@ -336,7 +335,6 @@ pub enum Approval {
 }
 
 impl Approval {
-    /// Returns whether the maintainer approved the head.
     #[must_use]
     pub const fn is_maintainer(self) -> bool {
         matches!(self, Self::Maintainer)
@@ -529,7 +527,6 @@ pub struct WatchedTargets {
 }
 
 impl WatchedTargets {
-    /// Returns whether no pull request or issue is watched.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.pull_requests.is_empty() && self.issues.is_empty()

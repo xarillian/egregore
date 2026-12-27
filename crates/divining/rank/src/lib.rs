@@ -20,7 +20,6 @@ pub enum FlagState {
 }
 
 impl FlagState {
-    /// Returns whether this flag is [`FlagState::Present`].
     #[must_use]
     pub const fn is_present(self) -> bool {
         matches!(self, Self::Present)

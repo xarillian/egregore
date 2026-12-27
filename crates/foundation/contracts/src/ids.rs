@@ -123,7 +123,6 @@ impl Seq {
         Self(value)
     }
 
-    /// Returns the raw `u64` sequence value.
     #[must_use]
     pub const fn value(self) -> u64 {
         self.0

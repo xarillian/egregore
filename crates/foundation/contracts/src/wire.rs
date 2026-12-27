@@ -5,7 +5,6 @@ use crate::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 use crate::rank_weights::RankWeights;
 use crate::{common_capnp, divining_capnp};
 
-/// Writes `id` into a generated `common_capnp::board_id::Builder`.
 pub fn write_board_id(mut builder: common_capnp::board_id::Builder<'_>, id: &BoardId) {
     builder.set_value(id.as_str());
 }
@@ -21,7 +20,6 @@ pub fn read_board_id(reader: common_capnp::board_id::Reader<'_>) -> Result<Board
     BoardId::parse(text)
 }
 
-/// Writes `id` into a generated `common_capnp::thread_id::Builder`.
 pub fn write_thread_id(mut builder: common_capnp::thread_id::Builder<'_>, id: &ThreadId) {
     builder.set_value(id.as_str());
 }
@@ -37,7 +35,6 @@ pub fn read_thread_id(reader: common_capnp::thread_id::Reader<'_>) -> Result<Thr
     ThreadId::parse(text)
 }
 
-/// Writes `id` into a generated `common_capnp::message_id::Builder`.
 pub fn write_message_id(mut builder: common_capnp::message_id::Builder<'_>, id: &MessageId) {
     builder.set_value(id.as_str());
 }
@@ -53,29 +50,24 @@ pub fn read_message_id(reader: common_capnp::message_id::Reader<'_>) -> Result<M
     MessageId::parse(text)
 }
 
-/// Writes `seq` into a generated `common_capnp::seq::Builder`.
 pub fn write_seq(mut builder: common_capnp::seq::Builder<'_>, seq: Seq) {
     builder.set_value(seq.value());
 }
 
-/// Reads a [`Seq`] from `reader`.
 #[must_use]
 pub fn read_seq(reader: common_capnp::seq::Reader<'_>) -> Seq {
     Seq::new(reader.get_value())
 }
 
-/// Writes `cursor` into a generated `common_capnp::cursor::Builder`.
 pub fn write_cursor(mut builder: common_capnp::cursor::Builder<'_>, cursor: Cursor) {
     builder.set_after_seq(cursor.after_seq());
 }
 
-/// Reads a [`Cursor`] from `reader`.
 #[must_use]
 pub fn read_cursor(reader: common_capnp::cursor::Reader<'_>) -> Cursor {
     Cursor::new(reader.get_after_seq())
 }
 
-/// Writes `weights` into a generated `divining_capnp::rank_weights::Builder`.
 pub fn write_rank_weights(mut builder: divining_capnp::rank_weights::Builder<'_>, weights: &RankWeights) {
     builder.set_urgency_blocking(weights.urgency_blocking);
     builder.set_urgency_urgent(weights.urgency_urgent);
@@ -93,7 +85,6 @@ pub fn write_rank_weights(mut builder: divining_capnp::rank_weights::Builder<'_>
     builder.set_snooze_penalty(weights.snooze_penalty);
 }
 
-/// Reads [`RankWeights`] from `reader`.
 #[must_use]
 pub fn read_rank_weights(reader: divining_capnp::rank_weights::Reader<'_>) -> RankWeights {
     RankWeights {
@@ -114,7 +105,6 @@ pub fn read_rank_weights(reader: divining_capnp::rank_weights::Reader<'_>) -> Ra
     }
 }
 
-/// Reads a Cap'n Proto text field as UTF-8.
 fn utf8(reader: capnp::text::Reader<'_>) -> Result<&str> {
     reader.to_str().map_err(|err| Error::Ipc(err.to_string()))
 }
