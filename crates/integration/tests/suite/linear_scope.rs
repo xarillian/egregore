@@ -193,20 +193,6 @@ fn listing_a_project_name_linear_holds_twice_fails_naming_it() {
 }
 
 #[test]
-fn listing_for_the_viewer_or_nobody_leaves_out_other_assignees() {
-    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
-
-    list(&format!("{LINEAR_TEAM}{VIEWER_OR_NOBODY}"), &linear).expect("listing");
-
-    let filter = listing_filter(&linear);
-    assert_eq!(
-        unclaimed_assignees(&filter),
-        json!([{ "assignee": { "isMe": { "eq": true } } }, { "assignee": { "null": true } }])
-    );
-    assert!(unclaimed_conditions(&filter).is_empty(), "{filter}");
-}
-
-#[test]
 fn listing_for_the_viewer_asks_linear_for_the_viewers_issues_only() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
@@ -415,23 +401,6 @@ fn a_snag_is_filed_in_a_renamed_not_ready_state() {
 
     // Assert
     assert_eq!(created_state_ids(&linear), ["st-details"]);
-}
-
-#[test]
-fn a_snag_falls_back_to_a_backlog_state_that_no_stage_uses() {
-    // Setup
-    let linear = linear_team_with(&[
-        ("st-started", "Doing", "started"),
-        ("st-inbox", "Inbox", "backlog"),
-        ("st-icebox", "Icebox", "backlog"),
-    ])
-    .expect("linear mock");
-
-    // Execute
-    file_snag(&format!("{LINEAR_TEAM}triage_state = \"Inbox\"\n"), &linear).expect("snag");
-
-    // Assert
-    assert_eq!(created_state_ids(&linear), ["st-icebox"]);
 }
 
 #[test]

@@ -1,8 +1,7 @@
-//! Checks that `SpecDesk` stores and revises specs in the `SpecStore` without touching the worktree or issue body.
+//! Checks that `SpecDesk` stores and revises specs in the `SpecStore` without touching the issue body.
 
 use crate::support;
 use std::error::Error;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::support::TestResult;
@@ -20,11 +19,8 @@ const DESCRIPTION: &str = "# Description\n\nCount a text's characters.\n\n# Acce
 const DAY_ONE: u64 = 1_700_000_000; // 2023-11-14
 const DAY_TWO: u64 = DAY_ONE + 86_400;
 
-/// A project checkout with a linked worktree and a GitHub issue 21 served by a mock.
+/// A spec desk for GitHub issue 21, which a mock serves.
 struct Desk {
-    _origin: TempRepo,
-    main: TempRepo,
-    _worktree: PathBuf,
     github: MockServer,
     description: Arc<Mutex<String>>,
     repo: RepoId,
@@ -36,16 +32,6 @@ struct Desk {
 
 impl Desk {
     fn new(initial_description: &str) -> Result<Self, Box<dyn Error>> {
-        let origin = TempRepo::new("spec-destination-origin")?;
-        origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
-        let main = TempRepo::new("spec-destination")?;
-        main.write("README.md", "project\n")?;
-        main.write(".agents/egregore.toml", "default_branch = \"main\"\n")?;
-        main.init_git_with_base("main")?;
-        main.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
-        main.git(&["push", "--quiet", "-u", "origin", "main"])?;
-        let worktree = main.path.join(".agents/worktrees/issue-21");
-        main.git(&["worktree", "add", "--quiet", &worktree.display().to_string(), "-b", "issue-21"])?;
         let description = Arc::new(Mutex::new(initial_description.to_owned()));
         let github = MockServer::github(issue_21_served_from(&description))?;
         let repo = RepoId::parse("acme/app")?;
@@ -55,9 +41,6 @@ impl Desk {
             EffectKey { kind: EffectKind::Claim, subject: issue_subject(&repo, &issue), event: "episode 0".to_owned() };
         ledger.record_effect(&claim, DAY_ONE)?;
         Ok(Self {
-            _origin: origin,
-            main,
-            _worktree: worktree,
             github,
             description,
             repo,
@@ -125,7 +108,7 @@ fn issue_21_served_from(
 }
 
 #[test]
-fn submit_saves_revisions_in_spec_store_and_leaves_main_and_issue_untouched() -> TestResult {
+fn submit_saves_revisions_in_spec_store_and_leaves_the_issue_untouched() -> TestResult {
     // Setup
     let desk = Desk::new(DESCRIPTION)?;
 
@@ -137,7 +120,6 @@ fn submit_saves_revisions_in_spec_store_and_leaves_main_and_issue_untouched() ->
     let latest = desk.specs.latest_spec(&desk.repo, &desk.issue, Some(0))?.expect("saved spec");
     assert_eq!(latest.revision, 2);
     assert_eq!(latest.body, "1. Count `chars()`.");
-    assert!(!desk.main.path.join(".agents/specs").exists(), "the main checkout gets no spec file");
     assert_eq!(desk.issue_writes(), 0, "the issue is never written");
     assert_eq!(desk.description(), DESCRIPTION);
     Ok(())

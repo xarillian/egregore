@@ -316,7 +316,7 @@ mod tests {
     use egregore_factory_rules::ports::RepoId;
     use egregore_test_support::temp_socket_dir;
 
-    use super::{Applied, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster as _};
+    use super::{Applied, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster as _};
 
     const STARTED_WITH: &str = "poll_interval_secs = 60\n";
 
@@ -561,21 +561,5 @@ mod tests {
         assert!(logged[0][0].starts_with("Kept the last valid manifest of acme/app"), "{logged:?}");
         assert_eq!(logged[1].len(), 2, "{logged:?}");
         assert!(logged[1][1].starts_with("Kept the last valid manifest of acme/web"), "{logged:?}");
-    }
-
-    #[test]
-    fn a_fixed_roster_hands_every_pass_the_projects_it_was_given() {
-        // Setup
-        let machine = Machine::new();
-        let config = DaemonConfig::parse(STARTED_WITH).expect("machine config");
-        let owned = [machine.project("acme/app"), machine.project("acme/web")];
-        let projects = owned.each_ref().map(OwnedProject::handle);
-        let roster = FixedRoster { config: &config, projects: &projects };
-
-        // Execute
-        let repos: Vec<String> = roster.handles().iter().map(|project| project.repo.to_string()).collect();
-
-        // Assert
-        assert_eq!(repos, ["acme/app", "acme/web"]);
     }
 }

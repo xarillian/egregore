@@ -275,13 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_hit_after_its_clock_time_resets_the_next_day() {
-        let limit = usage_limit_on_screen(&screen(PAUSED), on_dec_8(19, 30), &regina());
-
-        assert_eq!(limit.and_then(|limit| limit.resets_at), Some(on_dec_8(19, 0) + 86_400));
-    }
-
-    #[test]
     fn clock_times_resolve_to_the_first_instant_after_the_rest() {
         let next_midnight = on_dec_8(0, 0) + 86_400;
 

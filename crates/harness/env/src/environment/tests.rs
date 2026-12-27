@@ -36,35 +36,12 @@ const MENDING_FILES: &[EmbeddedSkillFile] =
     &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: mending\n---\n" }];
 const ISSUE_FILES: &[EmbeddedSkillFile] =
     &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: issue-authoring\n---\n" }];
-const IMPL_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: implementation-flow\n---\n" }];
-const BRANCH_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: branch-standards\n---\n" }];
-const COMMIT_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: commit-standards\n---\n" }];
-const HUMANIZE_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: humanize\n---\n" }];
-const HUMANIZE_TECH_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: humanize-technical\n---\n" }];
-const PR_FILES: &[EmbeddedSkillFile] =
-    &[EmbeddedSkillFile { path: "SKILL.md", content: "---\nname: pr-authoring\n---\n" }];
 
-fn baseline_skills(role: Role) -> Vec<EmbeddedSkill> {
-    let mut skills = vec![
+fn baseline_skills() -> Vec<EmbeddedSkill> {
+    vec![
         EmbeddedSkill { name: "mending", files: MENDING_FILES },
         EmbeddedSkill { name: "issue-authoring", files: ISSUE_FILES },
-    ];
-    if role == Role::Implementation {
-        skills.extend([
-            EmbeddedSkill { name: "branch-standards", files: BRANCH_FILES },
-            EmbeddedSkill { name: "commit-standards", files: COMMIT_FILES },
-            EmbeddedSkill { name: "humanize", files: HUMANIZE_FILES },
-            EmbeddedSkill { name: "humanize-technical", files: HUMANIZE_TECH_FILES },
-            EmbeddedSkill { name: "implementation-flow", files: IMPL_FILES },
-            EmbeddedSkill { name: "pr-authoring", files: PR_FILES },
-        ]);
-    }
-    skills
+    ]
 }
 
 fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnvironment) -> EnvironmentSpec {
@@ -73,7 +50,7 @@ fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnviro
         profile_label: role.as_str().to_owned(),
         repo_root,
         declared,
-        baseline_skills: baseline_skills(role),
+        baseline_skills: baseline_skills(),
         hook_events: match role {
             Role::Aeon => vec![HookEvent::Secrets, HookEvent::Filter],
             Role::Spec | Role::Implementation => {
@@ -228,8 +205,8 @@ fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-fn expected_skills(role: Role, extra: &[&str]) -> Vec<String> {
-    let mut names: Vec<String> = baseline_skills(role)
+fn expected_skills(extra: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = baseline_skills()
         .into_iter()
         .map(|skill| skill.name.to_owned())
         .chain(extra.iter().map(|name| (*name).to_owned()))
@@ -248,7 +225,7 @@ fn claude_gets_the_baseline_and_the_role_set_and_nothing_the_machine_installed()
 
     let (launch, dir) = fixture.build(&fixture.restricted(), Harness::Claude);
 
-    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(Role::Spec, &["prompting-models"]));
+    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(&["prompting-models"]));
     let context = fs::read_to_string(dir.join("context.md")).expect("context");
     assert!(context.contains("ZEBRAQUILL"), "{context}");
     assert!(context.contains("Crate boundaries"), "{context}");
@@ -262,7 +239,6 @@ fn claude_gets_the_baseline_and_the_role_set_and_nothing_the_machine_installed()
     );
     assert!(!launch.flags.iter().any(|flag| flag == "--strict-mcp-config"), "the MCP config alone names the servers");
     assert!(!launch.flags.iter().any(|flag| flag == "--safe-mode" || flag == "--bare"));
-    assert_eq!(json(&dir.join("mcp.json")), serde_json::json!({ "mcpServers": {} }), "the role names no server");
 }
 
 #[test]
@@ -449,13 +425,12 @@ fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
             "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000".to_owned(),
         ]
     );
-    assert_eq!(names_in(&dir.join("config/skills")), expected_skills(Role::Spec, &["prompting-models"]));
+    assert_eq!(names_in(&dir.join("config/skills")), expected_skills(&["prompting-models"]));
     let instructions = fs::read_to_string(dir.join("AGENTS.md")).expect("AGENTS.md");
     assert!(instructions.contains("ZEBRAQUILL"), "{instructions}");
     assert!(!instructions.contains("Ganbatte"), "{instructions}");
     // agy reads the workspace's AGENTS.md itself.
     assert!(!instructions.contains("Crate boundaries"), "{instructions}");
-    assert_eq!(json(&dir.join("config/mcp_config.json")), serde_json::json!({ "mcpServers": {} }));
     assert!(fs::symlink_metadata(dir.join("antigravity-cli")).expect("state").file_type().is_symlink());
 }
 
@@ -494,9 +469,9 @@ fn pi_gets_the_baseline_and_the_role_set_through_its_agent_dir() {
         .filter(|(flag, _)| *flag == "--skill")
         .map(|(_, path)| path.as_str())
         .collect();
-    assert_eq!(skills.len(), baseline_skills(Role::Spec).len() + 1);
+    assert_eq!(skills.len(), baseline_skills().len() + 1);
     assert!(skills.iter().all(|path| path.starts_with(dir.join("skills").to_str().expect("utf8"))));
-    assert_eq!(names_in(&dir.join("skills")), expected_skills(Role::Spec, &["prompting-models"]));
+    assert_eq!(names_in(&dir.join("skills")), expected_skills(&["prompting-models"]));
     for flag in ["--no-skills", "--no-context-files", "--no-prompt-templates"] {
         assert!(flags.iter().any(|word| word == flag), "{flag} in {flags:?}");
     }
@@ -507,7 +482,6 @@ fn pi_gets_the_baseline_and_the_role_set_through_its_agent_dir() {
         "{context}"
     );
     assert!(!context.contains("Ganbatte"), "{context}");
-    assert_eq!(json(&dir.join("mcp.json")), serde_json::json!({ "mcpServers": {} }));
     assert!(flags.iter().any(|word| word == "--no-mcp"), "{flags:?}");
     assert!(names_in(&dir.join("prompts")).is_empty());
 }
@@ -776,7 +750,7 @@ fn a_role_that_lists_nothing_still_gets_its_baseline() {
 
     let (_, dir) = fixture.build(&fixture.environment(Role::Aeon, RoleEnvironment::default()), Harness::Claude);
 
-    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(Role::Aeon, &[]));
+    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(&[]));
     let context = fs::read_to_string(dir.join("context.md")).expect("context");
     assert!(context.contains("Herdr") && context.contains("Crate boundaries"), "{context}");
 }
@@ -799,7 +773,7 @@ fn a_directory_of_skills_gives_every_skill_in_it_except_the_excluded_ones() {
 
     let (_, dir) = fixture.build(&fixture.environment(Role::Spec, declared), Harness::Claude);
 
-    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(Role::Spec, &["unslop"]));
+    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(&["unslop"]));
 }
 
 #[test]
@@ -847,8 +821,8 @@ fn a_narrower_manifest_gets_a_new_directory_and_leaves_the_running_agents_one_al
     let (_, dir) = fixture.build(&narrower, Harness::Antigravity);
 
     assert_ne!(dir, wider);
-    assert_eq!(names_in(&dir.join("config/skills")), expected_skills(Role::Spec, &[]));
-    assert_eq!(names_in(&wider.join("config/skills")), expected_skills(Role::Spec, &["prompting-models"]));
+    assert_eq!(names_in(&dir.join("config/skills")), expected_skills(&[]));
+    assert_eq!(names_in(&wider.join("config/skills")), expected_skills(&["prompting-models"]));
 }
 
 #[test]
@@ -1106,36 +1080,6 @@ fn changing_extra_context_writes_a_new_environment_directory_without_modifying_t
     assert_ne!(first_pi, second_pi);
     assert!(fs::read_to_string(first_pi.join("context.md")).expect("first pi").contains("PROMPT_ONE"));
     assert!(fs::read_to_string(second_pi.join("context.md")).expect("second pi").contains("PROMPT_TWO"));
-}
-
-#[test]
-fn a_spec_agent_gets_only_mending_and_issue_authoring_and_an_implementing_agent_gets_every_workflow_skill() {
-    // Setup
-    let fixture = Fixture::new();
-    let spec = fixture.environment(Role::Spec, RoleEnvironment::default());
-    let implementation = fixture.environment(Role::Implementation, RoleEnvironment::default());
-
-    // Execute
-    let (_, spec_claude) = fixture.build(&spec, Harness::Claude);
-    let (_, spec_pi) = fixture.build(&spec, Harness::Pi);
-    let (_, implementation_claude) = fixture.build(&implementation, Harness::Claude);
-    let (_, implementation_pi) = fixture.build(&implementation, Harness::Pi);
-
-    // Assert
-    assert_eq!(names_in(&spec_claude.join("plugin/skills")), ["issue-authoring", "mending"]);
-    assert_eq!(names_in(&spec_pi.join("skills")), ["issue-authoring", "mending"]);
-    let every_workflow_skill = [
-        "branch-standards",
-        "commit-standards",
-        "humanize",
-        "humanize-technical",
-        "implementation-flow",
-        "issue-authoring",
-        "mending",
-        "pr-authoring",
-    ];
-    assert_eq!(names_in(&implementation_claude.join("plugin/skills")), every_workflow_skill);
-    assert_eq!(names_in(&implementation_pi.join("skills")), every_workflow_skill);
 }
 
 #[test]

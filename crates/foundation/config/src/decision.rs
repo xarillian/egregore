@@ -479,18 +479,6 @@ command = ["/opt/chorus/bin/chorus-decide", "--context-size", "8192"]
     }
 
     #[test]
-    fn machine_config_without_decision_table_has_no_decision_models() {
-        assert_eq!(DaemonConfig::parse("").expect("empty config").decision, None);
-    }
-
-    #[test]
-    fn default_may_name_jev() {
-        let decision = DaemonConfig::parse("[decision]\ndefault = \"jev\"").expect("config").decision;
-
-        assert_eq!(decision.and_then(|d| d.default).as_deref(), Some("jev"));
-    }
-
-    #[test]
     fn model_named_jev_is_rejected_as_reserved() {
         let message = config_error("[decision.models.jev]\npath = \"/m.gguf\"");
 

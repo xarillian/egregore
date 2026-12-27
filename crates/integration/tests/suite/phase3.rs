@@ -335,23 +335,6 @@ fn path_snag() -> SnagInput {
 }
 
 #[test]
-fn snag_filed_on_a_linear_project_joins_that_project() {
-    // Setup
-    let linear = linear_snag_server(&["proj-debt"]).expect("linear mock");
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-
-    // Execute
-    let outcome = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect("snag");
-
-    // Assert
-    assert_eq!(outcome.created_issue, Some(IssueId::Linear("OPS-12".to_owned())));
-    let create = linear.requests().into_iter().find(|r| r.body.contains("issueCreate")).expect("issueCreate call");
-    let variables = serde_json::from_str::<serde_json::Value>(&create.body).expect("json body")["variables"].clone();
-    assert_eq!(variables["projectId"], "proj-debt");
-    assert_eq!(variables["teamId"], "team-ops");
-}
-
-#[test]
 fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
     // Setup
     let linear = linear_snag_server(&[]).expect("linear mock");

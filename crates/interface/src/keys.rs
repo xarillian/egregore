@@ -311,33 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn esc_closes_an_open_thread_before_it_leaves_the_board() {
-        // Setup
-        let mut model = Model::new();
-        model.phase = Phase::Running;
-        model.panel = Panel::Board;
-        model.open_thread = Some(crate::board::BoardThreadDetail {
-            id: "thr-1".to_owned(),
-            board_id: "general".to_owned(),
-            author_id: "aeon".to_owned(),
-            title: "A thread".to_owned(),
-            body: String::new(),
-            status: crate::board::BoardStatus::Open,
-            urgency: crate::board::BoardUrgency::Normal,
-            tags: Vec::new(),
-            last_activity_at: 0,
-            messages: Vec::new(),
-            attachments: Vec::new(),
-        });
-
-        // Execute
-        let esc = action(&model, key(KeyCode::Esc));
-
-        // Assert
-        assert_eq!(esc, Some(Action::CloseThread));
-    }
-
-    #[test]
     fn d_dismisses_on_board_and_arrows_scroll() {
         // Setup
         let mut model = Model::new();

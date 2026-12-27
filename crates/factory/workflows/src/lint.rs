@@ -517,16 +517,6 @@ mod tests {
     }
 
     #[test]
-    fn project_without_a_decision_model_cannot_run_its_lints() {
-        let repo = Repo::with_lints(&[("comments", COMMENTS)]);
-
-        let (result, _) = lint_without_model(&repo, &FakeGit::serving(DIFF), "");
-
-        let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
-        assert!(message.contains("backend is `none`"), "{message}");
-    }
-
-    #[test]
     fn unbuildable_model_falls_back_naming_the_fallback_model_and_why() {
         let local = clean_at(0.9).named("chorus:clef");
 

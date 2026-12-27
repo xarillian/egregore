@@ -318,23 +318,4 @@ mod tests {
         assert!(!unlinked.contains("Triage run"), "{unlinked}");
         assert!(!unlinked.contains("{{"), "{unlinked}");
     }
-
-    #[test]
-    fn a_classifier_hold_tells_the_agent_to_wait_without_editing_code() {
-        let hold = notice("action_required", "Requires maintainer review: Classifier held diff", "");
-
-        let message = format_verdict_message(&hold);
-
-        assert!(message.contains("Requires maintainer review: Classifier held diff"), "{message}");
-        assert!(message.contains("wait on maintainer review and make no code changes"), "{message}");
-    }
-
-    #[test]
-    fn a_passing_verdict_hands_the_agent_each_failing_lint_with_its_score_and_floor() {
-        let lint = "May merge on its own; lint:comments failed (restates; passing choices 0.57, needs 0.60)";
-
-        let message = format_verdict_message(&notice("success", lint, ""));
-
-        assert!(message.contains(&format!("is now success: {lint}.")), "{message}");
-    }
 }

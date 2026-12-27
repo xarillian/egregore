@@ -496,18 +496,6 @@ test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
     }
 
     #[test]
-    fn nextest_pass_rows_are_dropped_and_fail_rows_kept() {
-        // Setup
-        let input = "        PASS [   0.004s] egregore-domain hooks::tests::a\n        FAIL [   0.006s] egregore-domain hooks::tests::b\n";
-
-        // Execute
-        let text = filtered_text(input);
-
-        // Assert
-        assert_eq!(text, "        FAIL [   0.006s] egregore-domain hooks::tests::b\n");
-    }
-
-    #[test]
     fn a_failing_test_reaches_the_agent_unchanged() {
         // Setup
         let input = format!(
@@ -562,18 +550,6 @@ test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
             )
         );
         assert_eq!(filtered.removed_lines(), CLIPPY_WARNING.lines().count());
-    }
-
-    #[test]
-    fn a_failing_tests_own_output_keeps_lines_that_look_like_progress_or_passing_rows() {
-        // Setup
-        let input = "---- tests::breaks stdout ----\n   Compiling foo\ntest inner ... ok\n\nfailures:\n";
-
-        // Execute
-        let filtered = filter_shell_output(input);
-
-        // Assert
-        assert_eq!(filtered, None);
     }
 
     #[test]

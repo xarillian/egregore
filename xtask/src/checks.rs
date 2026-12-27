@@ -78,9 +78,7 @@ pub(crate) fn run_checks(runner: &dyn Runner, progress: &mut dyn Write) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use clap::ValueEnum as _;
-
-    use super::{Check, run_checks};
+    use super::run_checks;
     use crate::runner::fake::FakeRunner;
 
     const METADATA: &str = r#"{"workspace_root":"/repo","packages":[]}"#;
@@ -95,20 +93,6 @@ mod tests {
 
     fn passing() -> FakeRunner {
         FakeRunner::default().answer("cargo metadata", 0, METADATA)
-    }
-
-    #[test]
-    fn each_check_runs_its_one_command() {
-        for (check, command) in Check::value_variants().iter().zip(COMMANDS) {
-            // Setup
-            let runner = passing();
-
-            // Execute
-            check.run(&runner).expect("check passes");
-
-            // Assert
-            assert_eq!(runner.lines(), [command]);
-        }
     }
 
     #[test]

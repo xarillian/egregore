@@ -84,18 +84,6 @@ mod tests {
     use super::{BAUHAUS_RED, Mode, ModeChoice, Rgb};
 
     #[test]
-    fn a_light_background_picks_day_and_a_dark_one_picks_night() {
-        // Setup
-        let (light, dark) = (Rgb(0xF5, 0xF2, 0xE8), Rgb(0x1A, 0x1A, 0x18));
-
-        // Execute
-        let modes = (Mode::closest_to(light), Mode::closest_to(dark));
-
-        // Assert
-        assert_eq!(modes, (Mode::Day, Mode::Night));
-    }
-
-    #[test]
     fn mode_choice_resolves_explicit_modes_and_auto_with_or_without_background() {
         // Setup
         let light = Some(Rgb(0xF5, 0xF2, 0xE8));

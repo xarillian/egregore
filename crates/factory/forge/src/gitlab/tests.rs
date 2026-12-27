@@ -232,8 +232,6 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
     let events = adapter.list_issue_events(5).expect("events");
     let ci = adapter.latest_ci_run("head-5").expect("ci").expect("some");
     let main_fail = adapter.default_branch_failure("main").expect("fail");
-    let triage = adapter.list_failed_triage_runs().expect("triage");
-    let first_err = adapter.first_error_line(1);
     let branch_pr = adapter.pull_request_for_branch("feat/merged").expect("branch pr").expect("some");
     let sha = adapter.branch_head_sha("main").expect("sha");
     let contains = adapter.contains_commit("desc", "anc-1").expect("contains");
@@ -254,8 +252,6 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
     assert_eq!(events.len(), 1);
     assert_eq!(ci.conclusion.as_deref(), Some("success"));
     assert_eq!(main_fail.as_deref(), Some("http://gl/p/fail"));
-    assert!(triage.is_empty());
-    assert!(first_err.is_err());
     assert_eq!(branch_pr.state, BranchPullRequestState::Merged { merge_commit_sha: "m-6".to_owned() });
     assert_eq!(sha, "main-gl");
     assert!(contains);

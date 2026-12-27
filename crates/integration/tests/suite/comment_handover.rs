@@ -425,7 +425,7 @@ fn comments_from_a_reader_and_from_the_agent_itself_are_skipped_once() -> TestRe
     let messages = factory.log_messages()?;
     let second_pass =
         messages.iter().rposition(|m| m.starts_with("Pass started")).map_or(&messages[..], |at| &messages[at..]);
-    assert!(!second_pass.iter().any(|m| m.starts_with("Skipped comment")), "a skip is logged once: {messages:?}");
+    assert!(!second_pass.iter().any(|m| m.contains("comment: skipped (")), "a skip is logged once: {messages:?}");
     assert!(factory.sends()?.is_empty());
     Ok(())
 }

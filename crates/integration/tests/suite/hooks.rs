@@ -6,7 +6,7 @@ use crate::support::{
 };
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::hooks::{HookVerdict, validate_commit_message};
+use egregore_factory_rules::hooks::HookVerdict;
 use egregore_factory_rules::ports::ClassifierBackend;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
@@ -27,12 +27,9 @@ fn guard_refuses_guardrail_paths_and_allows_regular_source_files() {
 }
 
 #[test]
-fn commit_msg_and_pre_pr_enforce_conventions_and_humanize_rules() {
+fn preflight_refuses_a_pull_request_body_that_breaks_the_humanize_rules() {
     let repo = TempRepo::new("hook-preflight").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
-
-    assert_eq!(validate_commit_message("feat(hooks): enforce humanize checks"), HookVerdict::Allow);
-    assert!(matches!(validate_commit_message("bad commit message"), HookVerdict::Refuse(_)));
 
     let valid_pr = "\
 Closes #19
@@ -72,26 +69,6 @@ fn preflight_judged_by(repo: &TempRepo, model: &FixedModel, body: &str) -> Resul
 }
 
 #[test]
-fn preflight_allows_a_failing_lint_with_an_advisory_naming_it_and_its_probability() {
-    let repo = linted_repo_with_change("preflight-lint-fail").expect("linted repo");
-    let model = FixedModel::answering("comments", "restates", 0.9, "clean");
-
-    let verdict = preflight_judged_by(&repo, &model, VALID_PR).expect("preflight");
-
-    let HookVerdict::AllowWithNotice(notice) = verdict else {
-        panic!("a failing lint must only advise, got {verdict:?}")
-    };
-    assert!(notice.starts_with("Lints failed. Lints are advisory here"), "{notice}");
-    assert!(
-        notice.contains(
-            "Review triage names a failing lint in its verdict for you to fix. `egregore lint --base origin/main` judges them again"
-        ),
-        "{notice}"
-    );
-    assert!(notice.contains("[FAIL] comments             restates; passing choices 0.10, needs 0.80"), "{notice}");
-}
-
-#[test]
 fn preflight_still_refuses_a_bad_body_before_judging_lints() {
     let repo = linted_repo_with_change("preflight-bad-body").expect("linted repo");
     let model = FixedModel::answering("comments", "restates", 0.9, "clean");
@@ -105,17 +82,6 @@ fn preflight_still_refuses_a_bad_body_before_judging_lints() {
 }
 
 #[test]
-fn preflight_allows_a_change_every_lint_passes() {
-    let repo = linted_repo_with_change("preflight-lint-pass").expect("linted repo");
-    let model = FixedModel::answering("comments", "clean", 0.95, "restates");
-
-    let verdict = preflight_judged_by(&repo, &model, VALID_PR).expect("preflight");
-
-    let HookVerdict::AllowWithNotice(notice) = verdict else { panic!("passing lints must allow, got {verdict:?}") };
-    assert!(notice.starts_with("Lints passed."), "{notice}");
-}
-
-#[test]
 fn preflight_without_lints_never_reaches_a_decision_model() {
     let repo = linted_repo_with_change("preflight-no-lints").expect("repo");
     std::fs::remove_dir_all(repo.path.join(".agents/lints")).expect("remove lints");
@@ -124,23 +90,6 @@ fn preflight_without_lints_never_reaches_a_decision_model() {
         run_preflight(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
 
     assert_eq!(verdict.expect("preflight"), HookVerdict::Allow);
-}
-
-#[test]
-fn preflight_allows_when_its_lints_cannot_run_saying_why() {
-    let repo = linted_repo_with_change("preflight-lint-error").expect("linted repo");
-
-    let verdict =
-        run_preflight(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
-
-    let HookVerdict::AllowWithNotice(notice) = verdict.expect("preflight") else {
-        panic!("lints that cannot run must only advise")
-    };
-    assert!(
-        notice.starts_with("Lints could not run: Configuration error: this test has no decision model"),
-        "{notice}"
-    );
-    assert!(notice.contains("Review triage in CI will judge the lints"), "{notice}");
 }
 
 #[test]

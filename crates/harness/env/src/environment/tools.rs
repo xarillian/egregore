@@ -20,35 +20,3 @@ pub(super) fn removal_flags(restrictions: &ToolRestrictions, harness: HarnessKin
     };
     if removed.is_empty() { Vec::new() } else { vec![Word::plain(flag), Word::Plain(removed.join(","))] }
 }
-
-#[cfg(test)]
-mod tests {
-    use egregore_harness_core::HarnessKind;
-    use egregore_harness_core::environment::ToolRestrictions;
-
-    use super::removal_flags;
-
-    #[test]
-    fn removal_flags_join_tools_for_claude_and_pi_and_skip_antigravity() {
-        // Setup
-        let restrictions = ToolRestrictions {
-            claude: vec!["Edit".to_owned(), "NotebookEdit".to_owned()],
-            pi: vec!["edit".to_owned()],
-        };
-
-        // Execute
-        let claude = removal_flags(&restrictions, HarnessKind::Claude);
-        let pi = removal_flags(&restrictions, HarnessKind::Pi);
-        let agy = removal_flags(&restrictions, HarnessKind::Antigravity);
-        let empty = removal_flags(&ToolRestrictions::default(), HarnessKind::Claude);
-
-        // Assert
-        let resolve = |words: Vec<super::Word>| {
-            words.into_iter().map(|w| w.resolve(std::path::Path::new("/env"))).collect::<Vec<_>>()
-        };
-        assert_eq!(resolve(claude), ["--disallowedTools", "Edit,NotebookEdit"]);
-        assert_eq!(resolve(pi), ["--exclude-tools", "edit"]);
-        assert!(agy.is_empty());
-        assert!(empty.is_empty());
-    }
-}

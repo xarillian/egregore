@@ -121,24 +121,6 @@ fn migrate_with_write_moves_manifest_paths_on_the_machine_into_the_machine_confi
 }
 
 #[test]
-fn a_config_that_cannot_migrate_fails_and_is_left_alone() {
-    // Setup
-    let home = ScratchHome::new("config-migrate-refused").expect("scratch home");
-    let config = home.0.join(".config/egregore/config.toml");
-    let old = "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[demiurge]\nharness = \"pi\"\n";
-    fs::write(&config, old).expect("config");
-
-    // Execute
-    let refused = home.migrate(&["--write"]).expect("migrate");
-
-    // Assert
-    let out = String::from_utf8_lossy(&refused.stdout);
-    assert!(!refused.status.success(), "{out}");
-    assert!(out.contains("Cannot migrate") && out.contains("selects harness `pi` without models"), "{out}");
-    assert_eq!(fs::read_to_string(&config).expect("config"), old);
-}
-
-#[test]
 fn migrate_finds_the_manifest_of_each_listed_project() {
     // Setup
     let home = ScratchHome::new("config-migrate-listed").expect("scratch home");

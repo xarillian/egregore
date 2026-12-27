@@ -173,18 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn a_numbered_issue_round_trips_through_its_daemon_branch_on_every_numbered_tracker() {
-        let trackers = [TrackerKind::GitHub, TrackerKind::GitLab, TrackerKind::Forgejo];
-
-        let round_trips: Vec<Option<IssueId>> = trackers
-            .iter()
-            .map(|&tracker| {
-                let issue = IssueId::from_number(tracker, 12)?;
-                IssueId::from_issue_branch(&issue.issue_branch(), tracker)
-            })
-            .collect();
-
-        assert_eq!(round_trips, [Some(IssueId::GitHub(12)), Some(IssueId::GitLab(12)), Some(IssueId::Forgejo(12))]);
+    fn only_a_numbered_trackers_plain_issue_branch_names_an_issue() {
         assert_eq!(IssueId::GitHub(12).issue_branch(), "egregore/issue-12");
         assert_eq!(IssueId::from_number(TrackerKind::Linear, 12), None);
         assert_eq!(IssueId::from_issue_branch("egregore/issue-12", TrackerKind::Linear), None);

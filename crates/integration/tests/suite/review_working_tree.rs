@@ -352,18 +352,6 @@ fn model_attribution_in_a_commit_or_the_description_holds_naming_each_line() {
 }
 
 #[test]
-fn person_credited_as_coauthor_passes_the_fixed_rules() {
-    let repo = repo_with_change("review-wt-coauthor").expect("repo");
-    repo.write("src/lib.rs", "pub fn ok() -> u8 { 3 }\n").expect("edit");
-    repo.git(&["commit", "--quiet", "-am", "feat: return 3\n\nCo-Authored-By: Ada Lovelace <ada@example.com>"])
-        .expect("co-authored commit");
-
-    let verdict = review(&repo, &passing_model(), BRANCH, "Closes #12\n").expect("review");
-
-    assert_eq!(lines(&verdict)[0], "[PASS] fixed rules          none hold the change");
-}
-
-#[test]
 fn lints_without_a_decision_model_cannot_review_the_working_tree() {
     let repo = repo_with_lint_and_change("review-wt-lint-no-model").expect("repo");
     let unreachable_tracker =

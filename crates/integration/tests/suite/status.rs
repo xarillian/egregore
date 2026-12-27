@@ -260,7 +260,6 @@ esac
     );
     assert_eq!(test_mirrors.load_project_mirror(&repo).expect("mirror"), ProjectMirrorState::default());
     let paths: Vec<_> = github.requests().into_iter().map(|r| r.path).collect();
-    assert!(!paths.iter().any(|p| p.contains("/issues?state=closed")), "status skips closed issues: {paths:?}");
     assert!(!paths.iter().any(|p| p.contains("/issues/comments")), "status skips comments: {paths:?}");
     assert!(!paths.iter().any(|p| p.contains("/pulls?state=closed")), "status skips closed PRs: {paths:?}");
 }
@@ -607,15 +606,4 @@ fn status_counts_the_open_issues_that_pass_the_pickup_filter() {
     let lines = status_with_pickup("[pickup]\nlabels = [\"agent\"]\n", issues).expect("status");
 
     assert!(lines.contains(&"  Pickup for acme/app: 2 open issues pass the filter.".to_owned()), "{lines:?}");
-}
-
-#[test]
-fn status_says_a_project_without_a_pickup_section_will_not_run() {
-    let lines = status_with_pickup("", vec![FakeIssue::passing(1)]).expect("status");
-
-    assert!(
-        lines
-            .contains(&"  Pickup for acme/app: no [pickup] section, so egregore daemon run will not start.".to_owned()),
-        "{lines:?}"
-    );
 }

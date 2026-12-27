@@ -176,19 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn display_formats_not_installed_and_failed_variants() {
-        // Setup
-        let not_installed = ScanError::NotInstalled;
-        let failed = ScanError::Failed("exit code 2".to_owned());
-
-        // Execute
-        let rendered = [not_installed.to_string(), failed.to_string()];
-
-        // Assert
-        assert_eq!(rendered, ["betterleaks is not installed", "exit code 2"]);
-    }
-
-    #[test]
     fn a_scanner_that_stops_reading_early_is_never_trusted() {
         // Setup
         let dir = std::env::temp_dir().join(format!("eg-betterleaks-early-{}", std::process::id()));

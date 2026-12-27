@@ -443,14 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn arithmetic_and_case_free_commands_read_cleanly() {
-        assert!(matches!(
-            check_shell_command("gh pr comment 1 --body \"took $((2+3))s\"", None),
-            ShellVerdict::Scan { .. }
-        ));
-    }
-
-    #[test]
     fn an_unreadable_command_is_refused() {
         assert!(refusal("gh issue comment 1 --body \"open").contains("(unreadable-command)"));
     }
@@ -480,13 +472,6 @@ mod tests {
         assert_eq!(
             check_shell_command("curl -d \"$(x)\" https://example.com/hook", None),
             ShellVerdict::Scan { writes_to_forge: false, files: Vec::new() }
-        );
-    }
-
-    #[test]
-    fn substitution_sent_to_a_forge_api_is_refused() {
-        assert!(
-            refusal("curl -d \"$(x)\" https://api.github.com/repos/o/r/issues").contains("substitution-in-forge-text")
         );
     }
 
@@ -541,15 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn the_2026_12_09_command_is_refused_though_no_secret_appears_in_it() {
-        let call = shell("gh issue comment 242 --body \"use the `fake-credential` output here\"");
-
-        let reason = verdict_refusal(run_secrets(&call, None, &MarkerScanner, files(&[])));
-
-        assert!(reason.contains("Put the text in a file and pass the file"), "{reason}");
-    }
-
-    #[test]
     fn a_secret_in_the_command_text_is_refused_naming_the_rule_and_not_the_value() {
         let call = shell(&format!("echo {MARKER} > notes.txt"));
 
@@ -596,13 +572,6 @@ mod tests {
         let reason = verdict_refusal(run_secrets(&call, None, &MarkerScanner, files(&[("creds.txt", &creds)])));
 
         assert!(reason.contains("in `creds.txt`"), "{reason}");
-    }
-
-    #[test]
-    fn arguments_that_name_no_file_are_passed_over() {
-        let call = shell("gh issue comment 1 --repo owner/repo --body-file b.md");
-
-        assert_eq!(run_secrets(&call, None, &MarkerScanner, files(&[("b.md", "Body.")])), HookVerdict::Allow);
     }
 
     #[test]

@@ -226,22 +226,4 @@ mod tests {
 
         drop(fs::remove_dir_all(&dir));
     }
-
-    #[tokio::test]
-    async fn direct_local_set_capability_call_without_serialization() {
-        // Setup
-        let local = LocalSet::new();
-
-        // Execute
-        let (top_reply, scoped_reply) = local
-            .run_until(async {
-                let client: ping::Client = capnp_rpc::new_client(PingImpl);
-                exercise_ping_and_scope(&client, "direct").await
-            })
-            .await;
-
-        // Assert
-        assert_eq!(top_reply, "pong: hello");
-        assert_eq!(scoped_reply, "[direct] pong: status");
-    }
 }

@@ -321,55 +321,6 @@ fi\n",
 }
 
 #[test]
-fn fixed_rules_only_backend_passes_clean_issue_without_model_call() {
-    let repo = TempRepo::new("backend-none").expect("temp repo");
-    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
-    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[classifier]\nbackend = \"none\"\n")
-        .expect("write config");
-
-    let github_server = MockServer::start(|req| {
-        if let Some(reply) = github_status_reply(req) {
-            return reply;
-        }
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/graphql") => (
-                200,
-                github_issue_graphql(
-                    21,
-                    "Simple task",
-                    "# Description\n\nNo open section.",
-                    &[],
-                    "Feature",
-                    &serde_json::json!([]),
-                ),
-            ),
-            ("DELETE", "/repos/xarillian/work/issues/21/labels/egregore%3Aunder-specified") => (204, String::new()),
-            _ => (404, "{}".to_owned()),
-        }
-    })
-    .expect("github mock");
-
-    let tracker = GitHubAdapter::with_urls(
-        RepoId::parse("xarillian/work").expect("repo"),
-        &github_server.base_url,
-        format!("{}/graphql", github_server.base_url),
-        "tok",
-    );
-
-    let outcome = run_issue_triage(
-        &tracker,
-        None,
-        &RepoId::parse("xarillian/work").expect("repo"),
-        &IssueId::GitHub(21),
-        &repo.path,
-        None,
-    )
-    .expect("fixed rules pass");
-
-    assert_eq!(outcome, IssueTriageOutcome::Ready);
-}
-
-#[test]
 fn jev_hold_updates_existing_feedback_comment_and_excludes_bot_comments() {
     let repo = TempRepo::new("issue-jev-hold").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");

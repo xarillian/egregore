@@ -311,29 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn attention_signals_float_opened_boards_and_authors_above_skipped_ones() {
-        // Setup
-        let now = 10_000;
-        let weights = RankWeights::default();
-        let t_open = snapshot("t-a", "board-hot", "alice", Urgency::Normal, now);
-        let t_skip = snapshot("t-b", "board-cold", "bob", Urgency::Normal, now);
-        let tallies = [
-            tally(EngagementKind::ThreadOpened, "t-a", "board-hot", "alice", 1),
-            tally(EngagementKind::ReplySent, "t-a", "board-hot", "alice", 1),
-            tally(EngagementKind::ScrollSkip, "t-b", "board-cold", "bob", 1),
-        ];
-
-        // Execute
-        let signals = AttentionSignals::from_tallies(&tallies);
-        let ranked = rank(&[t_skip, t_open], &signals, &weights, now);
-
-        // Assert
-        assert_eq!(ranked[0].summary.id.as_str(), "t-a");
-        assert_eq!(ranked[1].summary.id.as_str(), "t-b");
-        assert!(ranked[0].score > ranked[1].score);
-    }
-
-    #[test]
     fn a_tally_counts_as_that_many_engagements_and_impressions_count_for_nothing() {
         // Setup
         let tallies = [

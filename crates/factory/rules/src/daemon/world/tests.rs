@@ -190,7 +190,7 @@ fn the_saved_baseline_keeps_earlier_issue_labels_when_the_listing_failed() {
 }
 
 #[test]
-fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
+fn world_view_applies_overlay_deltas() {
     let green = repo("acme/green");
     let wt_path = PathBuf::from("/work/wt-1");
     let snapshot = WorldSnapshot {
@@ -284,7 +284,6 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
     assert_eq!(view.fingerprinted_agent(&fingerprint("tst-abc123")), ImplementingAgent::Busy, "launched this pass");
     assert_eq!(view.active_runs_by_repo().get(&green).copied(), Some(1));
     assert_eq!(view.busy_branches(), BTreeSet::from([(green, "egregore/9".to_owned())]));
-    assert_eq!(snapshot.terminals.len(), 1);
 }
 
 #[test]

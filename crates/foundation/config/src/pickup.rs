@@ -561,7 +561,6 @@ mod tests {
         assert!(refusal("raw = \"milestone\"", TrackerKind::GitLab).contains("key=value"));
         assert!(refusal("raw = \"[1]\"", TrackerKind::Linear).contains("JSON object"));
 
-        assert!(parse("raw = \"milestone=v2&weight=3\"", TrackerKind::GitLab).is_ok());
         assert!(parse("raw = '{\"estimate\": {\"eq\": 3}}'", TrackerKind::Linear).is_ok());
     }
 

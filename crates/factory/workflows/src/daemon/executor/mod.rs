@@ -275,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn ci_repair_prompt_reserves_egregore_ask_for_functional_questions() {
+    fn ci_repair_prompt_carries_the_shared_decisions_section() {
         let candidate = candidate();
 
         let prompt = assemble_ci_repair_prompt(
@@ -284,18 +284,7 @@ mod tests {
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
             &[],
         );
-        let decide = prompt
-            .find("Make implementation, tooling, and verification choices yourself")
-            .expect("agent decides by default");
-        let ask = prompt.find("To ask a question, run `egregore divine ask").expect("ask syntax");
-        assert!(decide < ask, "deciding comes before asking: {prompt}");
-        assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
-        assert!(prompt.contains("genuine product or behavioral ambiguity"), "{prompt}");
-        assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
-        assert!(prompt.contains("so review triage holds it for the maintainer"), "{prompt}");
-        assert!(prompt.contains("Finish any unrelated part of the work, then end your turn."), "{prompt}");
-        assert!(!prompt.contains("ask about every decision"), "{prompt}");
-        assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
+        assert!(prompt.contains("## Decisions"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 

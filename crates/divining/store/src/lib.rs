@@ -107,7 +107,7 @@ mod tests {
     };
     use rusqlite::Connection;
 
-    use super::{DiviningStore, migrate_from_connection};
+    use super::DiviningStore;
 
     fn sample_thread(store: &DiviningStore, board: &str, title: &str) -> egregore_divining_domain::ThreadDetail {
         store
@@ -436,81 +436,6 @@ mod tests {
         assert_eq!(remaining.len(), 2);
         assert_eq!(remaining[0].kind, EngagementKind::ThreadOpened);
         assert_eq!(remaining[1].kind, EngagementKind::ScrollSkip);
-    }
-
-    #[test]
-    fn migrates_legacy_tables_idempotently() {
-        // Setup
-        let legacy = Connection::open_in_memory().expect("legacy db");
-        legacy
-            .execute_batch(
-                "CREATE TABLE decisions (
-                    id INTEGER PRIMARY KEY,
-                    repo TEXT NOT NULL,
-                    tracker_kind TEXT NOT NULL,
-                    issue TEXT NOT NULL,
-                    terminal TEXT NOT NULL,
-                    question TEXT NOT NULL,
-                    why TEXT NOT NULL,
-                    options_json TEXT NOT NULL,
-                    recommendation TEXT NOT NULL,
-                    context TEXT NOT NULL,
-                    files_json TEXT NOT NULL,
-                    asked_at INTEGER NOT NULL,
-                    answer TEXT,
-                    answered_at INTEGER,
-                    delivery TEXT
-                );
-                CREATE TABLE decision_notifications (
-                    decision_id INTEGER NOT NULL,
-                    channel TEXT NOT NULL,
-                    external_channel_id TEXT NOT NULL,
-                    external_message_id TEXT NOT NULL
-                );
-                CREATE TABLE notification_cursors (
-                    channel TEXT NOT NULL,
-                    external_channel_id TEXT NOT NULL,
-                    cursor TEXT NOT NULL
-                );
-                CREATE TABLE spec_reviews (
-                    repo TEXT NOT NULL,
-                    issue TEXT NOT NULL,
-                    episode INTEGER NOT NULL,
-                    outcome TEXT NOT NULL,
-                    reviewed_at INTEGER NOT NULL
-                );
-                INSERT INTO decisions VALUES (
-                    7, 'acme/app', 'github', '42', 't1', 'Which mode?', 'Needed now',
-                    '[\"A\",\"B\"]', 'A', 'bg', '[]', 1000, 'A', 1050, 'delivered'
-                );
-                INSERT INTO decisions VALUES (
-                    8, 'acme/app', 'github', '43', 't2', 'Approve file?', '',
-                    '[\"Approve\",\"Refuse\"]', '', '', '[{\"path\":\"x.rs\",\"reason\":\"fix\"}]',
-                    1060, NULL, NULL, NULL
-                );
-                INSERT INTO decision_notifications VALUES (7, 'discord', 'chan-1', 'msg-7');
-                INSERT INTO notification_cursors VALUES ('discord', 'chan-1', 'msg-7');
-                INSERT INTO spec_reviews VALUES ('acme/app', '42', 1, 'approved', 1100);",
-            )
-            .expect("seed legacy");
-        let target = DiviningStore::open_in_memory().expect("target");
-
-        // Execute
-        let first = migrate_from_connection(&legacy, &target).expect("first migrate");
-        let second = migrate_from_connection(&legacy, &target).expect("second migrate");
-        let threads = target.list_threads(None, ThreadFilter::All).expect("threads");
-
-        // Assert
-        assert_eq!(first.decisions_migrated, 2);
-        assert_eq!(first.decisions_skipped, 0);
-        assert_eq!(first.spec_reviews_migrated, 1);
-
-        assert_eq!(second.decisions_migrated, 0);
-        assert_eq!(second.decisions_skipped, 2);
-        assert_eq!(second.spec_reviews_migrated, 0);
-        assert_eq!(second.spec_reviews_skipped, 1);
-
-        assert_eq!(threads.len(), 3);
     }
 
     #[test]

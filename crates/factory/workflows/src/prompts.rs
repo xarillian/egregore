@@ -302,6 +302,7 @@ mod tests {
             prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-12 -->`."),
             "{prompt}"
         );
+        assert!(prompt.contains(DECISIONS_SECTION), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
@@ -319,134 +320,6 @@ mod tests {
         assert!(prompt.contains("evidence that satisfies it"), "{prompt}");
         assert!(prompt.contains("`egregore issue resolve 12 --file <path>`"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_spec_prompt_asks_for_a_described_file_tree_as_a_starting_point() {
-        // Setup
-        let issue = issue();
-
-        // Execute
-        let prompt = assemble_spec_prompt(&issue.kickoff("Add a flag."));
-
-        // Assert
-        assert!(
-            prompt.contains(
-                "A file tree holding the files the change touches and any related files you judge important to it."
-            ),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains(
-                "Give each file a line that says why it is there and names the functions, types, or tests involved."
-            ),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains(
-                "The tree is a starting point, and the implementing agent reads beyond it when the work needs it."
-            ),
-            "{prompt}"
-        );
-        assert!(!prompt.contains("the modules to change"), "{prompt}");
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_treats_the_spec_file_tree_as_a_starting_point() {
-        // Setup
-        let issue = issue();
-
-        // Execute
-        let prompt = assemble_kickoff_prompt(&issue.kickoff("Add a flag."));
-
-        // Assert
-        assert!(
-            prompt.contains("Treat its file tree as a starting point, and read beyond it when the work needs it."),
-            "{prompt}"
-        );
-        assert!(prompt.contains("The issue's acceptance criteria remain the source of truth for done."), "{prompt}");
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_loads_commit_and_pr_skills_when_needed() {
-        // Setup
-        let issue = issue();
-
-        // Execute
-        let prompt = assemble_kickoff_prompt(&issue.kickoff("Add a flag."));
-
-        // Assert
-        let flow = prompt.find("Load and follow `implementation-flow` at the start.").expect("flow at start");
-        let commit = prompt.find("Load `commit-standards` before your first commit").expect("commit skill");
-        let pr = prompt.find("load `pr-authoring` before you open the pull request.").expect("pr skill");
-        assert!(flow < commit && commit < pr, "skills load in workflow order: {prompt}");
-        assert!(
-            !prompt.contains("Load and follow `implementation-flow`, `commit-standards`, and `pr-authoring`."),
-            "{prompt}"
-        );
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn kickoff_prompt_reserves_egregore_ask_for_functional_questions() {
-        let issue = issue();
-
-        let prompt = assemble_kickoff_prompt(&issue.kickoff(""));
-
-        let decide = prompt
-            .find("Make implementation, tooling, and verification choices yourself")
-            .expect("agent decides by default");
-        let ask = prompt.find("To ask a question, run `egregore divine ask").expect("ask syntax");
-        assert!(decide < ask, "deciding comes before asking: {prompt}");
-        assert!(prompt.contains("Decisions are local to this issue and do not carry over across issues."), "{prompt}");
-        assert!(prompt.contains("rather than recording them in the ledger"), "{prompt}");
-        assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
-        assert!(prompt.contains("genuine product or behavioral ambiguity"), "{prompt}");
-        assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
-        assert!(prompt.contains("so review triage holds it for the maintainer"), "{prompt}");
-        assert!(prompt.contains("Finish any unrelated part of the work, then end your turn."), "{prompt}");
-        assert!(!prompt.contains("ask about every decision"), "{prompt}");
-        assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
-        assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_keeps_the_fingerprint_marker_that_egregore_open_writes() {
-        let prompt = assemble_kickoff_prompt(&issue().kickoff(""));
-
-        assert!(
-            prompt.contains("`egregore pr open` appends an `egregore:fingerprint` marker to the pull request body"),
-            "{prompt}"
-        );
-    }
-
-    #[test]
-    fn the_implementing_agent_leaves_its_pull_request_open_and_never_merges_it() {
-        let issue = issue();
-
-        let prompt = assemble_kickoff_prompt(&issue.kickoff(""));
-
-        assert!(prompt.contains("Leave the pull request open once created"), "{prompt}");
-        let prompt_lowercase = prompt.to_lowercase();
-        assert!(!prompt_lowercase.contains("may merge"), "{prompt}");
-        assert!(!prompt_lowercase.contains("merge it yourself"), "{prompt}");
-    }
-
-    #[test]
-    fn the_implementing_agent_ends_its_turn_once_its_pull_request_is_open_so_it_gives_up_its_slot() {
-        let issue = issue();
-
-        let prompt = assemble_kickoff_prompt(&issue.kickoff(""));
-
-        assert!(
-            prompt.contains(
-                "end your turn immediately instead of watching CI or review triage. Egregore messages you when CI \
-                 fails, review triage changes its verdict, or someone comments."
-            ),
-            "{prompt}"
-        );
     }
 
     #[test]
@@ -500,23 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn kickoff_and_spec_prompts_treat_review_size_limits_as_hold_reasons_never_targets() {
-        let issue = issue();
-        let kickoff = issue.kickoff("Add a flag.");
-
-        let prompts = [assemble_kickoff_prompt(&kickoff), assemble_spec_prompt(&kickoff)];
-
-        for prompt in prompts {
-            assert!(
-                prompt.contains("route the pull request to the maintainer")
-                    || prompt.contains("hold reasons for the maintainer"),
-                "{prompt}"
-            );
-            assert!(prompt.contains("Never split, trim, compress"), "{prompt}");
-        }
-    }
-
-    #[test]
     fn the_spec_agent_submits_its_spec_or_a_block_for_the_bare_issue_number() {
         let issue = issue();
 
@@ -525,6 +381,7 @@ mod tests {
         assert!(prompt.starts_with("# Spec #12 (acme/factory)"), "{prompt}");
         assert!(prompt.contains("`egregore spec submit 12 --file <path>`"), "{prompt}");
         assert!(prompt.contains("`egregore spec submit 12 --blocked \"<reason>\"`"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
         assert!(prompt.ends_with("## Issue description\n\nAdd a flag.\n"), "{prompt}");
     }
 

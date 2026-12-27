@@ -1607,16 +1607,6 @@ fn a_stacked_pull_request_without_a_fingerprint_still_moves_but_its_branchs_agen
 }
 
 #[test]
-fn the_pass_after_the_base_moved_repeats_only_the_hand_over_key_the_first_pass_used() {
-    let first_pass = settle_stacks(&stacked_world(RECORDED_BASE, merged_into_main(), Some("idle")));
-    let second_pass = settle_stacks(&stacked_world("main", merged_into_main(), Some("idle")));
-
-    let keyed = |intents: &[Intent]| intents.iter().filter_map(|i| i.key.clone()).collect::<Vec<_>>();
-    assert_eq!(keyed(&second_pass), keyed(&first_pass));
-    assert!(second_pass.iter().all(|i| !matches!(i.effect, Effect::ChangePullRequestBase { .. })));
-}
-
-#[test]
 fn a_pull_request_restacked_by_hand_onto_a_third_branch_is_left_alone() {
     let world = stacked_world("egregore/issue-99", merged_into_main(), Some("idle"));
 

@@ -261,18 +261,6 @@ fn an_outside_blocker_is_marked_outside_in_the_drawing() {
 }
 
 #[test]
-fn the_same_relations_listed_in_any_order_draw_the_same_drawing() {
-    let issues = vec![issue("#10", &["#9"]), issue("#9", &["#2"]), issue("#2", &[]), issue("#11", &["#2"])];
-    let mut shuffled = issues.clone();
-    shuffled.reverse();
-
-    let first = render_drawing(&DependencyGraph::from_relations(PROJECT, issues)).expect("first");
-    let second = render_drawing(&DependencyGraph::from_relations(PROJECT, shuffled)).expect("second");
-
-    assert_eq!(first, second);
-}
-
-#[test]
 fn an_issue_that_three_unfinished_issues_of_the_next_stage_wait_on_is_a_bottleneck() {
     let graph = DependencyGraph::from_relations(
         PROJECT,

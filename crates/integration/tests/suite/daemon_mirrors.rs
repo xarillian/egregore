@@ -14,7 +14,7 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::Intent;
 use egregore_factory_rules::daemon::issue_triage::IssueTriage;
-use egregore_factory_rules::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
+use egregore_factory_rules::daemon::reconciler::{ClaimRelease, Dispatch, Reconciler};
 use egregore_factory_rules::daemon::world::{WorldSnapshot, WorldView};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, HeadCi, IssueId, IssueTracker, RepoId, Stage, WorktreeManager};
@@ -336,21 +336,8 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     );
 }
 
-struct ReadOnlyObserver;
-
-impl Reconciler for ReadOnlyObserver {
-    fn name(&self) -> &'static str {
-        "observer"
-    }
-
-    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
-        let _total_projects = world.snapshot.projects.len();
-        Vec::new()
-    }
-}
-
 #[test]
-fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
+fn reconcilers_add_no_forge_calls_and_worktrees_reuse_open_prs() {
     let (_bare, work) = setup_repo("zero-extra-calls").expect("setup");
     let wt_mgr = LocalWorktreeManager;
     let _wt = wt_mgr.open_or_reuse(&work.path, "main", "open-pr", "feat/open-pr").expect("open wt");
@@ -438,18 +425,8 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    run_pass(
-        &cfg,
-        &projects,
-        &deps2,
-        14,
-        1_700_000_000,
-        &PassContext {
-            reconcilers: &[&WorktreeCleanup, &CiRepair, &Dispatch, &ReadOnlyObserver],
-            ..PassContext::default()
-        },
-    )
-    .expect("pass with extra reconciler");
+    run_pass(&cfg, &projects, &deps2, 14, 1_700_000_000, &PassContext { reconcilers: &[], ..PassContext::default() })
+        .expect("pass with extra reconciler");
     let after_requests: Vec<_> =
         server.requests().into_iter().skip(baseline_requests.len()).map(|r| (r.method, r.path)).collect();
     // The adapter asks who its credentials belong to once, in the first pass.

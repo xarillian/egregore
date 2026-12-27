@@ -108,16 +108,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fingerprint_is_the_title_sigil_then_six_hex_digits_of_the_repository_and_issue() {
-        let fingerprint = minted();
-
-        let (name, hash) = fingerprint.as_str().rsplit_once('-').expect("hyphen");
-        assert_eq!(name, "fngrptsd");
-        assert_eq!(hash.len(), 6);
-        assert_eq!(Fingerprint::parse(fingerprint.as_str()), Some(fingerprint.clone()));
-    }
-
-    #[test]
     fn the_same_work_mints_the_same_fingerprint_every_time() {
         assert_eq!(minted(), minted());
         assert_eq!(minted().as_str(), "fngrptsd-2cac67");

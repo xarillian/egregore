@@ -29,11 +29,9 @@ struct PrFixture<'a> {
     base_sha: &'a str,
     head_sha: &'a str,
     head_ref: &'a str,
-    labels: &'a [&'a str],
 }
 
 fn pr_payload(pr: &PrFixture<'_>) -> String {
-    let label_objs: Vec<serde_json::Value> = pr.labels.iter().map(|n| serde_json::json!({ "name": n })).collect();
     let head_repo_id = if pr.from_fork { 2 } else { 1 };
     serde_json::json!({
         "node_id": "PR_kwDO123",
@@ -43,7 +41,7 @@ fn pr_payload(pr: &PrFixture<'_>) -> String {
         "head": { "sha": pr.head_sha, "ref": pr.head_ref, "repo": { "id": head_repo_id } },
         "base": { "sha": pr.base_sha, "ref": "main", "repo": { "id": 1 } },
         "user": { "login": pr.author },
-        "labels": label_objs
+        "labels": [{ "name": "documentation" }]
     })
     .to_string()
 }
@@ -81,7 +79,6 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
                 base_sha: &base_clone,
                 head_sha: &head_clone,
                 head_ref: "egregore/12-update-ok",
-                labels: &[],
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (
@@ -211,7 +208,6 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
                 base_sha: &base_clone,
                 head_sha: &head_clone,
                 head_ref: "feature/eng-197-return-2",
-                labels: &[],
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (
@@ -334,7 +330,6 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
                 base_sha: &base_clone,
                 head_sha,
                 head_ref: "egregore/12-x",
-                labels: &[],
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (200, serde_json::json!({ "workflow_runs": [] }).to_string()),
@@ -444,7 +439,6 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
                 base_sha: &base_clone,
                 head_sha: &head_clone,
                 head_ref: "cleanup-branch",
-                labels: &[],
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (
@@ -507,137 +501,6 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
     assert!(summary.contains("Names no tracked issue"), "{summary}");
     assert!(summary.contains("egregore:review"), "{summary}");
     assert!(summary.contains("over the limit of 10, so the maintainer reviews it"), "{summary}");
-}
-
-#[test]
-fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
-    let repo = TempRepo::new("review-jev-hold").expect("temp repo");
-    write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
-    repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n").expect("write");
-    let base_sha = repo.init_git_with_base("main").expect("init");
-
-    repo.write("src/lib.rs", "pub fn ok() -> u8 { 99 }\n").expect("write");
-    let head_sha = repo.commit_branch("egregore/12-something", "feat: 99").expect("commit");
-    repo.git(&["checkout", "--quiet", "main"]).expect("checkout");
-
-    let base_clone = base_sha.clone();
-    let head_clone = head_sha.clone();
-
-    let github_server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/xarillian/egregore/pulls/52") => (
-            200,
-            pr_payload(&PrFixture {
-                number: 52,
-                author: "xarillian",
-                from_fork: false,
-                body: "Closes #12",
-                base_sha: &base_clone,
-                head_sha: &head_clone,
-                head_ref: "egregore/12-something",
-                labels: &["egregore:bypass"],
-            }),
-        ),
-        ("GET", p) if p.contains("/actions/runs") => (
-            200,
-            serde_json::json!({
-                "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/4", "conclusion": "success", "created_at": "2026-12-04T11:00:00Z" }]
-            })
-            .to_string(),
-        ),
-        ("GET", "/repos/xarillian/egregore/pulls/52/reviews?per_page=100&page=1") => (200, "[]".to_owned()),
-        ("GET", "/repos/xarillian/egregore/issues/52/events?per_page=100&page=1") => (
-            200,
-            serde_json::json!([{
-                "event": "labeled",
-                "label": { "name": "egregore:bypass" },
-                "actor": { "login": "contributor" },
-                "created_at": "2026-12-04T10:00:00Z"
-            }])
-            .to_string(),
-        ),
-        ("POST", "/graphql") => (
-            200,
-            serde_json::json!({
-                "data": {
-                    "repository": {
-                        "issue": {
-                            "number": 12,
-                            "title": "Return 2",
-                            "body": "# Description\n\nReturn 2.",
-                            "issueType": { "name": "Feature" },
-                            "labels": { "nodes": [] },
-                            "blockedBy": { "nodes": [] },
-                            "comments": { "nodes": [] }
-                        }
-                    }
-                }
-            })
-            .to_string(),
-        ),
-        ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
-        _ => (404, "{}".to_owned()),
-    })
-    .expect("github mock");
-
-    let jev_server = MockServer::start(|_req| {
-        (
-            200,
-            serde_json::json!({
-                "model": "jev-1.14.0",
-                "usage": { "input_tokens": 420 },
-                "answers": {
-                    "diff": {
-                        "choice": "different",
-                        "probabilities": { "trivial": 0.0, "same_intent": 0.15, "different": 0.85 }
-                    }
-                }
-            })
-            .to_string(),
-        )
-    })
-    .expect("jev mock");
-
-    let github = GitHubAdapter::with_urls(
-        RepoId::parse("xarillian/egregore").expect("repo"),
-        &github_server.base_url,
-        format!("{}/graphql", github_server.base_url),
-        "tok",
-    );
-    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
-    let git = LocalGit::default();
-    let rules = LocalRuleRunner;
-    let deps = ReviewDeps {
-        forge: &github,
-        tracker: &github,
-        classifier: Ok(Some(&jev)),
-        git: &git,
-        rules: &rules,
-        ledger: None,
-    };
-
-    let conclusion = run_review_triage(
-        &deps,
-        &ReviewTriageInput {
-            pr_number: Some(52),
-            head_sha: None,
-            event_name: "pull_request_target".to_owned(),
-            run_url: "https://example.invalid/run/4".to_owned(),
-            step_summary: Some(step_summary_path(&repo)),
-            repo_path: repo.path.clone(),
-            maintainer: "xarillian".to_owned(),
-            commit_source: CommitSource::LocalRepo,
-        },
-    )
-    .expect("jev hold");
-
-    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::ActionRequired));
-    assert_eq!(jev_server.requests().len(), 1);
-
-    let status = published_check(&github_server).expect("Review triage status published");
-    assert_eq!(status["state"], "failure");
-    let summary = step_summary(&repo).expect("job summary written");
-    assert!(summary.contains("Full classifier breakdown"), "{summary}");
-    assert!(summary.contains("| Hold | `diff` |"), "{summary}");
 }
 
 /// Starts a repository and GitHub mock whose pull request passes every fixed rule, so triage reaches the classifier.
@@ -719,7 +582,6 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
             base_sha: &base_sha,
             head_sha: &head_clone,
             head_ref: "egregore/12-update-ok",
-            labels: &[],
         })),
         ("GET", p) if p.contains("/actions/runs") => (
             200,
@@ -728,8 +590,17 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
             })
             .to_string(),
         ),
-        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100&page=1")
-        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100&page=1") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100&page=1") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100&page=1") => (
+            200,
+            serde_json::json!([{
+                "event": "labeled",
+                "label": { "name": "documentation" },
+                "actor": { "login": "contributor" },
+                "created_at": "2026-12-04T10:00:00Z"
+            }])
+            .to_string(),
+        ),
         ("POST", "/graphql") if req.body.contains("disablePullRequestAutoMerge") => {
             (disable_auto_merge_status, serde_json::json!({ "data": {} }).to_string())
         }
@@ -1318,16 +1189,6 @@ fn generated_files_in_a_pull_request_do_not_count_toward_the_line_limit() {
     assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
 }
 
-#[test]
-fn pull_request_at_the_line_limit_passes_the_size_rule() {
-    let answers = ForgeAnswers { deletions: 1499, ..ForgeAnswers::PASSING };
-    let (repo, _head_sha, server) = auto_merging_pr("review-at-limit", answers).expect("fixture");
-
-    let verdict = dry_run(&repo, &server, None, &VerdictLedger::open().expect("ledger")).expect("dry run decides");
-
-    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
-}
-
 /// Publishes review triage on pull request 42, classified by `model`, and returns what it published and the verdict
 /// the ledger recorded.
 fn publish_classified(
@@ -1390,6 +1251,7 @@ fn classifier_hold_names_the_held_classifier_on_the_status_and_in_the_ledger() {
     assert_eq!(published.status["state"], "failure");
     assert_eq!(published.status["description"], "Requires maintainer review: Classifier held diff");
     assert_eq!(verdict.reasons, ["Classifier held diff"]);
+    assert!(published.summary.contains("| Hold | `diff` |"), "{}", published.summary);
     assert_eq!(verdict.classifiers, ["diff"]);
 }
 

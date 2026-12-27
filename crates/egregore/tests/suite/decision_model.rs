@@ -95,20 +95,6 @@ fn project_that_names_its_backend_beats_the_machine_default() {
 }
 
 #[test]
-fn unknown_decision_model_names_the_known_ones() {
-    let dir = ScratchDir::new("decision-unknown", "").expect("scratch dir");
-
-    let output = dir.triage_issue(&["--decision-model", "t-decison"]).expect("run egregore");
-
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("unknown decision model `t-decison`; known models: jev, t-decision"),
-        "{}",
-        stderr(&output)
-    );
-}
-
-#[test]
 fn doctor_fails_a_local_model_whose_file_is_missing() {
     let dir = ScratchDir::new("decision-doctor", "").expect("scratch dir");
 

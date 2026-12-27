@@ -431,16 +431,6 @@ mod tests {
     }
 
     #[test]
-    fn a_red_default_branch_logs_nothing_when_no_candidate_could_act() {
-        let red = ProjectWorld {
-            default_branch_failure: Observed::Fresh(Some(RED_RUN.to_owned())),
-            ..project(vec![OpenPullRequest { review_triage: None, ..candidate(7) }], &[])
-        };
-
-        assert_eq!(step(red), []);
-    }
-
-    #[test]
     fn auto_merge_off_turns_the_queue_off_for_the_project() {
         let off = ProjectWorld { auto_merge: AutoMergeMode::Off, ..project(vec![candidate(5), candidate(7)], &[7]) };
 

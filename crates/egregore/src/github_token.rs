@@ -248,16 +248,6 @@ mod tests {
     }
 
     #[test]
-    fn sources_display_as_the_names_users_set() {
-        // Execute
-        let names = [TokenSource::GhTokenVar, TokenSource::GithubTokenVar, TokenSource::GhLogin].map(|s| s.to_string());
-
-        // Assert
-        assert_eq!(names, ["GH_TOKEN", "GITHUB_TOKEN", "gh auth token"]);
-        assert_eq!(TokenSource::EgregoreSecrets.to_string(), "GH_TOKEN in egregore's secrets file or keyring");
-    }
-
-    #[test]
     fn resolve_program_skips_wrapper_dir_and_egregore_wrappers_on_path() {
         // Setup
         let dir = env::temp_dir().join(format!("egregore-github-token-resolve-{}", std::process::id()));

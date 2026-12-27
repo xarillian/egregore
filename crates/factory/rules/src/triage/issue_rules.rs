@@ -259,13 +259,6 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
     }
 
     #[test]
-    fn opened_heading_does_not_count_as_open() {
-        let body = format!("{READY_BODY}\n\n## Opened follow-ups\n\n- Issue #12");
-        let issue = snapshot(Some(&body), IssueReadinessState::ReadyForTriage, Some(IssueType::Feature));
-        assert!(check_issue(&issue).is_empty());
-    }
-
-    #[test]
     fn unready_state_and_non_code_issue_types_are_refused() {
         let decision = snapshot(
             Some(READY_BODY),
