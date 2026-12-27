@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::fingerprint::Fingerprint;
@@ -9,46 +7,8 @@ use egregore_factory_rules::ports::{
     StatusVerdict, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
-use rusqlite::Connection;
 
 use super::SqliteLedger;
-use super::schema::{RETIRED_RAM_TABLES, init_schema};
-
-fn table_names(conn: &Connection) -> BTreeSet<String> {
-    let mut stmt =
-        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").expect("stmt");
-    stmt.query_map([], |row| row.get::<_, String>(0)).expect("rows").map(|r| r.expect("name")).collect()
-}
-
-#[test]
-fn fresh_schema_contains_only_durable_tables_and_drops_retired_ram_tables_on_upgrade() {
-    // Setup
-    let fresh = SqliteLedger::open_in_memory().expect("fresh ledger");
-    let legacy_conn = Connection::open_in_memory().expect("legacy conn");
-    for table in RETIRED_RAM_TABLES {
-        legacy_conn.execute_batch(&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY);")).expect("create legacy");
-    }
-
-    // Execute
-    init_schema(&legacy_conn).expect("upgrade legacy");
-    let fresh_tables = table_names(&fresh.conn);
-    let upgraded_tables = table_names(&legacy_conn);
-    let v2_migrations: i64 = legacy_conn
-        .query_row("SELECT COUNT(*) FROM schema_migrations WHERE component = 'ledger' AND version = 2", [], |r| {
-            r.get(0)
-        })
-        .expect("migration row");
-
-    // Assert
-    for table in RETIRED_RAM_TABLES {
-        assert!(!fresh_tables.contains(*table), "fresh db must not contain {table}");
-        assert!(!upgraded_tables.contains(*table), "upgraded db must drop {table}");
-    }
-    assert!(fresh_tables.contains("runs"));
-    assert!(fresh_tables.contains("daemon_state"));
-    assert!(fresh_tables.contains("schema_migrations"));
-    assert_eq!(v2_migrations, 1);
-}
 
 #[test]
 fn the_first_fingerprint_recorded_for_an_issue_wins_and_lists_by_repository() {

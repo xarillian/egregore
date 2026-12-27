@@ -116,7 +116,6 @@ esac
             };
             let runs = [
                 run(33, "workflow_run", "sha-20"),
-                run(32, "issues", "sha-20"),
                 run(31, "pull_request_target", "sha-21"),
                 run(30, "workflow_run", "sha-19"),
             ];

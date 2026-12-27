@@ -147,28 +147,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_written_under_the_maintainer_role_read_back_as_the_operator() {
-        // Setup
-        let path = std::env::temp_dir().join(format!("egregore-role-rename-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
-        let thread_id = {
-            let store = DiviningStore::open(&path).expect("open");
-            let thread = sample_thread(&store, "general", "Bump ureq?");
-            let old = Connection::open(&path).expect("raw connection");
-            old.execute("UPDATE threads SET author_role = 'maintainer'", []).expect("write the old role");
-            thread.summary.id
-        };
-
-        // Execute
-        let reopened = DiviningStore::open(&path).expect("reopen");
-
-        // Assert
-        let thread = reopened.get_thread(&thread_id).expect("read").expect("thread");
-        assert_eq!(thread.summary.author_role, AuthorRole::Operator);
-        drop(std::fs::remove_file(&path));
-    }
-
-    #[test]
     fn an_older_database_loses_the_tables_nothing_uses_now() {
         // Setup
         let path = std::env::temp_dir().join(format!("egregore-external-links-{}.db", std::process::id()));
@@ -197,62 +175,6 @@ mod tests {
             )
             .expect("count");
         assert_eq!(tables, 0);
-        drop(std::fs::remove_file(&path));
-    }
-
-    #[test]
-    fn a_database_from_before_thread_posted_events_accepts_them_and_keeps_counting() {
-        // Setup
-        let path = std::env::temp_dir().join(format!("egregore-thread-posted-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
-        let reply_seq = {
-            let store = DiviningStore::open(&path).expect("open");
-            let thread = sample_thread(&store, "general", "Bump ureq?");
-            let reply = NewReply {
-                id: None,
-                thread_id: thread.summary.id,
-                parent_message_id: None,
-                author_id: "operator".to_owned(),
-                author_role: AuthorRole::Operator,
-                body: "Yes".to_owned(),
-                created_at: 1_005,
-            };
-            let (_reply, seq) = store.add_reply(&reply).expect("reply");
-            let old = Connection::open(&path).expect("raw connection");
-            old.execute_batch(
-                "CREATE TABLE old_events (
-                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                     thread_id TEXT NOT NULL REFERENCES threads(id),
-                     event_kind TEXT NOT NULL CHECK(event_kind IN ('reply_posted', 'attachment_resolved')),
-                     message_id TEXT REFERENCES messages(id),
-                     attachment_id TEXT REFERENCES attachments(id),
-                     created_at INTEGER NOT NULL
-                 );
-                 INSERT INTO old_events SELECT * FROM thread_events WHERE event_kind != 'thread_posted';
-                 DROP TABLE thread_events;
-                 ALTER TABLE old_events RENAME TO thread_events;
-                 UPDATE sqlite_sequence SET seq = 7 WHERE name = 'thread_events';",
-            )
-            .expect("write the old table");
-            seq
-        };
-
-        // Execute
-        let reopened = DiviningStore::open(&path).expect("reopen");
-        let posted = sample_thread(&reopened, "general", "Rename the crate?");
-
-        // Assert
-        let events = reopened.events_since(Cursor::START, 0).expect("events");
-        let seqs: Vec<(u64, bool)> = events
-            .iter()
-            .map(|event| {
-                (
-                    event.seq.value(),
-                    matches!(&event.body, ThreadEventBody::ThreadPosted(t) if t.id == posted.summary.id),
-                )
-            })
-            .collect();
-        assert_eq!(seqs, [(reply_seq.value(), false), (8, true)]);
         drop(std::fs::remove_file(&path));
     }
 
@@ -974,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_from_connection_handles_missing_optional_columns_and_is_idempotent() {
+    fn migrating_a_connection_twice_copies_each_row_once() {
         // Setup
         let legacy = rusqlite::Connection::open_in_memory().expect("legacy");
         legacy
@@ -985,9 +907,11 @@ mod tests {
                     issue TEXT NOT NULL,
                     terminal TEXT NOT NULL,
                     question TEXT NOT NULL,
+                    why TEXT NOT NULL DEFAULT '',
                     options_json TEXT NOT NULL,
                     recommendation TEXT NOT NULL,
                     context TEXT NOT NULL,
+                    files_json TEXT NOT NULL DEFAULT '[]',
                     asked_at INTEGER NOT NULL,
                     answer TEXT,
                     answered_at INTEGER

@@ -5,12 +5,9 @@ use crate::ports::{CommitStatus, FailedTriageRun, OpenPullRequest, StatusVerdict
 /// Returns the tracked pull request `run` ran for, or `None` when it matches none of them.
 ///
 /// GitHub links a pull request only to `pull_request_review` runs. It gives `workflow_run` and `pull_request_target`
-/// runs the pull request's head. A run of the issue triage that older workflows carried matches no pull request.
+/// runs the pull request's head.
 #[must_use]
 pub fn run_pull_request<'a>(run: &FailedTriageRun, open_prs: &'a [OpenPullRequest]) -> Option<&'a OpenPullRequest> {
-    if !run.is_review_run() {
-        return None;
-    }
     let linked = run.pull_requests.first().and_then(|number| open_prs.iter().find(|pr| pr.number == *number));
     linked.or_else(|| open_prs.iter().find(|pr| pr.head_sha == run.head_sha))
 }
@@ -35,7 +32,7 @@ pub fn failed_review_runs<'a>(
     pr: &'a OpenPullRequest,
     runs: &'a [FailedTriageRun],
 ) -> impl Iterator<Item = &'a FailedTriageRun> {
-    runs.iter().filter(|run| run.is_review_run() && run.head_sha == pr.head_sha)
+    runs.iter().filter(|run| run.head_sha == pr.head_sha)
 }
 
 #[cfg(test)]
@@ -67,12 +64,11 @@ mod tests {
         }
     }
 
-    fn run(event: &str, head_sha: &str, pull_requests: Vec<u64>) -> FailedTriageRun {
+    fn run(head_sha: &str, pull_requests: Vec<u64>) -> FailedTriageRun {
         FailedTriageRun {
             id: 1,
             url: String::new(),
             head_sha: head_sha.to_owned(),
-            event: event.to_owned(),
             display_title: "Fix the parser".to_owned(),
             pull_requests,
             created_at_epoch_secs: RUN_CREATED,
@@ -91,7 +87,7 @@ mod tests {
     fn a_linked_pull_request_wins_over_a_pull_request_on_the_same_head() {
         let open = [pr(7, "sha-a"), pr(8, "sha-b")];
 
-        let found = run_pull_request(&run("pull_request_review", "sha-a", vec![8]), &open);
+        let found = run_pull_request(&run("sha-a", vec![8]), &open);
 
         assert_eq!(found.map(|pr| pr.number), Some(8));
     }
@@ -100,22 +96,15 @@ mod tests {
     fn a_run_without_a_link_belongs_to_the_pull_request_on_its_head() {
         let open = [pr(7, "sha-a"), pr(8, "sha-b")];
 
-        assert_eq!(run_pull_request(&run("workflow_run", "sha-b", Vec::new()), &open).map(|pr| pr.number), Some(8));
-        assert_eq!(run_pull_request(&run("workflow_run", "sha-c", vec![9]), &open).map(|pr| pr.number), None);
-    }
-
-    #[test]
-    fn an_issue_triage_run_from_an_older_workflow_matches_no_pull_request() {
-        let open = [pr(7, "sha-main")];
-
-        assert_eq!(run_pull_request(&run("issues", "sha-main", Vec::new()), &open), None);
+        assert_eq!(run_pull_request(&run("sha-b", Vec::new()), &open).map(|pr| pr.number), Some(8));
+        assert_eq!(run_pull_request(&run("sha-c", vec![9]), &open).map(|pr| pr.number), None);
     }
 
     #[test]
     fn a_verdict_counts_only_while_the_run_head_is_still_the_pull_request_head() {
         let moved = pr(7, "sha-new");
         let current = pr(8, "sha-old");
-        let failed = run("pull_request_review", "sha-old", Vec::new());
+        let failed = run("sha-old", Vec::new());
 
         assert_eq!(verdict_on_run_head(&failed, &moved), None);
         assert_eq!(verdict_on_run_head(&failed, &current), current.review_triage.as_ref());
@@ -123,8 +112,7 @@ mod tests {
 
     #[test]
     fn only_a_later_status_from_another_run_supersedes_a_review_run() {
-        let failed =
-            FailedTriageRun { url: "https://ci.example/runs/1".to_owned(), ..run("workflow_run", "sha-a", Vec::new()) };
+        let failed = FailedTriageRun { url: "https://ci.example/runs/1".to_owned(), ..run("sha-a", Vec::new()) };
 
         assert!(status_supersedes_run(&review_status("https://ci.example/runs/2", RUN_CREATED + 1), &failed));
         assert!(!status_supersedes_run(&review_status("https://ci.example/runs/2", RUN_CREATED), &failed));
@@ -132,12 +120,8 @@ mod tests {
     }
 
     #[test]
-    fn status_lists_only_review_triage_runs_on_the_current_head() {
-        let runs = [
-            run("workflow_run", "sha-a", Vec::new()),
-            run("issues", "sha-a", Vec::new()),
-            run("workflow_run", "sha-b", Vec::new()),
-        ];
+    fn status_lists_only_runs_on_the_current_head() {
+        let runs = [run("sha-a", Vec::new()), run("sha-b", Vec::new())];
 
         let open = pr(7, "sha-a");
 

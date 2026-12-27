@@ -105,7 +105,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS thread_search USING fts5(
 );
 ```
 
-The `thread_search_documents` view populates each row's `discussion` column from replies in `messages`, string values (not JSON keys) extracted via `json_tree` from `attachments.payload_json`, `note` and `choice` fields from `attachment_verdicts`, and the thread's tags. Version 4 adds the tags and indexes every thread again. Six triggers keep the index current: `thread_search_on_post`, `thread_search_on_reply`, `thread_search_on_attachment`, `thread_search_on_verdict`, `thread_search_on_tag`, and `thread_search_on_untag`.
+The `thread_search_documents` view populates each row's `discussion` column from replies in `messages`, string values (not JSON keys) extracted via `json_tree` from `attachments.payload_json`, `note` and `choice` fields from `attachment_verdicts`, and the thread's tags. Version 7 indexes every thread again, so that the index holds the tags. Six triggers keep the index current: `thread_search_on_post`, `thread_search_on_reply`, `thread_search_on_attachment`, `thread_search_on_verdict`, `thread_search_on_tag`, and `thread_search_on_untag`.
 
 `DiviningStore::search_threads` translates input through `egregore_fulltext::websearch` (`crates/foundation/fulltext`), which quotes every term so punctuation such as `issue-352` or `egregore.db` never causes an FTS5 syntax error:
 

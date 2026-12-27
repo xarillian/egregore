@@ -55,6 +55,7 @@ fn linear_server_with_states(
                 "priority": 2,
                 "createdAt": "2026-12-02T00:00:00Z",
                 "branchName": "ops-7-factory-work",
+                "history": { "nodes": [] },
                 "state": { "name": "Agent Queue" },
                 "labels": { "nodes": [] },
                 "inverseRelations": { "nodes": [] }

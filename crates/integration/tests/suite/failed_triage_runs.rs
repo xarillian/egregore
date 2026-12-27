@@ -1,5 +1,5 @@
 //! The daemon logs each failed review triage workflow run on a tracked pull request once, unless a later verdict
-//! superseded it. It ignores issue triage runs.
+//! superseded it.
 
 use crate::support;
 use std::path::Path;
@@ -221,7 +221,6 @@ fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
         ("GET", p)
             if p.contains("/pulls?state=closed")
-                || p.contains("/issues?state=closed")
                 || p.contains("/issues/comments?since=")
                 || p.contains("/pulls/comments?since=") =>
         {
@@ -271,21 +270,6 @@ fn a_failed_review_triage_run_after_a_passing_status_says_the_verdict_may_not_ha
             "PR 151 review triage run: failed ({FORGE_ERROR}, {}, though its status is success: May merge on its own) [app]",
             run_url(48_159_287_168)
         )]
-    );
-    Ok(())
-}
-
-#[test]
-fn a_failed_issue_triage_run_logs_no_line_even_on_a_pull_request_head() -> TestResult {
-    let factory = Factory::new("failed-issue-triage")?;
-    factory.list_runs(vec![run(48_159_287_001, "issues", PR_HEAD, "failure")]);
-
-    factory.pass()?;
-
-    assert_eq!(factory.run_lines()?, Vec::<String>::new());
-    assert!(
-        !factory.requested("/repos/acme/app/actions/runs/48159287001/jobs"),
-        "an issue triage run's log is not read"
     );
     Ok(())
 }

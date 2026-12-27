@@ -342,7 +342,6 @@ fn a_failed_triage_run_names_its_error_its_link_and_the_status_it_left() {
         id: 5,
         url: "https://ci.example/5".to_owned(),
         head_sha: "sha-151".to_owned(),
-        event: "workflow_run".to_owned(),
         display_title: String::new(),
         pull_requests: Vec::new(),
         created_at_epoch_secs: 1_700,

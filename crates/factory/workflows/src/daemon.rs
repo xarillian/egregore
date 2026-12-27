@@ -184,7 +184,7 @@ impl PassSummary {
         let paused = view.active_terminals().filter(|terminal| terminal.activity.usage_limit.is_some());
         let harnesses = paused.filter_map(|terminal| {
             let label = terminal.labels.get(HARNESS_LABEL).cloned();
-            label.or_else(|| is_aeon_terminal(terminal).then(|| aeon_harness(view.config, terminal)).flatten())
+            label.or_else(|| is_aeon_terminal(terminal).then(|| aeon_harness(terminal)).flatten())
         });
         for harness in harnesses.filter(|harness| view.is_harness_cooling(harness)) {
             self.note_rate_limited(&harness);

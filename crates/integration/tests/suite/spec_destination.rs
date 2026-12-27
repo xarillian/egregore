@@ -17,7 +17,6 @@ use egregore_factory_rules::ports::{
 use egregore_factory_workflows::spec::SpecDesk;
 
 const DESCRIPTION: &str = "# Description\n\nCount a text's characters.\n\n# Acceptance Criteria\n\n- AC1: it counts.";
-const LEGACY_SPEC_DESCRIPTION: &str = "# Description\n\nCount a text's characters.\n\n# Acceptance Criteria\n\n- AC1: it counts.\n\n<details><summary>Spec</summary>\n\n<!-- egregore:spec -->\n\nLegacy AC99 plan.\n\n<!-- /egregore:spec -->\n\n</details>\n";
 const DAY_ONE: u64 = 1_700_000_000; // 2023-11-14
 const DAY_TWO: u64 = DAY_ONE + 86_400;
 
@@ -189,22 +188,15 @@ fn an_approved_spec_takes_no_new_revision_and_a_denied_one_does() -> TestResult 
 }
 
 #[test]
-fn legacy_spec_in_issue_description_is_never_read_by_review_approve_and_stays_untouched() -> TestResult {
+fn an_issue_without_a_submitted_spec_cannot_be_approved() -> TestResult {
     // Setup
-    let desk = Desk::new(LEGACY_SPEC_DESCRIPTION)?;
+    let desk = Desk::new(DESCRIPTION)?;
 
-    // Execute / Assert: without a stored spec, review_approve refuses rather than reading the issue body.
-    let missing = desk
-        .with_desk(|d| Ok(d.review_approve(&desk.repo, &desk.issue, "aeon", DAY_ONE)))?
-        .expect_err("no stored spec");
+    // Execute
+    let missing =
+        desk.with_desk(|d| Ok(d.review_approve(&desk.repo, &desk.issue, "aeon", DAY_ONE)))?.expect_err("no spec");
+
+    // Assert
     assert!(missing.to_string().contains("has no submitted spec"), "{missing}");
-
-    // Saving and revising a spec leaves the legacy description block untouched.
-    desk.submit("1. Stored AC1 plan.", DAY_ONE)?;
-    let revised =
-        desk.with_desk(|d| Ok(d.review_revise(&desk.repo, &desk.issue, "1. Revised AC1 plan.", "aeon", DAY_TWO)?))?;
-    assert_eq!(revised.check.acceptance_criteria, ["AC1"], "legacy AC99 must be ignored");
-    assert_eq!(desk.issue_writes(), 0);
-    assert_eq!(desk.description(), LEGACY_SPEC_DESCRIPTION);
     Ok(())
 }

@@ -34,12 +34,6 @@ pub(super) struct Nodes<T> {
     pub(super) nodes: Vec<T>,
 }
 
-impl<T> Default for Nodes<T> {
-    fn default() -> Self {
-        Self { nodes: Vec::new() }
-    }
-}
-
 #[derive(Debug, Deserialize)]
 pub(super) struct NamedNode {
     pub(super) name: String,
@@ -145,7 +139,6 @@ pub(super) struct SuccessFlag {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RawIssueHistory {
-    #[serde(default)]
     pub(super) created_at: String,
     pub(super) from_state: Option<NamedNode>,
     pub(super) to_state: Option<NamedNode>,
@@ -191,7 +184,6 @@ pub(super) struct OpenLinearIssueNode {
     pub(super) state: NamedNode,
     pub(super) labels: Nodes<NamedNode>,
     pub(super) inverse_relations: Nodes<RawInverseRelation>,
-    #[serde(default)]
     pub(super) history: Nodes<RawIssueHistory>,
 }
 

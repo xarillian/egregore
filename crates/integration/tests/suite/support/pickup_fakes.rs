@@ -346,6 +346,7 @@ fn linear_node(issue: &FakeIssue) -> Value {
         "priority": linear_priority(issue),
         "createdAt": "2026-12-02T00:00:00Z",
         "branchName": format!("ops-{}", issue.number),
+        "history": { "nodes": [] },
         "state": { "name": linear_state(issue) },
         "labels": { "nodes": issue.labels.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() },
         "inverseRelations": { "nodes": [] }

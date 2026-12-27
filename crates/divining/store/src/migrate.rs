@@ -57,27 +57,18 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     Ok(count > 0)
 }
 
-fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).db()?;
-    let names = stmt.query_map([], |r| r.get::<_, String>(1)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
-    Ok(names.iter().any(|n| n == column))
-}
-
 fn sanitize_segment(raw: &str) -> String {
     raw.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') { ch } else { '-' }).collect()
 }
 
 fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut MigrationReport) -> Result<()> {
-    let has_why = table_has_column(legacy, "decisions", "why")?;
-    let has_files = table_has_column(legacy, "decisions", "files_json")?;
-    let why_col = if has_why { "why" } else { "''" };
-    let files_col = if has_files { "files_json" } else { "'[]'" };
-    let sql = format!(
-        "SELECT id, repo, issue, terminal, question, {why_col}, options_json, recommendation, context, {files_col},
-                asked_at, answer, answered_at
-         FROM decisions ORDER BY id ASC"
-    );
-    let mut stmt = legacy.prepare(&sql).db()?;
+    let mut stmt = legacy
+        .prepare(
+            "SELECT id, repo, issue, terminal, question, why, options_json, recommendation, context, files_json,
+                    asked_at, answer, answered_at
+             FROM decisions ORDER BY id ASC",
+        )
+        .db()?;
     let rows = stmt
         .query_map([], |r| {
             Ok((

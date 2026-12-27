@@ -88,7 +88,7 @@ fn every_page_of_open_issues_is_listed_and_a_canceled_blocker_no_longer_blocks()
             "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
             "nodes": [{
                 "identifier": key, "title": "Work", "priority": 2, "createdAt": "2026-12-02T00:00:00Z",
-                "branchName": "work", "state": { "name": LinearStates::default().ready }, "labels": { "nodes": [] },
+                "branchName": "work", "history": { "nodes": [] }, "state": { "name": LinearStates::default().ready }, "labels": { "nodes": [] },
                 "inverseRelations": { "nodes": [
                     blocker("OPS-7", "canceled"), blocker("OPS-8", "completed"), blocker("OPS-9", "started")
                 ] }

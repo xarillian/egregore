@@ -188,55 +188,7 @@ FROM attachments a
 JOIN threads t ON t.id = a.thread_id
 LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
 WHERE a.kind = 'file_request' AND v.attachment_id IS NULL AND t.status = 'open';
--- File requests posted before tags existed wait on the operator too.
-INSERT OR IGNORE INTO thread_tags (thread_id, tag, set_by)
-SELECT DISTINCT thread_id, 'approval', 'board' FROM attachments WHERE kind = 'file_request';
 ";
-
-/// Renames the role the person running egregore held, `maintainer`, to `operator` in rows written before the rename.
-/// The `divining` version 2 row marks it done.
-fn rename_maintainer_role(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "BEGIN IMMEDIATE;
-         UPDATE threads SET author_role = 'operator' WHERE author_role = 'maintainer';
-         UPDATE messages SET author_role = 'operator' WHERE author_role = 'maintainer';
-         UPDATE attachment_verdicts SET actor_role = 'operator' WHERE actor_role = 'maintainer';
-         INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 2, 0);
-         COMMIT;",
-    )
-    .db()
-}
-
-/// Rebuilds `thread_events` in a database created before `thread_posted` events, because `SQLite` cannot alter a
-/// `CHECK` constraint. Seqs carry over, and the `AUTOINCREMENT` counter stays where it was.
-fn allow_thread_posted_events(conn: &Connection) -> Result<()> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
-    let table_sql: String = tx
-        .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'thread_events'", [], |r| r.get(0))
-        .db()?;
-    if !table_sql.contains("'thread_posted'") {
-        tx.execute_batch(
-            "CREATE TABLE thread_events_rebuilt (
-                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                 thread_id TEXT NOT NULL REFERENCES threads(id),
-                 event_kind TEXT NOT NULL CHECK(event_kind IN ('thread_posted', 'reply_posted', 'attachment_resolved')),
-                 message_id TEXT REFERENCES messages(id),
-                 attachment_id TEXT REFERENCES attachments(id),
-                 created_at INTEGER NOT NULL
-             );
-             INSERT INTO thread_events_rebuilt SELECT seq, thread_id, event_kind, message_id, attachment_id, created_at
-                 FROM thread_events;
-             UPDATE sqlite_sequence SET seq = (SELECT seq FROM sqlite_sequence WHERE name = 'thread_events')
-                 WHERE name = 'thread_events_rebuilt'
-                 AND EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'thread_events');
-             DROP TABLE thread_events;
-             ALTER TABLE thread_events_rebuilt RENAME TO thread_events;
-             INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 3, 0);",
-        )
-        .db()?;
-    }
-    tx.commit().db()
-}
 
 /// Drops `external_links`, which only the removed Discord bridge used.
 fn drop_external_links(conn: &Connection) -> Result<()> {
@@ -301,8 +253,6 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .db()?;
-    rename_maintainer_role(conn)?;
-    allow_thread_posted_events(conn)?;
     drop_external_links(conn)?;
     drop_attention_checkpoints(conn)?;
     move_spec_verdicts(conn)?;

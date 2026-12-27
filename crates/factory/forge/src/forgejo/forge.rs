@@ -139,7 +139,6 @@ impl CodeForge for ForgejoAdapter {
                     id: run.id,
                     url: run.html_url.unwrap_or_default(),
                     head_sha: run.commit_sha.unwrap_or_default(),
-                    event: run.event.unwrap_or_default(),
                     display_title: run.title.unwrap_or_default(),
                     pull_requests,
                     created_at_epoch_secs,

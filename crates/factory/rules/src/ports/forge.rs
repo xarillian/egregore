@@ -424,23 +424,12 @@ pub struct FailedTriageRun {
     pub id: u64,
     pub url: String,
     pub head_sha: String,
-    /// Event that started the run, such as `workflow_run` or `pull_request_review`.
-    pub event: String,
     /// Run title.
     pub display_title: String,
     /// Pull requests the forge links to the run. GitHub links them only to `pull_request_review` runs.
     pub pull_requests: Vec<u64>,
     /// When the forge created the run. A re-run attempt keeps the original creation time.
     pub created_at_epoch_secs: u64,
-}
-
-impl FailedTriageRun {
-    /// Returns whether the run carried review triage. Workflows generated before the daemon triaged issues itself also
-    /// ran issue triage, on `issues` events.
-    #[must_use]
-    pub fn is_review_run(&self) -> bool {
-        self.event != "issues"
-    }
 }
 
 /// Kind of forge comment. GitHub numbers each kind in its own ID space, so a comment's kind is part of its identity.

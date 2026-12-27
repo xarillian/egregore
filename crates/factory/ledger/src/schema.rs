@@ -4,17 +4,6 @@ use egregore_factory_rules::error::Result;
 
 use super::DbResult as _;
 
-/// Pure-RAM tables retired from SQLite in ledger schema v2.
-pub(crate) const RETIRED_RAM_TABLES: &[&str] = &[
-    "agent_activity",
-    "observed_prs",
-    "observed_watch",
-    "mirror_cursors",
-    "held_messages",
-    "harness_state",
-    "model_cooldowns",
-];
-
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -238,8 +227,7 @@ FROM legacy_runs;
 DROP TABLE legacy_runs;
 ";
 
-/// Runs the durable factory schema, adds columns introduced in earlier releases, applies v2 cleanup dropping
-/// pure-RAM tables moved into daemon memory, and adds the v3 state tables.
+/// Creates the durable factory schema and adds the v3 state tables.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
     conn.execute(
@@ -247,9 +235,6 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .db()?;
-    ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
-    ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
-    drop_retired_ram_tables(conn)?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 2, 0)",
         [],
@@ -272,20 +257,6 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     tx.execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 3, 0)", [])
         .db()?;
     tx.commit().db()
-}
-
-fn drop_retired_ram_tables(conn: &Connection) -> Result<()> {
-    for table in RETIRED_RAM_TABLES {
-        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), []).db()?;
-    }
-    Ok(())
-}
-
-fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<()> {
-    if !has_column(conn, table, column)? {
-        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), []).db()?;
-    }
-    Ok(())
 }
 
 fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {

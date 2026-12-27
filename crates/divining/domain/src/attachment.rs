@@ -121,26 +121,19 @@ pub enum AttachmentPayload {
         repo: String,
         issue: String,
         episode: u64,
-        #[serde(default)]
         spec_id: String,
-        #[serde(default)]
         revision: u32,
-        #[serde(default)]
         spec_path: String,
-        #[serde(default)]
         commit_sha: String,
     },
     Poll {
         question: String,
-        #[serde(default)]
         why_now: String,
         options: Vec<String>,
-        #[serde(default)]
         recommendation: String,
     },
     Note {
         text: String,
-        #[serde(default)]
         context: String,
     },
 }

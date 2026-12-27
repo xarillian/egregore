@@ -1,7 +1,6 @@
 //! Walking-skeleton integration tests verifying Step 6 subsystem boundaries:
 //! - Live `SwarmService` (`SwarmObserver`, `LogStream` replay + live push, `DaemonControl`) over UDS
 //! - Live `FactoryService` (`GraphViewer`) over UDS
-//! - `SqliteLedger` schema v2 drops all 7 retired pure-RAM tables
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +21,6 @@ use egregore_factory_graph::{
     DependencyGraph, GraphRegistry, rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects,
     spawn_factory_uds_server,
 };
-use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::InMemorySwarmState;
@@ -32,7 +30,6 @@ use egregore_swarm_server::{
     SwarmHandle, decode_log_record, rpc_is_harness_in_cooldown, rpc_polling_state, rpc_recent_logs,
     rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_swarm_uds_server,
 };
-use rusqlite::Connection;
 use tokio::task::LocalSet;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -182,48 +179,6 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     assert_eq!(projects, ["acme/app"]);
     assert_eq!(fetched, Some(graph_snap.clone()));
     assert_eq!(all_graphs, [graph_snap]);
-    drop(fs::remove_dir_all(&dir));
-}
-
-#[test]
-fn ledger_migration_v2_drops_all_seven_retired_ram_tables() {
-    // Setup
-    let dir = temp_dir("ledger-v2");
-    fs::create_dir_all(&dir).expect("dir");
-    let db = dir.join("egregore.db");
-    let retired = [
-        "agent_activity",
-        "observed_prs",
-        "observed_watch",
-        "mirror_cursors",
-        "held_messages",
-        "harness_state",
-        "model_cooldowns",
-    ];
-    {
-        let conn = Connection::open(&db).expect("open");
-        for table in retired {
-            conn.execute_batch(&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY);")).expect("create");
-        }
-    }
-
-    // Execute
-    let _ledger = SqliteLedger::open(&db).expect("migrate");
-    let conn = Connection::open(&db).expect("reopen");
-    let tables: BTreeSet<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .expect("stmt")
-        .query_map([], |r| r.get::<_, String>(0))
-        .expect("rows")
-        .map(|r| r.expect("name"))
-        .collect();
-
-    // Assert
-    for table in retired {
-        assert!(!tables.contains(table), "expected {table} to be dropped");
-    }
-    assert!(tables.contains("runs"));
-    assert!(tables.contains("daemon_state"));
     drop(fs::remove_dir_all(&dir));
 }
 

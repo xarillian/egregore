@@ -66,7 +66,7 @@ pub(crate) fn cool_down_limited_aeon(
     let applied = deps.ledger.applied_effects(EffectKind::UsageLimit, &subject);
     let applied = deps.check(None, "read aeon usage limit", applied)?;
     let recorded: Vec<_> = applied.iter().filter_map(|effect| RecordedPause::parse(&effect.event)).collect();
-    let Some(pause) = AeonPause::paused(config, terminal, &recorded, now_epoch_secs) else {
+    let Some(pause) = AeonPause::paused(terminal, &recorded, now_epoch_secs) else {
         return Ok(());
     };
     let key = pause.key();

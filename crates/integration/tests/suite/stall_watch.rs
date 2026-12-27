@@ -746,7 +746,7 @@ fn an_aeon_at_its_usage_limit_cools_its_harness_down_once_logged_and_is_left_alo
 }
 
 #[test]
-fn a_restarted_daemon_cools_an_unlabelled_aeons_harness_again_without_shortening_a_longer_cooldown() {
+fn a_restarted_daemon_cools_an_aeons_harness_again_without_shortening_a_longer_cooldown() {
     // Setup
     let factory = Factory::new("aeon-limit-restart", "default_branch = \"main\"\n").expect("factory");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -754,7 +754,7 @@ fn a_restarted_daemon_cools_an_unlabelled_aeons_harness_again_without_shortening
         (InMemorySwarmState::new(), InMemorySwarmState::new(), InMemorySwarmState::new());
     let reset = T0 + 10_000;
     cooling_longer.set_harness_cooldown("claude", reset + 1).expect("longer cooldown");
-    let labels = serde_json::json!({ "egregore.role": "aeon", "egregore.model": "fable" });
+    let labels = serde_json::json!({ "egregore.role": "aeon", "egregore.aeon-harness": "claude" });
     factory.show_resting_aeon(&labels, PAUSED_SCREEN).expect("aeon");
 
     // Execute

@@ -284,8 +284,6 @@ pub(super) struct ForgejoActionRun {
     #[serde(default)]
     pub(super) title: Option<String>,
     #[serde(default)]
-    pub(super) event: Option<String>,
-    #[serde(default)]
     pub(super) commit_sha: Option<String>,
     pub(super) status: String,
     #[serde(default)]
