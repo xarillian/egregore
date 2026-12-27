@@ -2328,6 +2328,9 @@ mod tests {
         let (refused, _) = run("", r#"{"error":{"message":"no machine box"}}"#, None);
         let (unknown, _) = run("", r#"{"error":{}}"#, None);
         let (garbled, _) = run("oops", " it broke ", None);
+        std::fs::write(home.join("out"), r#"{"code":0,"stdout":"aGVsbG8=","stderr":""}"#).unwrap();
+        std::fs::write(home.join("err"), "").unwrap();
+        let file = read_remote("box", "/srv/app/notes.txt");
 
         // Assert
         assert_eq!(answer, Ok((3, vec![0, 255, 10], b"no".to_vec())));
@@ -2344,6 +2347,7 @@ mod tests {
         assert_eq!(refused, Err("no machine box".into()));
         assert_eq!(unknown, Err("hc exec failed".into()));
         assert_eq!(garbled, Err("hc exec: it broke".into()));
+        assert_eq!(file, Ok(Some("hello".into())));
     }
 
     #[cfg(unix)]
@@ -2839,6 +2843,14 @@ mod tests {
             assert!(seed().is_err());
             assert!(!path.exists());
         }
+
+        let store = r#"{"panels":"{}"}"#;
+        let largest_file = store.to_owned() + &" ".repeat(8 * 1024 * 1024 - store.len());
+        std::fs::write(&source, &largest_file).unwrap();
+        seed().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&source, largest_file + " ").unwrap();
+        assert!(seed().is_err());
 
         let at_limit = json!({"panels": "x".repeat(1024 * 1024 - 2)});
         std::fs::write(source, at_limit.to_string()).unwrap();

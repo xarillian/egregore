@@ -1103,6 +1103,12 @@ mod tests {
         assert_eq!(snap(600.0, 5.0, 1200.0, 800.0), (Edge::Top, Align::Center));
         assert_eq!(snap(1000.0, 790.0, 1200.0, 800.0), (Edge::Bottom, Align::End));
         assert_eq!(snap(-50.0, 900.0, 1200.0, 800.0).1, Align::End);
+        // A third belongs to the middle at both of its ends.
+        for (along, align) in
+            [(299.0, Align::Start), (300.0, Align::Center), (600.0, Align::Center), (601.0, Align::End)]
+        {
+            assert_eq!(snap(along, 0.0, 900.0, 900.0), (Edge::Top, align), "{along}");
+        }
     }
 
     #[test]
