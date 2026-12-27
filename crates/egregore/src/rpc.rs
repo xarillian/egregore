@@ -20,10 +20,12 @@ pub(crate) fn agent_socket() -> Option<PathBuf> {
 ///
 /// # Errors
 ///
-/// Returns the connection's error, the error `op` returns, or [`Error::Config`] if the runtime cannot start.
+/// Returns [`Error::Config`] when no daemon answers at `socket` or the runtime cannot start, and the error `op` returns.
 pub(crate) fn call<C: FromClientHook, T>(socket: &Path, op: impl AsyncFnOnce(C) -> Result<T>) -> Result<T> {
     block_on_local(async {
-        let (service, connection) = connect_uds::<C>(socket).await?;
+        let (service, connection) = connect_uds::<C>(socket)
+            .await
+            .map_err(|err| Error::Config(format!("no daemon answers at {}: {err}", socket.display())))?;
         disconnect_after(connection, op(service).await).await
     })?
 }

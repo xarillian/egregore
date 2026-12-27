@@ -7,7 +7,7 @@ description: Use when creating or editing a PR.
 
 ## First steps
 
-Before opening a pull request (or a merge request on GitLab), run the project's verification command (for example `cargo xtask check`) until every check passes. For changes with concurrency or timing sensitivity, run the test suite multiple times to catch flakes and run relevant benchmarks after tests pass. Fix regressions in tests, lints, and hooks, and note any benchmark regressions in the pull request description. Run a comment sweep to ensure comments follow `AGENTS.md`, `humanize`, and `humanize-technical`. Then, run a sweep to ensure the code also follows these standards. Finally, run mutation testing on the diff to ensure that tests fail when the code is changed.
+Before opening a pull request (or a merge request on GitLab), run `egregore verify` until every check passes. It runs the project's `verify_cmd` and records the pass, so the `stop` hook does not repeat it. For changes with concurrency or timing sensitivity, run the test suite multiple times to catch flakes and run relevant benchmarks after tests pass. Fix regressions in tests, lints, and hooks, and note any benchmark regressions in the pull request description. Run a comment sweep to ensure comments follow `AGENTS.md`, `humanize`, and `humanize-technical`. Then, run a sweep to ensure the code also follows these standards. Finally, run mutation testing on the diff to ensure that tests fail when the code is changed.
 
 ## Authoring
 
