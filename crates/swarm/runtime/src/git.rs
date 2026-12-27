@@ -150,7 +150,8 @@ const AUTHORED: [&str; 5] = [
 
 fn split_generated(repo_path: &Path, attr_source: &str, revisions: &[&str]) -> Result<ChangeDiff> {
     let attr_source = format!("--attr-source={attr_source}");
-    let diff = [attr_source.as_str(), "diff"];
+    // Git's index preload threads crash when a pathspec reads attributes from a commit.
+    let diff = ["-c", "core.preloadIndex=false", attr_source.as_str(), "diff"];
     let authored = run_git(repo_path, &[diff.as_slice(), revisions, &["--"], &AUTHORED].concat())?;
     let names =
         run_git(repo_path, &[diff.as_slice(), &["-z", "--name-only"], revisions, &["--"], &GENERATED].concat())?;
