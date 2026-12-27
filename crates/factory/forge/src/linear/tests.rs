@@ -1,7 +1,7 @@
 use egregore_factory_rules::config::LinearStates;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
-use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker as _};
+use egregore_factory_rules::ports::{FinishedIssues, IssueDraft, IssueId, IssueTracker as _};
 use egregore_factory_rules::triage::issue_rules::IssueType;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use serde_json::{Value, json};
@@ -126,7 +126,9 @@ fn a_new_issue_carries_its_labels_and_type_and_a_missing_label_is_created() {
             ] } }] } })
         } else if request.body.contains("issueLabels(filter") {
             let known = variables(request)["name"] == "Bug";
-            let nodes = if known { json!([{ "id": "label-bug", "team": null }]) } else { json!([]) };
+            let elsewhere = json!({ "id": "label-elsewhere", "team": { "id": "team-other" } });
+            let own = json!({ "id": "label-bug", "team": { "id": "team-ops" } });
+            let nodes = if known { json!([elsewhere, own]) } else { json!([elsewhere]) };
             json!({ "issueLabels": { "nodes": nodes } })
         } else if request.body.contains("issueLabelCreate") {
             json!({ "issueLabelCreate": { "success": true, "issueLabel": { "id": "label-new" } } })
@@ -153,4 +155,31 @@ fn a_new_issue_carries_its_labels_and_type_and_a_missing_label_is_created() {
         |name: &str| variables(server.requests().iter().find(|request| request.body.contains(name)).expect(name));
     assert_eq!(sent("issueCreate")["labelIds"], json!(["label-bug", "label-new"]));
     assert_eq!(sent("issueLabelCreate")["input"]["name"], "snag:repair");
+}
+
+#[test]
+fn every_page_of_issues_is_graphed() {
+    // Setup
+    let page = |key: &str, next: Option<&str>| {
+        json!({ "data": { "issues": {
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+            "nodes": [{
+                "identifier": key, "title": "Work", "url": "https://linear.example/1",
+                "state": { "name": "Todo", "type": "unstarted" }, "project": null, "team": { "key": "OPS" },
+                "inverseRelations": { "nodes": [] }
+            }]
+        } } })
+        .to_string()
+    };
+    let server = MockHttpServer::with_handler(move |request| {
+        let next_page = variables(request)["after"] == "cursor-1";
+        MockResponse::json(200, if next_page { page("OPS-2", None) } else { page("OPS-1", Some("cursor-1")) })
+    })
+    .expect("linear");
+
+    // Execute
+    let graphed = adapter(&server).list_blocking_relations(FinishedIssues::Blocking).expect("issues");
+
+    // Assert
+    assert_eq!(graphed.into_iter().map(|issue| issue.key).collect::<Vec<_>>(), ["OPS-1", "OPS-2"]);
 }

@@ -1,10 +1,21 @@
 //! Unit tests for the Forgejo adapter's payload mappings.
 
-use egregore_factory_rules::ports::{CommentTarget, Mergeability};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use super::ForgejoAdapter;
+use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::daemon::Stage;
+use egregore_factory_rules::error::Result;
+use egregore_factory_rules::labels::Priority;
+use egregore_factory_rules::ports::{
+    CommentTarget, IssueDraft, IssueId, IssueTracker as _, Mergeability, RepoId, StageStore,
+};
+use egregore_factory_rules::triage::issue_rules::IssueType;
+use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
+
 use super::forge::{mergeability, rule_id};
 use super::types::{ForgejoIssue, ForgejoReview};
+use super::{ForgejoAdapter, StagedForgejoTracker};
 
 fn adapter() -> ForgejoAdapter {
     ForgejoAdapter::new(
@@ -216,7 +227,6 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         PullRequestOrigin, RequiredCheck, WatchedTargets,
     };
     use egregore_factory_rules::triage::review_rules::CheckConclusion;
-    use egregore_test_support::http::{MockHttpServer, MockResponse};
 
     let server = MockHttpServer::with_handler(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/user") => MockResponse::json(200, r#"{"login":"bot-user"}"#),
@@ -533,4 +543,61 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert_eq!(secrets, Some(vec!["TOKEN_A".to_owned()]));
     assert!(auto_merge_err.is_err());
     assert_eq!(labels[0].color, "00ff00");
+    let created_label = |request: &RecordedRequest| request.method == "POST" && request.path.ends_with("/app/labels");
+    assert!(server.requests().iter().any(created_label));
+}
+
+/// Accepts every stage and remembers none.
+struct ForgetfulStages;
+
+impl StageStore for ForgetfulStages {
+    fn stages(&self, _: &RepoId, _: TrackerKind) -> Result<BTreeMap<IssueId, Stage>> {
+        Ok(BTreeMap::new())
+    }
+
+    fn set_stage(&self, _: &RepoId, _: &IssueId, _: Stage) -> Result<()> {
+        Ok(())
+    }
+
+    fn clear_stage(&self, _: &RepoId, _: &IssueId) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_new_issue_carries_its_labels_priority_and_type_and_a_missing_label_is_created() {
+    // Setup
+    let server = MockHttpServer::with_handler(|request| match (request.method.as_str(), request.path.as_str()) {
+        ("GET", _) => MockResponse::json(200, r#"[{"id":1,"name":"snag:repair"},{"id":2,"name":"p1"}]"#),
+        ("POST", "/api/v1/repos/acme/app/labels") => MockResponse::json(201, r#"{"id":3,"name":"Bug"}"#),
+        _ => MockResponse::json(201, r#"{"number":8}"#),
+    })
+    .expect("forgejo");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter = ForgejoAdapter::new(repo, format!("{}/api/v1", server.base_url()), "token");
+    let tracker = StagedForgejoTracker::new(adapter, Arc::new(ForgetfulStages));
+    let draft = IssueDraft {
+        title: "Broken".to_owned(),
+        body: "It is.".to_owned(),
+        priority: Priority::P1,
+        issue_type: Some(IssueType::Bug),
+        labels: vec!["snag:repair".to_owned()],
+        ready_for_triage: true,
+    };
+
+    // Execute
+    let created = tracker.create_issue(&draft).expect("create");
+
+    // Assert
+    let sent = |path: &str| -> serde_json::Value {
+        let requests = server.requests();
+        let posted = requests.iter().find(|request| request.method == "POST" && request.path == path).expect(path);
+        serde_json::from_str(&posted.body).expect("body")
+    };
+    assert_eq!(created, IssueId::Forgejo(8));
+    assert_eq!(sent("/api/v1/repos/acme/app/labels")["name"], "Bug");
+    let mut labels: Vec<u64> =
+        serde_json::from_value(sent("/api/v1/repos/acme/app/issues")["labels"].clone()).expect("ids");
+    labels.sort_unstable();
+    assert_eq!(labels, [1, 2, 3]);
 }
