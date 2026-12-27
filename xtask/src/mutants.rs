@@ -36,6 +36,14 @@ impl Workspace {
         if subsystem.eq_ignore_ascii_case("ui") { Self::Ui } else { Self::Egregore }
     }
 
+    /// Returns the workspace's key in the policy's `[pr_max_mutants]`.
+    const fn policy_key(self) -> &'static str {
+        match self {
+            Self::Egregore => "egregore",
+            Self::Ui => "ui",
+        }
+    }
+
     const fn manifest(self) -> &'static str {
         match self {
             Self::Egregore => "Cargo.toml",
@@ -85,7 +93,7 @@ pub(crate) fn run_diff(
 ) -> Result<()> {
     let diff = DiffFile::write(&diff_against(runner, workspace, base)?)?;
     let count = count_mutants(runner, workspace, &diff)?;
-    let planned = scorer("plan-pr").args(["--mutant-count", &count.to_string()]);
+    let planned = scorer("plan-pr").args(["--workspace", workspace.policy_key(), "--mutant-count", &count.to_string()]);
     let Some(plan) = Plan::parse(&read(runner, &planned)?)? else {
         return record(NOTHING_TO_MUTATE, summary, stdout);
     };
@@ -301,7 +309,7 @@ mod tests {
         let [merge_base, diff, _, plan, run, score] = lines.as_slice() else { panic!("six commands, got {lines:?}") };
         assert_eq!(merge_base, "git merge-base origin/main HEAD");
         assert_eq!(diff, "git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ abc123 -- . :(exclude)ui");
-        assert_eq!(plan, &format!("{PLAN} --policy .cargo/mutants-policy.toml --mutant-count 2"));
+        assert_eq!(plan, &format!("{PLAN} --policy .cargo/mutants-policy.toml --workspace egregore --mutant-count 2"));
         assert!(run.starts_with(&format!("{RUN} --in-diff ")) && !run.contains("--shard"), "{run}");
         assert_eq!(
             score,
@@ -412,8 +420,9 @@ mod tests {
         // Assert
         assert_eq!(outcome, Ok(()));
         let lines = runner.lines();
-        let [_, diff, _, _, run, score] = lines.as_slice() else { panic!("six commands, got {lines:?}") };
+        let [_, diff, _, plan, run, score] = lines.as_slice() else { panic!("six commands, got {lines:?}") };
         assert!(diff.ends_with(" abc123 --relative=ui"), "{diff}");
+        assert!(plan.ends_with(" --workspace ui --mutant-count 2"), "{plan}");
         assert!(run.starts_with("cargo-mutants mutants --dir ui --output ui --jobs 2 "), "{run}");
         assert!(score.contains(" --results-dir ui/mutants.out "), "{score}");
     }

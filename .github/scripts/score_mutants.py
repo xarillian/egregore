@@ -23,7 +23,7 @@ RESULTS_NAME = re.compile(r"mutants-subsystem-(?P<subsystem>.+?)(-shard-(?P<shar
 class Policy:
     baseline_floor: float
     pr_min_viable: int
-    pr_max_mutants: int
+    pr_max_mutants: dict[str, int]
     subsystems: dict[str, tuple[str, ...]]
     excluded_packages: frozenset[str]
     packages: dict[str, float]
@@ -77,7 +77,7 @@ def load_policy(path: pathlib.Path) -> Policy:
     return Policy(
         baseline_floor=float(defaults["baseline_floor"]),
         pr_min_viable=int(defaults["pr_min_viable"]),
-        pr_max_mutants=int(defaults["pr_max_mutants"]),
+        pr_max_mutants={name: int(most) for name, most in raw["pr_max_mutants"].items()},
         subsystems={name: tuple(dirs) for name, dirs in raw.get("subsystems", {}).items()},
         excluded_packages=frozenset(defaults.get("excluded_packages", [])),
         packages=packages,
@@ -112,7 +112,7 @@ def subsystem_package_args(policy: Policy, subsystem: str, metadata: dict[str, o
     return [item for package in packages for item in ("-p", package)]
 
 
-def plan_pr_run(policy: Policy, mutant_count: int) -> dict[str, object]:
+def plan_pr_run(policy: Policy, workspace: str, mutant_count: int) -> dict[str, object]:
     if mutant_count <= 0:
         return {
             "run": False,
@@ -120,17 +120,18 @@ def plan_pr_run(policy: Policy, mutant_count: int) -> dict[str, object]:
             "shard_arg": "",
             "capped_warning": "",
         }
-    if mutant_count <= policy.pr_max_mutants:
+    max_mutants = policy.pr_max_mutants[workspace]
+    if mutant_count <= max_mutants:
         return {
             "run": True,
             "mutant_count": mutant_count,
             "shard_arg": "",
             "capped_warning": "",
         }
-    divisor = math.ceil(mutant_count / policy.pr_max_mutants)
+    divisor = math.ceil(mutant_count / max_mutants)
     capped_warning = (
         f"Diff matched {mutant_count} mutants, exceeding the single-runner budget "
-        f"({policy.pr_max_mutants}); sampling shard 0/{divisor}."
+        f"({max_mutants}); sampling shard 0/{divisor}."
     )
     return {
         "run": True,
@@ -384,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
 
     plan_cmd = subparsers.add_parser("plan-pr", help="Plan a single-runner PR diff run.")
     plan_cmd.add_argument("--policy", type=pathlib.Path, required=True)
+    plan_cmd.add_argument("--workspace", required=True)
     plan_cmd.add_argument("--mutant-count", type=int, required=True)
     plan_cmd.add_argument("--github-output", type=pathlib.Path)
 
@@ -403,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     policy = load_policy(args.policy)
 
     if args.command == "plan-pr":
-        plan = plan_pr_run(policy, args.mutant_count)
+        plan = plan_pr_run(policy, args.workspace, args.mutant_count)
         if args.github_output:
             write_github_output(args.github_output, plan)
         print(json.dumps(plan))

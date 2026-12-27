@@ -4,13 +4,18 @@
 [defaults]
 baseline_floor = 80
 pr_min_viable = 10
-pr_max_mutants = 500
 
 excluded_packages = [
     "egregore-contracts-gen",
     "egregore-integration",
     "egregore-test-support",
 ]
+
+# The most mutants a pull request runs in each Cargo workspace, which must finish within the timeout of
+# mutants-pr.yml. A larger diff is sampled. A mutant of `ui/` takes over a minute to build and test.
+[pr_max_mutants]
+egregore = 500
+ui = 150
 
 # The directories that hold each subsystem's crates.
 [subsystems]

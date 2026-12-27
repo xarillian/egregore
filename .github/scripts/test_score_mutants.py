@@ -37,9 +37,9 @@ class ScoreMutantsTests(unittest.TestCase):
 
     def test_plan_pr_skips_zero_runs_normal_uncapped_and_samples_huge_diffs(self) -> None:
         # Setup / Execute
-        zero = sm.plan_pr_run(self.policy, 0)
-        normal = sm.plan_pr_run(self.policy, 120)
-        huge = sm.plan_pr_run(self.policy, 1200)
+        zero = sm.plan_pr_run(self.policy, "egregore", 0)
+        normal = sm.plan_pr_run(self.policy, "egregore", 120)
+        huge = sm.plan_pr_run(self.policy, "egregore", 1200)
 
         # Assert
         self.assertFalse(zero["run"])
@@ -50,6 +50,16 @@ class ScoreMutantsTests(unittest.TestCase):
         self.assertTrue(huge["run"])
         self.assertEqual(huge["shard_arg"], "0/3")
         self.assertIn("sampling shard 0/3", str(huge["capped_warning"]))
+
+    def test_plan_pr_samples_a_diff_by_the_budget_of_its_workspace(self) -> None:
+        # Setup
+        policy = dataclasses.replace(self.policy, pr_max_mutants={"egregore": 500, "ui": 150})
+
+        # Execute
+        shards = [sm.plan_pr_run(policy, workspace, 400)["shard_arg"] for workspace in ("egregore", "ui")]
+
+        # Assert
+        self.assertEqual(shards, ["", "0/3"])
 
     def test_packages_for_subsystem_excludes_non_production_crates(self) -> None:
         # Setup
