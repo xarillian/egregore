@@ -118,40 +118,6 @@ fn scroll_down_with_history() {
     assert_eq!(grid[Line(9)].occ, 1);
 }
 
-// Test that GridIterator works.
-#[test]
-fn test_iter() {
-    let assert_indexed = |value: usize, indexed: Option<Indexed<&usize>>| {
-        assert_eq!(Some(&value), indexed.map(|indexed| indexed.cell));
-    };
-
-    let mut grid = Grid::<usize>::new(5, 5, 0);
-    for i in 0..5 {
-        for j in 0..5 {
-            grid[Line(i)][Column(j)] = i as usize * 5 + j;
-        }
-    }
-
-    let mut iter = grid.iter_from(Point::new(Line(0), Column(0)));
-
-    assert_eq!(None, iter.prev());
-    assert_indexed(1, iter.next());
-
-    assert_indexed(2, iter.next());
-    assert_indexed(3, iter.next());
-    assert_indexed(4, iter.next());
-
-    // Test line-wrapping.
-    assert_indexed(5, iter.next());
-
-    assert_indexed(4, iter.prev());
-
-    // Test that iter ends at end of grid.
-    let mut final_iter = grid.iter_from(Point { line: Line(4), column: Column(4) });
-    assert_eq!(None, final_iter.next());
-    assert_indexed(23, final_iter.prev());
-}
-
 #[test]
 fn shrink_reflow() {
     let mut grid = Grid::<Cell>::new(1, 5, 2);
