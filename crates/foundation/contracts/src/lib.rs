@@ -4,6 +4,7 @@
 //! resolution, cross-subsystem log/graph/swarm/git contracts, and typed wrappers over generated Cap'n
 //! Proto schemas.
 
+pub mod ansi;
 pub mod declared_env;
 pub mod email;
 pub mod error;
@@ -21,6 +22,7 @@ pub mod sigil;
 pub mod spec_review;
 pub mod swarm;
 pub mod time;
+pub mod url;
 pub mod usage_limit;
 pub mod wire;
 pub mod xdg;

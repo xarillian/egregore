@@ -70,7 +70,7 @@ fn issue_tracker() -> io::Result<MockServer> {
     })
 }
 
-fn review(repo: &TempRepo, model: &FixedModel, head_ref: &str, description: &str) -> Result<ReviewVerdict> {
+fn review(repo: &TempRepo, model: &dyn ClassifierBackend, head_ref: &str, description: &str) -> Result<ReviewVerdict> {
     let tracker_server = issue_tracker()?;
     let connect = || -> Result<Box<dyn IssueTracker>> {
         Ok(Box::new(GitHubAdapter::with_urls(
@@ -85,7 +85,7 @@ fn review(repo: &TempRepo, model: &FixedModel, head_ref: &str, description: &str
 
 fn review_with(
     repo: &TempRepo,
-    model: &FixedModel,
+    model: &dyn ClassifierBackend,
     tracker: &TrackerConnector<'_>,
     head_ref: &str,
     description: &str,
@@ -199,26 +199,8 @@ impl ClassifierBackend for TinyContextModel {
 #[test]
 fn change_too_large_for_the_model_is_held_for_the_maintainer_naming_its_size() {
     let repo = repo_with_change("review-wt-too-large").expect("repo");
-    let tracker_server = issue_tracker().expect("tracker");
-    let connect = || -> Result<Box<dyn IssueTracker>> {
-        Ok(Box::new(GitHubAdapter::with_urls(
-            RepoId::parse("xarillian/egregore")?,
-            &tracker_server.base_url,
-            format!("{}/graphql", tracker_server.base_url),
-            "tok",
-        )))
-    };
-    let deps = WorkingTreeDeps {
-        tracker: &connect,
-        classifier: Some(&TinyContextModel),
-        git: &LocalGit::default(),
-        rules: &LocalRuleRunner,
-    };
-    let config = ProjectConfig::load_from_repo(&repo.path).expect("config");
-    let review =
-        WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref: BRANCH, description: "" };
 
-    let verdict = review_working_tree(&deps, &config, &review).expect("a size hold is a verdict");
+    let verdict = review(&repo, &TinyContextModel, BRANCH, "").expect("a size hold is a verdict");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
     assert_eq!(

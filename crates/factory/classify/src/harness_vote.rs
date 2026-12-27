@@ -185,8 +185,9 @@ fn parse_answers_from_output(stdout: &str) -> Result<BTreeMap<String, String>> {
 }
 
 fn extract_answers_from_text(text: &str) -> Result<BTreeMap<String, String>> {
-    for candidate in balanced_json_objects(text) {
-        if let Ok(direct) = serde_json::from_str::<DirectAnswersEnvelope>(candidate) {
+    for (_, rest) in text.match_indices('{').filter_map(|(open, _)| text.split_at_checked(open)) {
+        // Read one value from each brace, because prose can follow the object.
+        if let Ok(direct) = DirectAnswersEnvelope::deserialize(&mut serde_json::Deserializer::from_str(rest)) {
             return Ok(direct.answers);
         }
     }
@@ -194,49 +195,6 @@ fn extract_answers_from_text(text: &str) -> Result<BTreeMap<String, String>> {
         "could not parse `{{\"answers\": ...}}` JSON from harness output: {}",
         text.chars().take(200).collect::<String>()
     )))
-}
-
-fn balanced_json_objects(text: &str) -> Vec<&str> {
-    let mut slices = Vec::new();
-    let mut start: Option<usize> = None;
-    let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-
-    for (idx, ch) in text.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-
-        match ch {
-            '"' if start.is_some() => in_string = true,
-            '{' => {
-                if depth == 0 {
-                    start = Some(idx);
-                }
-                depth += 1;
-            }
-            '}' if depth > 0 => {
-                depth -= 1;
-                if depth == 0
-                    && let Some(open_idx) = start.take()
-                    && let Some(slice) = text.get(open_idx..=idx)
-                {
-                    slices.push(slice);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    slices
 }
 
 fn usize_to_f64(value: usize) -> Result<f64> {

@@ -17,12 +17,12 @@ mod tools;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ring::digest;
 use serde_json::{Map, Value};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::files::unique_name;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::environment::{
     COMMANDS, CONTEXT_FILES, DeclaredPath, EnvironmentSpec, McpServer, PathKind, Subagents, existing_manifest_path,
@@ -117,7 +117,7 @@ pub fn prepare(
     let contents = Contents::read(spec, machine, extra_context)?;
     let hooks = EgregoreHooks::installed(&spec.hook_events)?;
     let root = environment_root(machine, spec, harness);
-    let staging = root.join(format!(".staging-{}", unique_suffix()));
+    let staging = root.join(format!(".staging-{}", unique_name()));
     fs::create_dir_all(&staging)?;
     let written = match harness {
         HarnessKind::Claude => claude::write(&staging, &contents, machine, &hooks),
@@ -429,13 +429,8 @@ fn feed(context: &mut digest::Context, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Returns a suffix no other build in this or another process is using.
-fn unique_suffix() -> String {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
-}
-
-fn remove_if_present(path: &Path) -> Result<()> {
+/// Removes the file, link, or directory at `path`, if one is there.
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(fs::remove_dir_all(path)?),
         Ok(_) => Ok(fs::remove_file(path)?),

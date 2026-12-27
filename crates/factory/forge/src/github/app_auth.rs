@@ -20,7 +20,6 @@ use egregore_factory_rules::error::{Error, Result};
 
 use crate::http::TransportResult as _;
 
-const DEFAULT_API_BASE: &str = "https://api.github.com";
 const CACHE_FILENAME: &str = "github-app-token.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Refreshes the cached installation token once fewer than five minutes remain before expiry.
@@ -112,7 +111,7 @@ impl GitHubAppTokenProvider {
     /// be resolved.
     pub fn from_config(config: &GitHubAppConfig) -> Result<Self> {
         let cache_path = default_cache_path()?;
-        Self::with_api_and_cache(config, DEFAULT_API_BASE, cache_path)
+        Self::with_api_and_cache(config, super::DEFAULT_REST_URL, cache_path)
     }
 
     /// Creates a provider targeting a custom API base URL and cache file path.

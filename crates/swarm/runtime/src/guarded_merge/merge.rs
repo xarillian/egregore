@@ -6,8 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::files::unique_name;
 
-use super::{Class, Merge, TAKE_SUBJECT, contains, merge_under_way, unique_name};
+use super::{Class, Merge, TAKE_SUBJECT, contains, merge_under_way};
 use crate::git::{commit_of, current_branch, git_failure, git_output, run_git};
 
 /// The merge driver that always fails, so git reports a conflict and leaves the worktree's file as it is.

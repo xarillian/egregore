@@ -66,8 +66,8 @@ fn render_workflow_stubs(
         template.replace("__EGREGORE_REF__", egregore_ref).replace("__TRIAGE_ENVIRONMENT__", triage_environment)
     };
     match forge {
-        ForgeKind::GitHub => vec![(".github/workflows/egregore.yml", render(GITHUB_CALLER))],
-        ForgeKind::Forgejo => vec![(".forgejo/workflows/egregore.yml", render(FORGEJO_CALLER))],
+        ForgeKind::GitHub => vec![(forge.ci_entry_point(), render(GITHUB_CALLER))],
+        ForgeKind::Forgejo => vec![(forge.ci_entry_point(), render(FORGEJO_CALLER))],
         ForgeKind::GitLab => Vec::new(),
     }
 }

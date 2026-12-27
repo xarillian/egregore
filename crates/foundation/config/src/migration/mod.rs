@@ -14,7 +14,7 @@ mod tests;
 
 use std::path::PathBuf;
 
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, Item, Table};
 
 use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
@@ -248,6 +248,25 @@ fn still_loads(file: ConfigFile, text: &str) -> Result<()> {
         ConfigFile::Manifest => ProjectConfig::parse(text).map(drop),
     };
     loaded.map_err(|err| Error::Config(format!("after migrating, the file still does not load: {err}")))
+}
+
+/// Moves `item`, taken from `old_key`, to `key` of `table`. A value the table already holds wins over the old one.
+fn move_into_table(
+    document: &mut DocumentMut,
+    (table, key): (&str, &str),
+    item: Item,
+    old_key: &str,
+) -> Result<Vec<String>> {
+    let entries = document
+        .entry(table)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| Error::Config(format!("{table} is not a table, so {old_key} cannot move into it")))?;
+    if entries.contains_key(key) {
+        return Ok(vec![format!("Deleted {old_key}, because [{table}].{key} already sets the {key}.")]);
+    }
+    entries.insert(key, item);
+    Ok(vec![format!("Moved {old_key} to [{table}].{key}.")])
 }
 
 /// Returns whether `table` holds `key` as an array, the shape `[[key]]` parses to.

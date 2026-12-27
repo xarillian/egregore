@@ -137,30 +137,6 @@ pub(crate) fn linear_auth(machine: Option<&DaemonConfig>) -> Result<LinearAuth> 
     LocalCredentials::for_machine(machine)?.linear_auth()
 }
 
-/// Returns the GitLab token this process uses, as [`github_auth`] does for GitHub.
-///
-/// # Errors
-///
-/// Returns an error when the daemon cannot make the credential, or no GitLab token is set.
-pub(crate) fn gitlab_token() -> Result<String> {
-    match from_daemon(Credential::GitLab)? {
-        Some(token) => Ok(token),
-        None => require_secret(Secret::GitLabToken),
-    }
-}
-
-/// Returns the Forgejo token this process uses, as [`gitlab_token`] does for GitLab.
-///
-/// # Errors
-///
-/// Returns an error when the daemon cannot make the credential, or no Forgejo token is set.
-pub(crate) fn forgejo_token() -> Result<String> {
-    match from_daemon(Credential::Forgejo)? {
-        Some(token) => Ok(token),
-        None => require_secret(Secret::ForgejoToken),
-    }
-}
-
 /// Returns `credential` as an agent's tool receives it: from the daemon when one is serving, otherwise made here.
 ///
 /// # Errors

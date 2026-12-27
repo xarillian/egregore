@@ -6,10 +6,11 @@ use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::roles::Role;
-use crate::daemon::stall::{LabelledAgent, Work};
+use crate::daemon::stall::LabelledAgent;
 use crate::daemon::world::LabelSubject;
 use crate::environment::missing_table_notice;
 use crate::error::Result;
+use crate::ports::RunWork;
 use crate::ports::{ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RepoId, StateStore};
 use crate::triage::IssueTriageOutcome;
 
@@ -459,8 +460,8 @@ fn daemon_fault(call: String, error: &dyn std::fmt::Display) -> Recorded {
 
 fn agent_change(agent: &LabelledAgent, agent_in: &dyn Fn(&str) -> String, event: &str, why: String) -> Recorded {
     let work = match &agent.work {
-        Work::Issue(issue) => issue.clone(),
-        Work::PullRequest(number) => format!("PR {number}"),
+        RunWork::Issue(issue) => issue.clone(),
+        RunWork::PullRequest(number) => format!("PR {number}"),
     };
     let subject = Some(agent_in(&agent.terminal)).filter(|name| name.contains('/')).unwrap_or(work);
     change(&agent.repo, subject, "watch", event.to_owned(), Some(why))

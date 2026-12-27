@@ -14,8 +14,8 @@ use egregore_swarm_server::{rpc_recent_logs, rpc_request_shutdown};
 
 use crate::rpc::call_if_live;
 
-/// How often `daemon log --follow` asks the daemon for new records.
-const FOLLOW_EVERY: Duration = Duration::from_secs(1);
+/// How often `daemon log --follow` and `archon tail --follow` ask the daemon for new records.
+pub(crate) const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Args)]
 pub(crate) struct DaemonLogArgs {
@@ -53,14 +53,24 @@ pub(crate) fn handle_stop() -> Result<ExitCode> {
 ///
 /// Returns an error when the runtime socket path cannot be resolved, the first read fails, or stdout closes.
 pub(crate) fn handle_log(args: &DaemonLogArgs) -> Result<ExitCode> {
+    print_log(args.limit, args.follow.then_some(FOLLOW_EVERY), |_| true)
+}
+
+/// Prints the latest `limit` records of the running daemon's log that `keep` accepts, then new ones each `follow` when
+/// it is given.
+///
+/// # Errors
+///
+/// Returns an error when the runtime socket path cannot be resolved, the first read fails, or stdout closes.
+pub(crate) fn print_log(limit: usize, follow: Option<Duration>, keep: impl Fn(&LogRecord) -> bool) -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
-    let (limit, follow) = (args.limit, args.follow);
+    let keep = |record: &LogRecord| is_line(record) && keep(record);
     let read = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let records = rpc_recent_logs(&service, 0, u32::MAX).await?;
-        let lines: Vec<&LogRecord> = records.iter().filter(|record| is_line(record)).collect();
+        let lines: Vec<&LogRecord> = records.iter().filter(|record| keep(record)).collect();
         print_records(lines.iter().skip(lines.len().saturating_sub(limit)).copied())?;
-        if follow {
-            follow_from(&service, newest_seq(&records, 0)).await?;
+        if let Some(every) = follow {
+            follow_from(&service, newest_seq(&records, 0), every, keep).await?;
         }
         Ok(())
     })?;
@@ -72,14 +82,19 @@ pub(crate) fn handle_log(args: &DaemonLogArgs) -> Result<ExitCode> {
 }
 
 /// Prints each record the daemon publishes after `after` until the daemon stops.
-async fn follow_from(service: &sc::swarm_service::Client, mut after: u64) -> io::Result<()> {
+async fn follow_from(
+    service: &sc::swarm_service::Client,
+    mut after: u64,
+    every: Duration,
+    keep: impl Fn(&LogRecord) -> bool,
+) -> io::Result<()> {
     loop {
-        tokio::time::sleep(FOLLOW_EVERY).await;
+        tokio::time::sleep(every).await;
         // A failed read here means the daemon has stopped, which is where following ends.
         let Ok(more) = rpc_recent_logs(service, after, u32::MAX).await else {
             return writeln!(io::stdout().lock(), "The daemon stopped.");
         };
-        print_records(more.iter().filter(|record| is_line(record)))?;
+        print_records(more.iter().filter(|record| keep(record)))?;
         after = newest_seq(&more, after);
     }
 }

@@ -5,4 +5,4 @@
 
 pub mod herdr;
 
-pub use herdr::{HerdrBridge, HerdrFocusAction};
+pub use herdr::HerdrBridge;

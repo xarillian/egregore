@@ -11,7 +11,7 @@ use crate::daemon::slots::Slots;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, REPO_LABEL, STAGE_LABEL, WorldView, is_busy_status,
 };
-use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, RepoId, TerminalInfo};
+use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, RepoId, RunWork, TerminalInfo};
 
 #[cfg(test)]
 mod tests;
@@ -34,18 +34,10 @@ pub struct LabelledAgent {
     pub repo: RepoId,
     pub harness: String,
     pub stage: AgentStage,
-    pub work: Work,
+    pub work: RunWork,
 }
 
-/// The issue or pull request an agent works on, as its terminal label writes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Work {
-    /// An issue as `IssueId` displays it: `#21` or `OPS-7`.
-    Issue(String),
-    PullRequest(u64),
-}
-
-impl fmt::Display for Work {
+impl fmt::Display for RunWork {
     /// Writes the work as log lines name it: `#21`, `OPS-7`, or `pull request #47`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -152,7 +144,7 @@ impl Reconciler for StallWatch {
 fn stalled_releases(world: &WorldView<'_>) -> Vec<Intent> {
     let agents: Vec<LabelledAgent> = world.active_terminals().filter_map(LabelledAgent::read).collect();
     let unattended = |repo: &RepoId, issue: &IssueId| {
-        let work = Work::Issue(issue.to_string());
+        let work = RunWork::Issue(issue.to_string());
         !agents.iter().any(|agent| agent.repo == *repo && agent.work == work)
     };
     world
@@ -201,11 +193,11 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
     let open_prs = project.open_prs.as_ref()?;
     let checkouts = world.active_checkouts(&agent.repo)?;
     let issue = match &agent.work {
-        Work::Issue(label) => {
+        RunWork::Issue(label) => {
             let listed = project.issues.as_ref()?.iter().find(|issue| issue.issue_id.to_string() == *label);
             listed.map(|issue| (issue.issue_id.clone(), issue.stage))
         }
-        Work::PullRequest(_) => None,
+        RunWork::PullRequest(_) => None,
     };
     let mark = world.ledger.activity.get(&terminal.address)?;
     let branch = innermost_checkout(&terminal.cwd, &checkouts).map(|checkout| BranchObservation {
@@ -261,7 +253,7 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             let branch = observation.branch.as_ref()?;
             branch.pull_request.is_none().then_some(Stall::NoPullRequest)
         }
-        (AgentStage::Repair, Work::PullRequest(number)) => {
+        (AgentStage::Repair, RunWork::PullRequest(number)) => {
             let pr = open_prs.iter().find(|pr| pr.number == *number)?;
             let HeadCi::Failed(failure) = &pr.ci else {
                 return None;
@@ -270,7 +262,7 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
             (handed_out && !failure.has_newer_run)
                 .then(|| Stall::RedCi { pr_number: pr.number, head_sha: pr.head_sha.clone() })
         }
-        (AgentStage::Repair, Work::Issue(_)) => None,
+        (AgentStage::Repair, RunWork::Issue(_)) => None,
     }
 }
 
@@ -294,8 +286,8 @@ impl LabelledAgent {
         let label = |key: &str| terminal.labels.get(key);
         let stage = AgentStage::from_label(label(STAGE_LABEL)?)?;
         let work = match stage {
-            AgentStage::Spec | AgentStage::Implement => Work::Issue(label(ISSUE_LABEL)?.clone()),
-            AgentStage::Repair => Work::PullRequest(label(PULL_REQUEST_LABEL)?.parse().ok()?),
+            AgentStage::Spec | AgentStage::Implement => RunWork::Issue(label(ISSUE_LABEL)?.clone()),
+            AgentStage::Repair => RunWork::PullRequest(label(PULL_REQUEST_LABEL)?.parse().ok()?),
         };
         Some(Self {
             terminal: terminal.address.clone(),
@@ -310,8 +302,8 @@ impl LabelledAgent {
     #[must_use]
     pub fn stall_subject(&self) -> String {
         let work = match &self.work {
-            Work::Issue(issue) => issue.clone(),
-            Work::PullRequest(number) => format!("pull request {number}"),
+            RunWork::Issue(issue) => issue.clone(),
+            RunWork::PullRequest(number) => format!("pull request {number}"),
         };
         format!("{} {} {work} {}", self.repo, self.stage.as_str(), self.terminal)
     }

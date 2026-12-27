@@ -3,36 +3,14 @@
 use std::process::Command;
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::{AEON_TERMINAL_NAME, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_TERMINAL_NAME};
 use serde::Deserialize;
-
-const AEON_TERMINAL_NAME: &str = "aeon";
-const LEGACY_AEON_TERMINAL_NAME: &str = "egregore-aeon";
-const LEGACY_DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
-
-/// Action `herdr-app do` performs on the aeon terminal for operator notifications.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum HerdrFocusAction {
-    #[default]
-    Focus,
-    Peek,
-}
-
-impl HerdrFocusAction {
-    /// Returns the `herdr-app do` action string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Focus => "agent.focus",
-            Self::Peek => "terminal.peek",
-        }
-    }
-}
 
 /// Notifies the operator inside Herdr by focusing or peeking the `aeon` terminal,
 /// falling back to still-running legacy `egregore-aeon` or `egregore-demiurge` terminals during upgrades.
 #[derive(Debug, Clone)]
 pub struct HerdrBridge {
-    action: HerdrFocusAction,
+    action: &'static str,
     hc_bin: String,
     app_bin: String,
     target_name: String,
@@ -42,7 +20,7 @@ pub struct HerdrBridge {
 impl HerdrBridge {
     /// Creates a Herdr bridge targeting `aeon` with `egregore-aeon` and `egregore-demiurge` fallbacks.
     #[must_use]
-    pub fn new(action: HerdrFocusAction) -> Self {
+    pub fn new(action: &'static str) -> Self {
         Self {
             action,
             hc_bin: "hc".to_owned(),
@@ -55,7 +33,7 @@ impl HerdrBridge {
     /// Creates a Herdr bridge with custom binary paths and target terminal name (for tests).
     #[must_use]
     pub fn with_bins(
-        action: HerdrFocusAction,
+        action: &'static str,
         hc_bin: impl Into<String>,
         app_bin: impl Into<String>,
         target_name: impl Into<String>,
@@ -70,7 +48,7 @@ impl HerdrBridge {
     /// Returns [`Error::Config`] or [`Error::Io`] if lookup or `herdr-app do` fails.
     pub fn notify_operator(&self) -> Result<()> {
         let address = self.resolve_aeon_address()?;
-        let action = self.action.as_str();
+        let action = self.action;
         let output = Command::new(&self.app_bin).args(["do", action, "--terminal", &address]).output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -117,7 +95,7 @@ mod tests {
 
     use egregore_test_support::write_executable;
 
-    use super::{HerdrBridge, HerdrFocusAction};
+    use super::HerdrBridge;
 
     #[test]
     fn falls_back_to_legacy_demiurge_terminal_when_aeon_is_absent() {
@@ -140,7 +118,7 @@ mod tests {
         .expect("hc");
         write_executable(&app, &format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n", log.display())).expect("app");
         let bridge =
-            HerdrBridge::with_bins(HerdrFocusAction::Peek, hc.display().to_string(), app.display().to_string(), "aeon");
+            HerdrBridge::with_bins("terminal.peek", hc.display().to_string(), app.display().to_string(), "aeon");
 
         // Execute
         bridge.notify_operator().expect("notify");

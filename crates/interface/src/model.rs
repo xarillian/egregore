@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use egregore_contracts::graph::GraphSnapshot;
-use egregore_contracts::{AgentCounts, DaemonPollingState, operator_name};
+use egregore_contracts::{AgentCounts, DaemonPollingState, LogTone, operator_name};
 
 use crate::board::{
     BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardThreadDetail,
@@ -12,7 +12,7 @@ use crate::board::{
 };
 use crate::draft::{Caret, Draft};
 use crate::graph::{GraphDir, move_focus, scroll_to};
-use crate::log::{LogLine, Tone};
+use crate::log::LogLine;
 use egregore_style::ModeChoice;
 
 /// Lines of log the interface keeps. `daemon.log` keeps them all.
@@ -31,7 +31,7 @@ pub(crate) enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Notice {
     pub(crate) text: String,
-    pub(crate) tone: Tone,
+    pub(crate) tone: LogTone,
     since: Instant,
 }
 
@@ -41,16 +41,16 @@ const DONE_FOR: Duration = Duration::from_secs(3);
 impl Notice {
     /// Returns a notice that something failed or needs a look. It stays until the operator's next key.
     pub(crate) fn warning(text: impl Into<String>) -> Self {
-        Self { text: text.into(), tone: Tone::Warning, since: Instant::now() }
+        Self { text: text.into(), tone: LogTone::Warning, since: Instant::now() }
     }
 
     /// Returns a notice that confirms what the operator just did. It goes after `DONE_FOR`.
     fn done(text: &str) -> Self {
-        Self { text: text.to_owned(), tone: Tone::Quiet, since: Instant::now() }
+        Self { text: text.to_owned(), tone: LogTone::Quiet, since: Instant::now() }
     }
 
     fn expired(&self, now: Instant) -> bool {
-        self.tone == Tone::Quiet && now.saturating_duration_since(self.since) >= DONE_FOR
+        self.tone == LogTone::Quiet && now.saturating_duration_since(self.since) >= DONE_FOR
     }
 }
 
@@ -364,7 +364,7 @@ impl Model {
     pub(crate) fn start_running(&mut self, time: &str) {
         let steps = std::mem::take(&mut self.steps);
         for step in steps {
-            let tone = if step.state == StepState::Warning { Tone::Warning } else { Tone::Quiet };
+            let tone = if step.state == StepState::Warning { LogTone::Warning } else { LogTone::Quiet };
             self.push_log(LogLine::step(&step.label, &step.text, time, tone));
         }
         self.phase = Phase::Running;

@@ -11,10 +11,11 @@ use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::roles::Role;
-use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
+use crate::daemon::stall::{LabelledAgent, UsageLimitPause};
 use crate::daemon::world::{LabelChange, LabelSubject};
 use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
+use crate::ports::RunWork;
 use crate::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
     ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, Mergeability, OpenPullRequest,
@@ -420,7 +421,7 @@ fn a_limit_names_when_it_ends() {
             repo: app(),
             harness: "claude".to_owned(),
             stage: AgentStage::Implement,
-            work: Work::Issue("#171".to_owned()),
+            work: RunWork::Issue("#171".to_owned()),
         },
         limit: UsageLimit { notice: "Usage limit reached".to_owned(), resets_at: Some(7_000) },
         rested_at: 1_000,

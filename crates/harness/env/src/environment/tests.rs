@@ -897,8 +897,7 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     let (pi_launch, pi) = fixture.build(&environment, Harness::Pi);
 
     // Assert
-    let settings: Value = serde_json::from_str(&fs::read_to_string(claude.join("settings.json")).expect("settings"))
-        .expect("settings json");
+    let settings: Value = json(&claude.join("settings.json"));
     assert_eq!(settings["disableAllHooks"], false);
     let claude_hook =
         |event: &str, at: usize| settings["hooks"][event][at]["hooks"][0]["command"].as_str().map(str::to_owned);
@@ -909,8 +908,7 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "Bash");
     assert_eq!(claude_hook("Stop", 0).as_deref(), Some("memory ingest"));
     assert!(claude_hook("Stop", 1).is_some_and(|hook| hook.ends_with(" hook claude stop")));
-    let hooks: Value =
-        serde_json::from_str(&fs::read_to_string(agy.join("config/hooks.json")).expect("hooks")).expect("hooks json");
+    let hooks: Value = json(&agy.join("config/hooks.json"));
     let agy_hook =
         |event: &str, at: usize| hooks["egregore"][event][at]["hooks"][0]["command"].as_str().map(str::to_owned);
     assert!(agy_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook antigravity start")));

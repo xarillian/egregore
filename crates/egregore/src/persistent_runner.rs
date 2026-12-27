@@ -4,13 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use egregore_contracts::ids::{Cursor, ThreadId};
-use egregore_contracts::xdg::{agent_socket_path, agent_swarm_socket_path};
+use egregore_contracts::xdg::{BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path};
 use egregore_contracts::{
     Error, HARNESS_LABEL, MODEL_LABEL, Result, SwarmRuntimeState, TerminalActivity, TerminalInfo,
 };
@@ -688,8 +688,6 @@ fn build_worker_spawn_config(
         .as_ref()
         .map(|path| fs::read_to_string(expand_tilde_path(path, &sandbox_host.home)))
         .transpose()?;
-    let read_only_paths: Vec<PathBuf> =
-        agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
     let agent_env = AgentEnvironment::for_archon(&spec.name, &config.agents);
     let env_spec = to_environment_spec(&agent_env.to_environment_bundle());
     let confinement = match (spec.sandbox, spec.network) {
@@ -698,8 +696,7 @@ fn build_worker_spawn_config(
         (_, NetworkPolicy::None) => StdioConfinement::Offline,
         (_, NetworkPolicy::Host) => StdioConfinement::Standard,
     };
-    let session_dir = (spec.sandbox == SandboxProfile::Workspace)
-        .then(|| sandbox_host.state_dir.join("archons").join(&spec.name).join("sessions"));
+    let session_dir = session_dir(sandbox_host, &spec.name, spec.sandbox);
     if let Some(dir) = &session_dir {
         fs::create_dir_all(dir)?;
     }
@@ -719,34 +716,8 @@ fn build_worker_spawn_config(
     };
     let identity = AgentIdentityConfig::operator(Vec::<String>::new());
     let harness_argv = build_stdio_command(&stdio_spec, &identity, machine_env)?;
-    let board_socket = agent_socket_path(&spec.name)?;
-    // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
-    // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
-    let swarm_socket = agent_swarm_socket_path(&spec.name)?;
-    let room = ArchonRoom {
-        agent_name: &spec.name,
-        profile: spec.sandbox,
-        network: spec.network,
-        cwd: &cwd,
-        overlay_source: None,
-        read_only_paths: &read_only_paths,
-        board_socket: Some(&board_socket),
-        swarm_socket: Some(&swarm_socket),
-        env_allowlist: BTreeMap::new(),
-        limits: ResourceLimits {
-            memory_max: agent_cfg.memory_max.clone(),
-            tasks_max: agent_cfg.tasks_max,
-            cpu_quota: agent_cfg.cpu_quota.clone(),
-        },
-    };
-    let mut argv = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
+    let (mut argv, env) = wrap_in_room(agent_cfg, spec, &cwd, sandbox_host)?;
     argv.extend(harness_argv);
-
-    let mut env = BTreeMap::new();
-    if spec.sandbox == SandboxProfile::Unsandboxed {
-        env.insert(egregore_contracts::xdg::BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
-        env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-    }
     Ok(WorkerSpawnConfig {
         agent_name: spec.name.clone(),
         harness,
@@ -970,7 +941,7 @@ fn classify_factory_change(change: &Change) -> Option<FactoryWatchEventConfig> {
 }
 
 /// Expands a leading `~/` against `home`, leaving absolute and other paths unchanged.
-pub(crate) fn expand_tilde_path(path: &std::path::Path, home: &std::path::Path) -> PathBuf {
+fn expand_tilde_path(path: &Path, home: &Path) -> PathBuf {
     if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix("~/")) { home.join(rest) } else { path.to_path_buf() }
 }
 
@@ -984,6 +955,54 @@ pub(crate) fn persistent_cwd(host: &SandboxHost, name: &str, sandbox: SandboxPro
     };
     fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// Returns the directory an archon's harness keeps its sessions in, for a `workspace` sandbox that replaces its home.
+pub(crate) fn session_dir(host: &SandboxHost, name: &str, sandbox: SandboxProfile) -> Option<PathBuf> {
+    (sandbox == SandboxProfile::Workspace).then(|| host.state_dir.join("archons").join(name).join("sessions"))
+}
+
+/// Returns the variables that point an unsandboxed archon at its own board and swarm sockets.
+pub(crate) fn socket_env(name: &str) -> Result<BTreeMap<String, String>> {
+    Ok(BTreeMap::from([
+        (BOARD_SOCKET_ENV.to_owned(), agent_socket_path(name)?.display().to_string()),
+        (SWARM_SOCKET_ENV.to_owned(), agent_swarm_socket_path(name)?.display().to_string()),
+    ]))
+}
+
+/// Returns the command prefix that puts an archon in its sandbox under its resource limits, and the variables its
+/// process needs.
+pub(crate) fn wrap_in_room(
+    cfg: &ArchonConfig,
+    spec: &ArchonSpec,
+    cwd: &Path,
+    host: &SandboxHost,
+) -> Result<(Vec<String>, BTreeMap<String, String>)> {
+    let read_only_paths: Vec<PathBuf> =
+        cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &host.home)).collect();
+    let board_socket = agent_socket_path(&spec.name)?;
+    // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
+    // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
+    let swarm_socket = agent_swarm_socket_path(&spec.name)?;
+    let room = ArchonRoom {
+        agent_name: &spec.name,
+        profile: spec.sandbox,
+        network: spec.network,
+        cwd,
+        overlay_source: None,
+        read_only_paths: &read_only_paths,
+        board_socket: Some(&board_socket),
+        swarm_socket: Some(&swarm_socket),
+        env_allowlist: BTreeMap::new(),
+        limits: ResourceLimits {
+            memory_max: cfg.memory_max.clone(),
+            tasks_max: cfg.tasks_max,
+            cpu_quota: cfg.cpu_quota.clone(),
+        },
+    };
+    let prefix = Sandbox::new(host.clone()).wrap_archon(&room)?;
+    let env = if spec.sandbox == SandboxProfile::Unsandboxed { socket_env(&spec.name)? } else { BTreeMap::new() };
+    Ok((prefix, env))
 }
 
 #[cfg(test)]

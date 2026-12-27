@@ -1,6 +1,7 @@
 //! What the stall watch tells a stalled agent, the daemon log, the issue, and `egregore status`.
 
-use super::{LabelledAgent, Observation, Stall, StallNotice, StallReport, Work};
+use super::{LabelledAgent, Observation, Stall, StallNotice, StallReport};
+use crate::ports::RunWork;
 use crate::ports::{AgentStage, HeadCi, StatusVerdict};
 use crate::template::fill;
 
@@ -132,8 +133,8 @@ const fn role(stage: AgentStage) -> &'static str {
 /// Joins the agent's work to its repository as `acme/app#21`, `acme/app OPS-7`, or `acme/app pull request #47`.
 fn work_ref(agent: &LabelledAgent) -> String {
     match &agent.work {
-        Work::Issue(issue) if issue.starts_with('#') => format!("{}{issue}", agent.repo),
-        work @ (Work::Issue(_) | Work::PullRequest(_)) => format!("{} {work}", agent.repo),
+        RunWork::Issue(issue) if issue.starts_with('#') => format!("{}{issue}", agent.repo),
+        work @ (RunWork::Issue(_) | RunWork::PullRequest(_)) => format!("{} {work}", agent.repo),
     }
 }
 
@@ -151,8 +152,8 @@ fn next_step(observation: &Observation, stall: &Stall) -> String {
     match stall {
         Stall::NoSpec { .. } | Stall::DeniedSpec { .. } => {
             let issue = match &observation.agent.work {
-                Work::Issue(issue) => issue.trim_start_matches('#'),
-                Work::PullRequest(_) => "",
+                RunWork::Issue(issue) => issue.trim_start_matches('#'),
+                RunWork::PullRequest(_) => "",
             };
             fill(NUDGE_NO_SPEC, &[("issue", issue)])
         }

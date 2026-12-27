@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use egregore_divining_bridge::{HerdrBridge, HerdrFocusAction};
+use egregore_divining_bridge::HerdrBridge;
 use egregore_divining_domain::{ThreadFilter, ThreadSummary};
 use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::notify::{HerdrNotifyAction, NotifyConfig};
+use egregore_factory_rules::notify::NotifyConfig;
 use tokio::sync::oneshot;
 
 use crate::interface::FaceLog;
@@ -30,11 +30,8 @@ pub(crate) struct OperatorBridge {
 impl OperatorBridge {
     /// Builds the Herdr channel, or returns `None` when `[notify.herdr]` is not set.
     pub(crate) fn from_config(notify: Option<&NotifyConfig>) -> Option<Self> {
-        let action = match notify?.herdr.as_ref()?.action {
-            HerdrNotifyAction::Focus => HerdrFocusAction::Focus,
-            HerdrNotifyAction::Peek => HerdrFocusAction::Peek,
-        };
-        Some(Self { herdr: HerdrBridge::new(action) })
+        let action = notify?.herdr.as_ref()?.action;
+        Some(Self { herdr: HerdrBridge::new(action.as_str()) })
     }
 
     /// Points Herdr at the aeon terminal when an open thread with an unanswered attachment was created since the last
@@ -131,7 +128,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use egregore_contracts::ids::{BoardId, ThreadId};
-    use egregore_divining_bridge::{HerdrBridge, HerdrFocusAction};
+    use egregore_divining_bridge::HerdrBridge;
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, NewAttachment, NewThread, RequestedFile, ThreadStatus, ThreadSummary, Urgency,
     };
@@ -217,12 +214,7 @@ mod tests {
         write_executable(&hc, "#!/bin/sh\necho '{\"address\":\"t9\"}'\n").expect("fake hc");
         write_executable(&app, &format!("#!/bin/sh\necho \"$@\" >> {}\nexit {exit_code}\n", calls.display()))
             .expect("fake herdr-app");
-        let herdr = HerdrBridge::with_bins(
-            HerdrFocusAction::Focus,
-            hc.display().to_string(),
-            app.display().to_string(),
-            "aeon",
-        );
+        let herdr = HerdrBridge::with_bins("agent.focus", hc.display().to_string(), app.display().to_string(), "aeon");
         (OperatorBridge { herdr }, calls)
     }
 

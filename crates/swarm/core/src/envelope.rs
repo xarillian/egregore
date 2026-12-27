@@ -1,5 +1,6 @@
 //! Cache-friendly structured wake envelopes delivered as the dynamic per-turn tail.
 
+use egregore_contracts::fingerprint::fnv1a_64;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -189,14 +190,11 @@ fn push_item_lines(lines: &mut Vec<String>, item: &MailboxItem, boundary: &str, 
 /// Computes a deterministic 64-bit FNV-1a boundary tag over the envelope's inputs, including all item bodies, so no
 /// untrusted peer body can predict or forge the enclosing delimiter.
 fn envelope_boundary_tag(env: &WakeEnvelope<'_>) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    // End each field with a byte no UTF-8 text contains, so text cannot move from one field to the next unseen.
+    let mut fields = Vec::new();
     let mut mix = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        fields.extend_from_slice(bytes);
+        fields.push(0xff);
     };
     mix(env.agent_name.as_bytes());
     mix(&env.now_epoch_secs.to_le_bytes());
@@ -205,7 +203,7 @@ fn envelope_boundary_tag(env: &WakeEnvelope<'_>) -> String {
         mix(item.title.as_bytes());
         mix(item.body.as_bytes());
     }
-    format!("{hash:016x}")
+    format!("{:016x}", fnv1a_64(&fields))
 }
 
 /// Collapses newlines and carriage returns in single-line envelope metadata fields so peer values cannot inject

@@ -280,10 +280,7 @@ impl GitHubAdapter {
             .nodes
             .into_iter()
             .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
-            .map(|b| match b.repository {
-                Some(repo) if repo.name_with_owner != own => format!("{}#{}", repo.name_with_owner, b.number),
-                _ => format!("#{}", b.number),
-            })
+            .map(|b| relations::key(&own, b.repository.as_ref(), b.number))
             .collect()
     }
 

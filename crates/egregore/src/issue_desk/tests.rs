@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use egregore_contracts::{HARNESS_LABEL, REPO_LABEL, STAGE_LABEL, TerminalActivity, TerminalInfo, WORKTREE_LABEL};
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::daemon::stall::Work;
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::ports::RunWork;
 use egregore_factory_rules::ports::{ISSUE_LABEL, IssueId, RepoId};
 use egregore_test_support::temp_socket_dir;
 
@@ -34,12 +34,12 @@ const SPEC_AGENT: [(&str, &str); 5] = [
     (WORKTREE_LABEL, "/wt/issue-7"),
 ];
 
-fn assigned(work: Work) -> Assignment {
+fn assigned(work: RunWork) -> Assignment {
     Assignment { repo: RepoId::parse("acme/app").expect("repo"), work, worktree: PathBuf::from("/wt/issue-7") }
 }
 
 fn on_issue(issue: &str) -> Assignment {
-    assigned(Work::Issue(issue.to_owned()))
+    assigned(RunWork::Issue(issue.to_owned()))
 }
 
 fn checkout(repo: &str, manifest: &str) -> IssueCheckout {
@@ -115,7 +115,7 @@ fn a_servitor_may_name_its_own_issue_in_any_form_the_tracker_reads() {
 #[test]
 fn any_other_issue_is_refused_naming_both() {
     // Setup
-    let repair = assigned(Work::PullRequest(47));
+    let repair = assigned(RunWork::PullRequest(47));
 
     // Execute
     let other_issue = refusal(&on_issue("#7"), "acme/app", "8");

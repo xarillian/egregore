@@ -2,8 +2,8 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::path::Path;
+use std::process::ExitCode;
 
 use clap::Args;
 use egregore_contracts::error::{Error, Result};
@@ -12,6 +12,7 @@ use egregore_contracts::operator_name;
 use egregore_divining_domain::{
     AttachmentPayload, AuthorRole, FileChange, NewAttachment, NewThread, RequestedFile, Urgency,
 };
+use egregore_swarm_runtime::git::checkout_root;
 
 use super::{CommonTarget, posts};
 use crate::OutputFormat;
@@ -29,7 +30,10 @@ pub(crate) struct ApprovalArgs {
 }
 
 pub(super) fn handle_approval(args: &ApprovalArgs) -> Result<ExitCode> {
-    let files = requested_files(&args.files, &worktree_root()?)?;
+    let worktree = checkout_root(Path::new(".")).map_err(|err| {
+        Error::Validation(format!("--file needs to run inside the git worktree that holds the files: {err}"))
+    })?;
+    let files = requested_files(&args.files, &worktree)?;
     let count = files.len();
     let request = NewThread {
         tags: Vec::new(),
@@ -69,15 +73,6 @@ fn requested_files(triples: &[String], worktree: &Path) -> Result<Vec<RequestedF
             Ok(RequestedFile { path: path.to_owned(), reason: reason.trim().to_owned(), change })
         })
         .collect()
-}
-
-/// Returns the top of the git worktree the command runs in, which a file request's paths are relative to.
-fn worktree_root() -> Result<PathBuf> {
-    let output = Command::new("git").args(["rev-parse", "--show-toplevel"]).output()?;
-    if !output.status.success() {
-        return Err(Error::Validation("--file needs to run inside the git worktree that holds the files".to_owned()));
-    }
-    Ok(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
 }
 
 #[cfg(test)]

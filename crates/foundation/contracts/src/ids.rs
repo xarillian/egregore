@@ -111,6 +111,11 @@ opaque_id!(
     MessageId,
     "message ID"
 );
+opaque_id!(
+    /// Identifier for a structured attachment inside a `divining` thread.
+    AttachmentId,
+    "attachment ID"
+);
 
 /// Monotonic event sequence number for cursor-based replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

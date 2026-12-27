@@ -6,6 +6,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{FinishedIssues, Membership, Progress, RelatedIssue};
 
 use super::LinearAdapter;
+use super::types::{IdNode, IdentifierNode, Nodes};
 use crate::http::PageInfo;
 
 const QUERY: &str = r"
@@ -105,7 +106,7 @@ struct RelationsData {
 #[serde(rename_all = "camelCase")]
 struct IssuePage {
     page_info: PageInfo,
-    nodes: Vec<GraphedIssue<Relation<GraphedIssue<Relation<Identified>>>>>,
+    nodes: Vec<GraphedIssue<Relation<GraphedIssue<Relation<IdentifierNode>>>>>,
 }
 
 /// Issue with its title, state and place, and its inverse relations, whose `R` says how deep the query reads them.
@@ -148,7 +149,7 @@ impl<I: Keyed> GraphedIssue<Relation<I>> {
 
 #[derive(Debug, Deserialize)]
 struct Placement {
-    project: Option<Id>,
+    project: Option<IdNode>,
     team: Team,
 }
 
@@ -176,12 +177,7 @@ impl<R> Keyed for GraphedIssue<R> {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct Identified {
-    identifier: String,
-}
-
-impl Keyed for Identified {
+impl Keyed for IdentifierNode {
     fn key(&self) -> &str {
         &self.identifier
     }
@@ -195,16 +191,6 @@ struct State {
 }
 
 #[derive(Debug, Deserialize)]
-struct Id {
-    id: String,
-}
-
-#[derive(Debug, Deserialize)]
 struct Team {
     key: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct Nodes<T> {
-    nodes: Vec<T>,
 }

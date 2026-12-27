@@ -191,16 +191,11 @@ impl GitLabAdapter {
     fn issue_links(&self, project: &str, iid: u64) -> Result<Vec<GitLabIssueLink>> {
         let path = format!("/projects/{}/issues/{iid}/links", crate::http::encode_path_segment(project));
         let url = format!("{}{path}", self.api_base_url);
-        let mut response = self.apply_headers(self.agent.get(&url)).call().transport()?;
-        let status = response.status().as_u16();
-        if status == 403 || status == 404 {
+        let response = self.apply_headers(self.agent.get(&url)).call().transport()?;
+        if matches!(response.status().as_u16(), 403 | 404) {
             return Ok(Vec::new());
         }
-        if !(200..300).contains(&status) {
-            let text = crate::http::error_body(&mut response);
-            return Err(Error::Tracker(format!("GET {path} failed with HTTP {status}: {text}")));
-        }
-        response.body_mut().read_json().map_err(|err| Error::Tracker(format!("invalid JSON on GET {path}: {err}")))
+        crate::http::read_json_response("GET", &path, response)
     }
 
     fn apply_headers<B>(&self, builder: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {

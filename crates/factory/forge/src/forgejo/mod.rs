@@ -257,9 +257,8 @@ impl ForgejoAdapter {
 
     /// Posts `body` as a repository issue comment, or updates the last triage feedback note when one exists.
     fn upsert_feedback_note(&self, number: u64, body: &str) -> Result<()> {
-        let path = format!("{}/issues/{number}/comments", self.encoded_repo());
-        let comments: Vec<ForgejoComment> = self.rest_pages(&path)?;
-        let existing = comments
+        let existing = self
+            .raw_issue_comments(number)?
             .into_iter()
             .rev()
             .find(|comment| comment.body.as_deref().is_some_and(|body| body.contains(crate::feedback::MARKER)));
@@ -340,18 +339,19 @@ impl ForgejoAdapter {
             .max_by_key(|status| crate::http::parse_rfc3339_epoch_secs(&status.created_at)))
     }
 
-    /// Reads the head CI run for `sha`, if the project ran one.
+    /// Reads the newest CI run of `sha`, if the project ran one.
+    fn head_ci_run(&self, sha: &str) -> Result<Option<ForgejoActionRun>> {
+        Ok(self.head_ci_runs(sha)?.into_iter().max_by_key(ForgejoActionRun::created_epoch_secs))
+    }
+
+    /// Reads the CI runs of the pull request commit `sha`.
     ///
     /// Forgejo's `head_sha` filter does not match a pull request run's commit, so the runs are filtered here.
-    fn head_ci_run(&self, sha: &str) -> Result<Option<ForgejoActionRun>> {
+    fn head_ci_runs(&self, sha: &str) -> Result<Vec<ForgejoActionRun>> {
         let path = format!("{}/actions/runs?event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
-        Ok(self
-            .rest_get_optional::<ForgejoActionRuns>(&path)?
-            .unwrap_or_default()
-            .workflow_runs
-            .into_iter()
-            .filter(|run| run.commit_sha.as_deref() == Some(sha))
-            .max_by_key(|run| run.created_epoch_secs()))
+        let mut runs = self.rest_get_optional::<ForgejoActionRuns>(&path)?.unwrap_or_default().workflow_runs;
+        runs.retain(|run| run.commit_sha.as_deref() == Some(sha));
+        Ok(runs)
     }
 
     fn latest_status_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {

@@ -4,13 +4,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{ErrorKind, Read as _};
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::Result;
 use egregore_contracts::files::write_if_changed;
 
+use crate::environment::remove_if_present;
 use crate::identity::ServitorLaunch;
 use crate::shell_quote;
 
@@ -106,13 +107,6 @@ pub fn find_program(program: &str, search_path: Option<&OsStr>, own_dir: Option<
 
 fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
-fn remove_if_present(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Err(err) if err.kind() != ErrorKind::NotFound => Err(err.into()),
-        _ => Ok(()),
-    }
 }
 
 #[cfg(test)]

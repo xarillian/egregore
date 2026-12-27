@@ -7,6 +7,7 @@ use egregore_harness_core::stdio::{StdioCodec, StdioLaunchSpec, TurnOutcome, Tur
 use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
 use egregore_harness_env::identity::{AgentIdentityConfig, wrap_with_identity};
+use egregore_harness_env::usage_limit::looks_rate_limited;
 
 use crate::launch::{push_flag_if_set, resolve_antigravity_model_and_mode, start};
 
@@ -537,15 +538,6 @@ fn usd_to_microusd(usd: f64) -> u64 {
     format!("{scaled:.0}").parse::<u64>().unwrap_or(u64::MAX)
 }
 
-fn looks_rate_limited(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("429")
-        || lower.contains("quota")
-        || lower.contains("usage limit")
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -869,11 +861,6 @@ mod tests {
         assert_eq!(pi_tool, vec![WorkerEvent::ToolCall { name: "bash".to_owned() }]);
         assert!(pi_user_end.is_empty());
         assert_eq!(pi_asst_end.len(), 2);
-        assert!(super::looks_rate_limited("hit 429"));
-        assert!(super::looks_rate_limited("rate limit exceeded"));
-        assert!(super::looks_rate_limited("quota exhausted"));
-        assert!(super::looks_rate_limited("usage limit"));
-        assert!(!super::looks_rate_limited("all good"));
 
         drop(std::fs::remove_dir_all(&dir));
     }

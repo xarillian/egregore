@@ -7,8 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::listed_patterns;
@@ -238,12 +236,6 @@ impl<'a> Merge<'a> {
 
 fn blob(repo: &Path, entry: &Entry) -> Result<Vec<u8>> {
     run_git_bytes(repo, &["cat-file", "blob", &entry.oid])
-}
-
-/// Returns a name no other temporary file or directory of this program has.
-fn unique_name() -> String {
-    static NAMED: AtomicU64 = AtomicU64::new(0);
-    format!("{}-{}", process::id(), NAMED.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Reads the new side of a `git log --raw` line, `:<old mode> <new mode> <old oid> <new oid> <status>\t<path>`.

@@ -26,7 +26,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     ClassifierBackend, CodeForge, HarnessCommandBuilder, IssueTracker, RepoId, StageStore, UsageLimit,
 };
-use egregore_factory_rules::secrets::Secret;
+use egregore_factory_rules::secrets::{Credential, Secret};
 use egregore_factory_workflows::daemon::OwnedProject;
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_harness_adapters::launch::build_command;
@@ -41,7 +41,7 @@ use egregore_swarm_runtime::git::LocalGit;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use jiff::tz::TimeZone;
 
-use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret, secret};
+use crate::credentials::{credential, github_auth, linear_auth, require_secret, secret};
 use crate::projects::{ProjectScope, chosen_projects};
 
 /// Exit code for a lint or dry run that could not run, so CI can tell a broken setup from a change that failed.
@@ -333,11 +333,11 @@ fn build_forge_with_auth(
             Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth).with_labels(config.labels.clone())))
         }
         ForgeKind::GitLab => Ok(Box::new(
-            GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)
+            GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), credential(Credential::GitLab, None)?)
                 .with_labels(config.labels.clone()),
         )),
         ForgeKind::Forgejo => Ok(Box::new(
-            ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
+            ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, credential(Credential::Forgejo, None)?)
                 .with_labels(config.labels.clone())
                 .with_maintainer(config.tracker.effective_maintainer(repo_id)),
         )),
@@ -390,15 +390,20 @@ fn build_tracker_with_auth(
             Ok(Box::new(github_tracker(GitHubAdapter::with_auth(repo_id.clone(), auth), repo_id, config)))
         }
         TrackerKind::GitLab => {
-            let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)
-                .with_labels(config.labels.clone());
+            let gitlab = GitLabAdapter::new(
+                repo_id.clone(),
+                config.forge.host.as_deref(),
+                credential(Credential::GitLab, None)?,
+            )
+            .with_labels(config.labels.clone());
             Ok(Box::new(gitlab.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))))
         }
         TrackerKind::Linear => Ok(Box::new(linear_tracker(config, machine)?)),
         TrackerKind::Forgejo => {
-            let adapter = ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
-                .with_labels(config.labels.clone())
-                .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id));
+            let adapter =
+                ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, credential(Credential::Forgejo, None)?)
+                    .with_labels(config.labels.clone())
+                    .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id));
             Ok(Box::new(StagedForgejoTracker::new(adapter, stage_store(ledger_path)?)))
         }
     }

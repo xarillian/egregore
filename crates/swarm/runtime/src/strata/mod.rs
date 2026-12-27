@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use egregore_config::strata::{Readiness, StrataModel};
 use egregore_contracts::TerminalInfo;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::url::encode_path_segment;
 
 pub use keeper::{Occasion, StrataEntries, StrataKeeper};
 pub use launcher::StrataLauncher;
@@ -23,7 +24,7 @@ pub use meminfo::mem_available_gib;
 pub use probe::probe_models;
 
 use crate::logged_command::{Exit, run_logged};
-use crate::{encode_path_segment, xdg_path};
+use crate::xdg_path;
 
 /// How long a `stop` command gets to finish.
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);

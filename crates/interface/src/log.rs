@@ -4,17 +4,6 @@ use egregore_contracts::{LogRecord, LogTone};
 
 use crate::keys::TO_POLL;
 
-/// How a log line is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    /// An action the daemon took, with its verb in bold.
-    Plain,
-    /// Routine bookkeeping, in Concrete.
-    Quiet,
-    /// Something that failed or needs a look, in Bauhaus Red.
-    Warning,
-}
-
 /// One line of the running log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogLine {
@@ -22,35 +11,30 @@ pub struct LogLine {
     pub time: String,
     pub verb: String,
     pub text: String,
-    pub tone: Tone,
+    pub tone: LogTone,
 }
 
 impl LogLine {
     /// Converts a structured [`LogRecord`] received over `LogStream` into a rendered log line.
     #[must_use]
     pub fn from_record(record: &LogRecord) -> Self {
-        let tone = match record.tone {
-            LogTone::Plain => Tone::Plain,
-            LogTone::Quiet => Tone::Quiet,
-            LogTone::Warning => Tone::Warning,
-        };
         let text = if record.verb == "paused" && record.tone == LogTone::Plain {
             // The daemon log's sentence names `egregore daemon run`, which the interface's r key stands in for.
             TO_POLL.to_owned()
         } else {
             record.text.clone()
         };
-        Self { time: clock(&record.timestamp).to_owned(), verb: record.verb.clone(), text, tone }
+        Self { time: clock(&record.timestamp).to_owned(), verb: record.verb.clone(), text, tone: record.tone }
     }
 
     /// Returns a warning line stamped `time`.
     #[must_use]
     pub fn warning(verb: &str, text: &str, time: &str) -> Self {
-        Self { time: clock(time).to_owned(), verb: verb.to_owned(), text: text.to_owned(), tone: Tone::Warning }
+        Self { time: clock(time).to_owned(), verb: verb.to_owned(), text: text.to_owned(), tone: LogTone::Warning }
     }
 
     /// Returns a startup step's line: its label as the verb and what it found.
-    pub(crate) fn step(label: &str, text: &str, time: &str, tone: Tone) -> Self {
+    pub(crate) fn step(label: &str, text: &str, time: &str, tone: LogTone) -> Self {
         Self { time: clock(time).to_owned(), verb: label.to_owned(), text: text.to_owned(), tone }
     }
 }
@@ -65,7 +49,7 @@ pub fn clock(time: &str) -> &str {
 mod tests {
     use egregore_contracts::{LogBlock, LogRecord, LogTone};
 
-    use super::{LogLine, Tone};
+    use super::LogLine;
 
     fn record(verb: &str, text: &str, tone: LogTone, timestamp: &str) -> LogRecord {
         LogRecord {
@@ -95,7 +79,7 @@ mod tests {
                 time: "16:42".to_owned(),
                 verb: "merged".to_owned(),
                 text: "PR #12 merged".to_owned(),
-                tone: Tone::Plain,
+                tone: LogTone::Plain,
             }
         );
     }
@@ -121,6 +105,6 @@ mod tests {
         let line = LogLine::from_record(&rec);
 
         // Assert
-        assert_eq!((line.verb.as_str(), line.tone), ("failed", Tone::Warning));
+        assert_eq!((line.verb.as_str(), line.tone), ("failed", LogTone::Warning));
     }
 }

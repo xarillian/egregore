@@ -71,32 +71,16 @@ pub(crate) fn refresh_graphs(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
     use egregore_factory_forge::github::GitHubAdapter;
     use egregore_factory_graph::{DependencyGraph, GraphRegistry};
     use egregore_factory_rules::config::ProjectConfig;
-    use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
-    use egregore_factory_rules::error::Result;
     use egregore_factory_rules::ports::RepoId;
 
     use super::refresh_graphs;
     use crate::daemon::ProjectHandle;
-
-    #[derive(Default)]
-    struct Lines(RefCell<Vec<String>>);
-
-    impl DaemonLog for Lines {
-        fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-            self.0.borrow_mut().push(event.notice(&|secs| secs.to_string()).line);
-            Ok(())
-        }
-
-        fn local_time(&self, epoch_secs: u64) -> String {
-            epoch_secs.to_string()
-        }
-    }
+    use crate::daemon::fakes::CaptureLog;
 
     #[test]
     fn a_refresh_drops_departed_projects_and_logs_a_tracker_it_cannot_read() {
@@ -114,7 +98,7 @@ mod tests {
             tracker: &unreachable,
             forge: &unreachable,
         };
-        let log = Lines::default();
+        let log = CaptureLog::default();
 
         // Execute
         let refreshed = refresh_graphs(&[project], Path::new("/nonexistent"), Some(&registry), &log);
@@ -122,7 +106,7 @@ mod tests {
         // Assert
         assert!(refreshed.is_ok(), "{refreshed:?}");
         assert_eq!(registry.projects(), ["acme/app"]);
-        let lines = log.0.borrow();
+        let lines = log.lines.borrow();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("rebuild the dependency graph"), "{lines:?}");
     }

@@ -10,9 +10,10 @@ use capnp::capability::Rc;
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{TerminalInfo, WORKTREE_LABEL, divining_capnp as dc, factory_capnp::issue_desk};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
+use egregore_factory_rules::daemon::stall::LabelledAgent;
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::ports::RunWork;
 use egregore_factory_rules::ports::{IssueId, RepoId, WorktreeManager as _};
 use egregore_swarm_runtime::git::origin_url;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
@@ -98,7 +99,7 @@ impl AskedIssue {
 #[derive(Debug, PartialEq, Eq)]
 struct Assignment {
     repo: RepoId,
-    work: Work,
+    work: RunWork,
     worktree: PathBuf,
 }
 
@@ -127,7 +128,7 @@ impl Assignment {
         }
         let parsed = checkout.parse_issue(&asked.issue);
         let named = parsed.as_ref().map_or_else(|_| asked.issue.trim().to_owned(), ToString::to_string);
-        if asked.repo != self.repo.to_string() || self.work != Work::Issue(named.clone()) {
+        if asked.repo != self.repo.to_string() || self.work != RunWork::Issue(named.clone()) {
             return Err(Error::Validation(format!(
                 "this servitor was launched for {} {}, not {} {named}",
                 self.repo, self.work, asked.repo

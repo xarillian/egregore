@@ -7,6 +7,7 @@ use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::ports::{FinishedIssues, Membership, Progress, RelatedIssue};
 
 use super::GitHubAdapter;
+use super::types::{BlockerRepository, NamedNode, Nodes};
 use crate::http::PageInfo;
 
 const QUERY: &str = r"
@@ -60,7 +61,7 @@ impl GitHubAdapter {
 }
 
 /// Returns `#12` for an issue in `own` repository, else `owner/repo#12`.
-fn key(own: &str, repository: Option<&Repository>, number: u64) -> String {
+pub(super) fn key(own: &str, repository: Option<&BlockerRepository>, number: u64) -> String {
     match repository {
         Some(repository) if repository.name_with_owner != own => format!("{}#{number}", repository.name_with_owner),
         _ => format!("#{number}"),
@@ -68,7 +69,7 @@ fn key(own: &str, repository: Option<&Repository>, number: u64) -> String {
 }
 
 /// Returns the issue's status name, or `Open` or `Closed` when it has none.
-fn status_name(state: &str, status: Option<&Named>) -> String {
+fn status_name(state: &str, status: Option<&NamedNode>) -> String {
     match status {
         Some(status) => status.name.clone(),
         None if is_closed(state) => "Closed".to_owned(),
@@ -76,7 +77,7 @@ fn status_name(state: &str, status: Option<&Named>) -> String {
     }
 }
 
-fn progress(state: &str, status: Option<&Named>) -> Progress {
+fn progress(state: &str, status: Option<&NamedNode>) -> Progress {
     if is_closed(state) {
         return Progress::Finished;
     }
@@ -115,7 +116,7 @@ struct OpenIssue {
     title: String,
     url: String,
     state: String,
-    status: Option<Named>,
+    status: Option<NamedNode>,
     blocked_by: Nodes<Blocker>,
 }
 
@@ -140,8 +141,8 @@ struct Blocker {
     title: String,
     url: String,
     state: String,
-    status: Option<Named>,
-    repository: Option<Repository>,
+    status: Option<NamedNode>,
+    repository: Option<BlockerRepository>,
     blocked_by: Nodes<BlockerOfBlocker>,
 }
 
@@ -163,21 +164,5 @@ impl Blocker {
 #[derive(Debug, Deserialize)]
 struct BlockerOfBlocker {
     number: u64,
-    repository: Option<Repository>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Repository {
-    name_with_owner: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct Named {
-    name: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct Nodes<T> {
-    nodes: Vec<T>,
+    repository: Option<BlockerRepository>,
 }

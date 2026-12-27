@@ -1,5 +1,7 @@
 //! Pairwise exponential reply pacing and deterministic cooldown release jitter.
 
+use egregore_contracts::fingerprint::fnv1a_64;
+
 use crate::persistent::WakePolicy;
 
 /// Durable pacing state for one `(agent_name, peer_id, thread_id)` tuple.
@@ -61,14 +63,7 @@ impl PairwisePacer {
     /// Returns a stable per-agent release jitter in `0..30` seconds using 64-bit FNV-1a.
     #[must_use]
     pub fn deterministic_jitter_secs(agent_name: &str) -> u64 {
-        const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-        const FNV_PRIME: u64 = 0x0100_0000_01b3;
-        let mut hash = FNV_OFFSET_BASIS;
-        for byte in agent_name.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(FNV_PRIME);
-        }
-        hash % 30
+        fnv1a_64(agent_name.as_bytes()) % 30
     }
 }
 

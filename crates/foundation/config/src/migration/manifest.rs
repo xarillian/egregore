@@ -1,8 +1,8 @@
 //! Project manifest removals: `[tracker] project`, `[tracker] assignee`, and `[spec] destination`.
 
-use toml_edit::{Array, DocumentMut, Item, Table, Value};
+use toml_edit::{Array, DocumentMut, Item, Value};
 
-use super::{ConfigFile, Removal, Rewrite, has_nested};
+use super::{ConfigFile, Removal, Rewrite, has_nested, move_into_table};
 use crate::error::{Error, Result};
 
 pub(super) const TRACKER_PROJECT: Removal = Removal {
@@ -62,7 +62,7 @@ fn move_tracker_project(document: &mut DocumentMut) -> Result<Vec<String>> {
     let Some(project) = take_tracker_key(document, "project") else {
         return Ok(Vec::new());
     };
-    put_pickup_key(document, "project", project)
+    move_into_table(document, ("pickup", "project"), project, "tracker.project")
 }
 
 /// Moves `[tracker] assignee` to `[pickup] assignee`, which takes a list.
@@ -74,22 +74,9 @@ fn move_tracker_assignee(document: &mut DocumentMut) -> Result<Vec<String>> {
         Some(name) => Item::Value(Value::Array(Array::from_iter([name]))),
         None => assignee,
     };
-    put_pickup_key(document, "assignee", listed)
+    move_into_table(document, ("pickup", "assignee"), listed, "tracker.assignee")
 }
 
 fn take_tracker_key(document: &mut DocumentMut, key: &str) -> Option<Item> {
     document.get_mut("tracker").and_then(Item::as_table_like_mut).and_then(|tracker| tracker.remove(key))
-}
-
-fn put_pickup_key(document: &mut DocumentMut, key: &str, item: Item) -> Result<Vec<String>> {
-    let pickup = document
-        .entry("pickup")
-        .or_insert_with(|| Item::Table(Table::new()))
-        .as_table_like_mut()
-        .ok_or_else(|| Error::Config(format!("pickup is not a table, so tracker.{key} cannot move into it")))?;
-    if pickup.contains_key(key) {
-        return Ok(vec![format!("Deleted tracker.{key}, because [pickup] {key} already sets it.")]);
-    }
-    pickup.insert(key, item);
-    Ok(vec![format!("Moved tracker.{key} to [pickup] {key}.")])
 }

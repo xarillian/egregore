@@ -309,7 +309,7 @@ impl ForgejoActionRun {
     }
 
     pub(super) fn is_triage_run(&self) -> bool {
-        self.workflow_id.as_deref() == Some("egregore.yml") || self.title.as_deref() == Some("Egregore")
+        self.workflow_id.as_deref() == Some(super::TRIAGE_WORKFLOW) || self.title.as_deref() == Some("Egregore")
     }
 
     /// Returns the pull request number the run carries, when its payload names one.

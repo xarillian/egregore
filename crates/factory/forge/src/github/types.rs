@@ -238,12 +238,7 @@ pub(super) struct GraphQlActor {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct RestEnvironmentSecrets {
-    pub(super) secrets: Vec<RestSecretName>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct RestSecretName {
-    pub(super) name: String,
+    pub(super) secrets: Vec<NamedNode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -270,7 +265,7 @@ pub(super) struct RestPullRequest {
 pub(super) struct RestPrSummary {
     pub(super) number: u64,
     pub(super) state: String,
-    pub(super) head: RestHeadSha,
+    pub(super) head: RestCommitSha,
 }
 
 #[derive(Debug, Deserialize)]
@@ -361,11 +356,6 @@ pub(super) struct RestAuthenticatedUser {
     pub(super) login: String,
     #[serde(rename = "type", default)]
     pub(super) kind: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct RestHeadSha {
-    pub(super) sha: String,
 }
 
 #[derive(Debug, Deserialize)]

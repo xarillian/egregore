@@ -15,9 +15,9 @@ use crate::draft::Draft;
 use crate::geometry::{Areas, Cell, Geometry, MILLI};
 use crate::graph::{GraphViewState, render_graph};
 use crate::keys::{HINTS_WIDTH, hints};
-use crate::log::{LogLine, Tone, clock};
+use crate::log::{LogLine, clock};
 use crate::model::{LastPass, Model, Phase, Prompt, Screen, StepState, UsageLimit, UsageLimits};
-use egregore_contracts::DaemonPollingState;
+use egregore_contracts::{DaemonPollingState, LogTone};
 use egregore_style::palette::{
     BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, ModeChoice, Rgb, WORKSHOP_GOLD,
 };
@@ -618,11 +618,11 @@ impl Canvas<'_> {
         }
     }
 
-    fn text_style(&self, tone: Tone) -> Style {
+    fn text_style(&self, tone: LogTone) -> Style {
         match tone {
-            Tone::Plain => self.styles.ink,
-            Tone::Quiet => self.styles.quiet,
-            Tone::Warning => self.styles.red,
+            LogTone::Plain => self.styles.ink,
+            LogTone::Quiet => self.styles.quiet,
+            LogTone::Warning => self.styles.red,
         }
     }
 
@@ -630,7 +630,7 @@ impl Canvas<'_> {
     fn log_line(&mut self, rect: Rect, row: u16, line: &LogLine, first: &str) {
         self.put(rect.x, row, &line.time, self.styles.quiet, 5);
         let text_style = self.text_style(line.tone);
-        let verb_style = if line.tone == Tone::Quiet { text_style } else { text_style.add_modifier(Modifier::BOLD) };
+        let verb_style = if line.tone == LogTone::Quiet { text_style } else { text_style.add_modifier(Modifier::BOLD) };
         self.put(rect.x + 6, row, &line.verb, verb_style, 9);
         self.put(rect.x + LOG_TEXT, row, first, text_style, rect.width.saturating_sub(LOG_TEXT));
     }
@@ -796,9 +796,9 @@ mod tests {
     };
     use crate::composition::{Composition, Shown};
     use crate::geometry::Cell;
-    use crate::log::{LogLine, Tone};
+    use crate::log::LogLine;
     use crate::model::{Agents, LastPass, Model, Snapshot, Update, UsageLimit, UsageLimits};
-    use egregore_contracts::{AgentCounts, DaemonPollingState};
+    use egregore_contracts::{AgentCounts, DaemonPollingState, LogTone};
     use egregore_style::palette::{
         BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, ModeChoice, Rgb, WORKSHOP_GOLD,
     };
@@ -829,7 +829,7 @@ mod tests {
             now: 3_000,
             time: "2026-12-13T16:42:00-06:00".to_owned(),
         }));
-        model.update(Update::Log(LogLine::step("merged", "egregore #1", "16:43", Tone::Plain)));
+        model.update(Update::Log(LogLine::step("merged", "egregore #1", "16:43", LogTone::Plain)));
         model
     }
 
@@ -854,7 +854,7 @@ mod tests {
     fn logged(lines: &[(&str, &str)]) -> Model {
         let mut model = Model::new();
         for (verb, text) in lines {
-            model.update(Update::Log(LogLine::step(verb, text, "16:43", Tone::Plain)));
+            model.update(Update::Log(LogLine::step(verb, text, "16:43", LogTone::Plain)));
         }
         model
     }
@@ -916,7 +916,7 @@ mod tests {
         // Setup
         let mut model = running_model(1);
         for n in 0..60 {
-            model.update(Update::Log(LogLine::step("merged", &format!("line {n}."), "16:43", Tone::Plain)));
+            model.update(Update::Log(LogLine::step("merged", &format!("line {n}."), "16:43", LogTone::Plain)));
         }
         let rows_of = |rows: &[String], word: &str| rows.iter().filter(|row| row.contains(word)).count();
         let alone = rows_of(&screen(&model), "line ");
@@ -979,7 +979,7 @@ mod tests {
         // Setup
         let mut model = running_model(1);
         for _ in 0..80 {
-            model.update(Update::Log(LogLine::step("merged", "filler", "16:43", Tone::Plain)));
+            model.update(Update::Log(LogLine::step("merged", "filler", "16:43", LogTone::Plain)));
         }
         model.limits = limits(Some("22:20"), &[("claude", "22:20"), ("aeon", "22:30")]);
         model.polling = DaemonPollingState::Paused;

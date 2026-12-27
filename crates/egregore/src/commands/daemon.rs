@@ -1,6 +1,6 @@
 //! `egregore daemon run` and `egregore daemon pause`: control and run the dispatch and cleanup daemon.
 
-mod live;
+pub(crate) mod live;
 
 use std::env;
 use std::io::{self, IsTerminal as _, Write as _};

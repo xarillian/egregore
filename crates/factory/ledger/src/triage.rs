@@ -6,7 +6,6 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     ClassifierOverrideStat, IssueReadiness, OverrideRecord, RepoId, StatusVerdict, TriageVerdict, TriageVerdictRecord,
 };
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
 use super::{DbResult as _, SqliteLedger, pr_number_param};
 
@@ -168,11 +167,7 @@ fn verdict_columns(verdict: &TriageVerdict) -> (&'static str, u64, Option<&str>,
             ("issue", *number, None, readiness)
         }
         TriageVerdict::Review { number, head_sha, conclusion } => {
-            let conclusion = match conclusion {
-                CheckConclusion::Success => "success",
-                CheckConclusion::ActionRequired => "action_required",
-            };
-            ("review", *number, Some(head_sha), conclusion)
+            ("review", *number, Some(head_sha), conclusion.as_str())
         }
     }
 }

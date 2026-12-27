@@ -7,6 +7,7 @@ use std::process::Command;
 
 use egregore_contracts::HookVerdict;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::files::unique_name;
 
 pub use egregore_contracts::guardrails::{covered_paths, covers, listed_patterns};
 
@@ -183,16 +184,9 @@ fn worktree_changed_against_default(repo_path: &Path, default_branch: &str) -> b
     run_git(repo_path, &["diff", "--quiet", &range], None).is_err()
 }
 
-static NEXT_INDEX_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 fn worktree_tree_hash(repo_path: &Path, git_dir: &Path) -> Result<String> {
     let real_index = git_dir.join("index");
-    let scratch_dir = env::temp_dir().join(format!(
-        "egregore-index-{}-{}-{}",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
-        std::process::id(),
-        NEXT_INDEX_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let scratch_dir = env::temp_dir().join(format!("egregore-index-{}", unique_name()));
     fs::create_dir_all(&scratch_dir)?;
     let scratch_index = scratch_dir.join("index");
     if real_index.is_file() {

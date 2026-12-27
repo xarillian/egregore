@@ -90,20 +90,7 @@ fn an_agent_starts_with_the_socket_minted_for_its_name() -> TestResult {
     // Setup
     let dir = TempRepo::new("agent-socket-launch")?;
     let runs = dir.path.join("runs.log");
-    create_executable_script(
-        &dir.path,
-        "hc",
-        &format!(
-            "#!/bin/sh
-case \"$1\" in
-  run) echo \"$@\" >> '{}' ;;
-  get) echo '{{\"address\":\"t9\",\"status\":{{\"state\":\"working\"}}}}' ;;
-  *) echo '{{\"terminals\":[]}}' ;;
-esac
-",
-            runs.display()
-        ),
-    )?;
+    fake_hc(&dir, &runs)?;
     let minted = Arc::new(std::sync::Mutex::new(Vec::new()));
     let minted_by = Arc::clone(&minted);
     let launcher = HerdrAdapter::with_bin(

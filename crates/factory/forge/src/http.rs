@@ -1,8 +1,7 @@
-//! Shared HTTP transport, response, pagination, timestamp, path-encoding, and private cache helpers for forge adapters.
+//! Shared HTTP transport, response, pagination, timestamp, and private cache helpers for forge adapters.
 //! The transport and error-body helpers also serve the factory's other HTTP clients, such as the Jev classifier.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
@@ -11,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use egregore_contracts::url::encode_path_segment;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::HeadGuarded;
 
@@ -201,19 +201,6 @@ fn open_private_file(path: &Path, label: &str) -> Result<fs::File> {
 pub(crate) fn open_or_newest<T>(newest_first: Vec<T>, is_open: impl Fn(&T) -> bool) -> Option<T> {
     let index = newest_first.iter().position(is_open).unwrap_or(0);
     newest_first.into_iter().nth(index)
-}
-
-/// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
-pub(crate) fn encode_path_segment(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            let _res = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
 }
 
 /// Number of items a forge list asks for per page, the largest GitHub and GitLab both serve.

@@ -3,15 +3,15 @@
 use std::collections::BTreeMap;
 
 use egregore_contracts::board_name;
-use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
+use egregore_factory_rules::daemon::stall::LabelledAgent;
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, is_busy_status,
 };
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ClosedObservation, HeadCi, PullRequestEnding, PullRequestObservation, RunWork,
-    TerminalInfo, WaitObservation,
+    AgentObservation, Change, ClosedObservation, HeadCi, PullRequestEnding, PullRequestObservation, TerminalInfo,
+    WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::linked_issue_number;
 
@@ -101,10 +101,7 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
     };
     Some(AgentObservation {
         repo: agent.repo,
-        work: match agent.work {
-            Work::Issue(issue) => RunWork::Issue(issue),
-            Work::PullRequest(number) => RunWork::PullRequest(number),
-        },
+        work: agent.work,
         stage: agent.stage,
         agent: terminal.name.clone().unwrap_or_else(|| terminal.address.clone()),
         terminal: terminal.address.clone(),

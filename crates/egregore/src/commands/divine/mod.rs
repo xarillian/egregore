@@ -118,7 +118,7 @@ fn select_transport(target: &CommonTarget) -> Result<Transport> {
     {
         return Ok(Transport::Rpc(default_sock));
     }
-    Ok(Transport::Direct(DiviningStore::default_path()?))
+    Ok(Transport::Direct(SqliteLedger::default_path()?))
 }
 
 pub(crate) fn handle_divine(action: DivineAction) -> Result<ExitCode> {
@@ -149,7 +149,7 @@ fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     };
     let to = match &args.db {
         Some(p) => p.clone(),
-        None => DiviningStore::default_path()?,
+        None => SqliteLedger::default_path()?,
     };
     let store = DiviningStore::open(&to)?;
     let report = migrate_from_legacy_ledger(&from, &store)?;

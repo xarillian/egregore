@@ -19,10 +19,9 @@ mod weights;
 
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::xdg::xdg_path;
 use rusqlite::Connection;
 
 pub use migrate::{MigrationReport, migrate_from_connection, migrate_from_legacy_ledger};
@@ -64,15 +63,6 @@ impl DiviningStore {
         let conn = Connection::open_in_memory().db()?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
-    }
-
-    /// Returns the default XDG path (`$XDG_DATA_HOME/egregore/egregore.db`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] if both `XDG_DATA_HOME` and `HOME` are unset.
-    pub fn default_path() -> Result<PathBuf> {
-        xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "the egregore database")
     }
 }
 

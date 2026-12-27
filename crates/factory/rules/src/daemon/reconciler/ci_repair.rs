@@ -7,6 +7,7 @@ use crate::daemon::slots::Slots;
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::daemon::{CiRepairCandidate, WaitReason};
 use crate::ports::{HeadCi, RepoId};
+use crate::triage::review_rules::REVIEW_TRIAGE;
 
 use super::Reconciler;
 
@@ -90,7 +91,7 @@ fn due_repairs(
             };
             let fingerprint = world.pr_fingerprint(&project.repo, pr)?;
             let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-            let due = !failure.workflow_name.eq_ignore_ascii_case("review triage")
+            let due = !failure.workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE)
                 && !failure.has_newer_run
                 && attempts < project.ci.max_repair_attempts
                 && !busy.contains(&(project.repo.clone(), pr.head_ref.clone()))

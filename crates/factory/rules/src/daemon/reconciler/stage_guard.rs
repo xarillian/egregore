@@ -1,7 +1,6 @@
 use crate::daemon::effect::Intent;
 use crate::daemon::world::{Observed, WorldView};
-use crate::ports::Stage;
-use crate::triage::label_gate::{StageGate, gate_ready_transition};
+use crate::triage::label_gate::revert_ready;
 
 use super::Reconciler;
 
@@ -23,24 +22,21 @@ impl Reconciler for StageGuard {
             let Observed::Fresh(issues) = &project.issues else {
                 continue;
             };
-            for issue in issues.iter().filter(|issue| issue.stage == Stage::Ready) {
+            for issue in issues {
+                let Some(actor) = issue.untrusted_ready_marker(&project.maintainer) else {
+                    continue;
+                };
                 if world.is_issue_reverted(&project.repo, &issue.issue_id) {
                     continue;
                 }
-                let Some(actor) = issue.stage_actor.as_deref() else {
-                    continue;
-                };
-                if let StageGate::Revert { target, note } =
-                    gate_ready_transition(Some(actor), &project.maintainer, issue.previous_stage)
-                {
-                    intents.push(Intent::revert_ready_stage(
-                        project.repo.clone(),
-                        issue.issue_id.clone(),
-                        actor.to_owned(),
-                        target,
-                        note,
-                    ));
-                }
+                let (target, note) = revert_ready(actor, issue.previous_stage);
+                intents.push(Intent::revert_ready_stage(
+                    project.repo.clone(),
+                    issue.issue_id.clone(),
+                    actor.to_owned(),
+                    target,
+                    note,
+                ));
             }
         }
         intents

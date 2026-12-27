@@ -45,7 +45,7 @@ pub struct AgentObservation {
     pub status_message: Option<String>,
 }
 
-/// The issue or pull request a run works on.
+/// The issue or pull request an agent works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunWork {
     /// An issue in its display form, such as `#42` or `OPS-7`.

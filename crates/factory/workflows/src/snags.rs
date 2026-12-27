@@ -1,5 +1,6 @@
 //! Agent friction reporting (`egregore snag`) feeding self-repair and self-improvement loops.
 
+use egregore_factory_rules::daemon::stall::shorten;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::fnv1a_64;
 use egregore_factory_rules::labels::Priority;
@@ -47,7 +48,7 @@ pub fn report_snag(
             SnagKind::Repair => "[self-repair]",
             SnagKind::Improvement => "[self-improvement]",
         };
-        let short_summary = single_line_summary(&input.summary, 72);
+        let short_summary = shorten(&input.summary);
         let title = format!("{title_prefix} {short_summary}");
         let body = render_snag_issue_body(&record);
         let (priority, issue_type) = match input.kind {
@@ -100,17 +101,6 @@ fn suspected_cause(hypothesis: Option<&str>) -> String {
 
 fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn single_line_summary(summary: &str, max_chars: usize) -> String {
-    let joined = collapse_whitespace(summary);
-    let count = joined.chars().count();
-    if count <= max_chars {
-        joined
-    } else {
-        let prefix: String = joined.chars().take(max_chars.saturating_sub(3)).collect();
-        format!("{prefix}...")
-    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::types::*;
 use super::{ForgejoAdapter, PAGE_SIZE};
+use egregore_contracts::fingerprint::fnv1a_64;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
@@ -434,19 +435,10 @@ impl ForgejoAdapter {
     }
 
     fn head_ci(&self, sha: &str) -> Result<HeadCi> {
-        // Forgejo's `head_sha` filter does not match a pull request run's commit, so filter here.
-        let runs = self
-            .rest_get_optional::<ForgejoActionRuns>(&format!(
-                "{}/actions/runs?event=pull_request&limit={PAGE_SIZE}",
-                self.encoded_repo()
-            ))?
-            .unwrap_or_default();
-        let mine: Vec<&ForgejoActionRun> =
-            runs.workflow_runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
-        let completed =
-            mine.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs()).copied();
+        let runs = self.head_ci_runs(sha)?;
+        let completed = runs.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs());
         let unfinished =
-            mine.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs()).copied();
+            runs.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs());
         match completed.and_then(ForgejoActionRun::conclusion) {
             Some("success") => Ok(HeadCi::Passed),
             Some("failure" | "cancelled") => {
@@ -550,8 +542,7 @@ impl ForgejoAdapter {
 
 /// Returns a stable identifier for a branch protection, since Forgejo's protection carries no numeric ID.
 pub(super) fn rule_id(rule: &str) -> u64 {
-    rule.bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
+    fnv1a_64(rule.as_bytes())
 }
 
 fn merge_method(method: MergeMethod) -> &'static str {

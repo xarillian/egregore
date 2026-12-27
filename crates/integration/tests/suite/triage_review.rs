@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -11,22 +10,16 @@ use egregore_factory_classify::jev::JevAdapter;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
-use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
+use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::error::Error;
-use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{
-    AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
-    DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
-    RecordedPullRequest, RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict,
-    TriageVerdict, TriageVerdictRecord, WaitObservation,
-};
+use egregore_factory_rules::ports::{ClassifierBackend, LedgerStore as _, RepoId, TriageVerdict, TriageVerdictRecord};
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
     CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, decide_review,
     run_review_triage,
 };
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner};
+use rusqlite::Connection;
 
 struct PrFixture<'a> {
     number: u64,
@@ -822,14 +815,14 @@ fn missing_classifier_key_publishes_action_required_status_and_fails() {
     let missing_key = Error::Config("TYPESAFE_API_KEY must be set".to_owned());
     let git = LocalGit::default();
     let rules = LocalRuleRunner;
-    let ledger = VerdictLedger::default();
+    let ledger = VerdictLedger::open().expect("ledger");
     let deps = ReviewDeps {
         forge: &github,
         tracker: &github,
         classifier: Err(&missing_key),
         git: &git,
         rules: &rules,
-        ledger: Some(&ledger),
+        ledger: Some(&ledger.store),
     };
 
     let outcome = run_review_triage(&deps, &dispatch_input(&repo));
@@ -843,9 +836,9 @@ fn missing_classifier_key_publishes_action_required_status_and_fails() {
     let title = check["description"].as_str().expect("title");
     assert!(title.contains("TYPESAFE_API_KEY must be set"), "title names the reason: {title}");
     assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
-    let verdicts = ledger.verdicts.borrow();
+    let verdicts = ledger.verdicts().expect("verdicts");
     let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
-    assert_eq!(verdict.verdict, held_review(&head_sha));
+    assert_holds(verdict, &head_sha);
     assert!(
         verdict.reasons.iter().any(|reason| reason.contains("TYPESAFE_API_KEY must be set")),
         "{:?}",
@@ -909,14 +902,14 @@ fn diff_too_large_for_jev_is_held_for_the_maintainer_naming_its_size() {
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
     let git = LocalGit::default();
     let rules = LocalRuleRunner;
-    let ledger = VerdictLedger::default();
+    let ledger = VerdictLedger::open().expect("ledger");
     let deps = ReviewDeps {
         forge: &github,
         tracker: &github,
         classifier: Ok(Some(&jev)),
         git: &git,
         rules: &rules,
-        ledger: Some(&ledger),
+        ledger: Some(&ledger.store),
     };
 
     let outcome = run_review_triage(&deps, &dispatch_input(&repo)).expect("a size hold concludes triage");
@@ -928,9 +921,9 @@ fn diff_too_large_for_jev_is_held_for_the_maintainer_naming_its_size() {
     assert_eq!(check["state"], "failure");
     assert_eq!(check["description"], format!("Requires maintainer review: {reason}"));
     assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
-    let verdicts = ledger.verdicts.borrow();
+    let verdicts = ledger.verdicts().expect("verdicts");
     let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
-    assert_eq!(verdict.verdict, held_review(&head_sha));
+    assert_holds(verdict, &head_sha);
     assert!(verdict.reasons.iter().any(|held| held.contains(reason)), "{:?}", verdict.reasons);
 }
 
@@ -998,14 +991,14 @@ fn classifier_failure_names_the_ledger_failure_when_the_hold_cannot_be_recorded(
     let missing_key = Error::Config("TYPESAFE_API_KEY must be set".to_owned());
     let git = LocalGit::default();
     let rules = LocalRuleRunner;
-    let ledger = VerdictLedger { fail_writes: true, ..VerdictLedger::default() };
+    let ledger = VerdictLedger::refusing_verdicts().expect("ledger");
     let deps = ReviewDeps {
         forge: &github,
         tracker: &github,
         classifier: Err(&missing_key),
         git: &git,
         rules: &rules,
-        ledger: Some(&ledger),
+        ledger: Some(&ledger.store),
     };
 
     let err = run_review_triage(&deps, &dispatch_input(&repo)).expect_err("triage fails");
@@ -1015,204 +1008,65 @@ fn classifier_failure_names_the_ledger_failure_when_the_hold_cannot_be_recorded(
     assert!(message.contains("recording the hold in the ledger also failed"), "error names the ledger: {message}");
 }
 
-/// Returns the verdict review triage records when it holds pull request #42 at `head_sha`.
-fn held_review(head_sha: &str) -> TriageVerdict {
-    TriageVerdict::Review { number: 42, head_sha: head_sha.to_owned(), conclusion: CheckConclusion::ActionRequired }
+/// Asserts that `verdict` holds pull request #42 at `head_sha`.
+fn assert_holds(verdict: &RecordedVerdict, head_sha: &str) {
+    assert_eq!(verdict.target, ("review".to_owned(), 42, head_sha.to_owned()));
+    assert_eq!(verdict.verdict, "action_required");
 }
 
-/// Records triage verdicts in memory, or refuses them when `fail_writes` is set.
-///
-/// Every other ledger method fails, since review triage reaches none of them on a classifier failure.
-#[derive(Debug, Default)]
+/// A ledger file and a second connection to it, which reads the verdicts review triage wrote or breaks their table.
 struct VerdictLedger {
-    verdicts: RefCell<Vec<TriageVerdictRecord>>,
-    fail_writes: bool,
+    store: SqliteLedger,
+    rows: Connection,
+    _dir: TempRepo,
 }
 
-fn unused_ledger_method() -> Error {
-    Error::Database("not used by review triage on a classifier failure".to_owned())
-}
+impl VerdictLedger {
+    fn open() -> Result<Self, Error> {
+        let dir = TempRepo::new("verdict-ledger")?;
+        let path = dir.path.join("egregore.db");
+        let store = SqliteLedger::open(&path)?;
+        let rows = Connection::open(&path).map_err(|err| Error::Database(err.to_string()))?;
+        Ok(Self { store, rows, _dir: dir })
+    }
 
-impl StateStore for VerdictLedger {
-    fn observe_agents(&self, _: &[AgentObservation], _: u64) -> Result<Vec<Change>, Error> {
-        Err(unused_ledger_method())
+    /// Returns a ledger whose verdict writes fail, because their table is gone.
+    fn refusing_verdicts() -> Result<Self, Error> {
+        let ledger = Self::open()?;
+        ledger.rows.execute_batch("DROP TABLE triage_verdicts").map_err(|err| Error::Database(err.to_string()))?;
+        Ok(ledger)
     }
-    fn record_run_start(&self, _: &AgentObservation, _: u64) -> Result<Change, Error> {
-        Err(unused_ledger_method())
-    }
-    fn end_run(&self, _: &str, _: &str, _: u64) -> Result<Option<Change>, Error> {
-        Err(unused_ledger_method())
-    }
-    fn observe_pull_requests(
-        &self,
-        _: &RepoId,
-        _: &[PullRequestObservation],
-        _: &[ClosedObservation],
-        _: u64,
-    ) -> Result<Vec<Change>, Error> {
-        Err(unused_ledger_method())
-    }
-    fn recorded_open_pull_requests(&self, _: &RepoId) -> Result<Vec<RecordedPullRequest>, Error> {
-        Err(unused_ledger_method())
-    }
-    fn observe_waits(&self, _: &RepoId, _: &[WaitObservation], _: u64) -> Result<Vec<Change>, Error> {
-        Err(unused_ledger_method())
-    }
-    fn waits(&self, _: &RepoId) -> Result<Vec<WaitObservation>, Error> {
-        Err(unused_ledger_method())
-    }
-    fn record_fault(&self, _: Option<&RepoId>, _: &str, _: &str, _: u64) -> Result<Option<Change>, Error> {
-        Err(unused_ledger_method())
-    }
-    fn clear_faults(&self, _: u64, _: u64) -> Result<Vec<Change>, Error> {
-        Err(unused_ledger_method())
-    }
-    fn agent_in(&self, _: &str) -> Result<Option<String>, Error> {
-        Err(unused_ledger_method())
-    }
-    fn record_change(&self, _: &ChangeEntry, _: u64) -> Result<Change, Error> {
-        Err(unused_ledger_method())
-    }
-    fn changes_after(&self, _: u64) -> Result<Vec<Change>, Error> {
-        Err(unused_ledger_method())
+
+    fn verdicts(&self) -> rusqlite::Result<Vec<RecordedVerdict>> {
+        self.rows
+            .prepare(
+                "SELECT kind, target_number, head_sha, verdict, reasons_json, classifiers_json
+                 FROM triage_verdicts ORDER BY id",
+            )?
+            .query_map([], |row| {
+                Ok(RecordedVerdict {
+                    target: (row.get(0)?, row.get(1)?, row.get(2)?),
+                    verdict: row.get(3)?,
+                    reasons: names(&row.get::<_, String>(4)?)?,
+                    classifiers: names(&row.get::<_, String>(5)?)?,
+                })
+            })?
+            .collect()
     }
 }
 
-impl LedgerStore for VerdictLedger {
-    fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<(), Error> {
-        if self.fail_writes {
-            return Err(Error::Database("disk I/O error".to_owned()));
-        }
-        self.verdicts.borrow_mut().push(record.clone());
-        Ok(())
-    }
+/// One row of the ledger's `triage_verdicts`.
+#[derive(Debug)]
+struct RecordedVerdict {
+    /// The kind of triage, the number of its target, and the commit it judged.
+    target: (String, i64, String),
+    verdict: String,
+    reasons: Vec<String>,
+    classifiers: Vec<String>,
+}
 
-    fn record_override(&self, _record: &OverrideRecord) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_fingerprint(
-        &self,
-        _repo: &RepoId,
-        _issue: &IssueId,
-        _fingerprint: &Fingerprint,
-    ) -> Result<Fingerprint, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn fingerprints(&self, _repo: &RepoId, _tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn held_classifiers_for_sha(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<Option<Vec<String>>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_resolution(&self, _resolution: &Resolution) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn resolution_on_branch(
-        &self,
-        _repo: &RepoId,
-        _branch: &str,
-        _tracker: TrackerKind,
-    ) -> Result<Option<Resolution>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn ci_repair_attempts(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<u32, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_ci_repair_attempt(
-        &self,
-        _repo: &RepoId,
-        _pr: u64,
-        _sha: &str,
-        _workflow: &str,
-        _failed_at: u64,
-    ) -> Result<u32, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn handed_over_verdict(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<Option<StatusVerdict>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_handed_over_verdict(
-        &self,
-        _repo: &RepoId,
-        _pr: u64,
-        _sha: &str,
-        _verdict: &StatusVerdict,
-    ) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn upsert_snag(&self, _fingerprint: &str, _input: &SnagInput) -> Result<SnagRecord, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn link_snag_issue(&self, _fingerprint: &str, _issue: u64) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn last_digest_cursor(&self) -> Result<Option<String>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_digest_sent(&self, _sent_at: &str, _cursor_at: &str) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn digest_snapshot(&self, _since: Option<&str>) -> Result<DigestSnapshot, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn is_effect_applied(&self, _key: &EffectKey) -> Result<bool, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_effect(&self, _key: &EffectKey, _applied_at: u64) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn count_effects(&self, _kind: EffectKind, _subject: &str) -> Result<u64, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn applied_effects(&self, _kind: EffectKind, _subject: &str) -> Result<Vec<AppliedEffect>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_stacked_base(&self, _repo: &RepoId, _pr: u64, _base: &str, _at: u64) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn stacked_bases(&self, _repo: &RepoId) -> Result<Vec<StackedBase>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_branch_update(&self, _repo: &RepoId, _update: &BranchUpdate) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn latest_branch_updates(&self, _repo: &RepoId) -> Result<Vec<BranchUpdate>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn daemon_polling_state(&self) -> Result<DaemonPollingState, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn set_daemon_polling_state(&self, _state: DaemonPollingState, _updated_at: u64) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
+fn names(json: &str) -> rusqlite::Result<Vec<String>> {
+    serde_json::from_str(json).map_err(|err| rusqlite::Error::ToSqlConversionFailure(err.into()))
 }
 
 #[test]
@@ -1284,14 +1138,14 @@ fn workflow_run_for_a_commit_no_open_pull_request_heads_is_stale_and_publishes_n
     );
     let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
     let git = LocalGit::default();
-    let ledger = VerdictLedger::default();
+    let ledger = VerdictLedger::open().expect("ledger");
     let deps = ReviewDeps {
         forge: &github,
         tracker: &github,
         classifier: Ok(Some(&model)),
         git: &git,
         rules: &LocalRuleRunner,
-        ledger: Some(&ledger),
+        ledger: Some(&ledger.store),
     };
     let input = ReviewTriageInput {
         pr_number: None,
@@ -1304,7 +1158,7 @@ fn workflow_run_for_a_commit_no_open_pull_request_heads_is_stale_and_publishes_n
 
     assert_eq!(outcome, ReviewOutcome::Stale { head_sha });
     assert_eq!(forge_writes(&server), Vec::<String>::new());
-    assert!(ledger.verdicts.borrow().is_empty(), "a stale run records no verdict");
+    assert!(ledger.verdicts().expect("verdicts").is_empty(), "a stale run records no verdict");
     assert!(model.requests_seen().is_empty());
 }
 
@@ -1330,7 +1184,7 @@ fn dry_run(
         classifier: Ok(classifier),
         git: &git,
         rules: &rules,
-        ledger: Some(ledger),
+        ledger: Some(&ledger.store),
     };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
     match decide_review(&deps, &dispatch_input(repo), &config)? {
@@ -1353,7 +1207,7 @@ fn forge_writes(server: &MockServer) -> Vec<String> {
 #[test]
 fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_status() {
     let (repo, _head_sha, server) = auto_merging_pr("review-dry-run-hold", ForgeAnswers::FAILING_CI).expect("fixture");
-    let ledger = VerdictLedger::default();
+    let ledger = VerdictLedger::open().expect("ledger");
 
     let verdict = dry_run(&repo, &server, None, &ledger).expect("dry run decides");
 
@@ -1361,7 +1215,7 @@ fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_s
     let lines = verdict.lines();
     assert!(lines.contains(&"[FAIL] fixed rules          CI has not passed".to_owned()), "{lines:?}");
     assert_eq!(forge_writes(&server), Vec::<String>::new());
-    assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
+    assert!(ledger.verdicts().expect("verdicts").is_empty(), "a dry run records no verdict");
 }
 
 #[test]
@@ -1370,7 +1224,7 @@ fn dry_run_passes_a_classified_pull_request_without_publishing_a_status() {
     repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[review]\nauto_merge = \"squash\"\n")
         .expect("auto-merge config");
     let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
-    let ledger = VerdictLedger::default();
+    let ledger = VerdictLedger::open().expect("ledger");
 
     let verdict = dry_run(&repo, &server, Some(&model), &ledger).expect("dry run decides");
 
@@ -1380,7 +1234,7 @@ fn dry_run_passes_a_classified_pull_request_without_publishing_a_status() {
     assert_eq!(lines.last().map(String::as_str), Some("Verdict: May merge on its own"));
     assert_eq!(model.diffs_seen().len(), 1, "the classifiers judged the pull request");
     assert_eq!(forge_writes(&server), Vec::<String>::new());
-    assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
+    assert!(ledger.verdicts().expect("verdicts").is_empty(), "a dry run records no verdict");
 }
 
 #[test]
@@ -1391,7 +1245,7 @@ fn pull_request_whose_description_carries_model_attribution_is_held_naming_the_l
     };
     let (repo, _head_sha, server) = auto_merging_pr("review-attribution", answers).expect("fixture");
 
-    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::open().expect("ledger")).expect("dry run decides");
 
     assert_eq!(
         verdict.lines(),
@@ -1408,7 +1262,7 @@ fn pull_request_whose_code_lines_pass_the_limit_is_held_naming_both_counts() {
     let answers = ForgeAnswers { deletions: 1500, test_lines: 600, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-over-limit", answers).expect("fixture");
 
-    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::open().expect("ledger")).expect("dry run decides");
 
     assert_eq!(
         verdict.lines(),
@@ -1424,7 +1278,7 @@ fn pull_request_over_the_limit_only_with_its_tests_passes_the_size_rule() {
     let answers = ForgeAnswers { deletions: 1000, test_lines: 1000, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-tests-uncounted", answers).expect("fixture");
 
-    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::open().expect("ledger")).expect("dry run decides");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
 }
@@ -1439,8 +1293,10 @@ fn size_exclude_in_the_manifest_replaces_the_default_exclusions() {
     let (tests_repo, _head_sha, tests_server) =
         auto_merging_pr("review-size-exclude-tests", tests_counted).expect("fixture");
 
-    let source_verdict = dry_run(&source_repo, &source_server, None, &VerdictLedger::default()).expect("dry run");
-    let tests_verdict = dry_run(&tests_repo, &tests_server, None, &VerdictLedger::default()).expect("dry run");
+    let source_verdict =
+        dry_run(&source_repo, &source_server, None, &VerdictLedger::open().expect("ledger")).expect("dry run");
+    let tests_verdict =
+        dry_run(&tests_repo, &tests_server, None, &VerdictLedger::open().expect("ledger")).expect("dry run");
 
     assert_eq!(source_verdict.conclusion(), CheckConclusion::Success, "{:?}", source_verdict.lines());
     assert!(
@@ -1457,7 +1313,7 @@ fn generated_files_in_a_pull_request_do_not_count_toward_the_line_limit() {
     let answers = ForgeAnswers { deletions: 1499, generated_lines: 1600, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-generated", answers).expect("fixture");
 
-    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::open().expect("ledger")).expect("dry run decides");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
 }
@@ -1467,7 +1323,7 @@ fn pull_request_at_the_line_limit_passes_the_size_rule() {
     let answers = ForgeAnswers { deletions: 1499, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-at-limit", answers).expect("fixture");
 
-    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::open().expect("ledger")).expect("dry run decides");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
 }
@@ -1477,7 +1333,7 @@ fn pull_request_at_the_line_limit_passes_the_size_rule() {
 fn publish_classified(
     name: &str,
     model: &FixedModel,
-) -> egregore_factory_rules::error::Result<(Published, TriageVerdictRecord)> {
+) -> egregore_factory_rules::error::Result<(Published, RecordedVerdict)> {
     let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
     publish_on(&repo, &server, model)
 }
@@ -1486,7 +1342,7 @@ fn publish_classified(
 fn publish_linted(
     name: &str,
     model: &FixedModel,
-) -> egregore_factory_rules::error::Result<(Published, TriageVerdictRecord)> {
+) -> egregore_factory_rules::error::Result<(Published, RecordedVerdict)> {
     let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
     repo.write(".agents/lints/comments.yml", COMMENTS_LINT)?;
     publish_on(&repo, &server, model)
@@ -1496,7 +1352,7 @@ fn publish_on(
     repo: &TempRepo,
     server: &MockServer,
     model: &FixedModel,
-) -> egregore_factory_rules::error::Result<(Published, TriageVerdictRecord)> {
+) -> egregore_factory_rules::error::Result<(Published, RecordedVerdict)> {
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore")?,
         &server.base_url,
@@ -1504,21 +1360,24 @@ fn publish_on(
         "tok",
     );
     let git = LocalGit::default();
-    let ledger = VerdictLedger::default();
+    let ledger = VerdictLedger::open()?;
     let deps = ReviewDeps {
         forge: &github,
         tracker: &github,
         classifier: Ok(Some(model)),
         git: &git,
         rules: &LocalRuleRunner,
-        ledger: Some(&ledger),
+        ledger: Some(&ledger.store),
     };
 
     run_review_triage(&deps, &dispatch_input(repo))?;
 
     let status = published_check(server).ok_or_else(|| Error::Forge("no Review triage status published".to_owned()))?;
-    let verdict =
-        ledger.verdicts.borrow().first().cloned().ok_or_else(|| Error::Database("no verdict recorded".to_owned()))?;
+    let verdict = ledger
+        .verdicts()
+        .map_err(|err| Error::Database(err.to_string()))?
+        .pop()
+        .ok_or_else(|| Error::Database("no verdict recorded".to_owned()))?;
     Ok((Published { status, summary: step_summary(repo)? }, verdict))
 }
 
@@ -1649,7 +1508,7 @@ fn linted_pr(name: &str, manifest: &str) -> io::Result<(TempRepo, MockServer)> {
 #[test]
 fn dry_run_passes_a_pull_request_whose_lint_fails_without_publishing() {
     let (repo, server) = linted_pr("review-dry-run-lint", "default_branch = \"main\"\n").expect("fixture");
-    let ledger = VerdictLedger::default();
+    let ledger = VerdictLedger::open().expect("ledger");
 
     let verdict =
         dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.3)), &ledger).expect("dry run decides");
@@ -1665,7 +1524,7 @@ fn dry_run_passes_a_pull_request_whose_lint_fails_without_publishing() {
         ]
     );
     assert_eq!(forge_writes(&server), Vec::<String>::new());
-    assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
+    assert!(ledger.verdicts().expect("verdicts").is_empty(), "a dry run records no verdict");
 }
 
 #[test]
@@ -1673,8 +1532,13 @@ fn lint_between_the_floors_fails_under_a_higher_lint_floor_without_holding() {
     let manifest = "default_branch = \"main\"\n[review]\nmin_probability = 0.5\n[lint]\nmin_probability = 0.9\n";
     let (repo, server) = linted_pr("review-lint-floor-high", manifest).expect("fixture");
 
-    let verdict = dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.85)), &VerdictLedger::default())
-        .expect("dry run decides");
+    let verdict = dry_run(
+        &repo,
+        &server,
+        Some(&classifier_passing_and_lint_clean_at(0.85)),
+        &VerdictLedger::open().expect("ledger"),
+    )
+    .expect("dry run decides");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::Success);
     assert!(
@@ -1689,8 +1553,13 @@ fn lint_between_the_floors_passes_under_a_lower_lint_floor() {
     let manifest = "default_branch = \"main\"\n[review]\nmin_probability = 0.9\n[lint]\nmin_probability = 0.5\n";
     let (repo, server) = linted_pr("review-lint-floor-low", manifest).expect("fixture");
 
-    let verdict = dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.6)), &VerdictLedger::default())
-        .expect("dry run decides");
+    let verdict = dry_run(
+        &repo,
+        &server,
+        Some(&classifier_passing_and_lint_clean_at(0.6)),
+        &VerdictLedger::open().expect("ledger"),
+    )
+    .expect("dry run decides");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
     assert!(verdict.lines().contains(&"[PASS] lint:comments        clean; passing choices 0.60".to_owned()));
@@ -1703,7 +1572,8 @@ fn fixed_rules_hold_before_any_lint_reaches_the_model() {
     repo.write(".agents/lints/comments.yml", COMMENTS_LINT).expect("lint");
     let model = classifier_passing_and_lint_clean_at(0.3);
 
-    let verdict = dry_run(&repo, &server, Some(&model), &VerdictLedger::default()).expect("dry run decides");
+    let verdict =
+        dry_run(&repo, &server, Some(&model), &VerdictLedger::open().expect("ledger")).expect("dry run decides");
 
     assert_eq!(
         verdict.lines(),
@@ -1728,7 +1598,7 @@ fn publish_without_a_model(
         format!("{}/graphql", server.base_url),
         "tok",
     );
-    let ledger = VerdictLedger::default();
+    let ledger = VerdictLedger::open()?;
     let git = LocalGit::default();
     let deps = ReviewDeps {
         forge: &github,
@@ -1736,7 +1606,7 @@ fn publish_without_a_model(
         classifier: Ok(None),
         git: &git,
         rules: &LocalRuleRunner,
-        ledger: Some(&ledger),
+        ledger: Some(&ledger.store),
     };
     let outcome = run_review_triage(&deps, &dispatch_input(repo));
     Ok((outcome, published_check(server), ledger))
@@ -1758,7 +1628,7 @@ fn lints_without_a_decision_model_publish_the_cannot_classify_hold_and_fail() {
          is `none`"
     );
     assert!(disabled_auto_merge(&server), "auto-merge from an earlier push must be turned off");
-    assert_eq!(ledger.verdicts.borrow().len(), 1);
+    assert_eq!(ledger.verdicts().expect("verdicts").len(), 1);
 }
 
 #[test]

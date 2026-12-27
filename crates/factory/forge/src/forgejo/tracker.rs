@@ -7,15 +7,13 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CommentAuthorKind, IssueComment, IssueId, Membership, Progress, RelatedIssue};
 
 use super::ForgejoAdapter;
-use super::types::ForgejoComment;
 use super::types::ForgejoIssue;
 
 impl ForgejoAdapter {
     /// Returns the issue's comments, reading an author whose login ends in `[bot]` as a bot.
     pub(super) fn issue_comments(&self, number: u64) -> Result<Vec<IssueComment>> {
-        let comments: Vec<ForgejoComment> =
-            self.rest_pages(&format!("{}/issues/{number}/comments", self.encoded_repo()))?;
-        Ok(comments
+        Ok(self
+            .raw_issue_comments(number)?
             .into_iter()
             .map(|comment| {
                 let login = comment.user.map(|user| user.login).unwrap_or_default();

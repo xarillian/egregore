@@ -206,7 +206,7 @@ struct ReturnWorld {
 
 impl ReturnWorld {
     fn new(issues: Vec<QueuedIssue>, closed_prs: Vec<ClosedPullRequest>, open_prs: Vec<OpenPullRequest>) -> Self {
-        let mut project = project_with(repo("acme/app"), open_prs, Observed::Fresh(Vec::new()));
+        let mut project = project_with(&repo("acme/app"), open_prs, Observed::Fresh(Vec::new()));
         project.tracker = TrackerKind::GitLab;
         project.issues = Observed::Fresh(issues);
         project.closed_prs = Observed::Fresh(closed_prs);
@@ -1107,15 +1107,6 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
 
 fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
     OpenPullRequest {
-        mergeable: Mergeability::Unknown,
-        unresolved_threads: false,
-        number,
-        approval: crate::ports::Approval::None,
-        title: format!("PR {number}"),
-        head_sha: format!("sha-{number}"),
-        head_ref: head_ref.to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
         ci: HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: format!("https://ci.example/{number}"),
@@ -1123,9 +1114,7 @@ fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
             failed_at_epoch_secs: 100,
             has_newer_run: false,
         }),
-        review_triage: None,
-        body: String::new(),
-        label_actors: Vec::new(),
+        ..open_pr(number, head_ref, "main")
     }
 }
 
@@ -1154,30 +1143,12 @@ fn without_worktree(repo: &RepoId, pr: OpenPullRequest, ledger: &mut LedgerSnaps
     OpenPullRequest { body: fingerprint.marker(), ..pr }
 }
 
-fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
-    let maintainer = repo.owner.clone();
+fn project_with(repo: &RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
     ProjectWorld {
-        auto_merge: AutoMergeMode::Off,
-        merge_state: Observed::Skipped,
-        failed_runs: Observed::Skipped,
-        triage_statuses: Observed::Skipped,
-        repo,
-        maintainer,
-        spec_enabled: false,
-        ci: crate::config::CiConfig::default(),
-        triage_on_fail: crate::config::TriageOnFail::default(),
-        default_branch: "main".to_owned(),
-        stacked_prs: Observed::Skipped,
-        forge: crate::config::ForgeKind::GitHub,
         tracker: TrackerKind::GitHub,
-        default_branch_failure: Observed::Fresh(None),
-        issues: Observed::Fresh(Vec::new()),
-        closed_issues: Observed::Fresh(Vec::new()),
         open_prs: Observed::Fresh(open_prs),
-        closed_prs: Observed::Fresh(Vec::new()),
-        worktrees: Observed::Fresh(Vec::new()),
-        comments: Observed::Fresh(Vec::new()),
         checkouts,
+        ..plain_project(repo, Vec::new())
     }
 }
 
@@ -1187,7 +1158,7 @@ fn with_zero_slots_a_daemon_agents_ci_repair_is_held_and_a_hand_made_pull_reques
     let cfg = DaemonConfig::parse("\n[harnesses.claude]\ndaytime_slots = 0\nnighttime_slots = 0\n").expect("cfg");
     let mut snapshot = WorldSnapshot {
         projects: vec![project_with(
-            green.clone(),
+            &green.clone(),
             vec![failed_pr(12, "egregore/12"), failed_pr(13, "hand/13")],
             Observed::Fresh(vec![
                 Checkout {
@@ -1243,7 +1214,7 @@ fn ci_repair_waits_on_a_busy_or_errored_agent_launches_beside_a_shell_and_leaves
     };
     let mut snapshot = WorldSnapshot {
         projects: vec![project_with(
-            green.clone(),
+            &green.clone(),
             vec![
                 failed_pr(1, "busy-wt"),
                 failed_pr(2, "main-branch"),
@@ -1314,7 +1285,7 @@ fn ci_repair_waits_while_its_branch_is_checked_out_without_its_fingerprint() {
         fingerprint: None,
     };
     let snapshot = WorldSnapshot {
-        projects: vec![project_with(green, vec![pr], Observed::Fresh(vec![hand]))],
+        projects: vec![project_with(&green, vec![pr], Observed::Fresh(vec![hand]))],
         terminals: Vec::new(),
         current_hour: 14,
         now_epoch_secs: 1_000,
@@ -1337,7 +1308,7 @@ fn ci_repair_launches_a_pull_request_worktree_only_for_a_marker_the_ledger_minte
     let minted = without_worktree(&green, failed_pr(5, "feature/minted"), &mut ledger);
     let copied = OpenPullRequest { body: fingerprint("cpd-cccccc").marker(), ..failed_pr(6, "feature/copied") };
     let snapshot = WorldSnapshot {
-        projects: vec![project_with(green, vec![minted, copied], Observed::Fresh(Vec::new()))],
+        projects: vec![project_with(&green, vec![minted, copied], Observed::Fresh(Vec::new()))],
         terminals: Vec::new(),
         current_hour: 14,
         now_epoch_secs: 1_000,
@@ -1375,7 +1346,7 @@ fn ci_repair_skips_when_checkouts_not_fresh_and_prioritizes_messages_over_launch
     let mut snapshot = WorldSnapshot {
         projects: vec![
             project_with(
-                full.clone(),
+                &full,
                 vec![without_worktree(&full, failed_pr(10, "full-cold"), &mut ledger), failed_pr(11, "full-ready")],
                 Observed::Fresh(vec![Checkout {
                     path: PathBuf::from("/full/.agents/worktrees/issue-11"),
@@ -1385,12 +1356,12 @@ fn ci_repair_skips_when_checkouts_not_fresh_and_prioritizes_messages_over_launch
                 }]),
             ),
             project_with(
-                open.clone(),
+                &open,
                 vec![without_worktree(&open, failed_pr(20, "open-cold"), &mut ledger)],
                 Observed::Fresh(Vec::new()),
             ),
             project_with(
-                missing.clone(),
+                &missing,
                 vec![without_worktree(&missing, failed_pr(30, "missing-branch"), &mut ledger)],
                 Observed::Failed(SourceFailure { call: "list checkouts", message: "git error".to_owned() }),
             ),

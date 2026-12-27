@@ -11,15 +11,6 @@ use egregore_factory_rules::ports::{FinishedIssues, Membership, Progress, Relate
 use super::GitLabAdapter;
 use super::types::GitLabIssueLink;
 
-/// Labels that hold a GitLab issue's stage, any of which names its status on the graph.
-const STATUS_LABELS: [EgregoreLabel; 5] = [
-    EgregoreLabel::Triage,
-    EgregoreLabel::UnderSpecified,
-    EgregoreLabel::Implementation,
-    EgregoreLabel::InProgress,
-    EgregoreLabel::Review,
-];
-
 impl GitLabAdapter {
     /// Lists the project's open issues, and its closed ones when `finished` asks for all, then every issue that blocks
     /// one of them. GitLab lists links per issue, so this reads one page of links for each listed issue and for each
@@ -103,7 +94,7 @@ fn status(state: &str, labels: &[String]) -> String {
     if is_closed(state) {
         return "Closed".to_owned();
     }
-    STATUS_LABELS
+    EgregoreLabel::STAGE_LABELS
         .iter()
         .map(|label| label.name())
         .find(|name| labels.iter().any(|label| label == name))

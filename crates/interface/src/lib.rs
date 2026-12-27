@@ -22,6 +22,6 @@ pub use board::{
     Panel, ResolvedVerdict, SlotContext, SlotWidget,
 };
 pub use egregore_style::ModeChoice;
-pub use log::{LogLine, Tone, clock};
+pub use log::{LogLine, clock};
 pub use model::{Agents, Command, LastPass, Snapshot, Update, UsageLimit, UsageLimits};
 pub use session::{Interface, Operator, Settings};

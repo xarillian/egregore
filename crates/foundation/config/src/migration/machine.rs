@@ -3,7 +3,7 @@
 
 use toml_edit::{DocumentMut, Item, Key, RawString, Table, Value};
 
-use super::{ConfigFile, Removal, Rewrite, is_array};
+use super::{ConfigFile, Removal, Rewrite, is_array, move_into_table};
 use crate::error::{Error, Result};
 
 pub(super) const PROJECTS: Removal = Removal {
@@ -163,16 +163,7 @@ fn move_digest_hour(document: &mut DocumentMut) -> Result<Vec<String>> {
     let Some(hour) = document.remove("digest_hour") else {
         return Ok(Vec::new());
     };
-    let digest = document
-        .entry("digest")
-        .or_insert_with(|| Item::Table(Table::new()))
-        .as_table_like_mut()
-        .ok_or_else(|| Error::Config("digest is not a table, so digest_hour cannot move into it".to_owned()))?;
-    if digest.contains_key("hour") {
-        return Ok(vec!["Deleted digest_hour, because [digest].hour already sets the hour.".to_owned()]);
-    }
-    digest.insert("hour", hour);
-    Ok(vec!["Moved digest_hour to [digest].hour.".to_owned()])
+    move_into_table(document, ("digest", "hour"), hour, "digest_hour")
 }
 
 /// Deletes `[notify.discord]`, and `[notify]` with it when nothing else is left in it.

@@ -20,13 +20,11 @@ pub mod strata;
 pub mod worker_pool;
 pub mod worktree;
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::files::unique_name;
 
 pub(crate) use egregore_contracts::xdg_path;
 
@@ -38,19 +36,6 @@ pub(crate) use egregore_contracts::xdg_path;
 /// Returns [`Error::Config`] if neither `XDG_STATE_HOME` nor `HOME` is set.
 pub fn dependency_graph_dir() -> Result<PathBuf> {
     xdg_path("XDG_STATE_HOME", &[".local", "state"], "graphs", "dependency graph pages")
-}
-
-/// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
-pub(crate) fn encode_path_segment(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            let _res = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
 }
 
 /// Reads the JSON at `path`, or an empty object when there is no file.
@@ -76,9 +61,7 @@ impl StagedFile {
         if let Some(dir) = target.parent() {
             fs::create_dir_all(dir)?;
         }
-        static STAGED: AtomicU64 = AtomicU64::new(0);
-        let staged =
-            target.with_extension(format!("egregore-tmp-{}-{}", process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
+        let staged = target.with_extension(format!("egregore-tmp-{}", unique_name()));
         let file = Self { staged, target: target.to_path_buf() };
         fs::write(&file.staged, text)?;
         if let Ok(replaced) = fs::metadata(target) {

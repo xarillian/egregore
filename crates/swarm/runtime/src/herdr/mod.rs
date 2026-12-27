@@ -18,8 +18,8 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL,
-    HarnessCommandBuilder, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming, TerminalActivity,
-    TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
+    HarnessCommandBuilder, HarnessLauncher, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager, REPO_LABEL, TabNaming,
+    TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -163,9 +163,9 @@ impl HerdrAdapter {
         let mut cmd = self.hc_run(&spec.name, &spec.worktree);
         cmd.args([
             "--label",
-            &format!("egregore.repo={}", spec.repo),
+            &format!("{REPO_LABEL}={}", spec.repo),
             "--label",
-            &format!("egregore.harness={}", spec.harness),
+            &format!("{HARNESS_LABEL}={}", spec.harness),
             "--label",
             &format!("egregore.title={}", spec.title),
             "--label",
@@ -528,7 +528,7 @@ impl PaneManager for HerdrAdapter {
 /// Labels `cmd` with the agent's model, when it names one, and with the Herdr space and tab it joins.
 fn label_model_and_place(cmd: &mut Command, model: &str, place: Option<&HerdrPlace>) {
     if !model.trim().is_empty() {
-        cmd.args(["--label", &format!("egregore.model={model}")]);
+        cmd.args(["--label", &format!("{MODEL_LABEL}={model}")]);
     }
     if let Some(place) = place {
         cmd.args(["--label", &format!("{SPACE_LABEL}={}", place.space)]);

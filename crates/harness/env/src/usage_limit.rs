@@ -165,17 +165,9 @@ mod tests {
 
     use super::{looks_rate_limited, usage_limit_on_screen};
 
-    /// The screen of implementing agent t14j on #171, waiting out Claude's usage limit.
-    const PAUSED: &str = "\
-∷ Usage limit reached · set to continue automatically at 7pm
-
-✻ Crunched for 35s · done 5:21 PM
-───────────── (#171) Turn off the review size hold with max_diff_lines = 0 ─
-❯
-─────────────────────────────────────────────
-  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent
-  ▰▱▱▱▱▱▱▱▱▱ 8%  $1.04  ◈ 91%  ◆ 99% 72%    ~/dev/egregore/.agents/worktrees/issue-171 · egregore/issue-171 · opus-5-5
-";
+    /// The transcript of implementing agent t14j on #171, waiting out Claude's usage limit.
+    const PAUSED: &str =
+        "∷ Usage limit reached · set to continue automatically at 7pm\n\n✻ Crunched for 35s · done 5:21 PM";
 
     /// The prompt box and status bar under Claude Code's transcript.
     const PROMPT: &str = "\
@@ -207,7 +199,7 @@ mod tests {
 
     #[test]
     fn a_paused_claude_screen_shows_its_notice_and_resets_at_the_next_7pm() {
-        let limit = usage_limit_on_screen(PAUSED, on_dec_8(17, 21), &regina());
+        let limit = usage_limit_on_screen(&screen(PAUSED), on_dec_8(17, 21), &regina());
 
         assert_eq!(
             limit,
@@ -284,7 +276,7 @@ mod tests {
 
     #[test]
     fn a_limit_hit_after_its_clock_time_resets_the_next_day() {
-        let limit = usage_limit_on_screen(PAUSED, on_dec_8(19, 30), &regina());
+        let limit = usage_limit_on_screen(&screen(PAUSED), on_dec_8(19, 30), &regina());
 
         assert_eq!(limit.and_then(|limit| limit.resets_at), Some(on_dec_8(19, 0) + 86_400));
     }

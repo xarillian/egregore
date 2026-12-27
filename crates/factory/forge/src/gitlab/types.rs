@@ -2,7 +2,6 @@ use serde::Deserialize;
 
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::labels::EgregoreLabel;
 
 use crate::http::encode_path_segment;
 use egregore_factory_rules::ports::{
@@ -52,10 +51,6 @@ pub(super) fn infer_issue_type(labels: &[String], api_type: Option<&str>) -> Opt
     api_type.filter(|t| !t.eq_ignore_ascii_case("issue")).map(IssueType::from_name)
 }
 
-pub(super) fn stage_from_label_name(label: &str) -> Option<Stage> {
-    Stage::OPEN.into_iter().find(|stage| stage.label().map(EgregoreLabel::name) == Some(label))
-}
-
 pub(super) fn gitlab_stage_actor(stage: Stage, events: &[GitLabLabelEvent]) -> Option<String> {
     let target = stage.label()?.name();
     events
@@ -67,7 +62,7 @@ pub(super) fn gitlab_stage_actor(stage: Stage, events: &[GitLabLabelEvent]) -> O
 
 pub(super) fn gitlab_previous_stage(current: Stage, labels: &[String], events: &[GitLabLabelEvent]) -> Option<Stage> {
     if let Some(present) =
-        labels.iter().filter_map(|label| stage_from_label_name(label)).filter(|&stage| stage != current).max()
+        labels.iter().filter_map(|label| Stage::from_labels([label.as_str()])).filter(|&stage| stage != current).max()
     {
         return Some(present);
     }
@@ -75,7 +70,7 @@ pub(super) fn gitlab_previous_stage(current: Stage, labels: &[String], events: &
         .iter()
         .rev()
         .filter(|event| event.action == "add" || event.action == "remove")
-        .filter_map(|event| event.label.as_ref().and_then(|label| stage_from_label_name(&label.name)))
+        .filter_map(|event| event.label.as_ref().and_then(|label| Stage::from_labels([label.name.as_str()])))
         .find(|&stage| stage != current)
 }
 

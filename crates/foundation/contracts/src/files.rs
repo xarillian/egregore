@@ -1,8 +1,20 @@
-//! Writes generated files whole, so a reader never sees half of one.
+//! Writes generated files whole, so a reader never sees half of one, and names temporary files.
 
 use std::fs::{self, Permissions};
 use std::io;
 use std::path::Path;
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Returns a name for a temporary file or directory that no other one on this machine has.
+#[must_use]
+pub fn unique_name() -> String {
+    static NAMED: AtomicU64 = AtomicU64::new(0);
+    // A process can reuse the id of a killed one whose files are still there. The clock tells them apart.
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    format!("{}-{nanos}-{}", process::id(), NAMED.fetch_add(1, Ordering::Relaxed))
+}
 
 /// Whether [`write_if_changed`] replaced the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

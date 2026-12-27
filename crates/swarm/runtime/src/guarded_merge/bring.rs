@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::GuardedFiles;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::files::unique_name;
 
-use super::{Class, Guarded, Merge, Version, blob, contains, merge_under_way, unique_name, worktree_patterns};
+use super::{Class, Guarded, Merge, Version, blob, contains, merge_under_way, worktree_patterns};
 use crate::git::{main_checkout_root, run_git};
 use crate::sandbox::{Applied, ApprovedChange, GUARDRAILS, Held, NewContent, apply_approved, mounts, paths_after};
 

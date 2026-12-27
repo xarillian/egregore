@@ -6,23 +6,20 @@ use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitCode};
-use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::xdg::{
-    BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
-};
-use egregore_contracts::{Error, LogBlock, LogRecord, Result};
+use egregore_contracts::xdg::resolve_swarm_socket_path;
+use egregore_contracts::{Error, LogRecord, Result};
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole, SandboxProfile};
 use egregore_swarm_daemon::spec_from_config;
-use egregore_swarm_runtime::sandbox::{ArchonRoom, ResourceLimits, Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_server::{
     ArchonSummary, ArchonSwarmBackend as _, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend,
     rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
-    rpc_list_alarms, rpc_list_archons, rpc_prepare_attach, rpc_recent_logs, rpc_schedule_alarm, rpc_set_briefing,
-    rpc_set_mute, rpc_trigger_wake,
+    rpc_list_alarms, rpc_list_archons, rpc_prepare_attach, rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute,
+    rpc_trigger_wake,
 };
 use egregore_swarm_store::SwarmStore;
 use jiff::Timestamp;
@@ -31,11 +28,10 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 
 use crate::OutputFormat;
-use crate::persistent_runner::{expand_tilde_path, persistent_cwd};
+use crate::commands::daemon::live::{FOLLOW_EVERY, print_log};
+use crate::persistent_runner::{persistent_cwd, session_dir, socket_env, wrap_in_room};
 use crate::rpc::call_if_live;
 use crate::wiring::{load_optional_daemon_config, now_epoch_secs, resolve_ledger_path};
-
-const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum AgentAction {
@@ -850,9 +846,8 @@ fn build_attach_command(
     } else {
         std::env::current_dir()?
     };
-    let session_dir = (sandbox_profile == SandboxProfile::Workspace)
-        .then(|| sandbox_host.state_dir.join("archons").join(agent_name).join("sessions"));
-    let mut harness_argv = match harness {
+    let session_dir = session_dir(sandbox_host, agent_name, sandbox_profile);
+    let harness_argv = match harness {
         "claude" | "" => vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()],
         "antigravity" => vec!["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()],
         "pi" => {
@@ -866,86 +861,20 @@ fn build_attach_command(
         other => return Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
     };
 
-    let board_socket = agent_socket_path(agent_name)?;
-    let swarm_socket = agent_swarm_socket_path(agent_name)?;
-    let mut env = BTreeMap::new();
-    let read_only_paths: Vec<PathBuf> = agent_cfg
-        .map(|cfg| cfg.read_only_paths.iter().map(|p| expand_tilde_path(p, &sandbox_host.home)).collect())
-        .unwrap_or_default();
-    let argv = if let (Some(cfg), Some(spec)) = (agent_cfg, spec.as_ref())
-        && spec.sandbox != SandboxProfile::Unsandboxed
-    {
-        let room = ArchonRoom {
-            agent_name,
-            profile: spec.sandbox,
-            network: spec.network,
-            cwd: &cwd,
-            overlay_source: None,
-            read_only_paths: &read_only_paths,
-            board_socket: Some(&board_socket),
-            swarm_socket: Some(&swarm_socket),
-            env_allowlist: BTreeMap::new(),
-            limits: ResourceLimits {
-                memory_max: cfg.memory_max.clone(),
-                tasks_max: cfg.tasks_max,
-                cpu_quota: cfg.cpu_quota.clone(),
-            },
-        };
-        let mut wrapped = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
-        wrapped.append(&mut harness_argv);
-        wrapped
-    } else {
-        env.insert(BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
-        env.insert(SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        harness_argv
+    let (mut argv, env) = match (agent_cfg, &spec) {
+        (Some(cfg), Some(spec)) => wrap_in_room(cfg, spec, &cwd, sandbox_host)?,
+        _ => (Vec::new(), socket_env(agent_name)?),
     };
+    argv.extend(harness_argv);
     Ok((argv, cwd, env))
 }
 
 fn handle_tail(args: &AgentTailArgs) -> Result<ExitCode> {
-    let swarm = resolve_swarm_socket_path()?;
-    let name = args.name.clone();
-    let limit = args.limit;
-    let follow = args.follow;
-    let read = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
-        let records = rpc_recent_logs(&service, 0, u32::MAX).await?;
-        let matched: Vec<&LogRecord> = records.iter().filter(|r| matches_agent(r, &name)).collect();
-        print_records(matched.iter().skip(matched.len().saturating_sub(limit)).copied())?;
-        if follow {
-            let mut after = records.iter().map(|r| r.seq).fold(0, u64::max);
-            loop {
-                tokio::time::sleep(TAIL_POLL_INTERVAL).await;
-                let Ok(more) = rpc_recent_logs(&service, after, u32::MAX).await else {
-                    writeln!(io::stdout().lock(), "The daemon stopped.")?;
-                    break;
-                };
-                print_records(more.iter().filter(|r| matches_agent(r, &name)))?;
-                after = more.iter().map(|r| r.seq).fold(after, u64::max);
-            }
-        }
-        Ok(())
-    })?;
-    if read.is_none() {
-        writeln!(io::stderr().lock(), "No daemon is running.")?;
-        return Ok(ExitCode::FAILURE);
-    }
-    Ok(ExitCode::SUCCESS)
+    print_log(args.limit, args.follow.then_some(FOLLOW_EVERY), |record| names_agent(record, &args.name))
 }
 
-fn matches_agent(record: &LogRecord, name: &str) -> bool {
-    if record.block != LogBlock::None {
-        return false;
-    }
+fn names_agent(record: &LogRecord, name: &str) -> bool {
     record.text.contains(name) || record.sentences.iter().any(|s| s.contains(name))
-}
-
-fn print_records<'a>(records: impl Iterator<Item = &'a LogRecord>) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    for record in records {
-        let body = if record.sentences.is_empty() { record.text.clone() } else { record.sentences.join(" ") };
-        writeln!(out, "{} {} {body}", record.timestamp, record.verb)?;
-    }
-    Ok(())
 }
 
 fn open_swarm_store(ledger_path: Option<&Path>) -> Result<SwarmStore> {
@@ -970,7 +899,7 @@ mod tests {
     use egregore_contracts::{LogBlock, LogRecord, LogTone};
     use egregore_swarm_server::ArchonSummary;
 
-    use super::{build_attach_command, format_summary_line, matches_agent, parse_alarm_time, parse_until_date};
+    use super::{build_attach_command, format_summary_line, names_agent, parse_alarm_time, parse_until_date};
 
     #[test]
     fn parse_alarm_time_accepts_relative_durations_and_timestamps_and_rejects_bad_input() {
@@ -1025,7 +954,6 @@ mod tests {
         let matching_sentence =
             LogRecord { text: String::new(), sentences: vec!["herald held".to_owned()], ..matching_text.clone() };
         let non_matching = LogRecord { text: "other agent".to_owned(), ..matching_text.clone() };
-        let block_record = LogRecord { block: LogBlock::PassStart, ..matching_text.clone() };
 
         // Execute
         let line = format_summary_line(&summary);
@@ -1053,10 +981,9 @@ mod tests {
 
         // Assert
         assert!(line.contains("herald") && line.contains("queue=2/1") && line.contains("last=completed"), "{line}");
-        assert!(matches_agent(&matching_text, "herald"));
-        assert!(matches_agent(&matching_sentence, "herald"));
-        assert!(!matches_agent(&non_matching, "herald"));
-        assert!(!matches_agent(&block_record, "herald"));
+        assert!(names_agent(&matching_text, "herald"));
+        assert!(names_agent(&matching_sentence, "herald"));
+        assert!(!names_agent(&non_matching, "herald"));
         assert!(empty_resume.is_err());
         assert!(bad_harness.is_err());
         assert_eq!(pi_argv[0], "/usr/bin/bwrap");

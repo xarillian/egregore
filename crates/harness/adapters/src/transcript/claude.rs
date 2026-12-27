@@ -5,17 +5,12 @@ use std::path::{Path, PathBuf};
 
 use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
 
+use egregore_contracts::is_aeon_name;
+
 use super::{last_title, str_at, text_event, text_of_value, tokens_at};
 
 /// Model name Claude Code gives to messages it writes itself, which are not model requests.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
-
-/// Agent name Claude Code records for the aeon, set by `--name` at launch.
-const AEON_AGENT_NAME: &str = "aeon";
-
-/// Previous agent names kept for recognizing older aeon and demiurge transcripts.
-const LEGACY_AEON_AGENT_NAME: &str = "egregore-aeon";
-const LEGACY_DEMIURGE_AGENT_NAME: &str = "egregore-demiurge";
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
@@ -214,8 +209,7 @@ pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
 /// Checks whether `record` is the `agent-name` record Claude Code writes for the aeon or a legacy demiurge.
 #[must_use]
 pub fn names_aeon(record: &serde_json::Value) -> bool {
-    str_at(record, "type") == "agent-name"
-        && matches!(str_at(record, "agentName"), AEON_AGENT_NAME | LEGACY_AEON_AGENT_NAME | LEGACY_DEMIURGE_AGENT_NAME)
+    str_at(record, "type") == "agent-name" && is_aeon_name(str_at(record, "agentName"))
 }
 
 #[must_use]
