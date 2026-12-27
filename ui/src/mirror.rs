@@ -1,7 +1,7 @@
 //! Machine-owned layout documents and this screen's private view.
 use crate::{
     layout::{Content, Kind, Node},
-    model::{Agent, Model, Recent, Space, Tab},
+    model::{Agent, Model, Recent, Space, SpaceKind, Tab},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,6 +18,8 @@ pub struct SharedSpace {
     id: String,
     name: String,
     folder: String,
+    #[serde(rename = "egregore.kind", skip_serializing_if = "SpaceKind::is_plain")]
+    kind: SpaceKind,
     tabs: Vec<SharedTab>,
     /// Fields this build doesn't read, kept so a newer build's survive this one's write.
     #[serde(flatten)]
@@ -104,6 +106,7 @@ impl Document {
                     id: map(&s.id),
                     name: s.name.clone(),
                     folder: s.folder.clone(),
+                    kind: s.kind.clone(),
                     tabs: s
                         .tabs
                         .iter()
@@ -129,6 +132,7 @@ impl Document {
             name: s.name.clone(),
             folder: s.folder.clone(),
             machine: machine.map(str::to_owned),
+            kind: s.kind.clone(),
             active: None,
             tabs: s
                 .tabs
@@ -391,6 +395,23 @@ mod tests {
             !serde_json::to_string(&Document::capture(&model(), None)).unwrap().contains("rest"),
             "nothing extra: no field"
         );
+    }
+
+    #[test]
+    fn a_spaces_kind_survives_a_read_and_write_and_a_plain_one_is_left_out() {
+        for kind in [None, Some(serde_json::json!("egregore-project")), Some(serde_json::json!({ "newer": 1 }))] {
+            let mut space = serde_json::json!({"id":"s","name":"","folder":"/w","tabs":[]});
+            if let Some(kind) = kind {
+                space["egregore.kind"] = kind;
+            }
+            let text = serde_json::json!({ "spaces": [space] });
+            let read: Document = serde_json::from_value(text.clone()).unwrap();
+            let mut m = Model::default();
+
+            read.replace(&mut m, None);
+
+            assert_eq!(serde_json::to_value(Document::capture(&m, None)).unwrap(), text);
+        }
     }
 
     #[test]

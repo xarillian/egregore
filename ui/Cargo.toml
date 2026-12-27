@@ -37,6 +37,7 @@ regex = "1"
 notify = "7"
 sha2 = "0.10"
 terminal = { path = "crates/terminal" }
+egregore-config = { path = "../crates/config" }
 
 [[test]]
 name = "shot_pixels"

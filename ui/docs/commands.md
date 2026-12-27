@@ -549,6 +549,14 @@ Open Settings. Sections are look, machines, alerts, and keyboard (macOS only).
 |---|---|
 | `section` | no |
 
+## `app.config`
+
+Show egregore's config for a space at the pointer, its project's manifest and this computer's config, and change it there (again: close it). Without a space: this computer's config.
+
+| Argument | Required |
+|---|---|
+| `space` | no |
+
 ## `app.reset`
 
 The escape hatch: set the shown layout and keys aside, back to the default screen.

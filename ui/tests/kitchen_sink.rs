@@ -222,6 +222,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "selection": null
             }]),
         ),
+        ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
         ("terminalRows", json!({ "total": 1, "from": 0, "rows": ["ready"] })),
         (
             "focused",
