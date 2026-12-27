@@ -742,6 +742,14 @@ pub fn answering(mut answer: impl FnMut(&str, &Value) -> Value + Send + 'static)
     core
 }
 
+/// A core that answers nothing, and each frame sent to it as `(channel, kind, payload)`.
+#[cfg(test)]
+pub fn recording() -> (Arc<Core>, impl Iterator<Item = (u32, u8, Vec<u8>)>) {
+    let (writer, frames) = mpsc::channel::<Vec<u8>>();
+    let core = unattended(writer, Routes { closed: true, ..Default::default() });
+    (core, std::iter::from_fn(move || read_frame(&mut frames.try_recv().ok()?.as_slice())))
+}
+
 #[cfg(test)]
 fn unattended(writer: mpsc::Sender<Vec<u8>>, routes: Routes) -> Arc<Core> {
     let (lost_tx, lost) = async_channel::bounded(1);
@@ -1209,5 +1217,19 @@ mod tests {
             assert_eq!(check(&hello(GENERATION, have, USES)), Ok(()));
         }
         assert!(matches!(check(&hello(GENERATION, "0.1.10", USES)), Err(Mismatch::TooOld { .. })));
+    }
+
+    #[test]
+    fn a_frame_is_read_back_as_it_was_encoded_and_a_cut_one_is_not_a_frame() {
+        let bytes = [encode(70_000, 3, b"paint"), encode(1, 0, b"")].concat();
+
+        let mut rest = bytes.as_slice();
+        assert_eq!(read_frame(&mut rest), Some((70_000, 3, b"paint".to_vec())));
+        assert_eq!(read_frame(&mut rest), Some((1, 0, vec![])));
+        assert_eq!(read_frame(&mut rest), None);
+
+        for end in 0..HEADER + 5 {
+            assert_eq!(read_frame(&mut &bytes[..end]), None, "{end} bytes");
+        }
     }
 }
