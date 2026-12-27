@@ -23,7 +23,11 @@ fn scratch_home(label: &str) -> io::Result<PathBuf> {
 }
 
 /// Serves `agent_id`'s socket over the store at `db` until the returned sender fires.
-fn serve_agent(db: &Path, socket: &Path, agent_id: &str) -> io::Result<(oneshot::Sender<()>, thread::JoinHandle<()>)> {
+pub(crate) fn serve_agent(
+    db: &Path,
+    socket: &Path,
+    agent_id: &str,
+) -> io::Result<(oneshot::Sender<()>, thread::JoinHandle<()>)> {
     let store = DiviningStore::open(db).map_err(io::Error::other)?;
     let (socket, agent_id) = (socket.to_path_buf(), agent_id.to_owned());
     let (stop, stopped) = oneshot::channel::<()>();
@@ -53,7 +57,7 @@ fn serve_agent(db: &Path, socket: &Path, agent_id: &str) -> io::Result<(oneshot:
 }
 
 /// Creates the checkout of issue #42 that a servitor works in.
-fn issue_checkout(home: &Path) -> io::Result<PathBuf> {
+pub(crate) fn issue_checkout(home: &Path) -> io::Result<PathBuf> {
     let checkout = home.join("app");
     fs::create_dir_all(checkout.join(".agents"))?;
     fs::write(checkout.join(".agents/egregore.toml"), "default_branch = \"main\"\n")?;

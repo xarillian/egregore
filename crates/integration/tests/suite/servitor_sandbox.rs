@@ -45,7 +45,7 @@ impl Lab {
             runtime_dir: None,
             state_dir: home.join(".local/state/egregore"),
             memory_dir: home.join(".local/state/oneironautics"),
-            broker_socket: home.join("broker.sock"),
+            broker_socket: home.join("broker/broker.sock"),
             read_only: Vec::new(),
             writable: Vec::new(),
             locked: Vec::new(),
@@ -59,7 +59,9 @@ impl Lab {
             Duration::from_millis(10),
         )
         .with_command_builder(Arc::new(PlainBuilder))
-        .with_board_sockets(BoardSockets::new(|agent| Ok(PathBuf::from(format!("/run/egregore/agents/{agent}.sock")))))
+        .with_board_sockets(BoardSockets::new(|agent| {
+            Ok(PathBuf::from(format!("/run/egregore/agents/{agent}/board.sock")))
+        }))
         .with_sandbox(sandbox)
     }
 
@@ -108,10 +110,10 @@ fn a_servitor_runs_in_bubblewrap_with_its_guardrails_read_only() -> TestResult {
     assert!(run.contains(" -- /usr/bin/bwrap --die-with-parent "), "{run}");
     assert!(run.contains(&format!("--label egregore.worktree={} ", lab.dir.path.display())), "{run}");
     assert!(mounts(run, "--ro-bind", &lab.dir.path.join(".github/workflows")), "{run}");
-    assert!(mounts(run, "--ro-bind-try", Path::new("/run/egregore/agents/ldthmrgp.sock")), "{run}");
+    assert!(mounts(run, "--ro-bind-try", Path::new("/run/egregore/agents/ldthmrgp")), "{run}");
     assert!(
         run.ends_with(
-            " -- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock CARGO_INCREMENTAL=0 claude --task"
+            " -- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp/board.sock CARGO_INCREMENTAL=0 claude --task"
         ),
         "{run}"
     );
