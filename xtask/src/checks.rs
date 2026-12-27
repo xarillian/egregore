@@ -45,7 +45,10 @@ impl Check {
             }
             Self::Doc => Invocation::new("cargo", ["doc", "--workspace", "--no-deps", "--locked"])
                 .env("RUSTDOCFLAGS", "-D warnings"),
-            Self::Test => Invocation::new("cargo", ["test", "--workspace", "--all-targets", "--locked"]),
+            Self::Test => Invocation::new(
+                "cargo",
+                ["nextest", "run", "--workspace", "--all-targets", "--locked", "--no-fail-fast"],
+            ),
             Self::Scorer => Invocation::new(
                 "python3",
                 ["-m", "unittest", "discover", "-s", ".github/scripts", "-p", "test_*.py", "-v"],
@@ -86,7 +89,7 @@ mod tests {
         "cargo clippy --workspace --all-targets --locked -- -D warnings",
         "RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --locked",
         "cargo metadata --format-version 1 --no-deps --locked",
-        "cargo test --workspace --all-targets --locked",
+        "cargo nextest run --workspace --all-targets --locked --no-fail-fast",
         "python3 -m unittest discover -s .github/scripts -p test_*.py -v",
     ];
 
@@ -111,7 +114,7 @@ mod tests {
     #[test]
     fn every_check_runs_past_failures_and_the_error_names_the_failed_ones() {
         // Setup
-        let runner = passing().answer("cargo clippy", 101, "").answer("cargo test", 101, "");
+        let runner = passing().answer("cargo clippy", 101, "").answer("cargo nextest", 101, "");
         let mut progress = Vec::new();
 
         // Execute

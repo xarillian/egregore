@@ -324,7 +324,11 @@ impl WarmWorker {
         events_tx: &broadcast::Sender<WorkerLogEvent>,
     ) -> Result<RawTurnResult> {
         let encoded = self.codec.encode_turn(prompt);
-        self.write_line(&encoded).await?;
+        match self.write_line(&encoded).await {
+            // The worker exited before it read the prompt. Read on, because its stderr says why.
+            Err(Error::Io(err)) if err.kind() == io::ErrorKind::BrokenPipe => {}
+            written => written?,
+        }
 
         let read_fut = self.read_turn_events(agent_name, events_tx);
         match timeout(Duration::from_secs(max_turn_secs.max(1)), read_fut).await {
@@ -931,6 +935,27 @@ mod tests {
         assert_eq!(out.outcome, TurnOutcome::Error);
         let err = out.error_text.expect("error_text");
         assert!(err.contains("Can't chdir to /missing"), "stderr detail missing from error_text: {err}");
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn worker_that_exits_before_reading_the_prompt_surfaces_its_stderr_instead_of_a_broken_pipe() {
+        // Setup
+        let dir = scratch("unread-prompt");
+        let script = dir.join("crashing-worker.sh");
+        write_executable(&script, "#!/bin/sh\necho 'no credentials found' >&2\nexit 1\n").expect("write script");
+        let cfg = spawn_config("auditor", &script, &dir, 60, 300_000);
+        let prompt_larger_than_a_pipe_holds = "x".repeat(1 << 20);
+
+        // Execute
+        let out =
+            WarmWorkerPool::new().run_turn(&cfg, &prompt_larger_than_a_pipe_holds, 500).await.expect("turn outcome");
+
+        // Assert
+        assert_eq!(out.outcome, TurnOutcome::Error);
+        let err = out.error_text.expect("error_text");
+        assert!(err.contains("no credentials found"), "stderr detail missing from error_text: {err}");
 
         drop(fs::remove_dir_all(&dir));
     }
