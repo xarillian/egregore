@@ -2161,6 +2161,203 @@ mod tests {
     }
 
     #[test]
+    fn windows_previews_leave_out_devices_and_paths_that_climb_above_their_root() {
+        for path in [
+            r"\\",
+            r"\\?",
+            r"\\.\COM1",
+            r"\\.\1:\file",
+            r"\\?\Volume{12-ab\file",
+            r"\\?\Volume{12-xy}\file",
+            r"\\?\UNC",
+            r"\\?\UNC\. .\share\file",
+            r"\\ .\share\file",
+            r"\\server\ .",
+            r"\\server\PIPE. ",
+            r"\\server\share\a\..\..\file",
+            r"\\?\C:\a\.\..\.. \file",
+        ] {
+            assert!(!windows_preview_path_allowed(path), "{path}");
+        }
+        for path in [
+            r"folder\..\..\file",
+            r"\\server",
+            r"\\server\share",
+            r"\\server\share\a\b\..\..\file",
+            r"\\server\share\.\a\..\file",
+            r"\\.\z:\file",
+            r"\\?\volume{12-AB}\file",
+            r"\\?\unc\server\share\file",
+        ] {
+            assert!(windows_preview_path_allowed(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_value_passes_to_a_mod_and_back_unchanged() {
+        let value = json!({
+            "null": null, "yes": true, "no": false, "text": "é", "whole": 3, "negative": -7, "part": 1.5,
+            "list": [1, "two", [null]], "nested": {"a": {"b": 0.25}}
+        });
+        assert_eq!(from_host(&to_host(&value)), value);
+        assert_eq!(from_host(&HostValue::Number(9e15)), json!(9e15));
+        assert_eq!(from_host(&HostValue::Number(-1e16)), json!(-1e16));
+        assert_eq!(from_host(&HostValue::Number(f64::NAN)), Value::Null);
+    }
+
+    #[test]
+    fn every_published_part_says_whether_it_changed() {
+        std::thread::spawn(|| {
+            let parts: [(&str, fn(Value) -> bool); 6] = [
+                ("layout options", publish_layout_options),
+                ("unavailable layout options", publish_unavailable_layout_options),
+                ("machines", publish_machines),
+                ("spaces", publish_spaces),
+                ("agents", publish_agents),
+                ("terminals", publish_terminals),
+            ];
+            for (part, publish) in parts {
+                let value = json!([{"id": part}]);
+                assert_eq!([publish(value.clone()), publish(value), publish(json!([]))], [true, false, true], "{part}");
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_scrolled_pane_refreshes_the_mods_that_read_panes() {
+        std::thread::spawn(|| {
+            // Setup
+            let reads = Rc::new(RefCell::new(LiveReads::default()));
+            LIVE_READS.with_borrow_mut(|copies| {
+                copies.insert(1, Rc::downgrade(&reads));
+            });
+            read(&reads, "panes", |s| &s.panes);
+            assert!(!snapshot_changed(1));
+
+            // Execute
+            panes_scrolled();
+
+            // Assert
+            assert!(snapshot_changed(1));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_copied_layout_takes_its_clicks_along_or_starts_without_any() {
+        // Setup
+        let home = crate::test_tmp().join(format!("egregore-ui-layout-state-{}", std::process::id()));
+        let state = home.join("layouts/.state");
+        std::fs::create_dir_all(state.join("blocked.json")).unwrap();
+        std::fs::write(state.join("clicked.json"), "clicks").unwrap();
+        std::fs::write(state.join("reused.json"), "old clicks").unwrap();
+
+        // Execute
+        let copied = copy_layout_state(&home, "clicked", "copy");
+        let cleared = copy_layout_state(&home, "untouched", "reused");
+        let absent = copy_layout_state(&home, "untouched", "new");
+        let blocked = copy_layout_state(&home, "clicked", "blocked");
+        let unreadable = copy_layout_state(&home, "blocked", "copy");
+
+        // Assert
+        assert!(copied.is_ok() && cleared.is_ok() && absent.is_ok(), "{copied:?} {cleared:?} {absent:?}");
+        assert!(blocked.is_err() && unreadable.is_err());
+        assert_eq!(std::fs::read_to_string(state.join("copy.json")).unwrap(), "clicks");
+        assert!(!state.join("reused.json").exists() && !state.join("new.json").exists());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_mod_is_cloned_only_from_a_mod_to_a_free_and_valid_name() {
+        // Setup
+        let mods = crate::test_tmp().join(format!("egregore-ui-clone-names-{}", std::process::id()));
+        for name in ["original", "taken", "a.b"] {
+            std::fs::create_dir_all(mods.join(name)).unwrap();
+        }
+
+        for (from, to) in
+            [("original", "../out"), ("original", ""), ("a.b", "copy"), ("missing", "copy"), ("original", "taken")]
+        {
+            // Execute
+            let refused = clone_mod_at(&mods, from, to);
+
+            // Assert
+            assert!(refused.is_err(), "{from} to {to}");
+            assert!(!mods.join("copy").exists());
+        }
+        clone_mod_at(&mods, "original", "copy_2-B").unwrap();
+        assert!(mods.join("copy_2-B/mod.json").is_file());
+        std::fs::remove_dir_all(mods).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_on_another_machine_runs_through_the_core_and_answers_with_its_exact_bytes() {
+        use std::os::unix::fs::PermissionsExt;
+        // Setup
+        let Some(home) = crate::home_of_its_own(
+            "mods::tests::a_program_on_another_machine_runs_through_the_core_and_answers_with_its_exact_bytes",
+        ) else {
+            return;
+        };
+        let core = home.join("herdr-core");
+        std::fs::write(
+            &core,
+            "#!/bin/sh\ncd \"$EGREGORE_UI_HOME\"\nprintf '%s\\n' \"$@\" > asked\ncat out\ncat err >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core_bin::use_core(core);
+        let run = |out: &str, err: &str, cwd: Option<&str>| {
+            std::fs::write(home.join("out"), out).unwrap();
+            std::fs::write(home.join("err"), err).unwrap();
+            let answer = run_remote("box", "git", &["log".into(), "-1".into()], cwd.map(str::to_owned));
+            (
+                answer,
+                std::fs::read_to_string(home.join("asked")).unwrap().lines().map(str::to_owned).collect::<Vec<_>>(),
+            )
+        };
+
+        // Execute
+        let (answer, asked) = run(r#"{"code":3,"stdout":"AP8K","stderr":"bm8="}"#, "", Some("/srv/app"));
+        let (stopped, asked_without_folder) = run(r#"{"timed_out":true}"#, "", None);
+        let (killed, _) = run(r#"{"stdout":"","stderr":""}"#, "", None);
+        let (refused, _) = run("", r#"{"error":{"message":"no machine box"}}"#, None);
+        let (unknown, _) = run("", r#"{"error":{}}"#, None);
+        let (garbled, _) = run("oops", " it broke ", None);
+
+        // Assert
+        assert_eq!(answer, Ok((3, vec![0, 255, 10], b"no".to_vec())));
+        assert_eq!(
+            asked,
+            ["exec", "--json", "--on", "box", "--timeout", "30", "--cwd", "/srv/app", "--", "git", "log", "-1"]
+        );
+        assert_eq!(
+            asked_without_folder,
+            ["exec", "--json", "--on", "box", "--timeout", "30", "--", "git", "log", "-1"]
+        );
+        assert_eq!(stopped, Err("git took longer than 30 s on box and was stopped".into()));
+        assert_eq!(killed, Ok((-1, vec![], vec![])));
+        assert_eq!(refused, Err("no machine box".into()));
+        assert_eq!(unknown, Err("hc exec failed".into()));
+        assert_eq!(garbled, Err("hc exec: it broke".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_reports_its_exit_code_both_outputs_and_folder() {
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        let args = ["-c".into(), "pwd; echo wrong >&2; exit 7".into()];
+        let answer = run_blocking("sh", &args, Some(folder.to_string_lossy().into_owned()), Duration::from_secs(5));
+        assert_eq!(answer, Ok((7, format!("{}\n", folder.display()), "wrong\n".into())));
+        let missing = run_blocking("no-such-program", &[], None, Duration::from_secs(5)).unwrap_err();
+        assert!(missing.starts_with("cannot run no-such-program: "), "{missing}");
+    }
+
+    #[test]
     fn exec_timeout_defaults_caps_and_rejects_invalid_values() {
         assert_eq!(exec_limit(None).unwrap(), EXEC_LIMIT);
         assert_eq!(exec_limit(Some(&HostObject::new().field("timeout", HostValue::Null).into())).unwrap(), EXEC_LIMIT);
