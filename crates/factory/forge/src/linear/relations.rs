@@ -6,6 +6,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{FinishedIssues, Membership, Progress, RelatedIssue};
 
 use super::LinearAdapter;
+use crate::http::PageInfo;
 
 const QUERY: &str = r"
     query($filter: IssueFilter!, $after: String) {
@@ -28,7 +29,7 @@ const QUERY: &str = r"
 ";
 
 /// Workflow state types Linear gives an issue that is done with, completed or not.
-const FINISHED_TYPES: [&str; 2] = ["completed", "canceled"];
+pub(super) const FINISHED_TYPES: [&str; 2] = ["completed", "canceled"];
 
 /// Where the graphed issues live: the pickup filter's project, or else the whole team.
 #[derive(Debug)]
@@ -69,10 +70,10 @@ impl LinearAdapter {
             let variables = serde_json::json!({ "filter": scope.filter(finished), "after": after });
             let data: RelationsData = self.graphql(QUERY, &variables)?;
             listed.extend(data.issues.nodes);
-            if !data.issues.page_info.has_next_page {
+            after = data.issues.page_info.next_cursor();
+            if after.is_none() {
                 break;
             }
-            after = data.issues.page_info.end_cursor;
         }
         let blockers: Vec<RelatedIssue> = listed
             .iter()
@@ -105,13 +106,6 @@ struct RelationsData {
 struct IssuePage {
     page_info: PageInfo,
     nodes: Vec<GraphedIssue<Relation<GraphedIssue<Relation<Identified>>>>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
 }
 
 /// Issue with its title, state and place, and its inverse relations, whose `R` says how deep the query reads them.

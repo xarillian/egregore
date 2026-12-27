@@ -7,6 +7,7 @@ use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::ports::{FinishedIssues, Membership, Progress, RelatedIssue};
 
 use super::GitHubAdapter;
+use crate::http::PageInfo;
 
 const QUERY: &str = r"
     query($owner: String!, $name: String!, $states: [IssueState!], $after: String) {
@@ -44,10 +45,10 @@ impl GitHubAdapter {
                 return Err(Error::Forge(format!("GitHub has no repository {}", self.repo)));
             };
             listed.extend(repository.issues.nodes);
-            if !repository.issues.page_info.has_next_page {
+            after = repository.issues.page_info.next_cursor();
+            if after.is_none() {
                 break;
             }
-            after = repository.issues.page_info.end_cursor;
         }
         let own = self.repo.to_string();
         let blockers: Vec<RelatedIssue> =
@@ -105,13 +106,6 @@ struct RelationsRepository {
 struct IssuePage {
     page_info: PageInfo,
     nodes: Vec<OpenIssue>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

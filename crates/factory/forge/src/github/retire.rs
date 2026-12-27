@@ -9,6 +9,7 @@ use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{CodeForge, Stage};
 
 use super::{GitHubAdapter, NamedNode, Nodes};
+use crate::http::PageInfo;
 
 /// Label that marked a pending decision before the ledger alone held them.
 const AWAITING_DECISION: &str = "egregore:awaiting-decision";
@@ -68,9 +69,9 @@ impl GitHubAdapter {
             let data: RetiringData = self.graphql(query, &variables)?;
             let page = data.repository.ok_or_else(|| Error::Tracker(format!("{} was not found", self.repo)))?.issues;
             issues.extend(page.nodes);
-            match page.page_info.end_cursor.filter(|_| page.page_info.has_next_page) {
-                Some(cursor) => after = Some(cursor),
-                None => return Ok(issues),
+            after = page.page_info.next_cursor();
+            if after.is_none() {
+                return Ok(issues);
             }
         }
     }
@@ -107,14 +108,6 @@ struct RetiringPage {
     #[serde(rename = "pageInfo")]
     page_info: PageInfo,
     nodes: Vec<RetiringIssue>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PageInfo {
-    #[serde(rename = "hasNextPage")]
-    has_next_page: bool,
-    #[serde(rename = "endCursor")]
-    end_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

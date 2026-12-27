@@ -161,7 +161,7 @@ fn a_gitlab_spec_saves_in_spec_store_leaving_the_description_untouched_and_block
             }
             (200, "{}".to_owned())
         }
-        ("GET", "/projects/acme%2Fapp/issues/21/notes?per_page=100") => (200, "[]".to_owned()),
+        ("GET", "/projects/acme%2Fapp/issues/21/notes?sort=asc&per_page=100&page=1") => (200, "[]".to_owned()),
         ("POST", "/projects/acme%2Fapp/issues/21/notes") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })

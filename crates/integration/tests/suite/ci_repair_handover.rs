@@ -345,7 +345,7 @@ fn github_with_failed_pr(
 fn gitlab_with_failed_mr(iid: u64, source_branch: String, description: String) -> std::io::Result<MockServer> {
     MockServer::start(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "iid": iid,

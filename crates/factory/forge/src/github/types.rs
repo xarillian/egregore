@@ -10,6 +10,8 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
+use crate::http::PageInfo;
+
 /// Comment fields every kind of GitHub comment shares.
 pub(super) struct Posted {
     pub(super) id: u64,
@@ -679,7 +681,15 @@ pub(super) struct GraphQlOpenPrsData {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GraphQlOpenPrsRepository {
-    pub(super) pull_requests: Nodes<GraphQlOpenPr>,
+    pub(super) pull_requests: GraphQlOpenPrPage,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlOpenPrPage {
+    #[serde(default)]
+    pub(super) page_info: PageInfo,
+    pub(super) nodes: Vec<GraphQlOpenPr>,
 }
 
 #[derive(Debug, Deserialize)]

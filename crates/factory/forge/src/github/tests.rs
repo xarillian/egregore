@@ -1,6 +1,7 @@
-use egregore_factory_rules::ports::{HeadCi, LabelActor, LabelChangeKind};
+use egregore_factory_rules::ports::{CodeForge as _, HeadCi, LabelActor, LabelChangeKind, RepoId};
+use egregore_test_support::http::{MockHttpServer, MockResponse};
 
-use super::{GraphQlLabelEvent, GraphQlPrHeadCommit, latest_label_actors, parse_graphql_head_ci};
+use super::{GitHubAdapter, GraphQlLabelEvent, GraphQlPrHeadCommit, latest_label_actors, parse_graphql_head_ci};
 
 /// Builds a head commit from `(workflow, status, conclusion, updated_at)` suites.
 fn head(suites: &[(&str, &str, Option<&str>, &str)]) -> GraphQlPrHeadCommit {
@@ -175,4 +176,34 @@ fn a_label_event_with_an_unreadable_time_fails_the_read() {
 
     // Assert
     assert!(actors.is_err(), "{actors:?}");
+}
+
+#[test]
+fn every_page_of_open_pull_requests_is_listed() {
+    // Setup
+    let page = |number: u64, next: Option<&str>| {
+        serde_json::json!({ "data": { "repository": { "pullRequests": {
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+            "nodes": [{
+                "number": number, "title": "One", "headRefOid": "sha", "headRefName": "feat", "baseRefName": "main",
+                "isDraft": false, "mergeable": "MERGEABLE", "reviewThreads": { "totalCount": 0, "nodes": [] },
+                "labels": { "nodes": [] }, "labeled": { "nodes": [] }, "unlabeled": { "nodes": [] },
+                "commits": { "nodes": [] }
+            }]
+        } } } })
+        .to_string()
+    };
+    let server = MockHttpServer::with_handler(move |request| {
+        let next_page = request.body.contains("cursor-1");
+        MockResponse::json(200, if next_page { page(2, None) } else { page(1, Some("cursor-1")) })
+    })
+    .expect("github");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let github = GitHubAdapter::with_urls(repo, server.base_url(), format!("{}/graphql", server.base_url()), "tok");
+
+    // Execute
+    let listed = github.list_open_pull_requests().expect("pull requests");
+
+    // Assert
+    assert_eq!(listed.iter().map(|pr| pr.number).collect::<Vec<_>>(), [1, 2]);
 }

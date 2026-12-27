@@ -80,14 +80,14 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
-        let path = format!("{}/pulls/{number}/reviews?per_page=100", self.repo_path());
-        let raw: Vec<RestPrReview> = self.rest_get(&path)?;
+        let path = format!("{}/pulls/{number}/reviews", self.repo_path());
+        let raw: Vec<RestPrReview> = self.rest_pages(&path)?;
         Ok(raw.into_iter().map(|r| PrReview { author: r.user.login, state: r.state, commit_id: r.commit_id }).collect())
     }
 
     fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
-        let path = format!("{}/issues/{number}/events?per_page=100", self.repo_path());
-        let raw: Vec<RestIssueEvent> = self.rest_get(&path)?;
+        let path = format!("{}/issues/{number}/events", self.repo_path());
+        let raw: Vec<RestIssueEvent> = self.rest_pages(&path)?;
         Ok(raw
             .into_iter()
             .map(|e| IssueEvent {
@@ -208,9 +208,10 @@ impl CodeForge for GitHubAdapter {
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let query = r"
-            query($owner: String!, $name: String!) {
+            query($owner: String!, $name: String!, $after: String) {
               repository(owner: $owner, name: $name) {
-                pullRequests(first: 50, states: OPEN) {
+                pullRequests(first: 50, after: $after, states: OPEN) {
+                  pageInfo { hasNextPage endCursor }
                   nodes {
                     number
                     title
@@ -249,9 +250,18 @@ impl CodeForge for GitHubAdapter {
               }
             }
         ";
-        let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name });
-        let data: GraphQlOpenPrsData = self.graphql(query, &variables)?;
-        let nodes = data.repository.map(|r| r.pull_requests.nodes).unwrap_or_default();
+        let mut nodes = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name, "after": after });
+            let data: GraphQlOpenPrsData = self.graphql(query, &variables)?;
+            let Some(repository) = data.repository else { break };
+            nodes.extend(repository.pull_requests.nodes);
+            after = repository.pull_requests.page_info.next_cursor();
+            if after.is_none() {
+                break;
+            }
+        }
 
         let mut out = Vec::with_capacity(nodes.len());
         for pr in nodes {

@@ -338,8 +338,8 @@ impl LinearAdapter {
         })
     }
 
-    /// Returns the id of `name` on the issue's team or the workspace, if one exists.
-    fn find_team_label_id(&self, raw: &RawLinearIssue, name: &str) -> Result<Option<String>> {
+    /// Returns the id of `name` on `team` or the workspace, if one exists.
+    fn find_team_label_id(&self, team: &RawTeam, name: &str) -> Result<Option<String>> {
         let query = r"
             query($name: String!) {
               issueLabels(filter: {name: {eq: $name}}) { nodes { id team { id } } }
@@ -351,23 +351,23 @@ impl LinearAdapter {
             .nodes
             .into_iter()
             .find(|label| match &label.team {
-                Some(team) => team.id == raw.team.id,
+                Some(owner) => owner.id == team.id,
                 None => true,
             })
             .map(|label| label.id))
     }
 
-    /// Returns the id of `spec`'s label on the issue's team or the workspace, creating it on the team when neither has it.
+    /// Returns the id of `spec`'s label on `team` or the workspace, creating it on the team when neither has it.
     ///
     /// `egregore sync` reaches only the forge, so a Linear workspace gets the label the first time it is needed.
-    fn team_label_id(&self, raw: &RawLinearIssue, spec: &LabelSpec) -> Result<String> {
-        match self.find_team_label_id(raw, &spec.name)? {
+    fn team_label_id(&self, team: &RawTeam, spec: &LabelSpec) -> Result<String> {
+        match self.find_team_label_id(team, &spec.name)? {
             Some(id) => Ok(id),
-            None => self.create_team_label(raw, spec),
+            None => self.create_team_label(team, spec),
         }
     }
 
-    fn create_team_label(&self, raw: &RawLinearIssue, spec: &LabelSpec) -> Result<String> {
+    fn create_team_label(&self, team: &RawTeam, spec: &LabelSpec) -> Result<String> {
         let mutation = r"
             mutation($input: IssueLabelCreateInput!) {
               issueLabelCreate(input: $input) { success issueLabel { id } }
@@ -377,13 +377,13 @@ impl LinearAdapter {
             "name": spec.name,
             "color": format!("#{}", spec.color),
             "description": spec.description,
-            "teamId": raw.team.id,
+            "teamId": team.id,
         });
         let data: IssueLabelCreateData = self.graphql(mutation, &serde_json::json!({ "input": input }))?;
         match data.issue_label_create {
             LabelCreatePayload { success: true, issue_label: Some(label) } => Ok(label.id),
             LabelCreatePayload { .. } => {
-                Err(Error::Tracker(format!("Linear refused creating label `{}` on team {}", spec.name, raw.team.key)))
+                Err(Error::Tracker(format!("Linear refused creating label `{}` on team {}", spec.name, team.key)))
             }
         }
     }

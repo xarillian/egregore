@@ -67,6 +67,8 @@ fn linear_server_with_states(
             json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("teams(filter") {
             json!({ "teams": { "nodes": [{ "id": "team-ops", "key": "OPS", "states": { "nodes": states } }] } })
+        } else if req.body.contains("issueLabels(filter") {
+            json!({ "issueLabels": { "nodes": [{ "id": "label-any", "team": null }] } })
         } else if req.body.contains("issueCreate") {
             json!({ "issueCreate": { "success": true, "issue": { "identifier": "OPS-12" } } })
         } else {
@@ -386,6 +388,7 @@ fn issues_filed_on_the_tracker_join_its_configured_project() {
     assert_eq!(creates.len(), 1);
     assert_eq!(creates[0]["projectId"], "proj-factory");
     assert_eq!(creates[0]["teamId"], "team-ops");
+    assert_eq!(creates[0]["labelIds"], json!(["label-any", "label-any"]), "the snag label and the issue type");
 }
 
 #[test]

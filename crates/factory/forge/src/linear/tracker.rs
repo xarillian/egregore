@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use egregore_factory_rules::config::TriageOnFail;
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::labels::{EgregoreLabel, Priority};
+use egregore_factory_rules::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
     IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackerIssue,
@@ -23,13 +25,7 @@ impl IssueTracker for LinearAdapter {
         };
 
         let labels: Vec<String> = raw.labels.nodes.into_iter().map(|l| l.name).collect();
-        let issue_type = if labels.iter().any(|l| l.eq_ignore_ascii_case("Decision")) {
-            Some(IssueType::Decision)
-        } else if labels.iter().any(|l| l.eq_ignore_ascii_case("Research")) {
-            Some(IssueType::Research)
-        } else {
-            None
-        };
+        let issue_type = IssueType::from_labels(&labels);
 
         let comments = raw
             .comments
@@ -52,7 +48,7 @@ impl IssueTracker for LinearAdapter {
             .inverse_relations
             .nodes
             .into_iter()
-            .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
+            .filter(RawInverseRelation::is_open_blocker)
             .map(|rel| rel.issue.identifier)
             .collect();
 
@@ -112,7 +108,7 @@ impl IssueTracker for LinearAdapter {
         let raw = self.fetch_raw_issue(identifier)?;
         let completed = Self::completed_state(&raw)?;
         let spec = EgregoreLabel::Duplicate.spec_with(&self.labels);
-        let label = self.team_label_id(&raw, &spec)?;
+        let label = self.team_label_id(&raw.team, &spec)?;
         self.create_comment(&raw, comment)?;
         let mut input = serde_json::Map::new();
         input.insert("stateId".to_owned(), completed.into());
@@ -127,8 +123,9 @@ impl IssueTracker for LinearAdapter {
             .as_deref()
             .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))?;
         let query = r"
-            query($filter: IssueFilter!) {
-              issues(first: 100, filter: $filter) {
+            query($filter: IssueFilter!, $after: String) {
+              issues(first: 100, after: $after, filter: $filter) {
+                pageInfo { hasNextPage endCursor }
                 nodes {
                   identifier
                   title
@@ -152,11 +149,19 @@ impl IssueTracker for LinearAdapter {
             }
         ";
         let filter = self.open_issues_filter(team_key)?;
-        let data: OpenLinearIssuesData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
+        let mut nodes = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let data: OpenLinearIssuesData =
+                self.graphql(query, &serde_json::json!({ "filter": filter, "after": after }))?;
+            nodes.extend(data.issues.nodes);
+            after = data.issues.page_info.next_cursor();
+            if after.is_none() {
+                break;
+            }
+        }
         let placeholder_repo = RepoId::parse("linear/workspace")?;
-        Ok(data
-            .issues
-            .nodes
+        Ok(nodes
             .into_iter()
             .filter_map(|node| {
                 let stage = self.stage_for_state(&node.state.name)?;
@@ -174,7 +179,7 @@ impl IssueTracker for LinearAdapter {
                     .inverse_relations
                     .nodes
                     .into_iter()
-                    .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
+                    .filter(RawInverseRelation::is_open_blocker)
                     .map(|rel| rel.issue.identifier)
                     .collect();
                 Some(QueuedIssue {
@@ -275,11 +280,17 @@ impl IssueTracker for LinearAdapter {
 
         let state_id = if draft.ready_for_triage { None } else { Some(self.unqueued_state_id(&team)?) };
         let project_id = self.project.as_deref().map(|name| self.project_id(name)).transpose()?;
+        let types = draft.issue_type.iter().map(IssueType::as_str);
+        let label_names: BTreeSet<&str> = draft.labels.iter().map(String::as_str).chain(types).collect();
+        let label_ids = label_names
+            .into_iter()
+            .map(|name| self.team_label_id(&team, &LabelSpec::plain(name)))
+            .collect::<Result<Vec<_>>>()?;
         // Linear's 0 means no priority.
         let priority = pickup::linear_priority(draft.priority).unwrap_or(0);
         let mutation = r"
-            mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!, $projectId: String, $stateId: String) {
-              issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority, projectId: $projectId, stateId: $stateId}) {
+            mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!, $projectId: String, $stateId: String, $labelIds: [String!]) {
+              issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority, projectId: $projectId, stateId: $stateId, labelIds: $labelIds}) {
                 success
                 issue { identifier }
               }
@@ -294,6 +305,7 @@ impl IssueTracker for LinearAdapter {
                 "priority": priority,
                 "projectId": project_id,
                 "stateId": state_id,
+                "labelIds": label_ids,
             }),
         )?;
         if !data.issue_create.success {

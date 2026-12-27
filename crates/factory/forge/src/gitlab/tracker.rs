@@ -20,8 +20,8 @@ impl IssueTracker for GitLabAdapter {
         let issue_path = format!("/projects/{project}/issues/{iid}");
         let raw: GitLabIssue = self.rest_get(&issue_path)?;
 
-        let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
-        let notes: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        let notes_path = format!("/projects/{project}/issues/{iid}/notes?sort=asc");
+        let notes: Vec<GitLabNote> = self.rest_pages(&notes_path)?;
         let comments = notes
             .into_iter()
             .filter(|n| !n.system)

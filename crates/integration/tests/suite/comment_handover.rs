@@ -465,7 +465,7 @@ fn gitlab() -> TestResult<MockServer> {
     let description = Forge::GitLab.fingerprint()?.marker();
     Ok(MockServer::start(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v4/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
+        ("GET", "/api/v4/projects/acme%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1") => (
             200,
             serde_json::json!([{
                 "iid": 8,

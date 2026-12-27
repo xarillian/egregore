@@ -155,8 +155,8 @@ impl GitLabAdapter {
 
     fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {
         let project = self.encoded_project();
-        let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
-        let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        let notes_path = format!("/projects/{project}/issues/{iid}/notes?sort=asc");
+        let existing: Vec<GitLabNote> = self.rest_pages(&notes_path)?;
         let found_id = existing.into_iter().rev().find(|n| n.body.contains(crate::feedback::MARKER)).map(|n| n.id);
         let Some(note_id) = found_id else {
             return self.post_note(iid, body);
@@ -264,6 +264,7 @@ impl GitLabAdapter {
             return Ok(HeadCi::Unfinished);
         };
         match latest.status.as_str() {
+            "success" if has_newer_run => Ok(HeadCi::Unfinished),
             "success" => Ok(HeadCi::Passed),
             "failed" | "canceled" => {
                 let ts = latest.updated_at.as_deref().unwrap_or(&latest.created_at);

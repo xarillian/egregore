@@ -196,9 +196,12 @@ fn report_files_on_the_projects_own_gitlab_tracker() {
 #[test]
 fn report_on_a_forgejo_project_keeps_the_issues_stage_in_the_named_ledger() {
     // Setup
-    let forgejo =
-        ScriptedServer::start(&[r#"[{"id":1,"name":"snag:repair"},{"id":2,"name":"p1"}]"#, r#"{"number":8}"#])
-            .expect("forgejo");
+    let forgejo = ScriptedServer::start(&[
+        r#"[{"id":1,"name":"snag:repair"},{"id":2,"name":"p1"}]"#,
+        r#"{"id":3,"name":"Bug"}"#,
+        r#"{"number":8}"#,
+    ])
+    .expect("forgejo");
     let manifest =
         format!("[forge]\nkind = \"forgejo\"\nhost = \"{}\"\n\n[tracker]\nkind = \"forgejo\"\n", forgejo.base_url);
     let project = ScratchProject::new("snag-forgejo", Some(&manifest)).expect("project");

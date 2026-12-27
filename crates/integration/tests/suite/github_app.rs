@@ -50,7 +50,7 @@ fn fake_github() -> std::io::Result<MockServer> {
     let minted = AtomicU32::new(0);
     MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("POST", TOKEN_PATH) => (201, mint(&minted).to_string()),
-        ("GET", "/repos/xarillian/egregore/issues/7/events?per_page=100") => {
+        ("GET", "/repos/xarillian/egregore/issues/7/events?per_page=100&page=1") => {
             if req.authorization.as_deref() == Some("Bearer ghs_1") {
                 (401, r#"{"message":"Bad credentials"}"#.to_owned())
             } else {

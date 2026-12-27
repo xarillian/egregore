@@ -1,4 +1,5 @@
-use egregore_factory_rules::ports::Mergeability;
+use egregore_factory_rules::ports::{HeadCi, IssueId, IssueTracker as _, Mergeability, RepoId};
+use egregore_test_support::http::{MockHttpServer, MockResponse};
 
 use super::GitLabOpenMr;
 
@@ -262,4 +263,54 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
     assert_eq!(merged_ok, HeadGuarded::Applied);
     assert_eq!(merged_moved, HeadGuarded::HeadMoved);
     assert_eq!(rebased, HeadGuarded::Applied);
+}
+
+fn gitlab(server: &MockHttpServer) -> super::GitLabAdapter {
+    super::GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), server.base_url(), "tok")
+}
+
+#[test]
+fn a_head_with_a_passed_and_a_running_pipeline_is_unfinished() {
+    // Setup
+    let pipeline = |status: &str| serde_json::json!({ "status": status, "web_url": "http://gl/p", "created_at": "2026-12-13T01:00:00Z" });
+    let running = serde_json::json!([pipeline("running"), pipeline("success")]).to_string();
+    let done = serde_json::json!([pipeline("success"), pipeline("failed")]).to_string();
+    let server = MockHttpServer::with_responses([MockResponse::json(200, running), MockResponse::json(200, done)])
+        .expect("gitlab");
+    let gitlab = gitlab(&server);
+
+    // Execute
+    let (while_running, once_done) = (gitlab.head_ci("head").expect("ci"), gitlab.head_ci("head").expect("ci"));
+
+    // Assert
+    assert_eq!((while_running, once_done), (HeadCi::Unfinished, HeadCi::Passed));
+}
+
+#[test]
+fn an_issues_comments_are_read_oldest_first_across_pages() {
+    // Setup
+    let note = |id: usize| {
+        serde_json::json!({
+            "id": id, "body": format!("note {id}"), "created_at": "2026-12-13T01:00:00Z", "system": false,
+            "author": { "username": "alice", "bot": false }
+        })
+    };
+    let page = move |ids: std::ops::Range<usize>| serde_json::Value::from_iter(ids.map(note)).to_string();
+    let server = MockHttpServer::with_handler(move |request| match request.path.as_str() {
+        "/projects/acme%2Fapp/issues/5" => MockResponse::json(
+            200,
+            r#"{"iid":5,"title":"Five","description":null,"labels":[],"issue_type":null,"created_at":"2026-12-13T01:00:00Z"}"#,
+        ),
+        "/projects/acme%2Fapp/issues/5/notes?sort=asc&per_page=100&page=1" => MockResponse::json(200, page(0..100)),
+        "/projects/acme%2Fapp/issues/5/notes?sort=asc&per_page=100&page=2" => MockResponse::json(200, page(100..101)),
+        _ => MockResponse::json(200, "[]"),
+    })
+    .expect("gitlab");
+
+    // Execute
+    let issue = gitlab(&server).get_issue(&IssueId::GitLab(5)).expect("issue");
+
+    // Assert
+    assert_eq!(issue.comments.len(), 101);
+    assert_eq!(issue.comments.last().map(|comment| comment.body.as_str()), Some("note 100"));
 }

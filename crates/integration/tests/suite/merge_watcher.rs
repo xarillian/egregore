@@ -534,7 +534,7 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
     let server = MockServer::start(move |req| {
         let pr = lock(&served);
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {
+            ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1") => {
                 (200, gitlab_open_merge_requests(&pr).to_string())
             }
             ("GET", "/projects/acme%2Fapp/repository/branches/main") => {

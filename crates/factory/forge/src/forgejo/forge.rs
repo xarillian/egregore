@@ -401,14 +401,7 @@ impl CodeForge for ForgejoAdapter {
     }
 
     fn create_label(&self, spec: LabelSpec) -> Result<()> {
-        let path = format!("{}/labels", self.encoded_repo());
-        let payload = serde_json::json!({
-            "name": spec.name,
-            "color": format!("#{}", spec.color),
-            "description": spec.description,
-        });
-        let _: ForgejoLabel = self.rest_post(&path, &payload)?;
-        Ok(())
+        self.post_label(&spec).map(drop)
     }
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {

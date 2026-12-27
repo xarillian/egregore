@@ -302,9 +302,10 @@ fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
     let pipeline = serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]);
     MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/pipelines?") => (200, pipeline.to_string()),
-        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {
-            (200, gitlab_open_merge_requests(&lock(&served)).to_string())
-        }
+        (
+            "GET",
+            "/projects/acme%2Fapp/merge_requests?state=opened&with_merge_status_recheck=true&per_page=100&page=1",
+        ) => (200, gitlab_open_merge_requests(&lock(&served)).to_string()),
         ("GET", p) if p.contains("/merge_requests?source_branch=egregore%2Fissue-87&") => {
             (200, gitlab_underneath(&lock(&served)).to_string())
         }
