@@ -668,7 +668,7 @@ impl Model {
         };
         self.graph_selected = next;
         if let Some(node) = snap.nodes.get(next) {
-            (self.graph_scroll_x, self.graph_scroll_y) = scroll_to(node);
+            (self.graph_scroll_x, self.graph_scroll_y) = scroll_to(snap, node);
         }
     }
 

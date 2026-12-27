@@ -77,7 +77,6 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
     }
 
     let max_graph_col = snapshot.nodes.iter().filter(|n| n.placement == NodePlacement::Graph).map(|n| n.column).max();
-    let max_graph_row = snapshot.nodes.iter().filter(|n| n.placement == NodePlacement::Graph).map(|n| n.row).max();
 
     let view = CanvasView { area: canvas, scroll_x: state.scroll_x, scroll_y: state.scroll_y };
 
@@ -89,17 +88,12 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
         }
     }
 
-    let shelf_y = max_graph_row.map_or(STAGE_BAND, |r| STAGE_BAND + (r + 1) * ROW_STRIDE + 1);
+    let shelf_y = shelf_top(snapshot);
     let has_loose = snapshot.nodes.iter().any(|n| n.placement == NodePlacement::Loose);
     if has_loose {
         let rule = "─── loose ───";
         put_cell_str(view, 0, shelf_y.saturating_sub(1), rule, quiet, buf);
     }
-
-    let origin = |node: &GraphNode| -> (usize, usize) {
-        let base_y = if node.placement == NodePlacement::Loose { shelf_y } else { STAGE_BAND };
-        (node.column * COL_STRIDE, base_y + node.row * ROW_STRIDE)
-    };
 
     // Draw orthogonal edges beneath boxes.
     for edge in &snapshot.edges {
@@ -109,15 +103,15 @@ pub(crate) fn render_graph(rect: Rect, state: GraphViewState<'_>, buf: &mut Buff
         if from.placement != NodePlacement::Graph || to.placement != NodePlacement::Graph {
             continue;
         }
-        let (fx, fy) = origin(from);
-        let (tx, ty) = origin(to);
+        let (fx, fy) = origin(from, shelf_y);
+        let (tx, ty) = origin(to, shelf_y);
         let style = if edge.course == EdgeCourse::Cycle { styles.red } else { quiet };
         draw_edge(view, (fx + BOX_W, fy + 1), (tx, ty + 1), style, buf);
     }
 
     // Draw issue boxes.
     for (idx, node) in snapshot.nodes.iter().enumerate() {
-        let (x, y) = origin(node);
+        let (x, y) = origin(node, shelf_y);
         let focus = if idx == state.selected { NodeFocus::Focused } else { NodeFocus::Plain };
         draw_node(view, x, y, node, focus, styles, buf);
     }
@@ -269,9 +263,22 @@ fn hold_text(hold: &GraphHold) -> String {
     }
 }
 
-/// Returns the canvas scroll offsets that bring `node` into view, with a margin above and to its left.
-pub(crate) const fn scroll_to(node: &GraphNode) -> (usize, usize) {
-    ((node.column * COL_STRIDE).saturating_sub(12), (node.row * ROW_STRIDE).saturating_sub(4))
+/// Returns the canvas row where the shelf of loose issues starts, below every row of the graph.
+fn shelf_top(snapshot: &GraphSnapshot) -> usize {
+    let rows = snapshot.nodes.iter().filter(|node| node.placement == NodePlacement::Graph).map(|node| node.row);
+    rows.max().map_or(STAGE_BAND, |last| STAGE_BAND + (last + 1) * ROW_STRIDE + 1)
+}
+
+/// Returns the canvas column and row of the top left corner of `node`'s box.
+fn origin(node: &GraphNode, shelf_top: usize) -> (usize, usize) {
+    let top = if node.placement == NodePlacement::Loose { shelf_top } else { STAGE_BAND };
+    (node.column * COL_STRIDE, top + node.row * ROW_STRIDE)
+}
+
+/// Returns the canvas scroll offsets that bring `node` of `snapshot` into view, with a margin above and to its left.
+pub(crate) fn scroll_to(snapshot: &GraphSnapshot, node: &GraphNode) -> (usize, usize) {
+    let (x, y) = origin(node, shelf_top(snapshot));
+    (x.saturating_sub(12), y.saturating_sub(STAGE_BAND + 4))
 }
 
 /// Chooses the next focused node index in `dir`, or returns `None` when none lies in that direction.
@@ -311,7 +318,7 @@ mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
-    use super::{GraphDir, GraphViewState, move_focus, render_graph};
+    use super::{GraphDir, GraphViewState, move_focus, render_graph, scroll_to};
 
     fn sample_snapshot() -> GraphSnapshot {
         GraphSnapshot {
@@ -423,6 +430,25 @@ mod tests {
         assert!(text.contains("loose"), "expected loose shelf:\n{text}");
         assert!(text.contains("bottleneck (3)"), "expected bottleneck in footer:\n{text}");
         assert!(text.contains("https://example.com/1"), "expected URL in footer:\n{text}");
+    }
+
+    #[test]
+    fn scrolling_to_a_loose_issue_below_a_tall_graph_draws_its_box() {
+        // Setup
+        let mut snap = sample_snapshot();
+        snap.nodes[1].row = 9;
+        let area = Rect::new(0, 0, 70, 18);
+        let mut buf = Buffer::empty(area);
+        let (scroll_x, scroll_y) = scroll_to(&snap, &snap.nodes[2]);
+
+        // Execute
+        let graphs = std::slice::from_ref(&snap);
+        let state = GraphViewState { graphs, project_idx: 0, selected: 2, scroll_x, scroll_y, mode: Mode::Night };
+        render_graph(area, state, &mut buf);
+
+        // Assert
+        let text = buffer_text(&buf);
+        assert!(text.contains("║app#9"), "{text}");
     }
 
     #[test]
