@@ -51,13 +51,14 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 |---|---|---|
 | `m`, `g`, `c` | Outside prompts | Open the board, the graph, or the read-only machine config view. On that page, the same key goes back |
 | `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState`. `r` while already polling runs a pass at once |
-| `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Graph, Config | Scroll log, move board selection, scroll the open thread, cycle graph node, or scroll config |
+| `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Config | Scroll log, move board selection, scroll the open thread, or scroll config |
+| `k`, `j`, mouse wheel | Graph panel | Cycle graph node |
 | `Enter` | Board feed | Open selected thread (`FeedViewer::get_thread`) |
 | `Esc` | Open thread, prompt, board, graph, config | Close the open thread, cancel the prompt, or go back to the log |
 | `t` | Open thread | Write a reply, sent with Enter (`FeedViewer::reply`) |
 | `1` to `9` | Open thread with `poll` | Submit chosen option (`FeedViewer::submit_verdict`) |
 | `y`, `n` | Open thread with `file_request` or `spec_draft` | Approve (`y`) or refuse (`n`) the attachment. For a spec, `n` asks for the reason first and sends the spec back with it |
-| `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save and approve it via `FeedViewer::reviseSpec` |
+| `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save and approve it via `FeedViewer::reviseSpec`. If the text did not change, nothing is approved |
 | `d`, `u`, `s` | Board feed or open thread | Dismiss, upvote, or snooze the thread (`FeedViewer::set_reaction`) |
 | `←`, `→`, `↑`, `↓`, `Tab`, `Shift+Tab`, `0`, `Home` | Graph panel | Move focus or pan, switch projects, reset view |
 | `q` | Log | Ask to quit. A second `q` calls `DaemonControl::requestShutdown` |

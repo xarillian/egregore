@@ -266,7 +266,7 @@ impl Interface {
             operator.perform(command)
         };
         if let Err(message) = outcome {
-            self.model.notice = Some(Notice::warning(message));
+            self.model.command_failed(command, message);
             self.frame = Frame::Stale;
         }
         Ok(())
