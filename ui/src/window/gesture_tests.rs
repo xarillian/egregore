@@ -333,3 +333,49 @@ fn divider_colors(cx: &mut gpui::TestAppContext) {
     cx.simulate_mouse_move(point(px(50.), px(150.)), None, Modifiers::default());
     assert_eq!(color(cx), Some("#010203"), "let go and left");
 }
+
+#[test]
+fn a_window_is_dragged_by_its_mods_and_not_by_its_terminals() {
+    in_own_process("window_with_terminal_drag");
+}
+
+#[gpui::test]
+fn window_with_terminal_drag(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size};
+    use serde_json::json;
+    if !running_alone("window_with_terminal_drag") {
+        return;
+    }
+    // Setup: a window with a terminal on its left and a mod on its right.
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none", "children": [] });
+    let (view, cx) = open_window(cx, "notes", &fixed_size_mod(200, 200), layout);
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    let spec = json!({ "kind": "window", "width": 400, "height": 200, "layout": {
+        "id": "inside", "type": "row", "children": [
+            { "id": "shell", "type": "block", "size": { "px": 200 }, "content": { "terminal": "t9" } },
+            { "id": "note", "type": "block", "size": { "px": 200 }, "content": { "mod": "notes" } }
+        ] } });
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t9".into(), json!({}));
+        this.open_overlay("both".into(), spec, window, cx);
+        this.sync(window, cx);
+    });
+    redraw(cx);
+    let origin = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, _| this.bounds.borrow().get("overlay:both").unwrap().origin)
+    };
+    let start = origin(cx);
+
+    // Execute
+    let in_terminal = start + point(px(100.), px(100.));
+    drag_mouse(cx, in_terminal, in_terminal + point(px(60.), px(40.)));
+    let after_terminal = origin(cx);
+    let in_mod = start + point(px(300.), px(100.));
+    drag_mouse(cx, in_mod, in_mod + point(px(60.), px(40.)));
+    let after_mod = origin(cx);
+
+    // Assert
+    assert_eq!(after_terminal, start);
+    let moved = after_mod - start;
+    assert!((moved.x - px(60.)).abs() <= px(1.) && (moved.y - px(40.)).abs() <= px(1.), "{moved:?}");
+}

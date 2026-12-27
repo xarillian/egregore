@@ -627,3 +627,31 @@ fn an_icon_from_the_bundled_font_is_centered_or_starts_at_its_cell() {
         assert!(centered || (left - cell_left).abs() <= 1.5, "{icon:?} from {left}, its cell from {cell_left}");
     }
 }
+
+#[test]
+fn a_saved_shot_is_a_png_of_what_the_window_shows_and_leaves_no_other_file() {
+    // Setup
+    let folder = std::env::temp_dir().join(format!("egregore-ui-shot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("shot.png");
+    let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+    let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+    let pane = Bounds::new(point(px(0.0), px(0.0)), size(px(60.0), px(40.0)));
+    let content = Bounds::new(pane.origin, size(px(30.0), px(40.0)));
+    let window = cx.open_window(pane.size, |_, cx| cx.new(|_| Hatched { pane, content })).unwrap();
+    let shown = cx
+        .update_window(window.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+            window.render_to_image().unwrap()
+        })
+        .unwrap();
+
+    // Execute
+    crate::control::save_shot(window.into(), &mut cx, &path).unwrap();
+
+    // Assert
+    assert_eq!(image::open(&path).unwrap().into_rgba8(), shown);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    std::fs::remove_dir_all(folder).unwrap();
+}
