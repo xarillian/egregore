@@ -111,11 +111,6 @@ opaque_id!(
     MessageId,
     "message ID"
 );
-opaque_id!(
-    /// Identifier for an agent in `swarm`.
-    AgentId,
-    "agent ID"
-);
 
 /// Monotonic event sequence number for cursor-based replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -176,7 +171,7 @@ impl fmt::Display for Cursor {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentId, BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
+    use super::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
 
     #[test]
     fn repo_id_parses_valid_slug_and_rejects_malformed_ones() {
@@ -228,20 +223,17 @@ mod tests {
         let board = BoardId::parse(" project-main ").expect("board id");
         let thread = ThreadId::parse("thr_1").expect("thread id");
         let message = MessageId::parse("msg_2").expect("message id");
-        let agent = AgentId::parse("aeon").expect("agent id");
 
         // Assert
         assert_eq!(board.as_str(), "project-main");
         assert_eq!(board.to_string(), "project-main");
         assert_eq!(thread.as_str(), "thr_1");
         assert_eq!(message.as_str(), "msg_2");
-        assert_eq!(agent.as_str(), "aeon");
 
         assert!(BoardId::parse("").is_err());
         assert!(BoardId::parse("   ").is_err());
         assert!(ThreadId::parse("a b").is_err());
         assert!(MessageId::parse("msg\t1").is_err());
-        assert!(AgentId::parse("").is_err());
     }
 
     #[test]

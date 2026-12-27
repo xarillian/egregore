@@ -208,15 +208,6 @@ pub trait RuleRunner {
     fn run_review_rules(&self, repo_path: &Path, cmd: &[String], base: &str, head: &str) -> Result<Vec<HoldReason>>;
 }
 
-/// Forge backend selector used by git URL / fetch-ref helpers in `crates/swarm/runtime`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GitForgeKind {
-    #[default]
-    GitHub,
-    GitLab,
-    Forgejo,
-}
-
 #[cfg(test)]
 mod properties {
     use proptest::prelude::*;

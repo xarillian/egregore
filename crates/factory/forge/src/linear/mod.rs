@@ -160,20 +160,6 @@ impl LinearAdapter {
         self
     }
 
-    /// Sets the maintainer identifier (email, display name, or full name) matched against Linear history actors.
-    #[must_use]
-    pub fn with_maintainer(mut self, maintainer: Option<String>) -> Self {
-        self.maintainer = maintainer;
-        self
-    }
-
-    /// Sets an explicit on-disk cache path for Linear client-credentials OAuth tokens.
-    #[must_use]
-    pub fn with_oauth_cache_path(mut self, path: PathBuf) -> Self {
-        self.oauth_cache_path = Some(path);
-        self
-    }
-
     /// Sets the Linear team key used when listing queued issues or creating new issues.
     #[must_use]
     pub fn with_team_key(mut self, team_key: Option<String>) -> Self {
@@ -477,32 +463,6 @@ impl LinearAdapter {
         }
         Err(Error::Tracker("Linear GraphQL request failed after OAuth token refresh".to_owned()))
     }
-}
-
-impl LinearAdapter {
-    /// Returns the web address of Linear issue `id`, which names the workspace the project config does not hold.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Tracker`] when `id` is not a Linear identifier, the issue is missing, or the request fails.
-    pub fn issue_url(&self, id: &IssueId) -> Result<String> {
-        let identifier = Self::require_identifier(id)?;
-        let query = "query($id: String!) { issue(id: $id) { url } }";
-        let data: IssueUrlData = self.graphql(query, &serde_json::json!({ "id": identifier }))?;
-        data.issue
-            .map(|issue| issue.url)
-            .ok_or_else(|| Error::Tracker(format!("Linear issue `{identifier}` was not found")))
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct IssueUrlData {
-    issue: Option<IssueUrl>,
-}
-
-#[derive(Debug, Deserialize)]
-struct IssueUrl {
-    url: String,
 }
 
 fn read_cached_linear_token(path: &Path) -> Option<CachedLinearToken> {
