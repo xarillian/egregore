@@ -32,7 +32,7 @@ Every key is optional, but the section must set at least one. An issue must pass
 - `raw` is GitHub search qualifiers, GitLab query parameters (`key=value&key=value`), or a Linear `IssueFilter` as a JSON object.
 - `unfiltered = true` says the project takes every issue the tracker lists. Only `assignee` may stand beside it.
 
-The manifest refuses `status` and `project` on GitLab: the REST issues API cannot filter on status, and a GitLab tracker is already one project. Use `labels` or `raw` (for example `milestone=v2`) there. A GitHub `raw` may not use `repo:`, `org:`, `user:` or `is:`, which would widen or contradict the listing. A GitLab `raw` may not set a parameter the adapter sets itself (`state`, `labels`, `not[labels]`, `scope`, `assignee_id`, `assignee_username`, `author_username`, `page`, `per_page`).
+The manifest refuses `status` and `project` on GitLab and Forgejo: their REST issues APIs cannot filter on status, and each tracker is already one project. Use `labels` or `raw` (for example `milestone=v2`) there. A GitHub `raw` may not use `repo:`, `org:`, `user:` or `is:`, which would widen or contradict the listing. A GitLab `raw` may not set a parameter the adapter sets itself (`state`, `labels`, `not[labels]`, `scope`, `assignee_id`, `assignee_username`, `author_username`, `page`, `per_page`).
 
 ## A project without the section
 
@@ -44,7 +44,7 @@ Each tracker lists claimed issues (In progress and In review on GitHub, `egregor
 
 ## What each tracker receives
 
-The filter goes to the tracker; the daemon never fetches every issue to filter it locally.
+On GitHub, GitLab, and Linear the filter goes to the tracker, and the daemon never fetches every issue to filter it locally. On Forgejo only `raw` goes into the issues query, and the adapter checks the other settings on each issue the query returns.
 
 | Setting | GitHub search | GitLab issues query | Linear `IssueFilter` |
 |---|---|---|---|
