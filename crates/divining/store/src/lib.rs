@@ -449,13 +449,14 @@ mod tests {
     }
 
     #[test]
-    fn attention_signals_tally_the_log_by_thread_board_and_author() {
+    fn attention_signals_tally_the_last_30_days_by_thread_board_and_author() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let opened = sample_thread(&store, "acme", "Opened twice").summary.id;
         let skipped = sample_thread(&store, "other", "Skipped once").summary.id;
         store
             .record_engagement(&[
+                NewEngagementEvent { created_at: 99, ..engagement(EngagementKind::ThreadOpened, &opened, "acme") },
                 engagement(EngagementKind::ThreadOpened, &opened, "acme"),
                 engagement(EngagementKind::ThreadOpened, &opened, "acme"),
                 engagement(EngagementKind::ScrollSkip, &skipped, "other"),
@@ -464,7 +465,7 @@ mod tests {
             .expect("record");
 
         // Execute
-        let signals = store.attention_signals().expect("signals");
+        let signals = store.attention_signals(100 + crate::attention::ATTENTION_RETENTION_SECS).expect("signals");
 
         // Assert
         assert_eq!(signals.thread_opens, BTreeMap::from([(opened, 2)]));
