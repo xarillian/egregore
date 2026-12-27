@@ -113,7 +113,8 @@ const PI_HANDLERS: &[(&str, &str, &str)] = &[
     ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "tool_result", "filter"),
     ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "input", "stop"),
     ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "turn_end", "pi compaction"),
-    ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "agent_end", "stop"),
+    ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "session_compact_failed", "pi compaction"),
+    ("crates/harness/env/src/environment/pi_egregore_hooks.ts", "agent_before_settle", "stop"),
 ];
 
 fn listed_hooks() -> io::Result<BTreeSet<String>> {

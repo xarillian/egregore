@@ -33,7 +33,7 @@ Each harness receives the 400,000-token limit through its own mechanism:
 
 - `claude`: `--autocompact 400000` on every launch. Claude Code clamps values above the model's context window to that window.
 - `antigravity`: `AGY_CLI_AUTO_COMPACT_OVERRIDE=400000` in the `env` prefix beside `ANTIGRAVITY_CONFIG_REL_DIR`. Antigravity clamps values above the active model's context window to that window.
-- `pi`: `COMPACT_AT_TOKENS = 400_000` in `egregore-hooks.ts`. After each completed `turn_end`, the extension reads `ctx.getContextUsage()`. When `tokens` reaches 400,000, the extension calls `ctx.compact()`, skips the `stop` hook while compaction aborts the turn, and sends a continuation message once compaction finishes. Models with a smaller context window trigger pi's built-in compaction at `contextWindow - reserveTokens` before the extension threshold is reached.
+- `pi`: `COMPACT_AT_TOKENS = 400_000` in `egregore-hooks.ts`. After each completed `turn_end`, the extension reads `ctx.getContextUsage()`. When `tokens` reaches 400,000, the extension calls `ctx.compact()`, which aborts the turn, and sends a continuation message once compaction finishes or fails. After a failure it tries again when the context has grown by another 40,000 tokens. An operator who cancels the compaction leaves the agent stopped. Models with a smaller context window trigger pi's built-in compaction at `contextWindow - reserveTokens` before the extension threshold is reached.
 
 ## Documentation
 

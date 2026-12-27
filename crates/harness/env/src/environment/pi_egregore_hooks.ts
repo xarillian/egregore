@@ -19,6 +19,9 @@ const STOP_TIMEOUT_MS = 1_800_000;
 /** Context token limit at which the extension compacts the session. Matches `COMPACT_AT_TOKENS` in Rust. */
 const COMPACT_AT_TOKENS = 400_000;
 
+/** Tokens the context must grow by after a failed compaction before the extension tries again. */
+const COMPACT_RETRY_TOKENS = 40_000;
+
 // Runs a hook without blocking pi's event loop, so the session stays responsive while it runs.
 function runHook(bin: string, event: string, payload: string, timeout = 30_000): Promise<HookResult> {
 	return new Promise((resolve) => {
@@ -65,8 +68,9 @@ export default function (pi: ExtensionAPI) {
 	};
 	// Set once `stop` sends the agent back, so the next stop lets it finish, as Claude Code's `stop_hook_active` does.
 	let sentBack = false;
-	// Stays true while threshold compaction is in flight so the aborted run skips `stop`.
+	// True while a compaction this extension requested is in flight, which tells its failure from a manual `/compact`.
 	let compacting = false;
+	let compactAt = COMPACT_AT_TOKENS;
 
 	pi.on("session_start", async (_event, ctx) => {
 		const bin = egregore();
@@ -134,37 +138,58 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const usage = ctx.getContextUsage();
-		if (usage === undefined || usage.tokens === null || usage.tokens < COMPACT_AT_TOKENS) {
+		if (usage === undefined || usage.tokens === null || usage.tokens < compactAt) {
 			return;
 		}
 		compacting = true;
+		compactAt = usage.tokens + COMPACT_RETRY_TOKENS;
 		ctx.compact({
 			onComplete: () => {
 				compacting = false;
+				compactAt = COMPACT_AT_TOKENS;
 				pi.sendUserMessage("Context was compacted at the 400k token limit. Continue your task.");
-			},
-			onError: (error) => {
-				compacting = false;
-				ctx.ui.notify(`Compaction failed: ${error.message}`, "error");
 			},
 		});
 	});
 
-	pi.on("agent_end", async (_event, ctx) => {
-		if (compacting) {
+	// Compaction aborts the turn it interrupts, so an agent whose compaction fails stays idle until a message arrives.
+	// An operator who cancels the compaction keeps the agent stopped.
+	pi.on("session_compact_failed", async (event, ctx) => {
+		if (!compacting) {
 			return;
+		}
+		compacting = false;
+		if (event.aborted) {
+			return;
+		}
+		ctx.ui.notify(event.errorMessage ?? "Compaction failed", "error");
+		pi.sendUserMessage("Compacting the context failed. Continue your task.");
+	});
+
+	// pi emits this once no retry or queued message remains, and skips it for an aborted run.
+	pi.on("agent_before_settle", async (event, ctx) => {
+		if (event.outcome !== "completed") {
+			return undefined;
 		}
 		const bin = egregore();
 		if (bin === undefined || sentBack || !runs("stop")) {
 			sentBack = false;
-			return;
+			return undefined;
 		}
 		const stop = await runHook(bin, "stop", JSON.stringify({ cwd: ctx.cwd }), STOP_TIMEOUT_MS);
 		if (stop.status === REFUSED) {
 			sentBack = true;
-			pi.sendUserMessage(stop.stderr.trim());
-		} else if (stop.status !== 0) {
+			const refusal = {
+				type: "custom_message" as const,
+				customType: "egregore-stop",
+				content: stop.stderr.trim(),
+				display: true,
+			};
+			return { entries: [...event.entries, refusal], continue: true };
+		}
+		if (stop.status !== 0) {
 			ctx.ui.notify(failure("stop", stop), "error");
 		}
+		return undefined;
 	});
 }
