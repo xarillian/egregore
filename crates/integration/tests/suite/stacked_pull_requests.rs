@@ -167,6 +167,7 @@ cmd=$1
 shift
 case "$cmd" in
   ls) cat '{shown}/terminals.json' ;;
+  get) printf '{{"address":"%s","status":{{"state":"idle"}},"labels":{{}}}}\n' "$2" ;;
   send) printf '%s\n' "$*" >> '{shown}/sends.log' ;;
 esac
 "#

@@ -314,6 +314,7 @@ cmd=$1
 shift
 case "$cmd" in
   ls) if [ -f "$dir/terminals.json" ]; then cat "$dir/terminals.json"; else echo '{"terminals":[]}'; fi ;;
+  get) printf '{"address":"%s","status":{"state":"idle"},"labels":{}}\n' "$2" ;;
   kill) echo "kill $1" >> "$dir/hc_closed"; rm -f "$dir/terminals.json" ;;
   rm) echo "rm $1" >> "$dir/hc_closed" ;;
 esac

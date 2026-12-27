@@ -18,6 +18,7 @@ mod github_app;
 mod github_statuses;
 mod gitlab;
 mod harness_slots;
+mod herdr_failures;
 mod herdr_tabs;
 mod hooks;
 mod issue_return;

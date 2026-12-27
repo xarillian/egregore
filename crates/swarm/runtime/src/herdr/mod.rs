@@ -190,6 +190,7 @@ impl HerdrAdapter {
         }
 
         let start = Instant::now();
+        let mut last_seen = "unreadable".to_owned();
         while start.elapsed() < self.start_timeout {
             if let Some(detail) = self.get_terminal_detail(&spec.name) {
                 let state = detail.state();
@@ -201,13 +202,20 @@ impl HerdrAdapter {
                 if state == "error" && builder.looks_rate_limited(msg) {
                     return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
                 }
+                if state == "error" {
+                    drop(self.kill_and_remove(&detail.address));
+                    return Err(Error::Config(format!("terminal {} failed to start: {msg}", spec.name)));
+                }
+                last_seen = format!("{state} {msg}").trim().to_owned();
             }
             thread::sleep(self.poll_interval);
         }
 
-        Ok(LaunchOutcome::RateLimited {
-            reason: format!("terminal {} did not enter `working` within {:?}", spec.name, self.start_timeout),
-        })
+        drop(self.kill_and_remove(&spec.name));
+        Err(Error::Config(format!(
+            "terminal {} did not enter `working` within {:?}, and was last `{last_seen}`",
+            spec.name, self.start_timeout
+        )))
     }
 
     /// Appends the agent's command after `--`. A servitor with a `room` runs inside the sandbox. The command runs
@@ -282,7 +290,22 @@ impl HerdrAdapter {
     }
 
     fn get_terminal_detail(&self, id: &str) -> Option<HcTerminalDetail> {
-        self.hc_json(&["get", "--json", id])
+        self.terminal_detail(id).ok().flatten()
+    }
+
+    /// Reads what `hc get` reports about terminal `id`, or returns `None` when there is no such terminal.
+    fn terminal_detail(&self, id: &str) -> Result<Option<HcTerminalDetail>> {
+        let output = Command::new(&self.hc_bin).args(["get", "--json", id]).output()?;
+        if output.status.success() {
+            return serde_json::from_slice(&output.stdout)
+                .map(Some)
+                .map_err(|err| Error::Config(format!("invalid `hc get --json {id}` output: {err}")));
+        }
+        let said = [output.stdout, output.stderr].map(|stream| String::from_utf8_lossy(&stream).trim().to_owned());
+        if said.iter().any(|text| text.contains(r#""kind":"not_found""#)) {
+            return Ok(None);
+        }
+        Err(Error::Config(format!("`hc get --json {id}` failed: {}", said.concat())))
     }
 
     /// Runs `hc` with `args` and reads its JSON answer, or returns `None` when `hc` fails or prints something
@@ -308,26 +331,31 @@ impl HerdrAdapter {
         None
     }
 
-    /// Reads one `hc ls` entry as a [`TerminalInfo`], filling in what only `hc get` and the screen report.
-    fn terminal_info(&self, entry: HcTerminalEntry) -> TerminalInfo {
+    /// Reads one `hc ls` entry as a [`TerminalInfo`], filling in what only `hc get` and the screen report. Returns
+    /// `None` when the terminal closed after `hc ls` listed it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `hc get` fails, because an agent without its labels reads as no agent.
+    fn terminal_info(&self, entry: HcTerminalEntry) -> Result<Option<TerminalInfo>> {
+        let Some(detail) = self.terminal_detail(&entry.address)? else {
+            return Ok(None);
+        };
         let mut status_state = entry.state().to_owned();
         let mut labels = entry.labels;
-        let mut activity = TerminalActivity::default();
         // `hc ls --json` omits labels and timings, which only `hc get --json` reports.
-        if let Some(detail) = self.get_terminal_detail(&entry.address) {
-            if status_state.is_empty() {
-                detail.state().clone_into(&mut status_state);
-            }
-            activity = TerminalActivity {
-                started_at_epoch_secs: detail.created_ms.map(|ms| ms / 1000),
-                status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
-                status_message: detail.msg().map(str::to_owned),
-                foreground: detail.foreground.as_ref().and_then(HcForeground::command),
-                usage_limit: None,
-            };
-            if labels.is_empty() {
-                labels = detail.labels;
-            }
+        if status_state.is_empty() {
+            detail.state().clone_into(&mut status_state);
+        }
+        let activity = TerminalActivity {
+            started_at_epoch_secs: detail.created_ms.map(|ms| ms / 1000),
+            status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
+            status_message: detail.msg().map(str::to_owned),
+            foreground: detail.foreground.as_ref().and_then(HcForeground::command),
+            usage_limit: None,
+        };
+        if labels.is_empty() {
+            labels = detail.labels;
         }
         let mut terminal = TerminalInfo {
             address: entry.address,
@@ -338,7 +366,7 @@ impl HerdrAdapter {
             activity,
         };
         terminal.activity.usage_limit = self.usage_limit_shown(&terminal);
-        terminal
+        Ok(Some(terminal))
     }
 
     /// Names the agent's tab with its servitor sigil. Only a terminal placed in a Herdr space has a tab.
@@ -385,7 +413,7 @@ impl HarnessLauncher for HerdrAdapter {
         }
         let parsed: HcListResponse = serde_json::from_slice(&output.stdout)
             .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
-        Ok(parsed.terminals.into_iter().map(|entry| self.terminal_info(entry)).collect())
+        parsed.terminals.into_iter().filter_map(|entry| self.terminal_info(entry).transpose()).collect()
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
