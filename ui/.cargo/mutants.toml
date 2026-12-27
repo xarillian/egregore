@@ -3,3 +3,5 @@ test_tool = "nextest"
 additional_cargo_test_args = ["--profile=mutants"]
 minimum_test_timeout = 60
 gitignore = true
+# These compile only on macOS, so the Linux runner would count each of their mutants as missed.
+exclude_globs = ["src/app_bundle.rs", "src/macos_check.rs"]
