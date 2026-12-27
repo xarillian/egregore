@@ -32,7 +32,7 @@ A command writes to a forge or tracker when any command in it, including inside 
 | Program | When |
 |---|---|
 | `gh`, `glab` | Always, read commands included. Sorting their subcommands would be a moving target, and all a read command loses is the use of substitution |
-| `egregore` | Subcommand `file`, `open`, `spec`, `ask`, `report`, `resolve`, or `snag` |
+| `egregore` | Subcommand `pr open`, `issue create`, `issue resolve`, `spec`, or `snag`, also after `--config` or `--ledger`. `egregore divine` writes to the local board, so it is not one |
 | `curl`, `http`, `https`, `xh`, `xhs` | An argument is a URL on `github.com`, `api.github.com`, `uploads.github.com`, `gitlab.com`, `linear.app`, `api.linear.app`, or the project's `[forge].host` |
 
 ## Files a command sends

@@ -16,7 +16,9 @@ pub(super) fn exposed_credential_command(script: &Script) -> Option<&'static str
 fn credential_command(command: &Command) -> Option<&'static str> {
     let argv: Vec<&str> = command.argv().iter().map(|word| word.text.as_str()).collect();
     match (command.program()?, argv.as_slice()) {
-        ("egregore", [_, "token", ..]) => Some("egregore token"),
+        ("egregore", _) if command.egregore_subcommand().first().is_some_and(|word| word.text == "token") => {
+            Some("egregore token")
+        }
         ("gh", [_, "auth", "token", ..]) => Some("gh auth token"),
         ("gh", [_, "auth", "status", rest @ ..])
             if rest.iter().any(|arg| arg.starts_with("--show-token") || is_short_cluster_with(arg, 't')) =>
@@ -138,6 +140,7 @@ mod tests {
         let commands = [
             "egregore token",
             "/usr/local/bin/egregore token",
+            "egregore --config c.toml token",
             "echo \"$(gh auth token)\"",
             "TOKEN=$(egregore token); gh pr view 3",
             "GH_TOKEN=\"x$(egregore token)\" gh pr view 3",
@@ -154,6 +157,7 @@ mod tests {
         assert_eq!(
             found,
             [
+                Some("egregore token"),
                 Some("egregore token"),
                 Some("egregore token"),
                 Some("gh auth token"),

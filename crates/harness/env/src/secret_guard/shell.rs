@@ -163,6 +163,16 @@ impl Command {
         self.argv().first().map(|word| basename(&word.text))
     }
 
+    /// Returns an `egregore` command's subcommand and the arguments after it, past the options that may precede it.
+    pub(super) fn egregore_subcommand(&self) -> &[Word] {
+        let mut rest = self.argv().get(1..).unwrap_or(&[]);
+        while let Some((option, tail)) = rest.split_first().filter(|(first, _)| first.text.starts_with('-')) {
+            let takes_next_word = ["--config", "--ledger"].contains(&option.text.as_str());
+            rest = if takes_next_word { tail.get(1..).unwrap_or(&[]) } else { tail };
+        }
+        rest
+    }
+
     /// Returns the substitutions in the command's words, input redirects, and other redirects.
     pub(super) fn substitutions(&self) -> impl Iterator<Item = &Substitution> {
         self.all_words().flat_map(|word| &word.substitutions)

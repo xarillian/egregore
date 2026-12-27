@@ -5,8 +5,6 @@ use super::SentFile;
 use super::credential::is_allowed_credential_prefix;
 use super::shell::{Command, Script, Word};
 
-/// `egregore` subcommands that post text to a forge or tracker.
-const EGREGORE_POSTING_SUBCOMMANDS: [&str; 7] = ["file", "open", "spec", "ask", "report", "resolve", "snag"];
 const HTTP_CLIENTS: [&str; 5] = ["curl", "http", "https", "xh", "xhs"];
 const FORGE_HOSTS: [&str; 6] =
     ["github.com", "api.github.com", "uploads.github.com", "gitlab.com", "linear.app", "api.linear.app"];
@@ -61,12 +59,19 @@ fn is_forge_command(command: &Command, project_host: Option<&str>) -> bool {
     let argv = command.argv();
     match command.program() {
         Some("gh" | "glab") => true,
-        Some("egregore") => argv.get(1).is_some_and(|word| EGREGORE_POSTING_SUBCOMMANDS.contains(&word.text.as_str())),
+        Some("egregore") => posts_through_egregore(command),
         Some(program) if HTTP_CLIENTS.contains(&program) => {
             argv.iter().skip(1).filter_map(|word| host_of(&word.text)).any(|host| is_forge_host(&host, project_host))
         }
         _ => false,
     }
+}
+
+/// Returns whether an `egregore` command posts text to a forge or tracker. `egregore divine` does not, since it writes
+/// to the local board.
+fn posts_through_egregore(command: &Command) -> bool {
+    let words: Vec<&str> = command.egregore_subcommand().iter().map(|word| word.text.as_str()).collect();
+    matches!(words.as_slice(), ["pr", "open", ..] | ["issue", "create" | "resolve", ..] | ["spec" | "snag", ..])
 }
 
 fn is_forge_host(host: &str, project_host: Option<&str>) -> bool {
@@ -192,7 +197,11 @@ mod tests {
     fn forge_and_tracker_clients_write_to_a_forge() {
         assert!(forge("gh issue view 3"));
         assert!(forge("glab mr note 3 -m hi"));
-        assert!(forge("egregore file o/r --title t --body-file b.md"));
+        assert!(forge("egregore issue create o/r --title t --body-file b.md"));
+        assert!(forge("egregore issue resolve 3 --file c.md"));
+        assert!(forge("egregore pr open o/r --title t --body-file b.md --head fix"));
+        assert!(forge("egregore snag --kind repair 'the build broke'"));
+        assert!(forge("egregore spec submit 3 --blocked 'no criteria'"));
         assert!(forge("curl -X POST https://api.github.com/repos/o/r/issues"));
         assert!(forge("http POST api.linear.app/graphql"));
         assert!(forge("curl https://gitlab.example.com/api/v4/projects"));
@@ -203,8 +212,17 @@ mod tests {
     fn near_misses_do_not_write_to_a_forge() {
         assert!(!forge("ghx issue view 3"));
         assert!(!forge("egregore status"));
+        assert!(!forge("egregore pr merge-default abc123"));
+        assert!(!forge("egregore divine post --title issue create"));
         assert!(!forge("curl https://example.com/github.com"));
         assert!(!forge("echo gh"));
+    }
+
+    #[test]
+    fn an_option_before_the_subcommand_does_not_hide_a_posting_command() {
+        assert!(forge("egregore --config c.toml pr open o/r --body-file b.md"));
+        assert!(forge("egregore --ledger=l.db issue create o/r --body-file b.md"));
+        assert!(!forge("egregore --config snag status"));
     }
 
     #[test]
@@ -244,7 +262,9 @@ mod tests {
         assert_eq!(files("gh release create v1 --notes-file=n.md"), ["n.md"]);
         assert_eq!(files("gh api repos/o/r/issues --input i.json -F body=@f.md -f title=t"), ["f.md", "i.json"]);
         assert_eq!(files("glab mr create --description-file d.md"), ["d.md"]);
-        assert_eq!(files("egregore resolve 3 --file c.md"), ["c.md"]);
+        assert_eq!(files("egregore issue resolve 3 --file c.md"), ["c.md"]);
+        assert_eq!(files("egregore pr open o/r --title t --body-file b.md"), ["b.md"]);
+        assert_eq!(files("egregore spec review 3 --revise s.md"), ["s.md"]);
         assert_eq!(
             files("curl https://api.github.com -d @d.json --data-binary @e.json -T u.bin -F 'a=@f.md;type=text/plain'"),
             ["d.json", "e.json", "f.md", "u.bin"]
