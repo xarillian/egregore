@@ -441,6 +441,7 @@ export default class Detail extends View {
 /// So this measures the first group only, which is the part an automatic
 /// wrapper could take today with no authoring change and no risk.
 #[gpui::test]
+#[ignore = "the difference is within a busy machine's noise; run explicitly in release"]
 fn what_automatic_templating_of_the_safe_helpers_would_buy(cx: &mut TestAppContext) {
     const ITERATIONS: usize = 50;
     const ROUNDS: usize = 7;
