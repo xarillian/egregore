@@ -23,6 +23,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 egregore-betterleaks = { path = "crates/foundation/betterleaks" }
+egregore-build-commit = { path = "crates/foundation/build-commit" }
 egregore-config = { path = "crates/config" }
 egregore-contracts = { path = "crates/foundation/contracts" }
 egregore-contracts-gen = { path = "crates/foundation/contracts-gen" }

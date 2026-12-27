@@ -8,11 +8,11 @@ The `egregore` repository is the primary home for shared agentic tooling, skills
 
 ## Workspace layout
 
-The Cargo workspace contains 32 crates, and eight subsystems hold 31 of them. Seven subsystems live under `crates/`. `crates/config` belongs to the foundation subsystem and sits beside it, because the desktop window in `ui/` depends on it too. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
+The Cargo workspace contains 33 crates, and eight subsystems hold 32 of them. Seven subsystems live under `crates/`. `crates/config` belongs to the foundation subsystem and sits beside it, because the desktop window in `ui/` depends on it too. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
 
 | Subsystem | Crates | Responsibility |
 |---|---|---|
-| `crates/foundation/` (7), `crates/config/` (1) | `betterleaks`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
+| `crates/foundation/` (8), `crates/config/` (1) | `betterleaks`, `build-commit`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, the commit that `--version` prints, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
 | `crates/harness/` (3) | `core`, `adapters`, `env` | Stateless leaf tier for Claude Code, Antigravity, and pi: generic event types, launch builders, hook replies, transcript parsers, environment assembly, guardrails, secret guard, output filter, and usage-limit parsing. |
 | `crates/divining/` (5) | `domain`, `rank`, `store`, `server`, `bridge` | Message board, ranked feed, specs, attention log, `thread_search` FTS5 index, Cap'n Proto RPC server, and the Herdr bridge. Owns the `divining` tables in `egregore.db`. See [[divining]]. |
 | `oneironautics/` (1) | `oneironautics` | Standalone memory log backed by `~/.local/state/oneironautics/memory.db`, with transcript ingestion, read-only `oneironautics query` (`websearch()`), and notes from dreams. See [[oneironautics]]. |

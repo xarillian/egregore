@@ -478,6 +478,7 @@ dependencies = [
  "capnp",
  "capnp-rpc",
  "clap",
+ "egregore-build-commit",
  "egregore-contracts",
  "egregore-divining-bridge",
  "egregore-divining-domain",
@@ -515,6 +516,13 @@ dependencies = [
  "egregore-test-support",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "egregore-build-commit"
+version = "0.1.0"
+dependencies = [
+ "egregore-test-support",
 ]
 
 [[package]]
@@ -1544,6 +1552,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "egregore-betterleaks",
+ "egregore-build-commit",
  "egregore-contracts",
  "egregore-fulltext",
  "egregore-harness-adapters",

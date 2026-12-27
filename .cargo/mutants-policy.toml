@@ -35,6 +35,7 @@ egregore-ipc = 95
 
 # Tier 2 (90%): domain rules, configuration, and core state
 egregore-betterleaks = 90
+egregore-build-commit = 90
 egregore-config = 90
 egregore-divining-domain = 90
 egregore-factory-ledger = 90

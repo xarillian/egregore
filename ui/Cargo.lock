@@ -2045,6 +2045,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "egregore-build-commit"
+version = "0.1.0"
+
+[[package]]
 name = "egregore-config"
 version = "0.1.0"
 dependencies = [
@@ -2084,6 +2088,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64",
+ "egregore-build-commit",
  "egregore-config",
  "fancy-regex 0.19.2",
  "gpui-base",
