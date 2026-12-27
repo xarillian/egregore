@@ -1135,4 +1135,30 @@ mod tests {
         folders().remove(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn a_mod_stamp_lists_its_source_files_and_gives_up_on_a_tree_too_deep() {
+        // Setup
+        let root = std::env::temp_dir().join(format!("egregore-ui-mod-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        for (file, text) in [("main.js", "12345"), ("lib/util.js", "12"), ("main.js~", "backup"), (".hidden", "x")] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+
+        // Execute
+        let stamp = mod_stamp(&root).unwrap();
+        let missing = mod_stamp(&root.join("nowhere"));
+        std::fs::create_dir_all(root.join("1/2/3/4/5/6/7/8")).unwrap();
+        let deepest = mod_stamp(&root);
+        std::fs::create_dir_all(root.join("1/2/3/4/5/6/7/8/9")).unwrap();
+        let too_deep = mod_stamp(&root);
+
+        // Assert
+        let sizes: Vec<_> = stamp.iter().map(|(path, (size, _))| (path.to_str().unwrap(), *size)).collect();
+        assert_eq!(sizes, [("lib/util.js", 2), ("main.js", 5)]);
+        assert_eq!(deepest, Some(stamp));
+        assert_eq!((missing, too_deep), (None, None));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

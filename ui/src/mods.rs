@@ -2953,4 +2953,55 @@ mod tests {
 
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn mod_names_are_plain_and_a_free_one_is_found_beside_those_taken() {
+        let dir = std::env::temp_dir().join(format!("egregore-ui-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.json"), "").unwrap();
+        std::fs::write(dir.join("main-3.json"), "").unwrap();
+
+        let free = available_name(&dir, "main", ".json", |name| name == "main-2");
+        let unused = available_name(&dir, "other", ".json", |_| false);
+
+        assert_eq!((free.as_str(), unused.as_str()), ("main-4", "other"));
+        for (name, valid) in [("my-mod_2", true), ("", false), ("../up", false), ("a b", false), ("é", false)] {
+            assert_eq!(valid_name(name), valid, "{name:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_manifest_is_reported_only_for_a_mod_that_handles_links() {
+        let rules = |text: &str, handles_links| parse_link_rules(&Ok(text.to_owned()), handles_links);
+        let failed = |kind: std::io::ErrorKind| parse_link_rules(&Err(kind.into()), true);
+
+        assert!(rules("{}", true).unwrap().is_empty());
+        assert!(rules("{", false).unwrap().is_empty());
+        assert!(rules("[]", false).unwrap().is_empty());
+        assert!(failed(std::io::ErrorKind::NotFound).unwrap().is_empty());
+        for broken in [
+            rules("{", true),
+            rules("[]", true),
+            rules(r#"{ "link_handlers": 1 }"#, false),
+            failed(std::io::ErrorKind::PermissionDenied),
+        ] {
+            assert!(broken.err().unwrap().starts_with("mod.json"));
+        }
+    }
+
+    #[test]
+    fn the_newest_shared_values_are_the_ones_on_disk_when_the_writer_ends() {
+        let path = std::env::temp_dir().join(format!("egregore-ui-shared-{}.json", std::process::id()));
+        let (sender, writer) = shared_writer(path.clone());
+
+        for i in 0..50 {
+            sender.send(i.to_string()).unwrap();
+        }
+        drop(sender);
+        writer.join().unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "49");
+        std::fs::remove_file(path).unwrap();
+    }
 }

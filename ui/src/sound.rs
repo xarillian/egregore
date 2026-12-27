@@ -129,3 +129,36 @@ fn run(program: &str, args: &[&str], path: &Path) -> Result<(), String> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sound_is_the_persons_file_when_set_and_else_the_bundled_one() {
+        // Setup
+        let Some(home) =
+            crate::home_of_its_own("sound::tests::a_sound_is_the_persons_file_when_set_and_else_the_bundled_one")
+        else {
+            return;
+        };
+
+        // Execute
+        let bundled = [bundled("done"), bundled("blocked")].map(|path| std::fs::read(path.unwrap()).unwrap());
+
+        // Assert
+        assert!(bundled == [DONE.to_vec(), BLOCKED.to_vec()]);
+        assert_eq!(custom("done"), None);
+        assert_eq!(resolve("ding.mp3"), home.join("ding.mp3"));
+        assert_eq!(resolve(home.join("ding.mp3").to_str().unwrap()), home.join("ding.mp3"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_player_plays_only_when_it_starts_and_succeeds() {
+        let nothing = Path::new("/dev/null");
+        assert_eq!(run("true", &[], nothing), Ok(()));
+        assert!(run("false", &[], nothing).unwrap_err().starts_with("exited with"));
+        assert!(run("egregore-no-such-player", &[], nothing).is_err());
+    }
+}

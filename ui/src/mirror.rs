@@ -445,4 +445,31 @@ mod tests {
     fn fresh_ids_are_not_a_per_screen_counter() {
         assert_ne!(Model::default().fresh_id("p"), Model::default().fresh_id("p"));
     }
+
+    #[test]
+    fn what_a_machine_that_has_not_loaded_showed_is_kept_from_the_saved_view() {
+        // Setup
+        let mut both = model();
+        both.add_space_unshown("box/s", "", "/", Tab::new("box/t", "", "box/p", "box/t1"));
+        for address in ["t1", "box/t1"] {
+            both.agents.insert(address.into(), Agent { word: Some("idle".into()), seen: true, ..Default::default() });
+        }
+        let saved = View::capture(&both);
+        let keys = |view: &View| {
+            let mut keys: Vec<_> =
+                view.spaces.keys().chain(view.tabs.keys()).chain(view.attention.keys()).cloned().collect();
+            keys.sort();
+            keys.join(" ")
+        };
+
+        // Execute
+        let mut only_local = View::capture(&Model::default());
+        only_local.preserve_unloaded(&saved, |machine| machine.is_none());
+        let mut all = View::capture(&Model::default());
+        all.preserve_unloaded(&saved, |_| true);
+
+        // Assert
+        assert_eq!(keys(&only_local), "box/s box/t box/t1");
+        assert_eq!(keys(&all), "");
+    }
 }

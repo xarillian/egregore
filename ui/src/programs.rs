@@ -525,4 +525,43 @@ mod tests {
             assert!(DEFAULT_ICONS.iter().any(|(n, _)| *n == file), "{k}: {icon} not shipped");
         }
     }
+
+    #[test]
+    fn an_unlisted_program_keeps_its_own_color() {
+        let tile = |program: &str| resolve(&t(), None, &[program.to_owned()])["tile"].clone();
+        let programs = ["frobnicate", "quux", "zork", "xyzzy-tool", "plugh"];
+        let tiles: std::collections::HashSet<String> = programs.iter().map(|p| tile(p).to_string()).collect();
+
+        assert_eq!(tile("frobnicate"), tile("/usr/bin/frobnicate"));
+        assert!(tiles.len() > 1, "programs are told apart by color: {tiles:?}");
+    }
+
+    #[test]
+    fn a_programs_file_adds_to_the_shipped_table_and_icons_are_restored() {
+        // Setup
+        let Some(home) =
+            crate::home_of_its_own("programs::tests::a_programs_file_adds_to_the_shipped_table_and_icons_are_restored")
+        else {
+            return;
+        };
+        let shipped = name("claude-code");
+        std::fs::create_dir_all(home.join("icons")).unwrap();
+        let (icon, bytes) = DEFAULT_ICONS[0];
+        std::fs::write(home.join("icons").join(icon), "damaged").unwrap();
+
+        // Execute
+        install_icons();
+        std::fs::write(home.join("programs.json"), r#"{ "programs": { "mytool": { "name": "My Tool" } } }"#).unwrap();
+        load().unwrap();
+        let (mine, still_shipped) = (name("MyTool"), name("claude-code"));
+        std::fs::write(home.join("programs.json"), "{").unwrap();
+        let broken = load();
+
+        // Assert
+        assert_eq!(std::fs::read(home.join("icons").join(icon)).unwrap(), *bytes);
+        assert_eq!(std::fs::read_dir(home.join("icons")).unwrap().count(), DEFAULT_ICONS.len());
+        assert_eq!((mine.as_str(), still_shipped), ("My Tool", shipped));
+        assert!(broken.unwrap_err().starts_with("programs.json: "));
+        assert_eq!(name("mytool"), "mytool", "a broken file leaves only the shipped table");
+    }
 }
