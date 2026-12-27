@@ -114,16 +114,13 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
     let next = oldest_actionable(project, merge_state, in_flight)?;
     let repo = project.repo.clone();
     let head_sha = next.head_sha.clone();
+    let triage = next.review_triage.as_ref();
+    let rests_on_approval = next.approval.is_maintainer() && !triage.is_some_and(StatusVerdict::passed);
     if merge_state.current.contains(&next.number) {
-        let basis = if next.approval.is_maintainer() && !next.review_triage.as_ref().is_some_and(StatusVerdict::passed)
-        {
-            MergeBasis::MaintainerApproval
-        } else {
-            MergeBasis::ReviewTriage
-        };
+        let basis = if rests_on_approval { MergeBasis::MaintainerApproval } else { MergeBasis::ReviewTriage };
         Some(Intent::merge_pull_request(repo, next.number, head_sha, method, basis))
     } else {
-        let prior = if next.review_triage.as_ref().is_some_and(StatusVerdict::is_maintainer_approval) {
+        let prior = if rests_on_approval || triage.is_some_and(StatusVerdict::is_maintainer_approval) {
             Approval::Maintainer
         } else {
             Approval::None
@@ -502,6 +499,19 @@ mod tests {
         };
 
         assert_eq!(step(project(vec![spoofed, missing_creator, candidate(7)], &[5, 6, 7])), [merge(7)]);
+    }
+
+    #[test]
+    fn updating_a_branch_approved_without_a_triage_verdict_records_its_approval() {
+        // Setup
+        let approved = OpenPullRequest { review_triage: None, approval: Approval::Maintainer, ..candidate(7) };
+
+        // Execute
+        let intents = step(ProjectWorld { forge: ForgeKind::Forgejo, ..project(vec![approved], &[]) });
+
+        // Assert
+        let update = Intent::update_branch(repo(), 7, "sha-7".to_owned(), TIP.to_owned(), Approval::Maintainer);
+        assert_eq!(intents, [update]);
     }
 
     #[test]
