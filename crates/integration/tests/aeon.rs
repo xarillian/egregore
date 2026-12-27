@@ -9,22 +9,31 @@ use std::time::Duration;
 use egregore_contracts::SwarmRuntimeState;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
+use egregore_factory_rules::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, is_aeon_terminal};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
+use egregore_factory_rules::daemon_log::DaemonEvent;
+use egregore_factory_rules::environment::AgentEnvironment;
+use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AnswerFrom, AskedQuestion, IssueId, LedgerStore, OpenRequest, RepoId, RequestKind, SleepInhibitor,
     WorktreeManager as _,
 };
+use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     DaemonDeps, PassContext, ProjectHandle, count_active_runs, run_once, run_pass,
 };
 use egregore_factory_workflows::spec::SpecDesk;
+use egregore_swarm_daemon::{
+    AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, ensure_aeon_running, prompt_aeon_watch,
+    render_aeon_standing_prompt,
+};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use egregore_swarm_store::SwarmStore;
 use support::spec_store::MemorySpecStore;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -70,6 +79,68 @@ fn minimal_github_server() -> std::io::Result<MockServer> {
         }
         _ => (404, "{}".to_owned()),
     })
+}
+
+fn supervise_aeon_for_test(
+    cfg: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    swarm_store: &SwarmStore,
+    daemon_cwd: &Path,
+    hour: u8,
+    now: u64,
+) -> egregore_factory_rules::error::Result<()> {
+    let Some(aeon_cfg) = &cfg.aeon else {
+        return Ok(());
+    };
+    let terminals = deps.launcher.list_terminals()?;
+    let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let roots: Vec<std::path::PathBuf> = projects.iter().map(|p| resolved(&p.path)).collect();
+    let env = AgentEnvironment::for_aeon(
+        &resolved(daemon_cwd),
+        &cfg.agents,
+        projects.iter().zip(&roots).map(|(p, r)| (&p.repo, r.as_path(), &p.config.agents)),
+    );
+    let sections = [factory_aeon_section(cfg, aeon_cfg)];
+    let services = AeonServices { store: swarm_store, runtime_state: deps.runtime_state, launcher: deps.launcher };
+    let mut record = |event: &AeonEvent<'_>| match event {
+        AeonEvent::RoleWithoutContext { repo, role } => {
+            deps.log.record(&DaemonEvent::RoleWithoutContext { repo: *repo, role })
+        }
+        AeonEvent::Launched { address, harness, model, effort } => {
+            deps.log.record(&DaemonEvent::AeonLaunched { address, harness, model, effort })
+        }
+        AeonEvent::TabNamingPending { reason } => deps.log.record(&DaemonEvent::CallFailed {
+            repo: None,
+            call: "name aeon Herdr tab",
+            error: &Error::Config((*reason).to_owned()),
+        }),
+        AeonEvent::ModelRateLimited { harness, model, cooldown_ends_at, reason } => deps
+            .log
+            .record(&DaemonEvent::AeonModelRateLimited { harness, model, cooldown_ends_at: *cooldown_ends_at, reason }),
+        AeonEvent::Unavailable { reason } => deps.log.record(&DaemonEvent::AeonUnavailable { reason }),
+        AeonEvent::LaunchFailed { error } => {
+            deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "launch aeon", error })
+        }
+        AeonEvent::WatchPrompted { .. } => Ok(()),
+        AeonEvent::WatchSendFailed { error } => {
+            deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "send aeon watch prompt", error })
+        }
+    };
+    let launched = ensure_aeon_running(
+        cfg,
+        &services,
+        &terminals,
+        AeonSite { cwd: daemon_cwd, environment: &env, sections: &sections, cli_help: "" },
+        (hour, now),
+        AeonLaunchPolicy::Strict,
+        &mut record,
+    )?;
+    if launched.is_none() {
+        let aeon = terminals.iter().find(|terminal| is_aeon_terminal(terminal));
+        let _sent = prompt_aeon_watch(cfg, &services, aeon, now, factory_aeon_watch_prompt(), &mut record)?;
+    }
+    Ok(())
 }
 
 /// Runs one pass that launches the aeon from inside a project whose manifest ends in `agents`, using
@@ -120,7 +191,9 @@ fn launch_aeon_with_config(
     };
     let daemon_cfg = DaemonConfig::parse(&format!("{daemon_preamble}\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
     let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
+    let swarm_store = SwarmStore::open_in_memory()?;
 
+    supervise_aeon_for_test(&daemon_cfg, &projects, &deps, &swarm_store, &work.path, 14, 1_000)?;
     run_pass(&daemon_cfg, &projects, &deps, 14, 1_000, &ctx)?;
 
     let runs = fs::read_to_string(work.path.join("runs.log"))?;
@@ -269,6 +342,9 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     let no_aeon =
         DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display())).expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
+    let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
+    supervise_aeon_for_test(&no_aeon, &projects, &deps, &swarm_store, &daemon_dir, 14, 1_000)
+        .expect("supervise without aeon");
     run_pass(&no_aeon, &projects, &deps, 14, 1_000, &ctx).expect("pass without aeon");
     assert!(!runs_log.exists(), "no aeon launched without [aeon]");
 
@@ -278,6 +354,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         DaemonConfig::parse(&format!("[aeon]\n[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))
             .expect("cfg");
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
+    supervise_aeon_for_test(&with_aeon, &projects, &deps, &swarm_store, &daemon_dir, 14, 1_000).expect("supervise 1");
     let summary1 = run_once(&with_aeon, &projects, &deps, &mut inhibitor, || 1_000, || None, &ctx).expect("pass 1");
     assert_eq!(summary1.active_runs, 0, "aeon holds no harness slot");
     assert!(!inhibitor.is_active(), "aeon holds no sleep block");
@@ -292,6 +369,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     assert!(runs_content.contains("gemini-pro-orchestrator-neon"), "{runs_content}");
 
     // 3. Pass 2 sees the live aeon terminal and leaves it alone (no second launch).
+    supervise_aeon_for_test(&with_aeon, &projects, &deps, &swarm_store, &daemon_dir, 14, 1_060).expect("supervise 2");
     let summary2 = run_pass(&with_aeon, &projects, &deps, 14, 1_060, &ctx).expect("pass 2");
     assert_eq!(summary2.active_runs, 0);
     assert_eq!(fs::read_to_string(&runs_log).expect("runs").matches("--name aeon").count(), 1);
@@ -347,9 +425,9 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+    let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
-    run_pass(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass with fallback");
+    supervise_aeon_for_test(&cfg, &[], &deps, &swarm_store, &temp.path, 14, 10_000).expect("pass with fallback");
 
     assert!(
         test_swarm.is_model_in_cooldown("antigravity", "gemini-pro-orchestrator-neon", 10_050).expect("cooling"),
@@ -395,7 +473,8 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    run_pass(&cfg, &[], &pre_deps, 14, 10_000, &ctx).expect("pre-cooled pass");
+    let pre_store = SwarmStore::open_in_memory().expect("pre store");
+    supervise_aeon_for_test(&cfg, &[], &pre_deps, &pre_store, &temp.path, 14, 10_000).expect("pre-cooled pass");
     let pre_runs = fs::read_to_string(&pre_cooled_runs).expect("pre runs");
     assert!(!pre_runs.contains("gemini-pro-orchestrator-neon"), "{pre_runs}");
     assert!(pre_runs.contains("--model fable"), "{pre_runs}");
@@ -430,7 +509,9 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         decision_model: &|_| Ok(None),
     };
     let claude_cfg = DaemonConfig::parse(CLAUDE_AEON).expect("claude cfg");
-    let err = run_pass(&claude_cfg, &[], &slow_deps, 14, 20_000, &ctx).expect_err("timeout fails pass");
+    let slow_store = SwarmStore::open_in_memory().expect("slow store");
+    let err = supervise_aeon_for_test(&claude_cfg, &[], &slow_deps, &slow_store, &temp.path, 14, 20_000)
+        .expect_err("timeout fails pass");
     assert!(err.to_string().contains("did not start"), "{err}");
     assert!(!test_swarm.is_model_in_cooldown("claude", "fable", 20_010).expect("not cooled on timeout"));
 }
@@ -472,9 +553,9 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+    let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
-    run_pass(&cfg, &[], &deps, 14, 10_000, &ctx).expect("daytime pass");
+    supervise_aeon_for_test(&cfg, &[], &deps, &swarm_store, &temp.path, 14, 10_000).expect("daytime pass");
 
     let runs = fs::read_to_string(&runs_log).expect("runs");
     assert_eq!(runs.matches("--name aeon").count(), 1, "{runs}");
@@ -714,8 +795,8 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
         decision_model: &|_| Ok(None),
     };
     let cfg = DaemonConfig::parse(&CLAUDE_AEON.replace("[aeon]\n", "[aeon]\nwatch_minutes = 15\n")).expect("cfg");
-    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
-    let pass = |now| run_pass(&cfg, &[], &deps, 14, now, &ctx).expect("pass");
+    let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
+    let pass = |now| supervise_aeon_for_test(&cfg, &[], &deps, &swarm_store, &temp.path, 14, now).expect("pass");
 
     pass(1_000);
     assert_eq!(watch_prompts_sent(&temp), 0, "launching the aeon sends no watch prompt");
@@ -755,12 +836,12 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
         decision_model: &|_| Ok(None),
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
-    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+    let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
-    run_pass(&cfg, &[], &deps, 14, 50_000, &ctx).expect("first sight");
+    supervise_aeon_for_test(&cfg, &[], &deps, &swarm_store, &temp.path, 14, 50_000).expect("first sight");
     assert_eq!(watch_prompts_sent(&temp), 0, "first sight only records the launch");
 
-    run_pass(&cfg, &[], &deps, 14, 50_900, &ctx).expect("one interval later");
+    supervise_aeon_for_test(&cfg, &[], &deps, &swarm_store, &temp.path, 14, 50_900).expect("one interval later");
     assert_eq!(watch_prompts_sent(&temp), 1);
 }
 
@@ -840,10 +921,10 @@ fn without_an_aeon_table_no_watch_prompt_is_sent() {
         decision_model: &|_| Ok(None),
     };
     let cfg = DaemonConfig::parse("").expect("cfg");
-    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+    let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
-    run_pass(&cfg, &[], &deps, 14, 1_000, &ctx).expect("pass 1");
-    run_pass(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass 2");
+    supervise_aeon_for_test(&cfg, &[], &deps, &swarm_store, &temp.path, 14, 1_000).expect("pass 1");
+    supervise_aeon_for_test(&cfg, &[], &deps, &swarm_store, &temp.path, 14, 10_000).expect("pass 2");
 
     assert_eq!(watch_prompts_sent(&temp), 0);
 }
@@ -885,11 +966,48 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         decision_model: &|_| Ok(None),
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
-    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+    let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
     // Execute
-    run_pass(&cfg, &[], &deps, 14, 50_000, &ctx).expect("pass 1");
+    supervise_aeon_for_test(&cfg, &[], &deps, &swarm_store, &temp.path, 14, 50_000).expect("pass 1");
 
     // Assert
     assert!(!temp.path.join("runs.log").exists(), "must not spawn a duplicate aeon");
+}
+
+#[test]
+fn composed_aeon_standing_prompt_combines_swarm_base_factory_section_and_cli_help() {
+    // Setup
+    let cfg = DaemonConfig::parse("[projects.\"acme/app\"]\npath = \"/tmp/app\"\n\n[aeon]\nwatch_minutes = 15\n")
+        .expect("cfg");
+    let aeon = cfg.aeon.as_ref().expect("aeon");
+
+    // Execute
+    let prompt = render_aeon_standing_prompt(
+        &[factory_aeon_section(&cfg, aeon)],
+        "Egregore CLI help text\n\nUsage: egregore <COMMAND>",
+    );
+
+    // Assert
+    let comm = prompt.find("## Communication and verification").expect("comm");
+    let d1 = prompt.find("### 1. Answer the operator").expect("duty 1");
+    let d2 = prompt.find("### 2. Review servitor reports and departures").expect("duty 2");
+    let d3 = prompt.find("### 3. Gate the work").expect("duty 3");
+    let d4 = prompt.find("### 4. Watch the factory").expect("duty 4");
+    let d5 = prompt.find("### 5. Shape issues").expect("duty 5");
+    assert!(comm < d1 && d1 < d2 && d2 < d3 && d3 < d4 && d4 < d5);
+    for expected in [
+        "You have truesight.",
+        "Never report how many board items are waiting.",
+        "Answer each one on its thread with `egregore divine reply <thread> <text>`, not in this session",
+        "**No self-restart or self-removal.**",
+        "**No unapproved external messages.**",
+        "**No approving pull requests.**",
+        "**No merging or pushing to factory branches.**",
+        "**No editing servitor worktrees.**",
+        "Egregore CLI help text",
+    ] {
+        assert!(prompt.contains(expected), "missing {expected:?} in:\n{prompt}");
+    }
+    assert!(!prompt.contains("{{"), "{prompt}");
 }

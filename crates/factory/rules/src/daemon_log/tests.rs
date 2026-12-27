@@ -81,8 +81,8 @@ fn a_role_without_context_names_the_project_the_role_and_the_silencing_key() {
     let app = app();
 
     // Execute
-    let in_project = line(&DaemonEvent::RoleWithoutContext { repo: Some(&app), role: Role::Implementation });
-    let outside = line(&DaemonEvent::RoleWithoutContext { repo: None, role: Role::Aeon });
+    let in_project = line(&DaemonEvent::RoleWithoutContext { repo: Some(&app), role: &Role::Implementation });
+    let outside = line(&DaemonEvent::RoleWithoutContext { repo: None, role: &Role::Aeon });
 
     // Assert
     assert_eq!(

@@ -8,6 +8,9 @@ use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
+use egregore_swarm_core::{AgentAlarm, AlarmStatus, ItemClosure, MailboxPriority, PeerRole};
+
+use crate::persistent::{ArchonSummary, RpcEnqueueOutcome, RpcMailboxItemRequest};
 
 /// Returns `len` as the length of a Cap'n Proto list, which counts in `u32`.
 pub(crate) fn list_len(len: usize) -> u32 {
@@ -240,6 +243,146 @@ pub(crate) fn read_agent_counts(reader: sc::agent_counts::Reader<'_>) -> capnp::
         working: usize::try_from(reader.get_working()).unwrap_or(usize::MAX),
         waiting: usize::try_from(reader.get_waiting()).unwrap_or(usize::MAX),
         aeon: reader.get_aeon()?.to_string()?,
+    })
+}
+
+pub(crate) const fn to_capnp_priority(priority: MailboxPriority) -> sc::MailboxPriority {
+    match priority {
+        MailboxPriority::Waking => sc::MailboxPriority::Waking,
+        MailboxPriority::Passive => sc::MailboxPriority::Passive,
+    }
+}
+
+pub(crate) const fn from_capnp_priority(priority: sc::MailboxPriority) -> MailboxPriority {
+    match priority {
+        sc::MailboxPriority::Waking => MailboxPriority::Waking,
+        sc::MailboxPriority::Passive => MailboxPriority::Passive,
+    }
+}
+
+pub(crate) const fn to_capnp_enqueue_outcome(outcome: RpcEnqueueOutcome) -> sc::EnqueueOutcome {
+    match outcome {
+        RpcEnqueueOutcome::Queued => sc::EnqueueOutcome::Queued,
+        RpcEnqueueOutcome::Deduplicated => sc::EnqueueOutcome::Deduplicated,
+        RpcEnqueueOutcome::UnknownAgent => sc::EnqueueOutcome::UnknownAgent,
+    }
+}
+
+pub(crate) const fn from_capnp_enqueue_outcome(outcome: sc::EnqueueOutcome) -> RpcEnqueueOutcome {
+    match outcome {
+        sc::EnqueueOutcome::Queued => RpcEnqueueOutcome::Queued,
+        sc::EnqueueOutcome::Deduplicated => RpcEnqueueOutcome::Deduplicated,
+        sc::EnqueueOutcome::UnknownAgent => RpcEnqueueOutcome::UnknownAgent,
+    }
+}
+
+pub(crate) const fn to_capnp_closure(closure: ItemClosure) -> sc::ItemClosure {
+    match closure {
+        ItemClosure::Answered => sc::ItemClosure::Answered,
+        ItemClosure::Dismissed => sc::ItemClosure::Dismissed,
+    }
+}
+
+pub(crate) const fn from_capnp_closure(closure: sc::ItemClosure) -> ItemClosure {
+    match closure {
+        sc::ItemClosure::Answered => ItemClosure::Answered,
+        sc::ItemClosure::Dismissed => ItemClosure::Dismissed,
+    }
+}
+
+pub(crate) fn write_mailbox_item_request(
+    mut builder: sc::mailbox_item_request::Builder<'_>,
+    req: &RpcMailboxItemRequest,
+) {
+    builder.set_agent_name(&req.agent_name);
+    builder.set_source(&req.source);
+    builder.set_dedupe_key(&req.dedupe_key);
+    builder.set_priority(to_capnp_priority(req.priority));
+    builder.set_peer_id(req.peer_id.as_deref().unwrap_or(""));
+    builder.set_peer_role(req.peer_role.map_or("", PeerRole::as_str));
+    builder.set_thread_id(req.thread_id.as_deref().unwrap_or(""));
+    builder.set_reply_channel(req.reply_channel.as_deref().unwrap_or(""));
+    builder.set_title(&req.title);
+    builder.set_body(&req.body);
+    builder.set_payload_json(&req.payload_json);
+    builder.set_arrived_at(req.arrived_at);
+}
+
+pub(crate) fn read_mailbox_item_request(
+    reader: sc::mailbox_item_request::Reader<'_>,
+) -> capnp::Result<RpcMailboxItemRequest> {
+    let opt = |raw: &str| (!raw.trim().is_empty()).then(|| raw.to_owned());
+    let peer_role_raw = reader.get_peer_role()?.to_str()?;
+    Ok(RpcMailboxItemRequest {
+        agent_name: reader.get_agent_name()?.to_string()?,
+        source: reader.get_source()?.to_string()?,
+        dedupe_key: reader.get_dedupe_key()?.to_string()?,
+        priority: from_capnp_priority(reader.get_priority()?),
+        peer_id: opt(reader.get_peer_id()?.to_str()?),
+        peer_role: (!peer_role_raw.trim().is_empty()).then(|| PeerRole::parse_lossy(peer_role_raw)),
+        thread_id: opt(reader.get_thread_id()?.to_str()?),
+        reply_channel: opt(reader.get_reply_channel()?.to_str()?),
+        title: reader.get_title()?.to_string()?,
+        body: reader.get_body()?.to_string()?,
+        payload_json: reader.get_payload_json()?.to_string()?,
+        arrived_at: reader.get_arrived_at(),
+    })
+}
+
+pub(crate) fn write_archon_summary(mut builder: sc::archon_summary::Builder<'_>, summary: &ArchonSummary) {
+    builder.set_name(&summary.name);
+    builder.set_lifecycle(&summary.lifecycle);
+    builder.set_state(&summary.state);
+    builder.set_queued_waking(summary.queued_waking);
+    builder.set_queued_passive(summary.queued_passive);
+    if let Some(next_wake) = summary.next_wake_at {
+        builder.set_has_next_wake_at(true);
+        builder.set_next_wake_at(next_wake);
+    } else {
+        builder.set_has_next_wake_at(false);
+    }
+    builder.set_last_context_tokens(summary.last_context_tokens);
+    builder.set_wakes_today(summary.wakes_today);
+    builder.set_refused_wakes_today(summary.refused_wakes_today);
+    builder.set_last_batch_outcome(&summary.last_batch_outcome);
+}
+
+pub(crate) fn read_archon_summary(reader: sc::archon_summary::Reader<'_>) -> capnp::Result<ArchonSummary> {
+    Ok(ArchonSummary {
+        name: reader.get_name()?.to_string()?,
+        lifecycle: reader.get_lifecycle()?.to_string()?,
+        state: reader.get_state()?.to_string()?,
+        queued_waking: reader.get_queued_waking(),
+        queued_passive: reader.get_queued_passive(),
+        next_wake_at: reader.get_has_next_wake_at().then_some(reader.get_next_wake_at()),
+        last_context_tokens: reader.get_last_context_tokens(),
+        wakes_today: reader.get_wakes_today(),
+        refused_wakes_today: reader.get_refused_wakes_today(),
+        last_batch_outcome: reader.get_last_batch_outcome()?.to_string()?,
+    })
+}
+
+pub(crate) fn write_archon_alarm(mut builder: sc::archon_alarm_record::Builder<'_>, alarm: &AgentAlarm) {
+    builder.set_id(&alarm.id);
+    builder.set_agent_name(&alarm.agent_name);
+    builder.set_fire_at(alarm.fire_at);
+    builder.set_reason(&alarm.reason);
+    builder.set_created_by(&alarm.created_by);
+    builder.set_status(alarm.status.as_str());
+    builder.set_created_at(alarm.created_at);
+}
+
+pub(crate) fn read_archon_alarm(reader: sc::archon_alarm_record::Reader<'_>) -> capnp::Result<AgentAlarm> {
+    let status_raw = reader.get_status()?.to_str()?;
+    let status = AlarmStatus::parse(status_raw).map_err(|err| capnp::Error::failed(err.to_string()))?;
+    Ok(AgentAlarm {
+        id: reader.get_id()?.to_string()?,
+        agent_name: reader.get_agent_name()?.to_string()?,
+        fire_at: reader.get_fire_at(),
+        reason: reader.get_reason()?.to_string()?,
+        created_by: reader.get_created_by()?.to_string()?,
+        status,
+        created_at: reader.get_created_at(),
     })
 }
 

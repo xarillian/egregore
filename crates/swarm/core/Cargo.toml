@@ -8,6 +8,7 @@ license.workspace = true
 egregore-config = { workspace = true }
 egregore-contracts = { workspace = true }
 egregore-harness-core = { workspace = true }
+jiff = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

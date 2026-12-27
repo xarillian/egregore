@@ -16,7 +16,7 @@ use std::time::Duration;
 use capnp::capability::Rc;
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::operator_name;
-use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::xdg::{agent_swarm_socket_path, runtime_socket_path};
 use egregore_contracts::{LogBlock, StructuredLog, divining_capnp as dc, factory_capnp as fc, swarm_capnp as sc};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, FileChange, NewEngagementEvent, NewReply, NewVerdict,
@@ -44,8 +44,9 @@ use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{
-    SwarmHandle, SwarmSnapshot, decode_log_record, rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs,
-    rpc_swarm_snapshot, spawn_swarm_uds_server,
+    AgentSwarmIdentity, SwarmHandle, SwarmSnapshot, decode_log_record, rpc_list_archons, rpc_request_shutdown,
+    rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_agent_swarm_uds_server,
+    spawn_swarm_uds_server,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
@@ -75,6 +76,7 @@ const DAY_SECS: u64 = 24 * 60 * 60;
 pub(crate) struct RpcSockets {
     pub(crate) divining: PathBuf,
     pub(crate) swarm: PathBuf,
+    pub(crate) aeon_swarm: PathBuf,
     pub(crate) factory: PathBuf,
 }
 
@@ -83,6 +85,7 @@ impl RpcSockets {
         Ok(Self {
             divining: runtime_socket_path("divining")?,
             swarm: runtime_socket_path("swarm")?,
+            aeon_swarm: agent_swarm_socket_path("aeon")?,
             factory: runtime_socket_path("factory")?,
         })
     }
@@ -133,12 +136,20 @@ impl DaemonRpcHost {
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let desks = Arc::new(IssueDesks::new(
             db_path.to_path_buf(),
-            issue_config,
+            issue_config.clone(),
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
-        let host =
-            RpcThread { sockets: sockets.clone(), divining, desks, swarm, graphs, mint_requests, log: Arc::clone(log) };
+        let host = RpcThread {
+            sockets: sockets.clone(),
+            divining,
+            desks,
+            config: issue_config,
+            swarm,
+            graphs,
+            mint_requests,
+            log: Arc::clone(log),
+        };
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
         let join = thread::Builder::new()
@@ -180,6 +191,7 @@ struct RpcThread {
     sockets: RpcSockets,
     divining: StoreHandle,
     desks: Arc<IssueDesks>,
+    config: Live<DaemonConfig>,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
     mint_requests: UnboundedReceiver<MintRequest>,
@@ -198,7 +210,7 @@ impl RpcThread {
             }
         };
         LocalSet::new().block_on(&rt, async move {
-            let services = AgentServices { store: self.divining.clone(), desks: self.desks };
+            let services = AgentServices { store: self.divining.clone(), desks: self.desks, config: self.config };
             let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
             let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
@@ -231,7 +243,8 @@ impl Servers {
         graphs: GraphRegistry,
     ) -> Result<()> {
         self.0.push(spawn_divining_uds_server(&sockets.divining, divining)?);
-        self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm)?);
+        self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm.clone())?);
+        self.0.push(spawn_agent_swarm_uds_server(&sockets.aeon_swarm, swarm, AgentSwarmIdentity::aeon())?);
         self.0.push(spawn_factory_uds_server(&sockets.factory, graphs)?);
         Ok(())
     }
@@ -266,7 +279,7 @@ impl Workers {
         workers.abortable.push(tokio::task::spawn_local(prune_attention(divining.clone(), Arc::clone(log))));
         workers.abortable.push(tokio::task::spawn_local(learn_from_attention(divining.clone(), Arc::clone(log))));
         workers.spawn_stoppable(|stopped| {
-            serve_agent_sockets(services, Arc::clone(terminals), mint_requests, stopped, Arc::clone(log))
+            serve_agent_sockets(services, swarm.clone(), mint_requests, stopped, Arc::clone(log))
         });
         workers.abortable.push(tokio::task::spawn_local(deliver_news(
             divining.clone(),
@@ -350,9 +363,9 @@ pub(crate) enum Face {
     Interface,
 }
 
-/// Returns the day or night choice `[aeon] interface_mode` makes.
+/// Returns the day or night choice `[interface] interface_mode` makes.
 pub(crate) fn mode_choice(daemon_cfg: &DaemonConfig) -> ModeChoice {
-    match daemon_cfg.aeon.as_ref().map(|aeon| aeon.interface_mode).unwrap_or_default() {
+    match daemon_cfg.interface.interface_mode {
         InterfaceMode::Auto => ModeChoice::Auto,
         InterfaceMode::Day => ModeChoice::Day,
         InterfaceMode::Night => ModeChoice::Night,
@@ -644,11 +657,18 @@ fn snapshot(
         .sockets
         .ask_divining(|service| async move { rpc_ranked_feed(&service, None, ThreadFilter::OpenOnly, now).await })?;
     let swarm = paths.sockets.ask_swarm(|service| async move { rpc_swarm_snapshot(&service).await })?;
+    let archons = paths.sockets.ask_swarm(|service| async move { rpc_list_archons(&service).await })?;
     let graphs = paths.sockets.ask_factory(|service| async move { rpc_all_graph_snapshots(&service).await })?;
     let feed = ranked.iter().map(to_board_feed_item).collect();
+    let mut agents = Agents::from_counts(&swarm.agents);
+    agents.archons_total = archons.len();
+    agents.archons_active = archons
+        .iter()
+        .filter(|row| matches!(row.state.as_str(), "starting" | "working" | "warm_idle" | "attached"))
+        .count();
     let snap = Snapshot {
         feed,
-        agents: Agents::from_counts(&swarm.agents),
+        agents,
         polling: swarm.polling,
         limits: usage_limits(&swarm, &|epoch_secs| clock.local_time(epoch_secs)),
         now,

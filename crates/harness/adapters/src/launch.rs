@@ -37,7 +37,7 @@ pub(crate) fn harness_command(spec: &LaunchSpec, machine: &Machine) -> Result<Ve
 }
 
 /// Returns `program` with the environment's prefix before it and its flags after it.
-fn start(launch: &LaunchEnvironment, program: &str) -> Vec<String> {
+pub(crate) fn start(launch: &LaunchEnvironment, program: &str) -> Vec<String> {
     let mut cmd = launch.prefix.clone();
     cmd.push(program.to_owned());
     cmd.extend(launch.flags.iter().cloned());
@@ -84,7 +84,7 @@ fn antigravity_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<Str
     cmd
 }
 
-fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (String, String) {
+pub(crate) fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (String, String) {
     let trimmed_model = model.trim();
     match mode.map(str::trim).filter(|m| !m.is_empty()) {
         Some("orchestrator") => {
@@ -120,7 +120,7 @@ fn pi_command(spec: &LaunchSpec, heading_extension: &Path, launch: &LaunchEnviro
 }
 
 /// Appends `flag value` unless `value` is blank, so a blank setting leaves the harness on its own default.
-fn push_flag_if_set(cmd: &mut Vec<String>, flag: &str, value: &str) {
+pub(crate) fn push_flag_if_set(cmd: &mut Vec<String>, flag: &str, value: &str) {
     if !value.trim().is_empty() {
         cmd.extend([flag.to_owned(), value.to_owned()]);
     }

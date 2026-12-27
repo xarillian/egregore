@@ -24,67 +24,62 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 |---|---|---|---|
 | `aeon` | table |  | Turns the aeon on and sets its effort and watch interval. |
 | `aeon.effort` | string | `""` | Reasoning effort the aeon runs at. An `aeon` role pool entry takes no effort of its own. |
-| `aeon.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
-| `aeon.show` | string | `"daemon"` | Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon. Allowed: `daemon`, `aeon`. |
 | `aeon.watch_minutes` | integer | `15` | Minutes between the daemon's watch prompts to the aeon. |
-| `agents` | table |  | Paths and servers on this machine that each role receives in every project, under the manifest's tables. |
-| `agents.aeon` | table |  | What one role receives on top of the baseline. |
-| `agents.aeon.antigravity` | table |  | Settings and hooks only Antigravity reads. |
-| `agents.aeon.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
-| `agents.aeon.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
-| `agents.aeon.claude` | table |  | Settings only Claude Code reads. |
-| `agents.aeon.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
-| `agents.aeon.commands` | list of strings | `[]` | Slash command or prompt template files. |
-| `agents.aeon.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
-| `agents.aeon.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.aeon.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
-| `agents.aeon.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
-| `agents.aeon.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
-| `agents.aeon.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
-| `agents.aeon.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
-| `agents.aeon.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
-| `agents.aeon.pi` | table |  | Extensions only pi loads. |
-| `agents.aeon.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
-| `agents.aeon.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
-| `agents.aeon.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
-| `agents.implementation` | table |  | What one role receives on top of the baseline. |
-| `agents.implementation.antigravity` | table |  | Settings and hooks only Antigravity reads. |
-| `agents.implementation.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
-| `agents.implementation.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
-| `agents.implementation.claude` | table |  | Settings only Claude Code reads. |
-| `agents.implementation.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
-| `agents.implementation.commands` | list of strings | `[]` | Slash command or prompt template files. |
-| `agents.implementation.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
-| `agents.implementation.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.implementation.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
-| `agents.implementation.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
-| `agents.implementation.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
-| `agents.implementation.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
-| `agents.implementation.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
-| `agents.implementation.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
-| `agents.implementation.pi` | table |  | Extensions only pi loads. |
-| `agents.implementation.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
-| `agents.implementation.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
-| `agents.implementation.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
-| `agents.spec` | table |  | What one role receives on top of the baseline. |
-| `agents.spec.antigravity` | table |  | Settings and hooks only Antigravity reads. |
-| `agents.spec.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
-| `agents.spec.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
-| `agents.spec.claude` | table |  | Settings only Claude Code reads. |
-| `agents.spec.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
-| `agents.spec.commands` | list of strings | `[]` | Slash command or prompt template files. |
-| `agents.spec.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
-| `agents.spec.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.spec.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
-| `agents.spec.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
-| `agents.spec.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
-| `agents.spec.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
-| `agents.spec.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
-| `agents.spec.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
-| `agents.spec.pi` | table |  | Extensions only pi loads. |
-| `agents.spec.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
-| `agents.spec.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
-| `agents.spec.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
+| `agents` | table of tables |  | Paths and servers on this machine that each role receives in every project, under the manifest's tables. |
+| `agents.<name>.antigravity` | table |  | Settings and hooks only Antigravity reads. |
+| `agents.<name>.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
+| `agents.<name>.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
+| `agents.<name>.claude` | table |  | Settings only Claude Code reads. |
+| `agents.<name>.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
+| `agents.<name>.commands` | list of strings | `[]` | Slash command or prompt template files. |
+| `agents.<name>.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
+| `agents.<name>.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
+| `agents.<name>.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
+| `agents.<name>.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
+| `agents.<name>.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
+| `agents.<name>.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
+| `agents.<name>.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `agents.<name>.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
+| `agents.<name>.pi` | table |  | Extensions only pi loads. |
+| `agents.<name>.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
+| `agents.<name>.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `agents.<name>.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
+| `archons` | table of tables |  | User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by archon name. `aeon` is the built-in resident archon. |
+| `archons.<name>.budget` | table |  | Wake, outbound write, turn duration, and optional spend caps. |
+| `archons.<name>.budget.max_budget_usd` | float |  | Optional per-turn spend cap in US dollars forwarded to harnesses that support it. |
+| `archons.<name>.budget.max_turn_secs` | integer | `600` | Maximum duration in seconds allowed for a single turn. |
+| `archons.<name>.budget.max_wakes_per_day` | integer | `48` | Maximum wakes permitted per UTC day before holding further wakes. |
+| `archons.<name>.budget.max_writes_per_hour` | integer | `16` | Maximum outbound writes permitted per hour (0 disables the write cap). |
+| `archons.<name>.cpu_quota` | string |  | Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`). |
+| `archons.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |
+| `archons.<name>.handoff_max_tokens` | integer | `300000` | Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session. |
+| `archons.<name>.handoff_warn_tokens` | integer | `250000` | Context token threshold at which the wake envelope asks the archon to prepare a handoff note. |
+| `archons.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
+| `archons.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
+| `archons.<name>.memory_max` | string |  | Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`). |
+| `archons.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
+| `archons.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the archon's standing system prompt. |
+| `archons.<name>.read_only_paths` | list of strings | `[]` | Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox. |
+| `archons.<name>.sandbox` | string |  | Filesystem isolation profile for the archon process. Defaults to `read_only`. Allowed: `workspace`, `read_only`, `unsandboxed`. |
+| `archons.<name>.schedule` | table |  | Optional typed wake schedule (`every_minutes`, `daily_hours`, or both). |
+| `archons.<name>.schedule.daily_hours` | list of integers | `[]` | Local wall-clock hours (0 to 23) when a scheduled wake fires each day. |
+| `archons.<name>.schedule.every_minutes` | integer |  | Fixed interval in minutes between scheduled practice wakes. |
+| `archons.<name>.swarm_grants` | list of strings |  | Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`. |
+| `archons.<name>.tasks_max` | integer |  | Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`. |
+| `archons.<name>.wake` | table |  | Coalescing, pairwise pacing, retry, and silent-run reoffer rules. |
+| `archons.<name>.wake.max_reoffers_per_day` | integer | `12` | Maximum silent-batch reoffers allowed per UTC day. |
+| `archons.<name>.wake.max_retry_attempts` | integer | `3` | Maximum retry attempts for a failed or rate-limited wake batch. |
+| `archons.<name>.wake.max_wait_secs` | integer | `2700` | Maximum seconds a pending non-operator item waits before forcing a wake. |
+| `archons.<name>.wake.pairwise_base_secs` | integer | `1200` | Base backoff in seconds after replying to the same peer on the same thread. |
+| `archons.<name>.wake.pairwise_reset_secs` | integer | `21600` | Quiet period in seconds after which pairwise reply backoff resets. |
+| `archons.<name>.wake.reoffer_after_secs` | integer | `2700` | Seconds after a silent untouched batch before reoffering it once. |
+| `archons.<name>.wake.reoffer_window_secs` | integer | `7200` | Maximum age in seconds after which a silent batch is no longer eligible for reoffer. |
+| `archons.<name>.wake.settle_secs` | integer | `600` | Seconds to coalesce incoming non-operator bursts before waking the agent. |
+| `archons.<name>.watch` | table |  | Optional event-source subscriptions (for example `[archons.<name>.watch.factory]`). |
+| `archons.<name>.watch.factory` | table |  | Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`). |
+| `archons.<name>.watch.factory.events` | list of strings |  | Factory state changes to deliver. Defaults to `["pr_merged", "pr_closed"]`. |
+| `archons.<name>.watch.factory.priority` | string |  | Mailbox priority for delivered factory notifications. Defaults to `waking`. Allowed: `waking`, `passive`. |
+| `archons.<name>.watch.factory.repos` | list of strings | `[]` | Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon. |
 | `decision` | table |  | Local decision models for triage. |
 | `decision.default` | string |  | Names the model triage uses when neither the command line nor the project chooses one. |
 | `decision.models` | table of tables |  | Local decision models by name, each a model file and the command that serves it. |
@@ -107,6 +102,9 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `harnesses.<name>.nighttime_slots` | integer |  | Agents of this harness that may run at once outside the daytime window. |
 | `harnesses.<name>.stall_minutes` | integer | `30` | Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it. |
 | `identity` | string |  | Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as `servitor` and any other machine as `operator`. Allowed: `operator`, `servitor`. |
+| `interface` | table |  | Terminal interface presentation settings (`show` and `interface_mode`). |
+| `interface.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
+| `interface.show` | string | `"daemon"` | Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon. Allowed: `daemon`, `aeon`. |
 | `notify` | table |  | Where the maintainer hears about pending decisions. |
 | `notify.herdr` | table |  | Points Herdr at the aeon terminal when a thread waits on the operator. |
 | `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
@@ -118,10 +116,10 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `role_slots[].daytime_slots` | integer |  | Agents of the role this entry may run at once during the daytime window. |
 | `role_slots[].effort` | string |  | Reasoning effort the role runs at. Without it, the harness's `default_effort`. |
 | `role_slots[].harness` | string |  | Harness the role runs on. It needs a `[harnesses.<name>]` table. |
-| `role_slots[].mode` | string |  | Harness-specific agent mode. Only `aeon` entries take one. |
+| `role_slots[].mode` | string |  | Harness-specific agent mode. Only archon (`aeon` or `[archons.<name>]`) entries take one. |
 | `role_slots[].model` | string |  | Model the role runs. Without it, the harness's `default_model`. |
 | `role_slots[].nighttime_slots` | integer |  | Agents of the role this entry may run at once outside the daytime window. |
-| `role_slots[].role` | string |  | Role the entry serves. Allowed: `spec`, `implementation`, `aeon`. |
+| `role_slots[].role` | string |  | Role the entry serves. |
 | `sandbox` | table |  | What the sandbox every servitor runs in keeps read-only in every repository. |
 | `sandbox.read_only` | list of strings | `[".git/config",".git/hooks/",".git/worktrees/*/commondir",".git/worktrees/*/gitdir",".git/worktrees/*/config.worktree",".agents/worktrees/*/.git"]` | Paths relative to each repository's main checkout that no servitor can write, whatever the project's `.agents/guardrails` says and whatever the operator approved. A trailing `/` names a directory, and a `*` matches any run of characters within one path component. The defaults keep git from running a program a servitor named: the shared git config and hooks, and each worktree's pointers to its git directory. |
 | `schedule` | table |  | The daytime window, in which harnesses use their daytime slots. |

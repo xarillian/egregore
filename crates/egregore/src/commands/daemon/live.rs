@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::Args;
 
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{LogBlock, LogRecord};
 use egregore_factory_rules::error::Result;
 use egregore_swarm_server::{rpc_recent_logs, rpc_request_shutdown};
@@ -33,7 +33,7 @@ pub(crate) struct DaemonLogArgs {
 ///
 /// Returns an error when the runtime socket path cannot be resolved or the daemon refuses the request.
 pub(crate) fn handle_stop() -> Result<ExitCode> {
-    let swarm = runtime_socket_path("swarm")?;
+    let swarm = resolve_swarm_socket_path()?;
     let asked =
         call_if_live::<sc::swarm_service::Client, _>(
             &swarm,
@@ -53,7 +53,7 @@ pub(crate) fn handle_stop() -> Result<ExitCode> {
 ///
 /// Returns an error when the runtime socket path cannot be resolved, the first read fails, or stdout closes.
 pub(crate) fn handle_log(args: &DaemonLogArgs) -> Result<ExitCode> {
-    let swarm = runtime_socket_path("swarm")?;
+    let swarm = resolve_swarm_socket_path()?;
     let (limit, follow) = (args.limit, args.follow);
     let read = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let records = rpc_recent_logs(&service, 0, u32::MAX).await?;

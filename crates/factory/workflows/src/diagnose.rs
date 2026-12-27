@@ -140,14 +140,14 @@ fn check_agent_environments(repo_path: &Path, machine: &AgentsConfig, manifest: 
     let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from) else {
         return vec![DoctorFinding::warn("agents", "HOME is not set, so the paths [agents.*] names cannot be checked")];
     };
-    let layered = |role: Role| {
-        let table = |agents: &AgentsConfig| agents.get(&role).cloned().unwrap_or_default();
+    let layered = |role: &Role| {
+        let table = |agents: &AgentsConfig| agents.get(role).cloned().unwrap_or_default();
         RoleEnvironment::layered(&table(machine), &table(manifest))
     };
-    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, &layered(role))).collect()
+    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, &role, &layered(&role))).collect()
 }
 
-fn check_agent_environment(repo_path: &Path, home: &Path, role: Role, declared: &RoleEnvironment) -> DoctorFinding {
+fn check_agent_environment(repo_path: &Path, home: &Path, role: &Role, declared: &RoleEnvironment) -> DoctorFinding {
     let check = format!("agents.{role}");
     if declared.is_unconfigured() {
         return DoctorFinding::warn(

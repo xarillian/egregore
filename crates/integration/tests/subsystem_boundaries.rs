@@ -96,6 +96,7 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
         kill_terminal: None,
         launch_stop: Arc::new(|_| Ok(None)),
         now_epoch_secs: Arc::new(|| 200),
+        persistent: None,
     };
     let graph_snap = DependencyGraph::from_relations(
         "acme/app",

@@ -30,6 +30,7 @@ egregore-swarm-core = { workspace = true }
 egregore-swarm-daemon = { workspace = true }
 egregore-swarm-runtime = { workspace = true }
 egregore-swarm-server = { workspace = true }
+egregore-swarm-store = { workspace = true }
 jiff = { workspace = true }
 oneironautics = { workspace = true }
 serde = { workspace = true }

@@ -18,9 +18,11 @@ use crate::xdg_path;
 
 mod approved;
 pub(crate) mod mounts;
+mod persistent;
 
 pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 pub(crate) use approved::{Held, read_beneath};
+pub use persistent::{ArchonRoom, ResourceLimits};
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -29,7 +31,7 @@ const UNWALKED: [&str; 3] = [".git", "target", "node_modules"];
 /// Top-level directories that are symlinks into `/usr` on merged-usr systems and real directories elsewhere.
 const SYSTEM_ROOTS: [&str; 4] = ["/bin", "/sbin", "/lib", "/lib64"];
 /// Paths under the home directory a harness or its tools only read.
-const HOME_READ_ONLY: [&str; 8] = [
+pub(super) const HOME_READ_ONLY: [&str; 8] = [
     ".local/bin",
     ".local/share/claude",
     ".cargo/bin",
@@ -64,11 +66,15 @@ const LINKED_CONFIG: [&str; 4] = [".claude", ".pi/agent", ".gemini", ".config/an
 pub struct SandboxHost {
     /// `bwrap` on `PATH`, absent when bubblewrap is not installed.
     pub bwrap: Option<PathBuf>,
+    /// `systemd-run` on `PATH`, used when cgroup v2 resource limits are configured.
+    pub systemd_run: Option<PathBuf>,
     pub home: PathBuf,
     /// `$XDG_RUNTIME_DIR`, hidden behind an empty directory when set.
     pub runtime_dir: Option<PathBuf>,
     /// `$XDG_STATE_HOME/egregore`, which holds the agent environments the daemon writes before launch.
     pub state_dir: PathBuf,
+    /// Directory containing `memory.db`, mounted writable in every sandbox profile so SQLite WAL writes succeed.
+    pub memory_dir: PathBuf,
     pub broker_socket: PathBuf,
     /// Extra paths mounted read-only, such as the targets of symlinks in a harness's config.
     pub read_only: Vec<PathBuf>,
@@ -93,10 +99,13 @@ impl SandboxHost {
             .map(PathBuf::from)
             .ok_or_else(|| Error::Config("HOME is not set for the servitor sandbox".to_owned()))?;
         let state_dir = xdg_path("XDG_STATE_HOME", &[".local", "state"], "", "agent environments")?;
+        let memory_dir = resolve_memory_dir(&home);
         Ok(Self {
             bwrap: on_path("bwrap"),
+            systemd_run: on_path("systemd-run"),
             runtime_dir: env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
             state_dir: state_dir.components().collect(),
+            memory_dir,
             broker_socket: crate::secrets::broker::socket_path()?,
             read_only: linked_targets(&home),
             writable: Vec::new(),
@@ -106,6 +115,30 @@ impl SandboxHost {
             home,
         })
     }
+}
+
+/// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else
+/// `$XDG_STATE_HOME/oneironautics`, else `$HOME/.local/state/oneironautics`).
+fn resolve_memory_dir(home: &Path) -> PathBuf {
+    resolve_memory_dir_from(env::var_os("ONEIRONAUTICS_DB"), env::var_os("XDG_STATE_HOME"), home)
+}
+
+fn resolve_memory_dir_from(
+    oneironautics_db: Option<std::ffi::OsString>,
+    xdg_state_home: Option<std::ffi::OsString>,
+    home: &Path,
+) -> PathBuf {
+    if let Some(db) = oneironautics_db.filter(|v| !v.is_empty())
+        && let Some(parent) = PathBuf::from(db).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        return parent.to_path_buf();
+    }
+    xdg_state_home
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"))
+        .join("oneironautics")
 }
 
 /// Returns where `program` is on `PATH`.
@@ -172,6 +205,19 @@ impl Sandbox {
         let mut command = vec![bwrap.display().to_string()];
         command.extend(bwrap_args(&self.host, room, &paths));
         Ok(command)
+    }
+
+    /// Returns the wrapper argv (optional `systemd-run` plus `bwrap` through `--`) for an archon (long-lived persistent agent).
+    ///
+    /// Returns an empty vector when `room.profile` is [`egregore_swarm_core::SandboxProfile::Unsandboxed`] and no
+    /// resource limits are configured.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if `bwrap` is missing for a sandboxed profile or if `Worktree` is passed here, and
+    /// [`Error::Io`] if a `Workspace` directory cannot be created.
+    pub fn wrap_archon(&self, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
+        persistent::build_archon_command(&self.host, room)
     }
 }
 
@@ -351,10 +397,12 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     for relative in HOME_READ_ONLY {
         args.home_mount("--ro-bind-try", &host.home, relative);
     }
+    args.mount("--bind-try", &host.memory_dir);
     for relative in HOME_WRITABLE {
         args.home_mount("--bind-try", &host.home, relative);
     }
-    args.mount("--ro-bind-try", &host.state_dir);
+    args.mount("--ro-bind-try", &host.state_dir.join("environments"));
+    args.mount("--ro-bind-try", &host.state_dir.join("pi"));
     args.mount("--ro-bind-try", &host.broker_socket);
     if let Some(socket) = room.board_socket {
         args.mount("--ro-bind-try", socket);
@@ -378,35 +426,35 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
 }
 
 #[derive(Default)]
-struct Args(Vec<String>);
+pub(super) struct Args(pub(super) Vec<String>);
 
 impl Args {
-    fn flags(&mut self, flags: &[&str]) {
+    pub(super) fn flags(&mut self, flags: &[&str]) {
         self.0.extend(flags.iter().map(|flag| (*flag).to_owned()));
     }
 
-    fn at(&mut self, flag: &str, path: &Path) {
+    pub(super) fn at(&mut self, flag: &str, path: &Path) {
         self.0.extend([flag.to_owned(), path.display().to_string()]);
     }
 
-    fn mount(&mut self, flag: &str, path: &Path) {
+    pub(super) fn mount(&mut self, flag: &str, path: &Path) {
         self.mount_at(flag, path, path);
     }
 
-    fn mount_at(&mut self, flag: &str, source: &Path, target: &Path) {
+    pub(super) fn mount_at(&mut self, flag: &str, source: &Path, target: &Path) {
         self.0.extend([flag.to_owned(), source.display().to_string(), target.display().to_string()]);
     }
 
     /// Mounts `home/relative`, following a symlink to its target, since a dotfile is often a link into a repository
     /// the sandbox does not otherwise see.
-    fn home_mount(&mut self, flag: &str, home: &Path, relative: &str) {
+    pub(super) fn home_mount(&mut self, flag: &str, home: &Path, relative: &str) {
         let path = home.join(relative);
         let source = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         self.mount_at(flag, &source, &path);
     }
 
     /// Mounts `/usr` and recreates the top-level directories that link into it.
-    fn system(&mut self) {
+    pub(super) fn system(&mut self) {
         self.mount("--ro-bind", Path::new("/usr"));
         for root in SYSTEM_ROOTS.map(Path::new) {
             match fs::read_link(root) {

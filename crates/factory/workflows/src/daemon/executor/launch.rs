@@ -114,7 +114,7 @@ impl Executor<'_> {
         if spec.environment.declared.is_unconfigured()
             && let Some(role) = Role::ALL.into_iter().find(|r| r.as_str() == spec.environment.profile_label)
         {
-            self.log(&DaemonEvent::RoleWithoutContext { repo: Some(&spec.repo), role })?;
+            self.log(&DaemonEvent::RoleWithoutContext { repo: Some(&spec.repo), role: &role })?;
         }
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());

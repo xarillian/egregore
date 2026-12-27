@@ -778,6 +778,7 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
                 sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail_send), sent: Arc::clone(&sent) }),
                 to: "dev@example.com".to_owned(),
                 from: "egregore@resend.dev".to_owned(),
+                extra_sections: Vec::new(),
             })
         },
     );
@@ -832,6 +833,7 @@ fn send_due_digest_skips_connect_when_not_due_and_retries_after_send_failure() {
             sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail), sent: Arc::clone(&sent) }),
             to: "dev@example.com".to_owned(),
             from: "egregore@resend.dev".to_owned(),
+            extra_sections: Vec::new(),
         })
     };
 
@@ -1045,6 +1047,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
             sender: Box::new(ToggleEmailSender { fail: Arc::new(AtomicBool::new(false)), sent: Arc::clone(&sent) }),
             to: "dev@example.com".to_owned(),
             from: "egregore@resend.dev".to_owned(),
+            extra_sections: Vec::new(),
         })
     };
     let once_log = RecordingLog::new();
@@ -1153,6 +1156,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
                 sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail_send), sent: Arc::clone(&sent) }),
                 to: "dev@example.com".to_owned(),
                 from: "egregore@resend.dev".to_owned(),
+                extra_sections: Vec::new(),
             })
         },
         &PassContext::default(),
