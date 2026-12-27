@@ -18,7 +18,8 @@ use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
     ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, Mergeability, OpenPullRequest,
-    PullRequestObservation, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, UsageLimit, WaitObservation,
+    PullRequestObservation, RecordedPullRequest, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict,
+    UsageLimit, WaitObservation,
 };
 use crate::triage::IssueTriageOutcome;
 
@@ -619,6 +620,10 @@ impl StateStore for Ledger {
         _closed: &[ClosedObservation],
         _at: u64,
     ) -> Result<Vec<Change>> {
+        Ok(Vec::new())
+    }
+
+    fn recorded_open_pull_requests(&self, _repo: &RepoId) -> Result<Vec<RecordedPullRequest>> {
         Ok(Vec::new())
     }
 

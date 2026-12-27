@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId,
-    RunWork, StateStore, WaitObservation,
+    AgentObservation, Change, ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation,
+    RecordedPullRequest, RepoId, RunWork, StateStore, WaitObservation,
 };
 
 use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch};
@@ -51,6 +51,26 @@ impl StateStore for SqliteLedger {
             open.iter().try_for_each(|pr| writer.observe_open(repo, pr))?;
             closed.iter().try_for_each(|pr| writer.close_pull_request(repo, *pr))
         })
+    }
+
+    fn recorded_open_pull_requests(&self, repo: &RepoId) -> Result<Vec<RecordedPullRequest>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT number, CAST(strftime('%s', updated_at) AS INTEGER) FROM pull_requests
+                 WHERE repo = ?1 AND state = ?2 ORDER BY number",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![repo.to_string(), OPEN], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        rows.into_iter()
+            .map(|(number, at)| {
+                Ok(RecordedPullRequest { number: pr_number_from_sql(number)?, recorded_at: sql_to_epoch(at)? })
+            })
+            .collect()
     }
 
     fn observe_waits(&self, repo: &RepoId, waits: &[WaitObservation], at: u64) -> Result<Vec<Change>> {

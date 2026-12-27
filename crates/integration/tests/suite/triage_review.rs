@@ -17,9 +17,9 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
-    DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation, RepoId,
-    Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict, TriageVerdict, TriageVerdictRecord,
-    WaitObservation,
+    DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
+    RecordedPullRequest, RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict,
+    TriageVerdict, TriageVerdictRecord, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1055,6 +1055,9 @@ impl StateStore for VerdictLedger {
         _: &[ClosedObservation],
         _: u64,
     ) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn recorded_open_pull_requests(&self, _: &RepoId) -> Result<Vec<RecordedPullRequest>, Error> {
         Err(unused_ledger_method())
     }
     fn observe_waits(&self, _: &RepoId, _: &[WaitObservation], _: u64) -> Result<Vec<Change>, Error> {

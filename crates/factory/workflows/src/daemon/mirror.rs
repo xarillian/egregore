@@ -25,8 +25,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment, HeadCi, IssueId,
-    Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase,
-    StatusVerdict, TerminalInfo, WorktreeManager,
+    Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RecordedPullRequest,
+    RepoId, StackedBase, StatusVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
@@ -118,6 +118,7 @@ pub fn observe_world(
         previous.insert(project.repo.clone(), state);
     }
     let stacked_bases = load_stacked_bases(projects, deps, resources)?;
+    let recorded_prs = load_recorded_pull_requests(projects, deps, resources, &previous)?;
 
     let launcher = deps.launcher;
     let worktrees = deps.worktrees;
@@ -128,7 +129,8 @@ pub fn observe_world(
             .map(|project| {
                 let prior = previous.get(&project.repo);
                 let stacked = stacked_bases.get(&project.repo).map_or(&[][..], Vec::as_slice);
-                scope.spawn(move || read_project(project, worktrees, prior, stacked, resources))
+                let recorded = recorded_prs.get(&project.repo).map_or(&[][..], Vec::as_slice);
+                scope.spawn(move || read_project(project, worktrees, prior, (stacked, recorded), resources))
             })
             .collect();
 
@@ -252,11 +254,49 @@ fn load_stacked_bases(
     Ok(stacked)
 }
 
+/// Reads, for each project this daemon has yet to observe, the pull requests an earlier daemon recorded as open.
+fn load_recorded_pull_requests(
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    resources: ResourceSet,
+    previous: &BTreeMap<RepoId, ProjectMirrorState>,
+) -> Result<BTreeMap<RepoId, Vec<RecordedPullRequest>>> {
+    let mut recorded = BTreeMap::new();
+    if !resources.includes(Resource::ClosedPrs) {
+        return Ok(recorded);
+    }
+    let observed = |repo: &RepoId| previous.get(repo).is_some_and(|state| state.closed_prs_cursor.is_some());
+    for project in projects.iter().filter(|project| !observed(&project.repo)) {
+        let open = deps.ledger.recorded_open_pull_requests(&project.repo);
+        let open = deps.check(Some(&project.repo), "read recorded pull requests", open)?;
+        recorded.insert(project.repo.clone(), open);
+    }
+    Ok(recorded)
+}
+
+/// Lists the pull requests that closed since the last pass. The first pass has no last one, so it lists those that
+/// closed after the ledger `recorded` them as open. Any other close was acted on before the daemon stopped.
+fn read_closed_pull_requests(
+    forge: &dyn CodeForge,
+    cursor: Option<u64>,
+    recorded: &[RecordedPullRequest],
+) -> Result<Vec<ClosedPullRequest>> {
+    if let Some(since) = cursor {
+        return forge.list_closed_pull_requests(since);
+    }
+    let Some(since) = recorded.iter().map(|pr| pr.recorded_at).min() else {
+        return Ok(Vec::new());
+    };
+    let mut closed = forge.list_closed_pull_requests(since)?;
+    closed.retain(|pr| recorded.iter().any(|open| open.number == pr.number));
+    Ok(closed)
+}
+
 fn read_project(
     project: &ProjectHandle<'_>,
     worktrees: &dyn WorktreeManager,
     previous: Option<&ProjectMirrorState>,
-    stacked_bases: &[StackedBase],
+    (stacked_bases, recorded_prs): (&[StackedBase], &[RecordedPullRequest]),
     resources: ResourceSet,
 ) -> ProjectReadResult {
     let mut errors = Vec::new();
@@ -272,16 +312,10 @@ fn read_project(
         project.forge.list_open_pull_requests()
     });
 
-    let closed_prs = if resources.includes(Resource::ClosedPrs) {
-        match previous.and_then(|state| state.closed_prs_cursor) {
-            Some(since) => {
-                record_slice("list closed pull requests", project.forge.list_closed_pull_requests(since), &mut errors)
-            }
-            None => Observed::Fresh(Vec::new()),
-        }
-    } else {
-        Observed::Skipped
-    };
+    let closed_prs = read_slice(resources, Resource::ClosedPrs, "list closed pull requests", &mut errors, || {
+        let cursor = previous.and_then(|state| state.closed_prs_cursor);
+        read_closed_pull_requests(project.forge, cursor, recorded_prs)
+    });
 
     let (checkouts, worktrees) = if resources.includes(Resource::Worktrees) {
         let checkouts = record_slice("list checkouts", worktrees.list_checkouts(&project.path), &mut errors);
@@ -961,11 +995,11 @@ pub(super) fn commit_mirror_state(
         };
         let prev = previous.get(&project.repo);
         let max_closed_at = closed_prs.iter().map(|pr| pr.closed_at_epoch_secs).max();
-        let closed_prs_cursor = Some(match max_closed_at {
-            Some(ts) => ts.saturating_add(1),
-            None => prev
-                .and_then(|s| s.closed_prs_cursor)
-                .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
+        let closed_prs_cursor = Some(match (prev.and_then(|s| s.closed_prs_cursor), max_closed_at) {
+            (Some(_), Some(ts)) => ts.saturating_add(1),
+            (Some(cursor), None) => cursor.max(snapshot.now_epoch_secs),
+            // The first pass left out closes it did not need, so a cursor at an old one would list them next time.
+            (None, _) => snapshot.now_epoch_secs,
         });
         let comments_cursor = next_comments_cursor(view, project, prev);
         let observed_prs =

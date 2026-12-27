@@ -85,6 +85,14 @@ pub struct WaitObservation {
     pub reason: String,
 }
 
+/// A pull request the ledger holds as open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordedPullRequest {
+    pub number: u64,
+    /// Epoch seconds at which its record last changed, when it was still open.
+    pub recorded_at: u64,
+}
+
 /// Stores the factory's state. Each method compares what the daemon saw with the stored rows, writes the difference
 /// and its changes in one transaction, and returns the changes it committed.
 pub trait StateStore {
@@ -121,6 +129,13 @@ pub trait StateStore {
         closed: &[ClosedObservation],
         at: u64,
     ) -> Result<Vec<Change>>;
+
+    /// Lists the pull requests of `repo` recorded as open, which includes any that ended while no daemon ran.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn recorded_open_pull_requests(&self, repo: &RepoId) -> Result<Vec<RecordedPullRequest>>;
 
     /// Replaces what waits in `repo`.
     ///
