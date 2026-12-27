@@ -822,7 +822,7 @@
         ],
         "type": "object"
       },
-      "description": "Repositories that `egregore run` manages, one table per `owner/repo`.",
+      "description": "Repositories that `egregore daemon run` manages, one table per `owner/repo`.",
       "type": "object"
     },
     "role_slots": {
@@ -954,7 +954,7 @@
           },
           "ready_timeout_secs": {
             "default": 300,
-            "description": "Seconds egregore waits for the server to answer after `serve` exits.",
+            "description": "Seconds `serve` and the server get to serve the model before the launch is refused.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"

@@ -238,7 +238,7 @@ fn allow_thread_posted_events(conn: &Connection) -> Result<()> {
     tx.commit().db()
 }
 
-/// Drops `external_links`, which only the removed Discord bridge used. The `divining` version 4 row marks it done.
+/// Drops `external_links`, which only the removed Discord bridge used.
 fn drop_external_links(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "BEGIN IMMEDIATE;
@@ -249,8 +249,7 @@ fn drop_external_links(conn: &Connection) -> Result<()> {
     .db()
 }
 
-/// Drops `attention_checkpoints`, which only the `oneironautics` copy of the attention log used. The `divining` version 5
-/// row marks it done.
+/// Drops `attention_checkpoints`, which only the `oneironautics` copy of the attention log used.
 fn drop_attention_checkpoints(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "BEGIN IMMEDIATE;
@@ -264,7 +263,7 @@ fn drop_attention_checkpoints(conn: &Connection) -> Result<()> {
 /// Adds the verdict columns to `specs`, where the review of a revision now ends. Earlier releases recorded a review only
 /// on the spec's board thread, and a review of any kind let the hand-over go ahead, so it approves the latest revision
 /// of its episode. They also posted every spec to the board, and those threads close here, because a revision with an
-/// open thread waits for the operator. The `divining` version 6 row marks it done.
+/// open thread waits for the operator.
 fn move_spec_verdicts(conn: &Connection) -> Result<()> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
     let done: i64 = tx

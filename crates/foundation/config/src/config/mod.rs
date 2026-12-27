@@ -560,7 +560,7 @@ impl Default for SpecConfig {
     }
 }
 
-/// Destination for issues filed by `egregore report`, from `[snags]` in `.agents/egregore.toml`.
+/// Destination for issues filed by `egregore snag`, from `[snags]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SnagTarget {
     /// Files snags in the project's own `[tracker]`, so a snag never leaves the place the project's issues live.

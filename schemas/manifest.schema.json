@@ -654,7 +654,7 @@
       "properties": {
         "dir": {
           "default": ".agents/specs",
-          "description": "Relative directory in the issue's worktree that holds the spec file. Git ignores it.",
+          "description": "Has no effect, since specs live in `egregore.db`. Kept so that older manifests load.",
           "type": [
             "string",
             "null"

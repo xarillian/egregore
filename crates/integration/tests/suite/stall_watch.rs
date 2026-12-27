@@ -622,7 +622,7 @@ fn an_agent_waiting_for_an_answer_is_left_alone_until_the_answer_wakes_it() {
     }
 }
 
-/// The screen of implementing agent t14j on #171, waiting out Claude's usage limit.
+/// The screen of an implementing agent on #21, waiting out Claude's usage limit.
 const PAUSED_SCREEN: &str = "\
 ∷ Usage limit reached · set to continue automatically at 7pm
 

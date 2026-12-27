@@ -119,8 +119,8 @@ impl SpecDesk<'_> {
         self.log.record(&DaemonEvent::SpecBlocked { repo, issue_id: issue, reason })
     }
 
-    /// Approves the submitted spec for `issue`'s current claim episode as `by`, after checking alignment against
-    /// acceptance criteria and `## Decided`.
+    /// Approves the submitted spec for `issue`'s current claim episode as `by`, after checking that it names
+    /// each acceptance criterion.
     ///
     /// # Errors
     ///

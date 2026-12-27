@@ -1,4 +1,4 @@
-//! Core domain identifiers and issue lifecycle stages.
+//! Core domain identifiers and issue transitions.
 
 use std::fmt;
 
@@ -83,7 +83,7 @@ impl IssueId {
         }
     }
 
-    /// Returns a numeric identifier for SQLite telemetry (`0` for non-numeric identifiers).
+    /// Returns a numeric identifier for SQLite telemetry (`197` for `CHR-197`, `0` when it has no number).
     #[must_use]
     pub fn telemetry_number(&self) -> u64 {
         match self {

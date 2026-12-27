@@ -75,7 +75,7 @@ pub async fn rpc_list_threads(
     resp.get()?.get_threads()?.iter().map(read_summary).collect()
 }
 
-/// Requests a `FeedViewer` capability and fetches the ranked feed.
+/// Fetches the ranked feed.
 ///
 /// # Errors
 ///

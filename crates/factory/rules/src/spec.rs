@@ -18,7 +18,7 @@ fn linear_section(lines: &[&str]) -> Option<(usize, usize)> {
     Some((opening, closing))
 }
 
-/// Result of checking a spec against the issue's acceptance criteria and `## Decided` section.
+/// Acceptance criteria of an issue, those its spec leaves out, and the bullets under `## Decided`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpecCheckReport {
     pub acceptance_criteria: Vec<String>,
@@ -26,8 +26,8 @@ pub struct SpecCheckReport {
     pub decided_items: Vec<String>,
 }
 
-/// Checks `spec` against the acceptance criteria identifiers (`AC<n>[a-z]`) and `## Decided` bullets in
-/// `issue_body` (excluding the spec section itself).
+/// Finds the acceptance criteria identifiers (`AC<n>[a-z]`) of `issue_body` that `spec` never names, and lists the
+/// `## Decided` bullets without checking them. Ignores a spec section inside `issue_body`.
 #[must_use]
 pub fn check_spec_alignment(issue_body: &str, spec: &str) -> SpecCheckReport {
     let body_without_spec = strip_spec_section(issue_body);

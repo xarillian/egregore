@@ -61,7 +61,7 @@ impl ScheduleConfig {
     }
 }
 
-/// Registered repository managed by `egregore run`, from `[projects."<owner>/<repo>"]`.
+/// Registered repository managed by `egregore daemon run`, from `[projects."<owner>/<repo>"]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectEntry {
     pub repo: String,
@@ -227,7 +227,7 @@ pub enum Identity {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DaemonConfig {
-    /// Repositories that `egregore run` manages, one table per `owner/repo`.
+    /// Repositories that `egregore daemon run` manages, one table per `owner/repo`.
     #[serde(default, deserialize_with = "keyed")]
     #[schemars(with = "BTreeMap<String, ProjectFields>")]
     pub projects: Vec<ProjectEntry>,

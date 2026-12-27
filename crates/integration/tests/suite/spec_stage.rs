@@ -51,8 +51,7 @@ fn read(description: &Arc<Mutex<String>>) -> String {
     }
 }
 
-/// Submits a first spec, then a second one, then blocks: the trackers see only `get_issue` on submit and the
-/// block comment/move on block.
+/// Submits a first spec, then a second one, then blocks. Only the block reaches the tracker.
 fn submit_twice_then_block(
     tracker: &dyn IssueTracker,
     repo: &RepoId,

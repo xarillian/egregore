@@ -1,4 +1,4 @@
-//! Runs `egregore run --once` via the compiled CLI binary and verifies non-zero exit and `Pass failed` logging.
+//! Runs `egregore daemon run --once` via the compiled CLI binary and verifies non-zero exit and `Pass failed` logging.
 
 use crate::isolated;
 use std::fs;
@@ -65,7 +65,7 @@ fn run_once_exits_non_zero_and_logs_the_failed_call_when_hc_fails() {
     assert!(log.contains("list terminals   fault: Configuration error: `hc ls --json` failed"), "{log}");
 }
 
-/// Runs `egregore run --once` over one GitLab project `acme/billing` whose manifest holds `pickup` after its tables,
+/// Runs `egregore daemon run --once` over one GitLab project `acme/billing` whose manifest holds `pickup` after its tables,
 /// returning stderr and whether the daemon logged a pass.
 fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
     let dir = ScratchDir::new()?;

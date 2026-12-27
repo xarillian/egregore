@@ -22,7 +22,6 @@ pub enum Secret {
 }
 
 impl Secret {
-    /// Every secret, in the order `egregore diagnose` lists them.
     pub const ALL: [Self; 8] = [
         Self::GitHubToken,
         Self::LinearApiKey,

@@ -1,4 +1,4 @@
-//! Runs `egregore run --once` and `egregore status` from different directories to check which projects each picks.
+//! Runs `egregore daemon run --once` and `egregore status` from different directories to check which projects each picks.
 
 use crate::isolated;
 use std::env;

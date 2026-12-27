@@ -122,7 +122,7 @@ skills = ["skills/truesight"]
 # no_context = true # silences the warning a role with no table gets
 ```
 
-`[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[pickup] project` or `[pickup] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in the issue's worktree. `egregore config migrate` rewrites each of them.
+`[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[pickup] project` or `[pickup] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in `egregore.db`. `egregore config migrate` rewrites each of them.
 
 A path under `[agents.<role>]` that starts with `~/` or `/` fails to load. The error names the path and its key. `egregore config migrate` moves the path to `[agents.<role>]` in the machine config.
 
@@ -207,7 +207,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
 | `snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `spec` | table |  | The spec stage that runs before an implementing agent starts. |
-| `spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
+| `spec.dir` | string | `".agents/specs"` | Has no effect, since specs live in `egregore.db`. Kept so that older manifests load. |
 | `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |
 | `tracker.claimed_state` | string |  | Linear state of an issue an agent works on. For Linear, defaults to `In Progress`. |

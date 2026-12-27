@@ -109,7 +109,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `notify.herdr` | table |  | Points Herdr at the aeon terminal when a thread waits on the operator. |
 | `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
 | `poll_interval_secs` | integer | `300` | Seconds between daemon passes. |
-| `projects` | table of tables |  | Repositories that `egregore run` manages, one table per `owner/repo`. |
+| `projects` | table of tables |  | Repositories that `egregore daemon run` manages, one table per `owner/repo`. |
 | `projects.<name>.max_concurrent` | integer |  | Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them. |
 | `projects.<name>.path` | string |  | Path to the repository's main checkout on this machine. |
 | `role_slots` | list of tables |  | Ordered pools of harness, model, and effort for each role. A role without entries draws from the harnesses. |
@@ -129,7 +129,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `strata.<name>.base_url` | string | `"http://127.0.0.1:8080"` | URL where the server answers OpenAI-compatible requests. |
 | `strata.<name>.idle_stop_minutes` | integer | `30` | Minutes a server that egregore started may go unused before the running daemon stops it. Zero keeps it running until the daemon stops. |
 | `strata.<name>.min_free_ram_gib` | integer | `12` | GiB of free memory the machine must have before egregore runs `serve`. |
-| `strata.<name>.ready_timeout_secs` | integer | `300` | Seconds egregore waits for the server to answer after `serve` exits. |
+| `strata.<name>.ready_timeout_secs` | integer | `300` | Seconds `serve` and the server get to serve the model before the launch is refused. |
 | `strata.<name>.serve` | list of strings |  | Command that starts the server when no server answers. It must exit once the server is ready. |
 | `strata.<name>.stop` | list of strings |  | Command that stops a server that egregore started. Without it, egregore leaves every server running. |
 

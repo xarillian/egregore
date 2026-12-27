@@ -469,7 +469,7 @@ impl PickupLine {
         match self {
             Self::Passing(1) => format!("Pickup for {repo}: 1 open issue passes the filter."),
             Self::Passing(count) => format!("Pickup for {repo}: {count} open issues pass the filter."),
-            Self::Missing => format!("Pickup for {repo}: no [pickup] section, so egregore run will not start."),
+            Self::Missing => format!("Pickup for {repo}: no [pickup] section, so egregore daemon run will not start."),
         }
     }
 }

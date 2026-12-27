@@ -1,4 +1,4 @@
-//! `egregore resolve`: an implementing agent closes an issue the default branch already solves.
+//! `egregore issue resolve`: an implementing agent closes an issue the default branch already solves.
 
 use std::fmt;
 

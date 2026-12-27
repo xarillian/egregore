@@ -1,4 +1,4 @@
-//! Agent friction reporting (`egregore report`) feeding self-repair and self-improvement loops.
+//! Agent friction reporting (`egregore snag`) feeding self-repair and self-improvement loops.
 
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::fnv1a_64;

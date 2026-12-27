@@ -1,4 +1,4 @@
-//! Runs `egregore report` as a subprocess to check where each project's snags are filed.
+//! Runs `egregore snag` as a subprocess to check where each project's snags are filed.
 
 use crate::isolated;
 use crate::support;
@@ -60,7 +60,7 @@ impl ScratchProject {
         self.path.join("egregore.db")
     }
 
-    /// Runs `egregore report` from `project` with only the credentials in `credentials` set and no `gh` login.
+    /// Runs `egregore snag` from `project` with only the credentials in `credentials` set and no `gh` login.
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
         let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
         let mut command = isolated::egregore(&self.path);

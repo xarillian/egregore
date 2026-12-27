@@ -157,7 +157,7 @@ jobs:
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
 "#;
 
-/// Writes the thin workflow stubs into `<repo_path>/.github/workflows/`.
+/// Writes the workflow stubs of the project's forge under `repo_path`. GitLab has none.
 ///
 /// # Errors
 ///

@@ -1,4 +1,4 @@
-//! One-shot, idempotent migrator from legacy `egregore.db` tables into `divining.db`.
+//! One-shot, idempotent migrator that copies legacy tables into the `divining` tables of `egregore.db`.
 
 use std::path::Path;
 

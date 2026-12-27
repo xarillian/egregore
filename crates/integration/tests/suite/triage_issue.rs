@@ -151,7 +151,7 @@ fn adds_labels(request: &RecordedRequest) -> bool {
 }
 
 #[test]
-fn linear_issue_triage_moves_ready_to_in_progress_and_open_back_to_todo() {
+fn linear_issue_triage_moves_ready_to_agent_queue_and_open_back_to_todo() {
     let repo = TempRepo::new("linear-issue").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
     repo.write(

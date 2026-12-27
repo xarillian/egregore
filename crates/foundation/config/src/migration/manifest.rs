@@ -22,8 +22,7 @@ pub(super) const TRACKER_ASSIGNEE: Removal = Removal {
 pub(super) const SPEC_DESTINATION: Removal = Removal {
     file: ConfigFile::Manifest,
     found: found_spec_destination,
-    replacement: "specs live only in a gitignored file in the issue's worktree. Delete [spec] destination, and set \
-                  [spec] dir to override .agents/specs",
+    replacement: "specs live only in egregore.db. Delete [spec] destination",
     rewrite: Rewrite::InPlace(delete_spec_destination),
 };
 
@@ -43,9 +42,9 @@ fn delete_spec_destination(document: &mut DocumentMut) -> Result<Vec<String>> {
     };
     let sentence = match removed.as_str() {
         Some(dest) => {
-            format!("Deleted [spec] destination = \"{dest}\" because specs now live in the issue's worktree.")
+            format!("Deleted [spec] destination = \"{dest}\" because specs now live in egregore.db.")
         }
-        None => "Deleted [spec] destination because specs now live in the issue's worktree.".to_owned(),
+        None => "Deleted [spec] destination because specs now live in egregore.db.".to_owned(),
     };
     Ok(vec![sentence])
 }

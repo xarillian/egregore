@@ -42,7 +42,7 @@ pub(crate) enum SpecAction {
 
 #[derive(Args)]
 pub(crate) struct PendingArgs {
-    /// Print the listing as text, or as JSON with links for the Herdr panes.
+    /// Print the listing as text or as JSON.
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).

@@ -83,7 +83,6 @@ pub enum Membership {
     Outside,
 }
 
-/// Which of a tracker project's finished issues its dependency graph lists.
 use egregore_config::stage::FinishedIssues;
 
 /// Issue with the keys of the issues that block it, as the tracker holds them.
@@ -101,7 +100,7 @@ pub struct RelatedIssue {
     pub blocked_by: Vec<String>,
 }
 
-/// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
+/// Issue tracker port implemented for GitHub Issues, GitLab Issues, Forgejo Issues, and Linear.
 pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
     ///

@@ -15,8 +15,8 @@ use crate::ports::{Approval, BranchUpdate, HeadCi, MergeBasis, Mergeability, Ope
 use crate::template::fill;
 
 /// Returns whether `pr` may merge into `default_branch` once its head is built on the tip: it targets the default
-/// branch, `Review triage` (created by a trusted CI actor) and CI both passed on its head, no review thread waits for
-/// an answer, and the forge reports that it merges cleanly.
+/// branch, CI passed on its head, `Review triage` (created by a trusted CI actor) passed there or the maintainer approved
+/// it, no review thread waits for an answer, and the forge reports that it merges cleanly.
 ///
 /// CI is checked apart from review triage because maintainer approval passes review triage without checking CI.
 #[must_use]

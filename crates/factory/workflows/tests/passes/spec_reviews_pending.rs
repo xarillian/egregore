@@ -12,7 +12,6 @@ use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 use crate::spec_store::MemorySpecStore;
 use crate::world::TestResult;
 
-/// Saves a spec for `issue` and records that the daemon saw its hand-over waiting.
 fn submit(specs: &MemorySpecStore, repo: &RepoId, issue: u64, at: u64) -> Result<StoredSpec> {
     specs.save_spec(&NewStoredSpec {
         repo: repo.clone(),

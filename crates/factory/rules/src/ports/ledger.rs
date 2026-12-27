@@ -94,7 +94,7 @@ impl SnagKind {
     }
 }
 
-/// Input submitted by `egregore report`.
+/// Input submitted by `egregore snag`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnagInput {
     pub kind: SnagKind,

@@ -23,10 +23,10 @@ const JEV_FALLING_BACK: &str = "[classifier]\nbackend = \"jev\"\n[lint]\nfallbac
 const HARNESS_FALLING_BACK: &str =
     "[classifier]\nbackend = \"harness\"\ncommand = [\"{root}/harness\"]\nsamples = 1\n[lint]\nfallback = \"local\"\n";
 
-/// A git checkout of a project with one lint and an uncommitted change, plus a machine config whose default model is
-/// a fake `chorus-decide` running `decide`.
 static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// A git checkout of a project with one lint and an uncommitted change, plus a machine config whose default model is
+/// a fake `chorus-decide` running `decide`.
 struct Checkout {
     root: PathBuf,
 }

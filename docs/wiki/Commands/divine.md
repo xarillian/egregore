@@ -20,7 +20,7 @@ tags: [egregore/commands]
 | `egregore divine tag <thread-id> [<tag>...]` | The thread's author | Replaces the tags on a thread. Giving no tags clears them. The board's `approval` tag stays. |
 | `egregore divine verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Operator, aeon | Records a typed verdict on an attachment. It refuses `revise` on a `spec_draft`, because that verdict needs the edited spec, which the daemon interface takes. |
 | `egregore divine record --question <text> --answer <text> [--context <text>] [--parent-ref <ref>]` | Aeon, operator | Records an outcome settled in conversation as a resolved `note` thread. |
-| `egregore divine migrate [--from <path>] [--db <path>]` | Operator | Copies `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews` from older databases into the `divining` tables. |
+| `egregore divine migrate [--from <path>] [--db <path>]` | Operator | Copies `decisions` and `spec_reviews` from older databases into the `divining` tables. |
 | `egregore divine proposals list [--pending]`, `approve <id>`, `reject <id>` | Operator | Lists `RankWeights` proposals that the daemon learned from the operator's attention, and activates or rejects one. |
 
 ## Who may do what

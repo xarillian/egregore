@@ -183,7 +183,7 @@ pub(crate) struct Areas {
     pub(crate) log_row: u16,
     pub(crate) log_col: u16,
     pub(crate) log_width: u16,
-    /// How many columns the queue may use from column `from` on `row` before it reaches the bar.
+    /// Upper edge of the bar, as a value of `x + y` in milli-pixels.
     bar: i64,
     cell: Cell,
 }

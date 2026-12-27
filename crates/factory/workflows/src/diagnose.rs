@@ -181,7 +181,7 @@ fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
     DoctorFinding::pass("size-limit", detail)
 }
 
-/// Reports the `[pickup]` filter in force, failing when the section is missing, since `egregore run` then refuses the
+/// Reports the `[pickup]` filter in force, failing when the section is missing, since `egregore daemon run` then refuses the
 /// project.
 fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
     match &config.pickup {

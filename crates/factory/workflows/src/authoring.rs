@@ -16,7 +16,7 @@ use crate::lint::LintDeps;
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if title is empty or tracker creation fails.
+/// Returns [`Error::Validation`] if the title is empty, or the tracker's error if it cannot create the issue.
 pub fn create_issue(tracker: &dyn IssueTracker, draft: &IssueDraft) -> Result<IssueId> {
     if draft.title.trim().is_empty() {
         return Err(Error::Validation("issue title must not be empty".to_owned()));

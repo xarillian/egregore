@@ -57,7 +57,7 @@ pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> 
     }
 }
 
-/// Returns the GitHub or GitLab issue number a pull request closes, from a `Closes #N` keyword in `body` or else from
+/// Returns the GitHub, GitLab, or Forgejo issue number a pull request closes, from a `Closes #N` keyword in `body` or else from
 /// `head_ref`, such as `egregore/issue-N`.
 #[must_use]
 pub fn linked_issue_number(body: &str, head_ref: &str) -> Option<u64> {

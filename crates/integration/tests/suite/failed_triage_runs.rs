@@ -119,8 +119,6 @@ fn current<T: Clone>(slot: &Mutex<T>) -> T {
     }
 }
 
-/// Writes the `(created ...)` time in `line` as `<local time>` when it is a local time. The domain's line tests pin which
-/// time the line renders.
 /// Run whose jobs the fake forge fails to list.
 const UNREADABLE_RUN: u64 = 9;
 

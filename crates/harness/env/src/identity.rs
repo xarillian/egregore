@@ -19,7 +19,7 @@ pub type IdentityPreflight = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 /// Who a spawned terminal's tools act as.
 #[derive(Debug, Clone, Default)]
 pub enum AgentIdentityConfig {
-    /// Starts the harness exactly as given, for tests.
+    /// Starts the harness exactly as given.
     #[default]
     Untouched,
     /// The operator's own `gh`, `glab`, and `git` logins, with every secret variable removed from the terminal.
