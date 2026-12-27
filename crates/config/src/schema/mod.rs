@@ -5,7 +5,7 @@ mod effective;
 #[cfg(test)]
 mod tests;
 
-pub use effective::{Setting, Source, effective, pools};
+pub use effective::{Field, Setting, Source, effective, fields, pools};
 
 use std::fs;
 use std::path::{Path, PathBuf};

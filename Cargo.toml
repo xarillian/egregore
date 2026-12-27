@@ -13,6 +13,7 @@ members = [
     "oneironautics",
     "xtask",
 ]
+exclude = ["ui"]
 
 [workspace.package]
 # Egregore is not versioned: this stays at 0.1.0 and nobody bumps it. The commit tells builds apart.
