@@ -6,6 +6,8 @@ mod app_bundle;
 mod badge;
 mod bench;
 mod commands;
+mod config_panel;
+mod configs;
 mod control;
 mod core_bin;
 #[cfg(target_os = "linux")]
@@ -26,6 +28,7 @@ mod mirror_sync;
 mod mod_files;
 mod model;
 mod mods;
+mod panels;
 mod persist;
 mod place;
 mod process_cwd;

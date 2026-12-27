@@ -104,6 +104,7 @@ export class SidebarMenu {
         },
       })),
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
+      { label: "Config", icon: "settings", action: () => { close(); run("app.config"); } },
       { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
     ];
   }
@@ -126,6 +127,7 @@ export class SidebarMenu {
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      { label: "Config", icon: "settings", action: () => { closeOverlay(props().overlay); run("app.config", { space: id }); } },
       { ...command("Close", "x", "space.close"), separated: true },
     ];
   }

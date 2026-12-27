@@ -561,6 +561,11 @@ pub enum Request {
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
     Refresh,
+    /// The egregore config that applies to a folder, after a change to its files.
+    ConfigChanged {
+        folder: PathBuf,
+        files: crate::configs::Files,
+    },
     /// From `egregore-ui do` / `egregore-ui status` (control.rs); answer on `reply`.
     Control {
         cmd: Value,
@@ -820,6 +825,10 @@ pub fn publish_spaces(v: Value) -> bool {
 pub fn publish_agents(v: Value) -> bool {
     publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
 }
+pub fn config_changed() {
+    REVISIONS.with_borrow_mut(|r| *r.entry("resolvedConfig").or_default() += 1);
+}
+
 pub fn panes_scrolled() {
     REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
 }
@@ -985,6 +994,23 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
             });
         });
         to_host(&panes)
+    })
+}
+
+fn resolved_config(reads: &RefCell<LiveReads>, space: &str) -> HostValue {
+    REVISIONS.with_borrow(|r| {
+        for key in ["spaces", "resolvedConfig"] {
+            reads.borrow_mut().record(key, r);
+        }
+    });
+    let folder = SNAPSHOT.with_borrow(|snapshot| {
+        let space = snapshot.spaces.as_array().into_iter().flatten().find(|s| s["id"] == space);
+        let space = space.ok_or_else(|| format!("no space {space:?}"))?;
+        crate::configs::folder(space["machine"].as_str(), space["folder"].as_str().unwrap_or_default())
+    });
+    to_host(&match folder {
+        Ok(folder) => crate::configs::resolved(&folder),
+        Err(error) => crate::configs::unavailable(&error),
     })
 }
 
@@ -1600,6 +1626,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(HostValue::Null)
         })
         .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
+        .function("resolvedConfig", {
+            let reads = reads.clone();
+            move |a| Ok(resolved_config(&reads, a.string(0)?))
+        })
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))

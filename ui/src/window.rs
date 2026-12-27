@@ -4,6 +4,7 @@
 //! terminal is a mod. Commands (commands.rs) are the one way to change
 //! anything: keys, mods, menus and agents all run them.
 
+use crate::configs;
 use crate::hc::Core;
 mod corners;
 mod floats;
@@ -18,6 +19,7 @@ use crate::layout::{
 use crate::layout_sync;
 use crate::model::{self, Model, Tab};
 use crate::mods::{self, Found, Instance, Request};
+use crate::panels;
 use crate::settings;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
@@ -422,6 +424,8 @@ struct Copy {
     /// Its number for commands (`mods::prepare_load`); 0 if it never loaded.
     id: u64,
     root: Option<Entity<ShellRoot>>,
+    /// The view of a panel, which runs no mod.
+    panel: Option<AnyView>,
     _watch: Option<Watcher>,
     error: Option<String>,
 }
@@ -2175,8 +2179,31 @@ impl AppWindow {
         self.folders.get(name).filter(|folder| folder.has_view)
     }
 
+    fn shows(&self, name: &str) -> bool {
+        panels::exists(name) || self.view_mod(name).is_some()
+    }
+
+    /// Returns the space that a panel's `space` names, or this computer without one.
+    fn panel_subject(&self, props: &Value) -> panels::Subject {
+        let Some(id) = props.get("space").and_then(Value::as_str) else {
+            // No folder has an empty path, so only the machine config applies.
+            return panels::Subject { name: "this computer".into(), folder: Ok(PathBuf::new()) };
+        };
+        match self.model.space(id) {
+            Some(space) => panels::Subject {
+                name: self.model.space_name(space, &home()),
+                folder: configs::folder(space.machine.as_deref(), &space.folder),
+            },
+            None => panels::Subject { name: id.to_owned(), folder: Err(format!("no space {id:?}")) },
+        }
+    }
+
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
-        let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
+        let mut copy = Copy { inst, id: 0, root: None, panel: None, _watch: None, error: None };
+        copy.panel = panels::open(&copy.inst.name, || self.panel_subject(&copy.inst.props), window, cx);
+        if copy.panel.is_some() {
+            return copy;
+        }
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(format!("no mod folder ~/.config/egregore-ui/mods/{}", copy.inst.name));
             return copy;
@@ -2348,6 +2375,7 @@ impl AppWindow {
                 })
             })
             .collect();
+        configs::retain(|folder| m.spaces.iter().any(|s| std::path::Path::new(&s.folder) == folder));
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
@@ -3260,6 +3288,9 @@ impl AppWindow {
             self.model.add_space_unshown(&space, name.trim(), &folder, tab)
         }
         if let Some(p) = self.model.space_mut(&space) {
+            if machine.is_none() {
+                p.kind = configs::kind(std::path::Path::new(&folder));
+            }
             p.machine = machine;
         }
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
@@ -3342,7 +3373,7 @@ impl AppWindow {
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
         }
-        if self.view_mod(&m).is_none() {
+        if !self.shows(&m) {
             return Err(format!("no mod {m:?} in mods/"));
         }
         let machine = self.machine_of(&space);
@@ -3398,7 +3429,7 @@ impl AppWindow {
         if self.model.tab_of(&target).is_none() {
             return Err(format!("no pane {target:?}"));
         }
-        if self.view_mod(&name).is_none() {
+        if !self.shows(&name) {
             return Err(format!("no mod {name:?} in mods/"));
         }
         let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
@@ -4623,6 +4654,16 @@ impl AppWindow {
                 }
                 return;
             }
+            "app.config" => {
+                if self.overlays.iter().any(|o| o.id == "config") {
+                    self.close_overlay("config", window, cx);
+                } else {
+                    let spec = json!({ "mod": panels::CONFIG, "kind": "popup", "width": 460, "height": 0.7,
+                        "props": { "space": Self::owned(a, "space") } });
+                    self.open_overlay("config".into(), spec, window, cx);
+                }
+                return;
+            }
             "app.help" => {
                 if self.overlays.iter().any(|o| o.id == "help") {
                     self.close_overlay("help", window, cx);
@@ -5106,6 +5147,12 @@ impl AppWindow {
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("egregore")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
+            Request::ConfigChanged { folder, files } => {
+                if configs::store(&folder, files) {
+                    mods::config_changed();
+                    self.refresh_snapshot_mods(cx);
+                }
+            }
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
             }
@@ -5434,7 +5481,7 @@ impl AppWindow {
         let retry: Vec<String> = self
             .copies
             .iter()
-            .filter(|(_, c)| c.root.is_none() && (edited.contains(&c.inst.name) || added))
+            .filter(|(_, c)| c.error.is_some() && (edited.contains(&c.inst.name) || added))
             .map(|(s, _)| s.clone())
             .collect();
         for slot in &retry {
@@ -5955,8 +6002,10 @@ impl AppWindow {
         // A mod that is a pane in a tab: a click makes it the focused pane, and the
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
-        match self.copies.get(slot) {
-            Some(Copy { root: Some(root), inst, .. }) => div()
+        let copy = self.copies.get(slot);
+        let view = copy.and_then(|copy| copy.panel.clone().or_else(|| copy.root.clone().map(AnyView::from)));
+        match (view, copy) {
+            (Some(view), Some(Copy { inst, .. })) => div()
                 .size_full()
                 .key_context(key_context("Mod", "mod", &inst.name))
                 .when(in_pane, |d| {
@@ -5983,15 +6032,9 @@ impl AppWindow {
                 // Not cached here: ShellRoot caches the mod's view itself and draws its
                 // spinners over it, waking only itself (GPUI rebuilds all under a cached
                 // view that changed, so a spinner step would rebuild the mod).
-                .map(|d| {
-                    if in_overlay {
-                        d.h_auto().min_h_0().flex().flex_col().child(root.clone())
-                    } else {
-                        d.child(root.clone())
-                    }
-                })
+                .map(|d| if in_overlay { d.h_auto().min_h_0().flex().flex_col().child(view) } else { d.child(view) })
                 .into_any_element(),
-            Some(Copy { error, inst, .. }) => div()
+            (None, Some(Copy { error, inst, .. })) => div()
                 .id(SharedString::from(format!("err-{slot}")))
                 .size_full()
                 .p_2()
@@ -6004,7 +6047,7 @@ impl AppWindow {
                     error.as_deref().unwrap_or("?")
                 ))
                 .into_any_element(),
-            None => div().into_any_element(),
+            (_, None) => div().into_any_element(),
         }
     }
 
@@ -10688,6 +10731,7 @@ export default class Probe extends View {
 
     include!("window/drag_tests.rs");
     include!("window/interface_tests.rs");
+    include!("window/config_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one

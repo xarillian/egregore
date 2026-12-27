@@ -27,6 +27,25 @@ pub struct Tab {
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
+/// What a space is for. egregore's name for it stays in the shared document, where Herdr keeps it unread.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpaceKind {
+    #[default]
+    Plain,
+    /// Made in a folder of a project that egregore works on.
+    EgregoreProject,
+    /// A newer build's kind, written back as it was.
+    #[serde(untagged)]
+    Other(serde_json::Value),
+}
+
+impl SpaceKind {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::Plain
+    }
+}
+
 /// A place to work, plus the folder its new terminals start in.
 #[derive(Clone, Debug)]
 pub struct Space {
@@ -37,6 +56,7 @@ pub struct Space {
     pub folder: String,
     /// The machine its terminals run on (`hc machine ls`); None: this one.
     pub machine: Option<String>,
+    pub kind: SpaceKind,
     pub tabs: Vec<Tab>,
     /// The selected tab.
     pub active: Option<String>,
@@ -317,6 +337,7 @@ impl Model {
             name: name.to_owned(),
             folder: folder.to_owned(),
             machine: None,
+            kind: SpaceKind::Plain,
             tabs: vec![ctx],
             active,
             rest: Default::default(),
@@ -723,6 +744,7 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
         "named": !p.name.is_empty(),
         "folder": p.folder,
         "machine": p.machine,
+        "kind": p.kind,
         "branch": branch,
         "active": m.active.as_deref() == Some(&p.id),
         "status": m.rollup(&all),
