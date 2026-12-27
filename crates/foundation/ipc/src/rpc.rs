@@ -1,6 +1,7 @@
 //! Two-party Cap'n Proto RPC wiring over Tokio streams, UDS listeners, and in-process duplex pairs.
 
 use std::path::Path;
+use std::time::Duration;
 
 use capnp::capability::{Client, FromClientHook};
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
@@ -51,6 +52,9 @@ where
     RpcSystem::new(Box::new(network), bootstrap)
 }
 
+/// Wait after a failed accept, so a listener that keeps failing does not spin.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
 /// Handle to a Unix domain socket RPC accept loop running on the current `LocalSet`.
 #[derive(Debug)]
 pub struct UdsServerHandle {
@@ -80,10 +84,14 @@ where
             tokio::select! {
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept_verified() => {
-                    if let Ok((stream, peer)) = accepted {
-                        let bootstrap = make_bootstrap(peer);
-                        let rpc_system = serve_stream(stream, bootstrap);
-                        let _conn = tokio::task::spawn_local(rpc_system);
+                    match accepted {
+                        Ok((stream, peer)) => {
+                            let bootstrap = make_bootstrap(peer);
+                            let rpc_system = serve_stream(stream, bootstrap);
+                            let _conn = tokio::task::spawn_local(rpc_system);
+                        }
+                        // Without file descriptors, accept fails at once and the connection stays queued.
+                        Err(_) => tokio::time::sleep(ACCEPT_RETRY_DELAY).await,
                     }
                 }
             }
