@@ -136,14 +136,32 @@ impl Reconciler for StallWatch {
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
         let mut slots = Slots::from_world(world);
-        world
+        let mut intents: Vec<Intent> = world
             .active_terminals()
             .flat_map(|terminal| {
                 let pause = UsageLimitPause::paused(world, terminal).map(Intent::record_usage_limit);
                 pause.into_iter().chain(intervene(world, &mut slots, terminal))
             })
-            .collect()
+            .collect();
+        intents.extend(stalled_releases(world));
+        intents
     }
+}
+
+/// Releases each issue that a stopped agent left claimed, unless another agent works on it by now.
+fn stalled_releases(world: &WorldView<'_>) -> Vec<Intent> {
+    let agents: Vec<LabelledAgent> = world.active_terminals().filter_map(LabelledAgent::read).collect();
+    let unattended = |repo: &RepoId, issue: &IssueId| {
+        let work = Work::Issue(issue.to_string());
+        !agents.iter().any(|agent| agent.repo == *repo && agent.work == work)
+    };
+    world
+        .ledger
+        .stalled_claims
+        .iter()
+        .filter(|((repo, issue), _)| unattended(repo, issue))
+        .map(|((repo, issue), claims)| Intent::release_stalled_issue(repo.clone(), issue.clone(), *claims))
+        .collect()
 }
 
 fn intervene(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo) -> Option<Intent> {

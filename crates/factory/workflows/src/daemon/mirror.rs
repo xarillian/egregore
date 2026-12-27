@@ -607,6 +607,7 @@ fn load_ledger_snapshot(
         ci_repair_attempts: pull_requests.ci_repair_attempts,
         claim_episodes: issues.claim_episodes,
         unclaimed_launches: issues.unclaimed_launches,
+        stalled_claims: issues.stalled_claims,
         awaiting_handover: issues.spec_stage.awaiting_handover,
         handled_comments: handled_comments(deps, snapshot)?,
         returns: pull_requests.returns,
@@ -744,6 +745,7 @@ impl PullRequestLedger {
 struct IssueLedger {
     claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     unclaimed_launches: BTreeSet<(RepoId, IssueId)>,
+    stalled_claims: BTreeMap<(RepoId, IssueId), u64>,
     spec_stage: SpecStage,
 }
 
@@ -751,6 +753,7 @@ impl IssueLedger {
     fn load(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<Self> {
         let mut claim_episodes = BTreeMap::new();
         let mut unclaimed_launches = BTreeSet::new();
+        let mut stalled_claims = BTreeMap::new();
         let mut spec_stage = SpecStage::default();
         for project in &snapshot.projects {
             let Some(issues) = project.issues.as_ref() else {
@@ -769,14 +772,27 @@ impl IssueLedger {
                 }
                 claim_episodes.insert(work, count);
             }
-            if project.spec_enabled {
-                for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
+            for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
+                if let Some(claims) = stalled_claim(deps, &project.repo, &issue.issue_id)? {
+                    stalled_claims.insert((project.repo.clone(), issue.issue_id.clone()), claims);
+                }
+                if project.spec_enabled {
                     spec_stage.record(deps, &project.repo, &issue.issue_id)?;
                 }
             }
         }
-        Ok(Self { claim_episodes, unclaimed_launches, spec_stage })
+        Ok(Self { claim_episodes, unclaimed_launches, stalled_claims, spec_stage })
     }
+}
+
+/// Returns how many claims `issue_id` has when the tracker refused to release the latest from its stopped agent.
+fn stalled_claim(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Result<Option<u64>> {
+    let subject = issue_subject(repo, issue_id);
+    let claims =
+        deps.check(Some(repo), "count claim effects", deps.ledger.count_effects(EffectKind::Claim, &subject))?;
+    let refusal = episode_key(EffectKind::StalledClaim, repo, issue_id, claims);
+    let refused = deps.check(Some(repo), "read stalled claims", deps.ledger.is_effect_applied(&refusal))?;
+    Ok(refused.then_some(claims))
 }
 
 /// Where the specs of claimed issues stand, in the projects that run the spec stage.
@@ -995,12 +1011,15 @@ pub(super) fn commit_mirror_state(
         };
         let prev = previous.get(&project.repo);
         let max_closed_at = closed_prs.iter().map(|pr| pr.closed_at_epoch_secs).max();
-        let closed_prs_cursor = Some(match (prev.and_then(|s| s.closed_prs_cursor), max_closed_at) {
-            (Some(_), Some(ts)) => ts.saturating_add(1),
-            (Some(cursor), None) => cursor.max(snapshot.now_epoch_secs),
+        let previous_cursor = prev.and_then(|state| state.closed_prs_cursor);
+        let closed_prs_cursor = match (&project.issues, previous_cursor, max_closed_at) {
+            // List the closes again once the issues they return can be read.
+            (Observed::Failed(_) | Observed::Skipped, cursor, _) => cursor,
+            (Observed::Fresh(_), Some(_), Some(ts)) => Some(ts.saturating_add(1)),
+            (Observed::Fresh(_), Some(cursor), None) => Some(cursor.max(snapshot.now_epoch_secs)),
             // The first pass left out closes it did not need, so a cursor at an old one would list them next time.
-            (None, _) => snapshot.now_epoch_secs,
-        });
+            (Observed::Fresh(_), None, _) => Some(snapshot.now_epoch_secs),
+        };
         let comments_cursor = next_comments_cursor(view, project, prev);
         let observed_prs =
             open_prs.iter().map(|pr| ObservedPr { number: pr.number, head_ref: pr.head_ref.clone() }).collect();

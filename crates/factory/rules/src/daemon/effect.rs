@@ -61,7 +61,9 @@ pub enum EffectKind {
     SpecReturn,
     /// A stacked pull request's agent heard how the pull request underneath ended.
     Stack,
-    /// The daemon stopped a stalled agent.
+    /// The tracker refused to release the issue of a stopped agent, which a later pass releases.
+    StalledClaim,
+    /// The daemon stopped a stalled agent, or released the issue its stop left claimed.
     Stop,
     /// The daemon dispatched review triage for one pull request head.
     TriageDispatch,
@@ -427,6 +429,10 @@ pub enum Effect {
     },
     /// Stops a stalled agent's terminal and releases its issue, if it has one.
     StopAgent(Box<StallReport>),
+    /// Releases an issue still claimed after its stalled agent was stopped.
+    ReleaseStalledIssue {
+        issue_id: IssueId,
+    },
     /// Cools an agent's harness down until its usage limit resets, and logs the pause.
     RecordUsageLimit(Box<UsageLimitPause>),
 }
@@ -492,6 +498,13 @@ impl Intent {
             key: Some(key),
             effect: Effect::StopAgent(Box::new(report)),
         }
+    }
+
+    /// Constructs the intent releasing an issue whose stopped agent left it claimed, once per claim episode.
+    #[must_use]
+    pub fn release_stalled_issue(repo: RepoId, issue_id: IssueId, claims: u64) -> Self {
+        let key = episode_key(EffectKind::Stop, &repo, &issue_id, claims);
+        Self { repo, key: Some(key), effect: Effect::ReleaseStalledIssue { issue_id } }
     }
 
     /// Constructs the intent recording an agent paused at its harness's usage limit, once per pause.

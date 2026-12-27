@@ -214,25 +214,36 @@ impl Project {
 
     /// Merges every open pull request.
     pub(crate) fn merge_all(&self, at: u64) {
+        self.end_all(at, PullRequestEnding::Merged);
+    }
+
+    /// Closes every open pull request without merging it.
+    pub(crate) fn close_all(&self, at: u64) {
+        self.end_all(at, PullRequestEnding::Closed);
+    }
+
+    fn end_all(&self, at: u64, ending: PullRequestEnding) {
         let open = std::mem::take(&mut *lock(&self.forge.open));
-        let merged = open.into_iter().map(|pr| ClosedPullRequest {
+        let ended = open.into_iter().map(|pr| ClosedPullRequest {
             number: pr.number,
             head_ref: pr.head_ref,
             base_ref: pr.base_ref,
             labels: pr.labels,
-            merged: true,
+            merged: ending == PullRequestEnding::Merged,
             closed_at_epoch_secs: at,
             body: pr.body,
         });
-        lock(&self.forge.closed).extend(merged);
+        lock(&self.forge.closed).extend(ended);
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
-    /// The error every claim answers with, while set.
+    /// The error every claim and release answers with, while set.
     refusal: Mutex<Option<String>>,
+    /// The error every issue listing answers with, while set.
+    unlisted: Mutex<Option<String>>,
 }
 
 impl Tracker {
@@ -244,6 +255,18 @@ impl Tracker {
 
     pub(crate) fn refuse_claims(&self, error: Option<&str>) {
         *lock(&self.refusal) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn refuse_listings(&self, error: Option<&str>) {
+        *lock(&self.unlisted) = error.map(str::to_owned);
+    }
+
+    /// Moves the issue to `stage` unless the tracker refuses claims.
+    fn move_claim(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        match &*lock(&self.refusal) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => self.set_stage(id, stage),
+        }
     }
 
     pub(crate) fn stage(&self, number: u64) -> Option<Stage> {
@@ -272,7 +295,10 @@ impl IssueTracker for Tracker {
         })
     }
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-        Ok(lock(&self.issues).clone())
+        match &*lock(&self.unlisted) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => Ok(lock(&self.issues).clone()),
+        }
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         Ok(Vec::new())
@@ -281,16 +307,13 @@ impl IssueTracker for Tracker {
         unused()
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
-        match &*lock(&self.refusal) {
-            Some(error) => Err(Error::Tracker(error.clone())),
-            None => self.set_stage(id, Stage::InProgress),
-        }
+        self.move_claim(id, Stage::InProgress)
     }
     fn mark_ready(&self, _: &IssueId, _: Option<&str>) -> Result<()> {
         unused()
     }
-    fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused()
+    fn drop_claim(&self, id: &IssueId, _: &str) -> Result<()> {
+        self.move_claim(id, Stage::Triage).map(drop)
     }
     fn mark_not_ready(&self, _: &IssueId, _: SentBackBy, _: &[String], _: TriageOnFail) -> Result<()> {
         unused()

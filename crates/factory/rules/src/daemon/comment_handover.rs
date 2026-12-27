@@ -562,6 +562,7 @@ mod tests {
             | Effect::RecordUsageLimit(_)
             | Effect::HoldMessage(_)
             | Effect::LaunchWaiting { .. }
+            | Effect::ReleaseStalledIssue { .. }
             | Effect::StopAgent(_) => None,
         }
     }

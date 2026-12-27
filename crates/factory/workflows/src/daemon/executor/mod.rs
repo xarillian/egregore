@@ -52,7 +52,8 @@ enum Applied {
 type Scope = (&'static str, RepoId);
 
 impl Executor<'_> {
-    /// Runs `reconcilers` in order and returns both the in-pass overlay and every repository that saw an error.
+    /// Runs `reconcilers` in order and returns both the in-pass overlay and every repository whose work is unfinished:
+    /// each that saw an error, or all of them when a pause cut the pass short.
     pub(super) fn run(
         &self,
         reconcilers: &[&dyn Reconciler],
@@ -64,7 +65,7 @@ impl Executor<'_> {
     ) -> Result<(PassOverlay, BTreeSet<RepoId>)> {
         let mut skipped_scopes = BTreeSet::new();
 
-        'reconcilers: for reconciler in reconcilers {
+        for reconciler in reconcilers {
             let mut replans_left = self.config.harnesses.len();
             loop {
                 let view = WorldView { config: self.config, snapshot, diff, ledger, overlay: &overlay };
@@ -82,7 +83,10 @@ impl Executor<'_> {
                     Round::Replan => replans_left -= 1,
                     // Each issue sent back leaves the forecast and counts toward the triage cap, so this ends.
                     Round::SlotFreed => {}
-                    Round::Paused => break 'reconcilers,
+                    Round::Paused => {
+                        let every_repo = snapshot.projects.iter().map(|project| project.repo.clone()).collect();
+                        return Ok((overlay, every_repo));
+                    }
                 }
             }
         }
@@ -161,6 +165,7 @@ impl Executor<'_> {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
             Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
+            Effect::ReleaseStalledIssue { issue_id } => self.release_stalled_issue(&intent.repo, issue_id)?,
             Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
             Effect::DispatchTriage { pr_number, head_sha } => {

@@ -19,7 +19,7 @@ Every message to an agent, from verdict handover, board mail, stall nudges to re
    - **Reclaim:** when a pull request whose close returned its issue reopens while the issue is still at the stage the return set and unclaimed, issue return moves the issue back to In progress, and dispatch launches no agent on the issue in that pass.
    - **Review:** on GitHub, when an open pull request closes an issue that is In progress, issue return moves the issue to In review. It skips an issue the same pass returned or reclaimed, so a reclaimed issue reaches In review on the next pass.
 
-   Each return and reclaim happens once per close or reopen, across daemon restarts too.
+   Each return and reclaim happens once per close or reopen, across daemon restarts too. A pass that could not list the issues, or that a pause cut short, leaves the closed pull requests for the next pass.
 8. Merge queue merges the oldest passing pull request built on the default branch tip, or brings the tip into the oldest factory pull request behind it, and tells the agent once the updated head shows. See [[Merge queue|Merging, branch updates, and conflicts]].
 9. CI repair resumes agents on open pull requests whose CI failure has settled. See [[CI repair|Closed-loop CI repair]].
 10. Conflict hand-over gives each factory pull request that conflicts with the default branch to its agent. See [[Merge queue|Merging, branch updates, and conflicts]].

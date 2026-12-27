@@ -1,9 +1,10 @@
 //! What one pass launches, records, and tells the agents.
 
 use egregore_factory_rules::ports::{
-    AnswerFrom, AskedQuestion, CiFailure, HeadCi, Letter, OpenRequest, RequestKind, Stage,
+    AnswerFrom, AskedQuestion, CiFailure, DaemonPollingState, HeadCi, IssueId, LedgerStore as _, Letter, OpenRequest,
+    RequestKind, Stage,
 };
-use egregore_factory_workflows::daemon::PassContext;
+use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
 
 use crate::world::{Factory, TestResult};
@@ -299,6 +300,71 @@ fn an_agent_stuck_on_one_status_is_nudged_once_and_stopped_a_window_later() -> T
     assert!(repeated.is_empty(), "{repeated:?}");
     assert_eq!(still_open, Some(agent.clone()));
     assert!(stopped.iter().any(|change| change.starts_with(&format!("#42/{agent} outcome"))), "{stopped:?}");
+    Ok(())
+}
+
+#[test]
+fn an_issue_the_tracker_kept_claimed_when_its_agent_was_stopped_is_released_on_a_later_pass() -> TestResult {
+    // Setup
+    let (factory, _) = implementing("")?;
+    factory.pass(1_060)?;
+    factory.pass(1_060 + 31 * 60)?;
+    factory.app.tracker.refuse_claims(Some("HTTP 502"));
+
+    // Execute
+    let stopped = factory.pass(1_060 + 62 * 60)?;
+    let after_refusal = factory.app.tracker.stage(42);
+    factory.app.tracker.refuse_claims(None);
+    factory.pass(1_060 + 63 * 60)?;
+    let released = factory.app.tracker.stage(42);
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::InProgress);
+    factory.pass(1_060 + 64 * 60)?;
+
+    // Assert
+    assert_eq!(stopped.stopped.len(), 1);
+    assert_eq!(after_refusal, Some(Stage::InProgress));
+    assert_eq!(released, Some(Stage::Triage));
+    assert_eq!(factory.app.tracker.stage(42), Some(Stage::InProgress), "an issue claimed by hand stays claimed");
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_closed_while_the_issues_could_not_be_listed_returns_its_issue_later() -> TestResult {
+    // Setup
+    let (factory, _) = implementing("")?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_060)?;
+    factory.app.close_all(1_100);
+    factory.app.tracker.refuse_listings(Some("HTTP 502"));
+    let best_effort = PassContext { policy: ReadPolicy::BestEffort, ..PassContext::default() };
+
+    // Execute
+    factory.pass_with(1_120, &best_effort)?;
+    factory.app.tracker.refuse_listings(None);
+    let listed = factory.pass(1_180)?;
+
+    // Assert
+    assert_eq!(listed.moved_issues, [(factory.app.repo.clone(), IssueId::GitLab(42))]);
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_closed_before_a_paused_pass_returns_its_issue_once_the_daemon_resumes() -> TestResult {
+    // Setup
+    let (factory, _) = implementing("")?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_060)?;
+    factory.app.close_all(1_100);
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_110)?;
+
+    // Execute
+    let paused = factory.pass(1_120)?;
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_130)?;
+    let resumed = factory.pass(1_180)?;
+
+    // Assert
+    assert_eq!(paused.moved_issues, []);
+    assert_eq!(resumed.moved_issues, [(factory.app.repo.clone(), IssueId::GitLab(42))]);
     Ok(())
 }
 

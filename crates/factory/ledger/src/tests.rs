@@ -328,6 +328,7 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::SpecReviewRequest, "spec-review-request"),
         (EffectKind::SpecReturn, "spec-return"),
         (EffectKind::Stack, "stack"),
+        (EffectKind::StalledClaim, "stalled-claim"),
         (EffectKind::Stop, "stop"),
         (EffectKind::TriageDispatch, "triage-dispatch"),
         (EffectKind::TriageRun, "triage-run"),

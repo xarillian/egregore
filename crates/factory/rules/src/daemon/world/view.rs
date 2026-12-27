@@ -46,6 +46,8 @@ pub struct LedgerSnapshot {
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     /// Offered issues whose agent launched in the current claim episode while the claim itself is not recorded.
     pub unclaimed_launches: BTreeSet<(RepoId, IssueId)>,
+    /// Claims recorded on each issue still claimed after the tracker refused its release from a stopped agent.
+    pub stalled_claims: BTreeMap<(RepoId, IssueId), u64>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), SubmittedSpec>,
     /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim

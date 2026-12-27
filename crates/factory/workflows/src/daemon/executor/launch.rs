@@ -21,6 +21,7 @@ use egregore_factory_rules::ports::{
 };
 
 use super::{Applied, Executor, Failure, Outcome, PassSummary, ProjectHandle, attempt};
+use crate::claim::stalled_claim_key;
 use crate::prompts::{
     KickoffContext, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
     assemble_kickoff_prompt, assemble_spec_prompt,
@@ -370,13 +371,28 @@ impl Executor<'_> {
         attempt("stop stalled agent", self.deps.launcher.kill_and_remove(terminal))?;
         self.end_run(terminal, "stalled")?;
         overlay.close_terminals(std::slice::from_ref(terminal));
+        self.log(&DaemonEvent::AgentStopped { report })?;
+        summary.stopped.push(terminal.clone());
         if let Some(issue) = report.observation.claimed_issue() {
             // Sign the report so comment handover takes it for the stopped agent's own comment, not work for a new one.
             let signed = format!("{}\n\n{}", report.issue_comment(), AgentMarker::for_issue(issue));
-            attempt("release stalled issue", project.tracker.drop_claim(issue, &signed))?;
+            if let Err(refused) = attempt("release stalled issue", project.tracker.drop_claim(issue, &signed)) {
+                let key = attempt("count claim effects", stalled_claim_key(self.deps.ledger, repo, issue))?;
+                attempt("record stalled claim", self.deps.ledger.record_effect(&key, self.now_epoch_secs))?;
+                return Err(refused);
+            }
         }
-        self.log(&DaemonEvent::AgentStopped { report })?;
-        summary.stopped.push(terminal.clone());
+        Ok(Applied::Done)
+    }
+
+    /// Releases the issue of an agent stopped in an earlier pass.
+    pub(super) fn release_stalled_issue(&self, repo: &RepoId, issue: &IssueId) -> Outcome<Applied> {
+        let note = format!(
+            "Egregore stopped the agent on this issue because it stalled. The issue is no longer claimed. It goes back \
+             to an agent once the maintainer marks it ready again.\n\n{}",
+            AgentMarker::for_issue(issue)
+        );
+        attempt("release stalled issue", self.project(repo)?.tracker.drop_claim(issue, &note))?;
         Ok(Applied::Done)
     }
 
