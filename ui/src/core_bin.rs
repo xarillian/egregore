@@ -509,8 +509,12 @@ mod tests {
     fn only_a_binary_that_says_hc_counts() {
         // Runtime writes can leave a writer fd in a parallel fork, causing ETXTBSY.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core-bin");
-        assert_eq!(version(&dir.join("hc")), None);
         let real = dir.join("herdr-core");
+        for program in [dir.join("hc"), real.clone()] {
+            // `cargo-mutants` clones files on btrfs, and a clone is not executable.
+            std::fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(version(&dir.join("hc")), None);
         assert_eq!(version(&real).as_deref(), Some("hc 0.1.1"));
         assert_eq!(find(Some(real.to_str().unwrap())), Ok(Some(real)));
     }
