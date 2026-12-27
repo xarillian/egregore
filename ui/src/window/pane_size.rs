@@ -183,12 +183,49 @@ fn pane_size(
 
 #[cfg(test)]
 mod tests {
-    use super::{TabFrame, pane_size};
+    use super::{TabFrame, block_bounds, pane_size};
     use crate::layout::{Axis, Content, Line, Node, PaneFrame};
     use crate::model::Tab;
-    use gpui::px;
+    use gpui::{Bounds, point, px};
     use serde_json::json;
     use std::collections::HashSet;
+
+    #[test]
+    fn blocks_share_the_room_left_by_fixed_siblings_gaps_borders_and_headers() {
+        // Setup
+        let block = |id: &str, fields: serde_json::Value| {
+            let mut node = json!({ "id": id, "type": "block", "content": { "mod": "viewer" } });
+            node.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            node
+        };
+        let tree: Node = serde_json::from_value(json!({
+            "id": "row", "type": "row", "gap": 8, "divider": { "width": 2, "color": "border" },
+            "children": [
+                block("fixed", json!({ "size": { "px": 100 } })),
+                block("skipped", json!({ "hidden": true })),
+                block("held", json!({ "min": 200 })),
+                { "id": "stack", "type": "stack", "size": { "weight": 3 }, "active": "tabbed", "padding": 5,
+                  "border": { "width": 1, "color": "border" }, "header": { "height": 20, "content": { "mod": "tabs" } },
+                  "children": [block("tabbed", json!({}))] }
+            ]
+        }))
+        .unwrap();
+        let area = Bounds::new(point(px(10.), px(20.)), gpui::size(px(600.), px(300.)));
+        let bounds = |id: &str| {
+            let b = block_bounds(&tree, area, id, None, &HashSet::new(), 1.)?;
+            Some([b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from))
+        };
+
+        // Execute, assert
+        assert_eq!(bounds("fixed"), Some([10., 20., 100., 300.]));
+        assert_eq!(bounds("held"), Some([120., 20., 200., 300.]), "its minimum is more than its share of 120");
+        assert_eq!(
+            bounds("tabbed"),
+            Some([336., 46., 268., 268.]),
+            "280 px, less a border and padding, below the header"
+        );
+        assert_eq!(bounds("skipped"), None);
+    }
 
     #[test]
     fn a_single_pane_uses_the_resting_border_and_keeps_its_header() {
