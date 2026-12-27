@@ -28,14 +28,18 @@ impl ReviewConfig {
 fn upgrade_review_pass(pass: &str) -> String {
     let tokens: Vec<&str> = pass.split_whitespace().collect();
     match tokens.as_slice() {
-        [cmd] if *cmd == "/code-review" => "/code-review xhigh".to_owned(),
-        [cmd, level] if *cmd == "/code-review" || is_review_level(level) => format!("{cmd} xhigh"),
+        ["/code-review", level, rest @ ..] if is_review_level(level) => at_xhigh(rest),
+        ["/code-review", rest @ ..] => at_xhigh(rest),
         _ => pass.to_owned(),
     }
 }
 
+fn at_xhigh(arguments: &[&str]) -> String {
+    [&["/code-review", "xhigh"], arguments].concat().join(" ")
+}
+
 fn is_review_level(token: &str) -> bool {
-    matches!(token.to_ascii_lowercase().as_str(), "low" | "medium" | "high" | "xhigh" | "max")
+    matches!(token.to_ascii_lowercase().as_str(), "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
 }
 
 /// Returns the passes `[review] passes` defaults to.
@@ -67,5 +71,21 @@ mod tests {
         assert_eq!(ordinary, ["/simplify", "/code-review medium"]);
         assert_eq!(by_priority, ["/simplify", "/code-review xhigh"]);
         assert_eq!(by_label, ["/simplify", "/code-review xhigh"]);
+    }
+
+    #[test]
+    fn an_upgrade_keeps_the_flags_of_code_review_and_leaves_other_commands_alone() {
+        // Setup
+        let passes = ["/code-review --fix", "/code-review medium --fix", "/code-review", "/audit high"];
+        let review = ReviewConfig { passes: passes.map(str::to_owned).to_vec(), ..ReviewConfig::default() };
+
+        // Execute
+        let upgraded = review.effective_passes(Priority::P0, &[]);
+
+        // Assert
+        assert_eq!(
+            upgraded,
+            ["/code-review xhigh --fix", "/code-review xhigh --fix", "/code-review xhigh", "/audit high"]
+        );
     }
 }
