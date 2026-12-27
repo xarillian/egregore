@@ -1,7 +1,7 @@
 //! A specialized 2D grid implementation optimized for use in a terminal.
 
 use std::cmp::{max, min};
-use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
+use std::ops::{Bound, Index, IndexMut, Range, RangeBounds};
 
 use crate::index::{Column, Line, Point};
 use crate::term::cell::{Flags, ResetDiscriminant};
@@ -295,16 +295,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
-        // Determine how many lines to scroll up by.
-        let end = Point::new(Line(self.lines as i32 - 1), Column(self.columns()));
-        let mut iter = self.iter_from(end);
-        while let Some(cell) = iter.prev() {
-            if !cell.is_empty() || cell.point.line < 0 {
-                break;
-            }
-        }
-        debug_assert!(iter.point.line >= -1);
-        let positions = (iter.point.line.0 + 1) as usize;
+        // Scroll up the lines down to the last one with content.
+        let positions =
+            (0..self.lines).rev().find(|&line| !self.raw[Line::from(line)].is_clear()).map_or(0, |line| line + 1);
         let region = Line(0)..Line(self.lines as i32);
 
         // Clear the viewport.
@@ -370,13 +363,6 @@ impl<T> Grid<T> {
 
         // Reset display offset.
         self.display_offset = 0;
-    }
-
-    /// Iterate over all cells in the grid starting at a specific point.
-    #[inline]
-    pub fn iter_from(&self, point: Point) -> GridIterator<'_, T> {
-        let end = Point::new(self.bottommost_line(), self.last_column());
-        GridIterator { grid: self, point, end }
     }
 
     pub fn dropped_lines(&self) -> u64 {
@@ -506,98 +492,5 @@ impl Dimensions for (usize, usize) {
 
     fn columns(&self) -> usize {
         self.1
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Indexed<T> {
-    pub point: Point,
-    pub cell: T,
-}
-
-impl<T> Deref for Indexed<T> {
-    type Target = T;
-
-    #[inline]
-    fn deref(&self) -> &T {
-        &self.cell
-    }
-}
-
-/// Grid cell iterator.
-pub struct GridIterator<'a, T> {
-    /// Immutable grid reference.
-    grid: &'a Grid<T>,
-
-    /// Current position of the iterator within the grid.
-    point: Point,
-
-    /// Last cell included in the iterator.
-    end: Point,
-}
-
-impl<'a, T> Iterator for GridIterator<'a, T> {
-    type Item = Indexed<&'a T>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        // Stop once we've reached the end of the grid.
-        if self.point >= self.end {
-            return None;
-        }
-
-        match self.point {
-            Point { column, .. } if column >= self.grid.last_column() => {
-                self.point.column = Column(0);
-                self.point.line += 1;
-            }
-            _ => self.point.column += Column(1),
-        }
-
-        Some(Indexed { cell: &self.grid[self.point], point: self.point })
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        if self.point >= self.end {
-            return (0, Some(0));
-        }
-
-        let size = if self.point.line == self.end.line {
-            (self.end.column - self.point.column).0
-        } else {
-            let cols_on_first_line = self.grid.columns.saturating_sub(self.point.column.0 + 1);
-            let middle_lines = (self.end.line - self.point.line).0 as usize - 1;
-            let cols_on_last_line = self.end.column + 1;
-
-            cols_on_first_line + middle_lines * self.grid.columns + cols_on_last_line.0
-        };
-
-        (size, Some(size))
-    }
-}
-
-/// Bidirectional iterator.
-pub trait BidirectionalIterator: Iterator {
-    fn prev(&mut self) -> Option<Self::Item>;
-}
-
-impl<T> BidirectionalIterator for GridIterator<'_, T> {
-    fn prev(&mut self) -> Option<Self::Item> {
-        let topmost_line = self.grid.topmost_line();
-        let last_column = self.grid.last_column();
-
-        // Stop once we've reached the end of the grid.
-        if self.point <= Point::new(topmost_line, Column(0)) {
-            return None;
-        }
-
-        match self.point {
-            Point { column: Column(0), .. } => {
-                self.point.column = last_column;
-                self.point.line -= 1;
-            }
-            _ => self.point.column -= Column(1),
-        }
-
-        Some(Indexed { cell: &self.grid[self.point], point: self.point })
     }
 }

@@ -1455,6 +1455,26 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_screen_moves_only_its_lines_with_content_to_the_scrollback() {
+        // Setup
+        let mut empty = terminal(10, 20);
+        let mut written = terminal(10, 20);
+        written.newline();
+        written.input('a');
+
+        // Execute
+        empty.clear_screen(ansi::ClearMode::All);
+        written.clear_screen(ansi::ClearMode::All);
+        let after_one_clear = written.history_size();
+        written.clear_screen(ansi::ClearMode::All);
+
+        // Assert
+        assert_eq!(empty.history_size(), 0);
+        assert_eq!(after_one_clear, 2);
+        assert_eq!(written.history_size(), 2);
+    }
+
+    #[test]
     fn clearing_scrollback_resets_display_offset() {
         let mut term = terminal(10, 20);
 
