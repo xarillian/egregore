@@ -68,25 +68,13 @@ impl PrivateUnixListener {
     /// # Errors
     ///
     /// Returns [`Error::Io`] if accepting or reading peer credentials fails, or [`Error::Ipc`] if
-    /// the peer UID does not match [`Self::owner_uid`].
+    /// the peer UID does not match the socket's owner.
     pub async fn accept_verified(&self) -> Result<(UnixStream, PeerCredentials)> {
         let (stream, _addr) = self.listener.accept().await?;
         let cred = stream.peer_cred()?;
         let peer = PeerCredentials { uid: cred.uid(), gid: cred.gid(), pid: cred.pid() };
         verify_same_uid(peer, self.owner_uid)?;
         Ok((stream, peer))
-    }
-
-    /// Returns the filesystem path of the bound socket.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Returns the UID that owns the bound socket file.
-    #[must_use]
-    pub const fn owner_uid(&self) -> u32 {
-        self.owner_uid
     }
 }
 
@@ -129,10 +117,7 @@ mod tests {
         let dir_mode = fs::metadata(&dir).expect("dir metadata").permissions().mode() & 0o777;
         let sock_meta = fs::metadata(&sock).expect("sock metadata");
         let sock_mode = sock_meta.permissions().mode() & 0o777;
-        let sock_uid = std::os::unix::fs::MetadataExt::uid(&sock_meta);
         let exists_while_alive = sock.exists();
-        assert_eq!(listener.path(), sock.as_path());
-        assert_eq!(listener.owner_uid(), sock_uid);
         drop(listener);
 
         // Assert

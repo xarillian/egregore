@@ -12,7 +12,7 @@ Stateful subsystems do not import each other's implementation crates. Instead, t
 
 | Schema | Interfaces |
 |---|---|
-| `common.capnp` | Shared identifiers (`BoardId`, `ThreadId`, `MessageId`, `AgentId`), `Timestamp`, `Seq`, `Cursor`, `Error`, and `StreamAck` |
+| `common.capnp` | Shared identifiers (`BoardId`, `ThreadId`, `MessageId`), `Seq`, `Cursor`, and `StreamAck` |
 | `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, `SwarmControl`, `MailboxIngress`, and `ArchonControl` |
 | `factory.capnp` | `FactoryService`, `GraphViewer`, and `IssueDesk` |
