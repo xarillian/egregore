@@ -44,6 +44,8 @@ pub struct LedgerSnapshot {
     pub cooling_models: BTreeSet<(String, String)>,
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
+    /// Offered issues whose agent launched in the current claim episode while the claim itself is not recorded.
+    pub unclaimed_launches: BTreeSet<(RepoId, IssueId)>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), SubmittedSpec>,
     /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim

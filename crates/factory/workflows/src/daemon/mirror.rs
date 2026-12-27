@@ -8,7 +8,7 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    AppliedEffect, EffectKey, EffectKind, conflict_subject, handover_key, issue_subject, pr_subject,
+    AppliedEffect, EffectKey, EffectKind, conflict_subject, episode_key, handover_key, issue_subject, pr_subject,
     reapproval_new_head,
 };
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
@@ -572,6 +572,7 @@ fn load_ledger_snapshot(
         cooling_models: cooling_models(config, deps, now_epoch_secs)?,
         ci_repair_attempts: pull_requests.ci_repair_attempts,
         claim_episodes: issues.claim_episodes,
+        unclaimed_launches: issues.unclaimed_launches,
         awaiting_handover: issues.spec_stage.awaiting_handover,
         handled_comments: handled_comments(deps, snapshot)?,
         returns: pull_requests.returns,
@@ -708,22 +709,31 @@ impl PullRequestLedger {
 /// What the ledger holds on the issues the projects list: claim episodes and where specs stand.
 struct IssueLedger {
     claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
+    unclaimed_launches: BTreeSet<(RepoId, IssueId)>,
     spec_stage: SpecStage,
 }
 
 impl IssueLedger {
     fn load(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<Self> {
         let mut claim_episodes = BTreeMap::new();
+        let mut unclaimed_launches = BTreeSet::new();
         let mut spec_stage = SpecStage::default();
         for project in &snapshot.projects {
             let Some(issues) = project.issues.as_ref() else {
                 continue;
             };
             for issue in issues.iter().filter(|issue| project.tracker.pickup_stages().contains(&issue.stage)) {
-                let count =
-                    deps.ledger.count_effects(EffectKind::Claim, &issue_subject(&project.repo, &issue.issue_id));
+                let subject = issue_subject(&project.repo, &issue.issue_id);
+                let count = deps.ledger.count_effects(EffectKind::Claim, &subject);
                 let count = deps.check(Some(&project.repo), "count claim effects", count)?;
-                claim_episodes.insert((project.repo.clone(), issue.issue_id.clone()), count);
+                let launches = deps.ledger.applied_effects(EffectKind::Launch, &subject);
+                let launches = deps.check(Some(&project.repo), "read issue launches", launches)?;
+                let current = episode_key(EffectKind::Launch, &project.repo, &issue.issue_id, count).event;
+                let work = (project.repo.clone(), issue.issue_id.clone());
+                if launches.iter().any(|launch| launch.event == current) {
+                    unclaimed_launches.insert(work.clone());
+                }
+                claim_episodes.insert(work, count);
             }
             if project.spec_enabled {
                 for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
@@ -731,7 +741,7 @@ impl IssueLedger {
                 }
             }
         }
-        Ok(Self { claim_episodes, spec_stage })
+        Ok(Self { claim_episodes, unclaimed_launches, spec_stage })
     }
 }
 

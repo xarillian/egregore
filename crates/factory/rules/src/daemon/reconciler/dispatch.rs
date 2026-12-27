@@ -49,8 +49,28 @@ impl Reconciler for Dispatch {
             intents.push(Intent::launch_issue(repo.clone(), &issue_id, launch, episode));
             intents.push(Intent::claim_issue(repo, issue_id, episode));
         }
+        intents.extend(unfinished_claims(world));
         intents
     }
+}
+
+/// Claims each issue whose agent is live but whose claim failed after the launch. Dispatch plans no launch for such an
+/// issue, because a live agent carries its fingerprint.
+fn unfinished_claims(world: &WorldView<'_>) -> Vec<Intent> {
+    let mut claims = Vec::new();
+    for project in &world.snapshot.projects {
+        let issues = project.issues.as_ref().into_iter().flatten();
+        for issue in issues.filter(|issue| is_pickup_candidate(world, project, issue)) {
+            let work = (issue.repo.clone(), issue.issue_id.clone());
+            if world.ledger.unclaimed_launches.contains(&work)
+                && matches!(dispatch_fingerprint(world, issue), Err(WaitReason::FingerprintLive { .. }))
+            {
+                let episode = world.claim_episode(&work.0, &work.1);
+                claims.push(Intent::claim_issue(work.0, work.1, episode));
+            }
+        }
+    }
+    claims
 }
 
 /// Computes the pickup queue forecast split into launches planned now and waiting issues with reasons. Offered issues
