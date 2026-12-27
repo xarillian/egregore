@@ -74,13 +74,15 @@ raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console", "Win32_System_Com", "Win32_Media_Multimedia"] }
 
 [build-dependencies]
-egregore-build-commit = { path = "../crates/foundation/build-commit" }
+egregore-build-commit = "0.1.0"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
 # herdr-shell's LLRT modules must share its quickjs-jit VM.
 [patch.crates-io]
+# Patched in because cargo-mutants copies `ui/` and corrects the paths of patches, but not of build dependencies.
+egregore-build-commit = { path = "../crates/foundation/build-commit" }
 # HERDR: production frame capture without test-support dependencies.
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
