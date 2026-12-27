@@ -2,7 +2,7 @@
 
 use crate::attribution::attribution_lines;
 use crate::config::TrackerConfig;
-use crate::triage::issue_rules::parse_markdown_heading;
+use crate::triage::issue_rules::{CodeFence, parse_markdown_heading};
 use crate::triage::review_rules::extract_issue_id;
 
 pub use egregore_contracts::HookVerdict;
@@ -145,13 +145,9 @@ fn has_markdown_heading(body: &str, expected: &str) -> bool {
 
 fn strip_code_spans_and_blocks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut in_fence = false;
+    let mut fence = CodeFence::default();
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
+        if fence.holds(line.trim()) {
             continue;
         }
         let mut in_inline = false;

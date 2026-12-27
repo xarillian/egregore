@@ -27,6 +27,12 @@ impl IssueType {
             .unwrap_or_else(|| Self::Other(name.to_owned()))
     }
 
+    /// Returns the type named by the first of `labels` that names a known one.
+    #[must_use]
+    pub fn from_labels(labels: &[String]) -> Option<Self> {
+        labels.iter().map(|label| Self::from_name(label)).find(|parsed| !matches!(parsed, Self::Other(_)))
+    }
+
     /// Returns whether this issue type produces decisions or findings instead of implementation PRs.
     const fn is_non_code(&self) -> bool {
         matches!(self, Self::Decision | Self::Research)
@@ -80,12 +86,14 @@ pub fn check_issue(issue: &TrackerIssue) -> Vec<String> {
 pub fn open_entries(body: &str) -> Vec<&str> {
     let mut entries = Vec::new();
     let mut inside_open = false;
+    let mut fence = CodeFence::default();
 
     for line in body.lines() {
         let trimmed = line.trim();
-        if let Some(heading_text) = parse_markdown_heading(trimmed) {
+        let is_code = fence.holds(trimmed);
+        if !is_code && let Some(heading_text) = parse_markdown_heading(trimmed) {
             inside_open = is_open_heading(heading_text);
-        } else if starts_collapsible_block(trimmed) {
+        } else if !is_code && starts_collapsible_block(trimmed) {
             inside_open = false;
         } else if inside_open && !trimmed.is_empty() {
             entries.push(trimmed);
@@ -93,6 +101,30 @@ pub fn open_entries(body: &str) -> Vec<&str> {
     }
 
     entries
+}
+
+/// Tracks which lines of a Markdown text belong to a fenced code block.
+#[derive(Debug, Default)]
+pub(crate) struct CodeFence {
+    marker: Option<&'static str>,
+}
+
+impl CodeFence {
+    /// Reads the next line and returns whether it is part of a code block, whose opening and closing fences count too.
+    pub(crate) fn holds(&mut self, trimmed_line: &str) -> bool {
+        match self.marker {
+            Some(marker) => {
+                if trimmed_line.starts_with(marker) {
+                    self.marker = None;
+                }
+                true
+            }
+            None => {
+                self.marker = ["```", "~~~"].into_iter().find(|marker| trimmed_line.starts_with(marker));
+                self.marker.is_some()
+            }
+        }
+    }
 }
 
 /// Returns the text of the ATX heading on `trimmed_line`, without its opening and closing `#` runs, or `None` when
@@ -126,7 +158,7 @@ fn starts_collapsible_block(trimmed_line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{IssueType, check_issue};
+    use super::{IssueType, check_issue, open_entries};
     use crate::ports::{IssueId, IssueReadinessState, TrackerIssue};
 
     const READY_BODY: &str = "\
@@ -196,6 +228,21 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
         let heading_issue =
             snapshot(Some(&before_heading), IssueReadinessState::ReadyForTriage, Some(IssueType::Feature));
         assert_eq!(check_issue(&heading_issue), vec!["has 1 entry under Open"]);
+    }
+
+    #[test]
+    fn a_comment_in_a_fenced_code_block_is_not_a_heading() {
+        // Setup
+        let sample = "\n\n~~~sh\n# Open the log file\ntail daemon.log\n~~~\n";
+        let ready = format!("{READY_BODY}{sample}");
+        let undecided = "## Open\n\n```sh\n# Which of these?\n```\n- Pick one.\n";
+
+        // Execute
+        let (none, some) = (open_entries(&ready), open_entries(undecided));
+
+        // Assert
+        assert!(none.is_empty(), "{none:?}");
+        assert_eq!(some, ["```sh", "# Which of these?", "```", "- Pick one."]);
     }
 
     #[test]
