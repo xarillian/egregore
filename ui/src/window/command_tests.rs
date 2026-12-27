@@ -536,3 +536,205 @@ fn control_list(cx: &mut gpui::TestAppContext) {
         assert!(unknown["error"].as_str().unwrap().starts_with("expected"));
     });
 }
+
+#[test]
+fn terminals_start_labeled_with_their_place_and_leave_it_when_parked_or_killed() {
+    in_own_process("terminal_lifecycle");
+}
+
+#[gpui::test]
+fn terminal_lifecycle(cx: &mut gpui::TestAppContext) {
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    if !running_alone("terminal_lifecycle") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_tabs(cx, &["a"]);
+    let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let (asked, mut started) = (calls.clone(), 0);
+    let core = crate::hc::answering(move |method, params| {
+        asked.lock().unwrap().push((method.to_owned(), params.clone()));
+        started += usize::from(method == "terminal.run");
+        json!({ "address": format!("new{started}") })
+    });
+    view.update(cx, |this, _| this.core = core);
+    let called = |method: &str, cx: &mut gpui::VisualTestContext| -> Vec<Value> {
+        cx.run_until_parked();
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        calls.into_iter().filter(|(name, _)| name == method).map(|(_, params)| params).collect()
+    };
+
+    // Execute, assert: a tab and a pane beside it
+    let tab = script(&view, cx, "tab.new", json!({ "argv": ["top"], "folder": "/tmp", "name": "watch" }));
+    let run = called("terminal.run", cx).remove(0);
+    assert_eq!((run["labels"]["herdr.space"].as_str(), &run["labels"]["herdr.tab"]), (Some("space"), &tab["tab"]));
+    assert_eq!(run["cwd"], "/tmp");
+    assert!(run["argv"].as_array().unwrap().contains(&json!("top")));
+    assert_eq!((tab["terminal"].as_str(), active_tab(&view, cx)), (Some("new1"), tab["tab"].as_str().unwrap().into()));
+
+    let pane = script(&view, cx, "pane.split", json!({ "direction": "right" }));
+    let run = called("terminal.run", cx).remove(0);
+    assert_eq!((&run["labels"]["herdr.tab"], run["cwd"].as_str()), (&tab["tab"], Some("/tmp")), "it opens where the split pane is");
+    let shown = |terminal: &str, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.pane_of(terminal));
+    assert_eq!(shown("new2", cx).as_deref(), pane["pane"].as_str());
+
+    // Park: the terminal keeps running without a pane
+    let reply = script(&view, cx, "terminal.park", json!({ "terminal": "new2" }));
+    assert_eq!(reply, json!({ "pending": true, "terminal": "new2" }));
+    let again = refusal(&view, cx, "terminal.park", json!({ "terminal": "new2" }));
+    assert!(again.contains("in progress"), "{again}");
+    let label = called("terminal.label", cx).remove(0);
+    assert_eq!(label, json!({ "terminal": "new2", "labels": { "herdr.space": "", "herdr.tab": "" } }));
+    assert_eq!((shown("new2", cx), shown("new1", cx).is_some()), (None, true));
+
+    // Labels and a kill that takes the agents a terminal started along
+    view.update(cx, |this, _| {
+        for (terminal, record) in [("new1", json!({})), ("helper", json!({ "parent": "new1" }))] {
+            this.live.insert(terminal.into(), serde_json::from_value(record).unwrap());
+        }
+    });
+    script(&view, cx, "terminal.pin", json!({ "terminal": "new1", "pinned": true }));
+    script(&view, cx, "terminal.right_click", json!({ "terminal": "new1", "to": "program" }));
+    let labels: Vec<Value> = called("terminal.label", cx).into_iter().map(|params| params["labels"].clone()).collect();
+    assert!(labels.contains(&json!({ "herdr.pinned": "1" })) && labels.contains(&json!({ "herdr.right-click": "program" })));
+    script(&view, cx, "terminal.kill", json!({ "terminal": "new1" }));
+    assert_eq!(called("terminal.kill", cx), [json!({ "terminal": "new1" }), json!({ "terminal": "helper" })]);
+}
+
+#[test]
+fn an_agent_on_screen_is_marked_seen_once_per_turn_while_the_window_is_active() {
+    in_own_process("shared_seen");
+}
+
+#[gpui::test]
+fn shared_seen(cx: &mut gpui::TestAppContext) {
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    if !running_alone("shared_seen") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_tabs(cx, &["a", "b"]);
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let asked = seen.clone();
+    let core = crate::hc::answering(move |method, params| {
+        if method == "terminal.label" {
+            asked.lock().unwrap().push(json!([params["terminal"], params["labels"]["herdr.seen"]]));
+        }
+        json!({})
+    });
+    let look = |active: bool, turn: u64, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, cx| {
+            this.window_active = active;
+            for terminal in ["t-a", "t-b"] {
+                this.live.insert(terminal.into(), json!({}));
+                let agent = this.model.agents.entry(terminal.into()).or_default();
+                (agent.word, agent.turn) = (Some("idle".into()), turn);
+            }
+            this.share_seen(cx);
+        });
+        cx.run_until_parked();
+        std::mem::take(&mut *seen.lock().unwrap())
+    };
+    view.update(cx, |this, _| this.core = core);
+
+    // Execute, assert
+    assert_eq!(look(false, 1, cx), Vec::<Value>::new(), "nobody watches an inactive window");
+    assert_eq!(look(true, 1, cx), [json!(["t-a", "1"])], "the hidden tab was not looked at");
+    assert_eq!(look(true, 1, cx), Vec::<Value>::new());
+    assert_eq!(look(true, 2, cx), [json!(["t-a", "2"])]);
+}
+
+#[test]
+fn an_edited_layout_file_is_saved_unless_someone_else_changed_it_meanwhile() {
+    in_own_process("layout_save_conflict");
+}
+
+#[gpui::test]
+fn layout_save_conflict(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("layout_save_conflict") {
+        return;
+    }
+    let block = |id: &str| json!({ "id": id, "type": "block", "content": { "mod": "viewer" } });
+    let layout = json!({ "id": "root", "type": "row", "children": [block("one"), block("two")] });
+    let (view, cx) = open_window(cx, "viewer", "export default () => null;", layout);
+    let file = crate::mods::app_dir().join("layouts/test.json");
+    let remove = |id: &str, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, _| {
+            this.chrome_mut().remove(id);
+            this.save();
+        });
+        std::fs::read_to_string(&file).unwrap()
+    };
+
+    let saved = remove("one", cx);
+    let node: super::Node = serde_json::from_str(&saved).unwrap();
+    assert!(node.find("one").is_none() && node.find("two").is_some());
+
+    let theirs = json!({ "id": "root", "type": "row", "children": [block("three"), block("two")] }).to_string();
+    std::fs::write(&file, &theirs).unwrap();
+    assert_eq!(remove("two", cx), theirs);
+}
+
+#[test]
+fn a_frames_header_mod_is_told_which_pane_and_terminal_it_heads() {
+    use serde_json::json;
+    let pane = crate::model::pane("p1", "t1");
+
+    let (slot, header) = super::pane_header_mod(&pane, "title", &json!({ "size": 2 }));
+    let (_, bare) = super::pane_header_mod(&pane, "title", &json!(null));
+
+    assert_eq!((slot.as_str(), header.name.as_str()), ("p1#frame", "title"));
+    assert_eq!(header.props, json!({ "size": 2, "pane": "p1", "terminal": "t1" }));
+    assert_eq!(bare.props, json!({ "pane": "p1", "terminal": "t1" }));
+}
+
+#[test]
+fn a_veil_fades_a_programs_background_toward_the_themes() {
+    use crate::vt::Rgb;
+    let theme = crate::vt::theme().bg;
+    let program = Rgb(200, 100, 50);
+    let veiled = |veil| super::AppWindow::veiled_program_background(program, veil);
+
+    assert_eq!(veiled(None), program);
+    assert_eq!(veiled(Some(0.)), program);
+    assert_eq!(veiled(Some(1.)), theme);
+    let quarter = |from: u8, to: u8| (f32::from(from) * 0.75 + f32::from(to) * 0.25).round() as u8;
+    assert_eq!(
+        veiled(Some(0.25)),
+        Rgb(quarter(program.0, theme.0), quarter(program.1, theme.1), quarter(program.2, theme.2))
+    );
+}
+
+#[test]
+fn a_folders_repository_and_branch_come_from_git() {
+    // Setup
+    let root = std::env::temp_dir().join(format!("egregore-ui-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (repo, plain) = (root.join("repo"), root.join("plain"));
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        let run = std::process::Command::new("git").arg("-C").arg(&repo).args(identity).args(args).output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+    };
+    git(&["init", "--quiet", "--initial-branch", "work"]);
+    git(&["commit", "--quiet", "--allow-empty", "--message", "first"]);
+    let repo = repo.canonicalize().unwrap();
+    let info = |folder: &std::path::Path, home: &str| {
+        let (info, asked_again) = super::folder_info(folder.to_str().unwrap(), home, None);
+        (info.top, info.branch, asked_again)
+    };
+    let (top, inside, outside) = (repo.to_str().unwrap().to_owned(), repo.join("src"), plain.to_str().unwrap().to_owned());
+
+    // Execute, assert
+    assert_eq!(info(&inside, "/home/me"), (top.clone(), Some("work".into()), true));
+    assert_eq!(info(&plain, "/home/me"), (outside, None, false));
+    assert_eq!(info(&repo, &top), (top.clone(), None, false), "a home under git is not a project");
+    git(&["checkout", "--quiet", "--detach"]);
+    assert_eq!(info(&repo, "/home/me"), (top, None, true));
+    std::fs::remove_dir_all(root).unwrap();
+}
