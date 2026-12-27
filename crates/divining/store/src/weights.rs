@@ -2,33 +2,27 @@
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::Seq;
-use egregore_divining_domain::{ActiveRankWeights, ProposalDecision, ProposalStatus, RankWeights, WeightProposal};
+use egregore_divining_domain::{ProposalDecision, ProposalStatus, RankWeights, WeightProposal};
 use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::{DbResult, DiviningStore, to_i64, to_u64};
 
 impl DiviningStore {
-    /// Returns the single currently active [`ActiveRankWeights`] row.
+    /// Returns the active [`RankWeights`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] if no active weights row exists or JSON decoding fails.
-    pub fn active_weights(&self) -> Result<ActiveRankWeights> {
-        let row: Option<(i64, String, Option<String>, i64)> = self
+    pub fn active_weights(&self) -> Result<RankWeights> {
+        let json: Option<String> = self
             .conn
-            .query_row(
-                "SELECT id, weights_json, source_proposal_id, activated_at FROM rank_weights WHERE active = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
+            .query_row("SELECT weights_json FROM rank_weights WHERE active = 1", [], |r| r.get(0))
             .optional()
             .db()?;
-        let Some((id, json, source_proposal_id, activated_at)) = row else {
+        let Some(json) = json else {
             return Err(Error::Database("no active rank_weights row found".to_owned()));
         };
-        let weights: RankWeights = serde_json::from_str(&json)
-            .map_err(|err| Error::Database(format!("invalid active rank_weights JSON: {err}")))?;
-        Ok(ActiveRankWeights { id, weights, source_proposal_id, activated_at: to_u64(activated_at, "activated_at")? })
+        serde_json::from_str(&json).map_err(|err| Error::Database(format!("invalid active rank_weights JSON: {err}")))
     }
 
     /// Inserts a pending [`WeightProposal`] without altering active weights.

@@ -121,17 +121,11 @@ fn parse_graphql_head_ci_carries_database_id_when_present_and_none_when_omitted(
     assert_eq!(without_failure.run_id, None);
 }
 
-/// 2026-12-05T16:00:00Z, when the first event in each `events` list happened.
-const FIRST_EVENT_AT: u64 = 1_796_486_400;
-
-/// Returns timeline events a minute apart, starting at `FIRST_EVENT_AT`.
 fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
     let nodes = changes
         .iter()
-        .enumerate()
-        .map(|(minute, (label, actor_type, login))| {
+        .map(|(label, actor_type, login)| {
             serde_json::json!({
-                "createdAt": format!("2026-12-05T16:{minute:02}:00Z"),
                 "label": { "name": label },
                 "actor": { "__typename": actor_type, "login": login },
             })
@@ -140,44 +134,29 @@ fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
     serde_json::from_value(serde_json::Value::Array(nodes)).expect("timeline events")
 }
 
-fn actor(label: &str, change: LabelChangeKind, actor: &str, minute: u64) -> LabelActor {
-    LabelActor { label: label.to_owned(), change, actor: actor.to_owned(), at_epoch_secs: FIRST_EVENT_AT + minute * 60 }
+fn actor(label: &str, change: LabelChangeKind, actor: &str) -> LabelActor {
+    LabelActor { label: label.to_owned(), change, actor: actor.to_owned() }
 }
 
 #[test]
-fn the_latest_application_and_removal_of_each_label_names_its_actor_and_time() {
+fn the_latest_application_and_removal_of_each_label_names_its_actor() {
     // Setup
     let labeled =
         events(&[("egregore:triage", "User", "xarillian"), ("egregore:implementation", "Bot", "github-actions")]);
     let unlabeled = events(&[("egregore:triage", "User", "mallory"), ("egregore:triage", "Bot", "github-actions")]);
 
     // Execute
-    let actors = latest_label_actors(labeled, unlabeled).expect("readable times");
+    let actors = latest_label_actors(labeled, unlabeled);
 
     // Assert
     assert_eq!(
         actors,
         [
-            actor("egregore:implementation", LabelChangeKind::Added, "github-actions[bot]", 1),
-            actor("egregore:triage", LabelChangeKind::Added, "xarillian", 0),
-            actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]", 1),
+            actor("egregore:implementation", LabelChangeKind::Added, "github-actions[bot]"),
+            actor("egregore:triage", LabelChangeKind::Added, "xarillian"),
+            actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]"),
         ]
     );
-}
-
-#[test]
-fn a_label_event_with_an_unreadable_time_fails_the_read() {
-    // Setup
-    let labeled = serde_json::from_value(serde_json::json!([
-        { "createdAt": "yesterday", "label": { "name": "egregore:triage" }, "actor": null }
-    ]))
-    .expect("timeline events");
-
-    // Execute
-    let actors = latest_label_actors(labeled, Vec::new());
-
-    // Assert
-    assert!(actors.is_err(), "{actors:?}");
 }
 
 #[test]

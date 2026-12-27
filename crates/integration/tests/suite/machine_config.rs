@@ -326,7 +326,6 @@ fn an_added_project_is_polled_until_it_leaves_the_config() -> TestResult {
             project: "acme/web".to_owned(),
             nodes: Vec::new(),
             edges: Vec::new(),
-            finished_note: String::new(),
         });
         edit(&claude);
     }])?;

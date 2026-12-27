@@ -166,41 +166,23 @@ pub fn from_environment(secret: Secret) -> Option<String> {
         .find_map(|name| env::var(name).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()))
 }
 
-/// Where a secret was found, safe to print.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Found {
-    Environment,
-    SecretsFile(&'static str),
-    Keyring,
-}
-
-impl fmt::Display for Found {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Environment => f.write_str("the environment"),
-            Self::SecretsFile(kind) => f.write_str(kind),
-            Self::Keyring => f.write_str("the keyring"),
-        }
-    }
-}
-
 /// Looks one secret up the way every egregore command does: the environment, then the secrets file, then the keyring
 /// entry `service egregore key <NAME>`.
 ///
 /// # Errors
 ///
 /// Returns an error when the secrets file is unreadable or a password manager it names fails.
-pub fn look_up(secret: Secret, file: Option<&SecretsFile>, tools: &SecretTools) -> Result<Option<(String, Found)>> {
+pub fn look_up(secret: Secret, file: Option<&SecretsFile>, tools: &SecretTools) -> Result<Option<String>> {
     if let Some(value) = from_environment(secret) {
-        return Ok(Some((value, Found::Environment)));
+        return Ok(Some(value));
     }
     if let Some(file) = file
-        && let Some(source) = file.source(secret)
+        && file.source(secret).is_some()
     {
         let values = resolve_from_file(file, &[secret], tools)?;
-        return Ok(values.get(secret).map(|value| (value.to_owned(), Found::SecretsFile(source.kind()))));
+        return Ok(values.get(secret).map(str::to_owned));
     }
-    Ok(tools.keyring.lookup(secret.name()).map(|value| (value, Found::Keyring)))
+    Ok(tools.keyring.lookup(secret.name()))
 }
 
 /// Runs `command`, which starts `program`, returning its standard output without the final newline. `purpose` names what

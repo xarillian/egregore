@@ -3,8 +3,7 @@
 //!
 //! The socket sits in a directory only its owner can open, and that directory is its whole access control. Any process
 //! of the operator's user may ask, and no process of another user may. A request is one line naming a credential,
-//! `ready`, `warnings`, which asks for what the daemon could not set up at startup as a JSON array of strings, or
-//! `build`, which asks which executable the daemon started from. The answer is one line, `ok <value>` or
+//! `ready`, or `build`, which asks which executable the daemon started from. The answer is one line, `ok <value>` or
 //! `err <reason>`.
 
 use std::fs;
@@ -23,8 +22,6 @@ use crate::xdg_path;
 
 /// The word that asks whether the daemon is serving, answered `ok ready`.
 const READY: &str = "ready";
-/// The word that asks for the daemon's startup warnings.
-const WARNINGS: &str = "warnings";
 /// The word that asks which build the daemon runs, answered with its [`BuildStamp`] line.
 const BUILD: &str = "build";
 /// Bounds a request line, which only ever names a credential.
@@ -58,30 +55,18 @@ impl Drop for Serving {
     }
 }
 
-/// What the daemon knows about itself once it has started, and answers for on the socket.
-#[derive(Debug)]
-pub struct Startup<'a> {
-    /// What the daemon could not set up.
-    pub warnings: &'a [String],
-    /// The executable the daemon started from.
-    pub build: &'a BuildStamp,
-}
-
 /// Serves credentials from `issue` at `path` on a background thread for as long as the returned [`Serving`] lives.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] when another process already serves at `path`, and [`Error::Io`] when the socket or its
 /// directory cannot be made private.
-pub fn serve(path: &Path, issue: Issuer, startup: &Startup<'_>) -> Result<Serving> {
+pub fn serve(path: &Path, issue: Issuer, build: &BuildStamp) -> Result<Serving> {
     let listener = bind_private(path)?;
-    let facts = Facts {
-        warnings: serde_json::to_string(startup.warnings).map_err(|err| Error::Config(err.to_string()))?,
-        build: one_line(&startup.build.to_line()),
-    };
+    let build = one_line(&build.to_line());
     thread::spawn(move || {
         for stream in listener.incoming() {
-            let outcome = stream.map_err(Error::from).and_then(|stream| answer(stream, &issue, &facts));
+            let outcome = stream.map_err(Error::from).and_then(|stream| answer(stream, &issue, &build));
             if let Err(err) = outcome {
                 drop(writeln!(io::stderr().lock(), "credential socket: {err}"));
             }
@@ -98,19 +83,6 @@ pub fn serve(path: &Path, issue: Issuer, startup: &Startup<'_>) -> Result<Servin
 /// exchange breaks off.
 pub fn request(path: &Path, credential: Credential) -> Result<Option<String>> {
     ask(path, credential.as_str())
-}
-
-/// Returns what the daemon serving at `path` could not set up at startup, or nothing when no daemon serves there.
-///
-/// # Errors
-///
-/// Returns an error when the daemon cannot be reached or answers with something other than a list of warnings.
-pub fn startup_warnings(path: &Path) -> Result<Vec<String>> {
-    match ask(path, WARNINGS)? {
-        Some(warnings) => serde_json::from_str(&warnings)
-            .map_err(|err| Error::Config(format!("the egregore daemon's warnings are unreadable: {err}"))),
-        None => Ok(Vec::new()),
-    }
 }
 
 /// Which build a running daemon runs, as far as it can say.
@@ -174,13 +146,7 @@ fn bind_private(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-/// The startup facts the daemon answers with, each already one line.
-struct Facts {
-    warnings: String,
-    build: String,
-}
-
-fn answer(stream: UnixStream, issue: &Issuer, facts: &Facts) -> Result<()> {
+fn answer(stream: UnixStream, issue: &Issuer, build: &str) -> Result<()> {
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     let mut word = String::new();
     BufReader::new(&stream).take(MAX_REQUEST_BYTES).read_line(&mut word)?;
@@ -191,8 +157,7 @@ fn answer(stream: UnixStream, issue: &Issuer, facts: &Facts) -> Result<()> {
     }
     let reply = match word {
         READY => "ok ready".to_owned(),
-        WARNINGS => format!("ok {}", facts.warnings),
-        BUILD => format!("ok {}", facts.build),
+        BUILD => format!("ok {}", build),
         _ => match Credential::named(word).map(issue) {
             Some(Ok(value)) => format!("ok {value}"),
             Some(Err(err)) => format!("err {}", one_line(&err.to_string())),

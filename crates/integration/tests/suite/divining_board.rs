@@ -54,19 +54,6 @@ fn migrates_real_sqlite_ledger_tables_into_divining_store_idempotently() {
                 answered_at INTEGER,
                 delivery TEXT
             );
-            CREATE TABLE decision_notifications (
-                decision_id INTEGER NOT NULL,
-                channel TEXT NOT NULL,
-                external_channel_id TEXT NOT NULL,
-                external_message_id TEXT NOT NULL,
-                PRIMARY KEY (decision_id, channel)
-            );
-            CREATE TABLE notification_cursors (
-                channel TEXT NOT NULL,
-                external_channel_id TEXT NOT NULL,
-                cursor TEXT NOT NULL,
-                PRIMARY KEY (channel, external_channel_id)
-            );
             CREATE TABLE spec_reviews (
                 repo TEXT NOT NULL,
                 issue TEXT NOT NULL,
@@ -79,8 +66,6 @@ fn migrates_real_sqlite_ledger_tables_into_divining_store_idempotently() {
                 VALUES (1, 'acme/widgets', 'github', '42', 't1', 'Which cache?', 'Need to pick', '[\"Memory\",\"Disk\"]', 'Memory', 'Latency matters', '[]', 1000, 'Memory', 1050, 'delivered');
             INSERT INTO decisions (id, repo, tracker_kind, issue, terminal, question, why, options_json, recommendation, context, files_json, asked_at)
                 VALUES (2, 'acme/widgets', 'github', '43', 't2', 'Approve edit?', '', '[\"Approve\",\"Refuse\"]', '', '', '[{\"path\":\"Cargo.toml\",\"reason\":\"add dep\"}]', 1060);
-            INSERT INTO decision_notifications VALUES (1, 'discord', 'dm-1', 'msg-99');
-            INSERT INTO notification_cursors VALUES ('discord', 'dm-1', 'msg-99');
             INSERT INTO spec_reviews VALUES ('acme/widgets', '42', 1, 'approved', 1100);",
         )
         .expect("seed legacy sqlite");

@@ -28,7 +28,6 @@ impl IssueTracker for GitLabAdapter {
             .map(|n| IssueComment {
                 author: n.author.username,
                 body: n.body,
-                created_at: n.created_at,
                 author_kind: if n.author.bot == Some(true) { CommentAuthorKind::Bot } else { CommentAuthorKind::Human },
             })
             .collect();

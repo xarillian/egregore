@@ -45,13 +45,6 @@ pub trait SpecStore: Send + Sync {
     /// Returns database errors.
     fn latest_spec(&self, repo: &RepoId, issue: &IssueId, episode: Option<u64>) -> Result<Option<StoredSpec>>;
 
-    /// Reports whether any spec revision exists for `(repo, issue, episode)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns database errors.
-    fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool>;
-
     /// Returns where the review of `spec` stands.
     ///
     /// # Errors

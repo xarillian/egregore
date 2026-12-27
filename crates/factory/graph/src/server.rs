@@ -191,7 +191,6 @@ fn read_texts(list: capnp::text_list::Reader<'_>) -> capnp::Result<Vec<String>> 
 
 fn write_snapshot(mut builder: fc::graph_snapshot::Builder<'_>, snap: &GraphSnapshot) -> capnp::Result<()> {
     builder.set_project(&snap.project);
-    builder.set_finished_note(&snap.finished_note);
     let mut nodes = builder.reborrow().init_nodes(list_len(&snap.nodes));
     for (i, node) in (0..nodes.len()).zip(&snap.nodes) {
         write_node(nodes.reborrow().get(i), node)?;
@@ -239,7 +238,6 @@ fn write_node(mut builder: fc::graph_node::Builder<'_>, node: &GraphNode) -> cap
 
 fn read_snapshot(reader: fc::graph_snapshot::Reader<'_>) -> capnp::Result<GraphSnapshot> {
     let project = reader.get_project()?.to_string()?;
-    let finished_note = reader.get_finished_note()?.to_string()?;
     let nodes = reader.get_nodes()?.iter().map(read_node).collect::<capnp::Result<_>>()?;
     let edges = reader
         .get_edges()?
@@ -250,7 +248,7 @@ fn read_snapshot(reader: fc::graph_snapshot::Reader<'_>) -> capnp::Result<GraphS
             course: if e.get_cycle() { EdgeCourse::Cycle } else { EdgeCourse::Forward },
         })
         .collect();
-    Ok(GraphSnapshot { project, nodes, edges, finished_note })
+    Ok(GraphSnapshot { project, nodes, edges })
 }
 
 fn read_node(reader: fc::graph_node::Reader<'_>) -> capnp::Result<GraphNode> {
@@ -294,12 +292,7 @@ mod tests {
         // Setup
         let registry = GraphRegistry::new();
         for project in ["acme/app", "acme/gone", "acme/web"] {
-            registry.update(GraphSnapshot {
-                project: project.to_owned(),
-                nodes: Vec::new(),
-                edges: Vec::new(),
-                finished_note: String::new(),
-            });
+            registry.update(GraphSnapshot { project: project.to_owned(), nodes: Vec::new(), edges: Vec::new() });
         }
 
         // Execute

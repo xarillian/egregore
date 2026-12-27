@@ -12,6 +12,7 @@ use egregore_factory_rules::config::LinearStates;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::secrets::{Credential, Secret, SecretSource, SecretsFile};
+use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::secrets::broker::{self, Issuer};
 use egregore_swarm_runtime::secrets::{
     Resolved, SecretTools, SecretValues, look_up, read_secrets_file, resolve_file, secrets_file_path,
@@ -74,7 +75,7 @@ fn prompts_for(file: &SecretsFile, tools: &SecretTools) -> Vec<String> {
 pub(crate) fn secret(secret: Secret) -> Result<Option<String>> {
     let tools = SecretTools::default();
     let Some(held) = HELD.get() else {
-        return Ok(look_up(secret, secrets_file()?, &tools)?.map(|(value, _)| value));
+        return look_up(secret, secrets_file()?, &tools);
     };
     let from_environment = egregore_swarm_runtime::secrets::from_environment(secret);
     if from_environment.is_none()
@@ -82,7 +83,7 @@ pub(crate) fn secret(secret: Secret) -> Result<Option<String>> {
     {
         return Ok(Some(value.to_owned()));
     }
-    Ok(look_up(secret, None, &tools)?.map(|(value, _)| value))
+    look_up(secret, None, &tools)
 }
 
 /// Returns `secret`, or an error telling the operator where to put it.
@@ -178,12 +179,9 @@ pub(crate) fn credential(credential: Credential, machine: Option<&DaemonConfig>)
 /// # Errors
 ///
 /// Returns an error when another daemon already serves, or the socket cannot be made private.
-pub(crate) fn serve_credentials(
-    local: Live<LocalCredentials>,
-    startup: &broker::Startup<'_>,
-) -> Result<broker::Serving> {
+pub(crate) fn serve_credentials(local: Live<LocalCredentials>, build: &BuildStamp) -> Result<broker::Serving> {
     let issuer: Issuer = Box::new(move |credential| local.current().issue(credential));
-    broker::serve(&broker::socket_path()?, issuer, startup)
+    broker::serve(&broker::socket_path()?, issuer, build)
 }
 
 /// Returns which build the daemon serving on this machine runs, or `None` when no daemon is serving.

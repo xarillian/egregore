@@ -118,7 +118,6 @@ fn a_github_spec_saves_in_spec_store_leaving_the_issue_untouched_and_blocked_sen
     assert_eq!(saved.body, "1. Add `--flag`.\n2. Test it.");
     assert_eq!(saved.revision, 2);
     assert_eq!(read(&body), DESCRIPTION);
-    assert!(specs.spec_submitted(&repo, &IssueId::GitHub(21), 0).expect("submitted"));
     let requests = github.requests();
     assert_eq!(support::github_status_moves(&requests), [(21, "Backlog".to_owned())]);
     assert!(
@@ -173,7 +172,6 @@ fn a_gitlab_spec_saves_in_spec_store_leaving_the_description_untouched_and_block
     let saved = specs.latest_spec(&repo, &IssueId::GitLab(21), Some(0)).expect("lookup").expect("saved");
     assert_eq!(saved.body, "1. Add `--flag`.\n2. Test it.");
     assert_eq!(read(&description), DESCRIPTION);
-    assert!(specs.spec_submitted(&repo, &IssueId::GitLab(21), 0).expect("submitted"));
     let requests = gitlab.requests();
     let relabel = requests
         .iter()
@@ -232,7 +230,6 @@ fn a_linear_spec_saves_in_spec_store_leaving_the_description_untouched_and_block
     let saved = specs.latest_spec(&repo, &issue, Some(0)).expect("lookup").expect("saved");
     assert_eq!(saved.body, "1. Add `--flag`.\n2. Test it.");
     assert_eq!(read(&description), DESCRIPTION);
-    assert!(specs.spec_submitted(&repo, &issue, 0).expect("submitted"));
     let requests = linear.requests();
     assert!(requests.iter().any(|r| r.body.contains("issueUpdate") && r.body.contains("st-not-ready")), "moved back");
     let comment = requests.iter().find(|r| r.body.contains("commentCreate")).expect("comment");

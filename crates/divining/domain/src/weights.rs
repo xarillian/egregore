@@ -6,15 +6,6 @@ use serde::{Deserialize, Serialize};
 use crate::ids::Seq;
 use crate::persisted::persisted_enum;
 
-/// Active row stored in `rank_weights`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ActiveRankWeights {
-    pub id: i64,
-    pub weights: RankWeights,
-    pub source_proposal_id: Option<String>,
-    pub activated_at: u64,
-}
-
 persisted_enum! {
     /// Status of a pending or resolved weight proposal.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

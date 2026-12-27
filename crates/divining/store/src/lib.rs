@@ -308,17 +308,19 @@ mod tests {
         let before_approval = store.active_weights().expect("before approval");
         let resolved = store.resolve_weight_proposal(&proposal.id, ProposalDecision::Approve, 2_010).expect("approve");
         let after_approval = store.active_weights().expect("after approval");
-        let active_rows: i64 = store
+        let (active_rows, active_source): (i64, Option<String>) = store
             .conn
-            .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))
-            .expect("count");
+            .query_row("SELECT COUNT(*), MAX(source_proposal_id) FROM rank_weights WHERE active = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("active row");
 
         // Assert
-        assert_eq!(initial.weights.urgency_urgent, 75.0);
-        assert_eq!(before_approval.weights.urgency_urgent, 75.0);
+        assert_eq!(initial.urgency_urgent, 75.0);
+        assert_eq!(before_approval.urgency_urgent, 75.0);
         assert_eq!(resolved.status, ProposalStatus::Approved);
-        assert_eq!(after_approval.weights.urgency_urgent, 99.0);
-        assert_eq!(after_approval.source_proposal_id.as_deref(), Some(proposal.id.as_str()));
+        assert_eq!(after_approval.urgency_urgent, 99.0);
+        assert_eq!(active_source.as_deref(), Some(proposal.id.as_str()));
         assert_eq!(active_rows, 1);
     }
 

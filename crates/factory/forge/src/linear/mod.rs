@@ -160,13 +160,6 @@ impl LinearAdapter {
         self
     }
 
-    /// Sets the Linear team key used when listing queued issues or creating new issues.
-    #[must_use]
-    pub fn with_team_key(mut self, team_key: Option<String>) -> Self {
-        self.team_key = team_key;
-        self
-    }
-
     /// Sets the Linear project, by name, that created issues join. Listing follows the pickup filter's project.
     #[must_use]
     pub fn with_project(mut self, project: Option<String>) -> Self {
@@ -280,7 +273,7 @@ impl LinearAdapter {
                 state { name }
                 assignee { id }
                 labels { nodes { name } }
-                comments { nodes { body createdAt user { name app } } }
+                comments { nodes { body user { name app } } }
                 inverseRelations { nodes { type issue { identifier state { type } } } }
                 team { id key states { nodes { id name type } } }
               }

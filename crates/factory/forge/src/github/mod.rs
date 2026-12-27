@@ -256,7 +256,7 @@ impl GitHubAdapter {
         let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
         let priority = self.labels.from_labels(labels.iter().map(String::as_str));
         let open_blockers = self.open_blocker_names(node.blocked_by);
-        let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes)?;
+        let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes);
         Ok(Some(QueuedIssue {
             repo: self.repo.clone(),
             issue_id: IssueId::GitHub(node.number),

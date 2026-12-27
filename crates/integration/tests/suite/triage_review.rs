@@ -100,11 +100,6 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
         ),
         ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100&page=1")
         | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100&page=1") => (200, "[]".to_owned()),
-        ("POST", "/graphql") if req.body.contains("enablePullRequestAutoMerge") => (
-            200,
-            serde_json::json!({ "data": { "enablePullRequestAutoMerge": { "pullRequest": { "number": 42 } } } })
-                .to_string(),
-        ),
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
@@ -1164,10 +1159,6 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn link_snag_issue(&self, _fingerprint: &str, _issue: u64) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn list_recent_snags(&self, _limit: usize) -> Result<Vec<SnagRecord>, Error> {
         Err(unused_ledger_method())
     }
 

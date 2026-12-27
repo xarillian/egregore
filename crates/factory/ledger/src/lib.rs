@@ -200,9 +200,6 @@ impl LedgerStore for SqliteLedger {
     fn link_snag_issue(&self, fingerprint: &str, issue_number: u64) -> Result<()> {
         self.do_link_snag_issue(fingerprint, issue_number)
     }
-    fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>> {
-        self.do_list_recent_snags(limit)
-    }
     fn last_digest_cursor(&self) -> Result<Option<String>> {
         self.do_last_digest_cursor()
     }

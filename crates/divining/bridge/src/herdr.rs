@@ -60,20 +60,7 @@ impl HerdrBridge {
         app_bin: impl Into<String>,
         target_name: impl Into<String>,
     ) -> Self {
-        Self {
-            action,
-            hc_bin: hc_bin.into(),
-            app_bin: app_bin.into(),
-            target_name: target_name.into(),
-            fallback_names: Vec::new(),
-        }
-    }
-
-    /// Appends a fallback terminal name tried when the primary lookup fails.
-    #[must_use]
-    pub fn with_fallback(mut self, fallback_name: impl Into<String>) -> Self {
-        self.fallback_names.push(fallback_name.into());
-        self
+        Self { hc_bin: hc_bin.into(), app_bin: app_bin.into(), target_name: target_name.into(), ..Self::new(action) }
     }
 
     /// Focuses or peeks the resolved aeon terminal in Herdr.
@@ -153,9 +140,7 @@ mod tests {
         .expect("hc");
         write_executable(&app, &format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n", log.display())).expect("app");
         let bridge =
-            HerdrBridge::with_bins(HerdrFocusAction::Peek, hc.display().to_string(), app.display().to_string(), "aeon")
-                .with_fallback("egregore-aeon")
-                .with_fallback("egregore-demiurge");
+            HerdrBridge::with_bins(HerdrFocusAction::Peek, hc.display().to_string(), app.display().to_string(), "aeon");
 
         // Execute
         bridge.notify_operator().expect("notify");

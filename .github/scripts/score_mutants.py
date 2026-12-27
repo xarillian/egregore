@@ -57,7 +57,6 @@ class ScoreResult:
     passed: bool
     summary_markdown: str
     failures: list[str]
-    warnings: list[str]
 
 
 def load_policy(path: pathlib.Path) -> Policy:
@@ -106,14 +105,12 @@ def plan_pr_run(policy: Policy, mutant_count: int) -> dict[str, object]:
     if mutant_count <= 0:
         return {
             "run": False,
-            "mutant_count": 0,
             "shard_arg": "",
             "capped_warning": "",
         }
     if mutant_count <= policy.pr_max_mutants:
         return {
             "run": True,
-            "mutant_count": mutant_count,
             "shard_arg": "",
             "capped_warning": "",
         }
@@ -124,7 +121,6 @@ def plan_pr_run(policy: Policy, mutant_count: int) -> dict[str, object]:
     )
     return {
         "run": True,
-        "mutant_count": mutant_count,
         "shard_arg": f"0/{divisor}",
         "capped_warning": capped_warning,
     }
@@ -257,7 +253,7 @@ def score_weekly(policy: Policy, results_dir: pathlib.Path) -> ScoreResult:
         md.append("")
     md.extend(render_table(rows, total, "per-package"))
     md.extend(render_missed(missed_lines))
-    return ScoreResult(passed=not failures, summary_markdown="\n".join(md) + "\n", failures=failures, warnings=warnings)
+    return ScoreResult(passed=not failures, summary_markdown="\n".join(md) + "\n", failures=failures)
 
 
 def score_pr(policy: Policy, results_dir: pathlib.Path, warning_banner: str = "") -> ScoreResult:
@@ -296,7 +292,6 @@ def score_pr(policy: Policy, results_dir: pathlib.Path, warning_banner: str = ""
             passed=True,
             summary_markdown="\n".join(md) + "\n",
             failures=failures,
-            warnings=warnings,
         )
 
     combined_floor = min(touched_floors) if touched_floors else policy.baseline_floor
@@ -336,21 +331,7 @@ def score_pr(policy: Policy, results_dir: pathlib.Path, warning_banner: str = ""
         md.append("")
     md.extend(render_table(final_rows, total, f"{combined_floor:.0f}%"))
     md.extend(render_missed(missed_lines))
-    return ScoreResult(passed=not failures, summary_markdown="\n".join(md) + "\n", failures=failures, warnings=warnings)
-
-
-def write_github_output(output_path: pathlib.Path, values: dict[str, object]) -> None:
-    lines = []
-    for key, value in values.items():
-        if isinstance(value, bool):
-            encoded = "true" if value else "false"
-        elif isinstance(value, (list, dict)):
-            encoded = json.dumps(value)
-        else:
-            encoded = str(value)
-        lines.append(f"{key}={encoded}")
-    with output_path.open("a", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
+    return ScoreResult(passed=not failures, summary_markdown="\n".join(md) + "\n", failures=failures)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -360,7 +341,6 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd = subparsers.add_parser("plan-pr", help="Plan a single-runner PR diff run.")
     plan_cmd.add_argument("--policy", type=pathlib.Path, required=True)
     plan_cmd.add_argument("--mutant-count", type=int, required=True)
-    plan_cmd.add_argument("--github-output", type=pathlib.Path)
 
     subsystem_cmd = subparsers.add_parser("subsystem-packages", help="List tracked Cargo packages in one subsystem.")
     subsystem_cmd.add_argument("--policy", type=pathlib.Path, required=True)
@@ -379,8 +359,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "plan-pr":
         plan = plan_pr_run(policy, args.mutant_count)
-        if args.github_output:
-            write_github_output(args.github_output, plan)
         print(json.dumps(plan))
         return 0
 

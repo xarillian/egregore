@@ -131,7 +131,7 @@ fn dream(db: &Path, command: DreamCommand, out: &mut impl Write) -> Result<()> {
     let mut conn = open_log(db)?;
     match command {
         DreamCommand::Start => {
-            let dreamer = transcript::current_session_from_env().map(|session| session.session_id);
+            let dreamer = transcript::current_session_from_env();
             let dream = start_dream(&mut conn, dreamer.as_deref())?;
             writeln!(out, "Dream {} is open. No dream has covered these {} sessions:", dream.id, dream.sessions.len())?;
             for session in dream.sessions {

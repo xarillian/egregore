@@ -247,8 +247,6 @@ fn github(comments: GitHubComments, branch: Branch) -> TestResult<MockServer> {
         ("GET", "/repos/acme/app/collaborators/reader/permission") => (200, r#"{"permission":"read"}"#.to_owned()),
         ("GET", p)
             if p.contains("/pulls?state=closed")
-                || p.contains("/issues?state=closed")
-                || p.contains("/comments?since=")
                 || p.contains("/reviews?") =>
         {
             (200, "[]".to_owned())

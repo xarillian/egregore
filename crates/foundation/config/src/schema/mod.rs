@@ -76,12 +76,6 @@ fn matches(listed: &str, wanted: &str) -> bool {
     listed == NAME || without_list(listed) == without_list(wanted)
 }
 
-/// Returns the keys of `file` whose schema carries no description.
-#[must_use]
-pub fn undocumented_keys(file: ConfigFile) -> Vec<String> {
-    keys(file).into_iter().filter(|doc| doc.description.is_none()).map(|doc| doc.key).collect()
-}
-
 /// Returns the reference table of `file`'s keys, as the generated section of its documentation note holds it.
 #[must_use]
 pub fn reference(file: ConfigFile) -> String {

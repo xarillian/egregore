@@ -41,7 +41,6 @@ struct GraphSnapshot {
   project @0 :Text;
   nodes @1 :List(GraphNode);
   edges @2 :List(GraphEdge);
-  finishedNote @3 :Text;
 }
 
 interface GraphViewer {

@@ -11,15 +11,12 @@ use serde::Serialize;
 use egregore_contracts::time::rfc3339_utc;
 use egregore_contracts::{AEON_TERMINAL_NAME, operator_name};
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::daemon::stall::{LabelledAgent, Work, format_duration};
+use egregore_factory_rules::daemon::stall::format_duration;
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{
-    AgentStage, HarnessLauncher as _, RepoId, SpecReview, SpecReviewOutcome, SpecStore as _, StoredSpec,
-};
+use egregore_factory_rules::ports::{RepoId, SpecReview, SpecReviewOutcome, SpecStore as _};
 use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 use egregore_swarm_runtime::git::origin_url;
-use egregore_swarm_runtime::herdr::HerdrAdapter;
 
 use crate::OutputFormat;
 use crate::divining_adapter::DiviningSpecStore;
@@ -144,7 +141,6 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let specs = DiviningSpecStore::open(&ledger_path)?;
     let now = now_epoch_secs();
     let reviews = pending_spec_reviews(&ledger, &specs, &listed)?;
-    let agents = if reviews.is_empty() { Vec::new() } else { live_agents()? };
     let views = reviews
         .iter()
         .map(|review| -> Result<SpecReviewView> {
@@ -152,11 +148,9 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
             Ok(SpecReviewView {
                 repo: spec.repo.to_string(),
                 issue: spec.issue.to_string(),
-                issue_url: None,
                 spec_id: spec.id.clone(),
                 revision: spec.revision,
                 episode: spec.episode,
-                agent: spec_agent(&agents, spec),
                 reviewer: if review.review == SpecReview::WithOperator { "operator" } else { "aeon" },
                 submitted_at: rfc3339_utc(spec.created_at)?,
                 seconds_waited: now.saturating_sub(spec.created_at),
@@ -174,26 +168,6 @@ fn readable_project(path: &Path) -> Option<ProjectLinks> {
             None
         }
     }
-}
-
-fn live_agents() -> Result<Vec<LabelledAgent>> {
-    match HerdrAdapter::default().list_terminals() {
-        Ok(terminals) => Ok(terminals.iter().filter_map(LabelledAgent::read).collect()),
-        Err(err) => {
-            writeln!(io::stderr().lock(), "warning: could not list agents for their links: {err}")?;
-            Ok(Vec::new())
-        }
-    }
-}
-
-fn spec_agent(agents: &[LabelledAgent], spec: &StoredSpec) -> Option<String> {
-    let issue = spec.issue.to_string();
-    agents
-        .iter()
-        .find(|agent| {
-            agent.stage == AgentStage::Spec && agent.repo == spec.repo && agent.work == Work::Issue(issue.clone())
-        })
-        .map(|agent| agent.terminal.clone())
 }
 
 fn print_pending(format: OutputFormat, ledger: &Path, views: &[SpecReviewView]) -> Result<ExitCode> {
@@ -239,11 +213,9 @@ impl ProjectLinks {
 struct SpecReviewView {
     repo: String,
     issue: String,
-    issue_url: Option<String>,
     spec_id: String,
     revision: u32,
     episode: u64,
-    agent: Option<String>,
     /// Who rules on the spec: `aeon`, or `operator` once it is on the board.
     reviewer: &'static str,
     submitted_at: String,
@@ -303,52 +275,4 @@ fn review(args: ReviewArgs) -> Result<ExitCode> {
 /// Returns who runs this command: the aeon in a session the daemon launched, or else the operator.
 fn reviewer_name() -> String {
     if agent_socket().is_some() { AEON_TERMINAL_NAME.to_owned() } else { operator_name() }
-}
-
-#[cfg(test)]
-mod tests {
-    use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
-    use egregore_factory_rules::ports::{AgentStage, IssueId, RepoId, StoredSpec};
-
-    use super::spec_agent;
-
-    fn agent(terminal: &str, repo: &RepoId, stage: AgentStage, issue: &str) -> LabelledAgent {
-        LabelledAgent {
-            terminal: terminal.to_owned(),
-            repo: repo.clone(),
-            harness: "claude".to_owned(),
-            stage,
-            work: Work::Issue(issue.to_owned()),
-        }
-    }
-
-    #[test]
-    fn a_pending_spec_names_the_spec_agent_on_its_own_issue_and_repository() {
-        // Setup
-        let [app, other] = ["acme/app", "acme/other"].map(|slug| RepoId::parse(slug).expect("repo"));
-        let spec = StoredSpec {
-            id: "spec-1".to_owned(),
-            repo: app.clone(),
-            issue: IssueId::GitHub(7),
-            episode: 0,
-            revision: 1,
-            commit_sha: "abc123".to_owned(),
-            author_id: "ldthmrgp".to_owned(),
-            body: "1. Plan.".to_owned(),
-            created_at: 1,
-        };
-        let mut agents = vec![
-            agent("t1", &app, AgentStage::Implement, "#7"),
-            agent("t2", &other, AgentStage::Spec, "#7"),
-            agent("t3", &app, AgentStage::Spec, "#8"),
-        ];
-
-        // Execute
-        let nobody = spec_agent(&agents, &spec);
-        agents.push(agent("t4", &app, AgentStage::Spec, "#7"));
-        let writer = spec_agent(&agents, &spec);
-
-        // Assert
-        assert_eq!((nobody, writer.as_deref()), (None, Some("t4")));
-    }
 }

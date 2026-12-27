@@ -445,7 +445,7 @@ pub fn compute_ranked_feed(
     let signals = store.attention_signals(now_epoch_secs)?;
     let active = store.active_weights()?;
     let reads = store.operator_reads()?;
-    let mut ranked = rank(&snapshots, &signals, &active.weights, now_epoch_secs);
+    let mut ranked = rank(&snapshots, &signals, &active, now_epoch_secs);
     for thread in &mut ranked {
         thread.read_at = reads.get(&thread.summary.id).copied();
     }

@@ -43,7 +43,6 @@ pub(super) struct NamedNode {
 #[serde(rename_all = "camelCase")]
 pub(super) struct RawLinearComment {
     pub(super) body: String,
-    pub(super) created_at: String,
     pub(super) user: Option<RawLinearUser>,
 }
 

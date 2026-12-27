@@ -45,7 +45,7 @@ impl DiviningStore {
             }
         }
 
-        let Some(learned) = learn_weights(&self.active_weights()?.weights, &events, &threads)? else {
+        let Some(learned) = learn_weights(&self.active_weights()?, &events, &threads)? else {
             return Ok(None);
         };
         self.propose_weights(PROPOSER, &learned.weights, &learned.rationale, latest, now_epoch_secs).map(Some)
@@ -133,7 +133,7 @@ mod tests {
         let proposal = store.learn_from_attention(NOW).expect("learn").expect("a proposal");
 
         // Assert
-        assert!(proposal.weights.urgency_urgent > before.weights.urgency_urgent);
+        assert!(proposal.weights.urgency_urgent > before.urgency_urgent);
         assert_eq!((proposal.proposer_id.as_str(), proposal.status), ("divining", ProposalStatus::Pending));
         assert_eq!(proposal.based_on_seq.value(), 5);
         assert_eq!(store.active_weights().expect("weights"), before);
@@ -159,7 +159,7 @@ mod tests {
             store.learn_from_attention(answered_at).expect("learn").expect("a proposal").weights.recency_half_life_secs
         };
         let (store, _) = board_with_an_urgent_thread();
-        let before = store.active_weights().expect("weights").weights.recency_half_life_secs;
+        let before = store.active_weights().expect("weights").recency_half_life_secs;
 
         // Execute
         let to_a_servitor = half_life_after(AuthorRole::Servitor);

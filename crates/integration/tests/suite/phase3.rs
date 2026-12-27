@@ -6,8 +6,7 @@ use crate::support::{
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::LinearStates;
-use egregore_factory_rules::config::{CiConfig, ProjectConfig};
+use egregore_factory_rules::config::{CiConfig, LinearStates, ProjectConfig, TrackerConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{
@@ -321,7 +320,7 @@ fn linear_snag_server(project_ids: &'static [&'static str]) -> std::io::Result<M
 
 fn linear_project_tracker(server: &MockServer) -> LinearAdapter {
     LinearAdapter::with_graphql_url(LinearAuth::ApiKey("lin_key".to_owned()), &server.base_url, LinearStates::default())
-        .with_team_key(Some("OPS".to_owned()))
+        .with_tracker(&TrackerConfig { team_key: Some("OPS".to_owned()), ..TrackerConfig::default() })
         .with_project(Some("Tech Debt".to_owned()))
 }
 

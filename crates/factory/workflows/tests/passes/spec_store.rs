@@ -83,10 +83,6 @@ impl SpecStore for MemorySpecStore {
             .cloned())
     }
 
-    fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
-        Ok(self.latest_spec(repo, issue, Some(episode))?.is_some())
-    }
-
     fn spec_review(&self, spec: &StoredSpec) -> Result<SpecReview> {
         let reviews = self.reviews.lock().map_err(|e| Error::Database(e.to_string()))?;
         Ok(reviews.get(&spec.id).cloned().unwrap_or(SpecReview::WithAeon))

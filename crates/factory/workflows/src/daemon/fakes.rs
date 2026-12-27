@@ -259,9 +259,6 @@ impl SpecStore for TestSpecStore {
     fn latest_spec(&self, _: &RepoId, _: &IssueId, _: Option<u64>) -> Result<Option<StoredSpec>> {
         Ok(None)
     }
-    fn spec_submitted(&self, _: &RepoId, _: &IssueId, _: u64) -> Result<bool> {
-        Ok(false)
-    }
     fn spec_review(&self, _: &StoredSpec) -> Result<SpecReview> {
         Ok(SpecReview::WithAeon)
     }

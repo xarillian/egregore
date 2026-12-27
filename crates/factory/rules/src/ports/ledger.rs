@@ -312,13 +312,6 @@ pub trait LedgerStore: StateStore {
     /// Returns [`crate::error::Error::Database`] on update failure.
     fn link_snag_issue(&self, fingerprint: &str, issue_number: u64) -> Result<()>;
 
-    /// Lists the most recently updated snags.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>>;
-
     /// Returns the timestamp cursor from the last delivered digest, if any.
     ///
     /// # Errors

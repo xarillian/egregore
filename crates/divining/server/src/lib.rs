@@ -37,7 +37,7 @@ mod tests {
         ThreadEvent, ThreadFilter, Urgency, VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
-    use egregore_ipc::rpc::{connect_duplex, connect_uds};
+    use egregore_ipc::rpc::connect_uds;
     use egregore_test_support::temp_socket_dir;
     use tokio::task::LocalSet;
 
@@ -526,13 +526,12 @@ mod tests {
         // Execute
         let (wrong_board_err, verdict_err, ok_author) = local
             .run_until(async {
-                let root = board_poster_client(
+                let poster = board_poster_client(
                     handle,
                     Some("servitor-a".to_owned()),
                     Some(BoardId::parse("board-a").expect("board")),
                     VerdictPermission::Denied,
                 );
-                let (poster, ct, st) = connect_duplex::<dc::board_poster::Client>(root.client, 8192);
 
                 let mut bad_req = poster.post_thread_request();
                 write_new_thread_request(bad_req.get().init_request(), &sample_new_thread("board-b", "Escape"))
@@ -564,11 +563,6 @@ mod tests {
                 v_req.get().set_verdict(dc::VerdictKind::Approve);
                 let verdict_err = v_req.send().promise.await.is_err();
 
-                drop(poster);
-                ct.abort();
-                st.abort();
-                drop(ct.await);
-                drop(st.await);
                 (wrong_board_err, verdict_err, ok_author)
             })
             .await;
@@ -656,7 +650,7 @@ mod tests {
     async fn engagement_the_interface_records_becomes_a_proposal_the_operator_can_approve() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let default_boost = store.active_weights().expect("weights").weights.open_boost;
+        let default_boost = store.active_weights().expect("weights").open_boost;
         let handle = StoreHandle::spawn(store);
         let opened = NewEngagementEvent {
             kind: EngagementKind::ThreadOpened,

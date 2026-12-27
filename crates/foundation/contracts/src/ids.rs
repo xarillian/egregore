@@ -162,12 +162,6 @@ impl Cursor {
     }
 }
 
-impl fmt::Display for Cursor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
@@ -236,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn seq_and_cursor_preserve_and_format_values() {
+    fn seq_and_cursor_preserve_their_values() {
         // Setup
         let seq = Seq::new(42);
 
@@ -249,7 +243,6 @@ mod tests {
         assert_eq!(seq.to_string(), "42");
         assert_eq!(cursor.after_seq(), 42);
         assert_eq!(cursor, Cursor::new(42));
-        assert_eq!(cursor.to_string(), "42");
     }
 }
 

@@ -31,7 +31,6 @@ impl IssueTracker for GitHubAdapter {
                   comments(first: 100) {
                     nodes {
                       body
-                      createdAt
                       author {
                         __typename
                         login
@@ -72,7 +71,7 @@ impl IssueTracker for GitHubAdapter {
                     }
                     None => ("ghost".to_owned(), CommentAuthorKind::Bot),
                 };
-                IssueComment { author, body: c.body, created_at: c.created_at, author_kind }
+                IssueComment { author, body: c.body, author_kind }
             })
             .collect();
 
@@ -170,10 +169,10 @@ impl IssueTracker for GitHubAdapter {
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
                     labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
-                      nodes { ... on LabeledEvent { createdAt label { name } actor { __typename login } } }
+                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
                     }
                     unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 100) {
-                      nodes { ... on UnlabeledEvent { createdAt label { name } actor { __typename login } } }
+                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
                     }
                   }
                 }

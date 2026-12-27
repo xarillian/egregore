@@ -7,9 +7,7 @@ pub mod pi;
 use std::path::Path;
 
 use egregore_harness_core::HarnessKind;
-use egregore_harness_core::transcript::{
-    ActiveEnvSession, HookSession, NormalizedEvent, RequestUsage, TranscriptSource,
-};
+use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
 
 /// Formats the harness-specific JSON or text response carrying `SessionStart` context.
 #[must_use]
@@ -98,16 +96,10 @@ pub fn title(harness: HarnessKind, records: &[serde_json::Value], source: &Trans
     }
 }
 
-/// Discovers the currently active harness session from environment variables, if any.
+/// Returns the id of the harness session that the environment variables name, if any.
 #[must_use]
-pub fn current_session_from_env() -> Option<ActiveEnvSession> {
-    if let Some((session_id, transcript)) = claude::current_from_env() {
-        return Some(ActiveEnvSession { harness: HarnessKind::Claude, session_id, transcript });
-    }
-    if let Some((session_id, transcript)) = pi::current_from_env() {
-        return Some(ActiveEnvSession { harness: HarnessKind::Pi, session_id, transcript });
-    }
-    None
+pub fn current_session_from_env() -> Option<String> {
+    claude::current_from_env().or_else(pi::current_from_env).map(|(session_id, _)| session_id)
 }
 
 pub(crate) fn text_event(kind: &str, content: &str, at: &str) -> Vec<NormalizedEvent> {

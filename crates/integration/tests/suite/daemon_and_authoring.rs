@@ -198,7 +198,6 @@ esac
             200,
             serde_json::json!([{ "number": 2, "state": "closed", "merged_at": null, "merge_commit_sha": null, "base": { "ref": "main" } }]).to_string(),
         ),
-        ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
         // Open issues and open PRs on green/red repos (#10 is blocked, #11 is ready to build, #12 still has an open question)
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
@@ -251,7 +250,6 @@ esac
         ("POST", "/repos/xarillian/green/issues/12/labels") => (200, "[]".to_owned()),
         ("GET", "/repos/xarillian/green/issues/12/comments?per_page=100") => (200, "[]".to_owned()),
         ("POST", "/repos/xarillian/green/issues/12/comments") => (201, "{}".to_owned()),
-        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
         }
     })
@@ -572,7 +570,6 @@ fn linear_pass(
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/3", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
-        ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
             serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),

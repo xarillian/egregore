@@ -109,17 +109,6 @@ impl Priority {
     /// All explicit priority labels ordered from highest to lowest.
     pub const EXPLICIT: [Self; 4] = [Self::P0, Self::P1, Self::P2, Self::P3];
 
-    /// Parses a priority label name (`p0` through `p3`), returning `None` for other labels.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::EXPLICIT.into_iter().find(|priority| priority.name() == Some(name))
-    }
-
-    /// Resolves the highest priority present across an issue's labels, defaulting to `Unset`.
-    pub fn from_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Self {
-        labels.into_iter().filter_map(Self::from_name).min().unwrap_or(Self::Unset)
-    }
-
     /// Returns the GitHub label name, or `None` for `Unset`.
     #[must_use]
     pub const fn name(self) -> Option<&'static str> {
@@ -257,8 +246,8 @@ mod tests {
 
     #[test]
     fn priority_picks_highest_when_multiple_labels_exist() {
-        assert_eq!(Priority::from_labels(["egregore:implementation", "p3", "p1"]), Priority::P1);
-        assert_eq!(Priority::from_labels(["egregore:triage", "area: parity"]), Priority::Unset);
+        assert_eq!(LabelNames::default().from_labels(["egregore:implementation", "p3", "p1"]), Priority::P1);
+        assert_eq!(LabelNames::default().from_labels(["egregore:triage", "area: parity"]), Priority::Unset);
     }
 
     #[test]
@@ -312,7 +301,7 @@ mod tests {
 mod properties {
     use proptest::prelude::*;
 
-    use super::Priority;
+    use super::{LabelNames, Priority};
 
     fn label() -> impl Strategy<Value = &'static str> {
         prop::sample::select(vec!["p0", "p1", "p2", "p3", "p4", "P1", "bug", "enhancement", "egregore:triage"])
@@ -324,13 +313,16 @@ mod properties {
             let mut reversed = labels.clone();
             reversed.reverse();
 
-            prop_assert_eq!(Priority::from_labels(labels), Priority::from_labels(reversed));
+            let names = LabelNames::default();
+
+            prop_assert_eq!(names.from_labels(labels), names.from_labels(reversed));
         }
 
         #[test]
         fn the_priority_is_the_highest_priority_label_present(labels in prop::collection::vec(label(), 0..8)) {
-            let priority = Priority::from_labels(labels.iter().copied());
-            let present: Vec<Priority> = labels.iter().filter_map(|name| Priority::from_name(name)).collect();
+            let names = LabelNames::default();
+            let priority = names.from_labels(labels.iter().copied());
+            let present: Vec<Priority> = labels.iter().filter_map(|name| names.from_name(name)).collect();
 
             match priority.name() {
                 None => prop_assert!(present.is_empty(), "{labels:?}"),

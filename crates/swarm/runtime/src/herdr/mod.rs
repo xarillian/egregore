@@ -78,10 +78,9 @@ impl fmt::Debug for BoardSockets {
 }
 
 /// Where an aeon the adapter launches appears in the Herdr window.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AeonPlace {
     /// A tab of its own in the space of the terminal the daemon runs in.
-    #[default]
     OwnTab,
     /// A pane beside the terminal the daemon runs in, in the same tab.
     BesideDaemon,
@@ -678,7 +677,7 @@ impl HcStatusField {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct HcStatus {
     #[serde(default)]
     state: String,

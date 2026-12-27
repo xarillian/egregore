@@ -2,22 +2,12 @@
 
 use std::path::PathBuf;
 
-use crate::HarnessKind;
-
 /// Session identity and transcript path extracted from hook JSON or environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookSession {
     pub session_id: String,
     pub transcript: PathBuf,
     pub cwd: PathBuf,
-}
-
-/// Active session discovered from environment variables when running CLI queries inside a harness.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveEnvSession {
-    pub harness: HarnessKind,
-    pub session_id: String,
-    pub transcript: PathBuf,
 }
 
 /// Single JSONL source file feeding events for a parent or subagent session.

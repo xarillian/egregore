@@ -105,7 +105,6 @@ fn a_label_added_names_its_actor_and_one_removed_without_a_reported_actor_names_
         label: "egregore:implementation".to_owned(),
         change: LabelChangeKind::Added,
         actor: "github-actions[bot]".to_owned(),
-        at_epoch_secs: 150,
     }];
     let now = queued(12, &["egregore:implementation", "p2"], actors);
 
@@ -285,7 +284,6 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
     assert_eq!(view.fingerprinted_agent(&fingerprint("tst-abc123")), ImplementingAgent::Busy, "launched this pass");
     assert_eq!(view.active_runs_by_repo().get(&green).copied(), Some(1));
     assert_eq!(view.busy_branches(), BTreeSet::from([(green, "egregore/9".to_owned())]));
-    assert_eq!(view.taken_terminal_names(), BTreeSet::from(["sigil-2".to_owned()]));
     assert_eq!(snapshot.terminals.len(), 1);
 }
 

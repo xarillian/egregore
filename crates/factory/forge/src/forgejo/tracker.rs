@@ -21,12 +21,7 @@ impl ForgejoAdapter {
                 let login = comment.user.map(|user| user.login).unwrap_or_default();
                 let author_kind =
                     if login.ends_with("[bot]") { CommentAuthorKind::Bot } else { CommentAuthorKind::Human };
-                IssueComment {
-                    author: login,
-                    body: comment.body.unwrap_or_default(),
-                    created_at: comment.created_at,
-                    author_kind,
-                }
+                IssueComment { author: login, body: comment.body.unwrap_or_default(), author_kind }
             })
             .collect())
     }

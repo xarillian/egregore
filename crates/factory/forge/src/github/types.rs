@@ -226,7 +226,6 @@ pub(super) struct BlockerRepository {
 #[serde(rename_all = "camelCase")]
 pub(super) struct GraphQlComment {
     pub(super) body: String,
-    pub(super) created_at: String,
     pub(super) author: Option<GraphQlActor>,
 }
 
@@ -627,26 +626,20 @@ pub(super) struct GraphQlOpenIssue {
 pub(super) struct GraphQlLabelEvent {
     pub(super) label: Option<NamedNode>,
     pub(super) actor: Option<GraphQlActor>,
-    #[serde(rename = "createdAt")]
-    pub(super) created_at: String,
 }
 
-/// Returns who last applied and who last removed each label, and when, from `labeled` and `unlabeled` events each
+/// Returns who last applied and who last removed each label, from `labeled` and `unlabeled` events each
 /// listed oldest first, as the REST API names them.
-///
-/// # Errors
-///
-/// Returns an error if an event's time is unreadable.
 pub(super) fn latest_label_actors(
     labeled: Vec<GraphQlLabelEvent>,
     unlabeled: Vec<GraphQlLabelEvent>,
-) -> Result<Vec<LabelActor>> {
-    let mut actors = latest_per_label(labeled, LabelChangeKind::Added)?;
-    actors.extend(latest_per_label(unlabeled, LabelChangeKind::Removed)?);
-    Ok(actors)
+) -> Vec<LabelActor> {
+    let mut actors = latest_per_label(labeled, LabelChangeKind::Added);
+    actors.extend(latest_per_label(unlabeled, LabelChangeKind::Removed));
+    actors
 }
 
-pub(super) fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> Result<Vec<LabelActor>> {
+pub(super) fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> Vec<LabelActor> {
     let mut latest: Vec<LabelActor> = Vec::new();
     for event in events.into_iter().rev() {
         let Some(label) = event.label else {
@@ -655,11 +648,9 @@ pub(super) fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChan
         if latest.iter().any(|seen| seen.label == label.name) {
             continue;
         }
-        let at_epoch_secs =
-            crate::http::forge_epoch_secs(&format_args!("label event for {}", label.name), &event.created_at)?;
-        latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor), at_epoch_secs });
+        latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor) });
     }
-    Ok(latest)
+    latest
 }
 
 /// Names `actor` as REST and workflow events do: GraphQL drops a bot's `[bot]` suffix, and a deleted account is

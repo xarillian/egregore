@@ -30,7 +30,6 @@ pub enum CommentAuthorKind {
 pub struct IssueComment {
     pub author: String,
     pub body: String,
-    pub created_at: String,
     pub author_kind: CommentAuthorKind,
 }
 

@@ -403,18 +403,6 @@ impl<'a> WorldView<'a> {
         self.ledger.cooling_models.iter().any(|(h, m)| h == harness && m == model)
     }
 
-    /// Collects all terminal names currently in use or reserved during this pass.
-    #[must_use]
-    pub fn taken_terminal_names(&self) -> BTreeSet<String> {
-        let mut names = self.overlay.taken_terminal_names.clone();
-        for term in self.active_terminals() {
-            if let Some(name) = &term.name {
-                names.insert(name.clone());
-            }
-        }
-        names
-    }
-
     /// Returns whether `worktree_path` in `repo` has already been removed in this pass.
     #[must_use]
     pub fn is_worktree_removed(&self, repo: &RepoId, worktree_path: &Path) -> bool {
@@ -484,12 +472,6 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn returns_of(&self, repo: &RepoId, pr_number: u64) -> u64 {
         self.ledger.returns.get(&(repo.clone(), pr_number)).copied().unwrap_or(0)
-    }
-
-    /// Returns whether `repo`'s manifest enables the `[spec]` stage.
-    #[must_use]
-    pub fn is_spec_enabled(&self, repo: &RepoId) -> bool {
-        self.project(repo).is_some_and(|project| project.spec_enabled)
     }
 
     /// Returns the submitted spec on `(repo, issue_id)` that no implementing agent has taken over.

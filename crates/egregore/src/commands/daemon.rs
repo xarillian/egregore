@@ -42,7 +42,6 @@ use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
 use egregore_swarm_runtime::herdr::{AeonPlace, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::SandboxHost;
-use egregore_swarm_runtime::secrets::broker::Startup;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataServer};
@@ -277,7 +276,7 @@ fn run_foreground(
     startup.begin("socket", "opening the credential socket")?;
     let credentials = Live::new(LocalCredentials::for_machine(Some(&daemon_cfg))?);
     // Serve only once every project has connected, so `egregore` reads a live socket as a daemon that is ready.
-    let _serving = match serve_credentials(credentials.clone(), &Startup { warnings: &warnings, build: &build }) {
+    let _serving = match serve_credentials(credentials.clone(), &build) {
         Ok(serving) => {
             startup.finish("socket", "agents can ask for credentials")?;
             Some(serving)

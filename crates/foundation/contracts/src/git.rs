@@ -21,12 +21,6 @@ pub struct ChangeDiff {
 }
 
 impl ChangeDiff {
-    /// Counts the lines the authored diff adds or removes, excluding generated files.
-    #[must_use]
-    pub fn changed_lines(&self) -> usize {
-        changed_lines(&self.authored)
-    }
-
     /// Counts the authored lines in all, and again leaving out files `exclude` covers.
     ///
     /// A file whose path cannot be read counts as code, so a misread errs toward holding the change.

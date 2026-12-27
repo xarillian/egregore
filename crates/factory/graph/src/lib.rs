@@ -82,7 +82,6 @@ impl DependencyGraph {
             project: self.project.clone(),
             nodes: self.boxes.iter().chain(&self.loose).cloned().collect(),
             edges: self.arrows.clone(),
-            finished_note: FINISHED_NOTE.to_owned(),
         }
     }
 

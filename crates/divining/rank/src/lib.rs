@@ -12,10 +12,9 @@ use egregore_divining_domain::{EngagementKind, RankWeights, ThreadSummary, Urgen
 pub use crate::learning::{AttendedThread, LearnedWeights, learn_weights};
 
 /// Two-variant flag replacing `bool` fields on [`ThreadSnapshot`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlagState {
     Present,
-    #[default]
     Absent,
 }
 

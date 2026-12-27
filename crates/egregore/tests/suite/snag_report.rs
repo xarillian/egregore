@@ -186,7 +186,8 @@ fn report_files_on_the_projects_own_gitlab_tracker() {
     assert!(request.contains("[self-repair] node is missing from PATH"), "{request}");
     assert!(request.contains("snag:repair"), "{request}");
     assert!(!request.contains("egregore:"), "no stage label queues the issue: {request}");
-    let recorded = SqliteLedger::open(&project.ledger()).expect("ledger").list_recent_snags(1).expect("snags");
+    let recorded =
+        SqliteLedger::open(&project.ledger()).expect("ledger").digest_snapshot(None).expect("snags").recent_snags;
     assert_eq!(
         recorded.first().map(|snag| (snag.repo.as_str(), snag.github_issue_number)),
         Some(("platform/billing", Some(5)))
@@ -227,7 +228,8 @@ fn report_from_a_checkout_without_an_origin_names_the_project_by_its_directory()
     assert!(output.status.success(), "the snag is still recorded: {output:?}");
     let stdout = stdout(&output);
     assert!(stdout.contains("No issue filed on the project's tracker: the checkout has no origin remote"), "{stdout}");
-    let recorded = SqliteLedger::open(&project.ledger()).expect("ledger").list_recent_snags(1).expect("snags");
+    let recorded =
+        SqliteLedger::open(&project.ledger()).expect("ledger").digest_snapshot(None).expect("snags").recent_snags;
     let directory = format!("egregore-cli-snag-no-origin-{}", std::process::id());
     assert_eq!(recorded.first().map(|snag| snag.repo.clone()), Some(directory));
 }

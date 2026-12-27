@@ -355,15 +355,13 @@ pub enum LabelChangeKind {
     Removed,
 }
 
-/// Who last applied, or last removed, one label, and when, as the forge reports it.
+/// Who last applied, or last removed, one label, as the forge reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelActor {
     pub label: String,
     pub change: LabelChangeKind,
     /// Login as GitHub's REST API writes it (`github-actions[bot]` for a bot).
     pub actor: String,
-    /// When the change happened.
-    pub at_epoch_secs: u64,
 }
 
 /// Whether the forge can merge a pull request into its base without conflicts.

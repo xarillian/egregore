@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ports::{ClosedPullRequest, IssueId, LabelActor, LabelChangeKind, ProjectMirrorState, RepoId, WatchedState};
+use crate::ports::{IssueId, LabelActor, LabelChangeKind, ProjectMirrorState, RepoId, WatchedState};
 
 use super::*;
 
@@ -25,7 +25,6 @@ pub struct LabelChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDiff {
     pub repo: RepoId,
-    pub closed_prs: Vec<ClosedPullRequest>,
     pub label_changes: Vec<LabelChange>,
     /// Issues, by display form, that were listed in the previous pass and are no longer listed.
     pub unlisted_issues: Vec<String>,
@@ -55,12 +54,7 @@ fn project_diff(previous: Option<&ProjectMirrorState>, project: &ProjectWorld) -
         ),
         None => (Vec::new(), Vec::new()),
     };
-    ProjectDiff {
-        repo: project.repo.clone(),
-        closed_prs: project.closed_prs.as_ref().cloned().unwrap_or_default(),
-        label_changes,
-        unlisted_issues,
-    }
+    ProjectDiff { repo: project.repo.clone(), label_changes, unlisted_issues }
 }
 
 fn issue_label_changes(watched: &WatchedState, project: &ProjectWorld) -> Vec<LabelChange> {

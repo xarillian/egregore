@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egregore_config::DaemonConfig;
+use egregore_contracts::Result;
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::{Result, SwarmRuntimeState};
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_ipc::rpc::connect_uds;
@@ -16,7 +16,9 @@ use egregore_swarm_core::{
     ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority,
     PeerRole, SlotAvailability, SwarmCapability, SwarmGrants, TriggerKind,
 };
-use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
+use egregore_swarm_daemon::{
+    PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
+};
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
@@ -29,27 +31,33 @@ use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 use egregore_test_support::{temp_socket_dir, write_executable};
 use jiff::tz::TimeZone;
 
+/// Wakes `spec` if it is due, and settles the turn `execute` runs as the daemon does.
+fn route(
+    router: &mut WakeRouter,
+    store: &SwarmStore,
+    spec: &ArchonSpec,
+    state: &InMemorySwarmState,
+    now_secs: u64,
+    execute: impl FnOnce(&PreparedWake) -> Result<WakeTurnDelivery>,
+) -> Result<RouteOutcome> {
+    let ready = (SlotAvailability::Open, CooldownState::Ready);
+    match router.prepare_agent(store, spec, ready, None, None, now_secs)? {
+        PrepareOutcome::Slept { next_check_at } => Ok(RouteOutcome::Slept { next_check_at }),
+        PrepareOutcome::Held { reason, retry_at } => Ok(RouteOutcome::Held { reason, retry_at }),
+        PrepareOutcome::Ready(prepared) => {
+            let delivery = execute(&prepared)?;
+            let timing = SettleTiming { now_secs, default_cooldown_end: now_secs + 300 };
+            router.settle_prepared(store, spec, &prepared, &delivery, state, timing)
+        }
+    }
+}
+
 struct PeerEchoExecutor<'a> {
     store: &'a SwarmStore,
 }
 
-impl WakeTurnExecutor for PeerEchoExecutor<'_> {
-    fn check_availability(
-        &self,
-        _spec: &ArchonSpec,
-        _runtime_state: &dyn SwarmRuntimeState,
-        _now_secs: u64,
-    ) -> Result<(SlotAvailability, CooldownState)> {
-        Ok((SlotAvailability::Open, CooldownState::Ready))
-    }
-
-    fn execute(
-        &mut self,
-        spec: &ArchonSpec,
-        _envelope: &str,
-        _active_session_id: Option<&str>,
-        now_secs: u64,
-    ) -> Result<WakeTurnDelivery> {
+impl PeerEchoExecutor<'_> {
+    fn execute(&self, spec: &ArchonSpec, now_secs: u64) -> Result<WakeTurnDelivery> {
         // Close every item in the current batch as Answered so pairwise pacing advances.
         if let Some(batch) = self.store.recent_batches(&spec.name, 1)?.first() {
             for item in self.store.list_items_for_batch(&batch.batch_id)? {
@@ -131,7 +139,7 @@ fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses()
     let alpha = &specs[0];
     let state = InMemorySwarmState::new();
     let mut router = WakeRouter::new("UTC");
-    let mut exec = PeerEchoExecutor { store: &store };
+    let exec = PeerEchoExecutor { store: &store };
 
     let send_from_beta = |key: &str, ts: u64| {
         drop(
@@ -157,11 +165,11 @@ fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses()
 
     // Execute: 1st reply from alpha to beta sets 1200s (20m) backoff.
     send_from_beta("turn-1", 10_000);
-    let r1 = router.route_agent(&store, alpha, &state, &mut exec, None, 10_000).expect("r1");
+    let r1 = route(&mut router, &store, alpha, &state, 10_000, |_| exec.execute(alpha, 10_000)).expect("r1");
 
     // 2nd message 5m later is held by pairwise pacing until 11_200.
     send_from_beta("turn-2", 10_300);
-    let r2_held = router.route_agent(&store, alpha, &state, &mut exec, None, 10_300).expect("r2 held");
+    let r2_held = route(&mut router, &store, alpha, &state, 10_300, |_| exec.execute(alpha, 10_300)).expect("r2 held");
 
     // Operator reply on the same thread bypasses pacing immediately.
     drop(
@@ -183,12 +191,12 @@ fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses()
             })
             .expect("enqueue op"),
     );
-    let r_op = router.route_agent(&store, alpha, &state, &mut exec, None, 10_400).expect("op wake");
+    let r_op = route(&mut router, &store, alpha, &state, 10_400, |_| exec.execute(alpha, 10_400)).expect("op wake");
 
     // Once 20m elapses (at 11_200), turn-2 wakes alpha and sets 2400s (40m) backoff.
-    let r2_wake = router.route_agent(&store, alpha, &state, &mut exec, None, 11_200).expect("r2 wake");
+    let r2_wake = route(&mut router, &store, alpha, &state, 11_200, |_| exec.execute(alpha, 11_200)).expect("r2 wake");
     send_from_beta("turn-3", 12_500);
-    let r3_held = router.route_agent(&store, alpha, &state, &mut exec, None, 12_500).expect("r3 held");
+    let r3_held = route(&mut router, &store, alpha, &state, 12_500, |_| exec.execute(alpha, 12_500)).expect("r3 held");
 
     // Assert
     assert!(matches!(
@@ -216,23 +224,8 @@ struct RealPoolExecutor<'a> {
     captured_envelopes: Vec<String>,
 }
 
-impl WakeTurnExecutor for RealPoolExecutor<'_> {
-    fn check_availability(
-        &self,
-        _spec: &ArchonSpec,
-        _runtime_state: &dyn SwarmRuntimeState,
-        _now_secs: u64,
-    ) -> Result<(SlotAvailability, CooldownState)> {
-        Ok((SlotAvailability::Open, CooldownState::Ready))
-    }
-
-    fn execute(
-        &mut self,
-        spec: &ArchonSpec,
-        envelope: &str,
-        _active_session_id: Option<&str>,
-        now_secs: u64,
-    ) -> Result<WakeTurnDelivery> {
+impl RealPoolExecutor<'_> {
+    fn execute(&mut self, spec: &ArchonSpec, envelope: &str, now_secs: u64) -> Result<WakeTurnDelivery> {
         self.captured_envelopes.push(envelope.to_owned());
         let spawn = WorkerSpawnConfig {
             agent_name: spec.name.clone(),
@@ -332,9 +325,11 @@ fn warm_worker_pool_and_wake_router_persist_handoff_note_and_deliver_it_after_ro
     }
 
     // Execute
-    let out1 = router.route_agent(&store, alpha, &state, &mut exec, None, 5_000).expect("turn 1");
+    let out1 = route(&mut router, &store, alpha, &state, 5_000, |wake| exec.execute(alpha, &wake.envelope, 5_000))
+        .expect("turn 1");
     let mid_agent = store.get_agent("alpha").expect("agent").expect("present");
-    let out2 = router.route_agent(&store, alpha, &state, &mut exec, None, 6_000).expect("turn 2");
+    let out2 = route(&mut router, &store, alpha, &state, 6_000, |wake| exec.execute(alpha, &wake.envelope, 6_000))
+        .expect("turn 2");
 
     // Assert
     assert!(matches!(out1, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));

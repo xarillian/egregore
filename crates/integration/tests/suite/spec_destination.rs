@@ -140,7 +140,6 @@ fn submit_saves_revisions_in_spec_store_and_leaves_main_and_issue_untouched() ->
     assert!(!desk.main.path.join(".agents/specs").exists(), "the main checkout gets no spec file");
     assert_eq!(desk.issue_writes(), 0, "the issue is never written");
     assert_eq!(desk.description(), DESCRIPTION);
-    assert!(desk.specs.spec_submitted(&desk.repo, &desk.issue, 0)?, "the submission is recorded");
     Ok(())
 }
 

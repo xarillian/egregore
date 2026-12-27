@@ -58,10 +58,6 @@ impl SpecStore for DiviningSpecStore {
         })
     }
 
-    fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
-        Ok(self.latest_spec(repo, issue, Some(episode))?.is_some())
-    }
-
     fn spec_review(&self, spec: &StoredSpec) -> Result<SpecReview> {
         self.with_store(|store| store.spec_review(&spec.id))
     }
@@ -210,7 +206,7 @@ mod tests {
         let specs = spec_store();
         let repo = widgets();
         let issue = IssueId::GitHub(12);
-        let before = specs.spec_submitted(&repo, &issue, 1).expect("submitted before");
+        let before = specs.latest_spec(&repo, &issue, Some(1)).expect("before the save");
         let new = NewStoredSpec {
             repo: repo.clone(),
             issue: issue.clone(),
@@ -223,14 +219,12 @@ mod tests {
 
         // Execute
         let saved = specs.save_spec(&new).expect("saved");
-        let after = specs.spec_submitted(&repo, &issue, 1).expect("submitted after");
         let latest = specs.latest_spec(&repo, &issue, None).expect("latest").expect("some");
         let episode = specs.latest_spec(&repo, &issue, Some(1)).expect("latest episode");
         let other = specs.latest_spec(&repo, &issue, Some(2)).expect("other episode");
 
         // Assert
-        assert!(!before);
-        assert!(after);
+        assert_eq!(before, None);
         assert_eq!(latest.id, saved.id);
         assert_eq!(latest.repo, repo);
         assert_eq!(latest.issue, issue);

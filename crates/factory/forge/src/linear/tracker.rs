@@ -40,7 +40,7 @@ impl IssueTracker for LinearAdapter {
                     }
                     None => ("app".to_owned(), CommentAuthorKind::Bot),
                 };
-                IssueComment { author, body: c.body, created_at: c.created_at, author_kind }
+                IssueComment { author, body: c.body, author_kind }
             })
             .collect();
 
@@ -220,24 +220,6 @@ impl IssueTracker for LinearAdapter {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
         let target_name = self.state_name_for_stage(stage)?;
-        if raw.team.states.nodes.iter().any(|state| state.name == target_name) {
-            self.move_to_state(&raw, target_name)?;
-            return Ok(IssueTransition::State { to: target_name.to_owned() });
-        }
-        if stage == Stage::Closed {
-            let completed_id = Self::completed_state(&raw)?;
-            let completed_name = raw
-                .team
-                .states
-                .nodes
-                .iter()
-                .find(|s| s.id == completed_id)
-                .map_or_else(|| self.states.closed.clone(), |s| s.name.clone());
-            let mut input = serde_json::Map::new();
-            input.insert("stateId".to_owned(), completed_id.into());
-            self.send_issue_update(&raw, &input, &format!("moving {} to `{completed_name}`", raw.identifier))?;
-            return Ok(IssueTransition::State { to: completed_name });
-        }
         self.move_to_state(&raw, target_name)?;
         Ok(IssueTransition::State { to: target_name.to_owned() })
     }

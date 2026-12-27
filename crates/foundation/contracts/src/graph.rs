@@ -81,5 +81,4 @@ pub struct GraphSnapshot {
     pub project: String,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
-    pub finished_note: String,
 }

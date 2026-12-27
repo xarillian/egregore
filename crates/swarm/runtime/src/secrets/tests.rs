@@ -10,8 +10,8 @@ use egregore_config::secrets::{Credential, Secret, SecretsFile};
 use egregore_contracts::error::Error;
 use egregore_test_support::write_executable;
 
-use super::broker::{DaemonBuild, Startup, daemon_build, is_serving, request, serve, startup_warnings};
-use super::{Found, Keyring, SecretTools, look_up, read_secrets_file, resolve_file};
+use super::broker::{DaemonBuild, daemon_build, is_serving, request, serve};
+use super::{Keyring, SecretTools, look_up, read_secrets_file, resolve_file};
 use crate::build_stamp::BuildStamp;
 
 fn scratch(name: &str) -> PathBuf {
@@ -24,10 +24,6 @@ fn scratch(name: &str) -> PathBuf {
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).expect("scratch dir");
     dir
-}
-
-fn quiet(build: &BuildStamp) -> Startup<'_> {
-    Startup { warnings: &[], build }
 }
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
@@ -137,7 +133,7 @@ fn looking_one_secret_up_reads_only_that_secret() {
     let found = look_up(Secret::ResendApiKey, Some(&file), &tools(&dir)).expect("looks up");
 
     // Assert
-    assert_eq!(found, Some(("value-key".to_owned(), Found::SecretsFile("1Password"))));
+    assert_eq!(found, Some("value-key".to_owned()));
     assert!(!dir.join("locked").exists(), "Bitwarden was never opened for a secret nobody asked for");
 }
 
@@ -192,7 +188,6 @@ fn the_daemon_answers_each_credential_and_says_why_it_cannot() {
     let dir = scratch("broker");
     let path = dir.join("run/broker.sock");
     let build = BuildStamp::current().expect("stamp");
-    let warnings = ["TYPESAFE_API_KEY is not set".to_owned()];
     let serving = serve(
         &path,
         Box::new(|credential| match credential {
@@ -201,7 +196,7 @@ fn the_daemon_answers_each_credential_and_says_why_it_cannot() {
                 Err(Error::Config("no GitLab token\nis configured".to_owned()))
             }
         }),
-        &Startup { warnings: &warnings, build: &build },
+        &build,
     )
     .expect("serves");
 
@@ -216,7 +211,6 @@ fn the_daemon_answers_each_credential_and_says_why_it_cannot() {
         "{gitlab}"
     );
     assert!(is_serving(&path));
-    assert_eq!(startup_warnings(&path).expect("asks"), ["TYPESAFE_API_KEY is not set"]);
     let mode = fs::metadata(path.parent().expect("dir")).expect("dir").permissions().mode();
     assert_eq!(mode & 0o777, 0o700, "only the owner can reach the socket");
     drop(serving);
@@ -228,7 +222,7 @@ fn without_a_daemon_a_request_finds_nobody_serving() {
     let dir = scratch("nobody");
     let path = dir.join("broker.sock");
     let build = BuildStamp::current().expect("stamp");
-    drop(serve(&path, Box::new(|_| Ok("x".to_owned())), &quiet(&build)).expect("serves"));
+    drop(serve(&path, Box::new(|_| Ok("x".to_owned())), &build).expect("serves"));
 
     // Execute
     let answer = request(&path, Credential::GitHub).expect("asks");
@@ -236,7 +230,6 @@ fn without_a_daemon_a_request_finds_nobody_serving() {
     // Assert
     assert_eq!(answer, None);
     assert!(!is_serving(&path));
-    assert!(startup_warnings(&path).expect("asks").is_empty());
     assert_eq!(daemon_build(&path).expect("asks"), None);
 }
 
@@ -246,11 +239,10 @@ fn a_second_daemon_cannot_take_over_a_live_socket() {
     let dir = scratch("twice");
     let path = dir.join("broker.sock");
     let build = BuildStamp::current().expect("stamp");
-    let _first = serve(&path, Box::new(|_| Ok("first".to_owned())), &quiet(&build)).expect("serves");
+    let _first = serve(&path, Box::new(|_| Ok("first".to_owned())), &build).expect("serves");
 
     // Execute
-    let err =
-        serve(&path, Box::new(|_| Ok("second".to_owned())), &quiet(&build)).expect_err("already served").to_string();
+    let err = serve(&path, Box::new(|_| Ok("second".to_owned())), &build).expect_err("already served").to_string();
 
     // Assert
     assert!(err.contains("another egregore daemon already serves credentials"), "{err}");
@@ -265,7 +257,7 @@ fn the_daemon_says_which_build_it_started_from() {
     let binary = dir.join("my egregore");
     fs::write(&binary, "build one").expect("binary");
     let build = BuildStamp::of(&binary).expect("stamp");
-    let _serving = serve(&path, Box::new(|_| Ok("x".to_owned())), &quiet(&build)).expect("serves");
+    let _serving = serve(&path, Box::new(|_| Ok("x".to_owned())), &build).expect("serves");
 
     // Execute
     let answer = daemon_build(&path).expect("asks");

@@ -15,7 +15,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::Intent;
 use egregore_factory_rules::daemon::issue_triage::IssueTriage;
 use egregore_factory_rules::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
-use egregore_factory_rules::daemon::world::{WorldDiff, WorldView};
+use egregore_factory_rules::daemon::world::{WorldSnapshot, WorldView};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, HeadCi, IssueId, IssueTracker, RepoId, Stage, WorktreeManager};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
@@ -154,7 +154,6 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
                 200,
                 serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(11, "Fix bug")] } } }).to_string(),
             ),
-            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
     })
@@ -269,7 +268,6 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
                 200,
                 serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(3, "Healthy")] } } }).to_string(),
             ),
-            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
     })
@@ -388,7 +386,6 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         ),
         ("GET", p) if p.contains("/issues/comments") => (200, "[]".to_owned()),
         ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
-        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock");
@@ -482,7 +479,6 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
                 serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(5, "Survive")] } } }).to_string(),
             ),
             ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string()),
-            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
     })
@@ -548,16 +544,16 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
     );
 }
 
-struct DiffRecorder<'a>(&'a Mutex<Vec<WorldDiff>>);
+struct SnapshotRecorder<'a>(&'a Mutex<Vec<WorldSnapshot>>);
 
-impl Reconciler for DiffRecorder<'_> {
+impl Reconciler for SnapshotRecorder<'_> {
     fn name(&self) -> &'static str {
-        "diff recorder"
+        "snapshot recorder"
     }
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
         if let Ok(mut guard) = self.0.lock() {
-            guard.push(world.diff.clone());
+            guard.push(world.snapshot.clone());
         }
         Vec::new()
     }
@@ -631,7 +627,6 @@ fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockSe
             }])
             .to_string(),
         ),
-        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
 }
@@ -672,8 +667,8 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
         decision_model: &|_| Ok(None),
     };
 
-    let diffs = Mutex::new(Vec::new());
-    let recorder = DiffRecorder(&diffs);
+    let snapshots = Mutex::new(Vec::new());
+    let recorder = SnapshotRecorder(&snapshots);
 
     // t = 1796601600 is 2026-12-07T00:00:00Z
     run_pass(
@@ -696,9 +691,9 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
     )
     .expect("pass 2");
 
-    let recorded = diffs.lock().expect("lock").clone();
+    let recorded = snapshots.lock().expect("lock").clone();
     assert_eq!(recorded.len(), 2);
-    let p2 = &recorded[1].projects[0];
+    let closed_prs = recorded[1].projects[0].closed_prs.as_ref().expect("closed pull requests were read");
     assert_eq!(
         logged_messages(&work.path).expect("daemon log"),
         [
@@ -707,9 +702,9 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
             "PR 7 review pending: Wait → success: Pass [app]",
         ]
     );
-    assert_eq!(p2.closed_prs.len(), 1);
-    assert_eq!(p2.closed_prs[0].number, 4);
-    assert!(p2.closed_prs[0].merged);
+    assert_eq!(closed_prs.len(), 1);
+    assert_eq!(closed_prs[0].number, 4);
+    assert!(closed_prs[0].merged);
 }
 
 #[test]
@@ -931,7 +926,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
 
     let server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
-        ("GET", p) if p.contains("/issues?state=closed") || p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }

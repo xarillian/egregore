@@ -179,9 +179,9 @@ mod tests {
     const RUN: &str = "cargo-mutants mutants --jobs 2 --cargo-arg=--locked";
     const PLAN: &str = "python3 .github/scripts/score_mutants.py plan-pr";
     const SCORE: &str = "python3 .github/scripts/score_mutants.py score";
-    const SKIP: &str = r#"{"run": false, "mutant_count": 0, "shard_arg": "", "capped_warning": ""}"#;
-    const WHOLE: &str = r#"{"run": true, "mutant_count": 2, "shard_arg": "", "capped_warning": ""}"#;
-    const CAPPED: &str = r#"{"run": true, "mutant_count": 900, "shard_arg": "0/2", "capped_warning": "sampling 0/2"}"#;
+    const SKIP: &str = r#"{"run": false, "shard_arg": "", "capped_warning": ""}"#;
+    const WHOLE: &str = r#"{"run": true, "shard_arg": "", "capped_warning": ""}"#;
+    const CAPPED: &str = r#"{"run": true, "shard_arg": "0/2", "capped_warning": "sampling 0/2"}"#;
 
     fn planned(plan: &str) -> FakeRunner {
         FakeRunner::default()

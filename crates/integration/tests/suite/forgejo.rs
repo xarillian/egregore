@@ -236,9 +236,6 @@ fn a_maintainer_approval_on_the_head_reads_as_sign_off() {
     let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/repos/acme/app/pulls?state=open&limit=50&page=1") => (200, format!("[{pull}]")),
         ("GET", "/api/v1/repos/acme/app/commits/abc/status") => (200, r#"{"statuses":[]}"#.to_owned()),
-        ("GET", "/api/v1/repos/acme/app/actions/runs?head_sha=abc&event=pull_request&limit=50") => {
-            (200, r#"{"workflow_runs":[]}"#.to_owned())
-        }
         ("GET", "/api/v1/repos/acme/app/pulls/9/reviews?limit=50&page=1") => (200, reviews.to_owned()),
         _ => (404, "{}".to_owned()),
     })

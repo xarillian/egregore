@@ -1,4 +1,4 @@
-use egregore_factory_rules::config::LinearStates;
+use egregore_factory_rules::config::{LinearStates, TrackerConfig};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{FinishedIssues, IssueDraft, IssueId, IssueTracker as _};
@@ -72,7 +72,7 @@ fn adapter(server: &MockHttpServer) -> LinearAdapter {
         server.base_url(),
         LinearStates::default(),
     )
-    .with_team_key(Some("OPS".to_owned()))
+    .with_tracker(&TrackerConfig { team_key: Some("OPS".to_owned()), ..TrackerConfig::default() })
 }
 
 fn variables(request: &RecordedRequest) -> Value {

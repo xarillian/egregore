@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{REFERENCE_END, REFERENCE_START, explain, generated_files, reference, undocumented_keys};
+use super::{REFERENCE_END, REFERENCE_START, explain, generated_files, keys, reference};
 use crate::migration::ConfigFile;
 
 const FILES: [ConfigFile; 2] = [ConfigFile::Machine, ConfigFile::Manifest];
@@ -33,13 +33,15 @@ impl Drop for Checkout {
 #[test]
 fn every_key_in_both_files_has_a_description() {
     // Execute
-    let undocumented: Vec<(ConfigFile, Vec<String>)> =
-        FILES.into_iter().map(|file| (file, undocumented_keys(file))).collect();
+    let undocumented: Vec<(ConfigFile, String)> = FILES
+        .into_iter()
+        .flat_map(|file| keys(file).into_iter().map(move |doc| (file, doc)))
+        .filter(|(_, doc)| doc.description.is_none())
+        .map(|(file, doc)| (file, doc.key))
+        .collect();
 
     // Assert
-    for (file, keys) in undocumented {
-        assert!(keys.is_empty(), "{file:?} keys without a description: {keys:?}");
-    }
+    assert!(undocumented.is_empty(), "keys without a description: {undocumented:?}");
 }
 
 #[test]

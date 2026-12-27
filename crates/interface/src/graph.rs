@@ -368,7 +368,6 @@ mod tests {
                 },
             ],
             edges: vec![GraphEdge { from_index: 0, to_index: 1, course: EdgeCourse::Forward }],
-            finished_note: "note".to_owned(),
         }
     }
 

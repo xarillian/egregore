@@ -1,4 +1,4 @@
-//! Two-party Cap'n Proto RPC wiring over Tokio streams, UDS listeners, and in-process duplex pairs.
+//! Two-party Cap'n Proto RPC wiring over Tokio streams and UDS listeners.
 
 use std::path::Path;
 use std::time::Duration;
@@ -8,7 +8,7 @@ use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
 use egregore_contracts::error::Result;
 use futures_util::AsyncReadExt as _;
 use futures_util::io::{BufReader, BufWriter};
-use tokio::io::{AsyncRead, AsyncWrite, duplex};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -116,20 +116,6 @@ where
     Ok((client, task))
 }
 
-/// Connects an in-process client capability to `bootstrap` over a [`tokio::io::duplex`] stream on
-/// the current `LocalSet`, returning the typed client and both RPC driver task handles.
-pub fn connect_duplex<C>(bootstrap: Client, buffer_size: usize) -> (C, RpcTask, RpcTask)
-where
-    C: FromClientHook,
-{
-    let (client_io, server_io) = duplex(buffer_size);
-    let server_rpc = serve_stream(server_io, bootstrap);
-    let (client, client_rpc) = connect_stream(client_io);
-    let server_task = tokio::task::spawn_local(server_rpc);
-    let client_task = tokio::task::spawn_local(client_rpc);
-    (client, client_task, server_task)
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -139,7 +125,7 @@ mod tests {
     use egregore_test_support::temp_socket_dir;
     use tokio::task::LocalSet;
 
-    use super::{connect_duplex, connect_uds, spawn_uds_server};
+    use super::{connect_uds, spawn_uds_server};
     use crate::uds::PrivateUnixListener;
 
     struct PingImpl;
@@ -239,32 +225,6 @@ mod tests {
         assert!(!sock.exists());
 
         drop(fs::remove_dir_all(&dir));
-    }
-
-    #[tokio::test]
-    async fn duplex_ping_and_capability_delegation_on_local_set() {
-        // Setup
-        let local = LocalSet::new();
-
-        // Execute
-        let (top_reply, scoped_reply) = local
-            .run_until(async {
-                let root: ping::Client = capnp_rpc::new_client(PingImpl);
-                let (client, client_task, server_task) = connect_duplex::<ping::Client>(root.client, 4096);
-                let replies = exercise_ping_and_scope(&client, "inproc").await;
-
-                drop(client);
-                client_task.abort();
-                server_task.abort();
-                drop(client_task.await);
-                drop(server_task.await);
-                replies
-            })
-            .await;
-
-        // Assert
-        assert_eq!(top_reply, "pong: hello");
-        assert_eq!(scoped_reply, "[inproc] pong: status");
     }
 
     #[tokio::test]

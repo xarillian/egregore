@@ -126,7 +126,7 @@ pub fn sync_archon_registry(
     Ok(specs)
 }
 
-/// Result returned by a [`WakeTurnExecutor`] after delivering one wake envelope.
+/// Result of the worker turn that received one wake envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeTurnDelivery {
     pub session_id: Option<String>,
@@ -167,34 +167,6 @@ pub enum PrepareOutcome {
     Slept { next_check_at: Option<u64> },
     Held { reason: HoldReason, retry_at: u64 },
     Ready(Box<PreparedWake>),
-}
-
-/// Execution port translating a rendered `[egregore-wake]` envelope into a worker or pane turn.
-pub trait WakeTurnExecutor {
-    /// Checks slot and cooldown availability for `spec` before starting a wake batch.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if querying runtime cooldowns or slots fails.
-    fn check_availability(
-        &self,
-        spec: &ArchonSpec,
-        runtime_state: &dyn SwarmRuntimeState,
-        now_secs: u64,
-    ) -> Result<(SlotAvailability, CooldownState)>;
-
-    /// Delivers `envelope` for `spec` and returns the completed turn metrics and disposition.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if launching or communicating with the worker fails before a turn completes.
-    fn execute(
-        &mut self,
-        spec: &ArchonSpec,
-        envelope: &str,
-        active_session_id: Option<&str>,
-        now_secs: u64,
-    ) -> Result<WakeTurnDelivery>;
 }
 
 /// Outcome of routing one persistent agent on a single pass.
@@ -353,59 +325,6 @@ impl WakeRouter {
             trigger: prepared.plan.trigger,
             outcome: batch_outcome,
         })
-    }
-
-    /// Evaluates one persistent agent and dispatches a wake turn synchronously when [`WakeEvaluator`] emits
-    /// [`WakeDecision::Wake`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if reading or updating `store` fails.
-    pub fn route_agent(
-        &mut self,
-        store: &SwarmStore,
-        spec: &ArchonSpec,
-        runtime_state: &dyn SwarmRuntimeState,
-        executor: &mut dyn WakeTurnExecutor,
-        manual_wake: Option<&ManualWakeRequest>,
-        now_secs: u64,
-    ) -> Result<RouteOutcome> {
-        let availability = executor.check_availability(spec, runtime_state, now_secs)?;
-        match self.prepare_agent(store, spec, availability, None, manual_wake, now_secs)? {
-            PrepareOutcome::Slept { next_check_at } => Ok(RouteOutcome::Slept { next_check_at }),
-            PrepareOutcome::Held { reason, retry_at } => Ok(RouteOutcome::Held { reason, retry_at }),
-            PrepareOutcome::Ready(prepared) => {
-                let delivery = match executor.execute(
-                    spec,
-                    &prepared.envelope,
-                    prepared.resumed_session_id.as_deref(),
-                    now_secs,
-                ) {
-                    Ok(delivery) => delivery,
-                    Err(err) => WakeTurnDelivery {
-                        session_id: prepared.agent.active_session_id.clone(),
-                        terminal_address: prepared.agent.terminal_address.clone(),
-                        harness: prepared.agent.session_harness.clone(),
-                        model: prepared.agent.session_model.clone(),
-                        usage: TurnUsage::default(),
-                        context_tokens: prepared.agent.last_context_tokens,
-                        cost_microusd: 0,
-                        outcome: TurnOutcome::Error,
-                        error_text: Some(err.to_string()),
-                        rate_limit_resets_at: None,
-                        handoff_captured: None,
-                    },
-                };
-                self.settle_prepared(
-                    store,
-                    spec,
-                    &prepared,
-                    &delivery,
-                    runtime_state,
-                    SettleTiming { now_secs, default_cooldown_end: now_secs.saturating_add(BASE_RETRY_DELAY_SECS) },
-                )
-            }
-        }
     }
 
     fn claim_plan(&self, ctx: DispatchContext<'_>, chosen_harness: Option<&str>) -> Result<PreparedWake> {
@@ -681,7 +600,9 @@ mod tests {
     use egregore_swarm_store::{NewMailboxItem, SwarmStore};
     use jiff::tz::TimeZone;
 
-    use super::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
+    use super::{
+        PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
+    };
 
     struct ScriptedExecutor<'a> {
         store: &'a SwarmStore,
@@ -692,25 +613,29 @@ mod tests {
         seen_sessions: Vec<Option<String>>,
     }
 
-    impl WakeTurnExecutor for ScriptedExecutor<'_> {
-        fn check_availability(
-            &self,
-            _spec: &ArchonSpec,
-            _runtime_state: &dyn SwarmRuntimeState,
-            _now_secs: u64,
-        ) -> Result<(SlotAvailability, CooldownState)> {
-            Ok(self.availability)
+    impl ScriptedExecutor<'_> {
+        /// Wakes `spec` if it is due, and settles the scripted turn as the daemon does.
+        fn route(
+            &mut self,
+            router: &mut WakeRouter,
+            spec: &ArchonSpec,
+            state: &InMemorySwarmState,
+            now_secs: u64,
+        ) -> Result<RouteOutcome> {
+            match router.prepare_agent(self.store, spec, self.availability, None, None, now_secs)? {
+                PrepareOutcome::Slept { next_check_at } => Ok(RouteOutcome::Slept { next_check_at }),
+                PrepareOutcome::Held { reason, retry_at } => Ok(RouteOutcome::Held { reason, retry_at }),
+                PrepareOutcome::Ready(prepared) => {
+                    let delivery = self.execute(spec, &prepared, now_secs)?;
+                    let timing = SettleTiming { now_secs, default_cooldown_end: now_secs + 300 };
+                    router.settle_prepared(self.store, spec, &prepared, &delivery, state, timing)
+                }
+            }
         }
 
-        fn execute(
-            &mut self,
-            spec: &ArchonSpec,
-            envelope: &str,
-            active_session_id: Option<&str>,
-            now_secs: u64,
-        ) -> Result<WakeTurnDelivery> {
-            self.seen_envelopes.push(envelope.to_owned());
-            self.seen_sessions.push(active_session_id.map(str::to_owned));
+        fn execute(&mut self, spec: &ArchonSpec, wake: &PreparedWake, now_secs: u64) -> Result<WakeTurnDelivery> {
+            self.seen_envelopes.push(wake.envelope.clone());
+            self.seen_sessions.push(wake.resumed_session_id.clone());
             if self.close_items
                 && let Some(batch) = self.store.recent_batches(&spec.name, 1)?.first()
             {
@@ -809,10 +734,10 @@ nighttime_slots = 1
         };
 
         // Execute
-        let held1 = router.route_agent(&store, spec, &state, &mut exec, None, 1_010).expect("hold 1");
-        let held2 = router.route_agent(&store, spec, &state, &mut exec, None, 1_020).expect("hold 2");
+        let held1 = exec.route(&mut router, spec, &state, 1_010).expect("hold 1");
+        let held2 = exec.route(&mut router, spec, &state, 1_020).expect("hold 2");
         exec.availability = (SlotAvailability::Open, CooldownState::Ready);
-        let woke = router.route_agent(&store, spec, &state, &mut exec, None, 2_050).expect("wake");
+        let woke = exec.route(&mut router, spec, &state, 2_050).expect("wake");
         let agent = store.get_agent("herald").expect("agent").expect("present");
 
         // Assert
@@ -865,10 +790,10 @@ nighttime_slots = 1
         };
 
         // Execute
-        let first = router.route_agent(&store, spec, &state, &mut exec, None, 1_000).expect("first");
-        let too_early = router.route_agent(&store, spec, &state, &mut exec, None, 1_500).expect("early");
-        let reoffer = router.route_agent(&store, spec, &state, &mut exec, None, 1_650).expect("reoffer");
-        let no_second = router.route_agent(&store, spec, &state, &mut exec, None, 2_500).expect("no second");
+        let first = exec.route(&mut router, spec, &state, 1_000).expect("first");
+        let too_early = exec.route(&mut router, spec, &state, 1_500).expect("early");
+        let reoffer = exec.route(&mut router, spec, &state, 1_650).expect("reoffer");
+        let no_second = exec.route(&mut router, spec, &state, 2_500).expect("no second");
 
         // Assert
         assert!(matches!(first, RouteOutcome::Dispatched { outcome: BatchOutcome::Silent, .. }));
@@ -925,9 +850,9 @@ nighttime_slots = 1
         };
 
         // Execute: first wake hits handoff and retires session; second wake starts fresh with handoff_note.
-        let _first = router.route_agent(&store, spec, &state, &mut exec, None, 1_000).expect("first");
+        let _first = exec.route(&mut router, spec, &state, 1_000).expect("first");
         let after_handoff = store.get_agent("herald").expect("agent").expect("present");
-        let _second = router.route_agent(&store, spec, &state, &mut exec, None, 2_000).expect("second");
+        let _second = exec.route(&mut router, spec, &state, 2_000).expect("second");
 
         // Assert
         assert_eq!(after_handoff.state, ArchonState::Sleeping);
@@ -1006,10 +931,10 @@ nighttime_slots = 1
 
         // Execute
         let grants = super::grants_from_config(&cfg.archons[0].swarm_grants);
-        let peer_wake = router.route_agent(&store, spec, &state, &mut exec, None, 1_000).expect("peer wake");
+        let peer_wake = exec.route(&mut router, spec, &state, 1_000).expect("peer wake");
         let after_cold = store.get_agent("herald").expect("agent").expect("present");
         let pacing = store.get_pacing("herald", "peer-bot", "thr-p").expect("pacing");
-        let sched_wake = router.route_agent(&store, spec, &state, &mut exec, None, 1_900).expect("sched wake");
+        let sched_wake = exec.route(&mut router, spec, &state, 1_900).expect("sched wake");
         let sched = store.get_schedule("herald").expect("sched").expect("present");
 
         // Assert
@@ -1071,7 +996,7 @@ nighttime_slots = 1
                 })
                 .expect("enqueue warm 1"),
         );
-        drop(router.route_agent(&store, &warm_spec, &state, &mut exec, None, day_two).expect("warm 1"));
+        drop(exec.route(&mut router, &warm_spec, &state, day_two).expect("warm 1"));
         drop(
             store
                 .enqueue_item(&NewMailboxItem {
@@ -1091,7 +1016,7 @@ nighttime_slots = 1
                 })
                 .expect("enqueue warm 2"),
         );
-        drop(router.route_agent(&store, &warm_spec, &state, &mut exec, None, day_two + 60).expect("warm 2"));
+        drop(exec.route(&mut router, &warm_spec, &state, day_two + 60).expect("warm 2"));
         assert_eq!(exec.seen_sessions.last().and_then(|s| s.as_deref()), Some("sess-1"));
         let usage = super::load_budget_usage(&store, "herald", 0, day_two + 120).expect("budget usage");
         assert_eq!(usage.wakes_today, 2, "only wakes since UTC midnight count toward wakes_today");
@@ -1195,9 +1120,9 @@ nighttime_slots = 1
         };
 
         // Execute
-        let before = router.route_agent(&store, spec, &state, &mut exec, None, 1_999).expect("before");
-        let fired = router.route_agent(&store, spec, &state, &mut exec, None, 2_000).expect("fired");
-        let after = router.route_agent(&store, spec, &state, &mut exec, None, 2_060).expect("after");
+        let before = exec.route(&mut router, spec, &state, 1_999).expect("before");
+        let fired = exec.route(&mut router, spec, &state, 2_000).expect("fired");
+        let after = exec.route(&mut router, spec, &state, 2_060).expect("after");
 
         // Assert
         assert!(matches!(before, RouteOutcome::Slept { .. }));

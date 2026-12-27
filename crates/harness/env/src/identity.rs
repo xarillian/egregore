@@ -17,10 +17,9 @@ use crate::{shell_quote, xdg_path};
 pub type IdentityPreflight = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 
 /// Who a spawned terminal's tools act as.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub enum AgentIdentityConfig {
     /// Starts the harness exactly as given.
-    #[default]
     Untouched,
     /// The operator's own `gh`, `glab`, and `git` logins, with every secret variable removed from the terminal.
     Operator { unset_env_vars: Vec<String> },

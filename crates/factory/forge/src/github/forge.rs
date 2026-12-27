@@ -224,10 +224,10 @@ impl CodeForge for GitHubAdapter {
                     reviewThreads(first: 100) { totalCount nodes { isResolved } }
                     labels(first: 50) { nodes { name } }
                     labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 25) {
-                      nodes { ... on LabeledEvent { createdAt label { name } actor { __typename login } } }
+                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
                     }
                     unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 25) {
-                      nodes { ... on UnlabeledEvent { createdAt label { name } actor { __typename login } } }
+                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
                     }
                     commits(last: 1) {
                       nodes {
@@ -280,7 +280,7 @@ impl CodeForge for GitHubAdapter {
                 ci,
                 review_triage,
                 body: pr.body,
-                label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes)?,
+                label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes),
                 mergeable: if pr.is_draft { Mergeability::Blocked } else { parse_mergeable(pr.mergeable.as_deref()) },
                 unresolved_threads,
             });

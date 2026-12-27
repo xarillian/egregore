@@ -70,7 +70,7 @@ impl SqliteLedger {
             self.count("SELECT COUNT(*) FROM triage_verdicts WHERE kind = 'review' AND created_at >= ?1", [cutoff])?;
         let ci_repairs = self.count("SELECT COALESCE(SUM(repair_attempts), 0) FROM ci_failures", [])?;
         let override_stats = self.classifier_override_stats()?;
-        let recent_snags = self.list_recent_snags(10)?;
+        let recent_snags = self.do_list_recent_snags(10)?;
 
         Ok(DigestSnapshot {
             since: since_iso.map(str::to_owned),
