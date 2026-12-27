@@ -1,7 +1,7 @@
 //! The factory's observed state and the `changes` rows committed with every write to it.
 
 use egregore_contracts::time::rfc3339_utc;
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -132,7 +132,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn take_new_changes(&self, reader: &str) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = self.write_transaction()?;
         let last_read: Option<i64> = tx
             .query_row("SELECT last_id FROM change_reads WHERE reader = ?1", [reader], |row| row.get(0))
             .optional()
@@ -161,7 +161,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn take_new_changes_from_tail(&self, reader: &str) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = self.write_transaction()?;
         let last_read: Option<i64> = tx
             .query_row("SELECT last_id FROM change_reads WHERE reader = ?1", [reader], |row| row.get(0))
             .optional()
@@ -186,9 +186,15 @@ impl SqliteLedger {
         Ok(changes)
     }
 
+    /// Begins a transaction that holds the write lock from its start. One that reads first and then writes fails as
+    /// busy, without waiting, when another process wrote in between.
+    fn write_transaction(&self) -> Result<Transaction<'_>> {
+        Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).db()
+    }
+
     /// Runs `write` in one transaction and returns the changes it committed.
     fn in_transaction(&self, at: u64, write: impl FnOnce(&mut Writer<'_>) -> Result<()>) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = self.write_transaction()?;
         let mut writer = Writer { tx: &tx, at, at_text: rfc3339_utc(at)?, changes: Vec::new() };
         write(&mut writer)?;
         let changes = writer.changes;

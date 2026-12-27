@@ -230,3 +230,30 @@ fn each_agent_and_the_operator_read_new_changes_on_their_own() -> TestResult {
     assert_eq!(aeon_again, "Nothing changed since the last read.\n");
     Ok(())
 }
+
+#[test]
+fn two_processes_that_read_and_mark_changes_at_once_wait_for_each_other() {
+    // Setup
+    let factory = Factory::new("two-readers").expect("factory");
+    let open = || SqliteLedger::open(&factory.database()).expect("ledger");
+    let ledgers = [open(), open()];
+
+    // Execute
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let workers = ledgers.into_iter().enumerate().map(|(reader, ledger)| {
+            scope.spawn(move || {
+                let reader = format!("reader {reader}");
+                let round = |at| {
+                    ledger.record_fault(None, &format!("{reader} call {at}"), "HTTP 502", at)?;
+                    ledger.take_new_changes(&reader)
+                };
+                (0..200).filter_map(|at| round(at).err()).map(|error| error.to_string()).collect::<Vec<_>>()
+            })
+        });
+        let workers: Vec<_> = workers.collect();
+        workers.into_iter().flat_map(|worker| worker.join().expect("worker")).collect()
+    });
+
+    // Assert
+    assert_eq!(failures, Vec::<String>::new());
+}
