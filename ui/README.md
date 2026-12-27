@@ -80,6 +80,8 @@ Mods are trusted code, not sandboxed extensions. Read [security and privacy](doc
 
 `cargo xtask ui` lists the commands that check, test, and regenerate parts of the window. `mods`, `docs`, and `notices` need [Bun](https://bun.sh). [AGENTS.md](AGENTS.md) holds the rules for a change.
 
+GPUI and the other toolkits under the window come from Herdr's patched copies, which `Cargo.toml` pins to a commit of `herdrdev/herdr-app`. The first build downloads that repository and its Ghostty submodule.
+
 To compare drawing changes on Windows, Linux or macOS, run the same fixed workloads against each build:
 
 ```sh
