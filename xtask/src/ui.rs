@@ -30,7 +30,7 @@ impl Task {
 
     fn invocations(&self) -> Vec<Invocation> {
         match self {
-            // `--all` would also check the vendored crates.
+            // `--all` would also check path dependencies outside the workspace, such as `rquickjs-compat`.
             Self::Check => vec![
                 cargo("fmt").args(["-p", "egregore-ui", "-p", "herdr-shell", "-p", "terminal", "--", "--check"]),
                 cargo("test").args(["--workspace", "--locked"]),

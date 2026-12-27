@@ -8,25 +8,6 @@
     "crates/terminal/Cargo.toml",
     "crates/terminal/README.md",
     "defaults/icons/LICENSES.md",
-    "vendor/gpui-kit/Cargo.toml",
-    "vendor/gpui-kit/LICENSE-APACHE",
-    "vendor/gpui-kit/crates/base/Cargo.toml",
-    "vendor/gpui-kit/crates/base/LICENSE-APACHE",
-    "vendor/gpui-kit/crates/fps/Cargo.toml",
-    "vendor/gpui-pre-apple/Cargo.toml",
-    "vendor/gpui-pre-apple/LICENSE-APACHE",
-    "vendor/gpui-pre-linux/Cargo.toml",
-    "vendor/gpui-pre-linux/LICENSE-APACHE",
-    "vendor/gpui-pre-macos/Cargo.toml",
-    "vendor/gpui-pre-macos/LICENSE-APACHE",
-    "vendor/gpui-pre-wgpu/Cargo.toml",
-    "vendor/gpui-pre-wgpu/LICENSE-APACHE",
-    "vendor/gpui-pre-windows/Cargo.toml",
-    "vendor/gpui-pre-windows/LICENSE-APACHE",
-    "vendor/gpui-pre/Cargo.toml",
-    "vendor/gpui-pre/LICENSE-APACHE",
-    "vendor/quickjs-jit-runtime/Cargo.toml",
-    "vendor/quickjs-jit-runtime/LICENSE",
     "about.toml",
     "scripts/notices.ts",
     "scripts/notices.hbs",
@@ -67,7 +48,7 @@
       "name": "QuickJS JIT runtime",
       "source": "https://github.com/longbridge/quickjs-jit",
       "files": [
-        "vendor/quickjs-jit-runtime/LICENSE"
+        "licenses/quickjs-jit-LICENSE.txt"
       ]
     },
     {

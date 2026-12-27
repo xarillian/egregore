@@ -2,14 +2,14 @@ egregore third-party notices
 =========================
 Regenerate with cargo xtask ui notices. See licenses/README.md.
 
-Input-SHA256: ebab8b38df1de85b11030ce99155a08f1f1f9f9bf9eda4c49b51f46c3bc83dea Cargo.lock
-Input-SHA256: bf90ac33fd0cf332208f13dbac58845a07e94d27d159e1d99d0bfff4d76000e8 Cargo.toml
+Input-SHA256: c890eb5a407ce43b113b7d9328d34103845864a378bebc04ac280fa1f210ea10 Cargo.lock
+Input-SHA256: 3f86f95e49cfcf0352f58294eeab7c740a8cfc57d7703247c9b4915e702c0a0d Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
 Input-SHA256: 30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad assets/fonts/OFL-JetBrainsMono.txt
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
-Input-SHA256: bf4459da803344bfefa26ce32b2c7e9cb26f909ab6a4f7b22fe0e7a7f909ceba crates/herdr-shell/Cargo.toml
+Input-SHA256: 3f60a100706d85b28303c305e484818d654a606d2473301ef9d39c2c0ef0a52a crates/herdr-shell/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 crates/herdr-shell/LICENSE-APACHE
 Input-SHA256: cd6a0e1b53913eb4f2559b79aae3b7877b41e9c559c56a0231501cbd0fe2ad3a crates/herdr-shell/rquickjs-compat/Cargo.toml
 Input-SHA256: 2725d219d3de981b819cdaf3d5c51c866e4ffeb217af25c86a971cf3dcea2a4e crates/terminal/Cargo.toml
@@ -26,31 +26,13 @@ Input-SHA256: 3f941b3b89cf7b8370ceb83cc76d2120d471b58735d8ca60238a751a48d7f72f l
 Input-SHA256: a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 licenses/CC0-1.0.txt
 Input-SHA256: 22c1bd99806822d9b184c4e5079ff3845b1e9fcaaabfd3a6e48dd9f443fd4cff licenses/QuickJS-source.txt
 Input-SHA256: 96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171 licenses/QuickJS.txt
-Input-SHA256: 37ec8f2d2b2b3bf2085c4c43fa726e925b49b8c1830f1ffd4fa0b405f25310c9 licenses/README.md
+Input-SHA256: ebe94c3175ce92e734183d6eca371cf9a974f0913de743dfcb71a509fc4576df licenses/README.md
 Input-SHA256: f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a licenses/Taffy-LICENSE.txt
 Input-SHA256: e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96 licenses/Unicode.txt
-Input-SHA256: 01927e8e13b5523cb1c440ed25dbf0cce3f757dfd769ecaad40463bf068703e3 licenses/inventory.json
+Input-SHA256: d2b4acd0a1c040ebe700ec69590229dc475fbe5976d310dc9312f4c74309ae9d licenses/inventory.json
+Input-SHA256: 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70 licenses/quickjs-jit-LICENSE.txt
 Input-SHA256: d78ac01638fd241bde2eb2952e75c40e5f5fc8dce026971b547265d3845e8333 scripts/notices.hbs
 Input-SHA256: b0faf7d6e36af2e22faa8cbd410458333adc7c72e6a598b07adca150c4c4af53 scripts/notices.ts
-Input-SHA256: 931d7bde4b1373f7a8f4ec6e2f8d9a9859a36b2c17b2e8b52e42162eb6ba4d1f vendor/gpui-kit/Cargo.toml
-Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 vendor/gpui-kit/LICENSE-APACHE
-Input-SHA256: 2738c5f86caab96d98e5f4ef4104c5f2ad19bf22e0fcf3972368bb30a8e7ddef vendor/gpui-kit/crates/base/Cargo.toml
-Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 vendor/gpui-kit/crates/base/LICENSE-APACHE
-Input-SHA256: 505ef2dd3cdc534e9e4297ff816c925035fdcae6dbd3152bf5a8faa78d14bb42 vendor/gpui-kit/crates/fps/Cargo.toml
-Input-SHA256: 0838f0ded17ca74e141f90bbf19110d7d7d87962ab86dd036285edffc78a7451 vendor/gpui-pre-apple/Cargo.toml
-Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-apple/LICENSE-APACHE
-Input-SHA256: f67695a48ef64dc0004eb066e66e4104042baafb15ce0dbb1bca1f048cc65499 vendor/gpui-pre-linux/Cargo.toml
-Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-linux/LICENSE-APACHE
-Input-SHA256: a44a0b76061443a484d3e1b193c62da9669c78c83cf37d24e2bd195e11cd3325 vendor/gpui-pre-macos/Cargo.toml
-Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-macos/LICENSE-APACHE
-Input-SHA256: b2215d5c02b7ceed263cb19a7fc87e25a4ea904b27e9570bab64888b0b9cf78e vendor/gpui-pre-wgpu/Cargo.toml
-Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-wgpu/LICENSE-APACHE
-Input-SHA256: a1bd3a6c26cfb927cf58bc26b193bc68ffdbd48c11f52989b755b8a8aa0b28c2 vendor/gpui-pre-windows/Cargo.toml
-Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-windows/LICENSE-APACHE
-Input-SHA256: fd0385cf550b5c8048651d2e3ffb0ac7fac307df86cdda0dfc2f81f222575e9f vendor/gpui-pre/Cargo.toml
-Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre/LICENSE-APACHE
-Input-SHA256: d98d4bb75c6a1f9fcd3d8db8febb95eaa15dbddf1e5ce02c06fd1bf41d33b751 vendor/quickjs-jit-runtime/Cargo.toml
-Input-SHA256: 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70 vendor/quickjs-jit-runtime/LICENSE
 
 Cargo dependencies
 ==================
@@ -11962,11 +11944,11 @@ Apache License 2.0 (Apache-2.0)
   llrt_url 0.9.0-beta — https://github.com/awslabs/llrt
   llrt_utils 0.9.0-beta — https://github.com/awslabs/llrt
   llrt_zlib 0.9.0-beta — https://github.com/awslabs/llrt
+  gpui-fps 0.11.0 — https://github.com/longbridge/gpui-kit/tree/main/crates/fps
   egregore-config 0.1.0
   egregore-build-commit 0.1.0
   egregore-contracts 0.1.0
   egregore-contracts-gen 0.1.0
-  gpui-fps 0.11.0 — https://github.com/longbridge/gpui-kit/tree/main/crates/fps
   accesskit 0.24.1 — https://github.com/AccessKit/accesskit
   accesskit_atspi_common 0.19.1 — https://github.com/AccessKit/accesskit
   accesskit_consumer 0.38.0 — https://github.com/AccessKit/accesskit
@@ -12175,18 +12157,12 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  egregore-ui 0.1.21
-  egregore-ui 0.1.21
-  egregore-ui 0.1.21
-  egregore-ui 0.1.21
-  egregore-ui 0.1.21
-  egregore-ui 0.1.21
-  gpui-pre 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-apple 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-linux 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-macos 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-wgpu 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-windows 0.3.14 — https://github.com/zed-industries/zed
+  gpui-pre 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-collections 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-derive-refineable 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-http-client 0.3.14 — https://github.com/zed-industries/zed
@@ -12428,11 +12404,9 @@ Apache License
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  egregore-ui 0.1.21
-  egregore-ui 0.1.21
+  gpui-base 0.11.0 — https://github.com/longbridge/gpui-kit
   egregore-ui 0.1.21
   herdr-shell 0.7.1
-  gpui-base 0.11.0 — https://github.com/longbridge/gpui-kit
 
 Copyright 2024 - 2026 Longbridge <https://longbridge.com>
 
@@ -16571,8 +16545,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  quickjs-jit 0.12.11 — https://github.com/longbridge/rquickjs.git
   quickjs-jit-runtime 0.12.11 — https://github.com/longbridge/rquickjs.git
+  quickjs-jit 0.12.11 — https://github.com/longbridge/rquickjs.git
 
 MIT License
 
@@ -19867,7 +19841,7 @@ QuickJS source-file notices (root C sources and headers)
 QuickJS JIT runtime
 https://github.com/longbridge/quickjs-jit
 
---- vendor/quickjs-jit-runtime/LICENSE ---
+--- licenses/quickjs-jit-LICENSE.txt ---
 MIT License
 
 Copyright (c) 2020 Mees Delzenne

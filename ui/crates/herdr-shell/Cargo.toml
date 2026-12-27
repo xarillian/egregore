@@ -29,8 +29,8 @@ quickjs = [
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
-gpui-base = { path = "../../vendor/gpui-kit/crates/base", version = "0.11.0", features = ["inspector"] }
-gpui-fps = { path = "../../vendor/gpui-kit/crates/fps", version = "0.11.0" }
+gpui-base = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1", version = "0.11.0", features = ["inspector"] }
+gpui-fps = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1", version = "0.11.0" }
 
 # Keep the bindings, runtime, and LLRT compatibility facade on the same release.
 rquickjs = { package = "quickjs-jit", version = "0.12.11", git = "https://github.com/longbridge/quickjs-jit", rev = "96593cd7a54440ac060a391b8baea7e9a3cf1393", features = [

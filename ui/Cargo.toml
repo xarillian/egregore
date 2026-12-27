@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/herdr-shell", "crates/terminal"]
-exclude = ["crates/herdr-shell/rquickjs-compat", "vendor/gpui-kit", "vendor/gpui-pre", "vendor/gpui-pre-wgpu", "vendor/gpui-pre-apple", "vendor/gpui-pre-linux", "vendor/gpui-pre-macos", "vendor/gpui-pre-windows", "vendor/quickjs-jit-runtime", "vendor/zed-xim", "vendor/xim-ctext"]
+exclude = ["crates/herdr-shell/rquickjs-compat"]
 resolver = "2"
 
 [workspace.package]
@@ -19,7 +19,7 @@ publish.workspace = true
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["render-to-image"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 herdr-shell = { path = "crates/herdr-shell" }
-gpui-base = { path = "vendor/gpui-kit/crates/base" }
+gpui-base = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
 anyhow = "1"
 async-channel = "2"
 base64 = "0.22"
@@ -50,10 +50,7 @@ gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] 
 herdr-shell = { path = "crates/herdr-shell", features = ["render-test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-gpui_wgpu = { package = "gpui-pre-wgpu", path = "vendor/gpui-pre-wgpu", features = ["test-support"] }
-skrifa = "=0.44.0"
-swash = "=0.2.10"
-tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.14", features = ["render-to-image"] }
@@ -79,30 +76,32 @@ egregore-build-commit = "0.1.0"
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
+# Herdr patches these toolkits, and lists each patch in `vendor/PATCHES.md` at this commit.
+# Move every `herdr-app` commit in `ui/` together, or Cargo builds two copies of GPUI.
 # herdr-shell's LLRT modules must share its quickjs-jit VM.
 [patch.crates-io]
 # Patched in because cargo-mutants copies `ui/` and corrects the paths of patches, but not of build dependencies.
 egregore-build-commit = { path = "../crates/foundation/build-commit" }
 # HERDR: production frame capture without test-support dependencies.
-gpui-pre = { path = "vendor/gpui-pre" }
-gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
-gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+gpui-pre = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+gpui-pre-wgpu = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+gpui-pre-apple = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
 rquickjs = { path = "crates/herdr-shell/rquickjs-compat" }
-# Our copy: an idle window stops waking every vsync (patches marked HERDR:).
-gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
-# Our copy: snapping a maximized window to a half kept its old size (HERDR:).
-gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+# HERDR: an idle window stops waking every vsync.
+gpui-pre-macos = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+# HERDR: snapping a maximized window to a half kept its old size.
+gpui-pre-linux = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
 # HERDR: XIM's Latin-1/COMPOUND_TEXT must decode without panicking.
-zed-xim = { path = "vendor/zed-xim" }
-xim-ctext = { path = "vendor/xim-ctext" }
-# Our copy: Windows completes dead keys through native text input (HERDR:).
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+zed-xim = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+xim-ctext = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+# HERDR: Windows completes dead keys through native text input.
+gpui-pre-windows = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
 
-# Our copy: the JIT copied all its call feedback on every refresh scan and
+# HERDR: the JIT copied all its call feedback on every refresh scan and
 # threw it away, ~40% of the main thread with a mod of many small
-# object-returning functions (longbridge/quickjs-jit#38, HERDR:).
+# object-returning functions (longbridge/quickjs-jit#38).
 [patch."https://github.com/longbridge/quickjs-jit"]
-quickjs-jit-runtime = { path = "vendor/quickjs-jit-runtime" }
+quickjs-jit-runtime = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
 
 # With --target (CI builds Intel Macs on Apple Silicon), stripping a macOS
 # proc-macro loses what rustc loads from it: "can't find crate". Build-time
