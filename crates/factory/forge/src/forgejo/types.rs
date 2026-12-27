@@ -270,7 +270,11 @@ impl ForgejoReview {
         } else if self.stale == Some(true) {
             "STALE".to_owned()
         } else {
-            self.state.to_ascii_uppercase()
+            match self.state.to_ascii_uppercase().as_str() {
+                "COMMENT" => "COMMENTED".to_owned(),
+                "REQUEST_REVIEW" => "PENDING".to_owned(),
+                state => state.to_owned(),
+            }
         };
         PrReview {
             author: self.user.map(|user| user.login).unwrap_or_default(),
@@ -314,6 +318,11 @@ impl ForgejoActionRun {
             "cancelled" | "canceled" => Some("cancelled"),
             _ => None,
         }
+    }
+
+    /// Returns whether Forgejo skipped every job, so the run says nothing about the commit.
+    pub(super) fn is_skipped(&self) -> bool {
+        self.status == "skipped"
     }
 
     pub(super) fn created_epoch_secs(&self) -> u64 {

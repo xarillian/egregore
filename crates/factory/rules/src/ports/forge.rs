@@ -321,8 +321,8 @@ pub struct OpenPullRequest {
     pub mergeable: Mergeability,
     /// Whether the maintainer approved the head commit.
     pub approval: Approval,
-    /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
-    /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
+    /// Whether a review thread on the pull request is unresolved. GitLab and Forgejo read threads only on a pull request
+    /// that could merge, by a passed `Review triage` or the maintainer's approval, and report `false` for the rest.
     pub unresolved_threads: bool,
 }
 

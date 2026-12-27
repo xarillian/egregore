@@ -277,7 +277,8 @@ impl ForgejoAdapter {
         self.rest_get_optional(&path).map(|found| found.unwrap_or_default())
     }
 
-    /// Returns whether the repository carries at least one workflow other than the triage stub.
+    /// Returns whether the repository carries at least one workflow other than the triage stub. Forgejo runs the workflows
+    /// of the first workflow directory that exists, and ignores the others.
     fn has_ci_workflow(&self) -> Result<bool> {
         if let Some(known) = *self.lock(&self.has_ci)? {
             return Ok(known);
@@ -289,10 +290,8 @@ impl ForgejoAdapter {
             let Some(entries) = entries else {
                 continue;
             };
-            if entries.iter().any(|entry| entry.name != TRIAGE_WORKFLOW) {
-                present = true;
-                break;
-            }
+            present = entries.iter().any(|entry| entry.name != TRIAGE_WORKFLOW);
+            break;
         }
         *self.lock(&self.has_ci)? = Some(present);
         Ok(present)

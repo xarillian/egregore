@@ -14,6 +14,7 @@ use egregore_factory_rules::ports::{
     PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, StatusVerdict,
     WatchedTargets,
 };
+use egregore_factory_rules::triage::review_rules::{SignOff, maintainer_sign_off};
 
 use crate::http::TransportResult as _;
 
@@ -200,7 +201,7 @@ impl CodeForge for ForgejoAdapter {
 
     fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/update", self.encoded_repo());
-        crate::http::read_head_guarded("POST", &path, self.post(&path, &serde_json::json!({}))?, Some(409))
+        crate::http::read_head_guarded("POST", &path, self.post(&path, &serde_json::json!({}))?, None)
     }
 
     fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
@@ -214,17 +215,16 @@ impl CodeForge for ForgejoAdapter {
         for pull in self.open_pull_requests()? {
             let review_triage = self.latest_status_verdict(&pull.head.sha)?;
             let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
+            let reviews = self.reviews(pull.number)?;
+            let approval = self.approval(&pull.head.sha, &reviews);
+            let may_merge = passed || approval.is_maintainer();
             let head_sha = pull.head.sha.clone();
             let head_sha_for_ci = pull.head.sha.clone();
             let head_ref = pull.head.branch.clone();
             let labels = pull.label_names();
             open.push(OpenPullRequest {
                 number: pull.number,
-                approval: if self.maintainer_approved(pull.number, &head_sha_for_ci)? {
-                    Approval::Maintainer
-                } else {
-                    Approval::None
-                },
+                approval,
                 title: pull.title,
                 head_sha,
                 head_ref,
@@ -235,7 +235,7 @@ impl CodeForge for ForgejoAdapter {
                 body: pull.body.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable: mergeability(pull.mergeable),
-                unresolved_threads: passed && self.has_unresolved_threads(pull.number)?,
+                unresolved_threads: may_merge && self.has_unresolved_threads(pull.number, &reviews)?,
             });
         }
         Ok(open)
@@ -449,46 +449,40 @@ impl ForgejoAdapter {
                 self.encoded_repo()
             ))?
             .unwrap_or_default();
-        let mine: Vec<&ForgejoActionRun> =
-            runs.workflow_runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
-        let completed =
-            mine.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs()).copied();
-        let unfinished =
-            mine.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs()).copied();
-        match completed.and_then(ForgejoActionRun::conclusion) {
-            Some("success") => Ok(HeadCi::Passed),
-            Some("failure" | "cancelled") => {
-                let run = completed.ok_or_else(|| Error::Forge("completed CI run vanished".to_owned()))?;
-                let has_newer_run =
-                    unfinished.is_some_and(|later| later.created_epoch_secs() > run.created_epoch_secs());
-                Ok(HeadCi::Failed(CiFailure {
-                    workflow_name: CI_WORKFLOW.to_owned(),
-                    run_url: run.html_url.clone().unwrap_or_default(),
-                    run_id: None,
-                    failed_at_epoch_secs: run.created_epoch_secs(),
-                    has_newer_run,
-                }))
-            }
-            Some(other) => Ok(HeadCi::Other(other.to_owned())),
-            None if unfinished.is_some() => Ok(HeadCi::Unfinished),
-            None if self.has_ci_workflow()? => Ok(HeadCi::Unfinished),
-            None => Ok(HeadCi::Passed),
+        let mine: Vec<&ForgejoActionRun> = runs
+            .workflow_runs
+            .iter()
+            .filter(|run| run.commit_sha.as_deref() == Some(sha) && !run.is_skipped())
+            .collect();
+        let latest = latest_completed_per_workflow(&mine);
+        let unfinished: Vec<_> = mine.iter().filter(|run| run.conclusion().is_none()).collect();
+        let failed = latest.iter().filter(|run| run.conclusion() != Some("success"));
+        if let Some(run) = failed.max_by_key(|run| run.created_epoch_secs()) {
+            return Ok(HeadCi::Failed(CiFailure {
+                workflow_name: CI_WORKFLOW.to_owned(),
+                run_url: run.html_url.clone().unwrap_or_default(),
+                run_id: None,
+                failed_at_epoch_secs: run.created_epoch_secs(),
+                has_newer_run: unfinished.iter().any(|later| later.created_epoch_secs() > run.created_epoch_secs()),
+            }));
+        }
+        if !unfinished.is_empty() || (latest.is_empty() && self.has_ci_workflow()?) {
+            return Ok(HeadCi::Unfinished);
+        }
+        Ok(HeadCi::Passed)
+    }
+
+    /// Returns whether the maintainer's latest review approves `head_sha`.
+    fn approval(&self, head_sha: &str, reviews: &[ForgejoReview]) -> Approval {
+        let reviews: Vec<PrReview> = reviews.iter().cloned().map(ForgejoReview::into_pr_review).collect();
+        match maintainer_sign_off(&self.maintainer, head_sha, &reviews) {
+            Some(SignOff::ApprovedByMaintainer) => Approval::Maintainer,
+            None => Approval::None,
         }
     }
 
-    /// Returns whether the maintainer approved `head_sha` on pull request `number`, with the review still standing.
-    fn maintainer_approved(&self, number: u64, head_sha: &str) -> Result<bool> {
-        Ok(self.reviews(number)?.into_iter().any(|review| {
-            review.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(&self.maintainer))
-                && review.state.eq_ignore_ascii_case("APPROVED")
-                && review.dismissed != Some(true)
-                && review.stale != Some(true)
-                && review.commit_id.as_deref() == Some(head_sha)
-        }))
-    }
-
-    fn has_unresolved_threads(&self, number: u64) -> Result<bool> {
-        for review in self.reviews(number)? {
+    fn has_unresolved_threads(&self, number: u64, reviews: &[ForgejoReview]) -> Result<bool> {
+        for review in reviews {
             if has_unresolved_conversation(&self.review_comments(number, review.id)?) {
                 return Ok(true);
             }
@@ -606,6 +600,18 @@ fn has_unresolved_conversation(comments: &[ForgejoReviewComment]) -> bool {
     comments.iter().any(|comment| {
         !comments.iter().any(|other| other.resolver.is_some() && other.shares_conversation_with(comment))
     })
+}
+
+/// Returns the newest completed run of each workflow in `runs`.
+fn latest_completed_per_workflow<'a>(runs: &[&'a ForgejoActionRun]) -> Vec<&'a ForgejoActionRun> {
+    let mut latest: BTreeMap<Option<&str>, &ForgejoActionRun> = BTreeMap::new();
+    for run in runs.iter().filter(|run| run.conclusion().is_some()) {
+        let newest = latest.entry(run.workflow_id.as_deref()).or_insert(run);
+        if run.created_epoch_secs() > newest.created_epoch_secs() {
+            *newest = run;
+        }
+    }
+    latest.into_values().collect()
 }
 
 fn comment_epoch(created_at: &str) -> u64 {

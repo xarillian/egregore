@@ -391,7 +391,9 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         ("POST", "/api/v1/repos/acme/app/pulls/7/merge") => MockResponse::json(200, r#"{}"#),
         ("POST", "/api/v1/repos/acme/app/pulls/8/merge") => MockResponse::text(409, "conflict"),
         ("POST", "/api/v1/repos/acme/app/pulls/7/update") => MockResponse::json(200, r#"{}"#),
-        ("POST", "/api/v1/repos/acme/app/pulls/8/update") => MockResponse::text(409, "moved"),
+        ("POST", "/api/v1/repos/acme/app/pulls/8/update") => {
+            MockResponse::text(409, "merge failed because of conflict")
+        }
         ("PATCH", "/api/v1/repos/acme/app/pulls/7") => MockResponse::json(
             200,
             r#"{"number":7,"title":"Fix bug","state":"open","head":{"ref":"feat/x","sha":"sha-head"},"base":{"ref":"dev","sha":"b2"}}"#,
@@ -461,7 +463,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     let merged_ok = adapter.merge_pull_request(7, "sha-head", MergeMethod::Squash).expect("merge ok");
     let merged_moved = adapter.merge_pull_request(8, "sha-head", MergeMethod::Rebase).expect("merge moved");
     let upd_ok = adapter.update_pull_request_branch(7, "sha-head").expect("upd ok");
-    let upd_moved = adapter.update_pull_request_branch(8, "sha-head").expect("upd moved");
+    let upd_refused = adapter.update_pull_request_branch(8, "sha-head").expect_err("upd refused");
     adapter.change_pull_request_base(7, "dev").expect("retarget");
     let open_prs = adapter.list_open_pull_requests().expect("open prs");
     let comments =
@@ -518,7 +520,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert_eq!(merged_ok, HeadGuarded::Applied);
     assert_eq!(merged_moved, HeadGuarded::HeadMoved);
     assert_eq!(upd_ok, HeadGuarded::Applied);
-    assert_eq!(upd_moved, HeadGuarded::HeadMoved);
+    assert!(upd_refused.to_string().contains("merge failed because of conflict"), "{upd_refused}");
     assert_eq!(open_prs.len(), 2);
     assert_eq!(open_prs[0].approval, Approval::Maintainer);
     assert_eq!(open_prs[0].ci, HeadCi::Passed);
@@ -535,6 +537,162 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert_eq!(secrets, Some(vec!["TOKEN_A".to_owned()]));
     assert!(auto_merge_err.is_err());
     assert_eq!(labels[0].color, "00ff00");
+}
+
+/// Serves pull request 7 as the only open one, at head `abc`, and each path of `acme/app` in `answers`. A review has no
+/// comments unless `answers` lists them.
+fn forge_with_one_pull_request(
+    answers: &[(&'static str, &str)],
+) -> (egregore_test_support::http::MockHttpServer, ForgejoAdapter) {
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let open = r#"[{"number":7,"title":"Seven","state":"open","head":{"ref":"feat/x","sha":"abc"},"base":{"ref":"main","sha":"tip"}}]"#;
+    let mut answers: Vec<(&str, String)> = answers.iter().map(|(path, body)| (*path, (*body).to_owned())).collect();
+    answers.push(("/pulls?state=open&limit=50&page=1", open.to_owned()));
+    let server = MockHttpServer::with_handler(move |req| {
+        let path = req.path.strip_prefix("/api/v1/repos/acme/app").unwrap_or_default();
+        match answers.iter().find(|(known, _)| *known == path) {
+            Some((_, body)) => MockResponse::json(200, body.clone()),
+            None if path.ends_with("/comments") => MockResponse::json(200, "[]"),
+            None => MockResponse::json(404, "{}"),
+        }
+    })
+    .expect("server");
+    let adapter = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    )
+    .with_maintainer("maintainer");
+    (server, adapter)
+}
+
+const NO_STATUSES: (&str, &str) = ("/commits/abc/status", r#"{"statuses":[]}"#);
+
+#[test]
+fn an_approval_stands_until_the_maintainer_requests_changes() {
+    // Setup
+    use egregore_factory_rules::ports::{Approval, CodeForge as _};
+
+    let review = |id: u64, state: &str| {
+        format!(r#"{{"id":{id},"user":{{"login":"maintainer"}},"state":"{state}","commit_id":"abc"}}"#)
+    };
+    let cases = [
+        (vec!["APPROVED"], Approval::Maintainer),
+        (vec!["APPROVED", "COMMENT"], Approval::Maintainer),
+        (vec!["APPROVED", "REQUEST_REVIEW"], Approval::Maintainer),
+        (vec!["APPROVED", "REQUEST_CHANGES"], Approval::None),
+        (vec!["REQUEST_CHANGES", "APPROVED"], Approval::Maintainer),
+        (vec!["COMMENT"], Approval::None),
+    ];
+
+    for (states, expected) in cases {
+        let reviews: Vec<String> = (1..).zip(&states).map(|(id, state)| review(id, state)).collect();
+        let reviews = format!("[{}]", reviews.join(","));
+        let (_server, forge) =
+            forge_with_one_pull_request(&[NO_STATUSES, ("/pulls/7/reviews?limit=50&page=1", &reviews)]);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        assert_eq!(open[0].approval, expected, "{states:?}");
+    }
+}
+
+#[test]
+fn an_unresolved_thread_shows_on_a_pull_request_the_maintainer_approved_without_a_triage_verdict() {
+    // Setup
+    use egregore_factory_rules::ports::CodeForge as _;
+
+    let thread = r#"[{"id":1,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":5,"resolver":null}]"#;
+    let unresolved = |reviews: &str| {
+        let (_server, forge) = forge_with_one_pull_request(&[
+            NO_STATUSES,
+            ("/pulls/7/reviews?limit=50&page=1", reviews),
+            ("/pulls/7/reviews/1/comments", thread),
+        ]);
+        forge.list_open_pull_requests().expect("open pull requests")[0].unresolved_threads
+    };
+
+    // Execute
+    let approved = unresolved(r#"[{"id":1,"user":{"login":"maintainer"},"state":"APPROVED","commit_id":"abc"}]"#);
+    let not_approved = unresolved(r#"[{"id":1,"user":{"login":"dev"},"state":"COMMENT","commit_id":"abc"}]"#);
+
+    // Assert
+    assert!(approved);
+    assert!(!not_approved, "a pull request that cannot merge has its threads left unread");
+}
+
+#[test]
+fn head_ci_passes_when_the_latest_run_of_every_workflow_passed_and_none_still_runs() {
+    // Setup
+    use egregore_factory_rules::ports::{CodeForge as _, HeadCi};
+
+    let run = |(workflow, status, hour): &(&str, &str, u64)| {
+        format!(
+            r#"{{"id":{hour},"workflow_id":"{workflow}","status":"{status}","commit_sha":"abc","created":"2026-12-13T0{hour}:00:00Z","html_url":"http://ci/{hour}"}}"#
+        )
+    };
+    let cases = [
+        (vec![("ci.yml", "success", 1)], "passed"),
+        (vec![("ci.yml", "failure", 1), ("ci.yml", "success", 2)], "passed"),
+        (vec![("ci.yml", "success", 1), ("docs.yml", "skipped", 2)], "passed"),
+        (vec![("lint.yml", "failure", 1), ("ci.yml", "success", 2)], "failed http://ci/1"),
+        (vec![("ci.yml", "success", 1), ("ci.yml", "cancelled", 2)], "failed http://ci/2"),
+        (vec![("ci.yml", "success", 1), ("ci.yml", "running", 2)], "unfinished"),
+        (vec![("lint.yml", "running", 1), ("ci.yml", "success", 2)], "unfinished"),
+        (vec![("ci.yml", "failure", 1), ("ci.yml", "running", 2)], "failed http://ci/1, running again"),
+    ];
+
+    for (runs, expected) in cases {
+        let listed: Vec<String> = runs.iter().map(run).collect();
+        let listed = format!(r#"{{"workflow_runs":[{}]}}"#, listed.join(","));
+        let (_server, forge) = forge_with_one_pull_request(&[
+            NO_STATUSES,
+            ("/pulls/7/reviews?limit=50&page=1", "[]"),
+            ("/actions/runs?event=pull_request&limit=50", &listed),
+        ]);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        let ci = match &open[0].ci {
+            HeadCi::Passed => "passed".to_owned(),
+            HeadCi::Unfinished => "unfinished".to_owned(),
+            HeadCi::Failed(failure) if failure.has_newer_run => format!("failed {}, running again", failure.run_url),
+            HeadCi::Failed(failure) => format!("failed {}", failure.run_url),
+            HeadCi::Other(conclusion) => conclusion.clone(),
+        };
+        assert_eq!(ci, expected, "{runs:?}");
+    }
+}
+
+#[test]
+fn only_the_first_workflow_directory_that_exists_says_whether_the_project_has_ci() {
+    // Setup
+    use egregore_factory_rules::ports::{CodeForge as _, HeadCi};
+
+    let (triage, ci) = (r#"[{"name":"egregore.yml"}]"#, r#"[{"name":"ci.yml"}]"#);
+    let cases = [
+        (vec![("/contents/.forgejo/workflows", triage), ("/contents/.github/workflows", ci)], HeadCi::Passed),
+        (vec![("/contents/.forgejo/workflows", ci)], HeadCi::Unfinished),
+        (vec![("/contents/.github/workflows", ci)], HeadCi::Unfinished),
+        (vec![], HeadCi::Passed),
+    ];
+
+    for (directories, expected) in cases {
+        let mut answers = vec![NO_STATUSES, ("/pulls/7/reviews?limit=50&page=1", "[]")];
+        answers.extend(&directories);
+        let (_server, forge) = forge_with_one_pull_request(&answers);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        assert_eq!(open[0].ci, expected, "{directories:?}");
+    }
 }
 
 /// Serves one open pull request that passed review triage, with one review holding `review_comments`.

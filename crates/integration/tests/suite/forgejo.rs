@@ -266,6 +266,7 @@ fn a_maintainer_approval_on_the_head_reads_as_sign_off() {
             (200, r#"{"workflow_runs":[]}"#.to_owned())
         }
         ("GET", "/api/v1/repos/acme/app/pulls/9/reviews?limit=50&page=1") => (200, reviews.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/pulls/9/reviews/1/comments") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock forgejo");
