@@ -1161,4 +1161,40 @@ mod tests {
         assert_eq!((missing, too_deep), (None, None));
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[gpui::test]
+    fn an_edit_in_the_watched_home_arrives_and_raises_only_its_mods_revision(cx: &mut gpui::TestAppContext) {
+        // Setup
+        let Some(home) = crate::home_of_its_own(
+            "files::tests::an_edit_in_the_watched_home_arrives_and_raises_only_its_mods_revision",
+        ) else {
+            return;
+        };
+        for name in ["edited", "other"] {
+            std::fs::create_dir_all(home.join("mods").join(name)).unwrap();
+        }
+        let home = home.canonicalize().unwrap();
+        let events = watch(&home, cx.background_executor.clone()).unwrap();
+        let revision = events.revision_provider();
+        let before = ["edited", "other"].map(|name| revision(&home.join("mods").join(name)).unwrap());
+
+        // Execute
+        std::fs::write(home.join("mods/edited/main.js"), "export default 1").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let changed = loop {
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            if let Ok(changed) = events.changes.try_recv() {
+                break changed;
+            }
+            assert!(std::time::Instant::now() < deadline, "no change arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+
+        // Assert
+        let after = ["edited", "other"].map(|name| revision(&home.join("mods").join(name)).unwrap());
+        assert!(changed.contains(&PathBuf::from("mods/edited/main.js")), "{changed:?}");
+        assert!(after[0] > before[0]);
+        assert_eq!(after[1], before[1]);
+    }
 }

@@ -1202,6 +1202,10 @@ mod tests {
             check(&hello(1, "0.0.1", USES)),
             Err(Mismatch::TooOld { have: "0.0.1".into(), need: core_min().into() })
         );
+        assert_eq!(
+            check(&hello(0, "9.9.9", USES)),
+            Err(Mismatch::TooOld { have: "9.9.9".into(), need: core_min().into() })
+        );
         assert_eq!(check(&hello(2, "9.9.9", USES)), Err(Mismatch::Newer { generation: 2 }));
         assert_eq!(
             check(&hello(1, "9.9.9", &["terminal.run"])),
