@@ -3,12 +3,15 @@
 mod isolated;
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
 
-use egregore_test_support::write_executable;
+use egregore_test_support::{temp_socket_dir, write_executable};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -100,7 +103,6 @@ impl Setup {
             .env("DISPLAY", ":0")
             .env_remove("SSH_CONNECTION")
             .env_remove("SSH_TTY")
-            .env_remove("EGREGORE_WINDOW")
             .env_remove("HC_TERMINAL_ID")
             .current_dir(&self.0)
             .stdin(Stdio::null());
@@ -289,6 +291,61 @@ fn daemon_run_resumes_the_running_daemon_and_daemon_pause_pauses_it() -> io::Res
     assert!(pause_out.status.success(), "{}", String::from_utf8_lossy(&pause_out.stderr));
     assert!(paused.contains("Daemon: paused"), "{paused}");
     Ok(())
+}
+
+/// Repeats `attempt` until it returns something, for at most 30 seconds.
+fn wait_for<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    (0..300).find_map(|_| {
+        thread::sleep(Duration::from_millis(100));
+        attempt()
+    })
+}
+
+/// Accepts a daemon's connection as the window does, and returns it. The window is open until it is dropped.
+fn accept_daemon(window: &UnixListener) -> io::Result<UnixStream> {
+    window.set_nonblocking(true)?;
+    let mut daemon = wait_for(|| window.accept().ok()).ok_or(io::ErrorKind::TimedOut)?.0;
+    daemon.set_nonblocking(false)?;
+    BufReader::new(&daemon).read_line(&mut String::new())?;
+    daemon.write_all(b"{\"ok\":true}\n")?;
+    Ok(daemon)
+}
+
+#[test]
+fn a_daemon_in_the_window_runs_until_the_window_closes() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+    fs::create_dir_all(setup.0.join(".run"))?;
+    let sockets = temp_socket_dir("window");
+    fs::create_dir_all(&sockets)?;
+    let window = UnixListener::bind(sockets.join("w.sock"))?;
+    let mut daemon = isolated::egregore(&setup.0)
+        .args(["daemon", "run", "--paused", "--config"])
+        .arg(setup.0.join("config.toml"))
+        .arg("--ledger")
+        .arg(setup.0.join("egregore.db"))
+        .env("PATH", format!("{}:/usr/bin:/bin", setup.0.join("bin").display()))
+        .env("EGREGORE_WINDOW", sockets.join("w.sock"))
+        .current_dir(&setup.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let link = accept_daemon(&window);
+    let connected = link.is_ok();
+    thread::sleep(Duration::from_secs(1));
+    let while_open = daemon.try_wait()?;
+
+    // Execute
+    drop(link);
+    let closed = wait_for(|| daemon.try_wait().transpose());
+    daemon.kill()?;
+
+    // Assert
+    assert!(connected, "the daemon never connected to its window");
+    assert!(while_open.is_none(), "the daemon ended before its window: {while_open:?}");
+    assert!(matches!(&closed, Some(Ok(status)) if status.success()), "{closed:?}");
+    fs::remove_dir_all(&sockets)
 }
 
 #[test]

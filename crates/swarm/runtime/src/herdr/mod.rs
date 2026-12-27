@@ -161,6 +161,13 @@ impl HerdrAdapter {
         self
     }
 
+    fn in_window(&self, mut agent_cmd: Vec<String>) -> Vec<String> {
+        if let Some(window) = &self.window {
+            agent_cmd.splice(0..0, ["env".to_owned(), format!("{WINDOW_ENV}={}", window.display())]);
+        }
+        agent_cmd
+    }
+
     /// Runs each servitor the adapter launches inside `sandbox`. The aeon runs outside it.
     #[must_use]
     pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
@@ -411,10 +418,7 @@ impl HarnessLauncher for HerdrAdapter {
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         let builder = self.command_builder()?;
         builder.preflight()?;
-        let mut agent_cmd = builder.build_aeon_command(spec)?;
-        if let Some(window) = &self.window {
-            agent_cmd.splice(0..0, ["env".to_owned(), format!("{WINDOW_ENV}={}", window.display())]);
-        }
+        let agent_cmd = self.in_window(builder.build_aeon_command(spec)?);
         let beside = self.own_terminal.clone().filter(|_| self.aeon_place == AeonPlace::BesideDaemon);
         let place = match beside {
             Some(_) => None,
@@ -715,6 +719,21 @@ mod tests {
         // Assert
         let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["--", "env", "EGREGORE_BOARD_SOCKET=/run/fxbg.sock", "CARGO_INCREMENTAL=0", "claude"]);
+    }
+
+    #[test]
+    fn an_aeon_is_told_which_window_it_runs_in() {
+        // Setup
+        let adapter = |socket| super::HerdrAdapter::default().with_window(socket);
+        let aeon = vec!["claude".to_owned()];
+
+        // Execute
+        let inside = adapter(Some(PathBuf::from("/run/window.sock"))).in_window(aeon.clone());
+        let outside = adapter(None).in_window(aeon);
+
+        // Assert
+        assert_eq!(inside, ["env", "EGREGORE_WINDOW=/run/window.sock", "claude"]);
+        assert_eq!(outside, ["claude"]);
     }
 
     #[test]
