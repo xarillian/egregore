@@ -289,3 +289,47 @@ fn a_terminal_is_adopted_only_while_it_runs_and_its_labels_name_the_place() {
         assert!(!super::adoptable(&record, "s1", tab, None), "{record} in {tab:?}");
     }
 }
+
+#[test]
+fn a_divider_lights_up_while_it_is_dragged_and_not_for_a_pointer_that_left_the_window() {
+    in_own_process("divider_colors");
+}
+
+#[gpui::test]
+fn divider_colors(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px, size};
+    use serde_json::json;
+    if !running_alone("divider_colors") {
+        return;
+    }
+    // Setup
+    let block = |id: &str| json!({ "id": id, "type": "block", "content": { "mod": "side" } });
+    let layout = json!({ "id": "split", "type": "row", "titlebar": "none",
+        "divider": { "color": "#010203", "hover": "#040506", "active": "#070809" }, "children": [block("left"), block("right")] });
+    let (view, cx) = open_window(cx, "side", "export default () => null;", layout);
+    cx.simulate_resize(size(px(401.), px(300.)));
+    redraw(cx);
+    let left = view.update(cx, |this, _| *this.bounds.borrow().get("left").unwrap());
+    let divider = point(left.right(), px(150.));
+    let color = |cx: &mut gpui::VisualTestContext| {
+        redraw(cx);
+        let quads = cx.update(|window, _| window.painted_quads());
+        ["#010203", "#040506", "#070809"].into_iter().find(|name| {
+            let color = gpui::Rgba::try_from(*name).unwrap();
+            quads.iter().any(|quad| quad.background == gpui::Hsla::from(color).into())
+        })
+    };
+
+    // Execute, assert
+    cx.simulate_mouse_move(point(px(50.), px(150.)), None, Modifiers::default());
+    assert_eq!(color(cx), Some("#010203"), "the pointer is in a block");
+    // The test window is never hovered. On macOS a window is not asked whether it is.
+    cx.simulate_mouse_move(divider, None, Modifiers::default());
+    assert_eq!(color(cx), Some(if cfg!(target_os = "macos") { "#040506" } else { "#010203" }));
+    cx.simulate_mouse_down(divider, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(divider + point(px(20.), px(0.)), MouseButton::Left, Modifiers::default());
+    assert_eq!(color(cx), Some("#070809"));
+    cx.simulate_mouse_up(divider + point(px(20.), px(0.)), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(point(px(50.), px(150.)), None, Modifiers::default());
+    assert_eq!(color(cx), Some("#010203"), "let go and left");
+}
