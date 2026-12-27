@@ -31,6 +31,7 @@ fn program<'a>(cx: &'a mut TestAppContext, output: &str) -> Program<'a> {
                 TerminalEvent::ContextMenu(_) => "menu".into(),
                 TerminalEvent::Link(click) => format!("link {}", click.handlers.len()),
                 TerminalEvent::ScrollChanged => "scrolled".into(),
+                TerminalEvent::SelectionChanged => "selected".into(),
                 _ => return,
             });
         })
@@ -127,6 +128,7 @@ fn shift_keeps_the_mouse_for_selecting_text(cx: &mut TestAppContext) {
 
     assert_eq!(program.input(), "");
     assert_eq!(program.selection().as_deref(), Some("hello"));
+    assert!(program.events.take().contains(&"selected".to_owned()));
 }
 
 #[gpui::test]
@@ -213,4 +215,36 @@ fn the_scrollbar_jumps_to_a_press_and_follows_a_drag_to_either_end(cx: &mut Test
     assert_eq!(released, last, "a released scrollbar no longer follows the pointer");
     assert_eq!(program.selection(), None);
     assert_eq!(program.input(), "");
+}
+
+#[gpui::test]
+fn a_button_the_program_saw_pressed_is_released_to_it_during_a_selection(cx: &mut TestAppContext) {
+    let mut program = program(cx, "\x1b[?1002h\x1b[?1006hhello world");
+    let (from, to) = (program.cell(0, 0), program.cell(4, 0));
+
+    program.cx.simulate_mouse_down(from, MouseButton::Middle, Modifiers::default());
+    program.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::shift());
+    program.redraw();
+    program.input();
+    program.cx.simulate_mouse_up(to, MouseButton::Middle, Modifiers::default());
+    let released = program.input();
+    program.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::shift());
+
+    assert!(released.starts_with("\x1b[<") && released.ends_with(";5;1m"), "{released:?}");
+    assert_eq!(program.input(), "", "the selecting button stays with the window");
+}
+
+#[gpui::test]
+fn a_link_a_mod_handles_goes_to_the_mod(cx: &mut TestAppContext) {
+    let mut program = program(cx, "see https://a.b/c");
+    let rules: Vec<crate::links::Rule> =
+        serde_json::from_value(serde_json::json!([{ "kind": "url", "pattern": "^https:" }])).unwrap();
+    program.view.update(program.cx, |view, _| view.link_handlers.borrow_mut().push(("viewer".into(), rules.into())));
+    let at = program.cell(8, 0);
+
+    let follow = program.cx.update(|_, cx| Modifiers::secondary_key(cx));
+
+    program.drag(MouseButton::Left, at, at, follow);
+
+    assert_eq!(program.events.take(), ["link 1"]);
 }

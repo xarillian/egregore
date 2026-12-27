@@ -592,4 +592,49 @@ mod tests {
         assert_eq!(arc('┌'), None);
         assert_eq!(dashes('─'), None);
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rounded_corner_cuts_across_the_middle_of_its_cell() {
+        use gpui::{prelude::*, *};
+
+        struct Corners;
+        impl Render for Corners {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().bg(rgb(0)).child(
+                    canvas(
+                        |_, _, _| {},
+                        |_, _, window, _| {
+                            for (column, c) in "╭╮╰╯".chars().enumerate() {
+                                let cell =
+                                    Bounds::new(point(px(40.0 * column as f32), px(0.0)), size(px(40.0), px(40.0)));
+                                paint(&c.to_string(), cell, rgb(0xffffff).into(), window);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+            }
+        }
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_platform::current_platform(true).text_system(),
+            std::sync::Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let handle = cx.open_window(size(px(160.0), px(40.0)), |_, cx| cx.new(|_| Corners)).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+            let (image, scale) = (window.render_to_image().unwrap(), window.scale_factor());
+            for column in 0..4 {
+                let at = |x: f32, y: f32| {
+                    image.get_pixel(((40.0 * column as f32 + x) * scale) as u32, (y * scale) as u32).0[0]
+                };
+                assert_eq!(at(20.0, 20.0), 0, "corner {column} is round, not square");
+                let drawn = (0..40).filter(|&step| at(step as f32 + 0.5, step as f32 + 0.5) > 100).count()
+                    + (0..40).filter(|&step| at(39.5 - step as f32, step as f32 + 0.5) > 100).count();
+                assert!(drawn >= 3, "corner {column} crosses a diagonal of its cell");
+            }
+        })
+        .unwrap();
+    }
 }

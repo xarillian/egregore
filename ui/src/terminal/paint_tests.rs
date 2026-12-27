@@ -76,7 +76,10 @@ impl Painting {
 fn paint_after(focused: bool, prepare: impl FnOnce(&mut Grid)) -> Painting {
     let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
     TextSystem::new(platform.clone())
-        .add_fonts(vec![Cow::Borrowed(include_bytes!("../../assets/fonts/JetBrainsMono-Variable.ttf"))])
+        .add_fonts(vec![
+            Cow::Borrowed(include_bytes!("../../assets/fonts/JetBrainsMono-Variable.ttf")),
+            Cow::Borrowed(crate::settings::SYMBOLS_FONT_FILE),
+        ])
         .unwrap();
     let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
     let window = cx
@@ -526,9 +529,9 @@ fn the_part_of_a_pane_the_terminal_leaves_unused_is_hatched_every_ten_pixels() {
     );
 
     for (content, right, below) in [
-        (bounds(6.0, 4.0, 60.0, 50.0), true, true),
-        (bounds(6.0, 4.0, 100.0, 50.0), false, true),
-        (bounds(6.0, 4.0, 60.0, 80.0), true, false),
+        (bounds(6.0, 4.0, 63.0, 47.0), true, true),
+        (bounds(6.0, 4.0, 100.0, 47.0), false, true),
+        (bounds(6.0, 4.0, 63.0, 80.0), true, false),
         (pane, false, false),
     ] {
         // Execute
@@ -548,10 +551,10 @@ fn the_part_of_a_pane_the_terminal_leaves_unused_is_hatched_every_ten_pixels() {
         // Assert
         let mut borders: Vec<Rect> = Vec::new();
         if right {
-            borders.push([66.0, 4.0, 67.0, if below { 54.0 } else { 84.0 }]);
+            borders.push([69.0, 4.0, 70.0, if below { 51.0 } else { 84.0 }]);
         }
         if below {
-            borders.push([6.0, 54.0, if right { 67.0 } else { 106.0 }, 55.0]);
+            borders.push([6.0, 51.0, if right { 70.0 } else { 106.0 }, 52.0]);
         }
         assert_near(
             &{
@@ -562,13 +565,13 @@ fn the_part_of_a_pane_the_terminal_leaves_unused_is_hatched_every_ten_pixels() {
         );
         let lit = |x: i32, y: i32| image.get_pixel(x as u32, y as u32).0[0] > 0;
         let unused = |x: i32, y: i32| {
-            (12..212).contains(&x) && (8..168).contains(&y) && ((right && x >= 132) || (below && y >= 108))
+            (12..212).contains(&x) && (8..168).contains(&y) && ((right && x >= 138) || (below && y >= 102))
         };
         for (x, y) in (0..224).flat_map(|x| (0..180).map(move |y| (x, y))) {
             assert!(unused(x, y) || !lit(x, y), "hatched outside the unused part at {x},{y}");
         }
         // Along a row clear of the borders, a stripe crosses every 20 device pixels, 1 to the left for each row down.
-        let (y, from) = if below { (150, 14) } else { (100, 136) };
+        let (y, from) = if below { (150, 14) } else { (100, 142) };
         if right || below {
             let stripes: Vec<i32> = (from..210).filter(|&x| lit(x, y) && !lit(x - 1, y)).collect();
             assert!(stripes.len() >= 3 && stripes.windows(2).all(|pair| pair[1] - pair[0] == 20), "{stripes:?}");
@@ -580,5 +583,47 @@ fn the_part_of_a_pane_the_terminal_leaves_unused_is_hatched_every_ten_pixels() {
                 "one phase in both parts: {stripes:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_hovered_right_to_left_link_is_underlined_where_its_letters_show() {
+    // Setup
+    let original = crate::settings::get();
+    crate::settings::set(crate::settings::Settings { terminal_rtl: true, ..(*original).clone() });
+
+    // Execute: the second and third of five letters show in the third and fourth cell.
+    let painting = paint_after(true, |grid| {
+        grid.vt.write("\x1b[31mאבגדה".as_bytes());
+        grid.link_spans = vec![(0, 1, 2)];
+    });
+    crate::settings::set((*original).clone());
+
+    // Assert
+    let m = painting.metrics;
+    assert_near(&painting.quads_in(ansi(1)), &[painting.line(2, 4, 0, m.underline, m.underline_thickness)]);
+}
+
+#[test]
+fn an_icon_from_the_bundled_font_is_centered_or_starts_at_its_cell() {
+    for icon in ['\u{f07b}', '\u{f0b3a}', '\u{f0bb6}', '\u{f0f61}'] {
+        // Execute: a letter after the icon leaves it one cell, a space leaves it two.
+        let painting = paint_bytes(&format!("\x1b[?25l\r\n  \x1b[31m{icon}\x1b[0mM\r\n  \x1b[31m{icon}"));
+
+        // Assert
+        let background = vt::theme().bg;
+        let ink = |row: u16, columns: u16| {
+            let [_, top, _, bottom] = painting.cells(0, 1, row);
+            let [_, _, right, _] = painting.cells(2, 2 + columns, row);
+            let inked = |x: u32| (top as u32..bottom as u32).any(|y| painting.pixel(x as f32, y as f32) != background);
+            let columns: Vec<u32> = (0..right as u32).filter(|&x| inked(x)).collect();
+            (*columns.first().unwrap() as f32, *columns.last().unwrap() as f32 + 1.0)
+        };
+        let [cell_left, _, cell_right, _] = painting.cells(2, 3, 1);
+        let (left, right) = ink(1, 1);
+        assert!(((left + right) - (cell_left + cell_right)).abs() <= 3.0, "{icon:?} from {left} to {right}");
+        let (left, right) = ink(2, 2);
+        let centered = ((left + right) - (cell_left + cell_right)).abs() <= 3.0;
+        assert!(centered || (left - cell_left).abs() <= 1.5, "{icon:?} from {left}, its cell from {cell_left}");
     }
 }
