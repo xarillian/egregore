@@ -39,7 +39,8 @@ pub(super) fn searches(
 fn narrowing_terms(filter: &PickupFilter, names: &LabelNames) -> Vec<String> {
     let labels = filter.labels().iter().map(|label| format!("label:{}", qualified(label)));
     let excluded = filter.excluded_labels().iter().map(|label| format!("-label:{}", qualified(label)));
-    let priorities: Vec<&str> = filter.priorities().iter().filter_map(|priority| names.priority(*priority)).collect();
+    let priorities: Vec<String> =
+        filter.priorities().iter().filter_map(|priority| names.priority(*priority)).map(qualified).collect();
     // A comma inside one label qualifier means any of the labels.
     let priority = (!priorities.is_empty()).then(|| format!("label:{}", priorities.join(",")));
     let creator = filter.creator().map(|login| format!("author:{}", qualified(login)));
@@ -106,6 +107,20 @@ mod tests {
                 "repo:acme/app is:issue is:open status:Todo no:assignee",
             ]
         );
+    }
+
+    #[test]
+    fn a_priority_label_with_a_space_is_quoted() {
+        // Setup
+        let manifest =
+            "[labels]\npriority_0 = \"priority: high\"\n\n[pickup]\npriority = [\"priority: high\", \"p1\"]\n";
+        let config = ProjectConfig::parse(manifest).expect("manifest");
+
+        // Execute
+        let searches = searches(&config.pickup_filter(), &repo(), &[AssigneeTerm::Nobody], &config.labels);
+
+        // Assert
+        assert!(searches[1].contains("label:\"priority: high\",p1"), "{searches:?}");
     }
 
     #[test]
