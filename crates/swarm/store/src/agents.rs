@@ -360,7 +360,7 @@ fn decode_agent_row(row: RawAgentRow) -> Result<ArchonRecord> {
         last_turn_ended_at: row.11.map(|v| to_u64(v, "last_turn_ended_at")).transpose()?,
         idle_until: row.12.map(|v| to_u64(v, "idle_until")).transpose()?,
         consecutive_failures: to_u32(row.13, "consecutive_failures")?,
-        refused_wakes_today: to_u32(row.14, "refused_wakes_today")?,
+        refused_wakes: to_u32(row.14, "refused_wakes_today")?,
         refused_day_utc: row.15,
         updated_at: to_u64(row.16, "updated_at")?,
     })

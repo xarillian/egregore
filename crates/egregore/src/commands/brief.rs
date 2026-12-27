@@ -11,10 +11,9 @@ use egregore_contracts::time::rfc3339_utc;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::LedgerStore as _;
 use egregore_factory_workflows::digest::{DigestSection, build_digest_with_sections};
+use egregore_swarm_core::utc_day;
 use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_store::SwarmStore;
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
 
 use egregore_factory_rules::secrets::Secret;
 
@@ -105,7 +104,7 @@ pub(crate) fn persistent_digest_section(store: &SwarmStore, now_secs: u64) -> Re
             dismissed,
             untouched,
             held_total,
-            agent.refused_wakes_today
+            agent.refused_wakes_on(now_secs)
         );
         let briefings = store.list_active_briefings(&agent.name, now_secs)?;
         for brief in briefings.iter().filter(|b| b.expires_at.is_some_and(|exp| exp <= expiry_horizon)) {
@@ -113,7 +112,7 @@ pub(crate) fn persistent_digest_section(store: &SwarmStore, now_secs: u64) -> Re
                 line.push_str(&format!(
                     "\n  expiring briefing `{}` (until {}): {}",
                     brief.brief_key,
-                    utc_date(exp),
+                    utc_day(exp),
                     brief.body
                 ));
             }
@@ -121,16 +120,6 @@ pub(crate) fn persistent_digest_section(store: &SwarmStore, now_secs: u64) -> Re
         items.push(line);
     }
     Ok(Some(DigestSection { heading: "Archons (last 24h)".to_owned(), items }))
-}
-
-fn utc_date(epoch_secs: u64) -> String {
-    let Ok(secs) = i64::try_from(epoch_secs) else {
-        return "1970-01-01".to_owned();
-    };
-    let Ok(ts) = Timestamp::from_second(secs) else {
-        return "1970-01-01".to_owned();
-    };
-    TimeZone::UTC.to_datetime(ts).date().to_string()
 }
 
 #[cfg(test)]

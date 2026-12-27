@@ -13,13 +13,12 @@ use egregore_swarm_core::{
     AgentBudget, AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome,
     BudgetUsage, CooldownState, HoldReason, MailboxStatus, ManualWakeRequest, NetworkPolicy, PairwisePacer, PeerRole,
     SandboxProfile, ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants, TriggerKind, WakeDecision,
-    WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy,
+    WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy, utc_day,
 };
 use egregore_swarm_runtime::worker_pool::HandoffCapture;
 use egregore_swarm_store::{
     FinishWakeBatch, NewWakeBatch, ReofferCountUpdate, SessionBinding, SwarmStore, TurnCompletionUpdate,
 };
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -280,7 +279,7 @@ impl WakeRouter {
         let recent_batches = store.recent_batches(&spec.name, 1)?;
         let latest_batch = recent_batches.first();
         let (slot_availability, cooldown_state) = availability;
-        let budget_usage = load_budget_usage(store, &agent.name, agent.refused_wakes_today, now_secs)?;
+        let budget_usage = load_budget_usage(store, &agent.name, agent.refused_wakes_on(now_secs), now_secs)?;
 
         let ctx = AgentWakeContext {
             spec,
@@ -307,7 +306,7 @@ impl WakeRouter {
                 if reason.is_refusal() {
                     let window = (reason, retry_at);
                     if self.last_refusal.get(&spec.name) != Some(&window) {
-                        let day_utc = utc_day_label(now_secs);
+                        let day_utc = utc_day(now_secs);
                         let _refusals: u32 = store.record_refused_wake(&spec.name, &day_utc, now_secs)?;
                         self.last_refusal.insert(spec.name.clone(), window);
                     }
@@ -669,16 +668,6 @@ fn retry_backoff_secs(attempt: u32) -> u64 {
     BASE_RETRY_DELAY_SECS.saturating_mul(1_u64 << shift)
 }
 
-fn utc_day_label(epoch_secs: u64) -> String {
-    let Ok(secs) = i64::try_from(epoch_secs) else {
-        return "1970-01-01".to_owned();
-    };
-    let Ok(ts) = Timestamp::from_second(secs) else {
-        return "1970-01-01".to_owned();
-    };
-    TimeZone::UTC.to_datetime(ts).date().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use egregore_config::DaemonConfig;
@@ -829,7 +818,8 @@ nighttime_slots = 1
         // Assert
         assert!(matches!(held1, RouteOutcome::Held { reason: HoldReason::HarnessCooling, .. }));
         assert!(matches!(held2, RouteOutcome::Held { reason: HoldReason::HarnessCooling, .. }));
-        assert_eq!(agent.refused_wakes_today, 1, "one cooldown window counts as one refusal");
+        assert_eq!(agent.refused_wakes_on(1_020), 1, "one cooldown window counts as one refusal");
+        assert_eq!(agent.refused_wakes_on(1_020 + 86_400), 0, "a refusal counts on its own day only");
         assert!(matches!(
             woke,
             RouteOutcome::Dispatched { trigger: TriggerKind::Mailbox, outcome: BatchOutcome::Completed, .. }
@@ -950,7 +940,7 @@ nighttime_slots = 1
     }
 
     #[test]
-    fn grants_pacing_schedule_advancement_backoff_and_utc_day_label_work_accurately() {
+    fn grants_pacing_schedule_advancement_backoff_and_utc_day_work_accurately() {
         // Setup
         let cfg = DaemonConfig::parse(
             r#"
@@ -1032,7 +1022,7 @@ nighttime_slots = 1
         assert_eq!(sched.next_due_at, Some(2_800));
         assert_eq!(super::retry_backoff_secs(1), 300);
         assert_eq!(super::retry_backoff_secs(2), 600);
-        assert_eq!(super::utc_day_label(1_797_638_400), "2026-12-19");
+        assert_eq!(egregore_swarm_core::utc_day(1_797_638_400), "2026-12-19");
 
         // Verify expire_stale expires items older than 14 days and keeps recent ones.
         drop(

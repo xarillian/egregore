@@ -346,6 +346,7 @@ fn format_summary_line(row: &ArchonSummary) -> String {
 
 struct ArchonStatusSnapshot {
     agent: egregore_swarm_core::ArchonRecord,
+    refused_wakes_today: u32,
     pending: Vec<egregore_swarm_core::MailboxItem>,
     pacing: Vec<egregore_swarm_core::PacingRecord>,
     muted: Vec<egregore_swarm_core::MutedPeer>,
@@ -362,6 +363,7 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
     };
     let now = now_epoch_secs();
     let snapshot = ArchonStatusSnapshot {
+        refused_wakes_today: agent.refused_wakes_on(now),
         agent,
         pending: store.list_pending_items(&args.name)?,
         pacing: store.list_pacing(&args.name)?,
@@ -391,7 +393,7 @@ fn write_status_json(out: &mut impl io::Write, snap: &ArchonStatusSnapshot) -> R
         "session_model": agent.session_model,
         "last_context_tokens": agent.last_context_tokens,
         "has_handoff_note": agent.handoff_note.is_some(),
-        "refused_wakes_today": agent.refused_wakes_today,
+        "refused_wakes_today": snap.refused_wakes_today,
         "pending_items": snap.pending.len(),
         "pending_alarms": snap.alarms.iter().map(|a| serde_json::json!({
             "id": a.id,
@@ -429,7 +431,7 @@ fn write_status_text(out: &mut impl io::Write, snap: &ArchonStatusSnapshot) -> i
         out,
         "Context tokens: {} | Refused wakes today: {} | Handoff note: {}",
         agent.last_context_tokens,
-        agent.refused_wakes_today,
+        snap.refused_wakes_today,
         if agent.handoff_note.is_some() { "present" } else { "none" }
     )?;
     writeln!(out, "\nPending mailbox items ({}):", snap.pending.len())?;

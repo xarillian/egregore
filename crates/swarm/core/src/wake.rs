@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use egregore_contracts::{Error, Result};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::pacing::{PacingRecord, PairwisePacer};
 use crate::persistent::{AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, SlotMode};
@@ -351,9 +353,25 @@ pub struct ArchonRecord {
     pub last_turn_ended_at: Option<u64>,
     pub idle_until: Option<u64>,
     pub consecutive_failures: u32,
-    pub refused_wakes_today: u32,
+    /// Wakes refused on `refused_day_utc`, which [`Self::refused_wakes_on`] compares with the day asked about.
+    pub refused_wakes: u32,
     pub refused_day_utc: Option<String>,
     pub updated_at: u64,
+}
+
+impl ArchonRecord {
+    /// Returns how many wakes were refused on the UTC day of `epoch_secs`, as far as the record's last refusal tells.
+    #[must_use]
+    pub fn refused_wakes_on(&self, epoch_secs: u64) -> u32 {
+        if self.refused_day_utc.as_deref() == Some(utc_day(epoch_secs).as_str()) { self.refused_wakes } else { 0 }
+    }
+}
+
+/// Returns the UTC day of `epoch_secs`, such as `2026-12-19`. A time past the year 9999 reads as 1970-01-01.
+#[must_use]
+pub fn utc_day(epoch_secs: u64) -> String {
+    let at = i64::try_from(epoch_secs).ok().and_then(|secs| Timestamp::from_second(secs).ok());
+    TimeZone::UTC.to_datetime(at.unwrap_or(Timestamp::UNIX_EPOCH)).date().to_string()
 }
 
 /// Durable row stored in `archon_mailbox`.
