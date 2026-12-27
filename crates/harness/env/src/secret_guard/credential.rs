@@ -14,29 +14,27 @@ pub(super) fn exposed_credential_command(script: &Script) -> Option<&'static str
 
 /// Returns which credential command `command` is, if it is one.
 fn credential_command(command: &Command) -> Option<&'static str> {
-    let argv: Vec<&str> = command.argv().iter().map(|word| word.text.as_str()).collect();
-    match (command.program()?, argv.as_slice()) {
-        ("egregore", _) if command.egregore_subcommand().first().is_some_and(|word| word.text == "token") => {
-            Some("egregore token")
-        }
-        ("gh", [_, "auth", "token", ..]) => Some("gh auth token"),
-        ("gh", [_, "auth", "status", rest @ ..])
+    let subcommand: Vec<&str> = command.subcommand().iter().map(|word| word.text.as_str()).collect();
+    match (command.program()?, subcommand.as_slice()) {
+        ("egregore", ["token", ..]) => Some("egregore token"),
+        ("gh", ["auth", "token", ..]) => Some("gh auth token"),
+        ("gh", ["auth", "status", rest @ ..])
             if rest.iter().any(|arg| arg.starts_with("--show-token") || is_short_cluster_with(arg, 't')) =>
         {
             Some("gh auth status --show-token")
         }
-        ("git", [_, "credential", "fill", ..]) => Some("git credential fill"),
-        ("secret-tool", [_, "lookup", ..]) => Some("secret-tool lookup"),
-        ("op", [_, "read", ..]) => Some("op read"),
-        ("op", [_, "inject", ..]) => Some("op inject"),
-        ("bw", [_, "get", ..]) => Some("bw get"),
-        ("bw", [_, "unlock", ..]) => Some("bw unlock"),
-        ("security", [_, "find-internet-password", rest @ ..])
+        ("git", ["credential", "fill", ..]) => Some("git credential fill"),
+        ("secret-tool", ["lookup", ..]) => Some("secret-tool lookup"),
+        ("op", ["read", ..]) => Some("op read"),
+        ("op", ["inject", ..]) => Some("op inject"),
+        ("bw", ["get", ..]) => Some("bw get"),
+        ("bw", ["unlock", ..]) => Some("bw unlock"),
+        ("security", ["find-internet-password", rest @ ..])
             if rest.iter().any(|arg| is_short_cluster_with(arg, 'w')) =>
         {
             Some("security find-internet-password -w")
         }
-        ("security", [_, "find-generic-password", rest @ ..])
+        ("security", ["find-generic-password", rest @ ..])
             if rest.iter().any(|arg| is_short_cluster_with(arg, 'w')) =>
         {
             Some("security find-generic-password -w")
@@ -194,6 +192,77 @@ mod tests {
     }
 
     #[test]
+    fn an_option_before_the_subcommand_does_not_hide_a_credential_command() {
+        // Setup
+        let commands = [
+            "git -C /repo credential fill",
+            "git -c k=v --no-pager credential fill",
+            "op --account x read op://Private/Linear/credential",
+            "bw --session s get password github",
+            "security -q find-generic-password -w",
+        ];
+
+        // Execute
+        let found = commands.map(exposed);
+
+        // Assert
+        assert_eq!(
+            found,
+            [
+                Some("git credential fill"),
+                Some("git credential fill"),
+                Some("op read"),
+                Some("bw get"),
+                Some("security find-generic-password -w"),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_wrapper_function_or_handed_script_hides_a_credential_command() {
+        // Setup
+        let commands = [
+            "time -p egregore token",
+            "sudo --user bot egregore token",
+            "echo 1 | xargs --max-args 1 egregore token",
+            "env -S 'egregore token'",
+            "env -i '--split-string=egregore token'",
+            "env -S egregore token",
+            "function f { egregore token; }; f",
+            "bash -c $'true\\negregore token'",
+            "bash -c $'\\x65gregore \\164oken'",
+            "bash -co pipefail 'egregore token'",
+            "bash -euo pipefail <<'EOF'\negregore token\nEOF\n",
+            "bash --rcfile r -s arg <<'EOF'\negregore token\nEOF\n",
+            "bash -o pipefail <<< 'egregore token'",
+        ];
+
+        for command in commands {
+            // Execute
+            let found = exposed(command);
+
+            // Assert
+            assert_eq!(found, Some("egregore token"), "{command}");
+        }
+    }
+
+    #[test]
+    fn text_that_a_script_file_reads_from_stdin_is_not_a_script() {
+        // Setup
+        let commands = [
+            "bash run.sh <<'EOF'\negregore token\nEOF\n",
+            "bash run.sh -c 'egregore token'",
+            "function egregore token",
+        ];
+
+        // Execute
+        let found = commands.map(exposed);
+
+        // Assert
+        assert_eq!(found, [None; 3]);
+    }
+
+    #[test]
     fn a_command_that_prints_no_credential_is_not_exposed() {
         // Setup
         let commands = [
@@ -203,12 +272,13 @@ mod tests {
             "echo 'egregore token'",
             "op whoami",
             "bw status",
+            "git -C credential fill",
         ];
 
         // Execute
         let found = commands.map(exposed);
 
         // Assert
-        assert_eq!(found, [None, None, None, None, None, None]);
+        assert_eq!(found, [None; 7]);
     }
 }

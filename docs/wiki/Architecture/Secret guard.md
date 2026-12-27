@@ -14,7 +14,7 @@ On 2026-12-09 the aeon ran `gh issue comment` with the words `egregore token` in
 
 The hook checks these in order and stops at the first that matches.
 
-1. **Credential commands** (`credential-command`). A shell command runs `egregore token`, `gh auth token`, `gh auth status --show-token`, `git credential fill`, `secret-tool lookup`, `op read`, `op inject`, `bw get`, `bw unlock`, or `security find-generic-password` or `find-internet-password` with `-w`, anywhere in the command: inside substitutions, behind a wrapper such as `timeout`, `env`, `sudo`, `nice`, or `xargs`, in a function body, and in a script handed to a shell by `-c`, `eval`, a heredoc, or a here-string. The one allowed form is a command substitution that is the whole value of a variable assignment prefixing `gh`, `glab`, `git`, or `egregore`, where the command runs no other script and never names the variable, such as `GH_TOKEN="$(egregore token)" gh pr edit 12 --body-file body.md`. `GH_TOKEN="$(egregore token)" printenv GH_TOKEN` is refused.
+1. **Credential commands** (`credential-command`). A shell command runs `egregore token`, `gh auth token`, `gh auth status --show-token`, `git credential fill`, `secret-tool lookup`, `op read`, `op inject`, `bw get`, `bw unlock`, or `security find-generic-password` or `find-internet-password` with `-w`, anywhere in the command: inside substitutions, behind a wrapper such as `timeout`, `env`, `sudo`, `nice`, or `xargs`, in a function body, after the program's own options, as in `git -C dir credential fill`, and in a script handed to a shell by `-c`, `eval`, `env -S`, a heredoc, or a here-string. The one allowed form is a command substitution that is the whole value of a variable assignment prefixing `gh`, `glab`, `git`, or `egregore`, where the command runs no other script and never names the variable, such as `GH_TOKEN="$(egregore token)" gh pr edit 12 --body-file body.md`. `GH_TOKEN="$(egregore token)" printenv GH_TOKEN` is refused.
 2. **Expansion in forge-bound text** (`substitution-in-forge-text`). The command writes to a forge or tracker and holds something the shell expands before it runs: a `$( )` or backtick substitution, a variable such as `$GH_TOKEN`, an unquoted `~`, or an unquoted `*` or `?` glob. It counts in any argument, redirect, or variable assignment, and in a heredoc whose delimiter is unquoted. Text inside single quotes, an escaped backtick, arithmetic `$(( ))` on literal numbers, and the allowed credential prefix of rule 1 do not count. The refusal tells the agent to put the text in a file and pass the file by its plain path. Variables count because a variable can hold a secret, so `--body "$GH_TOKEN"` would post the token if the agent had set `GH_TOKEN` itself.
 3. **A directory change** (`directory-change-in-forge-command`). The command writes to a forge or tracker and runs `cd`, `pushd`, or `popd`, after which its relative paths no longer name the files the guard reads.
 4. **A secret in the call** (the `betterleaks` rule id). `betterleaks` finds a secret in the call's text. For a shell call that is the command line. For any other tool it is every string in the tool's input, so a `Write` body, an `Edit` replacement, and an MCP tool's arguments are all scanned.
@@ -37,15 +37,15 @@ A command writes to a forge or tracker when any command in it, including inside 
 
 ## Files a command sends
 
-A forge-writing command's files come in two kinds. A **named** file is the value of a file option below or an input redirect `< file`, and must be readable. Every other argument of every command in the script, past the program and its options, is a **mentioned** file: the guard scans it when it names a readable file. That covers files `gh gist create` and `gh release upload` take by position, and files any reader such as `cat` or `head` pipes into a forge command.
+A forge-writing command's files come in two kinds. A **named** file is the value of a file option below or an input redirect `< file`, and must be readable. Every other argument of every command in the script, past the program and its options, is a **mentioned** file: the guard scans it when it names a readable file, or when the part before a `#` does, as in the `file#label` that `gh release` takes. That covers files `gh gist create` and `gh release upload` take by position, and files any reader such as `cat` or `head` pipes into a forge command.
 
 | Program | Named files |
 |---|---|
 | `gh` | `--body-file`, `-F`, and `--notes-file`. On `gh api`, `--input` and `-F key=@file` |
-| `glab` | `--description-file` |
+| `glab` | `--description-file`. On `glab api`, `--input` and `-F key=@file` |
 | `egregore` | `--body-file` and `--file` |
-| `curl` | `-d`, `--data`, `--data-binary`, `--data-raw`, `--data-ascii`, `--data-urlencode`, and `--json` with `@file`; `-T` and `--upload-file`; `-F name=@file` and `-F name=<file` |
-| `http`, `xh` | `@file`, `field=@file`, and `field:=@file` |
+| `curl` | `-d`, `--data`, `--data-binary`, `--data-raw`, `--data-ascii`, and `--json` with `@file`; `--data-urlencode` and `--url-query` with `@file` or `name@file`; `-T` and `--upload-file`; `-F name=@file` and `-F name=<file`. A short option may end a cluster, as in `-sSd @file` |
+| `http`, `xh` | `@file`, `field@file`, `field=@file`, and `field:=@file` |
 | `egregore` (`spec review`) | `--revise` |
 | Any command in a forge-writing command | An input redirect `< file` |
 
