@@ -111,6 +111,20 @@ fn a_file_that_does_not_parse_is_an_error_and_not_an_absence() {
 }
 
 #[test]
+fn a_worktree_whose_git_directory_cannot_be_read_is_an_error_and_not_a_checkout() {
+    // Setup
+    let dir = scratch("unreadable");
+    fs::create_dir_all(dir.join("git/commondir")).expect("a directory where git keeps a file");
+    write(&dir.join("wt/.git"), "gitdir: ../git\n");
+
+    // Execute
+    let root = main_checkout(&dir.join("wt"));
+
+    // Assert
+    root.expect_err("commondir cannot be read");
+}
+
+#[test]
 fn a_submodule_is_a_checkout_of_its_own() {
     // Setup
     let dir = scratch("submodule");

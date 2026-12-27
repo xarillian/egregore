@@ -109,7 +109,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{Publication, write_if_changed};
+    use super::{Publication, stage_through_links, write_if_changed, write_through_links};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("egregore-files-{name}-{}", std::process::id()));
@@ -142,6 +142,41 @@ mod tests {
 
         assert_eq!((same, changed), (Publication::Unchanged, Publication::Written));
         assert_eq!(fs::read_to_string(&path).expect("read"), "second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_symlink_replaces_the_file_it_names_and_keeps_the_link() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = scratch("link");
+        fs::create_dir_all(&dir).expect("scratch directory");
+        let (file, link) = (dir.join("dotfile.toml"), dir.join("config.toml"));
+        fs::write(&file, "old").expect("file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("permissions");
+        std::os::unix::fs::symlink(&file, &link).expect("symlink");
+
+        write_through_links(&link, "new").expect("write");
+
+        assert_eq!(fs::read_to_string(&file).expect("read"), "new");
+        assert_eq!(fs::read_link(&link).expect("still a link"), file);
+        assert_eq!(fs::metadata(&file).expect("metadata").permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_dir(&dir).expect("list").count(), 2, "no temporary file is left");
+    }
+
+    #[test]
+    fn a_staged_file_that_is_never_used_leaves_nothing_behind() {
+        let dir = scratch("unused");
+        let path = dir.join("config.toml");
+        write_if_changed(&path, "old", None).expect("file");
+
+        let staged = stage_through_links(&path, "new").expect("stage");
+        let while_staged = fs::read_dir(&dir).expect("list").count();
+        drop(staged);
+
+        assert_eq!(while_staged, 2);
+        assert_eq!(fs::read_dir(&dir).expect("list").count(), 1);
+        assert_eq!(fs::read_to_string(&path).expect("read"), "old");
     }
 
     #[cfg(unix)]
