@@ -7885,6 +7885,7 @@ mod tests {
         for (macos, titlebar, width, zoom, expected) in [
             (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
             (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 46.0),
+            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 46.0),
             (true, crate::layout::Titlebar::Layout, 60.0, 1.5, 0.0),
             (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 46.0),
             (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 46.0),
@@ -8149,6 +8150,10 @@ export default class Probe extends View {
         std::fs::write(dir.join("source.json"), r#"{"type":"row","children":[]}"#).unwrap();
         std::fs::write(dir.join(".state/source.json"), "{}").unwrap();
 
+        for (from, to) in [("source", "../stray"), ("../layouts/source", "stray")] {
+            assert!(super::clone_layout(&home, from, to).is_err());
+            assert!(!home.join("stray.json").exists() && !dir.join("stray.json").exists());
+        }
         assert!(super::clone_layout(&home, "source", "missing").unwrap().is_none());
         assert!(!path.exists());
         for (name, broken) in [("broken", "{"), ("wrong_type", r#"{"zoom":"bad"}"#), ("array", "[]")] {

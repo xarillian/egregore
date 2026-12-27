@@ -738,3 +738,182 @@ fn a_folders_repository_and_branch_come_from_git() {
     assert_eq!(info(&repo, "/home/me"), (top, None, true));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_reread_layout_keeps_unsent_changes_unless_another_screen_changed_it() {
+    in_own_process("reread_layout");
+}
+
+#[gpui::test]
+fn reread_layout(cx: &mut gpui::TestAppContext) {
+    use crate::mirror::Document;
+    use crate::mirror_sync::Outcome;
+    if !running_alone("reread_layout") {
+        return;
+    }
+    // Setup: the tab "mine" is not sent yet.
+    let (view, cx) = open_tabs(cx, &["shared"]);
+    let sent = view.update(cx, |this, _| {
+        let sent = Document::capture(&this.model, None);
+        let slot = this.documents.get_mut("").unwrap();
+        (slot.document, slot.version) = (Some(sent.clone()), 4);
+        this.model.add_tab_unselected("space", super::Tab::new("mine", "", "p-mine", "t-mine"));
+        sent
+    });
+    let read = |version: u64, cx: &mut gpui::VisualTestContext| {
+        let result = vec![(String::new(), Outcome::Read(sent.clone(), version))];
+        let replaced = view.update_in(cx, |this, window, cx| this.documents_updated(None, result, window, cx));
+        let tabs = view.update(cx, |this, _| this.model.tabs().map(|tab| tab.id.clone()).collect::<Vec<_>>());
+        (replaced, tabs, open_overlays(&view, cx).len())
+    };
+
+    // Execute
+    let same = read(4, cx);
+    let newer = read(5, cx);
+
+    // Assert
+    assert_eq!(same, (false, vec!["shared".to_owned(), "mine".to_owned()], 0));
+    assert_eq!(newer, (true, vec!["shared".to_owned()], 1), "the notice says another screen changed it");
+}
+
+#[test]
+fn a_pane_whose_terminal_is_gone_closes_once_the_core_confirms_it() {
+    in_own_process("gone_terminals");
+}
+
+#[gpui::test]
+fn gone_terminals(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("gone_terminals") {
+        return;
+    }
+    // Setup: only "live" is in the list of running terminals.
+    let (view, cx) = open_tabs(cx, &["live", "exited", "unsure"]);
+    let core = crate::hc::answering(|_, params| match params["terminal"].as_str() {
+        Some("t-exited") => json!({ "state": "finished", "reason": "exited" }),
+        _ => json!({ "state": "running" }),
+    });
+
+    // Execute
+    view.update_in(cx, |this, window, cx| {
+        this.core = core;
+        this.live.insert("t-live".into(), json!({}));
+        this.reconcile(window, cx);
+    });
+    cx.run_until_parked();
+
+    // Assert
+    let panes = ["t-live", "t-exited", "t-unsure"]
+        .map(|terminal| view.update(cx, |this, _| this.model.pane_of(terminal).is_some()));
+    assert_eq!(panes, [true, false, true]);
+}
+
+#[test]
+fn a_remote_agent_starts_in_powershell_where_the_machine_has_no_sh() {
+    in_own_process("remote_without_sh");
+}
+
+#[gpui::test]
+fn remote_without_sh(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    if !running_alone("remote_without_sh") {
+        return;
+    }
+    // Setup: no machine has the program "sh".
+    let (view, cx) = open_tabs(cx, &["a"]);
+    let started = Arc::new(Mutex::new(Vec::<String>::new()));
+    let asked = started.clone();
+    let core = crate::hc::answering(move |_, params| {
+        let program = params["argv"][0].as_str().unwrap().to_owned();
+        let found = program != "sh" && program != "broken";
+        asked.lock().unwrap().push(program.clone());
+        if found { json!({ "address": "new" }) } else { json!({ "error": format!("{program}: not found") }) }
+    });
+    view.update(cx, |this, _| {
+        this.core = core;
+        this.documents.entry("box".into()).or_default().available = true;
+    });
+    let start = |argv: &[&str], on: Option<&str>, cx: &mut gpui::VisualTestContext| {
+        let argv = argv.iter().map(|part| part.to_string()).collect();
+        let result = view.update_in(cx, |this, window, _| {
+            this.spawn(Some(argv), String::new(), false, "space", "a", on, None, window)
+        });
+        (result.is_ok(), std::mem::take(&mut *started.lock().unwrap()))
+    };
+    let programs = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    let agent = ["sh", "-c", "exec \"$@\"", "sh", "claude"];
+
+    // Execute, assert
+    assert_eq!(start(&agent, Some("box"), cx), (true, programs(&["sh", "powershell.exe"])));
+    assert_eq!(start(&agent, None, cx), (false, programs(&["sh"])), "this machine has no PowerShell to try");
+    assert_eq!(start(&["broken"], Some("box"), cx), (false, programs(&["broken"])));
+}
+
+#[test]
+fn a_shipped_layout_takes_a_new_theme_and_refuses_other_edits() {
+    in_own_process("shipped_layout_theme");
+}
+
+#[gpui::test]
+fn shipped_layout_theme(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("shipped_layout_theme") {
+        return;
+    }
+    let (view, cx) = open_tabs(cx, &["a"]);
+    view.update(cx, |this, _| this.layout_name = super::shipped_layouts()[0].to_owned());
+    let shown = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| serde_json::to_value(&this.chrome).unwrap());
+
+    for theme in ["moss", "paper", "paper"] {
+        let mut layout = shown(cx);
+        layout["theme"] = json!(theme);
+        script(&view, cx, "layout.set", json!({ "layout": layout }));
+        assert_eq!(shown(cx)["theme"], theme);
+    }
+
+    let mut layout = shown(cx);
+    layout["padding"] = json!(40);
+    let why = refusal(&view, cx, "layout.set", json!({ "layout": layout }));
+    assert!(why.contains("clone one"), "{why}");
+    assert_eq!(shown(cx)["padding"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_pane_resize_moves_the_divider_the_way_it_is_told() {
+    in_own_process("pane_resize_directions");
+}
+
+#[gpui::test]
+fn pane_resize_directions(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("pane_resize_directions") {
+        return;
+    }
+    // Setup: "p-a" is at the top left, "below" under it, and "beside" right of both.
+    let (view, cx) = open_tabs(cx, &["a"]);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+    view.update_in(cx, |this, window, cx| {
+        let root = &mut this.model.tab_mut("a").unwrap().root;
+        root.split("p-a", super::Axis::Row, crate::model::pane("beside", "t2"), "row".into());
+        root.split("p-a", super::Axis::Column, crate::model::pane("below", "t3"), "column".into());
+        this.sync(window, cx);
+    });
+    let area = |cx: &mut gpui::VisualTestContext| {
+        redraw(cx);
+        let size = view.update(cx, |this, _| this.bounds.borrow()["p-a"].size);
+        (f32::from(size.width).round() as i32, f32::from(size.height).round() as i32)
+    };
+
+    for (pane, direction, (wider, taller)) in [
+        ("p-a", "right", (30, 0)),
+        ("beside", "left", (-30, 0)),
+        ("p-a", "down", (0, 30)),
+        ("below", "up", (0, -30)),
+    ] {
+        let before = area(cx);
+        script(&view, cx, "pane.resize", json!({ "pane": pane, "direction": direction, "px": 30 }));
+        let after = area(cx);
+        assert_eq!((after.0 - before.0, after.1 - before.1), (wider, taller), "{pane} {direction}");
+    }
+}
