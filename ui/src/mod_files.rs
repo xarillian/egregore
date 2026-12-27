@@ -198,4 +198,29 @@ mod tests {
         let again = read_with(None, path, |_, _| Ok(Some("new".into())));
         assert_eq!(again.recv_blocking().unwrap().unwrap().as_deref(), Some("new"));
     }
+
+    #[test]
+    fn a_text_file_may_be_one_mebibyte_and_no_larger() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-ui-file-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes.txt");
+        let full = "a".repeat(LIMIT as usize);
+        let over = format!("{full}a");
+
+        // Execute
+        write(&path, &full, None).unwrap();
+        let read_full = read(&path);
+        let refused_write = write(&path, &over, Some(&full));
+        std::fs::write(&path, &over).unwrap();
+        let refused_read = read(&path);
+
+        // Assert
+        assert_eq!(read_full, Ok(Some(full)));
+        assert_eq!(refused_write, Err("Text file exceeds 1 MiB".into()));
+        assert_eq!(refused_read, Err("Text file exceeds 1 MiB".into()));
+        assert_eq!(read(&dir.join("missing.txt")), Ok(None));
+        assert!(read(&dir).is_err(), "a folder is not a text file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

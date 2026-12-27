@@ -126,3 +126,34 @@ pub fn save(window: &Window, cx: &App) {
         write(&p);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_window_opens_as_large_as_it_was_when_it_closed(cx: &mut gpui::TestAppContext) {
+        // Setup
+        let Some(home) = crate::home_of_its_own("place::tests::a_window_opens_as_large_as_it_was_when_it_closed")
+        else {
+            return;
+        };
+        let first = cx.update(|cx| initial(cx).0.get_bounds().size);
+        let cx = cx.add_empty_window();
+
+        // Execute
+        cx.simulate_resize(size(px(1000.), px(700.)));
+        cx.update(|window, cx| save(window, cx));
+        let again = cx.update(|_, cx| initial(cx).0);
+        cx.simulate_resize(size(px(100.), px(90.)));
+        cx.update(|window, cx| save(window, cx));
+        let smallest = cx.update(|_, cx| initial(cx).0);
+
+        // Assert
+        assert_eq!(first, size(px(FIRST.0), px(FIRST.1)));
+        assert!(matches!(again, WindowBounds::Windowed(bounds) if bounds.size == size(px(1000.), px(700.))));
+        assert_eq!(smallest.get_bounds().size, size(px(480.), px(320.)));
+        let saved: Place = serde_json::from_str(&std::fs::read_to_string(home.join("window.json")).unwrap()).unwrap();
+        assert_eq!(saved.bounds[2..], [100., 90.]);
+    }
+}

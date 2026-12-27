@@ -564,4 +564,38 @@ mod tests {
         assert!(stroke.modifiers.control);
         assert!(stroke.modifiers.shift);
     }
+
+    #[test]
+    fn the_keybind_help_lists_the_persons_bindings_or_the_shipped_ones_when_the_file_is_broken() {
+        // Setup
+        let Some(home) = crate::home_of_its_own(
+            "keys::tests::the_keybind_help_lists_the_persons_bindings_or_the_shipped_ones_when_the_file_is_broken",
+        ) else {
+            return;
+        };
+        let mine = r#"{
+            "global": { "ctrl-1": "tab.select:1", "ctrl-2": { "command": "tab.select", "args": { "index": 2 } } },
+            "terminal": { "ctrl-left": "send:x" }
+        }"#;
+
+        // Execute
+        std::fs::write(home.join("keys.json"), mine).unwrap();
+        let listed = super::listing();
+        std::fs::write(home.join("keys.json"), "{").unwrap();
+        let shipped = super::listing();
+
+        // Assert
+        let listed: Vec<_> =
+            listed.iter().map(|(section, keys, action)| [section, keys, action].map(String::as_str)).collect();
+        assert_eq!(
+            listed,
+            [
+                ["global", "ctrl-1", "tab.select:1"],
+                ["global", "ctrl-2", r#"{"command":"tab.select","args":{"index":2}}"#],
+                ["terminal", "ctrl-left", "send:x"],
+                ["global", super::ESCAPE_HATCH, "app.reset"],
+            ]
+        );
+        assert!(shipped.iter().any(|(_, _, action)| action == "tab.new"));
+    }
 }

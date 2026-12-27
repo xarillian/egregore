@@ -1190,4 +1190,56 @@ mod tests {
         assert_eq!(m.focused_pane().as_deref(), Some("x1"));
         assert_eq!(m.active_tab().map(|c| addresses(c.shown())).unwrap_or_default(), ["t1"]);
     }
+
+    #[test]
+    fn a_tab_tells_when_it_last_changed_and_since_when_it_works() {
+        let mut m = model_with_one();
+        let tab = m.tabs().next().unwrap().id.clone();
+        let pane = m.tabs().next().unwrap().root.panes()[0].id.clone();
+        m.split(&pane, Axis::Row, "p-idle", "idle");
+        m.split(&pane, Axis::Row, "p-late", "late");
+        m.split(&pane, Axis::Row, "p-early", "early");
+        m.split(&pane, Axis::Row, "p-unknown", "unknown");
+        assert_eq!(m.changed_at(m.tab(&tab).unwrap()), None);
+        for (address, word, since) in
+            [("idle", "idle", 50), ("late", "working", 40), ("early", "working", 30), ("unknown", "working", 0)]
+        {
+            m.agents.insert(address.into(), Agent { word: Some(word.into()), since, ..Default::default() });
+        }
+        m.agents.insert("elsewhere".into(), Agent { word: Some("working".into()), since: 10, ..Default::default() });
+
+        let tab = m.tab(&tab).unwrap();
+        assert_eq!((m.changed_at(tab), m.working_since(tab)), (Some(50), Some(30)));
+    }
+
+    #[test]
+    fn a_space_moves_only_among_the_spaces_of_its_machine() {
+        let mut m = Model::default();
+        for (id, machine) in [("box/x", Some("box")), ("a", None), ("b", None), ("box/y", Some("box")), ("c", None)] {
+            m.add_space_unshown(id, "", "/", Tab::new(&format!("t-{id}"), "", &format!("p-{id}"), id));
+            m.space_mut(id).unwrap().machine = machine.map(str::to_owned);
+        }
+        let order = |m: &Model| m.spaces.iter().map(|s| s.id.clone()).collect::<Vec<_>>().join(" ");
+
+        for (id, index, expected) in [
+            ("c", 1, "c a b box/x box/y"),
+            ("c", 2, "a c b box/x box/y"),
+            ("a", 5, "c b a box/x box/y"),
+            ("box/y", 1, "c b a box/y box/x"),
+            ("box/y", 9, "c b a box/x box/y"),
+        ] {
+            assert!(m.move_space(id, index));
+            assert_eq!(order(&m), expected, "{id} to {index}");
+        }
+        assert!(!m.move_space("nope", 1));
+    }
+
+    #[test]
+    fn fresh_ids_differ_and_name_their_machine() {
+        let mut m = Model::default();
+        let (one, two) = (m.fresh_id("tb"), m.fresh_id("tb"));
+        assert!(one.starts_with("tb") && two.starts_with("tb"));
+        assert_ne!(one, two);
+        assert!(m.fresh_id_on("p", Some("box")).starts_with("box/p"));
+    }
 }

@@ -667,4 +667,34 @@ mod tests {
         assert!(shown.binds("side", "hidden"));
         assert!(!clicked.find("side").unwrap().hidden);
     }
+
+    #[test]
+    fn option_values_stay_within_the_range_of_their_field() {
+        let check = |field: &str, value: &Value| validate_literal(&[field.to_owned()], value).is_ok();
+        for (field, inside, outside) in [
+            ("gap", vec![json!(0), json!(12.5)], vec![json!(-1)]),
+            ("font_size", vec![json!(6), json!(72)], vec![json!(5.9), json!(72.1)]),
+            ("font_weight", vec![json!(100), json!(900)], vec![json!(99), json!(901)]),
+            ("veil", vec![json!(0), json!(1)], vec![json!(-0.1), json!(1.1)]),
+            ("padding", vec![json!(4), json!([4, 0])], vec![json!(-4), json!([4, -1])]),
+            (
+                "size",
+                vec![json!({ "px": 0 }), json!({ "weight": 0.5 })],
+                vec![json!({ "px": -1 }), json!({ "weight": 0 })],
+            ),
+            ("border", vec![json!({ "width": 0, "color": "border" })], vec![json!({ "width": -1, "color": "border" })]),
+            (
+                "corners",
+                vec![json!({ "radii": [1, 2, 3, 4], "outside": "chrome" })],
+                vec![json!({ "radii": [1, 2, 3] }), json!({ "radii": [1, 2, 3, -4] })],
+            ),
+        ] {
+            for value in inside {
+                assert!(check(field, &value), "{field} may be {value}");
+            }
+            for value in outside {
+                assert!(!check(field, &value), "{field} may not be {value}");
+            }
+        }
+    }
 }
