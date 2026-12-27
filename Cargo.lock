@@ -791,7 +791,6 @@ dependencies = [
 name = "egregore-swarm-core"
 version = "0.1.0"
 dependencies = [
- "egregore-config",
  "egregore-contracts",
  "egregore-harness-core",
  "jiff",

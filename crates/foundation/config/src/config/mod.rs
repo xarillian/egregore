@@ -158,17 +158,6 @@ impl ForgeKind {
         }
     }
 
-    /// Parses a stored forge kind string.
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "github" => Some(Self::GitHub),
-            "gitlab" => Some(Self::GitLab),
-            "forgejo" => Some(Self::Forgejo),
-            _ => None,
-        }
-    }
-
     /// Returns whether the daemon must start review triage itself, because the forge cannot trigger a workflow on CI
     /// completion or on a review.
     #[must_use]
