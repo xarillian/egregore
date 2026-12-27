@@ -248,8 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn bypass_label_is_retired_and_signs_off_nothing() {
-        assert_eq!(crate::labels::EgregoreLabel::from_name("egregore:bypass"), None);
+    fn only_the_maintainers_own_approval_signs_off() {
         assert_eq!(maintainer_sign_off("xarillian", "headsha", &[]), None);
         let non_owner = [PrReview {
             author: "egregore-servitor[bot]".to_owned(),

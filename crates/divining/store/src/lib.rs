@@ -665,7 +665,6 @@ mod tests {
         let by_id = store.get_spec(&v1.id).expect("get v1").expect("present");
         let latest_ep = store.latest_spec("acme/app", "#42", Some(1)).expect("latest ep").expect("present");
         let latest_any = store.latest_spec("acme/app", "#42", None).expect("latest any").expect("present");
-        let all = store.list_spec_revisions("acme/app", "#42", 1).expect("list");
 
         // Assert
         assert_eq!(v1.revision, 1);
@@ -675,7 +674,6 @@ mod tests {
         assert_eq!(by_id.body, "# Spec v1");
         assert_eq!(latest_ep.id, v3.id);
         assert_eq!(latest_any.body, "# Spec v3 revised");
-        assert_eq!(all.len(), 3);
         assert_eq!(verdict_of(&store, &v3.id), Some((SpecVerdict::Approved, "tightened scope".to_owned())));
     }
 

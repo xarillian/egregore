@@ -27,7 +27,7 @@ Two crates sit outside the subsystems. `xtask/` holds the development commands. 
 
 `cargo xtask` is the one place for commands that work on this repository. The `egregore` binary holds only the commands that people running the factory use. `.cargo/config.toml` defines the alias, and `cargo xtask help` lists every command.
 
-`cargo xtask check` runs `fmt`, `clippy`, `doc`, `crate-boundaries`, `test`, and `scorer`. It continues past a failed check and ends with the names of the checks that failed. The project's `verify_cmd` is `["cargo", "xtask", "check"]`, so the `stop` hook and CI run the same list. `cargo xtask <name>` runs one check alone. `cargo xtask` without a command prints the help and exits with failure.
+`cargo xtask check` runs `fmt`, `clippy`, `doc`, `crate-boundaries`, `test`, and `scorer`. It continues past a failed check and ends with the names of the checks that failed. `test` runs under `cargo nextest`, which runs tests from different programs at the same time, and `cargo xtask setup` names the install command when it is missing. The project's `verify_cmd` is `["cargo", "xtask", "check"]`, so the `stop` hook and CI run the same list. `cargo xtask <name>` runs one check alone. `cargo xtask` without a command prints the help and exits with failure.
 
 ## Fuzz targets
 
@@ -68,6 +68,7 @@ cargo xtask crate-boundaries
 
 - GitHub repositories carry `.github/workflows/egregore.yml`, written by `egregore sync` (pinned to `--egregore-ref`, `main` by default), calling `.github/workflows/review-triage.yml`.
 - Forgejo projects call `.forgejo/workflows/review-triage.yml`, kept identical to the GitHub workflow by a test.
+- `.github/workflows/egregore-binary.yml` builds Egregore on each push to `main` and saves the binary in the Actions cache under its commit. Review triage in this repository runs that binary, and compiles Egregore when the cache has none for the commit. Other repositories cannot read this cache, so their review triage always compiles.
 - On GitLab, `egregore sync` reconciles labels only.
 - The integration tests of `crates/egregore` and of `crates/integration` each build as one program, `tests/suite/main.rs`, with a module for each test file. An edit to a low-level crate therefore links two test programs instead of 75. Run one file's tests with a name filter, such as `cargo test --package egregore-integration --test suite strata::`.
 - Mutation testing enforces per-package floors declared in `.cargo/mutants-policy.toml` (Tier 1 at 95%, Tier 2 at 90%, and Tier 3 at 80%) with crate-local tests (`test_workspace = false`). Pull requests run `cargo xtask mutants`, which mutates only the diff, in a single `Mutation testing / Diff` job through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants fall below their floor. The same command checks a branch locally against `origin/main`. Weekly runs group the workspace into nine jobs (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, `Xtask`, and `Egregore`) through `.github/workflows/mutants.yml`. The `[subsystems]` table in the policy file maps each job to its directories, and `Egregore` covers `crates/egregore` and `crates/integration`. Each job runs `cargo xtask mutants-subsystem`, and the `Score` job scores every tracked package with `cargo xtask mutants-score`.

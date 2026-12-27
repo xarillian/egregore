@@ -319,7 +319,7 @@ impl StoreHandle {
         kind: ReactionKind,
         created_at: u64,
     ) -> Result<()> {
-        self.run(move |store| store.add_reaction(&target, &actor_id, kind, created_at).map(drop)).await
+        self.run(move |store| store.add_reaction(&target, &actor_id, kind, created_at)).await
     }
 
     /// Appends engagement events and returns the latest sequence number.

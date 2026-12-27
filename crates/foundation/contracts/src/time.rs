@@ -6,11 +6,6 @@ use jiff::Timestamp;
 
 use crate::error::{Error, Result};
 
-/// Returns the greatest Unix epoch second that [`rfc3339_utc`] accepts.
-pub fn max_rfc3339_secs() -> i64 {
-    Timestamp::MAX.as_second()
-}
-
 /// Formats `epoch_secs` (Unix epoch seconds) as an RFC 3339 UTC timestamp, `YYYY-MM-DDTHH:MM:SSZ`.
 ///
 /// # Errors
@@ -38,16 +33,8 @@ mod tests {
 
     #[test]
     fn a_time_past_year_9999_is_refused() {
-        let refused = rfc3339_utc(u64::MAX);
+        let refused = rfc3339_utc(253_402_300_800_i64);
 
         assert!(refused.is_err(), "{refused:?}");
-    }
-
-    #[test]
-    fn the_maximum_epoch_is_the_last_second_rfc3339_utc_accepts() {
-        let max = super::max_rfc3339_secs();
-
-        assert!(rfc3339_utc(max).is_ok());
-        assert!(rfc3339_utc(max + 1).is_err());
     }
 }
