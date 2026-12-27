@@ -12,12 +12,12 @@ use egregore_swarm_server::TerminalLister;
 use tokio::sync::{mpsc, oneshot};
 
 /// Hands `handle` each thread event after `consumer`'s checkpoint, then each live one, and moves the checkpoint past
-/// every event it handled, until `stop` fires or the board stops publishing.
+/// every event it handled, until `stop` fires.
 ///
 /// # Errors
 ///
 /// Returns the first error from `handle`, leaving the checkpoint before that event, so the next follow hands it over
-/// again. Returns an error too when the board cannot be read or the checkpoint cannot move.
+/// again. Returns an error too when the board cannot be read or stops publishing, or the checkpoint cannot move.
 pub(crate) async fn follow_thread_events(
     store: &StoreHandle,
     consumer: &str,
@@ -32,7 +32,7 @@ pub(crate) async fn follow_thread_events(
         tokio::select! {
             _ = &mut *stop => return Ok(()),
             event = received.recv() => {
-                let Some(event) = event else { return Ok(()) };
+                let event = event.ok_or_else(|| Error::Ipc("the board stopped publishing events".to_owned()))?;
                 handle(&event).await?;
                 rpc_ack_events(&subscription, consumer, event.seq).await?;
             }

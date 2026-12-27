@@ -8,7 +8,7 @@ use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::factory_capnp::issue_desk;
-use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
+use egregore_contracts::ids::{BoardId, Cursor, MessageId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
@@ -19,6 +19,8 @@ use egregore_divining_domain::{
 use egregore_divining_rank::RankedThread;
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::wire::{
     from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, list_len, read_board_scope,
@@ -725,6 +727,46 @@ impl dc::board_reader::Server for BoardReaderServer {
     }
 }
 
+/// Sends one subscriber the events its scope permits, each once and in order.
+struct EventFeed {
+    scope: ThreadScope,
+    sink: dc::thread_event_sink::Client,
+    last_seq: u64,
+}
+
+impl EventFeed {
+    async fn send(&mut self, events: Vec<ThreadEvent>) -> capnp::Result<()> {
+        for event in events {
+            if event.seq.value() <= self.last_seq || !self.scope.permits(&event.thread_id) {
+                continue;
+            }
+            let mut req = self.sink.on_event_request();
+            write_event(req.get().init_event(), &event);
+            req.send().promise.await?;
+            self.last_seq = event.seq.value();
+        }
+        Ok(())
+    }
+
+    /// Sends live events until the subscriber or the store goes away. Events that arrived faster than the subscriber
+    /// took them are read back from the store.
+    async fn follow(mut self, handle: StoreHandle, mut live: broadcast::Receiver<ThreadEvent>) {
+        loop {
+            let events = match live.recv().await {
+                Ok(event) => vec![event],
+                Err(RecvError::Lagged(_)) => match handle.events_since(Cursor::new(self.last_seq), 0).await {
+                    Ok(missed) => missed,
+                    Err(_) => return,
+                },
+                Err(RecvError::Closed) => return,
+            };
+            if self.send(events).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
 struct ThreadSubscriptionServer {
     handle: StoreHandle,
     scope: ThreadScope,
@@ -759,33 +801,12 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         let sink = p.get_sink()?;
 
         // Subscribe before replaying so events committed during replay are not missed.
-        let mut live_rx = self.handle.subscribe_events();
+        let live_rx = self.handle.subscribe_events();
         let replayed = self.handle.events_since(cursor, 0).await?;
-        let mut last_seq = cursor.after_seq();
-        for ev in replayed {
-            if !self.scope.permits(&ev.thread_id) {
-                continue;
-            }
-            let mut req = sink.on_event_request();
-            write_event(req.get().init_event(), &ev);
-            req.send().promise.await?;
-            last_seq = last_seq.max(ev.seq.value());
-        }
+        let mut feed = EventFeed { scope: self.scope.clone(), sink, last_seq: cursor.after_seq() };
+        feed.send(replayed).await?;
 
-        let scope = self.scope.clone();
-        drop(tokio::task::spawn_local(async move {
-            while let Ok(ev) = live_rx.recv().await {
-                if ev.seq.value() <= last_seq || !scope.permits(&ev.thread_id) {
-                    continue;
-                }
-                let mut req = sink.on_event_request();
-                write_event(req.get().init_event(), &ev);
-                if req.send().promise.await.is_err() {
-                    break;
-                }
-                last_seq = ev.seq.value();
-            }
-        }));
+        drop(tokio::task::spawn_local(feed.follow(self.handle.clone(), live_rx)));
         Ok(())
     }
 
