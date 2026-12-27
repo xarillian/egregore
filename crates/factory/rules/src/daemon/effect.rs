@@ -1021,7 +1021,7 @@ mod tests {
         let c = candidate("https://ci.example/runs/9");
         let entry = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n")
             .expect("config")
-            .role_pool(Role::Implementation)
+            .role_pool(&Role::Implementation)
             .remove(0);
         let launched = Intent::repair_ci(c.clone(), None, entry);
         let messaged = Intent::message_agent(MessagePurpose::CiRepair(Box::new(c)), "t1".to_owned());

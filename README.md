@@ -6,7 +6,7 @@
 
 # egregore
 
-A single Rust binary (`egregore`) that turns tracker issues into merged pull requests across multiple repositories.
+`egregore` is a platform for persistent agents.
 
 Each repository owns its definition of correctness (tests, lints, guardrails, and classifiers). Egregore runs the delivery loop around them. Repositories stay buildable and testable without Egregore installed, and Egregore manages itself through the same pipeline.
 
@@ -122,3 +122,9 @@ cargo run --package egregore -- diagnose # machine and factory configuration
 `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.
 
 See [AGENTS.md](AGENTS.md) for crate boundaries and engineering rules not enforced by the checks above.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

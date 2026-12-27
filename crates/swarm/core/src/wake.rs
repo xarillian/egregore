@@ -1,0 +1,1665 @@
+//! Pure wake evaluation engine and durable record types for persistent agents.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use egregore_contracts::{Error, Result};
+
+use crate::pacing::{PacingRecord, PairwisePacer};
+use crate::persistent::{AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, SlotMode};
+
+const BUSY_RETRY_SECS: u64 = 30;
+const WRITE_CAP_RETRY_SECS: u64 = 300;
+const BASE_RETRY_DELAY_SECS: u64 = 300;
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// Priority class of a queued mailbox item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MailboxPriority {
+    /// Eligible to wake a sleeping or warm-idle agent.
+    Waking,
+    /// Piggybacked onto the next scheduled or waking turn without initiating a wake alone.
+    Passive,
+}
+
+impl MailboxPriority {
+    /// Returns the canonical SQLite and wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waking => "waking",
+            Self::Passive => "passive",
+        }
+    }
+
+    /// Parses a priority string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` is not `waking` or `passive`.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "waking" => Ok(Self::Waking),
+            "passive" => Ok(Self::Passive),
+            other => Err(Error::Validation(format!("unknown mailbox priority `{other}`"))),
+        }
+    }
+}
+
+/// Lifecycle state of one mailbox item in `archon_mailbox`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MailboxStatus {
+    Pending,
+    InFlight,
+    Answered,
+    Dismissed,
+    Expired,
+}
+
+impl MailboxStatus {
+    /// Returns the canonical SQLite and wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InFlight => "in_flight",
+            Self::Answered => "answered",
+            Self::Dismissed => "dismissed",
+            Self::Expired => "expired",
+        }
+    }
+
+    /// Parses a mailbox status string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` is not a recognized status.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "pending" => Ok(Self::Pending),
+            "in_flight" => Ok(Self::InFlight),
+            "answered" => Ok(Self::Answered),
+            "dismissed" => Ok(Self::Dismissed),
+            "expired" => Ok(Self::Expired),
+            other => Err(Error::Validation(format!("unknown mailbox status `{other}`"))),
+        }
+    }
+}
+
+/// Explicit terminal disposition recorded when an agent resolves a mailbox item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ItemClosure {
+    Answered,
+    Dismissed,
+}
+
+impl ItemClosure {
+    /// Returns the corresponding [`MailboxStatus`].
+    #[must_use]
+    pub const fn to_status(self) -> MailboxStatus {
+        match self {
+            Self::Answered => MailboxStatus::Answered,
+            Self::Dismissed => MailboxStatus::Dismissed,
+        }
+    }
+
+    /// Returns the canonical wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.to_status().as_str()
+    }
+
+    /// Parses a closure disposition string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` is not `answered` or `dismissed`.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "answered" => Ok(Self::Answered),
+            "dismissed" => Ok(Self::Dismissed),
+            other => Err(Error::Validation(format!("unknown item closure `{other}`"))),
+        }
+    }
+}
+
+/// Provenance role of the author who produced a mailbox item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PeerRole {
+    Operator,
+    Servitor,
+    Aeon,
+    Archon,
+    Bridge,
+    System,
+    Unknown,
+}
+
+impl PeerRole {
+    /// Returns the canonical string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Servitor => "servitor",
+            Self::Aeon => "aeon",
+            Self::Archon => "archon",
+            Self::Bridge => "bridge",
+            Self::System => "system",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parses a peer role string, mapping unrecognized non-empty strings to [`Self::Unknown`].
+    #[must_use]
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw {
+            "operator" => Self::Operator,
+            "servitor" => Self::Servitor,
+            "aeon" => Self::Aeon,
+            "archon" => Self::Archon,
+            "bridge" => Self::Bridge,
+            "system" => Self::System,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Returns whether the role represents the trusted human operator.
+    #[must_use]
+    pub const fn is_operator(self) -> bool {
+        matches!(self, Self::Operator)
+    }
+}
+
+impl fmt::Display for PeerRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Cause that initiated a persistent agent wake batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TriggerKind {
+    Mailbox,
+    Schedule,
+    Alarm,
+    Manual,
+    Retry,
+    Reoffer,
+}
+
+impl TriggerKind {
+    /// Returns the canonical SQLite and wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mailbox => "mailbox",
+            Self::Schedule => "schedule",
+            Self::Alarm => "alarm",
+            Self::Manual => "manual",
+            Self::Retry => "retry",
+            Self::Reoffer => "reoffer",
+        }
+    }
+
+    /// Parses a trigger kind string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` does not match a known trigger kind.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "mailbox" => Ok(Self::Mailbox),
+            "schedule" => Ok(Self::Schedule),
+            "alarm" => Ok(Self::Alarm),
+            "manual" => Ok(Self::Manual),
+            "retry" => Ok(Self::Retry),
+            "reoffer" => Ok(Self::Reoffer),
+            other => Err(Error::Validation(format!("unknown trigger kind `{other}`"))),
+        }
+    }
+}
+
+impl fmt::Display for TriggerKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Outcome recorded for one persistent agent wake batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BatchOutcome {
+    Running,
+    Completed,
+    Failed,
+    RateLimited,
+    Silent,
+}
+
+impl BatchOutcome {
+    /// Returns the canonical SQLite and wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::RateLimited => "rate_limited",
+            Self::Silent => "silent",
+        }
+    }
+
+    /// Parses a batch outcome string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` is not a recognized outcome.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "running" => Ok(Self::Running),
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            "rate_limited" => Ok(Self::RateLimited),
+            "silent" => Ok(Self::Silent),
+            other => Err(Error::Validation(format!("unknown batch outcome `{other}`"))),
+        }
+    }
+}
+
+/// Status of an `archon_alarms` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AlarmStatus {
+    Pending,
+    Fired,
+    Cancelled,
+}
+
+impl AlarmStatus {
+    /// Returns the canonical SQLite spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Fired => "fired",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Parses an alarm status string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` is not a recognized status.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "pending" => Ok(Self::Pending),
+            "fired" => Ok(Self::Fired),
+            "cancelled" => Ok(Self::Cancelled),
+            other => Err(Error::Validation(format!("unknown alarm status `{other}`"))),
+        }
+    }
+}
+
+/// Verification status of an outbound action in `archon_action_ledger`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActionStatus {
+    Recorded,
+    Verified,
+    Failed,
+}
+
+impl ActionStatus {
+    /// Returns the canonical SQLite spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Recorded => "recorded",
+            Self::Verified => "verified",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Parses an action status string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` is not a recognized status.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "recorded" => Ok(Self::Recorded),
+            "verified" => Ok(Self::Verified),
+            "failed" => Ok(Self::Failed),
+            other => Err(Error::Validation(format!("unknown action status `{other}`"))),
+        }
+    }
+}
+
+/// Durable row stored in `archons`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchonRecord {
+    pub name: String,
+    pub lifecycle: AgentLifecycle,
+    pub state: ArchonState,
+    pub terminal_address: Option<String>,
+    pub active_session_id: Option<String>,
+    pub session_harness: Option<String>,
+    pub session_model: Option<String>,
+    pub last_context_tokens: u64,
+    pub handoff_note: Option<String>,
+    pub handoff_session_id: Option<String>,
+    pub last_wake_at: Option<u64>,
+    pub last_turn_ended_at: Option<u64>,
+    pub idle_until: Option<u64>,
+    pub consecutive_failures: u32,
+    pub refused_wakes_today: u32,
+    pub refused_day_utc: Option<String>,
+    pub updated_at: u64,
+}
+
+/// Durable row stored in `archon_mailbox`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxItem {
+    pub id: String,
+    pub agent_name: String,
+    pub source: String,
+    pub dedupe_key: String,
+    pub priority: MailboxPriority,
+    pub peer_id: Option<String>,
+    pub peer_role: Option<PeerRole>,
+    pub thread_id: Option<String>,
+    pub reply_channel: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub payload_json: String,
+    pub arrived_at: u64,
+    pub next_eligible_at: u64,
+    pub batch_id: Option<String>,
+    pub status: MailboxStatus,
+    pub close_reason: Option<String>,
+    pub closed_at: Option<u64>,
+    pub reoffer_count: u32,
+}
+
+/// Durable row stored in `archon_wake_batches`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeBatchRecord {
+    pub batch_id: String,
+    pub agent_name: String,
+    pub trigger_kind: TriggerKind,
+    pub fired_at: u64,
+    pub finished_at: Option<u64>,
+    pub outcome: BatchOutcome,
+    pub attempt: u32,
+    pub answered_count: u32,
+    pub dismissed_count: u32,
+    pub untouched_count: u32,
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_microusd: u64,
+    pub error_text: Option<String>,
+}
+
+impl WakeBatchRecord {
+    /// Returns whether this batch ran cleanly with waking items left untouched and zero explicit dispositions.
+    #[must_use]
+    pub const fn is_silent_untouched(&self) -> bool {
+        let acted = self.answered_count.saturating_add(self.dismissed_count);
+        matches!(self.outcome, BatchOutcome::Silent | BatchOutcome::Completed) && acted == 0 && self.untouched_count > 0
+    }
+}
+
+/// Durable row stored in `archon_schedules`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentScheduleState {
+    pub agent_name: String,
+    pub launched_at: u64,
+    pub last_fired_at: Option<u64>,
+    pub last_boundary: u64,
+    pub next_due_at: Option<u64>,
+}
+
+/// Durable row stored in `archon_alarms`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentAlarm {
+    pub id: String,
+    pub agent_name: String,
+    pub fire_at: u64,
+    pub reason: String,
+    pub created_by: String,
+    pub status: AlarmStatus,
+    pub created_at: u64,
+}
+
+/// Durable row stored in `archon_briefings`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentBriefing {
+    pub id: String,
+    pub agent_name: String,
+    pub brief_key: String,
+    pub body: String,
+    pub expires_at: Option<u64>,
+    pub created_at: u64,
+}
+
+/// Durable row stored in `archon_muted_peers`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MutedPeer {
+    pub agent_name: String,
+    pub peer_id: String,
+    pub reason: String,
+    pub created_at: u64,
+}
+
+/// Durable row stored in `archon_action_ledger`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionLedgerEntry {
+    pub id: String,
+    pub agent_name: String,
+    pub batch_id: Option<String>,
+    pub action_kind: String,
+    pub target_ref: String,
+    pub status: ActionStatus,
+    pub detail_json: String,
+    pub created_at: u64,
+}
+
+/// Whether the agent's harness slot pool can currently admit another turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotAvailability {
+    Open,
+    Full { retry_at: u64 },
+}
+
+/// Current cooldown state for the agent's candidate harness and model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CooldownState {
+    Ready,
+    HarnessCooling { until: u64 },
+    ModelCooling { until: u64 },
+}
+
+/// Explicit operator-triggered manual wake request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualWakeRequest {
+    pub reason: String,
+}
+
+/// Whether the wake envelope should instruct the archon to inspect `archon_action_ledger` before writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerCheckHint {
+    NotNeeded,
+    CheckBeforeWriting,
+}
+
+/// Reason a ready or pending wake is held instead of dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HoldReason {
+    AgentBusy,
+    Settling,
+    Paced,
+    SlotUnavailable,
+    HarnessCooling,
+    ModelCooling,
+    DailyWakeCap,
+    WriteCapFull,
+}
+
+impl HoldReason {
+    /// Returns whether this hold counts as an infrastructure or budget refusal for daily observability.
+    #[must_use]
+    pub const fn is_refusal(self) -> bool {
+        match self {
+            Self::SlotUnavailable
+            | Self::HarnessCooling
+            | Self::ModelCooling
+            | Self::DailyWakeCap
+            | Self::WriteCapFull => true,
+            Self::AgentBusy | Self::Settling | Self::Paced => false,
+        }
+    }
+}
+
+/// Concrete execution plan returned when [`WakeEvaluator::evaluate`] decides to wake an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakePlan {
+    pub trigger: TriggerKind,
+    pub waking_items: Vec<MailboxItem>,
+    pub passive_items: Vec<MailboxItem>,
+    pub muted_count: usize,
+    pub paced_count: usize,
+    pub next_paced_at: Option<u64>,
+    pub retry_attempt: u32,
+    pub reoffer_batch_id: Option<String>,
+    pub alarm_ids: Vec<String>,
+    /// Fired alarm `(id, reason)` pairs rendered into the wake envelope.
+    pub alarm_reasons: Vec<(String, String)>,
+    pub manual_reason: Option<String>,
+    pub previous_batch: Option<WakeBatchRecord>,
+    pub ledger_check: LedgerCheckHint,
+}
+
+/// Pure outcome of evaluating one persistent agent's wake policy at a point in time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WakeDecision {
+    Sleep { next_check_at: Option<u64> },
+    Hold { reason: HoldReason, retry_at: u64 },
+    Wake(Box<WakePlan>),
+}
+
+/// Pure snapshot of all inputs needed to evaluate whether a persistent agent should wake.
+#[derive(Debug, Clone)]
+pub struct AgentWakeContext<'a> {
+    pub spec: &'a ArchonSpec,
+    pub agent_state: ArchonState,
+    pub pending_items: &'a [MailboxItem],
+    pub schedule_next_due_at: Option<u64>,
+    pub pending_alarms: &'a [AgentAlarm],
+    pub pacing_records: &'a [PacingRecord],
+    pub muted_peers: &'a BTreeSet<String>,
+    pub latest_batch: Option<&'a WakeBatchRecord>,
+    pub slot_availability: SlotAvailability,
+    pub cooldown_state: CooldownState,
+    pub budget_usage: BudgetUsage,
+    pub manual_wake: Option<&'a ManualWakeRequest>,
+    pub now_epoch_secs: u64,
+}
+
+/// Pure, zero-I/O wake policy evaluator for persistent agents.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WakeEvaluator;
+
+impl WakeEvaluator {
+    /// Evaluates wake eligibility, coalescing, pairwise pacing, retries, silent reoffers, schedules,
+    /// reserved alarms, and backpressure without mutating external state.
+    #[must_use]
+    pub fn evaluate(ctx: &AgentWakeContext<'_>) -> WakeDecision {
+        // 1. Single-writer serialization.
+        if ctx.agent_state.is_busy() {
+            return WakeDecision::Hold {
+                reason: HoldReason::AgentBusy,
+                retry_at: ctx.now_epoch_secs.saturating_add(BUSY_RETRY_SECS),
+            };
+        }
+
+        // 2 & 3. Quiet list filtering + pairwise pacing classification.
+        let classified = classify_pending_items(ctx);
+        let mut next_check_at = classified.earliest_deferred_at;
+
+        // 4 & 5. Select highest-priority ready trigger.
+        let mut candidate_plan: Option<WakePlan> = None;
+
+        if let Some(manual) = ctx.manual_wake {
+            let mut waking = classified.operator_items.clone();
+            waking.extend(classified.fresh_non_operator.iter().cloned());
+            waking.extend(classified.reoffered_or_retried.iter().cloned());
+            candidate_plan = Some(build_plan(
+                ctx,
+                &classified,
+                PlanSeed {
+                    trigger: TriggerKind::Manual,
+                    waking_items: waking,
+                    retry_attempt: 1,
+                    reoffer_batch_id: None,
+                    alarm_ids: Vec::new(),
+                    alarm_reasons: Vec::new(),
+                    manual_reason: Some(manual.reason.clone()),
+                    ledger_check: LedgerCheckHint::NotNeeded,
+                },
+            ));
+        }
+
+        if candidate_plan.is_none()
+            && let Some(batch) = ctx.latest_batch
+            && matches!(batch.outcome, BatchOutcome::Failed | BatchOutcome::RateLimited)
+            && batch.attempt < ctx.spec.wake.max_retry_attempts
+        {
+            let shift = batch.attempt.saturating_sub(1);
+            let multiplier = 1_u64.checked_shl(shift).unwrap_or(u64::MAX);
+            let delay = BASE_RETRY_DELAY_SECS.saturating_mul(multiplier);
+            let retry_at = batch.finished_at.unwrap_or(batch.fired_at).saturating_add(delay);
+            if ctx.now_epoch_secs >= retry_at {
+                let mut waking = classified.operator_items.clone();
+                waking.extend(classified.reoffered_or_retried.iter().cloned());
+                waking.extend(classified.fresh_non_operator.iter().cloned());
+                candidate_plan = Some(build_plan(
+                    ctx,
+                    &classified,
+                    PlanSeed {
+                        trigger: TriggerKind::Retry,
+                        waking_items: waking,
+                        retry_attempt: batch.attempt.saturating_add(1),
+                        reoffer_batch_id: None,
+                        alarm_ids: Vec::new(),
+                        alarm_reasons: Vec::new(),
+                        manual_reason: None,
+                        ledger_check: LedgerCheckHint::CheckBeforeWriting,
+                    },
+                ));
+            } else {
+                next_check_at = min_opt(next_check_at, Some(retry_at));
+            }
+        }
+
+        if candidate_plan.is_none() && !classified.operator_items.is_empty() {
+            let mut waking = classified.operator_items.clone();
+            waking.extend(classified.fresh_non_operator.iter().cloned());
+            waking.extend(classified.reoffered_or_retried.iter().cloned());
+            let ledger_check = if waking.iter().any(|item| item.batch_id.is_some()) {
+                LedgerCheckHint::CheckBeforeWriting
+            } else {
+                LedgerCheckHint::NotNeeded
+            };
+            candidate_plan = Some(build_plan(
+                ctx,
+                &classified,
+                PlanSeed {
+                    trigger: TriggerKind::Mailbox,
+                    waking_items: waking,
+                    retry_attempt: 1,
+                    reoffer_batch_id: None,
+                    alarm_ids: Vec::new(),
+                    alarm_reasons: Vec::new(),
+                    manual_reason: None,
+                    ledger_check,
+                },
+            ));
+        }
+
+        let settle_ready_at = settle_deadline(&classified.fresh_non_operator, &ctx.spec.wake);
+        if candidate_plan.is_none()
+            && let Some(ready_at) = settle_ready_at
+            && ctx.now_epoch_secs >= ready_at
+        {
+            let mut waking = classified.fresh_non_operator.clone();
+            waking.extend(classified.reoffered_or_retried.iter().cloned());
+            let ledger_check = if waking.iter().any(|item| item.batch_id.is_some()) {
+                LedgerCheckHint::CheckBeforeWriting
+            } else {
+                LedgerCheckHint::NotNeeded
+            };
+            candidate_plan = Some(build_plan(
+                ctx,
+                &classified,
+                PlanSeed {
+                    trigger: TriggerKind::Mailbox,
+                    waking_items: waking,
+                    retry_attempt: 1,
+                    reoffer_batch_id: None,
+                    alarm_ids: Vec::new(),
+                    alarm_reasons: Vec::new(),
+                    manual_reason: None,
+                    ledger_check,
+                },
+            ));
+        }
+
+        if candidate_plan.is_none()
+            && let Some(batch) = ctx.latest_batch
+            && batch.is_silent_untouched()
+            && ctx.budget_usage.reoffers_today < ctx.spec.wake.max_reoffers_per_day
+        {
+            let reoffer_items: Vec<MailboxItem> = classified
+                .reoffered_or_retried
+                .iter()
+                .filter(|item| item.batch_id.as_deref() == Some(batch.batch_id.as_str()) && item.reoffer_count == 0)
+                .cloned()
+                .collect();
+            if !reoffer_items.is_empty() {
+                let reoffer_at = batch.fired_at.saturating_add(ctx.spec.wake.reoffer_after_secs);
+                let window_end = batch.fired_at.saturating_add(ctx.spec.wake.reoffer_window_secs);
+                if ctx.now_epoch_secs >= reoffer_at && ctx.now_epoch_secs <= window_end {
+                    candidate_plan = Some(build_plan(
+                        ctx,
+                        &classified,
+                        PlanSeed {
+                            trigger: TriggerKind::Reoffer,
+                            waking_items: reoffer_items,
+                            retry_attempt: 1,
+                            reoffer_batch_id: Some(batch.batch_id.clone()),
+                            alarm_ids: Vec::new(),
+                            alarm_reasons: Vec::new(),
+                            manual_reason: None,
+                            ledger_check: LedgerCheckHint::CheckBeforeWriting,
+                        },
+                    ));
+                } else if ctx.now_epoch_secs < reoffer_at {
+                    next_check_at = min_opt(next_check_at, Some(reoffer_at));
+                }
+            }
+        }
+
+        if candidate_plan.is_none() {
+            let mut due_alarms = Vec::new();
+            let mut due_reasons = Vec::new();
+            for alarm in ctx.pending_alarms {
+                if alarm.status != AlarmStatus::Pending {
+                    continue;
+                }
+                if alarm.fire_at <= ctx.now_epoch_secs {
+                    due_alarms.push(alarm.id.clone());
+                    due_reasons.push((alarm.id.clone(), alarm.reason.clone()));
+                } else {
+                    next_check_at = min_opt(next_check_at, Some(alarm.fire_at));
+                }
+            }
+            if !due_alarms.is_empty() {
+                candidate_plan = Some(build_plan(
+                    ctx,
+                    &classified,
+                    PlanSeed {
+                        trigger: TriggerKind::Alarm,
+                        waking_items: Vec::new(),
+                        retry_attempt: 1,
+                        reoffer_batch_id: None,
+                        alarm_ids: due_alarms,
+                        alarm_reasons: due_reasons,
+                        manual_reason: None,
+                        ledger_check: LedgerCheckHint::NotNeeded,
+                    },
+                ));
+            }
+        }
+
+        if candidate_plan.is_none()
+            && ctx.spec.schedule.is_some()
+            && let Some(due_at) = ctx.schedule_next_due_at
+        {
+            if ctx.now_epoch_secs >= due_at {
+                // Piggyback previously failed/released items (with reoffer_count == 0) onto a scheduled wake so they
+                // are not stranded after retry exhaustion.
+                let waking: Vec<MailboxItem> =
+                    classified.reoffered_or_retried.iter().filter(|item| item.reoffer_count == 0).cloned().collect();
+                let ledger_check =
+                    if waking.is_empty() { LedgerCheckHint::NotNeeded } else { LedgerCheckHint::CheckBeforeWriting };
+                candidate_plan = Some(build_plan(
+                    ctx,
+                    &classified,
+                    PlanSeed {
+                        trigger: TriggerKind::Schedule,
+                        waking_items: waking,
+                        retry_attempt: 1,
+                        reoffer_batch_id: None,
+                        alarm_ids: Vec::new(),
+                        alarm_reasons: Vec::new(),
+                        manual_reason: None,
+                        ledger_check,
+                    },
+                ));
+            } else {
+                next_check_at = min_opt(next_check_at, Some(due_at));
+            }
+        }
+
+        let Some(plan) = candidate_plan else {
+            if let Some(ready_at) = settle_ready_at {
+                return WakeDecision::Hold { reason: HoldReason::Settling, retry_at: ready_at };
+            }
+            if let Some(paced_at) = classified.next_paced_at {
+                return WakeDecision::Hold { reason: HoldReason::Paced, retry_at: paced_at };
+            }
+            return WakeDecision::Sleep { next_check_at };
+        };
+
+        // 6. Backpressure (hold, never drop).
+        if let Some(hold) = check_backpressure(ctx) {
+            return hold;
+        }
+
+        WakeDecision::Wake(Box::new(plan))
+    }
+}
+
+struct ClassifiedItems {
+    operator_items: Vec<MailboxItem>,
+    fresh_non_operator: Vec<MailboxItem>,
+    reoffered_or_retried: Vec<MailboxItem>,
+    passive_items: Vec<MailboxItem>,
+    muted_count: usize,
+    paced_count: usize,
+    next_paced_at: Option<u64>,
+    earliest_deferred_at: Option<u64>,
+}
+
+fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
+    let mut out = ClassifiedItems {
+        operator_items: Vec::new(),
+        fresh_non_operator: Vec::new(),
+        reoffered_or_retried: Vec::new(),
+        passive_items: Vec::new(),
+        muted_count: 0,
+        paced_count: 0,
+        next_paced_at: None,
+        earliest_deferred_at: None,
+    };
+
+    for item in ctx.pending_items {
+        if item.status != MailboxStatus::Pending {
+            continue;
+        }
+        if item.peer_id.as_deref().is_some_and(|peer| ctx.muted_peers.contains(peer)) {
+            out.muted_count = out.muted_count.saturating_add(1);
+            continue;
+        }
+        if item.priority == MailboxPriority::Passive {
+            out.passive_items.push(item.clone());
+            continue;
+        }
+        if item.next_eligible_at > ctx.now_epoch_secs {
+            out.earliest_deferred_at = min_opt(out.earliest_deferred_at, Some(item.next_eligible_at));
+            continue;
+        }
+        if item.batch_id.is_some() {
+            let owned_by_latest_gated_batch = ctx.latest_batch.is_some_and(|batch| {
+                item.batch_id.as_deref() == Some(batch.batch_id.as_str())
+                    && (matches!(batch.outcome, BatchOutcome::Failed | BatchOutcome::RateLimited)
+                        || batch.is_silent_untouched())
+            });
+            if item.reoffer_count > 0 || owned_by_latest_gated_batch {
+                if !item.peer_role.is_some_and(PeerRole::is_operator)
+                    && let Some(until) = active_pacing_until(ctx.pacing_records, item, ctx.now_epoch_secs)
+                {
+                    out.paced_count = out.paced_count.saturating_add(1);
+                    out.next_paced_at = min_opt(out.next_paced_at, Some(until));
+                    continue;
+                }
+                out.reoffered_or_retried.push(item.clone());
+                continue;
+            }
+            // Items released from a completed partial batch or superseded by a newer batch return to ordinary mailbox
+            // eligibility once `next_eligible_at` passes.
+        }
+        if item.peer_role.is_some_and(PeerRole::is_operator) {
+            out.operator_items.push(item.clone());
+            continue;
+        }
+        if let Some(until) = active_pacing_until(ctx.pacing_records, item, ctx.now_epoch_secs) {
+            out.paced_count = out.paced_count.saturating_add(1);
+            out.next_paced_at = min_opt(out.next_paced_at, Some(until));
+            continue;
+        }
+        out.fresh_non_operator.push(item.clone());
+    }
+    out
+}
+
+fn active_pacing_until(records: &[PacingRecord], item: &MailboxItem, now: u64) -> Option<u64> {
+    let peer = item.peer_id.as_deref()?;
+    let thread = item.thread_id.as_deref()?;
+    records
+        .iter()
+        .find(|rec| rec.peer_id == peer && rec.thread_id == thread && PairwisePacer::is_paced(rec, now))
+        .map(|rec| rec.next_wake_at)
+}
+
+fn settle_deadline(items: &[MailboxItem], policy: &crate::persistent::WakePolicy) -> Option<u64> {
+    let oldest = items.iter().map(|item| item.arrived_at).min()?;
+    let newest = items.iter().map(|item| item.arrived_at).max()?;
+    let settle_at = newest.saturating_add(policy.settle_secs);
+    let max_wait_at = oldest.saturating_add(policy.max_wait_secs);
+    Some(settle_at.min(max_wait_at))
+}
+
+struct PlanSeed {
+    trigger: TriggerKind,
+    waking_items: Vec<MailboxItem>,
+    retry_attempt: u32,
+    reoffer_batch_id: Option<String>,
+    alarm_ids: Vec<String>,
+    alarm_reasons: Vec<(String, String)>,
+    manual_reason: Option<String>,
+    ledger_check: LedgerCheckHint,
+}
+
+fn build_plan(ctx: &AgentWakeContext<'_>, classified: &ClassifiedItems, seed: PlanSeed) -> WakePlan {
+    WakePlan {
+        trigger: seed.trigger,
+        waking_items: seed.waking_items,
+        passive_items: classified.passive_items.clone(),
+        muted_count: classified.muted_count,
+        paced_count: classified.paced_count,
+        next_paced_at: classified.next_paced_at,
+        retry_attempt: seed.retry_attempt,
+        reoffer_batch_id: seed.reoffer_batch_id,
+        alarm_ids: seed.alarm_ids,
+        alarm_reasons: seed.alarm_reasons,
+        manual_reason: seed.manual_reason,
+        previous_batch: ctx.latest_batch.cloned(),
+        ledger_check: seed.ledger_check,
+    }
+}
+
+fn check_backpressure(ctx: &AgentWakeContext<'_>) -> Option<WakeDecision> {
+    if ctx.spec.budget.max_wakes_per_day > 0 && ctx.budget_usage.wakes_today >= ctx.spec.budget.max_wakes_per_day {
+        let next_day = ((ctx.now_epoch_secs / SECONDS_PER_DAY).saturating_add(1)).saturating_mul(SECONDS_PER_DAY);
+        return Some(WakeDecision::Hold { reason: HoldReason::DailyWakeCap, retry_at: next_day });
+    }
+    if ctx.spec.budget.max_writes_per_hour > 0
+        && ctx.budget_usage.writes_this_hour >= ctx.spec.budget.max_writes_per_hour
+    {
+        return Some(WakeDecision::Hold {
+            reason: HoldReason::WriteCapFull,
+            retry_at: ctx.now_epoch_secs.saturating_add(WRITE_CAP_RETRY_SECS),
+        });
+    }
+    let jitter = PairwisePacer::deterministic_jitter_secs(&ctx.spec.name);
+    match ctx.cooldown_state {
+        CooldownState::Ready => {}
+        CooldownState::HarnessCooling { until } => {
+            return Some(WakeDecision::Hold {
+                reason: HoldReason::HarnessCooling,
+                retry_at: until.saturating_add(jitter),
+            });
+        }
+        CooldownState::ModelCooling { until } => {
+            return Some(WakeDecision::Hold {
+                reason: HoldReason::ModelCooling,
+                retry_at: until.saturating_add(jitter),
+            });
+        }
+    }
+    if ctx.spec.slot_mode == SlotMode::HoldsSlot
+        && let SlotAvailability::Full { retry_at } = ctx.slot_availability
+    {
+        return Some(WakeDecision::Hold {
+            reason: HoldReason::SlotUnavailable,
+            retry_at: retry_at.saturating_add(jitter),
+        });
+    }
+    None
+}
+
+const fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            if x < y {
+                Some(x)
+            } else {
+                Some(y)
+            }
+        }
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{
+        ActionStatus, AgentAlarm, AgentWakeContext, AlarmStatus, BatchOutcome, CooldownState, HoldReason, ItemClosure,
+        LedgerCheckHint, MailboxItem, MailboxPriority, MailboxStatus, ManualWakeRequest, PeerRole, SlotAvailability,
+        TriggerKind, WakeBatchRecord, WakeDecision, WakeEvaluator,
+    };
+    use crate::pacing::{PacingRecord, PairwisePacer};
+    use crate::persistent::{
+        AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, NetworkPolicy, SandboxProfile, ScheduleSpec,
+        SlotMode, SwarmGrants, WakePolicy,
+    };
+
+    fn test_spec() -> ArchonSpec {
+        ArchonSpec {
+            name: "delvetown".to_owned(),
+            lifecycle: AgentLifecycle::OnDemand,
+            sandbox: SandboxProfile::Workspace,
+            network: NetworkPolicy::Host,
+            slot_mode: SlotMode::HoldsSlot,
+            idle_ttl_secs: 3_000,
+            handoff_warn_tokens: 250_000,
+            handoff_max_tokens: 300_000,
+            grants: SwarmGrants::empty(),
+            schedule: Some(ScheduleSpec { every_minutes: Some(120), daily_hours: Vec::new() }),
+            wake: WakePolicy::default(),
+            budget: AgentBudget::default(),
+        }
+    }
+
+    fn waking_item(id: &str, peer: &str, role: PeerRole, thread: &str, arrived_at: u64) -> MailboxItem {
+        MailboxItem {
+            id: id.to_owned(),
+            agent_name: "delvetown".to_owned(),
+            source: "divining".to_owned(),
+            dedupe_key: id.to_owned(),
+            priority: MailboxPriority::Waking,
+            peer_id: Some(peer.to_owned()),
+            peer_role: Some(role),
+            thread_id: Some(thread.to_owned()),
+            reply_channel: Some(format!("egregore divine reply {thread}")),
+            title: "Hello".to_owned(),
+            body: "Ping".to_owned(),
+            payload_json: "{}".to_owned(),
+            arrived_at,
+            next_eligible_at: arrived_at,
+            batch_id: None,
+            status: MailboxStatus::Pending,
+            close_reason: None,
+            closed_at: None,
+            reoffer_count: 0,
+        }
+    }
+
+    fn base_ctx<'a>(
+        spec: &'a ArchonSpec,
+        items: &'a [MailboxItem],
+        quiet: &'a BTreeSet<String>,
+        now: u64,
+    ) -> AgentWakeContext<'a> {
+        AgentWakeContext {
+            spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: items,
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: quiet,
+            latest_batch: None,
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage::default(),
+            manual_wake: None,
+            now_epoch_secs: now,
+        }
+    }
+
+    #[test]
+    fn busy_agent_holds_with_agent_busy_instead_of_overlapping_turns() {
+        // Setup
+        let spec = test_spec();
+        let items = [waking_item("mbx-1", "xarillian", PeerRole::Operator, "thr-1", 1_000)];
+        let quiet = BTreeSet::new();
+        let mut ctx = base_ctx(&spec, &items, &quiet, 1_000);
+        ctx.agent_state = ArchonState::Working;
+
+        // Execute
+        let decision = WakeEvaluator::evaluate(&ctx);
+
+        // Assert
+        assert_eq!(decision, WakeDecision::Hold { reason: HoldReason::AgentBusy, retry_at: 1_030 });
+    }
+
+    #[test]
+    fn operator_item_bypasses_settle_and_pairwise_pacing() {
+        // Setup
+        let spec = test_spec();
+        let items = [waking_item("mbx-1", "xarillian", PeerRole::Operator, "thr-1", 5_000)];
+        let quiet = BTreeSet::new();
+        let pacing = [PacingRecord {
+            agent_name: "delvetown".to_owned(),
+            peer_id: "xarillian".to_owned(),
+            thread_id: "thr-1".to_owned(),
+            consecutive_replies: 3,
+            last_reply_at: 4_900,
+            next_wake_at: 9_000,
+        }];
+        let mut ctx = base_ctx(&spec, &items, &quiet, 5_000);
+        ctx.pacing_records = &pacing;
+
+        // Execute
+        let decision = WakeEvaluator::evaluate(&ctx);
+
+        // Assert
+        let WakeDecision::Wake(plan) = decision else {
+            panic!("expected immediate wake, got {decision:?}");
+        };
+        assert_eq!(plan.trigger, TriggerKind::Mailbox);
+        assert_eq!(plan.waking_items.len(), 1);
+        assert_eq!(plan.waking_items[0].id, "mbx-1");
+    }
+
+    #[test]
+    fn non_operator_burst_settles_and_respects_max_wait_bound() {
+        // Setup
+        let spec = test_spec();
+        let items = [
+            waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000),
+            waking_item("mbx-2", "peer-a", PeerRole::Archon, "thr-1", 1_400),
+        ];
+        let quiet = BTreeSet::new();
+
+        // Execute: at 1_800, newest (1_400) + settle (600) = 2_000, oldest (1_000) + max_wait (2_700) = 3_700
+        let holding = WakeEvaluator::evaluate(&base_ctx(&spec, &items, &quiet, 1_800));
+        let ready = WakeEvaluator::evaluate(&base_ctx(&spec, &items, &quiet, 2_000));
+
+        // Continuous arrivals past max_wait still wake at oldest + max_wait (3_700)
+        let burst = [
+            waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000),
+            waking_item("mbx-2", "peer-a", PeerRole::Archon, "thr-1", 3_500),
+        ];
+        let bounded = WakeEvaluator::evaluate(&base_ctx(&spec, &burst, &quiet, 3_700));
+
+        // Assert
+        assert_eq!(holding, WakeDecision::Hold { reason: HoldReason::Settling, retry_at: 2_000 });
+        assert!(matches!(ready, WakeDecision::Wake(plan) if plan.waking_items.len() == 2));
+        assert!(matches!(bounded, WakeDecision::Wake(plan) if plan.waking_items.len() == 2));
+    }
+
+    #[test]
+    fn muted_peers_never_wake_and_are_counted_on_next_real_wake() {
+        // Setup
+        let spec = test_spec();
+        let items = [waking_item("mbx-1", "noisy-bot", PeerRole::Bridge, "thr-9", 1_000)];
+        let quiet = BTreeSet::from(["noisy-bot".to_owned()]);
+
+        // Execute
+        let alone = WakeEvaluator::evaluate(&base_ctx(&spec, &items, &quiet, 5_000));
+        let mut with_schedule = base_ctx(&spec, &items, &quiet, 5_000);
+        with_schedule.schedule_next_due_at = Some(5_000);
+        let on_tick = WakeEvaluator::evaluate(&with_schedule);
+
+        // Assert
+        assert_eq!(alone, WakeDecision::Sleep { next_check_at: None });
+        let WakeDecision::Wake(plan) = on_tick else {
+            panic!("expected scheduled wake, got {on_tick:?}");
+        };
+        assert_eq!(plan.trigger, TriggerKind::Schedule);
+        assert!(plan.waking_items.is_empty());
+        assert_eq!(plan.muted_count, 1);
+    }
+
+    #[test]
+    fn pairwise_paced_item_holds_until_backoff_expires() {
+        // Setup
+        let spec = test_spec();
+        let items = [waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000)];
+        let quiet = BTreeSet::new();
+        let pacing = [PacingRecord {
+            agent_name: "delvetown".to_owned(),
+            peer_id: "peer-a".to_owned(),
+            thread_id: "thr-1".to_owned(),
+            consecutive_replies: 1,
+            last_reply_at: 1_000,
+            next_wake_at: 2_200,
+        }];
+        let mut ctx = base_ctx(&spec, &items, &quiet, 2_199);
+        ctx.pacing_records = &pacing;
+
+        // Execute
+        let paced = WakeEvaluator::evaluate(&ctx);
+        ctx.now_epoch_secs = 2_200;
+        let released = WakeEvaluator::evaluate(&ctx);
+
+        // Assert
+        assert_eq!(paced, WakeDecision::Hold { reason: HoldReason::Paced, retry_at: 2_200 });
+        assert!(matches!(released, WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Mailbox));
+    }
+
+    #[test]
+    fn failed_batch_retries_with_exponential_backoff_and_requests_ledger_check() {
+        // Setup
+        let spec = test_spec();
+        let mut item = waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000);
+        item.batch_id = Some("batch-1".to_owned());
+        let items = [item];
+        let quiet = BTreeSet::new();
+        let failed = WakeBatchRecord {
+            batch_id: "batch-1".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            fired_at: 2_000,
+            finished_at: Some(2_010),
+            outcome: BatchOutcome::RateLimited,
+            attempt: 2,
+            answered_count: 0,
+            dismissed_count: 0,
+            untouched_count: 1,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            cost_microusd: 0,
+            error_text: Some("429".to_owned()),
+        };
+
+        // Execute: attempt 2 -> delay is 300 * 2^1 = 600s -> retry at 2_610
+        let mut ctx = base_ctx(&spec, &items, &quiet, 2_609);
+        ctx.latest_batch = Some(&failed);
+        let waiting = WakeEvaluator::evaluate(&ctx);
+        ctx.now_epoch_secs = 2_610;
+        let retrying = WakeEvaluator::evaluate(&ctx);
+
+        // Assert
+        assert_eq!(waiting, WakeDecision::Sleep { next_check_at: Some(2_610) });
+        let WakeDecision::Wake(plan) = retrying else {
+            panic!("expected retry wake, got {retrying:?}");
+        };
+        assert_eq!(plan.trigger, TriggerKind::Retry);
+        assert_eq!(plan.retry_attempt, 3);
+        assert_eq!(plan.ledger_check, LedgerCheckHint::CheckBeforeWriting);
+        assert_eq!(plan.waking_items.len(), 1);
+    }
+
+    #[test]
+    fn silent_untouched_batch_reoffers_once_within_window_and_respects_daily_cap() {
+        // Setup
+        let spec = test_spec();
+        let mut item = waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000);
+        item.batch_id = Some("batch-1".to_owned());
+        let items = [item];
+        let quiet = BTreeSet::new();
+        let silent = WakeBatchRecord {
+            batch_id: "batch-1".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            fired_at: 2_000,
+            finished_at: Some(2_050),
+            outcome: BatchOutcome::Silent,
+            attempt: 1,
+            answered_count: 0,
+            dismissed_count: 0,
+            untouched_count: 1,
+            input_tokens: 100,
+            cache_read_tokens: 0,
+            output_tokens: 20,
+            cost_microusd: 10,
+            error_text: None,
+        };
+
+        // Execute
+        let mut ctx = base_ctx(&spec, &items, &quiet, 4_699);
+        ctx.latest_batch = Some(&silent);
+        let before_reoffer = WakeEvaluator::evaluate(&ctx);
+
+        ctx.now_epoch_secs = 4_700;
+        let in_window = WakeEvaluator::evaluate(&ctx);
+
+        ctx.now_epoch_secs = 9_201;
+        let past_window = WakeEvaluator::evaluate(&ctx);
+
+        ctx.now_epoch_secs = 4_700;
+        ctx.budget_usage.reoffers_today = spec.wake.max_reoffers_per_day;
+        let cap_hit = WakeEvaluator::evaluate(&ctx);
+
+        // Assert
+        assert_eq!(before_reoffer, WakeDecision::Sleep { next_check_at: Some(4_700) });
+        let WakeDecision::Wake(plan) = in_window else {
+            panic!("expected reoffer wake, got {in_window:?}");
+        };
+        assert_eq!(plan.trigger, TriggerKind::Reoffer);
+        assert_eq!(plan.reoffer_batch_id.as_deref(), Some("batch-1"));
+        assert_eq!(plan.ledger_check, LedgerCheckHint::CheckBeforeWriting);
+        assert_eq!(past_window, WakeDecision::Sleep { next_check_at: None });
+        assert_eq!(cap_hit, WakeDecision::Sleep { next_check_at: None });
+    }
+
+    #[test]
+    fn reserved_alarm_hook_fires_when_due_and_schedules_sleep_check_when_future() {
+        // Setup
+        let spec = test_spec();
+        let quiet = BTreeSet::new();
+        let alarm = AgentAlarm {
+            id: "alm-1".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            fire_at: 5_000,
+            reason: "follow up".to_owned(),
+            created_by: "operator".to_owned(),
+            status: AlarmStatus::Pending,
+            created_at: 4_000,
+        };
+        let alarms = [alarm];
+        let mut ctx = base_ctx(&spec, &[], &quiet, 4_500);
+        ctx.pending_alarms = &alarms;
+
+        // Execute
+        let future = WakeEvaluator::evaluate(&ctx);
+        ctx.now_epoch_secs = 5_000;
+        let due = WakeEvaluator::evaluate(&ctx);
+
+        // Assert
+        assert_eq!(future, WakeDecision::Sleep { next_check_at: Some(5_000) });
+        let WakeDecision::Wake(plan) = due else {
+            panic!("expected alarm wake, got {due:?}");
+        };
+        assert_eq!(plan.trigger, TriggerKind::Alarm);
+        assert_eq!(plan.alarm_ids, vec!["alm-1".to_owned()]);
+    }
+
+    #[test]
+    fn backpressure_holds_on_caps_cooldowns_and_full_slots_with_jitter() {
+        // Setup
+        let spec = test_spec();
+        let items = [waking_item("mbx-1", "xarillian", PeerRole::Operator, "thr-1", 10_000)];
+        let quiet = BTreeSet::new();
+        let jitter = PairwisePacer::deterministic_jitter_secs(&spec.name);
+
+        // Execute
+        let mut cap_ctx = base_ctx(&spec, &items, &quiet, 10_000);
+        cap_ctx.budget_usage.wakes_today = spec.budget.max_wakes_per_day;
+        let daily_cap = WakeEvaluator::evaluate(&cap_ctx);
+
+        let mut write_ctx = base_ctx(&spec, &items, &quiet, 10_000);
+        write_ctx.budget_usage.writes_this_hour = spec.budget.max_writes_per_hour;
+        let write_cap = WakeEvaluator::evaluate(&write_ctx);
+
+        let mut harness_ctx = base_ctx(&spec, &items, &quiet, 10_000);
+        harness_ctx.cooldown_state = CooldownState::HarnessCooling { until: 10_500 };
+        let harness_cool = WakeEvaluator::evaluate(&harness_ctx);
+
+        let mut model_ctx = base_ctx(&spec, &items, &quiet, 10_000);
+        model_ctx.cooldown_state = CooldownState::ModelCooling { until: 10_600 };
+        let model_cool = WakeEvaluator::evaluate(&model_ctx);
+
+        let mut slot_ctx = base_ctx(&spec, &items, &quiet, 10_000);
+        slot_ctx.slot_availability = SlotAvailability::Full { retry_at: 10_200 };
+        let slot_full = WakeEvaluator::evaluate(&slot_ctx);
+
+        let mut slotless_spec = spec.clone();
+        slotless_spec.slot_mode = SlotMode::Slotless;
+        let mut slotless_ctx = base_ctx(&slotless_spec, &items, &quiet, 10_000);
+        slotless_ctx.slot_availability = SlotAvailability::Full { retry_at: 10_200 };
+        let slotless_wake = WakeEvaluator::evaluate(&slotless_ctx);
+
+        // Assert
+        assert_eq!(daily_cap, WakeDecision::Hold { reason: HoldReason::DailyWakeCap, retry_at: 86_400 });
+        assert_eq!(write_cap, WakeDecision::Hold { reason: HoldReason::WriteCapFull, retry_at: 10_300 });
+        assert_eq!(harness_cool, WakeDecision::Hold { reason: HoldReason::HarnessCooling, retry_at: 10_500 + jitter });
+        assert_eq!(model_cool, WakeDecision::Hold { reason: HoldReason::ModelCooling, retry_at: 10_600 + jitter });
+        assert_eq!(slot_full, WakeDecision::Hold { reason: HoldReason::SlotUnavailable, retry_at: 10_200 + jitter });
+        assert!(matches!(slotless_wake, WakeDecision::Wake(_)));
+        assert!(HoldReason::DailyWakeCap.is_refusal());
+        assert!(HoldReason::WriteCapFull.is_refusal());
+        assert!(HoldReason::HarnessCooling.is_refusal());
+        assert!(HoldReason::ModelCooling.is_refusal());
+        assert!(HoldReason::SlotUnavailable.is_refusal());
+        assert!(!HoldReason::AgentBusy.is_refusal());
+        assert!(!HoldReason::Settling.is_refusal());
+        assert!(!HoldReason::Paced.is_refusal());
+    }
+
+    #[test]
+    fn manual_wake_bypasses_settle_and_carries_reason() {
+        // Setup
+        let spec = test_spec();
+        let items = [waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 10_000)];
+        let quiet = BTreeSet::new();
+        let manual = ManualWakeRequest { reason: "operator requested check".to_owned() };
+        let mut ctx = base_ctx(&spec, &items, &quiet, 10_005);
+        ctx.manual_wake = Some(&manual);
+
+        // Execute
+        let decision = WakeEvaluator::evaluate(&ctx);
+
+        // Assert
+        let WakeDecision::Wake(plan) = decision else {
+            panic!("expected manual wake, got {decision:?}");
+        };
+        assert_eq!(plan.trigger, TriggerKind::Manual);
+        assert_eq!(plan.manual_reason.as_deref(), Some("operator requested check"));
+        assert_eq!(plan.waking_items.len(), 1);
+    }
+
+    #[test]
+    fn wake_enum_parsers_round_trip_and_reject_invalid_values() {
+        // Setup / Execute / Assert
+        for priority in [MailboxPriority::Waking, MailboxPriority::Passive] {
+            assert_eq!(MailboxPriority::parse(priority.as_str()).expect("parse"), priority);
+        }
+        assert!(MailboxPriority::parse("urgent").is_err());
+
+        for status in [
+            MailboxStatus::Pending,
+            MailboxStatus::InFlight,
+            MailboxStatus::Answered,
+            MailboxStatus::Dismissed,
+            MailboxStatus::Expired,
+        ] {
+            assert_eq!(MailboxStatus::parse(status.as_str()).expect("parse"), status);
+        }
+        assert!(MailboxStatus::parse("dropped").is_err());
+
+        for closure in [ItemClosure::Answered, ItemClosure::Dismissed] {
+            assert_eq!(ItemClosure::parse(closure.as_str()).expect("parse"), closure);
+        }
+        assert!(ItemClosure::parse("pending").is_err());
+
+        for trigger in [
+            TriggerKind::Mailbox,
+            TriggerKind::Schedule,
+            TriggerKind::Alarm,
+            TriggerKind::Manual,
+            TriggerKind::Retry,
+            TriggerKind::Reoffer,
+        ] {
+            assert_eq!(TriggerKind::parse(trigger.as_str()).expect("parse"), trigger);
+            assert_eq!(trigger.to_string(), trigger.as_str());
+        }
+        assert!(TriggerKind::parse("webhook").is_err());
+
+        for outcome in [
+            BatchOutcome::Running,
+            BatchOutcome::Completed,
+            BatchOutcome::Failed,
+            BatchOutcome::RateLimited,
+            BatchOutcome::Silent,
+        ] {
+            assert_eq!(BatchOutcome::parse(outcome.as_str()).expect("parse"), outcome);
+        }
+        assert!(BatchOutcome::parse("timeout").is_err());
+
+        for status in [AlarmStatus::Pending, AlarmStatus::Fired, AlarmStatus::Cancelled] {
+            assert_eq!(AlarmStatus::parse(status.as_str()).expect("parse"), status);
+        }
+        assert!(AlarmStatus::parse("snoozed").is_err());
+
+        for status in [ActionStatus::Recorded, ActionStatus::Verified, ActionStatus::Failed] {
+            assert_eq!(ActionStatus::parse(status.as_str()).expect("parse"), status);
+        }
+        assert_eq!(PeerRole::parse_lossy("aeon"), PeerRole::Aeon);
+        assert_eq!(PeerRole::parse_lossy("system"), PeerRole::System);
+        assert_eq!(PeerRole::parse_lossy("operator"), PeerRole::Operator);
+        assert_eq!(PeerRole::parse_lossy("bridge"), PeerRole::Bridge);
+        assert_eq!(PeerRole::parse_lossy("unknown"), PeerRole::Unknown);
+
+        let clean_batch = WakeBatchRecord {
+            batch_id: "b-0".to_owned(),
+            agent_name: "a".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            fired_at: 100,
+            finished_at: Some(110),
+            outcome: BatchOutcome::Completed,
+            attempt: 1,
+            answered_count: 0,
+            dismissed_count: 0,
+            untouched_count: 0,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            cost_microusd: 0,
+            error_text: None,
+        };
+        assert!(!clean_batch.is_silent_untouched());
+
+        // Write cap 0 disables write-cap backpressure even when writes_this_hour > 0.
+        let mut unlimited_spec = test_spec();
+        unlimited_spec.budget.max_writes_per_hour = 0;
+        let op_item = waking_item("m-op", "xarillian", PeerRole::Operator, "thr-1", 100);
+        let ctx_unlimited = AgentWakeContext {
+            spec: &unlimited_spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &[op_item],
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &BTreeSet::new(),
+            latest_batch: None,
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage { writes_this_hour: 50, ..BudgetUsage::default() },
+            manual_wake: None,
+            now_epoch_secs: 100,
+        };
+        assert!(matches!(WakeEvaluator::evaluate(&ctx_unlimited), WakeDecision::Wake(_)));
+
+        // Retried operator item is not blocked by pairwise pacing, whereas a retried peer item is.
+        let mut retried_op = waking_item("m-rop", "xarillian", PeerRole::Operator, "thr-1", 100);
+        retried_op.batch_id = Some("b-fail".to_owned());
+        let failed_batch = WakeBatchRecord {
+            batch_id: "b-fail".to_owned(),
+            outcome: BatchOutcome::Failed,
+            fired_at: 100,
+            attempt: 1,
+            ..clean_batch
+        };
+        let pacing = PacingRecord {
+            agent_name: "delvetown".to_owned(),
+            peer_id: "xarillian".to_owned(),
+            thread_id: "thr-1".to_owned(),
+            consecutive_replies: 2,
+            last_reply_at: 100,
+            next_wake_at: 9_999,
+        };
+        let ctx_retry_op = AgentWakeContext {
+            pending_items: &[retried_op],
+            pacing_records: &[pacing],
+            latest_batch: Some(&failed_batch),
+            now_epoch_secs: 500,
+            ..ctx_unlimited
+        };
+        assert!(matches!(WakeEvaluator::evaluate(&ctx_retry_op), WakeDecision::Wake(_)));
+        assert!(ActionStatus::parse("queued").is_err());
+
+        assert_eq!(PeerRole::parse_lossy("operator"), PeerRole::Operator);
+        assert_eq!(PeerRole::parse_lossy("archon"), PeerRole::Archon);
+        assert_eq!(PeerRole::parse_lossy("something-else"), PeerRole::Unknown);
+    }
+
+    #[test]
+    fn reoffer_filters_already_reoffered_items_unlimited_wakes_never_hold_and_min_opt_picks_earliest() {
+        // Setup: silent batch with one item at reoffer_count = 0 and one already reoffered (reoffer_count = 1).
+        let mut spec = test_spec();
+        spec.budget.max_wakes_per_day = 0;
+        let silent_batch = WakeBatchRecord {
+            batch_id: "b-silent".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            fired_at: 1_000,
+            finished_at: Some(1_020),
+            outcome: BatchOutcome::Silent,
+            attempt: 1,
+            answered_count: 0,
+            dismissed_count: 0,
+            untouched_count: 2,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            cost_microusd: 0,
+            error_text: None,
+        };
+        let mut fresh_reoffer = waking_item("m-0", "peer", PeerRole::Archon, "thr-1", 900);
+        fresh_reoffer.batch_id = Some("b-silent".to_owned());
+        fresh_reoffer.reoffer_count = 0;
+        let mut already_reoffered = waking_item("m-1", "peer", PeerRole::Archon, "thr-1", 900);
+        already_reoffered.batch_id = Some("b-silent".to_owned());
+        already_reoffered.reoffer_count = 1;
+
+        let mut superseded_reoffered = waking_item("m-2", "peer", PeerRole::Archon, "thr-2", 800);
+        superseded_reoffered.batch_id = Some("b-older".to_owned());
+        superseded_reoffered.reoffer_count = 2;
+
+        let muted = BTreeSet::new();
+        let due_at = 1_000 + spec.wake.reoffer_after_secs;
+        let items = [fresh_reoffer, already_reoffered];
+
+        // Execute 1: before reoffer_at -> sleeps until reoffer_at; past window_end -> does not reoffer or schedule reoffer_at.
+        let before_reoffer = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &items,
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: Some(&silent_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage { wakes_today: 50, ..BudgetUsage::default() },
+            manual_wake: None,
+            now_epoch_secs: due_at - 10,
+        });
+        let at_reoffer = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &items,
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: Some(&silent_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage { wakes_today: 50, ..BudgetUsage::default() },
+            manual_wake: None,
+            now_epoch_secs: due_at,
+        });
+        let after_window = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &items,
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: Some(&silent_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage::default(),
+            manual_wake: None,
+            now_epoch_secs: 1_000 + spec.wake.reoffer_window_secs + 1,
+        });
+
+        // Execute 2: item with reoffer_count = 2 from an older batch stays gated out of fresh mailbox wakes.
+        let older_reoffered_sleep = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: std::slice::from_ref(&superseded_reoffered),
+            schedule_next_due_at: None,
+            pending_alarms: &[],
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: Some(&silent_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage::default(),
+            manual_wake: None,
+            now_epoch_secs: 50_000,
+        });
+
+        // Execute 3: two future wake times (alarm at 5_300, schedule at 5_100) pick the earlier one (5_100).
+        let later_alarm = AgentAlarm {
+            id: "alm-later".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            fire_at: 5_300,
+            reason: "later".to_owned(),
+            created_by: "delvetown".to_owned(),
+            status: AlarmStatus::Pending,
+            created_at: 5_000,
+        };
+        let earliest_sleep = WakeEvaluator::evaluate(&AgentWakeContext {
+            spec: &spec,
+            agent_state: ArchonState::Sleeping,
+            pending_items: &[],
+            schedule_next_due_at: Some(5_100),
+            pending_alarms: std::slice::from_ref(&later_alarm),
+            pacing_records: &[],
+            muted_peers: &muted,
+            latest_batch: None,
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            budget_usage: BudgetUsage::default(),
+            manual_wake: None,
+            now_epoch_secs: 5_000,
+        });
+
+        // Assert
+        assert_eq!(before_reoffer, WakeDecision::Sleep { next_check_at: Some(due_at) });
+        let WakeDecision::Wake(plan) = at_reoffer else {
+            panic!("expected reoffer wake even when max_wakes_per_day = 0, got {at_reoffer:?}");
+        };
+        assert_eq!(plan.trigger, TriggerKind::Reoffer);
+        assert_eq!(plan.waking_items.len(), 1, "already-reoffered item must not be reoffered again");
+        assert_eq!(plan.waking_items[0].id, "m-0");
+        assert_eq!(after_window, WakeDecision::Sleep { next_check_at: None });
+        assert_eq!(older_reoffered_sleep, WakeDecision::Sleep { next_check_at: None });
+        assert_eq!(earliest_sleep, WakeDecision::Sleep { next_check_at: Some(5_100) });
+    }
+}

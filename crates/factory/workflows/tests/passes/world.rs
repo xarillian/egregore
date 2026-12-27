@@ -56,10 +56,14 @@ impl Factory {
     /// Opens a factory whose machine config adds `machine` and whose `acme/app` manifest is `manifest`.
     pub(crate) fn new(machine: &str, manifest: &str) -> TestResult<Self> {
         let projects = "[projects.\"acme/app\"]\npath = \"/app\"\n[projects.\"acme/other\"]\npath = \"/other\"\n";
+        let config = DaemonConfig::parse(&format!("{HARNESS}{projects}{machine}"))?;
         let herdr = Herdr::default();
+        if config.aeon.is_some() {
+            herdr.seed_aeon();
+        }
         let worktrees = Worktrees { journal: Arc::clone(&herdr.journal), ..Worktrees::default() };
         Ok(Self {
-            config: DaemonConfig::parse(&format!("{HARNESS}{projects}{machine}"))?,
+            config,
             app: Project::new("acme/app", manifest)?,
             other: Project::new("acme/other", "")?,
             herdr,
@@ -469,6 +473,10 @@ impl Herdr {
         let terminals = lock(&self.terminals);
         let terminal = terminals.iter().find(|t| t.name.as_deref() == Some(agent))?;
         Fingerprint::parse(terminal.labels.get(FINGERPRINT_LABEL)?)
+    }
+
+    pub(crate) fn seed_aeon(&self) {
+        drop(self.open("aeon", Path::new("/"), "", BTreeMap::new()));
     }
 
     pub(crate) fn close(&self, agent: &str) {

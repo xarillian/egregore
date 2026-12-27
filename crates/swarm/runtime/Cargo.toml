@@ -7,6 +7,9 @@ license.workspace = true
 [dependencies]
 egregore-config = { workspace = true }
 egregore-contracts = { workspace = true }
+egregore-harness-adapters = { workspace = true }
+egregore-harness-core = { workspace = true }
+egregore-swarm-core = { workspace = true }
 jiff = { workspace = true }
 rustix = { workspace = true }
 serde = { workspace = true }

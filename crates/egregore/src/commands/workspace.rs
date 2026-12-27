@@ -10,14 +10,16 @@ use egregore_factory_rules::aeon::{DAEMON_TERMINAL_NAME, ShownPane, is_aeon_term
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::roles::Role;
-use egregore_factory_rules::daemon::world::PassOverlay;
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{HarnessLauncher as _, PaneManager as _, RepoId, TerminalInfo};
-use egregore_factory_workflows::aeon::{AeonSite, ensure_aeon_running};
-use egregore_factory_workflows::daemon::{DaemonDeps, ReadPolicy};
+use egregore_factory_workflows::aeon::factory_aeon_section;
+use egregore_factory_workflows::daemon::DaemonDeps;
 use egregore_factory_workflows::time::regina_hour;
+use egregore_swarm_daemon::{AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, ensure_aeon_running};
 use egregore_swarm_runtime::herdr::{ChildSpec, DaemonLabel, HerdrAdapter};
+use egregore_swarm_store::SwarmStore;
 
 use crate::commands::daemon::run_interface;
 use crate::projects::{ProjectScope, chosen_projects};
@@ -94,8 +96,7 @@ fn warn_on_failure(action: &str, outcome: Result<()>) -> Result<()> {
     Ok(())
 }
 
-/// Starts the aeon unless one runs, which the launcher places beside the daemon's terminal, then focuses the pane
-/// `[aeon] show` names.
+/// Starts the aeon unless one runs, which the launcher places beside the daemon's terminal.
 ///
 /// # Errors
 ///
@@ -103,35 +104,68 @@ fn warn_on_failure(action: &str, outcome: Result<()>) -> Result<()> {
 pub(crate) fn summon_aeon(
     daemon_cfg: &DaemonConfig,
     deps: &DaemonDeps<'_>,
+    swarm_store: &SwarmStore,
     herdr: &HerdrAdapter,
     cwd: &Path,
     cli_help: &str,
 ) -> Result<()> {
+    let Some(aeon_cfg) = &daemon_cfg.aeon else {
+        return Ok(());
+    };
     let now = now_epoch_secs();
     let environment = aeon_environment(daemon_cfg, cwd)?;
-    ensure_aeon_running(
+    let sections = [factory_aeon_section(daemon_cfg, aeon_cfg)];
+    let services = AeonServices { store: swarm_store, runtime_state: deps.runtime_state, launcher: deps.launcher };
+    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.log, event);
+    drop(ensure_aeon_running(
         daemon_cfg,
-        deps,
+        &services,
         &herdr.list_terminals()?,
-        AeonSite { cwd, environment: &environment, cli_help },
+        AeonSite { cwd, environment: &environment, sections: &sections, cli_help },
         (regina_hour(now), now),
-        &mut PassOverlay::default(),
-        ReadPolicy::Strict,
-    )?;
+        AeonLaunchPolicy::Strict,
+        &mut record,
+    )?);
     if !herdr.list_terminals()?.iter().any(is_aeon_terminal) {
         return Err(Error::Config("no aeon could start. See the daemon log".to_owned()));
     }
     Ok(())
 }
 
-/// Focuses the daemon's interface or the aeon, whichever `[aeon] show` names.
+/// Translates swarm `aeon` lifecycle observations into daemon log records.
+pub(crate) fn record_aeon_event(log: &dyn DaemonLog, event: &AeonEvent<'_>) -> Result<()> {
+    match event {
+        AeonEvent::RoleWithoutContext { repo, role } => {
+            log.record(&DaemonEvent::RoleWithoutContext { repo: *repo, role })
+        }
+        AeonEvent::Launched { address, harness, model, effort } => {
+            log.record(&DaemonEvent::AeonLaunched { address, harness, model, effort })
+        }
+        AeonEvent::TabNamingPending { reason } => log.record(&DaemonEvent::CallFailed {
+            repo: None,
+            call: "name aeon Herdr tab",
+            error: &Error::Config((*reason).to_owned()),
+        }),
+        AeonEvent::ModelRateLimited { harness, model, cooldown_ends_at, reason } => log
+            .record(&DaemonEvent::AeonModelRateLimited { harness, model, cooldown_ends_at: *cooldown_ends_at, reason }),
+        AeonEvent::Unavailable { reason } => log.record(&DaemonEvent::AeonUnavailable { reason }),
+        AeonEvent::LaunchFailed { error } => {
+            log.record(&DaemonEvent::CallFailed { repo: None, call: "launch aeon", error })
+        }
+        AeonEvent::WatchPrompted { .. } => Ok(()),
+        AeonEvent::WatchSendFailed { error } => {
+            log.record(&DaemonEvent::CallFailed { repo: None, call: "send aeon watch prompt", error })
+        }
+    }
+}
+
+/// Focuses the daemon's interface or the aeon, whichever `[interface] show` names.
 ///
 /// # Errors
 ///
 /// Returns an error when Herdr cannot list or focus its terminals.
 pub(crate) fn focus_shown_pane(daemon_cfg: &DaemonConfig, herdr: &HerdrAdapter) -> Result<()> {
-    let shown = daemon_cfg.aeon.as_ref().map(|aeon| aeon.show).unwrap_or_default();
-    show_pane(herdr, &herdr.list_terminals()?, shown)
+    show_pane(herdr, &herdr.list_terminals()?, daemon_cfg.interface.show)
 }
 
 /// Focuses the daemon's interface or the aeon, whichever `shown` names.
@@ -147,7 +181,7 @@ fn show_pane(herdr: &HerdrAdapter, terminals: &[TerminalInfo], shown: ShownPane)
 
 /// Returns what the aeon receives: `[agents.aeon]` of the machine config under that of the project holding
 /// `cwd`, or the machine config's alone outside every project.
-fn aeon_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<AgentEnvironment> {
+pub(crate) fn aeon_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<AgentEnvironment> {
     let cwd = fs::canonicalize(cwd)?;
     let holding = chosen_projects(daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?.into_iter().find_map(|entry| {
         let root = fs::canonicalize(&entry.path).ok().filter(|root| cwd.starts_with(root))?;

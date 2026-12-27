@@ -33,6 +33,13 @@ pub(super) const SHOW: Removal = Removal {
     rewrite: Rewrite::InPlace(rename_show),
 };
 
+pub(super) const INTERFACE_SETTINGS: Removal = Removal {
+    file: ConfigFile::Machine,
+    found: find_aeon_interface_settings,
+    replacement: "move `show` and `interface_mode` to `[interface]`",
+    rewrite: Rewrite::InPlace(move_interface_settings),
+};
+
 pub(super) const ROLE_SLOTS: Removal = Removal {
     file: ConfigFile::Machine,
     found: |table| has_legacy_role_slot(table).then(|| "[[role_slots]] with role = \"demiurge\"".to_owned()),
@@ -97,6 +104,49 @@ fn find_legacy_show(table: &toml::Table) -> Option<String> {
         }
     }
     None
+}
+
+fn find_aeon_interface_settings(table: &toml::Table) -> Option<String> {
+    let aeon = table.get("aeon").and_then(toml::Value::as_table)?;
+    for key in ["show", "interface_mode"] {
+        if aeon.contains_key(key) {
+            return Some(format!("[aeon].{key}"));
+        }
+    }
+    None
+}
+
+/// Moves `show` and `interface_mode` from `[aeon]` into `[interface]`, keeping `[aeon]` even if bare.
+fn move_interface_settings(document: &mut DocumentMut) -> Result<Vec<String>> {
+    let mut moved: Vec<(&str, Item)> = Vec::new();
+    if let Some(aeon) = document.get_mut("aeon").and_then(Item::as_table_mut) {
+        for key in ["show", "interface_mode"] {
+            if let Some(item) = aeon.remove(key) {
+                moved.push((key, item));
+            }
+        }
+        // Keep a bare [aeon] header, since the table alone turns the aeon on.
+        aeon.set_implicit(false);
+    }
+    if moved.is_empty() {
+        return Ok(Vec::new());
+    }
+    let interface =
+        document.entry("interface").or_insert_with(|| Item::Table(Table::new())).as_table_mut().ok_or_else(|| {
+            Error::Config("[interface] is not a table, so [aeon] settings cannot move into it".to_owned())
+        })?;
+    interface.set_implicit(false);
+    let mut changes = Vec::new();
+    for (key, item) in moved {
+        if interface.contains_key(key) {
+            return Err(Error::Config(format!(
+                "both [aeon].{key} and [interface].{key} exist in the machine config. Remove [aeon].{key} by hand"
+            )));
+        }
+        interface.insert(key, item);
+        changes.push(format!("Moved [aeon].{key} to [interface].{key}."));
+    }
+    Ok(changes)
 }
 
 fn has_legacy_role_slot(table: &toml::Table) -> bool {

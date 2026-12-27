@@ -1,5 +1,5 @@
 ---
-summary: The eight-subsystem, 31-crate workspace, development commands, DAG enforcement, and reusable CI workflows.
+summary: The eight-subsystem, 32-crate workspace, development commands, DAG enforcement, and reusable CI workflows.
 tags: [egregore/architecture]
 ---
 # Workspace and distribution
@@ -8,7 +8,7 @@ The `egregore` repository is the primary home for shared agentic tooling, skills
 
 ## Workspace layout
 
-The Cargo workspace contains 31 crates, and eight subsystems hold 30 of them. Seven subsystems live under `crates/`. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
+The Cargo workspace contains 32 crates, and eight subsystems hold 31 of them. Seven subsystems live under `crates/`. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
 
 | Subsystem | Crates | Responsibility |
 |---|---|---|
@@ -16,7 +16,7 @@ The Cargo workspace contains 31 crates, and eight subsystems hold 30 of them. Se
 | `crates/harness/` (3) | `core`, `adapters`, `env` | Stateless leaf tier for Claude Code, Antigravity, and pi: generic event types, launch builders, hook replies, transcript parsers, environment assembly, guardrails, secret guard, output filter, and usage-limit parsing. |
 | `crates/divining/` (5) | `domain`, `rank`, `store`, `server`, `bridge` | Message board, ranked feed, specs, attention log, `thread_search` FTS5 index, Cap'n Proto RPC server, and the Herdr bridge. Owns the `divining` tables in `egregore.db`. See [[divining]]. |
 | `oneironautics/` (1) | `oneironautics` | Standalone memory log backed by `~/.local/state/oneironautics/memory.db`, with transcript ingestion, read-only `oneironautics query` (`websearch()`), and notes from dreams. See [[oneironautics]]. |
-| `crates/swarm/` (4) | `core`, `runtime`, `daemon`, `server` | Generic agent, slot pool, mailbox, terminal activity stall tracking, Herdr (`hc`), git, worktrees, Strata, secret broker (`broker.sock`), sleep inhibition, structured `LogStream`, `tokio::signal` shutdown, and `SwarmService` RPC. Owns zero SQLite tables; live state lives in RAM. |
+| `crates/swarm/` (5) | `core`, `store`, `runtime`, `daemon`, `server` | Generic agent, slot pool, archon (long-lived persistent agent) wake policy and pacing engine, durable `swarm` SQLite tables in `egregore.db` (`store`), warm stdio worker pool and hardened `bwrap` profiles, Herdr (`hc`), git, worktrees, Strata, secret broker (`broker.sock`), sleep inhibition, structured `LogStream`, `tokio::signal` shutdown, `WakeRouter`, `aeon` lifecycle supervision, and attenuated `SwarmService` RPC. |
 | `crates/factory/` (6) | `classify`, `forge`, `graph`, `ledger`, `rules`, `workflows` | Jev, `chorus-decide`, and CLI harness voting; GitHub, GitLab, Forgejo, and Linear adapters; dependency graph layout and `GraphViewer` RPC; 14 durable factory tables in `egregore.db`; triage rules, lints, and pickup filters; issue, spec, PR, CI repair, and merge queue workflows. |
 | `crates/interface/` (1) | `egregore-interface` | Ratatui terminal interface consuming `crates/foundation/style` and Cap'n Proto capabilities (`FeedViewer`, `LogStream`, `SwarmObserver`, `DaemonControl`, `GraphViewer`). See [[Daemon interface]]. |
 | `crates/egregore/`, `crates/integration/` (2) | `egregore`, `integration` | Thin CLI binary wiring subsystems, RPC host (`DaemonRpcHost`), and hooks, plus walking-skeleton integration tests. |
@@ -50,7 +50,7 @@ The workspace enforces a strict subsystem dependency DAG in `xtask/src/crate_bou
 - `oneironautics/` and `crates/swarm/` depend only on `crates/foundation/*` and `crates/harness/*`.
 - `crates/divining/`, `crates/factory/`, and `crates/interface/` depend only on `crates/foundation/*` (never `crates/harness/*`).
 - No stateful subsystem imports another stateful subsystem's implementation crate. Cross-subsystem calls go through Cap'n Proto object capabilities; see [[Capabilities and IPC]].
-- `crates/swarm/*` must not depend on `rusqlite` (zero SQLite tables).
+- Among `crates/swarm/*`, only `egregore-swarm-store` may depend on `rusqlite`.
 - `xtask` depends on no workspace package, and no workspace package depends on `xtask`. `cargo xtask setup` therefore compiles on a machine that lacks `capnp`.
 - Every crate belongs to a subsystem or is `xtask`. The check rejects a crate in any other directory, such as `crates/stray` or a top-level `foundation/config`.
 - `crates/foundation/contracts-gen` omits `[lints] workspace = true` so `capnpc`-generated `#[allow(...)]` output does not weaken root lints, and is excluded from `cargo mutants`.
@@ -69,7 +69,8 @@ cargo xtask crate-boundaries
 - GitHub repositories carry `.github/workflows/egregore.yml`, written by `egregore sync` (pinned to `--egregore-ref`, `main` by default), calling `.github/workflows/review-triage.yml`.
 - Forgejo projects call `.forgejo/workflows/review-triage.yml`, kept identical to the GitHub workflow by a test.
 - On GitLab, `egregore sync` reconciles labels only.
-- Mutation testing enforces per-package floors declared in `.cargo/mutants-policy.toml` (90% or 95% for raw-logic crates, 80% for baseline crates) with crate-local tests (`test_workspace = false`). Pull requests run `cargo xtask mutants`, which mutates only the diff, in a single `Mutation testing / Diff` job through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants fall below their floor. The same command checks a branch locally against `origin/main`. Weekly runs group the workspace into nine jobs (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, `Xtask`, and `Egregore`) through `.github/workflows/mutants.yml`. The `[subsystems]` table in the policy file maps each job to its directories, and `Egregore` covers `crates/egregore` and `crates/integration`. Each job runs `cargo xtask mutants-subsystem`, and the `Score` job scores every tracked package with `cargo xtask mutants-score`.
+- The integration tests of `crates/egregore` and of `crates/integration` each build as one program, `tests/suite/main.rs`, with a module for each test file. An edit to a low-level crate therefore links two test programs instead of 75. Run one file's tests with a name filter, such as `cargo test --package egregore-integration --test suite strata::`.
+- Mutation testing enforces per-package floors declared in `.cargo/mutants-policy.toml` (Tier 1 at 95%, Tier 2 at 90%, and Tier 3 at 80%) with crate-local tests (`test_workspace = false`). Pull requests run `cargo xtask mutants`, which mutates only the diff, in a single `Mutation testing / Diff` job through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants fall below their floor. The same command checks a branch locally against `origin/main`. Weekly runs group the workspace into nine jobs (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, `Xtask`, and `Egregore`) through `.github/workflows/mutants.yml`. The `[subsystems]` table in the policy file maps each job to its directories, and `Egregore` covers `crates/egregore` and `crates/integration`. Each job runs `cargo xtask mutants-subsystem`, and the `Score` job scores every tracked package with `cargo xtask mutants-score`.
 - Outside GitHub Actions, mutation runs share the systemd user slice `egregore-mutants.slice`, which may use a quarter of the machine's memory, no swap, and half of its CPUs. A second run waits until the first one ends. When the slice reaches its memory limit, the kernel kills the largest process in it, so a mutant that allocates without end fails its tests and counts as caught. The copies that cargo-mutants builds go to `/var/tmp`, because `/tmp` is often held in memory. Without a systemd user session, as in the [[Servitor sandbox]] or on macOS, the command fails before any mutant runs.
 - `.cargo/config.toml` aliases `cargo mutants` to a command that prints the capped commands and fails. The alias applies in the checkout and in every worktree below it.
 

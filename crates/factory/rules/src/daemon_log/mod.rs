@@ -276,7 +276,7 @@ pub enum DaemonEvent<'a> {
     RoleWithoutContext {
         /// The project whose manifest lacks the table, or `None` for an aeon outside every project.
         repo: Option<&'a RepoId>,
-        role: Role,
+        role: &'a Role,
     },
     SpecReviewRequested {
         repo: &'a RepoId,

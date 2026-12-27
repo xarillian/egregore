@@ -1,8 +1,20 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Generic supervision loop hosting a [`Controller`] such as the factory.
+//! Generic supervision loop hosting a [`Controller`] such as the factory, plus `aeon` lifecycle supervision.
+
+pub mod aeon;
+pub mod wake_router;
 
 use std::time::Duration;
+
+pub use aeon::{
+    AEON_BASE_PROMPT, AeonEvent, AeonLaunchPolicy, AeonLaunched, AeonServices, AeonSite, ensure_aeon_running,
+    prompt_aeon_watch, render_aeon_standing_prompt,
+};
+pub use wake_router::{
+    PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, WakeTurnExecutor,
+    grants_from_config, spec_from_config, sync_archon_registry,
+};
 
 use egregore_contracts::error::Result;
 use egregore_contracts::{Controller, DaemonPollingState, Rested, SleepInhibitor, Slept};

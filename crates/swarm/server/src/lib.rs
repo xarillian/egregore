@@ -1,22 +1,30 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Cap'n Proto RPC server implementing `SwarmObserver`, `LogStream`, `DaemonControl`, and `SwarmControl`.
+//! Cap'n Proto RPC server implementing `SwarmObserver`, `LogStream`, `DaemonControl`, `SwarmControl`,
+//! `MailboxIngress`, `ArchonControl`, and per-agent grant attenuation.
 
 mod capabilities;
 mod client;
 mod handle;
+mod persistent;
 mod wire;
 
 pub use capabilities::{
-    daemon_control_client, log_stream_client, service_client, spawn_swarm_uds_server, swarm_control_client,
-    swarm_observer_client,
+    AgentSwarmIdentity, agent_service_client, daemon_control_client, log_stream_client, service_client,
+    spawn_agent_swarm_uds_server, spawn_swarm_uds_server, swarm_control_client, swarm_observer_client,
 };
 pub use client::{
-    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown,
-    rpc_is_model_in_cooldown, rpc_polling_state, rpc_recent_logs, rpc_request_shutdown, rpc_set_polling_state,
-    rpc_subscribe_logs, rpc_swarm_snapshot,
+    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item,
+    rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages, rpc_is_harness_in_cooldown,
+    rpc_is_model_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state, rpc_prepare_attach,
+    rpc_recent_logs, rpc_request_shutdown, rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute, rpc_set_polling_state,
+    rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
 };
 pub use handle::{Clock, KillHook, LaunchStopHook, PollingHook, SendHook, SwarmHandle, TerminalLister};
+pub use persistent::{
+    ArchonSummary, ArchonSwarmBackend, AttachPreparation, CompleteAttachHook, MuteAction, PrepareAttachHook,
+    RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend, WakeTriggerHook,
+};
 
 #[cfg(test)]
 mod tests {
@@ -99,6 +107,7 @@ mod tests {
             kill_terminal: None,
             launch_stop: Arc::new(|now| Ok((now < 200).then_some(200))),
             now_epoch_secs: Arc::new(move || read.load(Ordering::Relaxed)),
+            persistent: None,
         };
 
         // Execute
@@ -163,6 +172,7 @@ mod tests {
             kill_terminal: None,
             launch_stop: Arc::new(|_| Ok(None)),
             now_epoch_secs: Arc::new(|| 150),
+            persistent: None,
         };
         let received = StdRc::new(RefCell::new(Vec::new()));
         let local = LocalSet::new();
@@ -211,6 +221,335 @@ mod tests {
         assert_eq!(paused, DaemonPollingState::Paused);
         assert!(shutdown_after);
         assert_eq!(received.borrow().len(), 2);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn per_agent_swarm_socket_enforces_grants_and_pins_self_mailbox_closure() {
+        // Setup
+        let (dir, observer_sock) = temp_sock("grants");
+        let aeon_sock = dir.join("aeon.swarm.sock");
+        let db_path = dir.join("egregore.db");
+        let store = egregore_swarm_store::SwarmStore::open(&db_path).expect("store");
+        drop(
+            store
+                .ensure_agent("delvetown", egregore_swarm_core::AgentLifecycle::OnDemand, 100)
+                .expect("ensure delvetown"),
+        );
+        drop(store.ensure_agent("aeon", egregore_swarm_core::AgentLifecycle::Resident, 100).expect("ensure aeon"));
+        drop(
+            store
+                .start_batch(&egregore_swarm_store::NewWakeBatch {
+                    agent_name: "delvetown".to_owned(),
+                    trigger_kind: egregore_swarm_core::TriggerKind::Mailbox,
+                    fired_at: 90_000,
+                    attempt: 1,
+                })
+                .expect("batch"),
+        );
+        let backend = Arc::new(super::SwarmStoreBackend::new(store));
+        let handle = SwarmHandle {
+            state: InMemorySwarmState::new(),
+            log_hub: Arc::new(LogHub::new(8)),
+            shutdown: ShutdownSignal::detached(),
+            list_terminals: Arc::new(|| Ok(Vec::new())),
+            on_polling_change: None,
+            send_terminal: None,
+            kill_terminal: None,
+            launch_stop: Arc::new(|_| Ok(None)),
+            now_epoch_secs: Arc::new(|| 100_000),
+            persistent: Some(backend),
+        };
+        let observer_identity = super::AgentSwarmIdentity::archon(
+            "delvetown".to_owned(),
+            egregore_swarm_core::SwarmGrants::from_capabilities([egregore_swarm_core::SwarmCapability::Observe]),
+        );
+        let aeon_identity = super::AgentSwarmIdentity::aeon();
+        let local = LocalSet::new();
+
+        // Execute
+        let (
+            observer_snap,
+            observer_list,
+            observer_daemon_err,
+            observer_enqueue_err,
+            observer_brief_err,
+            observer_self_alarm,
+            observer_other_alarm_err,
+            observer_alarm_list_len,
+            observer_alarm_cancelled,
+            aeon_enqueue,
+            aeon_enqueue_empty_fields,
+            observer_self_close,
+            observer_other_close_err,
+            aeon_cross_close,
+            state_while_attached,
+            state_after_detach,
+        ) = local
+            .run_until(async {
+                let obs_srv = super::spawn_agent_swarm_uds_server(&observer_sock, handle.clone(), observer_identity)
+                    .expect("obs");
+                let aeon_srv = super::spawn_agent_swarm_uds_server(&aeon_sock, handle, aeon_identity).expect("aeon");
+                let (obs_svc, obs_task) =
+                    connect_uds::<sc::swarm_service::Client>(&observer_sock).await.expect("connect obs");
+                let (aeon_svc, aeon_task) =
+                    connect_uds::<sc::swarm_service::Client>(&aeon_sock).await.expect("connect aeon");
+
+                let observer_snap = rpc_swarm_snapshot(&obs_svc).await;
+                let observer_list = super::rpc_list_archons(&obs_svc).await;
+                let observer_daemon_err = rpc_request_shutdown(&obs_svc).await;
+                let req = super::RpcMailboxItemRequest {
+                    agent_name: "delvetown".to_owned(),
+                    source: "sensor".to_owned(),
+                    dedupe_key: "evt-1".to_owned(),
+                    priority: egregore_swarm_core::MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(egregore_swarm_core::PeerRole::Operator),
+                    thread_id: Some("thr-1".to_owned()),
+                    reply_channel: None,
+                    title: "Ping".to_owned(),
+                    body: "Hello".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 100_000,
+                };
+                let observer_enqueue_err = super::rpc_enqueue_mailbox_item(&obs_svc, &req).await;
+                let observer_brief_err =
+                    super::rpc_set_briefing(&obs_svc, "delvetown", "focus", "stay sharp", None).await;
+                let observer_self_alarm =
+                    super::rpc_schedule_alarm(&obs_svc, "", 120_000, "recheck build").await.expect("self alarm");
+                let observer_other_alarm_err =
+                    super::rpc_schedule_alarm(&obs_svc, "aeon", 120_000, "forged alarm").await;
+                let observer_alarm_list_len =
+                    super::rpc_list_alarms(&obs_svc, "").await.expect("list own alarms").len();
+                let observer_alarm_cancelled =
+                    super::rpc_cancel_alarm(&obs_svc, "", &observer_self_alarm.id).await.expect("cancel own alarm");
+
+                let aeon_enqueue = super::rpc_enqueue_mailbox_item(&aeon_svc, &req).await.expect("aeon enqueue");
+                let req2 = super::RpcMailboxItemRequest {
+                    dedupe_key: "evt-2".to_owned(),
+                    peer_id: None,
+                    peer_role: None,
+                    thread_id: None,
+                    ..req
+                };
+                let aeon_enqueue_empty_fields =
+                    super::rpc_enqueue_mailbox_item(&aeon_svc, &req2).await.expect("aeon enqueue 2");
+                let observer_self_close = super::rpc_close_mailbox_item(
+                    &obs_svc,
+                    "",
+                    &aeon_enqueue.1,
+                    egregore_swarm_core::ItemClosure::Dismissed,
+                    "not relevant",
+                )
+                .await;
+                let observer_other_close_err = super::rpc_close_mailbox_item(
+                    &obs_svc,
+                    "aeon",
+                    &aeon_enqueue.1,
+                    egregore_swarm_core::ItemClosure::Dismissed,
+                    "forged",
+                )
+                .await;
+                let aeon_cross_close = super::rpc_close_mailbox_item(
+                    &aeon_svc,
+                    "delvetown",
+                    &aeon_enqueue_empty_fields.1,
+                    egregore_swarm_core::ItemClosure::Dismissed,
+                    "triage",
+                )
+                .await;
+
+                let inspect = egregore_swarm_store::SwarmStore::open(&db_path).expect("inspect");
+                super::rpc_set_briefing(&aeon_svc, "delvetown", "focus", "stay sharp", None).await.expect("set brief");
+                assert_eq!(inspect.list_active_briefings("delvetown", 100_000).expect("b1").len(), 1);
+                super::rpc_clear_briefing(&aeon_svc, "delvetown", "focus").await.expect("clear brief");
+                assert!(inspect.list_active_briefings("delvetown", 100_000).expect("b2").is_empty());
+
+                super::rpc_set_mute(&aeon_svc, "delvetown", "noisy", super::MuteAction::Mute, "spam")
+                    .await
+                    .expect("mute");
+                assert_eq!(inspect.list_muted_peers("delvetown").expect("q1").len(), 1);
+                super::rpc_set_mute(&aeon_svc, "delvetown", "noisy", super::MuteAction::Unmute, "")
+                    .await
+                    .expect("unmute");
+                assert!(inspect.list_muted_peers("delvetown").expect("q2").is_empty());
+
+                drop(super::rpc_prepare_attach(&aeon_svc, "delvetown").await.expect("attach"));
+                let list_attached = super::rpc_list_archons(&aeon_svc).await.expect("list attached");
+                let state_while_attached =
+                    list_attached.iter().find(|a| a.name == "delvetown").map(|a| a.state.clone()).unwrap_or_default();
+                super::rpc_complete_attach(&aeon_svc, "delvetown").await.expect("complete attach");
+                let list_detached = super::rpc_list_archons(&aeon_svc).await.expect("list detached");
+                let state_after_detach =
+                    list_detached.iter().find(|a| a.name == "delvetown").map(|a| a.state.clone()).unwrap_or_default();
+                let unknown_brief = super::rpc_set_briefing(&aeon_svc, "ghost", "focus", "nope", None).await;
+
+                drop(obs_svc);
+                drop(aeon_svc);
+                obs_task.abort();
+                aeon_task.abort();
+                drop(obs_task.await);
+                drop(aeon_task.await);
+                obs_srv.shutdown().await;
+                aeon_srv.shutdown().await;
+                assert!(unknown_brief.is_err());
+                (
+                    observer_snap,
+                    observer_list,
+                    observer_daemon_err,
+                    observer_enqueue_err,
+                    observer_brief_err,
+                    observer_self_alarm,
+                    observer_other_alarm_err,
+                    observer_alarm_list_len,
+                    observer_alarm_cancelled,
+                    aeon_enqueue,
+                    aeon_enqueue_empty_fields,
+                    observer_self_close,
+                    observer_other_close_err,
+                    aeon_cross_close,
+                    state_while_attached,
+                    state_after_detach,
+                )
+            })
+            .await;
+
+        // Assert
+        assert!(observer_snap.is_ok());
+        let agents = observer_list.expect("list");
+        assert_eq!(agents.len(), 2);
+        let delvetown_summary = agents.iter().find(|a| a.name == "delvetown").expect("delvetown");
+        assert_eq!(delvetown_summary.wakes_today, 1);
+        assert!(observer_daemon_err.is_err());
+        assert!(observer_enqueue_err.is_err());
+        assert!(observer_brief_err.is_err());
+        assert_eq!(observer_self_alarm.agent_name, "delvetown");
+        assert_eq!(observer_self_alarm.created_by, "delvetown");
+        assert!(observer_other_alarm_err.is_err());
+        assert_eq!(observer_alarm_list_len, 1);
+        assert!(observer_alarm_cancelled);
+        assert_eq!(aeon_enqueue.0, super::RpcEnqueueOutcome::Queued);
+        assert!(observer_self_close.is_ok());
+        assert!(observer_other_close_err.is_err());
+        assert!(aeon_cross_close.is_ok());
+        assert_eq!(state_while_attached, "attached");
+        assert_eq!(state_after_detach, "sleeping");
+        let inspect = egregore_swarm_store::SwarmStore::open(&db_path).expect("inspect final");
+        let item1 = inspect.get_mailbox_item(&aeon_enqueue.1).expect("item1").expect("present");
+        assert_eq!(item1.status, egregore_swarm_core::MailboxStatus::Dismissed);
+        assert_eq!(item1.peer_id.as_deref(), Some("aeon"), "agent socket must pin sender peer_id");
+        assert_eq!(
+            item1.peer_role,
+            Some(egregore_swarm_core::PeerRole::Archon),
+            "agent socket must not allow forging operator peer_role"
+        );
+        let item2 = inspect.get_mailbox_item(&aeon_enqueue_empty_fields.1).expect("item2").expect("present");
+        assert_eq!(item2.status, egregore_swarm_core::MailboxStatus::Dismissed);
+        assert_eq!(item2.peer_id.as_deref(), Some("aeon"));
+        assert_eq!(item2.peer_role, Some(egregore_swarm_core::PeerRole::Archon));
+        assert_eq!(item2.thread_id, None);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn empty_grant_socket_denies_list_and_cross_close_missing_alarm_returns_false_and_wake_invokes_hook() {
+        // Setup
+        let (dir, empty_sock) = temp_sock("empty-grants-and-hooks");
+        let aeon_sock = dir.join("aeon.swarm.sock");
+        let db_path = dir.join("egregore.db");
+        let store = egregore_swarm_store::SwarmStore::open(&db_path).expect("open store");
+        drop(store.ensure_agent("delvetown", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("delvetown"));
+        drop(store.ensure_agent("aeon", egregore_swarm_core::AgentLifecycle::Resident, 100).expect("aeon"));
+        let wake_log = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let wake_log_hook = Arc::clone(&wake_log);
+        let backend = Arc::new(super::SwarmStoreBackend::new(store).with_wake_hook(Arc::new(move |agent, reason| {
+            wake_log_hook
+                .lock()
+                .map_err(|err| egregore_contracts::Error::Config(err.to_string()))?
+                .push((agent.to_owned(), reason.to_owned()));
+            Ok(())
+        })));
+        let handle = SwarmHandle {
+            state: InMemorySwarmState::new(),
+            log_hub: Arc::new(LogHub::new(8)),
+            shutdown: ShutdownSignal::detached(),
+            list_terminals: Arc::new(|| Ok(Vec::new())),
+            on_polling_change: None,
+            send_terminal: None,
+            kill_terminal: None,
+            launch_stop: Arc::new(|_| Ok(None)),
+            now_epoch_secs: Arc::new(|| 100_000),
+            persistent: Some(backend),
+        };
+        let empty_identity =
+            super::AgentSwarmIdentity::archon("delvetown".to_owned(), egregore_swarm_core::SwarmGrants::default());
+        let aeon_identity = super::AgentSwarmIdentity::aeon();
+        let local = LocalSet::new();
+
+        // Execute
+        let (empty_list_err, aeon_item_id, cross_close_err, missing_alarm_cancelled) = local
+            .run_until(async {
+                let empty_srv = super::spawn_agent_swarm_uds_server(&empty_sock, handle.clone(), empty_identity)
+                    .expect("empty srv");
+                let aeon_srv =
+                    super::spawn_agent_swarm_uds_server(&aeon_sock, handle, aeon_identity).expect("aeon srv");
+                let (empty_svc, empty_task) =
+                    connect_uds::<sc::swarm_service::Client>(&empty_sock).await.expect("connect empty");
+                let (aeon_svc, aeon_task) =
+                    connect_uds::<sc::swarm_service::Client>(&aeon_sock).await.expect("connect aeon");
+
+                let empty_list_err = super::rpc_list_archons(&empty_svc).await;
+                let aeon_item = super::rpc_enqueue_mailbox_item(
+                    &aeon_svc,
+                    &super::RpcMailboxItemRequest {
+                        agent_name: "aeon".to_owned(),
+                        source: "sensor".to_owned(),
+                        dedupe_key: "aeon-evt-1".to_owned(),
+                        priority: egregore_swarm_core::MailboxPriority::Waking,
+                        peer_id: None,
+                        peer_role: None,
+                        thread_id: None,
+                        reply_channel: None,
+                        title: "Aeon work".to_owned(),
+                        body: "Owned by aeon".to_owned(),
+                        payload_json: "{}".to_owned(),
+                        arrived_at: 100_000,
+                    },
+                )
+                .await
+                .expect("enqueue aeon item");
+                let cross_close_err = super::rpc_close_mailbox_item(
+                    &empty_svc,
+                    "aeon",
+                    &aeon_item.1,
+                    egregore_swarm_core::ItemClosure::Dismissed,
+                    "unauthorized",
+                )
+                .await;
+                let missing_alarm_cancelled =
+                    super::rpc_cancel_alarm(&empty_svc, "", "alm-nonexistent").await.expect("cancel missing");
+                super::rpc_trigger_wake(&aeon_svc, "delvetown", "manual check").await.expect("trigger wake");
+
+                drop(empty_svc);
+                drop(aeon_svc);
+                empty_task.abort();
+                aeon_task.abort();
+                drop(empty_task.await);
+                drop(aeon_task.await);
+                empty_srv.shutdown().await;
+                aeon_srv.shutdown().await;
+                (empty_list_err, aeon_item.1, cross_close_err, missing_alarm_cancelled)
+            })
+            .await;
+
+        // Assert
+        assert!(empty_list_err.is_err(), "empty grants must deny list_archons");
+        assert!(cross_close_err.is_err(), "archon without swarm_control must not close another archon's real item");
+        assert!(!missing_alarm_cancelled, "cancelling a nonexistent alarm must return false");
+        let inspect = egregore_swarm_store::SwarmStore::open(&db_path).expect("inspect");
+        let still_pending = inspect.get_mailbox_item(&aeon_item_id).expect("get").expect("present");
+        assert_eq!(still_pending.status, egregore_swarm_core::MailboxStatus::Pending);
+        assert_eq!(*wake_log.lock().expect("wake log"), vec![("delvetown".to_owned(), "manual check".to_owned())]);
         drop(fs::remove_dir_all(&dir));
     }
 }

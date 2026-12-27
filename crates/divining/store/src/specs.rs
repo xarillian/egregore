@@ -105,24 +105,6 @@ impl DiviningStore {
         row.optional().db()?.map(convert_spec).transpose()
     }
 
-    /// Lists all revisions of `(repo, issue, episode)` in ascending revision order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub fn list_spec_revisions(&self, repo: &str, issue: &str, episode: u64) -> Result<Vec<SpecRecord>> {
-        let mut stmt = self
-            .conn
-            .prepare(&format!("{SPEC_SELECT} WHERE repo = ?1 AND issue = ?2 AND episode = ?3 ORDER BY revision ASC"))
-            .db()?;
-        let rows = stmt
-            .query_map(params![repo, issue, to_i64(episode, "episode")?], decode_spec_row)
-            .db()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .db()?;
-        rows.into_iter().map(convert_spec).collect()
-    }
-
     /// Returns where the review of spec revision `id` stands.
     ///
     /// # Errors

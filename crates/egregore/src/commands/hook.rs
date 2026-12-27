@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use egregore_contracts::{CiCheck, HookKind};
+use egregore_contracts::{CiCheck, HookKind, HookProfile};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
@@ -140,8 +140,14 @@ fn describe_event(event: HookEvent) -> String {
 
 /// Returns the roles whose launch wires `event`, or which other sessions run it.
 fn sessions_running(event: HookEvent) -> String {
-    let roles: Vec<&str> =
-        Role::ALL.iter().map(|role| role.as_str()).filter(|role| hook_events(role).contains(&event)).collect();
+    let roles: Vec<&str> = Role::ALL
+        .iter()
+        .filter(|role| {
+            let profile = if role.is_archon() { HookProfile::Archon } else { HookProfile::TaskBranch };
+            hook_events(profile).contains(&event)
+        })
+        .map(Role::as_str)
+        .collect();
     if matches!(event, HookEvent::Herdr | HookEvent::Mending) {
         REGISTERED_BY_OPERATOR.to_owned()
     } else if roles.is_empty() {

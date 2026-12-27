@@ -8,7 +8,7 @@ use std::process::Command;
 use egregore_contracts::HookVerdict;
 use egregore_contracts::error::{Error, Result};
 
-pub use egregore_contracts::guardrails::{covered_paths, covers, listed_patterns, validate_requested_file};
+pub use egregore_contracts::guardrails::{covered_paths, covers, listed_patterns};
 
 const OUTPUT_EDGE_CHARS: usize = 2000;
 

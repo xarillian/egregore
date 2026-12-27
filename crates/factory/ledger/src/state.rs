@@ -131,6 +131,41 @@ impl SqliteLedger {
         Ok(changes)
     }
 
+    /// Returns the changes since `reader` last called this, oldest first, and marks them read.
+    ///
+    /// Unlike [`Self::take_new_changes`], a first call for a new `reader` anchors the cursor at the
+    /// latest existing change ID and returns an empty list so newly added watchers do not replay
+    /// historical events.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn take_new_changes_from_tail(&self, reader: &str) -> Result<Vec<Change>> {
+        let tx = self.conn.unchecked_transaction().db()?;
+        let last_read: Option<i64> = tx
+            .query_row("SELECT last_id FROM change_reads WHERE reader = ?1", [reader], |row| row.get(0))
+            .optional()
+            .db()?;
+        let Some(last_id) = last_read else {
+            let latest: i64 = tx.query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |row| row.get(0)).db()?;
+            tx.execute("INSERT INTO change_reads (reader, last_id) VALUES (?1, ?2)", params![reader, latest]).db()?;
+            tx.commit().db()?;
+            return Ok(Vec::new());
+        };
+        let changes = changes_after(&tx, sql_to_id(last_id)?)?;
+        if let Some(newest) = changes.last() {
+            let newest = i64::try_from(newest.id).map_err(|err| Error::Database(err.to_string()))?;
+            tx.execute(
+                "INSERT INTO change_reads (reader, last_id) VALUES (?1, ?2)
+                 ON CONFLICT(reader) DO UPDATE SET last_id = excluded.last_id",
+                params![reader, newest],
+            )
+            .db()?;
+        }
+        tx.commit().db()?;
+        Ok(changes)
+    }
+
     /// Runs `write` in one transaction and returns the changes it committed.
     fn in_transaction(&self, at: u64, write: impl FnOnce(&mut Writer<'_>) -> Result<()>) -> Result<Vec<Change>> {
         let tx = self.conn.unchecked_transaction().db()?;

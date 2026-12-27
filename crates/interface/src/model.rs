@@ -74,6 +74,10 @@ pub(crate) enum StepState {
 pub struct Agents {
     pub working: usize,
     pub waiting: usize,
+    /// Archons (long-lived persistent agents) currently working, starting, warm-idle, or attached.
+    pub archons_active: usize,
+    /// Total registered archons.
+    pub archons_total: usize,
     /// The aeon's terminal, or empty while no aeon runs.
     pub aeon: String,
 }
@@ -82,7 +86,13 @@ impl Agents {
     /// Converts summary counts returned by `SwarmObserver::snapshot`.
     #[must_use]
     pub fn from_counts(counts: &AgentCounts) -> Self {
-        Self { working: counts.working, waiting: counts.waiting, aeon: counts.aeon.clone() }
+        Self {
+            working: counts.working,
+            waiting: counts.waiting,
+            archons_active: 0,
+            archons_total: 0,
+            aeon: counts.aeon.clone(),
+        }
     }
 }
 
