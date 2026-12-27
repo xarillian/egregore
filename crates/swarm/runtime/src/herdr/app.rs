@@ -115,7 +115,10 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::{ExitStatus, Output};
 
-    use super::{AppListing, AppTab, failure_reason};
+    use egregore_contracts::TabNaming;
+    use egregore_test_support::write_executable;
+
+    use super::{AppListing, AppTab, HerdrApp, failure_reason};
 
     fn tab(name: &str) -> AppTab {
         AppTab { id: "tb1".to_owned(), name: name.to_owned() }
@@ -128,6 +131,46 @@ mod tests {
         assert!(!tab("fix login").has_positional_name());
         assert!(!tab("hndvrycm").has_positional_name());
         assert!(!tab("").has_positional_name());
+    }
+
+    /// Returns a window whose CLI is the shell script `body`.
+    fn window(name: &str, body: &str) -> std::io::Result<HerdrApp> {
+        let bin = std::env::temp_dir().join(format!("egregore-app-{name}-{}", std::process::id()));
+        write_executable(&bin, &format!("#!/bin/sh\n{body}\n"))?;
+        Ok(HerdrApp::new(bin))
+    }
+
+    #[test]
+    fn an_open_window_lists_the_tabs_of_every_space() {
+        // Setup
+        let listing = r#"{"spaces":[{"tabs":[{"id":"a","name":"1"}]},{"tabs":[{"id":"b","name":"2"}]}]}"#;
+        let open = window("open", &format!("[ \"$*\" = ls ] && echo '{listing}'")).expect("fake window");
+        let closed = window("closed", "exit 2").expect("fake window");
+
+        // Execute
+        let tabs = open.tabs().expect("a listing").expect("an open window");
+        let none = closed.tabs().expect("a closed window is no error");
+
+        // Assert
+        assert_eq!(tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(none.is_none());
+    }
+
+    #[test]
+    fn a_window_that_is_not_installed_is_told_from_one_that_does_not_start() {
+        // Setup
+        let missing = HerdrApp::new("/nonexistent/egregore-ui");
+        let directory = HerdrApp::new("/");
+
+        // Execute
+        let reasons = [missing, directory].map(|app| match app.rename_tab("tb1", "fxbg") {
+            TabNaming::Pending { reason } => reason,
+            named => format!("{named:?}"),
+        });
+
+        // Assert
+        assert_eq!(reasons[0], "/nonexistent/egregore-ui is not installed");
+        assert!(reasons[1].starts_with("/ did not start: "), "{}", reasons[1]);
     }
 
     fn failed(code: i32, stdout: &str, stderr: &str) -> Output {
