@@ -75,6 +75,7 @@ pub struct SandboxHost {
     pub state_dir: PathBuf,
     /// Directory containing `memory.db`, mounted writable in every sandbox profile so SQLite WAL writes succeed.
     pub memory_dir: PathBuf,
+    /// The credential socket, in a directory that holds nothing else.
     pub broker_socket: PathBuf,
     /// Extra paths mounted read-only, such as the targets of symlinks in a harness's config.
     pub read_only: Vec<PathBuf>,
@@ -228,6 +229,7 @@ pub struct AgentRoom<'a> {
     /// The main checkout whose `.git` the worktree shares.
     pub checkout: &'a Path,
     pub cargo_target: Option<&'a Path>,
+    /// The agent's own socket, in a directory that holds only this agent's sockets.
     pub board_socket: Option<&'a Path>,
 }
 
@@ -403,10 +405,7 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     }
     args.mount("--ro-bind-try", &host.state_dir.join("environments"));
     args.mount("--ro-bind-try", &host.state_dir.join("pi"));
-    args.mount("--ro-bind-try", &host.broker_socket);
-    if let Some(socket) = room.board_socket {
-        args.mount("--ro-bind-try", socket);
-    }
+    args.socket_directories([Some(host.broker_socket.as_path()), room.board_socket]);
     for path in &host.read_only {
         args.mount("--ro-bind-try", path);
     }
@@ -443,6 +442,16 @@ impl Args {
 
     pub(super) fn mount_at(&mut self, flag: &str, source: &Path, target: &Path) {
         self.0.extend([flag.to_owned(), source.display().to_string(), target.display().to_string()]);
+    }
+
+    /// Mounts the directory of each socket read-only, once per directory.
+    ///
+    /// A mount of the socket file itself would keep showing the old file after a restarted daemon binds a new one.
+    pub(super) fn socket_directories<'a>(&mut self, sockets: impl IntoIterator<Item = Option<&'a Path>>) {
+        let directories: BTreeSet<&Path> = sockets.into_iter().flatten().filter_map(Path::parent).collect();
+        for directory in directories {
+            self.mount("--ro-bind-try", directory);
+        }
     }
 
     /// Mounts `home/relative`, following a symlink to its target, since a dotfile is often a link into a repository

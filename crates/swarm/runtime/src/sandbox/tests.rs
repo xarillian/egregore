@@ -26,7 +26,7 @@ fn host(home: &Path) -> SandboxHost {
         runtime_dir: Some(PathBuf::from("/run/user/1000")),
         state_dir: home.join(".local/state/egregore"),
         memory_dir: home.join(".local/state/oneironautics"),
-        broker_socket: PathBuf::from("/run/user/1000/egregore/broker.sock"),
+        broker_socket: PathBuf::from("/run/user/1000/egregore/broker/broker.sock"),
         read_only: vec![home.join("dotfiles/AGENTS.md")],
         writable: Vec::new(),
         locked: SandboxConfig::default().read_only,
@@ -82,7 +82,8 @@ fn guardrails_and_git_locks_stay_read_only_over_the_writable_worktree() {
     assert!(git_rw < worktree_rw && locks.iter().all(|lock| *lock > config_ro), "{args:?}");
     assert!(at("--ro-bind-try", &home.join(".local/bin")).is_some());
     assert!(at("--ro-bind-try", &home.join("dotfiles/AGENTS.md")).is_some());
-    assert!(!args.iter().any(|arg| arg.ends_with(".sock") && !arg.ends_with("broker.sock")), "{args:?}");
+    assert!(at("--ro-bind-try", Path::new("/run/user/1000/egregore/broker")).is_some());
+    assert!(!args.iter().any(|arg| arg.ends_with(".sock") || arg.ends_with("/egregore/agents")), "{args:?}");
     assert!(args.windows(2).any(|w| w[0] == "--unsetenv" && w[1] == "HC_TERMINAL_ID"));
     let hc = home.join(".local/bin/herdr-core").display().to_string();
     let hc_mask = args.windows(3).position(|w| w == ["--ro-bind", "/dev/null", hc.as_str()]).expect("hc masked");

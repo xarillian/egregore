@@ -58,7 +58,7 @@ Without `identity`, a machine with `[github_app]` uses `"servitor"`, and any oth
 
 `egregore daemon run` reads the secrets file once, before it connects any project, and keeps the values in memory. A password manager therefore prompts once per daemon start, in the daemon's terminal, and never again for a new agent.
 
-After every project connects, the daemon listens on `$XDG_RUNTIME_DIR/egregore/broker.sock`. Without `XDG_RUNTIME_DIR`, the socket is `~/.cache/egregore/broker.sock`. The socket's directory has mode 700, and the socket has mode 600.
+After every project connects, the daemon listens on `$XDG_RUNTIME_DIR/egregore/broker/broker.sock`. Without `XDG_RUNTIME_DIR`, the socket is `~/.cache/egregore/broker/broker.sock`. The socket's directory has mode 700, and the socket has mode 600.
 
 The socket answers for the `identity` and `[github_app]` in force when a client asks, so it follows a machine config that a looping daemon reloads (see [[run#Machine config changes]]). A change to `secrets.env` still needs a restart, because the daemon reads that file once.
 

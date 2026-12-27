@@ -226,7 +226,7 @@ fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()
     let home = scratch_home("agent-grants")?;
     let daemon = Daemon::new();
     daemon.log_hub.publish(record("Agent-visible log."));
-    let agent_socket = home.join(".run/egregore/agents/watcher.swarm.sock");
+    let agent_socket = home.join(".run/egregore/agents/watcher/swarm.sock");
     let socket_for_thread = agent_socket.clone();
     let (stop, stopped) = oneshot::channel::<()>();
     let (ready, is_ready) = mpsc::channel();

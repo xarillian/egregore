@@ -103,7 +103,7 @@ pub(crate) async fn serve_agent_sockets(
             request = requests.recv() => {
                 let Some(MintRequest { agent_id, reply }) = request else { break };
                 // A launcher that gave up waiting has nothing left to tell.
-                drop(reply.send(mint(&mut served, &services, &agent_id, &agent_socket_path)));
+                drop(reply.send(mint_for_launch(&mut served, &services, &agent_id, &agent_socket_path)));
             }
             _ = tidy.tick() => {
                 sync_persistent_sockets(
@@ -132,7 +132,7 @@ pub(crate) async fn serve_agent_sockets(
 }
 
 /// Ensures every configured `[archons.<name>]` has its pinned board socket and its
-/// attenuated `<name>.swarm.sock` (even with empty grants so `decline`/`abstain`/`answer` stay
+/// attenuated `<name>/swarm.sock` (even with empty grants so `decline`/`abstain`/`answer` stay
 /// reachable), retiring sockets for removed agents.
 async fn sync_persistent_sockets(
     served_board: &mut BTreeMap<String, Served>,
@@ -176,6 +176,21 @@ async fn sync_persistent_sockets(
             Err(err) => report("mint persistent agent swarm socket", &err),
         }
     }
+}
+
+/// Mints the socket of an agent that is about to start, and restarts its [`START_GRACE`]. A relaunched agent can take
+/// the name, and so the socket, of one that was just stopped.
+fn mint_for_launch(
+    served: &mut BTreeMap<String, Served>,
+    services: &AgentServices,
+    agent_id: &str,
+    socket_path: &SocketPath<'_>,
+) -> Result<PathBuf> {
+    let path = mint(served, services, agent_id, socket_path)?;
+    if let Some(socket) = served.get_mut(agent_id) {
+        socket.minted_at = Instant::now();
+    }
+    Ok(path)
 }
 
 /// Binds `agent_id`'s socket unless it is already served, and returns its path.
@@ -282,7 +297,7 @@ mod tests {
     use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
     use egregore_test_support::temp_socket_dir;
 
-    use super::{AgentServices, board_identity, live_agents, mint, tidy_sockets};
+    use super::{AgentServices, board_identity, live_agents, mint, mint_for_launch, tidy_sockets};
     use crate::interface::FaceLog;
     use crate::issue_desk::IssueDesks;
     use crate::live_machine::Live;
@@ -383,6 +398,35 @@ mod tests {
         assert!(!departed_left, "a departed agent's socket is unlinked");
         assert!(survivor_served, "a live agent without a socket gets one");
         assert!(fresh_kept, "a socket minted moments ago waits for its terminal to start");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_relaunched_agent_keeps_the_socket_of_its_stopped_namesake_while_it_starts() {
+        // Setup
+        let dir = temp_socket_dir("relaunch");
+        let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
+        let services = services();
+
+        // Execute
+        let kept = LocalSet::new()
+            .run_until(async {
+                let mut served = BTreeMap::new();
+                mint_for_launch(&mut served, &services, "ldthmrgp", &socket_path).expect("first launch");
+                let long_ago = Instant::now().checked_sub(Duration::from_secs(600)).expect("instant");
+                served.get_mut("ldthmrgp").expect("socket").minted_at = long_ago;
+                let socket = mint_for_launch(&mut served, &services, "ldthmrgp", &socket_path).expect("relaunch");
+                tidy_sockets(&mut served, &services, &[], &socket_path, &no_failures).await;
+                let kept = socket.exists();
+                for (_, socket) in served {
+                    socket.server.shutdown().await;
+                }
+                kept
+            })
+            .await;
+
+        // Assert
+        assert!(kept, "the relaunched agent has no terminal yet, so its socket waits for one");
         drop(fs::remove_dir_all(&dir));
     }
 

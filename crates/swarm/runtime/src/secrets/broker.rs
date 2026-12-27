@@ -37,13 +37,15 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 /// Makes the credential an agent's tool asks for.
 pub type Issuer = Box<dyn Fn(Credential) -> Result<String> + Send + 'static>;
 
-/// Returns the socket's path, `$XDG_RUNTIME_DIR/egregore/broker.sock` (`~/.cache/egregore/broker.sock` without one).
+/// Returns the socket's path, `$XDG_RUNTIME_DIR/egregore/broker/broker.sock` (under `~/.cache` without one).
+///
+/// The directory holds nothing else, because a sandbox mounts it whole.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] when neither `XDG_RUNTIME_DIR` nor `HOME` is set.
 pub fn socket_path() -> Result<PathBuf> {
-    xdg_path("XDG_RUNTIME_DIR", &[".cache"], "broker.sock", "the credential socket")
+    xdg_path("XDG_RUNTIME_DIR", &[".cache"], "broker/broker.sock", "the credential socket")
 }
 
 /// A socket being served. Dropping it removes the socket file, so the next daemon finds no stale one.

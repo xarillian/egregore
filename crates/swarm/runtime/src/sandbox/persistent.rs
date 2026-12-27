@@ -179,13 +179,7 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     fs::create_dir_all(&host.memory_dir)?;
     args.mount("--bind-try", &host.memory_dir);
 
-    args.mount("--ro-bind-try", &host.broker_socket);
-    if let Some(socket) = room.board_socket {
-        args.mount("--ro-bind-try", socket);
-    }
-    if let Some(socket) = room.swarm_socket {
-        args.mount("--ro-bind-try", socket);
-    }
+    args.socket_directories([Some(host.broker_socket.as_path()), room.board_socket, room.swarm_socket]);
     for path in &host.read_only {
         args.mount("--ro-bind-try", path);
     }
@@ -253,7 +247,7 @@ mod tests {
             memory_dir: home.join(".local/state/oneironautics"),
             runtime_dir: Some(PathBuf::from("/run/user/1000")),
             state_dir: home.join(".local/state/egregore"),
-            broker_socket: PathBuf::from("/run/user/1000/egregore/broker.sock"),
+            broker_socket: PathBuf::from("/run/user/1000/egregore/broker/broker.sock"),
             read_only: vec![home.join("dotfiles/AGENTS.md")],
             writable: Vec::new(),
             locked: Vec::new(),
@@ -269,8 +263,8 @@ mod tests {
         let host = test_host(&dir);
         let sandbox = Sandbox::new(host.clone());
         let workspace = host.state_dir.join("archons/herald/workspace");
-        let board = PathBuf::from("/run/user/1000/egregore/agents/herald.sock");
-        let swarm = PathBuf::from("/run/user/1000/egregore/agents/herald.swarm.sock");
+        let board = PathBuf::from("/run/user/1000/egregore/agents/herald/board.sock");
+        let swarm = PathBuf::from("/run/user/1000/egregore/agents/herald/swarm.sock");
         let repo_mount = dir.join("repo-checkout");
         let room = ArchonRoom {
             agent_name: "herald",
@@ -356,12 +350,8 @@ mod tests {
             let s = settings.to_str().expect("settings");
             w == ["--ro-bind-try", s, s]
         }));
-        assert!(
-            args.windows(3).any(|w| w == ["--ro-bind-try", board.to_str().expect("b"), board.to_str().expect("b")])
-        );
-        assert!(
-            args.windows(3).any(|w| w == ["--ro-bind-try", swarm.to_str().expect("s"), swarm.to_str().expect("s")])
-        );
+        let sockets = "/run/user/1000/egregore/agents/herald";
+        assert_eq!(args.windows(3).filter(|w| *w == ["--ro-bind-try", sockets, sockets]).count(), 1);
         assert!(args.windows(3).any(|w| {
             let s = repo_mount.to_str().expect("repo");
             w == ["--ro-bind-try", s, s]

@@ -55,7 +55,9 @@ pub const BOARD_SOCKET_ENV: &str = "EGREGORE_BOARD_SOCKET";
 /// The environment variable that hands an authorized agent the path of its own attenuated `swarm` socket.
 pub const SWARM_SOCKET_ENV: &str = "EGREGORE_SWARM_SOCKET";
 
-/// Resolves the socket the daemon serves for one agent, `$XDG_RUNTIME_DIR/egregore/agents/<agent-id>.sock`.
+/// Resolves the socket the daemon serves for one agent, `$XDG_RUNTIME_DIR/egregore/agents/<agent-id>/board.sock`.
+///
+/// The directory holds only that agent's sockets, because a sandbox mounts it whole.
 ///
 /// # Errors
 ///
@@ -74,11 +76,10 @@ pub fn agent_socket_path(agent_id: &str) -> Result<PathBuf> {
 pub fn agent_socket_path_with(lookup: impl Fn(&str) -> Option<String>, agent_id: &str) -> Result<PathBuf> {
     // Reuse the service-name check, so an agent id cannot climb out of the agents directory.
     let service = runtime_socket_path_with(&lookup, agent_id)?;
-    let name = service.file_name().ok_or_else(|| Error::Validation(format!("invalid agent id `{agent_id}`")))?;
-    Ok(service.with_file_name("agents").join(name))
+    Ok(service.with_file_name("agents").join(agent_id).join("board.sock"))
 }
 
-/// Resolves an agent's attenuated `swarm` socket path, `$XDG_RUNTIME_DIR/egregore/agents/<agent-id>.swarm.sock`.
+/// Resolves an agent's attenuated `swarm` socket path, `$XDG_RUNTIME_DIR/egregore/agents/<agent-id>/swarm.sock`.
 ///
 /// # Errors
 ///
@@ -96,7 +97,7 @@ pub fn agent_swarm_socket_path(agent_id: &str) -> Result<PathBuf> {
 /// `XDG_RUNTIME_DIR` nor `HOME` is set.
 pub fn agent_swarm_socket_path_with(lookup: impl Fn(&str) -> Option<String>, agent_id: &str) -> Result<PathBuf> {
     let base = agent_socket_path_with(lookup, agent_id)?;
-    Ok(base.with_file_name(format!("{agent_id}.swarm.sock")))
+    Ok(base.with_file_name("swarm.sock"))
 }
 
 /// Resolves the `swarm` socket to connect to: `EGREGORE_SWARM_SOCKET` when set and non-empty,
@@ -211,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_socket_lives_in_the_agents_directory_under_its_name() {
+    fn an_agents_sockets_live_in_a_directory_of_their_own() {
         // Setup
         let lookup = |name: &str| (name == "XDG_RUNTIME_DIR").then(|| "/run/user/1000".to_owned());
 
@@ -220,8 +221,8 @@ mod tests {
         let swarm_path = agent_swarm_socket_path_with(lookup, "aeon").expect("agent swarm socket path");
 
         // Assert
-        assert_eq!(path, PathBuf::from("/run/user/1000/egregore/agents/421-ldthmrgp.sock"));
-        assert_eq!(swarm_path, PathBuf::from("/run/user/1000/egregore/agents/aeon.swarm.sock"));
+        assert_eq!(path, PathBuf::from("/run/user/1000/egregore/agents/421-ldthmrgp/board.sock"));
+        assert_eq!(swarm_path, PathBuf::from("/run/user/1000/egregore/agents/aeon/swarm.sock"));
         assert!(agent_socket_path_with(lookup, "../divining").is_err());
         assert!(agent_swarm_socket_path_with(lookup, "../swarm").is_err());
     }
@@ -230,7 +231,7 @@ mod tests {
     fn resolve_swarm_socket_path_prefers_agent_override_and_falls_back_to_swarm_sock() {
         // Setup
         let with_override = |name: &str| match name {
-            SWARM_SOCKET_ENV => Some("/run/user/1000/egregore/agents/aeon.swarm.sock".to_owned()),
+            SWARM_SOCKET_ENV => Some("/run/user/1000/egregore/agents/aeon/swarm.sock".to_owned()),
             "XDG_RUNTIME_DIR" => Some("/run/user/1000".to_owned()),
             _ => None,
         };
@@ -241,7 +242,7 @@ mod tests {
         let fallback = resolve_swarm_socket_path_with(without_override).expect("fallback");
 
         // Assert
-        assert_eq!(overridden, PathBuf::from("/run/user/1000/egregore/agents/aeon.swarm.sock"));
+        assert_eq!(overridden, PathBuf::from("/run/user/1000/egregore/agents/aeon/swarm.sock"));
         assert_eq!(fallback, PathBuf::from("/run/user/1000/egregore/swarm.sock"));
     }
 
