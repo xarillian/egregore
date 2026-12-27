@@ -917,3 +917,39 @@ fn pane_resize_directions(cx: &mut gpui::TestAppContext) {
         assert_eq!((after.0 - before.0, after.1 - before.1), (wider, taller), "{pane} {direction}");
     }
 }
+
+#[test]
+fn the_status_names_what_is_shown_and_every_error_until_its_cause_is_gone() {
+    in_own_process("window_status");
+}
+
+#[gpui::test]
+fn window_status(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("window_status") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_tabs(cx, &["a"]);
+    script(&view, cx, "app.zoom_in", json!({}));
+    std::fs::write(super::file("keys.error"), "keys.json: no such command").unwrap();
+    view.update_in(cx, |this, window, cx| {
+        this.sync_folders(window, cx);
+        this.documents.entry("box".into()).or_default().error = Some("box is offline".into());
+        this.link_errors.insert("viewer".into(), "it threw".into());
+        this.link_errors.insert("deleted-mod".into(), "it threw".into());
+        this.sync_folders(window, cx);
+    });
+
+    // Execute
+    let status = view.update_in(cx, |this, window, cx| this.control(json!({ "status": true }), window, cx));
+
+    // Assert
+    assert_eq!((&status["zoom"], &status["tab"], &status["layout"]), (&json!(1.1), &json!("a"), &json!("test")));
+    assert_eq!((&status["space"], &status["overlays"]), (&json!("space"), &json!([])));
+    let errors = status["errors"].as_array().unwrap();
+    for error in ["keys.json: no such command", "layout box: box is offline", "mod viewer: link.js: it threw"] {
+        assert!(errors.contains(&json!(error)), "{error:?} is not in {errors:?}");
+    }
+    assert!(!errors.iter().any(|error| error.as_str().unwrap().contains("deleted-mod")), "{errors:?}");
+}
