@@ -3,7 +3,6 @@ name = "oneironautics"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-build = "../build_commit.rs"
 
 [dependencies]
 clap = { workspace = true }
@@ -14,6 +13,9 @@ egregore-harness-adapters = { workspace = true }
 egregore-harness-core = { workspace = true }
 rusqlite = { workspace = true, features = ["functions"] }
 serde_json = { workspace = true }
+
+[build-dependencies]
+egregore-build-commit = { workspace = true }
 
 [dev-dependencies]
 egregore-test-support = { workspace = true }
