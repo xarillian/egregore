@@ -66,13 +66,20 @@ fn run_query_within(conn: &mut Connection, sql: &str, time_limit: Duration) -> R
     // The schema lookup below prepares statements of its own, so both guards come off first.
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
     conn.progress_handler(0, None::<fn() -> bool>)?;
-    result.map_err(|err| explain(conn, err, time_limit))
+    result.map_err(|err| if let Error::Sqlite(err) = err { explain(conn, err, time_limit) } else { err })
 }
 
-fn read_rows(conn: &Connection, sql: &str) -> rusqlite::Result<QueryResult> {
+fn read_rows(conn: &Connection, sql: &str) -> Result<QueryResult> {
     let row_limit = if sets_a_limit(sql) { usize::MAX } else { DEFAULT_ROWS };
     let mut stmt = conn.prepare(sql)?;
     let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+    if let Some(repeated) =
+        columns.iter().enumerate().find_map(|(at, name)| columns.iter().take(at).find(|n| *n == name))
+    {
+        return Err(Error::Validation(format!(
+            "two result columns are named `{repeated}`, and a row holds one value for each name. Rename one with `AS`"
+        )));
+    }
     let mut rows = stmt.query([])?;
     let mut read = Vec::new();
     while let Some(row) = rows.next()? {
@@ -178,6 +185,22 @@ mod tests {
         assert_eq!((unlimited.rows.len(), unlimited.cut_short), (10, true));
         assert_eq!((limited.rows.len(), limited.cut_short), (11, false));
         assert_eq!((few.rows.len(), few.cut_short), (10, false));
+    }
+
+    #[test]
+    fn two_result_columns_with_one_name_are_refused_until_one_is_renamed() {
+        // Setup
+        let mut conn = log_with(1);
+        let join = "FROM events e JOIN sessions s ON s.id = e.session_id";
+
+        // Execute
+        let refused =
+            run_query(&mut conn, &format!("SELECT e.id, s.id {join}")).expect_err("repeated name").to_string();
+        let renamed = run_query(&mut conn, &format!("SELECT e.id, s.id AS session {join}")).expect("distinct names");
+
+        // Assert
+        assert!(refused.contains("two result columns are named `id`"), "{refused}");
+        assert_eq!(renamed.rows[0].len(), 2);
     }
 
     #[test]
