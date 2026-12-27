@@ -143,7 +143,7 @@ fn a_running_daemon_applies_an_edited_config_and_refuses_a_broken_one_once() -> 
 fn the_credential_socket_answers_for_an_edited_identity() -> io::Result<()> {
     // Setup
     let mut daemon = Daemon::new()?;
-    let socket = daemon.home.join(".run/egregore/broker.sock");
+    let socket = daemon.home.join(".run/egregore/broker/broker.sock");
     daemon.start("identity = \"operator\"\n")?;
     let as_operator = broker::request(&socket, Credential::Linear);
 

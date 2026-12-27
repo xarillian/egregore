@@ -98,7 +98,7 @@ impl Factory {
     }
 
     fn socket(&self) -> PathBuf {
-        self.root.join(format!(".run/egregore/agents/{AGENT}.sock"))
+        self.root.join(format!(".run/egregore/agents/{AGENT}/board.sock"))
     }
 
     fn db(&self) -> PathBuf {

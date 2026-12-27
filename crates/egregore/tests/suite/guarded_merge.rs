@@ -108,7 +108,7 @@ impl Project {
             runtime_dir: None,
             state_dir: self.dir.join("state"),
             memory_dir: self.dir.join("home/.local/state/oneironautics"),
-            broker_socket: self.dir.join("broker.sock"),
+            broker_socket: self.dir.join("broker/broker.sock"),
             read_only: vec![self.egregore()],
             writable: vec![self.dir.join("origin.git")],
             locked: [".git/config", ".git/hooks/", ".agents/worktrees/*/.git"].map(str::to_owned).to_vec(),

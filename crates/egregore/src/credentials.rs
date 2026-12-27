@@ -168,8 +168,15 @@ pub(crate) fn forgejo_token() -> Result<String> {
 pub(crate) fn credential(credential: Credential, machine: Option<&DaemonConfig>) -> Result<String> {
     match from_daemon(credential)? {
         Some(value) => Ok(value),
-        None => LocalCredentials::for_machine(machine)?.issue(credential),
+        None => LocalCredentials::for_machine(machine)
+            .and_then(|local| local.issue(credential))
+            .map_err(|err| without_daemon(&err)),
     }
+}
+
+/// Says that no daemon was there to ask, since a sandboxed agent cannot read the secrets that `err` asks for.
+fn without_daemon(err: &Error) -> Error {
+    Error::Config(format!("no daemon answers on the credential socket, and this process has no credential: {err}"))
 }
 
 /// Serves agents' credentials from this daemon until the returned value drops, making each from the credentials in

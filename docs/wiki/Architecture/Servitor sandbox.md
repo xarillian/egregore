@@ -21,7 +21,7 @@ The sandbox mounts these paths:
 | Harness state and sign-in (`~/.claude`, `~/.claude.json`, `~/.pi`, `~/.gemini`, `~/.config/antigravity`, and their caches), `~/.config/egregore/gh`, and the cargo registry | Writable |
 | The directory holding `memory.db` (`$ONEIRONAUTICS_DB`, or `~/.local/state/oneironautics`) | Writable, so servitors share memory with the daemon and every other session |
 | Harness and tool binaries, `~/.rustup`, git config, `~/.ssh/known_hosts` and `~/.ssh/config`, the symlink targets inside the harness config, and `$XDG_STATE_HOME/egregore/{environments,pi}` | Read-only |
-| `broker.sock` and the servitor's own board socket | Reachable |
+| The directory of `broker.sock`, and the directory of the servitor's own board socket | Read-only, and the sockets in them are reachable. A socket that a restarted daemon binds there appears in the running sandbox |
 
 Git reads `.git/config`, hooks, and each worktree's pointers on the host too, and they can name programs to run, such as `core.fsmonitor` or a hook. `[sandbox] read_only` in the [[Machine config]] keeps them read-only in every repository. It defaults to `.git/config`, `.git/hooks/`, each worktree's `commondir`, `gitdir`, and `config.worktree`, and the `.git` pointer files under `.agents/worktrees`. A project's `.agents/guardrails` cannot list them, since it covers only files inside the worktree, where `.git` is a one-line pointer. A servitor cannot run `git config`, and `git push -u` pushes but leaves the upstream unrecorded. The daemon sets `core.hooksPath` before launch, since the `start` hook cannot write it inside the sandbox.
 
@@ -90,7 +90,7 @@ Configured `[archons.<name>]` (long-lived persistent agents tending a domain) se
 | `read_only` | `/tmp` tmpfs and the `memory.db` directory (plus optional `--overlay-src` and `--tmp-overlay` scratch) | `host` by default, or `none` (`--unshare-net`) | Ephemeral tmpfs home, host auth and Pi `models.json`/`settings.json` mounted read-only |
 | `unsandboxed` | Host user permissions | Host | Host |
 
-All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, individual read-only socket mounts for `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), optional read-only directory mounts from `read_only_paths` (such as local repository checkouts), and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
+All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, a read-only mount of the directory that holds the archon's `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), optional read-only directory mounts from `read_only_paths` (such as local repository checkouts), and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
 
 ## Without bubblewrap
 

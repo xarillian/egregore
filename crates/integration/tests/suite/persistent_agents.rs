@@ -482,7 +482,7 @@ fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_pat
         runtime_dir: None,
         state_dir: state_dir.clone(),
         memory_dir: memory_dir.clone(),
-        broker_socket: dir.join("broker.sock"),
+        broker_socket: dir.join("broker/broker.sock"),
         read_only: Vec::new(),
         writable: Vec::new(),
         locked: Vec::new(),
