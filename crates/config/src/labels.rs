@@ -85,12 +85,6 @@ impl EgregoreLabel {
             Self::Triage | Self::UnderSpecified | Self::Implementation | Self::InProgress | Self::Review => self.spec(),
         }
     }
-
-    /// Parses a GitHub label name into an `EgregoreLabel`, returning `None` for non-factory labels.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|label| label.name() == name)
-    }
 }
 
 /// Issue scheduling priority ordered from highest (`P0`) to unlabelled (`Unset`).
@@ -207,14 +201,6 @@ impl LabelNames {
         labels.into_iter().filter_map(|name| self.from_name(name)).min().unwrap_or(Priority::Unset)
     }
 
-    /// Returns the label specifications for the duplicate label and every priority.
-    #[must_use]
-    pub fn specs(&self) -> Vec<LabelSpec> {
-        let mut specs = vec![EgregoreLabel::Duplicate.spec_with(self)];
-        specs.extend(self.priority_specs());
-        specs
-    }
-
     /// Returns the label specification of every priority, under the names the project gives them.
     fn priority_specs(&self) -> impl Iterator<Item = LabelSpec> + '_ {
         Priority::EXPLICIT.into_iter().filter_map(|priority| {
@@ -246,19 +232,11 @@ pub fn canonical_labels(tracker: TrackerKind, names: &LabelNames) -> Vec<LabelSp
 mod tests {
     use std::collections::HashSet;
 
-    use super::{EgregoreLabel, LabelNames, Priority, canonical_labels};
+    use super::{LabelNames, Priority, canonical_labels};
     use crate::config::TrackerKind;
 
     fn names(tracker: TrackerKind) -> Vec<String> {
         canonical_labels(tracker, &LabelNames::default()).into_iter().map(|spec| spec.name).collect()
-    }
-
-    #[test]
-    fn egregore_labels_round_trip_by_name() {
-        for label in EgregoreLabel::ALL {
-            assert_eq!(EgregoreLabel::from_name(label.name()), Some(label));
-        }
-        assert_eq!(EgregoreLabel::from_name("bug"), None);
     }
 
     #[test]
@@ -309,7 +287,6 @@ mod tests {
     fn canonical_labels_have_unique_names_and_valid_colors() {
         let specs = canonical_labels(TrackerKind::GitLab, &LabelNames::default());
         assert_eq!(specs.len(), 10);
-        assert_eq!(EgregoreLabel::from_name("egregore:bypass"), None);
 
         let names: HashSet<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
         assert_eq!(names.len(), specs.len());

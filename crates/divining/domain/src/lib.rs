@@ -28,7 +28,7 @@ pub use model::{
     ThreadStatus, ThreadSummary, Urgency,
 };
 pub use question::{Answer, NewQuestion, QUESTION_ID_PREFIX, Question};
-pub use reaction::{Reaction, ReactionKind, ReactionTarget};
+pub use reaction::{ReactionKind, ReactionTarget};
 pub use spec::{NewSpec, SpecRecord};
 pub use tags::{APPROVAL_TAG, MAX_AUTHOR_TAGS, board_tags, validate_author_tags};
 pub use weights::{ActiveRankWeights, ProposalDecision, ProposalStatus, RankWeights, WeightProposal};

@@ -37,16 +37,6 @@ impl ReactionTarget {
     }
 }
 
-/// Stored reaction record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reaction {
-    pub id: i64,
-    pub target: ReactionTarget,
-    pub actor_id: String,
-    pub kind: ReactionKind,
-    pub created_at: u64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::ReactionKind;

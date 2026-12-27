@@ -31,7 +31,7 @@ pub use email::{DigestEmail, EmailSender};
 pub use error::{Error, Result};
 pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure};
 pub use identity::operator_name;
-pub use ids::{AgentId, BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
+pub use ids::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
 pub use log::{LogBlock, LogRecord, LogTone, StructuredLog};
 pub use spec_review::{SpecReview, SpecRuling, SpecVerdict};
 pub use swarm::{

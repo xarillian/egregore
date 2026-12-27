@@ -112,18 +112,6 @@ impl<W: Write> StructuredLog for StructuredLogWriter<W> {
     }
 }
 
-/// Reads a time given as RFC 3339, including the local form `daemon.log` lines start with, as Unix epoch seconds.
-///
-/// # Errors
-///
-/// Returns [`Error::Validation`] when `text` is not an RFC 3339 time or falls before the epoch.
-pub fn parse_time(text: &str) -> Result<u64> {
-    let parsed = text.trim().parse::<Timestamp>().ok().and_then(|at| u64::try_from(at.as_second()).ok());
-    parsed.ok_or_else(|| {
-        Error::Validation(format!("`{text}` is not an RFC 3339 time after 1970, such as 2026-12-09T19:53:48-06:00"))
-    })
-}
-
 /// Returns `$XDG_STATE_HOME/egregore/daemon.log`, or `~/.local/state/egregore/daemon.log` when it is unset.
 ///
 /// # Errors

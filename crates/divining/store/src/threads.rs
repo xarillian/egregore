@@ -6,7 +6,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 use egregore_divining_domain::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board, Message,
-    NewAttachment, NewReply, NewThread, NewVerdict, Reaction, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent,
+    NewAttachment, NewReply, NewThread, NewVerdict, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent,
     ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, board_tags, validate_author_tags,
     validate_resolver_for_kind, validate_verdict_for_kind,
 };
@@ -570,7 +570,7 @@ impl DiviningStore {
         actor_id: &str,
         kind: ReactionKind,
         created_at: u64,
-    ) -> Result<Reaction> {
+    ) -> Result<()> {
         let (thread_id, message_id) = match target {
             ReactionTarget::Thread(tid) => (Some(tid.as_str()), None),
             ReactionTarget::Message(mid) => (None, Some(mid.as_str())),
@@ -589,13 +589,7 @@ impl DiviningStore {
                 ],
             )
             .db()?;
-        Ok(Reaction {
-            id: self.conn.last_insert_rowid(),
-            target: target.clone(),
-            actor_id: actor_id.trim().to_owned(),
-            kind,
-            created_at,
-        })
+        Ok(())
     }
 
     /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`.
