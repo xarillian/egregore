@@ -65,6 +65,42 @@ pub fn run_guard(repo_path: &Path, target_path: &Path, guard_cmd: Option<&[Strin
     Ok(HookVerdict::Allow)
 }
 
+/// The content of a worktree, and the file in its git directory that records the last content to pass `verify_cmd`.
+#[derive(Debug)]
+pub struct WorktreeContent {
+    tree_hash: String,
+    passed_record: PathBuf,
+}
+
+impl WorktreeContent {
+    /// Hashes the tracked and untracked files in `repo_path`, leaving out ignored ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] or [`Error::Io`] if git cannot hash the worktree.
+    pub fn read(repo_path: &Path) -> Result<Self> {
+        let git_dir = PathBuf::from(run_git(repo_path, &["rev-parse", "--absolute-git-dir"], None)?.trim());
+        Ok(Self {
+            tree_hash: worktree_tree_hash(repo_path, &git_dir)?,
+            passed_record: git_dir.join("egregore-hooks-passed-state"),
+        })
+    }
+
+    fn passed_already(&self) -> bool {
+        fs::read_to_string(&self.passed_record).is_ok_and(|passed| passed.trim() == self.tree_hash)
+    }
+
+    /// Records that this content passed `verify_cmd`, so [`run_stop`] skips the command until the worktree changes.
+    /// Read the content before running the command, so that an edit made during the run is checked again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if the record cannot be written.
+    pub fn record_pass(&self) -> Result<()> {
+        Ok(fs::write(&self.passed_record, &self.tree_hash)?)
+    }
+}
+
 /// Runs `verify_cmd` when the worktree changed against `origin/<default_branch>` since the last passing check.
 ///
 /// # Errors
@@ -79,10 +115,8 @@ pub fn run_stop(repo_path: &Path, verify_cmd: &[String], default_branch: &str) -
         return Ok(HookVerdict::Allow);
     }
 
-    let git_dir = PathBuf::from(run_git(repo_path, &["rev-parse", "--absolute-git-dir"], None)?.trim());
-    let state_record = git_dir.join("egregore-hooks-passed-state");
-    let current_state = worktree_tree_hash(repo_path, &git_dir)?;
-    if fs::read_to_string(&state_record).is_ok_and(|prev| prev.trim() == current_state) {
+    let content = WorktreeContent::read(repo_path)?;
+    if content.passed_already() {
         return Ok(HookVerdict::Allow);
     }
 
@@ -94,7 +128,7 @@ pub fn run_stop(repo_path: &Path, verify_cmd: &[String], default_branch: &str) -
         )));
     }
 
-    fs::write(state_record, current_state)?;
+    content.record_pass()?;
     Ok(HookVerdict::Allow)
 }
 
@@ -202,10 +236,39 @@ fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{OUTPUT_EDGE_CHARS, head_and_tail_chars};
+    use std::fs;
+    use std::process::Command;
+
+    use egregore_contracts::HookVerdict;
+
+    use super::{OUTPUT_EDGE_CHARS, WorktreeContent, head_and_tail_chars, run_stop};
 
     fn lines(text: &str) -> Vec<&str> {
         text.split('\n').collect()
+    }
+
+    #[test]
+    fn stop_skips_a_failing_command_only_while_the_worktree_holds_the_content_recorded_as_passed() {
+        // Setup
+        let repo = std::env::temp_dir().join(format!("egregore-recorded-pass-{}", std::process::id()));
+        fs::create_dir_all(&repo).expect("directory");
+        let init = Command::new("git").args(["init", "--quiet"]).current_dir(&repo).status().expect("git runs");
+        assert!(init.success());
+        fs::write(repo.join("work.txt"), "first").expect("work");
+        let stop = || run_stop(&repo, &["false".to_owned()], "main").expect("stop runs");
+
+        // Execute
+        let before_the_record = stop();
+        WorktreeContent::read(&repo).and_then(|content| content.record_pass()).expect("record");
+        let recorded = stop();
+        fs::write(repo.join("work.txt"), "second").expect("edit");
+        let after_an_edit = stop();
+        fs::remove_dir_all(&repo).expect("cleanup");
+
+        // Assert
+        assert!(matches!(before_the_record, HookVerdict::Refuse(_)), "{before_the_record:?}");
+        assert_eq!(recorded, HookVerdict::Allow);
+        assert!(matches!(after_an_edit, HookVerdict::Refuse(_)), "{after_an_edit:?}");
     }
 
     #[test]
