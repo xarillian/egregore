@@ -12,9 +12,8 @@ mod schema;
 
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use egregore_contracts::xdg::xdg_path;
 use egregore_contracts::{Error, Result};
 use rusqlite::Connection;
 
@@ -60,15 +59,6 @@ impl SwarmStore {
         let conn = Connection::open_in_memory().map_err(|err| db_err(&err))?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
-    }
-
-    /// Returns the default XDG path (`$XDG_DATA_HOME/egregore/egregore.db`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] if both `XDG_DATA_HOME` and `HOME` are unset.
-    pub fn default_path() -> Result<PathBuf> {
-        xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "the egregore database")
     }
 
     pub(crate) fn next_prefixed_id(&self, table: &str, prefix: &str) -> Result<String> {
@@ -319,10 +309,8 @@ mod tests {
         let cleared_brief = store.clear_briefing("delvetown", "permanent").expect("clear brief");
         let bad_brief_key = store.set_briefing("delvetown", "  ", "body", None, 5_200);
         let bad_brief_body = store.set_briefing("delvetown", "k", "   ", None, 5_200);
-        let default_db = SwarmStore::default_path().expect("default path");
 
         // Assert
-        assert_eq!(default_db.file_name().and_then(|n| n.to_str()), Some("egregore.db"));
         assert_eq!(muted_before_remove.len(), 1);
         assert_eq!(muted_before_remove[0].peer_id, "bot-9");
         assert!(bad_brief_key.is_err());

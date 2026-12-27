@@ -1,70 +1,4 @@
-//! Worktree spec file names, worktree path resolution, and alignment checks against issue descriptions.
-
-use std::path::{Path, PathBuf};
-
-use crate::ports::IssueId;
-
-const SPEC_FILE_EXTENSION: &str = ".md";
-const SPEC_FILE_SLUG_CHARS: usize = 60;
-
-/// Returns the path of `issue`'s managed worktree under `main_checkout`.
-#[must_use]
-pub fn issue_worktree(main_checkout: &Path, issue: &IssueId) -> PathBuf {
-    main_checkout.join(".agents").join("worktrees").join(issue.worktree_slug())
-}
-
-/// Names the file holding `issue`'s spec: `<date>-<issue key>-<slug of title>.md`, all lowercase, such as
-/// `2026-12-10-vcm-435-count-a-texts-characters.md`. `date` is `YYYY-MM-DD`.
-#[must_use]
-pub fn spec_file_name(date: &str, issue: &IssueId, title: &str) -> String {
-    let key = issue.worktree_slug();
-    match slug(title) {
-        slug if slug.is_empty() => format!("{date}-{key}{SPEC_FILE_EXTENSION}"),
-        slug => format!("{date}-{key}-{slug}{SPEC_FILE_EXTENSION}"),
-    }
-}
-
-/// Returns whether `file_name` is a spec file of `issue`, whatever date and title slug it was named with.
-#[must_use]
-pub fn is_spec_file_of(file_name: &str, issue: &IssueId) -> bool {
-    let Some(stem) = file_name.strip_suffix(SPEC_FILE_EXTENSION) else {
-        return false;
-    };
-    let after_date = stem.get(..10).filter(|date| is_iso_date(date)).and_then(|_| stem.get(10..)?.strip_prefix('-'));
-    after_date
-        .and_then(|rest| rest.strip_prefix(issue.worktree_slug().as_str()))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-}
-
-fn is_iso_date(text: &str) -> bool {
-    text.bytes()
-        .enumerate()
-        .all(|(index, byte)| if matches!(index, 4 | 7) { byte == b'-' } else { byte.is_ascii_digit() })
-}
-
-/// Lowercases `title` into hyphen-joined ASCII words, cut at a word boundary to keep file names short. An apostrophe
-/// joins its word, so "text's" becomes `texts`.
-fn slug(title: &str) -> String {
-    let words: Vec<String> = title
-        .replace(['\'', '\u{2019}'], "")
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    let mut slug = String::new();
-    for word in words {
-        let joined = if slug.is_empty() { word.len() } else { slug.len() + 1 + word.len() };
-        if joined > SPEC_FILE_SLUG_CHARS && !slug.is_empty() {
-            break;
-        }
-        if !slug.is_empty() {
-            slug.push('-');
-        }
-        slug.push_str(&word);
-    }
-    slug.truncate(SPEC_FILE_SLUG_CHARS);
-    slug
-}
+//! Alignment checks of a spec against its issue description.
 
 /// Marks where a legacy spec section starts inside a `<details>` block.
 const SPEC_START: &str = "<!-- egregore:spec -->";
@@ -193,67 +127,7 @@ fn extract_decided_items(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-
-    use super::{check_spec_alignment, is_spec_file_of, issue_worktree, spec_file_name};
-    use crate::ports::IssueId;
-
-    #[test]
-    fn issue_worktree_resolves_under_agents_worktrees_by_slug() {
-        // Setup
-        let main = Path::new("/repo");
-
-        // Execute
-        let github = issue_worktree(main, &IssueId::GitHub(42));
-        let linear = issue_worktree(main, &IssueId::Linear("ENG-7".to_owned()));
-
-        // Assert
-        assert_eq!(github, PathBuf::from("/repo/.agents/worktrees/issue-42"));
-        assert_eq!(linear, PathBuf::from("/repo/.agents/worktrees/eng-7"));
-    }
-
-    #[test]
-    fn a_spec_file_is_named_by_date_lowercased_issue_key_and_title_slug() {
-        // Setup
-        let linear = IssueId::Linear("VCM-435".to_owned());
-        let github = IssueId::GitHub(21);
-
-        // Execute
-        let linear_name = spec_file_name("2026-12-10", &linear, "Count a text's characters");
-        let github_name = spec_file_name("2026-12-10", &github, "Add: a flag!");
-        let fallback_name = spec_file_name("2026-12-10", &github, "???");
-
-        // Assert
-        assert_eq!(linear_name, "2026-12-10-vcm-435-count-a-texts-characters.md");
-        assert_eq!(github_name, "2026-12-10-issue-21-add-a-flag.md");
-        assert_eq!(fallback_name, "2026-12-10-issue-21.md");
-    }
-
-    #[test]
-    fn a_long_title_is_cut_at_a_word_boundary() {
-        // Setup
-        let title = "word ".repeat(30);
-
-        // Execute
-        let name = spec_file_name("2026-12-10", &IssueId::GitHub(1), &title);
-
-        // Assert
-        assert!(name.len() <= "2026-12-10-issue-1-.md".len() + 60, "{name}");
-        assert!(name.ends_with("-word.md"), "{name}");
-    }
-
-    #[test]
-    fn a_spec_file_belongs_to_the_issue_named_in_it_whatever_its_date_and_slug() {
-        // Setup
-        let issue = IssueId::GitHub(2);
-
-        // Execute / Assert
-        assert!(is_spec_file_of("2026-12-10-issue-2-add-a-flag.md", &issue));
-        assert!(is_spec_file_of("2026-11-01-issue-2.md", &issue));
-        assert!(!is_spec_file_of("2026-12-10-issue-21-add-a-flag.md", &issue), "issue 21 is another issue");
-        assert!(!is_spec_file_of("2026-12-10-issue-2-add-a-flag.txt", &issue));
-        assert!(!is_spec_file_of("notes-issue-2-add-a-flag.md", &issue));
-    }
+    use super::check_spec_alignment;
 
     #[test]
     fn check_spec_alignment_finds_missing_ac_ids_and_ignores_legacy_spec_blocks() {
@@ -314,45 +188,9 @@ AC88.
 mod properties {
     use proptest::prelude::*;
 
-    use super::{SPEC_FILE_SLUG_CHARS, check_spec_alignment, is_spec_file_of, spec_file_name};
-    use crate::ports::IssueId;
-
-    fn date() -> impl Strategy<Value = String> {
-        (2020_u16..2100, 1_u8..=12, 1_u8..=28).prop_map(|(year, month, day)| format!("{year}-{month:02}-{day:02}"))
-    }
+    use super::check_spec_alignment;
 
     proptest! {
-        #[test]
-        fn a_spec_file_belongs_to_its_own_issue_and_no_other(
-            date in date(),
-            number in any::<u64>(),
-            other in any::<u64>(),
-            title in any::<String>(),
-        ) {
-            // Setup
-            let issue = IssueId::GitHub(number);
-
-            // Execute
-            let name = spec_file_name(&date, &issue, &title);
-
-            // Assert
-            prop_assert!(is_spec_file_of(&name, &issue), "{name}");
-            prop_assert_eq!(is_spec_file_of(&name, &IssueId::GitHub(other)), number == other, "{}", name);
-        }
-
-        #[test]
-        fn any_title_makes_a_short_file_name_safe_in_a_path(title in any::<String>()) {
-            // Setup
-            let untitled = spec_file_name("2026-12-10", &IssueId::GitHub(1), "");
-
-            // Execute
-            let name = spec_file_name("2026-12-10", &IssueId::GitHub(1), &title);
-
-            // Assert
-            prop_assert!(name.len() <= untitled.len() + 1 + SPEC_FILE_SLUG_CHARS, "{name}");
-            prop_assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b)), "{name}");
-        }
-
         #[test]
         fn the_missing_criteria_are_exactly_those_the_spec_leaves_out(
             criteria in prop::collection::btree_map("AC[1-9][0-9]?[a-c]?", any::<bool>(), 0..8),

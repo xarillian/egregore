@@ -9,13 +9,12 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::{LabelNames, canonical_labels};
 use egregore_factory_rules::ports::CodeForge;
 
-/// Outcome of synchronizing labels and workflow stubs for a repository.
+/// Outcome of synchronizing labels for a repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
     pub created_labels: Vec<String>,
     pub updated_labels: Vec<String>,
     pub unchanged_labels: Vec<String>,
-    pub workflows_written: Vec<PathBuf>,
 }
 
 /// Creates or updates the canonical `egregore:*` and `p0`-`p3` labels a project tracked on `tracker` uses on `forge`.
