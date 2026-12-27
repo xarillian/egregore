@@ -314,6 +314,7 @@ impl ForgejoAdapter {
         Ok(combined
             .statuses
             .into_iter()
+            .flatten()
             .filter(|status| status.context_matches(context))
             .max_by_key(|status| crate::http::parse_rfc3339_epoch_secs(&status.created_at)))
     }

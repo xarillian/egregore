@@ -224,8 +224,9 @@ pub(super) struct ForgejoTimeline {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoCombinedStatus {
+    /// Null when the commit has no status.
     #[serde(default)]
-    pub(super) statuses: Vec<ForgejoCommitStatus>,
+    pub(super) statuses: Option<Vec<ForgejoCommitStatus>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

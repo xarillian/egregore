@@ -600,6 +600,27 @@ fn a_conversation_is_unresolved_until_one_of_its_comments_names_a_resolver() {
 }
 
 #[test]
+fn a_commit_without_statuses_has_no_triage_verdict() {
+    // Setup
+    use egregore_factory_rules::ports::CodeForge as _;
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let server =
+        MockHttpServer::with_handler(|_| MockResponse::json(200, r#"{"state":"","statuses":null}"#)).expect("server");
+    let forge = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    );
+
+    // Execute
+    let status = forge.commit_status("abc", "Review triage").expect("status");
+
+    // Assert
+    assert_eq!(status, None);
+}
+
+#[test]
 fn a_review_with_a_full_page_of_comments_is_read_once() {
     // Setup
     use egregore_factory_rules::ports::{CodeForge as _, WatchedTargets};
