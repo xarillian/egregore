@@ -600,6 +600,35 @@ fn a_conversation_is_unresolved_until_one_of_its_comments_names_a_resolver() {
 }
 
 #[test]
+fn a_closed_dependency_blocks_an_issue_in_the_graph_but_is_not_an_open_blocker() {
+    // Setup
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let server = MockHttpServer::with_handler(|req| match req.path.as_str() {
+        "/api/v1/repos/acme/app/issues/7/dependencies?limit=50" => MockResponse::json(
+            200,
+            r#"[{"number":5,"title":"Five","state":"closed","created_at":"2026-12-13T00:00:00Z"},
+                {"number":6,"title":"Six","state":"open","created_at":"2026-12-13T00:00:00Z"}]"#,
+        ),
+        _ => MockResponse::json(404, "{}"),
+    })
+    .expect("server");
+    let forge = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    );
+
+    // Execute
+    let open = forge.open_blockers(7).expect("open blockers");
+    let all = forge.blocked_by(7).expect("blockers");
+
+    // Assert
+    assert_eq!(open, ["#6"]);
+    assert_eq!(all, ["#5", "#6"]);
+}
+
+#[test]
 fn a_commit_without_statuses_has_no_triage_verdict() {
     // Setup
     use egregore_factory_rules::ports::CodeForge as _;
