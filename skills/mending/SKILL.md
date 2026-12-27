@@ -33,4 +33,4 @@ egregore snag --kind <repair|improvement> --model "<active-model-id>" --hypothes
 
 The report becomes an issue, so write it by `issue-authoring`. The summary states what you observed, such as the command, its output, or the stale line. The hypothesis is your inference and stays labelled as one.
 
-The repository you run it from decides where the issue goes, through the `[snags]` table in its `.agents/egregore.toml`. A repository without that file keeps the snag on this machine. Pass `--project <path>` when the snag belongs to a checkout other than the current directory.
+The repository you run it from decides where the issue goes, through the `[snags]` table in its `.agents/egregore.toml`. A repository without that file keeps the snag on this machine. Pass `--repo-path <path>` when the snag belongs to a checkout other than the current directory.
