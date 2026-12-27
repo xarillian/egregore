@@ -153,11 +153,20 @@ pub(super) struct ForgejoReviewComment {
     pub(super) path: Option<String>,
     #[serde(default)]
     pub(super) position: Option<i64>,
+    /// Line on the old side of the diff, for a comment on a removed line.
+    #[serde(default)]
+    pub(super) original_position: Option<i64>,
     #[serde(default)]
     pub(super) resolver: Option<ForgejoUser>,
 }
 
 impl ForgejoReviewComment {
+    /// Returns whether both comments sit on the same line, given that they belong to the same review. Forgejo groups a
+    /// review's comments into conversations by line.
+    pub(super) fn shares_conversation_with(&self, other: &Self) -> bool {
+        self.path == other.path && self.position == other.position && self.original_position == other.original_position
+    }
+
     pub(super) fn into_comment(
         self,
         target: CommentTarget,

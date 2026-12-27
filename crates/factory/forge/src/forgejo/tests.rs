@@ -62,6 +62,7 @@ fn a_review_comment_carries_its_file_and_line_and_points_at_the_pull_request() {
         user: Some(super::types::ForgejoUser { login: "maintainer".to_owned() }),
         path: Some("src/lib.rs".to_owned()),
         position: Some(12),
+        original_position: None,
         resolver: None,
     };
 
@@ -308,7 +309,20 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
                 "labels": [{"id": 2, "name": "egregore:done"}]
             }]"#,
         ),
-        ("GET", p) if p.starts_with("/api/v1/repos/acme/app/pulls/7/reviews") => MockResponse::json(
+        ("GET", "/api/v1/repos/acme/app/pulls/7/reviews/101/comments") => MockResponse::json(
+            200,
+            r#"[{
+                "id": 201,
+                "body": "Inline note",
+                "created_at": "2026-12-13T02:00:00Z",
+                "user": {"login": "maintainer"},
+                "path": "src/lib.rs",
+                "position": 5,
+                "resolver": null
+            }]"#,
+        ),
+        ("GET", "/api/v1/repos/acme/app/pulls/7/reviews/102/comments") => MockResponse::json(200, "[]"),
+        ("GET", p) if p.starts_with("/api/v1/repos/acme/app/pulls/7/reviews?") => MockResponse::json(
             200,
             r#"[
                 {
@@ -330,18 +344,6 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
                     "submitted_at": "2026-12-13T02:00:00Z"
                 }
             ]"#,
-        ),
-        ("GET", p) if p.starts_with("/api/v1/repos/acme/app/pulls/7/comments") => MockResponse::json(
-            200,
-            r#"[{
-                "id": 201,
-                "body": "Inline note",
-                "created_at": "2026-12-13T02:00:00Z",
-                "user": {"login": "maintainer"},
-                "path": "src/lib.rs",
-                "position": 5,
-                "resolver": null
-            }]"#,
         ),
         ("GET", p) if p.starts_with("/api/v1/repos/acme/app/issues/7/comments") => MockResponse::json(
             200,
@@ -533,4 +535,98 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert_eq!(secrets, Some(vec!["TOKEN_A".to_owned()]));
     assert!(auto_merge_err.is_err());
     assert_eq!(labels[0].color, "00ff00");
+}
+
+/// Serves one open pull request that passed review triage, with one review holding `review_comments`.
+fn forge_with_review_comments(
+    review_comments: &'static str,
+) -> (egregore_test_support::http::MockHttpServer, ForgejoAdapter) {
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let server = MockHttpServer::with_handler(move |req| {
+        let body = match req.path.as_str() {
+            "/api/v1/repos/acme/app/pulls?state=open&limit=50&page=1" => {
+                r#"[{"number":7,"title":"Seven","state":"open","head":{"ref":"feat/x","sha":"abc"},"base":{"ref":"main","sha":"tip"}}]"#
+            }
+            "/api/v1/repos/acme/app/commits/abc/status" => {
+                r#"{"statuses":[{"id":1,"status":"success","context":"Review triage","created_at":"2026-12-13T01:00:00Z"}]}"#
+            }
+            "/api/v1/repos/acme/app/pulls/7/reviews?limit=50&page=1" => r#"[{"id":1,"state":"COMMENT"}]"#,
+            "/api/v1/repos/acme/app/pulls/7/reviews/1/comments" => review_comments,
+            _ => return MockResponse::json(404, "{}"),
+        };
+        MockResponse::json(200, body)
+    })
+    .expect("server");
+    let adapter = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    );
+    (server, adapter)
+}
+
+#[test]
+fn a_conversation_is_unresolved_until_one_of_its_comments_names_a_resolver() {
+    // Setup
+    use egregore_factory_rules::ports::CodeForge as _;
+
+    let resolved = r#"{"id":1,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":5,"original_position":0,"resolver":{"login":"dev"}}"#;
+    let reply = r#"{"id":2,"created_at":"2026-12-13T03:00:00Z","path":"a.rs","position":5,"original_position":0,"resolver":null}"#;
+    let other_file = r#"{"id":3,"created_at":"2026-12-13T03:00:00Z","path":"b.rs","position":5,"original_position":0,"resolver":null}"#;
+    let other_line = r#"{"id":4,"created_at":"2026-12-13T03:00:00Z","path":"a.rs","position":6,"original_position":0,"resolver":null}"#;
+    let removed_line = r#"{"id":5,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":0,"original_position":5,"resolver":{"login":"dev"}}"#;
+    let other_removed_line = r#"{"id":6,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":0,"original_position":6,"resolver":null}"#;
+    let cases = [
+        (vec![], false),
+        (vec![reply], true),
+        (vec![resolved], false),
+        (vec![resolved, reply], false),
+        (vec![resolved, other_file], true),
+        (vec![resolved, other_line], true),
+        (vec![removed_line, other_removed_line], true),
+    ];
+
+    for (comments, expected) in cases {
+        let review_comments: &'static str = format!("[{}]", comments.join(",")).leak();
+        let (_server, forge) = forge_with_review_comments(review_comments);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        assert_eq!(open[0].unresolved_threads, expected, "{review_comments}");
+    }
+}
+
+#[test]
+fn a_review_with_a_full_page_of_comments_is_read_once() {
+    // Setup
+    use egregore_factory_rules::ports::{CodeForge as _, WatchedTargets};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let comment = r#"{"id":1,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},"path":"a.rs","position":5}"#;
+    let full_page = format!("[{}]", vec![comment; super::PAGE_SIZE].join(","));
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1" => MockResponse::json(200, "[]"),
+        "/api/v1/repos/acme/app/pulls/7/reviews?limit=50&page=1" => {
+            MockResponse::json(200, r#"[{"id":1,"state":"COMMENT"}]"#)
+        }
+        "/api/v1/repos/acme/app/pulls/7/reviews/1/comments" => MockResponse::json(200, full_page.clone()),
+        "/api/v1/repos/acme/app/collaborators/dev/permission" => MockResponse::json(200, r#"{"permission":"write"}"#),
+        _ => MockResponse::json(404, "{}"),
+    })
+    .expect("server");
+    let forge = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    );
+
+    // Execute
+    let comments =
+        forge.list_comments_since(0, &WatchedTargets { pull_requests: vec![7], issues: vec![] }).expect("comments");
+
+    // Assert
+    assert_eq!(comments.len(), super::PAGE_SIZE);
 }

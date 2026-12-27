@@ -478,9 +478,7 @@ impl ForgejoAdapter {
 
     /// Returns whether the maintainer approved `head_sha` on pull request `number`, with the review still standing.
     fn maintainer_approved(&self, number: u64, head_sha: &str) -> Result<bool> {
-        let reviews: Vec<ForgejoReview> =
-            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
-        Ok(reviews.into_iter().any(|review| {
+        Ok(self.reviews(number)?.into_iter().any(|review| {
             review.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(&self.maintainer))
                 && review.state.eq_ignore_ascii_case("APPROVED")
                 && review.dismissed != Some(true)
@@ -490,26 +488,35 @@ impl ForgejoAdapter {
     }
 
     fn has_unresolved_threads(&self, number: u64) -> Result<bool> {
-        let path = format!("{}/pulls/{number}/comments", self.encoded_repo());
-        let comments: Vec<ForgejoReviewComment> = self.rest_pages(&path)?;
-        Ok(comments.iter().any(|comment| comment.resolver.is_none()))
+        for review in self.reviews(number)? {
+            if has_unresolved_conversation(&self.review_comments(number, review.id)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn reviews(&self, number: u64) -> Result<Vec<ForgejoReview>> {
+        self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))
+    }
+
+    /// Returns every inline comment of one review. Forgejo does not page this list, and has no list of a pull request's
+    /// inline comments across reviews.
+    fn review_comments(&self, number: u64, review_id: u64) -> Result<Vec<ForgejoReviewComment>> {
+        self.rest_get(&format!("{}/pulls/{number}/reviews/{review_id}/comments", self.encoded_repo()))
     }
 
     fn pull_request_comments(&self, since: u64, number: u64) -> Result<Vec<(String, ForgejoCommentRow)>> {
         let mut comments = self.issue_thread_comments(since, CommentTarget::PullRequest(number))?;
         let web_page = self.web_page("pulls", number);
-        let inline: Vec<ForgejoReviewComment> =
-            self.rest_pages(&format!("{}/pulls/{number}/comments", self.encoded_repo()))?;
-        for comment in inline {
-            if comment_epoch(&comment.created_at) < since {
-                continue;
+        for review in self.reviews(number)? {
+            for comment in self.review_comments(number, review.id)? {
+                if comment_epoch(&comment.created_at) < since {
+                    continue;
+                }
+                let view = comment.into_comment(CommentTarget::PullRequest(number), &web_page)?;
+                comments.push((view.author, view.comment));
             }
-            let view = comment.into_comment(CommentTarget::PullRequest(number), &web_page)?;
-            comments.push((view.author, view.comment));
-        }
-        let reviews: Vec<ForgejoReview> =
-            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
-        for review in reviews {
             let Some(body) = review.body.as_deref().map(str::trim).filter(|body| !body.is_empty()) else {
                 continue;
             };
@@ -591,6 +598,14 @@ fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
 
 fn bypassers(protection: &ForgejoBranchProtection) -> Vec<Bypasser> {
     if protection.apply_to_admins == Some(true) { Vec::new() } else { vec![Bypasser::RepositoryAdmin] }
+}
+
+/// Returns whether a conversation in one review's `comments` is unresolved. Forgejo records the resolver on only one
+/// comment of a conversation, so a reply without one can still belong to a resolved conversation.
+fn has_unresolved_conversation(comments: &[ForgejoReviewComment]) -> bool {
+    comments.iter().any(|comment| {
+        !comments.iter().any(|other| other.resolver.is_some() && other.shares_conversation_with(comment))
+    })
 }
 
 fn comment_epoch(created_at: &str) -> u64 {
