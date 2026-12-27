@@ -11,7 +11,7 @@
 # Engineering
 - Do not add `unwrap`, `expect`, `panic!`, `todo`, `unimplemented`, `unreachable`, or `std::process::exit` in non-test code. Return `Result` or `ExitCode` instead.
 - Do not take `bool` parameters in functions (`max-fn-params-bools = 0`, `fn_params_excessive_bools = "deny"`) or hold more than one `bool` field in a struct (`max-struct-bools = 1`, `struct_excessive_bools = "deny"`). Use a two-variant enum instead.
-- Do not add `#[allow(...)]` attributes or weaken workspace lints in `Cargo.toml` or `clippy.toml`. The one exception is `dead_code` on a `tests/support` module, because each test binary compiles the whole module and uses only part of it.
+- Do not add `#[allow(...)]` attributes or weaken workspace lints in `Cargo.toml` or `clippy.toml`.
 - Keep functions small, single-purpose, and free of duplicated logic.
 - Default to private fields and narrow visibility (`pub(crate)` when internal sharing suffices).
 - Do not edit files listed in `.agents/guardrails` without maintainer authorization. Ask for it with `egregore divine approval --file <path> <new file> <reason>`, one `--file` per file.
@@ -58,7 +58,8 @@
 - Do not write unit tests for trivial behavior, compiler-enforced invariants, or private implementation details.
 - If a unit test would break during a behavior-preserving refactor, it is testing the wrong thing.
 - Test names should be descriptive, even if this adds verbosity. A test name should describe exactly what is being tested.
-- Tests should stand on their own. Share a fixture only when several test binaries or crates need it: in `tests/support` within one crate, or in `crates/foundation/test-support` across crates.
+- Tests should stand on their own. Share a fixture only when several test files or crates need it: in `tests/suite/support` within one crate, or in `crates/foundation/test-support` across crates.
+- An integration test file in `crates/egregore` or `crates/integration` goes in `tests/suite/`, with a `mod` line in `main.rs`. The compiler ignores a file without one.
 - When a rule must hold for every input to a function, add a property test with `proptest`. For example, a parser must accept everything its writer produces, and a ranking must not depend on input order.
 - Unit tests take the "Setup / Execute / Assert" form. Update any test you encounter that does not.
 - If a test is flaky and it is not related to your work, it is still your responsibility to fix it as the one who noticed.
