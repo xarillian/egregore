@@ -25,6 +25,22 @@ pub struct LearnedWeights {
     pub rationale: String,
 }
 
+/// A thread the operator engaged with, and when others wrote in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttendedThread {
+    pub summary: ThreadSummary,
+    /// Epoch seconds of each message that someone other than the operator wrote.
+    pub others_wrote_at: Vec<u64>,
+}
+
+impl AttendedThread {
+    /// Returns how long the newest post or message by someone else had waited at `at`.
+    fn waited_secs(&self, at: u64) -> u64 {
+        let written = self.others_wrote_at.iter().copied().filter(|written| *written <= at);
+        at.saturating_sub(written.fold(self.summary.created_at, u64::max))
+    }
+}
+
 /// Derives new weights from recent `events` and the `threads` they happened on. Returns `None` when there is too little
 /// to learn from or nothing would change.
 ///
@@ -34,13 +50,13 @@ pub struct LearnedWeights {
 pub fn learn_weights(
     current: &RankWeights,
     events: &[EngagementEvent],
-    threads: &BTreeMap<ThreadId, ThreadSummary>,
+    threads: &BTreeMap<ThreadId, AttendedThread>,
 ) -> Result<Option<LearnedWeights>> {
     current.validate()?;
     let telling: Vec<Engagement<'_>> = events
         .iter()
         .filter(|event| is_telling(event))
-        .map(|event| Engagement { event, thread: event.thread_id.as_ref().and_then(|id| threads.get(id)) })
+        .map(|event| Engagement { event, attended: event.thread_id.as_ref().and_then(|id| threads.get(id)) })
         .collect();
     if telling.len() < MIN_TELLING_EVENTS {
         return Ok(None);
@@ -63,10 +79,14 @@ pub fn learn_weights(
 #[derive(Debug, Clone, Copy)]
 struct Engagement<'a> {
     event: &'a EngagementEvent,
-    thread: Option<&'a ThreadSummary>,
+    attended: Option<&'a AttendedThread>,
 }
 
-impl Engagement<'_> {
+impl<'a> Engagement<'a> {
+    fn thread(&self) -> Option<&'a ThreadSummary> {
+        self.attended.map(|attended| &attended.summary)
+    }
+
     /// How much this engagement says the operator cared, below zero when they turned away.
     fn score(&self) -> f64 {
         match self.event.kind {
@@ -123,7 +143,7 @@ fn learn_urgency(draft: &mut Draft, telling: &[Engagement<'_>]) {
 fn urgency_factor(telling: &[Engagement<'_>], urgency: Urgency) -> Option<f64> {
     let reactions: Vec<f64> = telling
         .iter()
-        .filter(|e| e.event.kind != EngagementKind::DwellSample && e.thread.is_some_and(|t| t.urgency == urgency))
+        .filter(|e| e.event.kind != EngagementKind::DwellSample && e.thread().is_some_and(|t| t.urgency == urgency))
         .map(Engagement::score)
         .collect();
     if reactions.len() < 2 {
@@ -142,12 +162,12 @@ fn urgency_factor(telling: &[Engagement<'_>], urgency: Urgency) -> Option<f64> {
 /// Leans harder on boards and authors when the operator clearly prefers some over others.
 fn learn_favourites(draft: &mut Draft, telling: &[Engagement<'_>]) {
     let has_favourite_board = has_favourites(telling, |e| {
-        e.event.board_id.as_ref().or_else(|| e.thread.map(|t| &t.board_id)).map(|board| board.as_str().to_owned())
+        e.event.board_id.as_ref().or_else(|| e.thread().map(|t| &t.board_id)).map(|board| board.as_str().to_owned())
     });
     if has_favourite_board {
         draft.scale("board_affinity", |w| &mut w.board_affinity, GROW, &(0.5..=12.0), SMALLEST_CHANGE);
     }
-    if has_favourites(telling, |e| e.thread.map(|t| t.author_id.clone())) {
+    if has_favourites(telling, |e| e.thread().map(|t| t.author_id.clone())) {
         draft.scale("author_affinity", |w| &mut w.author_affinity, GROW, &(0.5..=12.0), SMALLEST_CHANGE);
     }
 }
@@ -204,7 +224,7 @@ fn median_answer_delay_secs(telling: &[Engagement<'_>]) -> Option<u64> {
     let mut delays: Vec<u64> = telling
         .iter()
         .filter(|e| matches!(e.event.kind, EngagementKind::ThreadOpened | EngagementKind::ReplySent))
-        .filter_map(|e| Some(e.event.created_at.saturating_sub(e.thread?.last_activity_at)))
+        .filter_map(|e| Some(e.attended?.waited_secs(e.event.created_at)))
         .collect();
     if delays.len() < 3 {
         return None;
@@ -248,11 +268,11 @@ mod tests {
         AuthorRole, EngagementEvent, EngagementKind, RankWeights, ThreadStatus, ThreadSummary, Urgency,
     };
 
-    use super::learn_weights;
+    use super::{AttendedThread, learn_weights};
 
     const POSTED: u64 = 1_000;
 
-    fn thread(id: &str, author: &str, urgency: Urgency) -> (ThreadId, ThreadSummary) {
+    fn thread(id: &str, author: &str, urgency: Urgency) -> (ThreadId, AttendedThread) {
         let id = ThreadId::parse(id).expect("id");
         let summary = ThreadSummary {
             id: id.clone(),
@@ -271,7 +291,7 @@ mod tests {
             last_activity_at: POSTED,
             tags: Vec::new(),
         };
-        (id, summary)
+        (id, AttendedThread { summary, others_wrote_at: Vec::new() })
     }
 
     /// Engagements on `thread`, each `delay` seconds after it was posted.
@@ -293,7 +313,7 @@ mod tests {
     fn changes(
         current: &RankWeights,
         events: &[EngagementEvent],
-        threads: &BTreeMap<ThreadId, ThreadSummary>,
+        threads: &BTreeMap<ThreadId, AttendedThread>,
     ) -> Option<String> {
         learn_weights(current, events, threads).expect("learn").map(|learned| learned.rationale)
     }
@@ -516,6 +536,25 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_as_late_as_the_newest_message_it_answers() {
+        // Setup
+        let (id, mut attended) = thread("t", "alice", Urgency::Normal);
+        attended.others_wrote_at = vec![POSTED + 30_000, POSTED + 90_000];
+        attended.summary.last_activity_at = POSTED + 90_000;
+        let threads = BTreeMap::from([(id, attended)]);
+        let answers =
+            |delay| changes(&RankWeights::default(), &engage("t", delay, &[EngagementKind::ReplySent; 5]), &threads);
+
+        // Execute
+        let soon = answers(30_060).expect("a proposal");
+        let late = answers(50_000).expect("a proposal");
+
+        // Assert
+        assert!(soon.contains("recency_half_life_secs 21600.00->19440.00"), "{soon}");
+        assert!(late.contains("recency_half_life_secs 21600.00->23760.00"), "{late}");
+    }
+
+    #[test]
     fn the_usual_answer_delay_is_the_middle_one() {
         // Setup
         let threads = BTreeMap::from([thread("t", "alice", Urgency::Normal)]);
@@ -542,7 +581,7 @@ mod properties {
 
     const POSTED: u64 = 1_000_000;
 
-    fn thread(id: &str, urgency: Urgency) -> (ThreadId, ThreadSummary) {
+    fn thread(id: &str, urgency: Urgency) -> (ThreadId, AttendedThread) {
         let id = ThreadId::parse(id).expect("thread ID");
         let summary = ThreadSummary {
             id: id.clone(),
@@ -561,10 +600,10 @@ mod properties {
             unresolved_attachments: 0,
             tags: Vec::new(),
         };
-        (id, summary)
+        (id, AttendedThread { summary, others_wrote_at: Vec::new() })
     }
 
-    fn threads() -> BTreeMap<ThreadId, ThreadSummary> {
+    fn threads() -> BTreeMap<ThreadId, AttendedThread> {
         BTreeMap::from([thread("urgent", Urgency::Urgent), thread("normal", Urgency::Normal)])
     }
 

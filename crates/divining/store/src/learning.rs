@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use egregore_contracts::error::Result;
-use egregore_contracts::ids::{Cursor, Seq};
-use egregore_divining_domain::WeightProposal;
-use egregore_divining_rank::learn_weights;
+use egregore_contracts::ids::{Cursor, Seq, ThreadId};
+use egregore_divining_domain::{AuthorRole, WeightProposal};
+use egregore_divining_rank::{AttendedThread, learn_weights};
 
 use crate::attention::ATTENTION_RETENTION_SECS;
 use crate::{DbResult, DiviningStore, to_u64};
@@ -40,7 +40,8 @@ impl DiviningStore {
             if !threads.contains_key(id)
                 && let Some(summary) = self.get_thread_summary(id)?
             {
-                threads.insert(id.clone(), summary);
+                let others_wrote_at = self.others_wrote_at(id)?;
+                threads.insert(id.clone(), AttendedThread { summary, others_wrote_at });
             }
         }
 
@@ -48,6 +49,18 @@ impl DiviningStore {
             return Ok(None);
         };
         self.propose_weights(PROPOSER, &learned.weights, &learned.rationale, latest, now_epoch_secs).map(Some)
+    }
+
+    /// Returns when anyone but the operator wrote a message in thread `id`.
+    fn others_wrote_at(&self, id: &ThreadId) -> Result<Vec<u64>> {
+        let mut stmt =
+            self.conn.prepare("SELECT created_at FROM messages WHERE thread_id = ?1 AND author_role <> ?2").db()?;
+        let written = stmt
+            .query_map([id.as_str(), AuthorRole::Operator.as_str()], |r| r.get::<_, i64>(0))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        written.into_iter().map(|at| to_u64(at, "created_at")).collect()
     }
 
     /// Returns the newest attention event that any proposal already took into account.

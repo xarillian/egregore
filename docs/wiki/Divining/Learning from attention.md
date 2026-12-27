@@ -29,6 +29,8 @@ One pass reads the newest 2,000 events from the last 30 days. Skips and dwell sa
 | Usually answers within 30 minutes | `recency_weight` up and `recency_half_life_secs` down |
 | Usually answers after 4 hours | `recency_half_life_secs` up |
 
+An answer's delay runs from the newest post or message by someone other than the operator that came before the answer.
+
 An event scores a board, an author, or an urgency as follows. The operator welcomes a thread when an event on it scores above zero.
 
 | Event | Score |
