@@ -68,13 +68,32 @@ jobs:
           path: egregore
           persist-credentials: false
 
+      - name: Name the prebuilt Egregore binary
+        id: prebuilt
+        run: echo "key=egregore-binary-$ImageOS-$(git -C egregore rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # `egregore-binary.yml` saves this for each push to main. Other repositories cannot read it, so they compile.
+      - name: Restore the prebuilt Egregore binary
+        id: binary
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: egregore/target/debug/egregore
+          key: ${{ steps.prebuilt.outputs.key }}
+
       - name: Cache Egregore build
+        if: steps.binary.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: egregore
+          shared-key: egregore-binary
 
       - name: Install Cap'n Proto
+        if: steps.binary.outputs.cache-hit != 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
+      - name: Build Egregore
+        if: steps.binary.outputs.cache-hit != 'true'
+        run: cargo build --manifest-path egregore/Cargo.toml --package egregore --locked
 
       - name: Run review triage
         env:
@@ -99,4 +118,4 @@ jobs:
           if [ -n "$HEAD_SHA" ]; then
             args+=(--head-sha "$HEAD_SHA")
           fi
-          cargo run --manifest-path egregore/Cargo.toml --package egregore --locked -- "${args[@]}"
+          egregore/target/debug/egregore "${args[@]}"
