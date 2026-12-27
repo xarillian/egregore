@@ -195,6 +195,19 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
     }
 
     #[test]
+    fn an_issues_type_is_the_first_label_that_names_one() {
+        // Setup
+        let labels = ["p1", "bug", "Feature"].map(str::to_owned);
+
+        // Execute
+        let issue_type = IssueType::from_labels(&labels);
+        let untyped = IssueType::from_labels(&labels[..1]);
+
+        // Assert
+        assert_eq!((issue_type, untyped), (Some(IssueType::Bug), None));
+    }
+
+    #[test]
     fn ready_issue_with_no_open_entries_passes() {
         let issue = snapshot(Some(READY_BODY), IssueReadinessState::ReadyForTriage, Some(IssueType::Enhancement));
         assert!(check_issue(&issue).is_empty());

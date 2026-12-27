@@ -318,7 +318,7 @@ mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
-    use super::{GraphDir, GraphViewState, move_focus, render_graph, scroll_to};
+    use super::{COL_STRIDE, GraphDir, GraphViewState, ROW_STRIDE, move_focus, render_graph, scroll_to};
 
     fn sample_snapshot() -> GraphSnapshot {
         GraphSnapshot {
@@ -430,6 +430,35 @@ mod tests {
         assert!(text.contains("loose"), "expected loose shelf:\n{text}");
         assert!(text.contains("bottleneck (3)"), "expected bottleneck in footer:\n{text}");
         assert!(text.contains("https://example.com/1"), "expected URL in footer:\n{text}");
+    }
+
+    /// Returns the cell where `needle` starts in `buf`.
+    fn position_of(buf: &Buffer, needle: &str) -> Option<(usize, usize)> {
+        buffer_text(buf).lines().enumerate().find_map(|(y, line)| {
+            let (before, _) = line.split_once(needle)?;
+            Some((before.chars().count(), y))
+        })
+    }
+
+    #[test]
+    fn a_blocked_issue_is_drawn_one_column_right_and_a_loose_one_below_the_last_graph_row() {
+        // Setup
+        let mut snap = sample_snapshot();
+        snap.nodes[1].row = 2;
+        let area = Rect::new(0, 0, 90, 60);
+        let mut buf = Buffer::empty(area);
+
+        // Execute
+        let graphs = std::slice::from_ref(&snap);
+        let state = GraphViewState { graphs, project_idx: 0, selected: 0, scroll_x: 0, scroll_y: 0, mode: Mode::Night };
+        render_graph(area, state, &mut buf);
+
+        // Assert
+        let (root_x, root_y) = position_of(&buf, "app#1 ").expect("root");
+        let blocked = position_of(&buf, "app#2 ").expect("blocked issue");
+        let loose = position_of(&buf, "app#9 ").expect("loose issue");
+        assert_eq!(blocked, (root_x + COL_STRIDE, root_y + 2 * ROW_STRIDE));
+        assert_eq!(loose, (root_x, root_y + 3 * ROW_STRIDE + 1));
     }
 
     #[test]

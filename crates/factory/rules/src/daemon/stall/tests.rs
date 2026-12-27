@@ -566,6 +566,20 @@ fn the_report_names_the_stall_its_session_the_nudge_the_branch_and_the_pull_requ
 }
 
 #[test]
+fn an_issue_left_claimed_by_a_stopped_agent_is_released_unless_another_agent_works_on_it() {
+    // Setup
+    let mut scene = Scene::agent("implement", (ISSUE_LABEL, "#21"), "working").quiet_for(1);
+    scene.ledger.stalled_claims =
+        BTreeMap::from([((repo(), IssueId::GitHub(21)), 1), ((repo(), IssueId::GitHub(22)), 2)]);
+
+    // Execute
+    let intents = scene.intents();
+
+    // Assert
+    assert_eq!(intents, [Intent::release_stalled_issue(repo(), IssueId::GitHub(22), 2)]);
+}
+
+#[test]
 fn a_stopped_repair_agent_releases_no_issue() {
     // Setup
     let scene = Scene::repair_agent("idle").nudged("red CI at sha-47", 40);

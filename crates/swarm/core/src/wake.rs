@@ -1011,11 +1011,45 @@ mod tests {
         LedgerCheckHint, MailboxItem, MailboxPriority, MailboxStatus, ManualWakeRequest, PeerRole, SlotAvailability,
         TriggerKind, WakeBatchRecord, WakeDecision, WakeEvaluator,
     };
+    use super::{ArchonRecord, utc_day};
     use crate::pacing::{PacingRecord, PairwisePacer};
     use crate::persistent::{
         AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, NetworkPolicy, SandboxProfile, ScheduleSpec,
         SlotMode, SwarmGrants, WakePolicy,
     };
+
+    #[test]
+    fn yesterdays_refused_wakes_do_not_count_today() {
+        // Setup
+        let refused_at = 1_798_340_300;
+        let record = ArchonRecord {
+            name: "delvetown".to_owned(),
+            lifecycle: AgentLifecycle::OnDemand,
+            state: ArchonState::Sleeping,
+            terminal_address: None,
+            active_session_id: None,
+            session_harness: None,
+            session_model: None,
+            last_context_tokens: 0,
+            handoff_note: None,
+            handoff_session_id: None,
+            last_wake_at: None,
+            last_turn_ended_at: None,
+            idle_until: None,
+            consecutive_failures: 0,
+            refused_wakes: 3,
+            refused_day_utc: Some(utc_day(refused_at)),
+            updated_at: refused_at,
+        };
+
+        // Execute
+        let that_day = record.refused_wakes_on(refused_at + 60);
+        let next_day = record.refused_wakes_on(refused_at + 86_400);
+
+        // Assert
+        assert_eq!((that_day, next_day), (3, 0));
+        assert_eq!(record.refused_day_utc.as_deref(), Some("2026-12-27"));
+    }
 
     fn test_spec() -> ArchonSpec {
         ArchonSpec {
