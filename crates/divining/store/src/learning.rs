@@ -77,7 +77,7 @@ impl DiviningStore {
 mod tests {
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_domain::{
-        AuthorRole, EngagementKind, NewEngagementEvent, NewThread, ProposalStatus, Urgency,
+        AuthorRole, EngagementKind, NewEngagementEvent, NewReply, NewThread, ProposalStatus, Urgency,
     };
 
     use crate::DiviningStore;
@@ -107,13 +107,17 @@ mod tests {
     }
 
     fn reply_times(store: &DiviningStore, thread: &ThreadId, times: usize) {
+        reply_times_at(store, thread, times, 1_100);
+    }
+
+    fn reply_times_at(store: &DiviningStore, thread: &ThreadId, times: usize, at: u64) {
         let reply = NewEngagementEvent {
             kind: EngagementKind::ReplySent,
             thread_id: Some(thread.clone()),
             board_id: None,
             dwell_ms: 0,
             metadata_json: "{}".to_owned(),
-            created_at: 1_100,
+            created_at: at,
         };
         store.record_engagement(&vec![reply; times]).expect("record");
     }
@@ -133,6 +137,37 @@ mod tests {
         assert_eq!((proposal.proposer_id.as_str(), proposal.status), ("divining", ProposalStatus::Pending));
         assert_eq!(proposal.based_on_seq.value(), 5);
         assert_eq!(store.active_weights().expect("weights"), before);
+    }
+
+    #[test]
+    fn an_answer_is_timed_from_the_last_message_the_operator_did_not_write() {
+        // Setup
+        let answered_at = 20_000;
+        let half_life_after = |message_by: AuthorRole| {
+            let (store, thread) = board_with_an_urgent_thread();
+            let message = NewReply {
+                id: None,
+                thread_id: thread.clone(),
+                parent_message_id: None,
+                author_id: "writer".to_owned(),
+                author_role: message_by,
+                body: "Any news?".to_owned(),
+                created_at: answered_at - 60,
+            };
+            store.add_reply(&message).expect("reply");
+            reply_times_at(&store, &thread, 5, answered_at);
+            store.learn_from_attention(answered_at).expect("learn").expect("a proposal").weights.recency_half_life_secs
+        };
+        let (store, _) = board_with_an_urgent_thread();
+        let before = store.active_weights().expect("weights").weights.recency_half_life_secs;
+
+        // Execute
+        let to_a_servitor = half_life_after(AuthorRole::Servitor);
+        let after_the_operators_own = half_life_after(AuthorRole::Operator);
+
+        // Assert
+        assert!(to_a_servitor < before, "{to_a_servitor}");
+        assert!(after_the_operators_own > before, "{after_the_operators_own}");
     }
 
     #[test]

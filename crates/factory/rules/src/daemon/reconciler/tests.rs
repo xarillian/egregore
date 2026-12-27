@@ -813,6 +813,47 @@ fn launches(intents: &[Intent]) -> Vec<&LaunchIntent> {
 }
 
 #[test]
+fn dispatch_claims_an_issue_again_only_when_its_live_agent_launched_without_a_claim() {
+    // Setup
+    let green = repo("acme/green");
+    let snapshot = WorldSnapshot {
+        projects: vec![plain_project(
+            &green,
+            vec![issue_at(&green, 5, Stage::Ready), issue_at(&green, 6, Stage::Ready)],
+        )],
+        terminals: vec![
+            agent_on("t-5", &green, "#5", "implement", "working"),
+            agent_on("t-6", &green, "#6", "implement", "working"),
+        ],
+        current_hour: 14,
+        now_epoch_secs: 1_000,
+    };
+    let cfg = base_config();
+    let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+    let mut ledger = LedgerSnapshot::default();
+    for issue in ["#5", "#6"] {
+        let id = IssueId::GitHub(issue.trim_start_matches('#').parse().expect("number"));
+        ledger.fingerprints.insert((green.clone(), id), issue_fingerprint(issue));
+    }
+    ledger.unclaimed_launches.insert((green.clone(), IssueId::GitHub(5)));
+    ledger.claim_episodes.insert((green.clone(), IssueId::GitHub(5)), 2);
+    let gone = WorldSnapshot { terminals: Vec::new(), ..snapshot.clone() };
+    let reconcile = |snapshot: &WorldSnapshot| {
+        Dispatch.reconcile(&WorldView { config: &cfg, snapshot, diff: &diff, ledger: &ledger, overlay: &overlay })
+    };
+
+    // Execute
+    let beside_live_agents = reconcile(&snapshot);
+    let without_agents = reconcile(&gone);
+
+    // Assert
+    assert_eq!(beside_live_agents, [Intent::claim_issue(green.clone(), IssueId::GitHub(5), 2)]);
+    let claims =
+        without_agents.iter().filter(|intent| **intent == Intent::claim_issue(green.clone(), IssueId::GitHub(5), 2));
+    assert_eq!(claims.count(), 1, "the launch brings its own claim: {without_agents:?}");
+}
+
+#[test]
 fn dispatch_sends_a_ready_issue_to_a_spec_agent_only_where_the_project_enables_the_spec_stage() {
     let specced = repo("acme/specced");
     let plain = repo("acme/plain");

@@ -502,16 +502,19 @@ mod tests {
     }
 
     #[test]
-    fn updating_a_branch_approved_without_a_triage_verdict_records_its_approval() {
+    fn updating_a_branch_records_the_approval_only_when_triage_did_not_pass_it() {
         // Setup
-        let approved = OpenPullRequest { review_triage: None, approval: Approval::Maintainer, ..candidate(7) };
+        let approved = OpenPullRequest { approval: Approval::Maintainer, ..candidate(7) };
+        let unjudged = OpenPullRequest { review_triage: None, ..approved.clone() };
+        let update = |approval| Intent::update_branch(repo(), 7, "sha-7".to_owned(), TIP.to_owned(), approval);
 
         // Execute
-        let intents = step(ProjectWorld { forge: ForgeKind::Forgejo, ..project(vec![approved], &[]) });
+        let on_approval = step(ProjectWorld { forge: ForgeKind::Forgejo, ..project(vec![unjudged], &[]) });
+        let on_triage = step(ProjectWorld { forge: ForgeKind::Forgejo, ..project(vec![approved], &[]) });
 
         // Assert
-        let update = Intent::update_branch(repo(), 7, "sha-7".to_owned(), TIP.to_owned(), Approval::Maintainer);
-        assert_eq!(intents, [update]);
+        assert_eq!(on_approval, [update(Approval::Maintainer)]);
+        assert_eq!(on_triage, [update(Approval::None)]);
     }
 
     #[test]

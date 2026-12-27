@@ -121,6 +121,12 @@ impl Factory {
         Ok(self.ledger.waits(&project.repo)?.into_iter().map(|wait| wait.work).collect())
     }
 
+    /// Restarts the daemon, which loses what it held in memory and keeps the ledger.
+    pub(crate) fn restart(&mut self) {
+        self.mirrors = InMemoryMirrorStore::new();
+        self.runtime = Runtime::default();
+    }
+
     pub(crate) fn other(&self) -> &Project {
         &self.other
     }
@@ -225,6 +231,8 @@ impl Project {
 #[derive(Default)]
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
+    /// The error every claim answers with, while set.
+    refusal: Mutex<Option<String>>,
 }
 
 impl Tracker {
@@ -232,6 +240,14 @@ impl Tracker {
         if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id == IssueId::GitLab(number)) {
             change(issue);
         }
+    }
+
+    pub(crate) fn refuse_claims(&self, error: Option<&str>) {
+        *lock(&self.refusal) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn stage(&self, number: u64) -> Option<Stage> {
+        lock(&self.issues).iter().find(|issue| issue.issue_id == IssueId::GitLab(number)).map(|issue| issue.stage)
     }
 
     pub(crate) fn remove(&self, number: u64) {
@@ -265,7 +281,10 @@ impl IssueTracker for Tracker {
         unused()
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
-        self.set_stage(id, Stage::InProgress)
+        match &*lock(&self.refusal) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => self.set_stage(id, Stage::InProgress),
+        }
     }
     fn mark_ready(&self, _: &IssueId, _: Option<&str>) -> Result<()> {
         unused()

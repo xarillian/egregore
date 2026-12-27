@@ -29,6 +29,8 @@ use crate::sandbox::{AgentRoom, Sandbox};
 
 mod app;
 mod child;
+#[cfg(test)]
+mod start_and_listing_tests;
 
 pub use child::{ChildSpec, DaemonLabel};
 
