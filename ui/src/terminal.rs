@@ -6032,6 +6032,117 @@ mod tests {
     }
 
     #[test]
+    fn a_pasted_image_is_saved_under_the_extension_of_its_format() {
+        use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+        for (format, extension) in [
+            (ImageFormat::Png, "png"),
+            (ImageFormat::Jpeg, "jpg"),
+            (ImageFormat::Gif, "gif"),
+            (ImageFormat::Webp, "webp"),
+            (ImageFormat::Svg, "svg"),
+        ] {
+            // Setup
+            let image = Image::from_bytes(format, b"picture".to_vec());
+            let item = ClipboardItem { entries: vec![ClipboardEntry::Image(image)] };
+
+            // Execute
+            let path = super::image_file(&item).unwrap();
+
+            // Assert
+            assert_eq!(path.extension().unwrap(), extension);
+            assert_eq!(std::fs::read(&path).unwrap(), b"picture");
+            std::fs::remove_file(path).unwrap();
+        }
+        assert_eq!(super::image_file(&ClipboardItem::new_string("text".into())), None);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn links_open_with_control_alone() {
+        let control = Modifiers { control: true, ..Modifiers::default() };
+        assert!(super::link_mods(&control));
+        for other in [
+            Modifiers::default(),
+            Modifiers { alt: true, ..control },
+            Modifiers { shift: true, ..control },
+            Modifiers { platform: true, ..control },
+            Modifiers { control: false, platform: true, ..control },
+        ] {
+            assert!(!super::link_mods(&other), "{other:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_mouse_is_reported_in_device_pixels_from_the_grids_corner(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        // Setup
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (20, 5), cx));
+        terminal.update(cx, |terminal, _| {
+            let mut grid = terminal.grid.borrow_mut();
+            (grid.cell, grid.scale, grid.origin) = (size(px(8.), px(18.)), 1.5, point(px(10.), px(6.)));
+
+            // Execute
+            let inside = super::mouse_at(&grid, point(px(30.), px(26.)));
+            let outside = super::mouse_at(&grid, point(px(4.), px(2.)));
+
+            // Assert
+            assert_eq!(inside, ((30., 30.), (12., 27.)));
+            assert_eq!(outside, ((0., 0.), (12., 27.)));
+        });
+    }
+
+    #[test]
+    fn a_pane_holds_the_whole_cells_that_fit_inside_its_padding() {
+        use gpui::{px, size};
+        let (pad_x, pad_y) = super::pad();
+        let pane = |width: f32, height: f32| {
+            super::grid_size(size(px(2.0 * pad_x + width), px(2.0 * pad_y + height)), size(px(8.), px(18.)))
+        };
+        assert_eq!(pane(80., 90.), (10, 5));
+        assert_eq!(pane(79., 89.), (9, 4));
+        assert_eq!(pane(0., 0.), (2, 1), "programs always get a screen");
+    }
+
+    #[test]
+    fn every_named_key_reaches_the_program() {
+        let sent = |key: &str| {
+            let mut vt = crate::vt::new(20, 3);
+            String::from_utf8(key_bytes(&mut vt, &press(key, None)).unwrap()).unwrap()
+        };
+        for (key, bytes) in [
+            ("home", "\x1b[H"),
+            ("end", "\x1b[F"),
+            ("insert", "\x1b[2~"),
+            ("delete", "\x1b[3~"),
+            ("pageup", "\x1b[5~"),
+            ("pagedown", "\x1b[6~"),
+            ("up", "\x1b[A"),
+            ("down", "\x1b[B"),
+            ("right", "\x1b[C"),
+            ("left", "\x1b[D"),
+            ("f4", "\x1bOS"),
+            ("f12", "\x1b[24~"),
+        ] {
+            assert_eq!(sent(key), bytes, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_synthetic_character_types_what_its_key_types_with_and_without_shift() {
+        for (spec, typed) in [
+            ("a", Some("a")),
+            ("shift-a", Some("A")),
+            ("shift-/", Some("?")),
+            ("alt-b", Some("b")),
+            ("ctrl-a", None),
+            ("up", None),
+        ] {
+            let event = super::synthetic_key(spec).unwrap();
+            assert_eq!(event.keystroke.key_char.as_deref(), typed, "{spec}");
+        }
+    }
+
+    #[test]
     fn clipboard_tiff_and_bmp_become_png() {
         use super::{ImageFormat, paste_image_bytes};
         let original =
