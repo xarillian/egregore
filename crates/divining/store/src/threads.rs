@@ -11,7 +11,7 @@ use egregore_divining_domain::{
     validate_resolver_for_kind, validate_verdict_for_kind,
 };
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
-use rusqlite::{OptionalExtension as _, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, Row, params, params_from_iter};
 
 use crate::questions::{answer_from_verdict, raise_question};
 use crate::reads::mark_read;
@@ -296,110 +296,17 @@ impl DiviningStore {
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if the attachment does not exist, already has a verdict, or
-    /// the verdict violates the attachment kind's contract.
+    /// the verdict violates the attachment kind's contract. Refuses `revise` too, which
+    /// [`Self::revise_spec_attachment`] records along with the edited spec.
     pub fn submit_verdict(&self, request: &NewVerdict) -> Result<AttachmentVerdict> {
         let tx = self.conn.unchecked_transaction().db()?;
-        let row: Option<(String, String)> = tx
-            .query_row(
-                "SELECT thread_id, kind FROM attachments WHERE id = ?1",
-                params![request.attachment_id.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .db()?;
-        let Some((raw_thread_id, raw_kind)) = row else {
-            return Err(Error::Validation(format!("attachment `{}` was not found", request.attachment_id)));
-        };
-        let thread_id = ThreadId::parse(&raw_thread_id)?;
-        let kind = AttachmentKind::parse(&raw_kind)?;
-        let choice = request.choice.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        validate_verdict_for_kind(kind, request.verdict, choice.as_deref())?;
-        validate_resolver_for_kind(kind, request.actor_role)?;
-
-        let existing: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM attachment_verdicts WHERE attachment_id = ?1",
-                params![request.attachment_id.as_str()],
-                |r| r.get(0),
-            )
-            .optional()
-            .db()?;
-        if existing.is_some() {
-            return Err(Error::Validation(format!("attachment `{}` already has a verdict", request.attachment_id)));
+        let verdict = record_verdict(&tx, request)?;
+        // Refuse it only once the checks above passed, so an attachment that is no spec gets its own error.
+        if verdict.verdict == VerdictKind::Revise {
+            return Err(Error::Validation(
+                "`revise` needs the edited spec: edit it in the daemon interface, or refuse it with a note".to_owned(),
+            ));
         }
-
-        let resolved_at = to_i64(request.resolved_at, "resolved_at")?;
-        tx.execute(
-            "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
-             VALUES (?1, 'attachment_resolved', ?2, ?3, ?4)",
-            params![
-                thread_id.as_str(),
-                request.message_id.as_ref().map(MessageId::as_str),
-                request.attachment_id.as_str(),
-                resolved_at,
-            ],
-        )
-        .db()?;
-        let seq_i64 = tx.last_insert_rowid();
-        let seq = Seq::new(to_u64(seq_i64, "thread_events.seq")?);
-        tx.execute(
-            "INSERT INTO attachment_verdicts
-             (attachment_id, seq, actor_id, actor_role, verdict, choice, note, message_id, resolved_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                request.attachment_id.as_str(),
-                seq_i64,
-                request.actor_id.trim(),
-                request.actor_role.as_str(),
-                request.verdict.as_str(),
-                choice.as_deref(),
-                request.note.trim(),
-                request.message_id.as_ref().map(MessageId::as_str),
-                resolved_at,
-            ],
-        )
-        .db()?;
-        if request.actor_role == AuthorRole::Operator {
-            mark_read(&tx, thread_id.as_str(), resolved_at)?;
-        }
-
-        let remaining: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM attachments a
-                 LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
-                 WHERE a.thread_id = ?1 AND v.attachment_id IS NULL",
-                params![thread_id.as_str()],
-                |r| r.get(0),
-            )
-            .db()?;
-        if remaining == 0 {
-            tx.execute(
-                "UPDATE threads SET status = 'resolved', updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1)
-                 WHERE id = ?2 AND status = 'open'",
-                params![resolved_at, thread_id.as_str()],
-            )
-            .db()?;
-        } else {
-            tx.execute(
-                "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
-                params![resolved_at, thread_id.as_str()],
-            )
-            .db()?;
-        }
-        let verdict = AttachmentVerdict {
-            attachment_id: request.attachment_id.clone(),
-            seq,
-            actor_id: request.actor_id.trim().to_owned(),
-            actor_role: request.actor_role,
-            verdict: request.verdict,
-            choice,
-            note: request.note.trim().to_owned(),
-            message_id: request.message_id.clone(),
-            resolved_at: request.resolved_at,
-        };
-        answer_from_verdict(&tx, thread_id.as_str(), &verdict)?;
-        settle_from_verdict(&tx, &verdict)?;
-
         tx.commit().db()?;
         Ok(verdict)
     }
@@ -754,6 +661,111 @@ impl DiviningStore {
             self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM messages", [], |r| r.get(0)).db()?;
         MessageId::parse(&format!("msg-{next}"))
     }
+}
+
+/// Records `request` inside the caller's transaction, and settles the question or the spec behind its attachment.
+pub(crate) fn record_verdict(tx: &Connection, request: &NewVerdict) -> Result<AttachmentVerdict> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT thread_id, kind FROM attachments WHERE id = ?1",
+            params![request.attachment_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .db()?;
+    let Some((raw_thread_id, raw_kind)) = row else {
+        return Err(Error::Validation(format!("attachment `{}` was not found", request.attachment_id)));
+    };
+    let thread_id = ThreadId::parse(&raw_thread_id)?;
+    let kind = AttachmentKind::parse(&raw_kind)?;
+    let choice = request.choice.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    validate_verdict_for_kind(kind, request.verdict, choice.as_deref())?;
+    validate_resolver_for_kind(kind, request.actor_role)?;
+
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM attachment_verdicts WHERE attachment_id = ?1",
+            params![request.attachment_id.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    if existing.is_some() {
+        return Err(Error::Validation(format!("attachment `{}` already has a verdict", request.attachment_id)));
+    }
+
+    let resolved_at = to_i64(request.resolved_at, "resolved_at")?;
+    tx.execute(
+        "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
+         VALUES (?1, 'attachment_resolved', ?2, ?3, ?4)",
+        params![
+            thread_id.as_str(),
+            request.message_id.as_ref().map(MessageId::as_str),
+            request.attachment_id.as_str(),
+            resolved_at,
+        ],
+    )
+    .db()?;
+    let seq_i64 = tx.last_insert_rowid();
+    let seq = Seq::new(to_u64(seq_i64, "thread_events.seq")?);
+    tx.execute(
+        "INSERT INTO attachment_verdicts
+         (attachment_id, seq, actor_id, actor_role, verdict, choice, note, message_id, resolved_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            request.attachment_id.as_str(),
+            seq_i64,
+            request.actor_id.trim(),
+            request.actor_role.as_str(),
+            request.verdict.as_str(),
+            choice.as_deref(),
+            request.note.trim(),
+            request.message_id.as_ref().map(MessageId::as_str),
+            resolved_at,
+        ],
+    )
+    .db()?;
+    if request.actor_role == AuthorRole::Operator {
+        mark_read(tx, thread_id.as_str(), resolved_at)?;
+    }
+
+    let remaining: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM attachments a
+             LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
+             WHERE a.thread_id = ?1 AND v.attachment_id IS NULL",
+            params![thread_id.as_str()],
+            |r| r.get(0),
+        )
+        .db()?;
+    if remaining == 0 {
+        tx.execute(
+            "UPDATE threads SET status = 'resolved', updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1)
+             WHERE id = ?2 AND status = 'open'",
+            params![resolved_at, thread_id.as_str()],
+        )
+        .db()?;
+    } else {
+        tx.execute(
+            "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
+            params![resolved_at, thread_id.as_str()],
+        )
+        .db()?;
+    }
+    let verdict = AttachmentVerdict {
+        attachment_id: request.attachment_id.clone(),
+        seq,
+        actor_id: request.actor_id.trim().to_owned(),
+        actor_role: request.actor_role,
+        verdict: request.verdict,
+        choice,
+        note: request.note.trim().to_owned(),
+        message_id: request.message_id.clone(),
+        resolved_at: request.resolved_at,
+    };
+    answer_from_verdict(tx, thread_id.as_str(), &verdict)?;
+    settle_from_verdict(tx, &verdict)?;
+    Ok(verdict)
 }
 
 pub(crate) fn insert_attachment(

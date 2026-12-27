@@ -8,6 +8,7 @@ use egregore_divining_domain::{
 };
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
+use crate::threads::record_verdict;
 use crate::{DbResult, DiviningStore, to_i64, to_u32, to_u64};
 
 impl DiviningStore {
@@ -18,54 +19,10 @@ impl DiviningStore {
     /// Returns [`Error::Validation`] if `repo`, `issue`, `author_id`, or `body` is empty, or
     /// [`Error::Database`] on SQLite failure.
     pub fn save_spec(&self, input: &NewSpec) -> Result<SpecRecord> {
-        let repo = input.repo.trim();
-        let issue = input.issue.trim();
-        let author_id = input.author_id.trim();
-        let body = input.body.trim();
-        if repo.is_empty() || issue.is_empty() {
-            return Err(Error::Validation("spec repo and issue must not be empty".to_owned()));
-        }
-        if author_id.is_empty() {
-            return Err(Error::Validation("spec author_id must not be empty".to_owned()));
-        }
-        if body.is_empty() {
-            return Err(Error::Validation("spec body must not be empty".to_owned()));
-        }
-
-        let episode_i = to_i64(input.episode, "episode")?;
-        let created_i = to_i64(input.created_at, "created_at")?;
-
         let tx = self.conn.unchecked_transaction().db()?;
-        let next_rev: i64 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(revision), 0) + 1 FROM specs WHERE repo = ?1 AND issue = ?2 AND episode = ?3",
-                params![repo, issue, episode_i],
-                |r| r.get(0),
-            )
-            .db()?;
-        let revision = to_u32(next_rev, "revision")?;
-        let next_id: i64 = tx.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM specs", [], |r| r.get(0)).db()?;
-        let id = format!("spec-{next_id}");
-
-        tx.execute(
-            "INSERT INTO specs (id, repo, issue, episode, revision, commit_sha, author_id, body, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![id, repo, issue, episode_i, next_rev, input.commit_sha.trim(), author_id, body, created_i],
-        )
-        .db()?;
+        let saved = insert_spec(&tx, input)?;
         tx.commit().db()?;
-
-        Ok(SpecRecord {
-            id,
-            repo: repo.to_owned(),
-            issue: issue.to_owned(),
-            episode: input.episode,
-            revision,
-            commit_sha: input.commit_sha.trim().to_owned(),
-            author_id: author_id.to_owned(),
-            body: body.to_owned(),
-            created_at: input.created_at,
-        })
+        Ok(saved)
     }
 
     /// Loads a spec revision by its `id`.
@@ -137,11 +94,11 @@ impl DiviningStore {
     }
 
     /// Saves a new, approved revision of the spec referenced by `attachment_id` (a `spec_draft`) and submits a
-    /// `revise` verdict on that attachment.
+    /// `revise` verdict on that attachment, or does neither.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if the attachment is missing or not a `spec_draft`, or
+    /// Returns [`Error::Validation`] if the attachment is missing, not a `spec_draft`, or already has a verdict, or
     /// [`Error::Database`] on SQLite failure.
     pub fn revise_spec_attachment(
         &self,
@@ -152,8 +109,8 @@ impl DiviningStore {
         note: &str,
         resolved_at: u64,
     ) -> Result<(SpecRecord, AttachmentVerdict)> {
-        let att_row: Option<(String, String)> = self
-            .conn
+        let tx = self.conn.unchecked_transaction().db()?;
+        let att_row: Option<(String, String)> = tx
             .query_row(
                 "SELECT kind, payload_json FROM attachments WHERE id = ?1",
                 params![attachment_id.as_str()],
@@ -171,7 +128,7 @@ impl DiviningStore {
             return Err(Error::Validation(format!("attachment `{attachment_id}` is not a spec_draft")));
         };
 
-        let saved = self.save_spec(&NewSpec {
+        let edited = NewSpec {
             repo,
             issue,
             episode,
@@ -179,8 +136,9 @@ impl DiviningStore {
             author_id: actor_id.to_owned(),
             body: body.to_owned(),
             created_at: resolved_at,
-        })?;
-        let verdict = self.submit_verdict(&NewVerdict {
+        };
+        let saved = insert_spec(&tx, &edited)?;
+        let revise = NewVerdict {
             attachment_id: attachment_id.clone(),
             actor_id: actor_id.to_owned(),
             actor_role,
@@ -189,16 +147,67 @@ impl DiviningStore {
             note: note.to_owned(),
             message_id: None,
             resolved_at,
-        })?;
+        };
+        let verdict = record_verdict(&tx, &revise)?;
         let approval = SpecRuling {
             verdict: SpecVerdict::Approved,
             by: actor_id.to_owned(),
             reason: note.to_owned(),
             at: resolved_at,
         };
-        settle(&self.conn, &saved.id, &approval)?;
+        settle(&tx, &saved.id, &approval)?;
+        tx.commit().db()?;
         Ok((saved, verdict))
     }
+}
+
+/// Inserts `input` as the next revision of its spec, inside the caller's transaction.
+fn insert_spec(tx: &Connection, input: &NewSpec) -> Result<SpecRecord> {
+    let repo = input.repo.trim();
+    let issue = input.issue.trim();
+    let author_id = input.author_id.trim();
+    let body = input.body.trim();
+    if repo.is_empty() || issue.is_empty() {
+        return Err(Error::Validation("spec repo and issue must not be empty".to_owned()));
+    }
+    if author_id.is_empty() {
+        return Err(Error::Validation("spec author_id must not be empty".to_owned()));
+    }
+    if body.is_empty() {
+        return Err(Error::Validation("spec body must not be empty".to_owned()));
+    }
+
+    let episode_i = to_i64(input.episode, "episode")?;
+    let created_i = to_i64(input.created_at, "created_at")?;
+
+    let next_rev: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM specs WHERE repo = ?1 AND issue = ?2 AND episode = ?3",
+            params![repo, issue, episode_i],
+            |r| r.get(0),
+        )
+        .db()?;
+    let revision = to_u32(next_rev, "revision")?;
+    let next_id: i64 = tx.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM specs", [], |r| r.get(0)).db()?;
+    let id = format!("spec-{next_id}");
+
+    tx.execute(
+        "INSERT INTO specs (id, repo, issue, episode, revision, commit_sha, author_id, body, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![id, repo, issue, episode_i, next_rev, input.commit_sha.trim(), author_id, body, created_i],
+    )
+    .db()?;
+    Ok(SpecRecord {
+        id,
+        repo: repo.to_owned(),
+        issue: issue.to_owned(),
+        episode: input.episode,
+        revision,
+        commit_sha: input.commit_sha.trim().to_owned(),
+        author_id: author_id.to_owned(),
+        body: body.to_owned(),
+        created_at: input.created_at,
+    })
 }
 
 /// Checks that a new board thread may put spec revision `id` before the operator. An `id` with no stored spec passes.
