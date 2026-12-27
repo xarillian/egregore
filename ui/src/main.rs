@@ -40,6 +40,11 @@ mod setup;
 mod sound;
 mod spawn;
 mod sprites;
+// Declared here, because `tests/shot_pixels.rs` includes `sprites.rs` and runs no unit tests.
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+#[path = "sprites/shape_tests.rs"]
+mod sprite_shape_tests;
 mod terminal;
 mod vt;
 mod win32_keys;
