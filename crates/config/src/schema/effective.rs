@@ -5,8 +5,9 @@ use std::ops::Range;
 
 use toml_edit::{Document, Item, TableLike};
 
-use super::{KeyDoc, NAME, join, keys};
+use super::{KeyDoc, NAME, keys};
 use crate::aeon::AeonConfig;
+use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
@@ -41,13 +42,31 @@ pub enum Source {
 ///
 /// Returns [`Error::Config`] if `text` is not TOML.
 pub fn effective(file: ConfigFile, text: &str) -> Result<Vec<Setting>> {
+    Ok(fields(file, text)?.into_iter().map(|field| field.setting).collect())
+}
+
+/// A setting with what an editor needs to change it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    pub setting: Setting,
+    /// Leads from the top of the file to the value.
+    pub steps: Vec<Step>,
+    pub doc: KeyDoc,
+}
+
+/// Returns the settings [`effective`] returns, each with its place in the file and its schema entry.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if `text` is not TOML.
+pub fn fields(file: ConfigFile, text: &str) -> Result<Vec<Field>> {
     let document = parse_document(text)?;
     let docs = keys(file);
     let mut found = Vec::new();
     for doc in docs.iter().filter(|doc| is_leaf(doc, &docs)) {
         let pattern: Vec<&str> = doc.key.split('.').collect();
         let walk = Walk { file, text, doc, docs: &docs, pattern: &pattern };
-        walk.expand(Some(document.as_table()), &pattern, "", Presence::Present, &mut found);
+        walk.expand(Some(document.as_table()), &pattern, &[], Presence::Present, &mut found);
     }
     Ok(found)
 }
@@ -181,40 +200,42 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// Follows `pattern` from `table`, which holds the keys under `path`, and records each leaf it reaches.
+    /// Follows `pattern` from `table`, which `path` leads to, and records each leaf it reaches.
     fn expand(
         &self,
         table: Option<&dyn TableLike>,
         pattern: &[&str],
-        path: &str,
+        path: &[Step],
         presence: Presence,
-        found: &mut Vec<Setting>,
+        found: &mut Vec<Field>,
     ) {
+        let below = |steps: &[Step]| [path, steps].concat();
         let Some((segment, rest)) = pattern.split_first() else {
             return;
         };
         if *segment == NAME {
             for (name, item) in table.into_iter().flat_map(|table| table.iter()) {
-                self.expand(item.as_table_like(), rest, &join(path, &bare_or_quoted(name)), Presence::Present, found);
+                let path = below(&[Step::Key(name.to_owned())]);
+                self.expand(item.as_table_like(), rest, &path, Presence::Present, found);
             }
             return;
         }
         if let Some(list) = segment.strip_suffix("[]") {
             for (index, entry) in entries(table.and_then(|table| table.get(list))).into_iter().enumerate() {
-                let path = join(path, &format!("{list}[{index}]"));
+                let path = below(&[Step::Key(list.to_owned()), Step::Index(index)]);
                 self.expand(Some(entry.table), rest, &path, Presence::Present, found);
             }
             return;
         }
-        let key = join(path, segment);
+        let path = below(&[Step::Key((*segment).to_owned())]);
         let item = table.and_then(|table| table.get(segment));
         if rest.is_empty() {
-            self.record(table, segment, item, key, presence, found);
+            self.record(table, segment, item, path, presence, found);
             return;
         }
         match item.and_then(Item::as_table_like) {
-            Some(child) => self.expand(Some(child), rest, &key, Presence::Present, found),
-            None if self.defaults_survive_missing(rest) => self.expand(None, rest, &key, Presence::Missing, found),
+            Some(child) => self.expand(Some(child), rest, &path, Presence::Present, found),
+            None if self.defaults_survive_missing(rest) => self.expand(None, rest, &path, Presence::Missing, found),
             None => {}
         }
     }
@@ -224,13 +245,16 @@ impl Walk<'_> {
         table: Option<&dyn TableLike>,
         name: &str,
         item: Option<&Item>,
-        key: String,
+        steps: Vec<Step>,
         presence: Presence,
-        found: &mut Vec<Setting>,
+        found: &mut Vec<Field>,
     ) {
+        let key = dotted(&steps);
+        let doc = self.doc.clone();
         if let Some(item) = item {
             let span = table.and_then(|table| table.key(name)).and_then(toml_edit::Key::span).or_else(|| item.span());
-            found.push(Setting { key, value: render(item), source: line_of(self.text, span) });
+            let setting = Setting { key, value: render(item), source: line_of(self.text, span) };
+            found.push(Field { setting, steps, doc });
             return;
         }
         let Some(default) = &self.doc.default else {
@@ -239,7 +263,8 @@ impl Walk<'_> {
         if presence == Presence::Missing && is_empty(default) {
             return;
         }
-        found.push(Setting { key, value: default.clone(), source: Source::Default });
+        let setting = Setting { key, value: default.clone(), source: Source::Default };
+        found.push(Field { setting, steps, doc });
     }
 
     /// Returns whether the defaults still apply under a missing table, the one the pattern reaches with `rest` left.
@@ -257,6 +282,15 @@ fn is_leaf(doc: &KeyDoc, docs: &[KeyDoc]) -> bool {
     let table = format!("{}.", doc.key);
     let list = format!("{}[].", doc.key);
     !docs.iter().any(|other| other.key.starts_with(&table) || other.key.starts_with(&list))
+}
+
+/// Returns the dotted key `steps` spells, such as `role_slots[0].harness`.
+fn dotted(steps: &[Step]) -> String {
+    steps.iter().fold(String::new(), |key, step| match step {
+        Step::Index(index) => format!("{key}[{index}]"),
+        Step::Key(name) if key.is_empty() => bare_or_quoted(name),
+        Step::Key(name) => format!("{key}.{}", bare_or_quoted(name)),
+    })
 }
 
 fn render(item: &Item) -> String {
