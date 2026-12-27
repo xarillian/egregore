@@ -85,10 +85,10 @@ fn a_setting_with_fixed_values_offers_them() {
     let settings = machine("choices");
 
     // Execute
-    let choices = ["interface.show", "poll_interval_secs"].map(|key| field(&settings, key).choices());
+    let choices = ["interface.show", "digest.enabled", "poll_interval_secs"].map(|key| field(&settings, key).choices());
 
     // Assert
-    assert_eq!(choices, [vec!["daemon".to_owned(), "aeon".to_owned()], vec![]]);
+    assert_eq!(choices, [vec!["daemon", "aeon"], vec!["true", "false"], vec![]]);
 }
 
 #[test]

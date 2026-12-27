@@ -62,6 +62,37 @@ fn a_value_in_a_table_the_file_lacks_adds_the_table() {
 }
 
 #[test]
+fn a_value_two_tables_deep_adds_the_header_of_its_own_table_only() {
+    // Setup
+    let action = [key("notify"), key("herdr"), key("action")];
+
+    // Execute
+    let changed = with_value(ConfigFile::Machine, "", &action, Some(Value::from("peek")));
+
+    // Assert
+    assert_eq!(changed.expect("changes"), "[notify.herdr]\naction = \"peek\"\n");
+}
+
+#[test]
+fn a_file_that_is_missing_is_created_and_one_that_cannot_be_read_is_left_alone() {
+    // Setup
+    let dir = scratch("unreadable");
+    let (missing, binary) = (dir.join("missing.toml"), dir.join("binary.toml"));
+    fs::write(&binary, [0xff, 0xfe]).expect("file that is not text");
+    let set = |path| set_value(ConfigFile::Machine, path, &[key("poll_interval_secs")], Some(Value::from(60)));
+
+    // Execute
+    let created = set(&missing);
+    let refused = set(&binary);
+
+    // Assert
+    created.expect("creates the file");
+    assert_eq!(fs::read_to_string(&missing).expect("read"), "poll_interval_secs = 60\n");
+    refused.expect_err("the file is not text");
+    assert_eq!(fs::read(&binary).expect("read"), [0xff, 0xfe]);
+}
+
+#[test]
 fn a_value_in_an_inline_table_stays_inline() {
     // Execute
     let changed = with_value(
