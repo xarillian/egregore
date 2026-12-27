@@ -1,0 +1,31 @@
+//! Runs the `egregore` binary as operators, agents, and harnesses do, in one program so that an edit links once.
+
+mod aeon_cli;
+mod agent_issue_commands;
+mod board_agent_socket;
+mod config_migrate;
+mod config_reload;
+mod config_schema;
+mod config_show;
+mod daemon_control;
+mod decision_model;
+mod divine;
+mod github_token;
+mod guarded_merge;
+mod isolated;
+mod lint;
+mod listings;
+mod processes;
+mod project_scope;
+mod run_once;
+mod secret_guard;
+mod snag_report;
+mod spec_destination;
+mod spec_pending_links;
+mod spec_review;
+mod start;
+mod state;
+mod strata_shutdown;
+mod support;
+mod triage_review;
+mod update;

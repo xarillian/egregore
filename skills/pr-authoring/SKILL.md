@@ -56,6 +56,18 @@ Closes <<key>>
 
 After opening the pull request, report what changed and what was verified in the session window.
 
+## Waiting for the checks
+
+If the task needs the result of the `CI` workflow on GitHub, watch that workflow's run for the pushed commit:
+
+```sh
+gh run watch --exit-status --compact "$(gh run list --workflow CI --commit "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq '.[0].databaseId')"
+```
+
+- Do not use `gh pr checks --watch`. It also waits for `Mutation testing`, which can run for more than 20 minutes after `CI` ends.
+- Do not add `--required` to it. The command fails until the `CI` job starts, which is after the other jobs end.
+- Read the `Mutation testing` result once with `gh pr checks` before you report. If it is still running, say so in the report instead of waiting.
+
 ## On editing
 
 - Keep the brief concise.
