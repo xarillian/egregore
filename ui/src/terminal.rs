@@ -2982,8 +2982,12 @@ const BAND_CELLS: usize = 4;
 #[cfg(test)]
 mod padding_tests;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod paint_tests;
+
+#[cfg(test)]
+mod pointer_tests;
 
 fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
     let (top, rest) = frame.rows.split_first()?;
