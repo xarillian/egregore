@@ -1060,6 +1060,187 @@ pub const DEFAULT_FONT: &str = "JetBrains Mono";
 
 #[cfg(test)]
 mod tests {
+    const THEME: &str = r##"{"background":"#fdf6e3","foreground":"#586e75","selection":"#eee8d5","cursor":"#586e75",
+        "ansi":["#000001","#000002","#000003","#000004","#000005","#000006","#000007","#000008",
+                "#000009","#00000a","#00000b","#00000c","#00000d","#00000e","#00000f","#000010"]}"##;
+
+    #[test]
+    fn themes_of_the_home_follow_the_presets_in_order_and_broken_ones_are_left_out() {
+        // Setup
+        let Some(home) = crate::home_of_its_own(
+            "settings::tests::themes_of_the_home_follow_the_presets_in_order_and_broken_ones_are_left_out",
+        ) else {
+            return;
+        };
+        std::fs::create_dir_all(home.join("themes")).unwrap();
+        for (file, text) in [
+            ("zebra.json", THEME),
+            ("apple.json", THEME),
+            ("broken.json", "{"),
+            ("graphite.json", THEME),
+            ("notes.txt", THEME),
+        ] {
+            std::fs::write(home.join("themes").join(file), text).unwrap();
+        }
+
+        // Execute
+        let themes = super::themes();
+
+        // Assert
+        let names: Vec<&str> = themes.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, [super::PRESETS, &["apple", "zebra"]].concat());
+        assert_eq!(themes.last().unwrap().1["background"], "#fdf6e3");
+        assert!(super::theme_exists("apple") && !super::theme_exists("broken") && !super::theme_exists("missing"));
+        assert!(super::theme_is_light("apple") && super::theme_is_light("paper"));
+        assert!(!super::theme_is_light("graphite") && !super::theme_is_light("missing"));
+    }
+
+    #[test]
+    fn a_color_is_light_by_how_bright_the_eye_sees_its_channels() {
+        for (color, light) in [
+            (0xffffff, true),
+            (0x00ff00, true),
+            (0xff00ff, false),
+            (0xff0000, false),
+            (0x0000ff, false),
+            (0x000000, false),
+            (0x808080, true),
+            (0x7f7f7f, false),
+            (0xffa000, true),
+        ] {
+            assert_eq!(super::is_light(color), light, "{color:06x}");
+        }
+    }
+
+    #[test]
+    fn a_hex_color_has_six_digits_or_eight_with_its_opacity() {
+        let color = |red: u8, green: u8, blue: u8, alpha: u8| {
+            let [r, g, b, a] = [red, green, blue, alpha].map(|channel| f32::from(channel) / 255.0);
+            Some(gpui::Hsla::from(gpui::Rgba { r, g, b, a }))
+        };
+        assert_eq!(super::parse_hex("#102a3f"), color(0x10, 0x2a, 0x3f, 255));
+        assert_eq!(super::parse_hex(" 102a3f80 "), color(0x10, 0x2a, 0x3f, 0x80));
+        for text in ["", "#fff", "#1234567", "#123456789", "#gggggg"] {
+            assert_eq!(super::parse_hex(text), None, "{text}");
+        }
+        assert_eq!(super::rgb("#102a3f80"), crate::vt::Rgb(0x10, 0x2a, 0x3f));
+    }
+
+    #[test]
+    fn zoom_steps_by_tenths_within_its_limits_and_scales_every_font() {
+        // Setup
+        let original = super::get();
+        let zoomed = |zoom| super::set(Settings { zoom, font_size: 14.0, ui_font_size: 12.0, ..(*original).clone() });
+
+        // Execute
+        zoomed(1.5);
+
+        // Assert
+        assert_eq!([super::next_zoom(1), super::next_zoom(-2), super::next_zoom(0)], [1.6, 1.3, 1.0]);
+        assert_eq!([super::next_zoom(1000), super::next_zoom(-1000)], [super::ZOOM_MAX, super::ZOOM_MIN]);
+        assert_eq!([super::font_size(), super::ui_font_size()], [21.0, 18.0]);
+        assert_eq!(super::z(10.0), gpui::px(15.0));
+        super::set((*original).clone());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_first_zoom_follows_the_systems_text_size_and_a_wide_screen() {
+        use std::os::unix::fs::PermissionsExt;
+        // Setup
+        let Some(home) =
+            crate::home_of_its_own("settings::tests::the_first_zoom_follows_the_systems_text_size_and_a_wide_screen")
+        else {
+            return;
+        };
+        let gsettings = home.join("gsettings");
+        std::fs::write(&gsettings, "#!/bin/sh\n. \"$EGREGORE_UI_HOME/answer\"\n").unwrap();
+        std::fs::set_permissions(&gsettings, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: this process runs only this test.
+        unsafe { std::env::set_var("PATH", &home) };
+
+        for (answer, width, zoom) in [
+            ("echo 1.25", None, 1.3),
+            ("echo 1.0", Some(1920.0), 1.0),
+            ("echo 1.0", Some(2400.0), 1.2),
+            ("echo 1.5", Some(2560.0), 1.7),
+            ("echo 0.5", None, 1.0),
+            ("echo 9", None, 2.0),
+            ("echo 1.5; exit 1", None, 1.0),
+            ("echo unknown", None, 1.0),
+        ] {
+            std::fs::write(home.join("answer"), answer).unwrap();
+
+            // Execute
+            let first = super::first_zoom(width);
+
+            // Assert
+            assert_eq!(first, zoom, "{answer} on {width:?}");
+        }
+    }
+
+    #[test]
+    fn the_chosen_core_and_distribution_are_kept_beside_the_other_settings() {
+        // Setup
+        let Some(home) = crate::home_of_its_own(
+            "settings::tests::the_chosen_core_and_distribution_are_kept_beside_the_other_settings",
+        ) else {
+            return;
+        };
+        assert!(super::load_connection_choices().is_err(), "no settings yet");
+        std::fs::write(home.join("settings.json"), r#"{"zoom":1.5,"wsl":" Ubuntu ","mine":[1]}"#).unwrap();
+
+        // Execute
+        super::remember_core("/opt/core/hc").unwrap();
+        let remembered = super::load_connection_choices().unwrap();
+        super::clear_wsl().unwrap();
+        let cleared = super::load_connection_choices().unwrap();
+
+        // Assert
+        assert_eq!((remembered.core.as_deref(), remembered.wsl.as_deref()), (Some("/opt/core/hc"), Some("Ubuntu")));
+        assert_eq!((cleared.core.as_deref(), cleared.wsl), (Some("/opt/core/hc"), None));
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"zoom": 1.5, "mine": [1], "core": "/opt/core/hc"}));
+    }
+
+    #[test]
+    fn missing_settings_are_written_with_their_defaults_and_bad_ones_are_reported() {
+        // Setup
+        let Some(home) = crate::home_of_its_own(
+            "settings::tests::missing_settings_are_written_with_their_defaults_and_bad_ones_are_reported",
+        ) else {
+            return;
+        };
+
+        // Execute
+        let person = super::load_person().unwrap();
+        let written = std::fs::read_to_string(home.join("settings.json")).unwrap();
+        std::fs::write(home.join("settings.json"), r#"{"zoom":50}"#).unwrap();
+        let refused = super::load_person().err().unwrap();
+
+        // Assert
+        assert_eq!(serde_json::to_value(&person).unwrap(), serde_json::to_value(Person::default()).unwrap());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&written).unwrap(),
+            serde_json::to_value(&person).unwrap()
+        );
+        assert!(refused.contains("zoom 50 is outside"), "{refused}");
+    }
+
+    #[test]
+    fn switches_that_are_on_by_default_are_written_only_when_turned_off() {
+        let written = |json: &str| {
+            serde_json::to_value(serde_json::from_str::<Person>(json).unwrap()).unwrap().as_object().unwrap().clone()
+        };
+        let default = written("{}");
+        for switch in ["clipboard_write", "copy_on_select", "pane_scrollbars"] {
+            let off = written(&format!("{{\"{switch}\":false}}"));
+            assert_eq!(off[switch], false);
+            assert!(!default.contains_key(switch), "{switch}");
+        }
+    }
+
     #[test]
     fn terminal_ligatures_default_off_and_can_be_enabled() {
         use super::*;

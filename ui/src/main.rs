@@ -81,6 +81,28 @@ fn test_tmp() -> std::path::PathBuf {
     std::env::var_os("HERDR_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
 }
 
+/// Runs the test called `name` again, in a process with an empty home of its own. Returns that home in the new
+/// process, and `None` in the first one once the test has passed there.
+#[cfg(test)]
+fn home_of_its_own(name: &str) -> Option<std::path::PathBuf> {
+    const RUNNING: &str = "EGREGORE_UI_TEST_WITH_HOME";
+    if std::env::var_os(RUNNING).is_some_and(|running| running == name) {
+        return std::env::var_os("EGREGORE_UI_HOME").map(Into::into);
+    }
+    let home = test_tmp().join(format!("egregore-ui-home-{}-{}", name.replace("::", "-"), std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .envs([(RUNNING, name.as_ref()), ("EGREGORE_UI_HOME", home.as_os_str())])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+    let printed = [output.stdout, output.stderr].concat();
+    let printed = String::from_utf8_lossy(&printed);
+    assert!(output.status.success() && printed.contains("1 passed"), "{printed}");
+    None
+}
+
 /// A Windows window app has no console: answers to `egregore-ui ls` and the
 /// like go to the terminal it was started from. Output already piped (agents,
 /// scripts) keeps its pipes.
