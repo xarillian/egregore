@@ -3,6 +3,5 @@
 fail-fast = true
 flaky-result = "pass"
 retries = { backoff = "exponential", count = 2, delay = "1s", jitter = true }
-# `shot_pixels` has its own `main`, which nextest cannot list tests from. `notices` checks the hash of `Cargo.toml`,
-# where cargo-mutants makes the path dependencies absolute.
-default-filter = "not binary(shot_pixels) and not binary(notices)"
+# `notices` checks the hash of `Cargo.toml`, where cargo-mutants makes the path dependencies absolute.
+default-filter = "not binary(notices)"

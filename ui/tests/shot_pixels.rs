@@ -310,6 +310,14 @@ fn native() {
 }
 
 fn main() {
+    // nextest asks each test binary for its tests, once for all and once for the ignored ones.
+    let args: Vec<_> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--list") {
+        if !args.iter().any(|arg| arg == "--ignored") {
+            println!("shot_pixels: test");
+        }
+        return;
+    }
     #[cfg(not(windows))]
     if std::env::var_os("HERDR_SHOT_NATIVE_TEST").is_none() {
         return headless();
