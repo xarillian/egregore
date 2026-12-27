@@ -74,7 +74,7 @@ The name of one issue's work, such as `dmstplch-3f9a2c`, minted at its first lau
 
 ## Floor
 
-The least probability that the passing choices of a classifier or lint must sum to. `[review] min_probability` and `[lint] min_probability` set it, and a classifier file may set its own. See [[Project manifest]].
+The least probability that the passing choices of a classifier or lint must sum to. `[review] min_probability` and `[lint] min_probability` set it, and an issue classifier file may set its own. See [[Project manifest]].
 
 ## Guardrails
 

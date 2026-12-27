@@ -15,6 +15,7 @@ pub const LINTS_DIR: &str = ".agents/lints";
 
 /// Issue readiness classifier loaded from `.agents/classifiers/issues/*.yml`.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct IssueClassifier {
     pub instructions: String,
     pub criteria: BTreeMap<String, String>,
@@ -27,6 +28,7 @@ pub struct IssueClassifier {
 /// Pull request review classifier loaded from `.agents/classifiers/review/*.yml`, and the shape of a lint in
 /// `.agents/lints/*.yml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReviewClassifier {
     pub instructions: String,
     pub criteria: BTreeMap<String, String>,
@@ -397,6 +399,21 @@ mod tests {
         let err = load_lints(&dir.0).expect_err("invalid lint");
 
         assert!(err.to_string().contains("invalid lint `comments`"), "{err}");
+    }
+
+    #[test]
+    fn a_lint_that_sets_its_own_probability_is_refused_since_only_an_issue_classifier_may() {
+        // Setup
+        let dir = TempDir::new("lint-floor");
+        let lints_dir = dir.0.join(".agents/lints");
+        fs::create_dir_all(&lints_dir).expect("mkdir lints");
+        fs::write(lints_dir.join("comments.yml"), format!("{LINT_YAML}\nmin_probability: 0.5\n")).expect("write lint");
+
+        // Execute
+        let err = load_lints(&dir.0).expect_err("unknown key").to_string();
+
+        // Assert
+        assert!(err.contains("unknown field `min_probability`"), "{err}");
     }
 
     #[test]
