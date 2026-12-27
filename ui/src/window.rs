@@ -10732,6 +10732,7 @@ export default class Probe extends View {
     include!("window/drag_tests.rs");
     include!("window/interface_tests.rs");
     include!("window/command_tests.rs");
+    include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
