@@ -56,6 +56,33 @@ mod tests {
         let error = anyhow::Error::new(crate::hc::ConnectError(message.into())).context("connecting");
         assert!(matches!(Need::connection(error), Need::Connect(text) if text == message));
     }
+
+    #[test]
+    fn the_window_says_what_is_wrong_with_the_core_and_which_side_to_update() {
+        use crate::hc::Mismatch;
+        for (need, said) in [
+            (Need::Install, ["needs herdr-core", "couldn't find it", "Install it for me"]),
+            (Need::Connect("the pipe is busy".into()), ["can't connect", "the pipe is busy", "try again"]),
+            (
+                Need::Fix(Mismatch::TooOld { have: "0.1.2".into(), need: "0.3.4".into() }),
+                ["newer herdr-core", "Yours is 0.1.2; this egregore needs 0.3.4", "hc update"],
+            ),
+            (
+                Need::Fix(Mismatch::Missing(vec!["terminal.keep".into(), "terminal.park".into()])),
+                ["newer herdr-core", "(terminal.keep, terminal.park)", "hc update"],
+            ),
+            (Need::Fix(Mismatch::Newer { generation: 7 }), ["egregore is older", "generation 7", "egregore update"]),
+        ] {
+            let icon = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![]));
+            let setup = super::Setup { need, state: super::State::Ready, requests: None, icon };
+
+            let (title, body, foot) = setup.words();
+
+            for (text, part) in [title, body, foot].iter().zip(said) {
+                assert!(text.contains(part), "{text:?} lacks {part:?}");
+            }
+        }
+    }
 }
 
 enum State {
