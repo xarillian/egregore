@@ -5,7 +5,7 @@
 use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, fill, point, px, size};
 
 /// Per direction (up, right, down, left): 0 none, 1 light, 2 heavy, 3 double.
-fn lines(c: char) -> Option<[u8; 4]> {
+pub(crate) fn lines(c: char) -> Option<[u8; 4]> {
     const LIGHT_HEAVY: &str = "\
         0101 0202 1010 2020 0101 0202 1010 2020 0101 0202 1010 2020 \
         0110 0210 0120 0220 0011 0012 0021 0022 1100 1200 2100 2200 \
@@ -36,7 +36,7 @@ fn lines(c: char) -> Option<[u8; 4]> {
 
 /// Rounded corners (╭╮╯╰): which way their two arms leave the center,
 /// (right or left, down or up). Drawn as arcs, as Ghostty does.
-fn arc(c: char) -> Option<(f32, f32)> {
+pub(crate) fn arc(c: char) -> Option<(f32, f32)> {
     match c {
         '╭' => Some((1.0, 1.0)),
         '╮' => Some((-1.0, 1.0)),
@@ -47,7 +47,7 @@ fn arc(c: char) -> Option<(f32, f32)> {
 }
 
 /// Dashed lines: (dashes per cell, heavy, horizontal), as Ghostty draws them.
-fn dashes(c: char) -> Option<(u8, bool, bool)> {
+pub(crate) fn dashes(c: char) -> Option<(u8, bool, bool)> {
     Some(match c {
         '┄' => (3, false, true),
         '┅' => (3, true, true),
@@ -168,7 +168,7 @@ fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
 
 /// ⏺ (Claude Code marks every step with it): few terminal fonts have it, and
 /// the fallback may draw nothing.
-const RECORD: char = '\u{23FA}';
+pub(crate) const RECORD: char = '\u{23FA}';
 
 pub fn is_sprite(text: &str) -> bool {
     let mut chars = text.chars();
