@@ -1,0 +1,42 @@
+name: Egregore binary
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: egregore
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: egregore
+          shared-key: egregore-binary
+
+      - name: Install Cap'n Proto
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
+      - name: Build and strip Egregore
+        run: |
+          cargo build --manifest-path egregore/Cargo.toml --package egregore --locked
+          strip egregore/target/debug/egregore
+
+      - name: Name the binary
+        id: prebuilt
+        run: echo "key=egregore-binary-$ImageOS-$(git -C egregore rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Save the binary for review triage
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: egregore/target/debug/egregore
+          key: ${{ steps.prebuilt.outputs.key }}
