@@ -4141,6 +4141,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_stream_that_loses_size_control_can_be_taken_back_and_any_other_end_is_final(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        for (reason, lost, ended) in [("size_control_lost", true, None), ("exited", false, Some("exited"))] {
+            let view = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+            view.update(cx, |view, cx| {
+                view.grid.borrow_mut().channel = Some(7);
+                assert!(!view.ingest([super::Stream::Closed(json!({ "reason": reason }))], cx));
+                assert_eq!((view.lost, view.ended.as_deref()), (lost, ended));
+                assert_eq!(view.grid.borrow().channel, None);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn attach_errors_do_not_announce_a_terminal_exit(cx: &mut gpui::TestAppContext) {
         use gpui::*;
         let view = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "remote/t1".into(), (40, 5), cx));
@@ -5340,6 +5354,9 @@ mod tests {
                 let adjusted = font_cell_metrics(&ts, id, fs, scale, 1.0, multiplier);
                 assert_eq!(adjusted.size.height, metrics.size.height);
                 assert_eq!(adjusted.size.width * scale, px(adjusted_cell_width(width, multiplier)));
+                let moved = f32::from(adjusted.glyph_x) * scale;
+                let widened = f32::from(adjusted.size.width) * scale - width;
+                assert!(widened <= 0.0 || (moved - widened / 2.0).abs() <= 1.0, "{moved} in {widened} more pixels");
                 assert_eq!(
                     (adjusted.baseline, adjusted.underline, adjusted.strike),
                     (metrics.baseline, metrics.underline, metrics.strike)
@@ -6330,6 +6347,7 @@ mod tests {
         assert_eq!(super::adjusted_cell_height(21.0, 21.0, 0.1, 2.0), (42.0, 11.0));
         assert_eq!(super::adjusted_cell_height(21.0, 21.0, -0.1, 2.0), (42.0, 10.0));
         assert_eq!(super::adjusted_cell_height(21.0, 21.0, 0.1, 0.8), (17.0, -2.0));
+        assert_eq!(super::adjusted_cell_height(21.0, 21.0, 0.0, 2.0), (42.0, 10.0), "a centered face");
     }
 
     #[test]
