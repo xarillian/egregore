@@ -9,6 +9,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   diff:
@@ -63,7 +64,8 @@ jobs:
           SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
           RUSTC_WRAPPER: sccache
           SCCACHE_CACHE_SIZE: 2G
-        run: cargo xtask mutants --base "origin/$BASE_REF" --workspace "$WORKSPACE" --shard "$SHARD"
+        # rust-cache turns incremental compilation off, and then every mutant recompiles its whole crate.
+        run: env -u CARGO_INCREMENTAL cargo xtask mutants --base "origin/$BASE_REF" --workspace "$WORKSPACE" --shard "$SHARD"
 
       - name: Show how much sccache reused
         if: always()
