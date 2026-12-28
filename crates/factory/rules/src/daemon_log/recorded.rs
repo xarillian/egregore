@@ -10,7 +10,10 @@ use crate::daemon::stall::{LabelledAgent, Work};
 use crate::daemon::world::LabelSubject;
 use crate::environment::missing_table_notice;
 use crate::error::Result;
-use crate::ports::{ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RepoId, StateStore};
+use crate::ports::{
+    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StateStore,
+    UsageLimitObservation,
+};
 use crate::triage::IssueTriageOutcome;
 
 use super::{ChangeLine, DaemonEvent, DaemonLog};
@@ -79,6 +82,9 @@ impl DaemonLog for LedgerLog<'_> {
         let name = |terminal: &str| {
             self.ledger.agent_in(terminal).ok().flatten().unwrap_or_else(|| format!("terminal {terminal}"))
         };
+        if let Some(limit) = event.usage_limit() {
+            self.ledger.record_usage_limit(&limit, self.at)?;
+        }
         let change = match event.recorded(&Wording { agent_in: &name, local_time: &|secs| self.log.local_time(secs) }) {
             Recorded::LogOnly(_) => return self.log.record(event),
             Recorded::Change(entry) => Some(self.ledger.record_change(&entry, self.at)?),
@@ -121,6 +127,24 @@ impl DaemonEvent<'_> {
     #[must_use]
     pub fn notice(&self, local_time: &dyn Fn(u64) -> String) -> Notice {
         self.recorded(&Wording { agent_in: &|terminal| format!("terminal {terminal}"), local_time }).into_notice()
+    }
+
+    /// Returns the usage limit this event reports. The reset time is the one the harness said, never the end of the
+    /// cooldown egregore picks without one.
+    #[must_use]
+    pub fn usage_limit(&self) -> Option<UsageLimitObservation> {
+        let (harness, resets_at) = if let Self::AgentPausedAtUsageLimit { pause, .. } = self {
+            (pause.agent.harness.as_str(), pause.limit.resets_at)
+        } else if let Self::AeonPausedAtUsageLimit { pause, .. } = self {
+            (pause.harness.as_deref()?, pause.limit.resets_at)
+        } else if let Self::HarnessRateLimited { harness, cause: RefusalCause::UsageLimit, .. }
+        | Self::AeonModelRateLimited { harness, .. } = self
+        {
+            (*harness, None)
+        } else {
+            return None;
+        };
+        Some(UsageLimitObservation { harness: harness.to_owned(), resets_at })
     }
 
     /// Returns how the ledger records this event.
@@ -381,7 +405,7 @@ impl DaemonEvent<'_> {
                 let why = format!("default branch CI failed in {failed_run_url}");
                 change(repo, "dispatch".to_owned(), "state", "paused".to_owned(), Some(why))
             }
-            Self::HarnessRateLimited { harness, cooldown_ends_at, reason } => {
+            Self::HarnessRateLimited { harness, cooldown_ends_at, reason, cause: _ } => {
                 let until = format!("until {}", local_time(*cooldown_ends_at));
                 daemon_change((*harness).to_owned(), "rate limit", until, Some((*reason).to_owned()))
             }

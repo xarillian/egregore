@@ -604,6 +604,7 @@ mod tests {
             cargo_target_dir: None,
             environment: environment(role),
             fingerprint: Fingerprint::parse("servitor-abc123").expect("fingerprint"),
+            issue: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),

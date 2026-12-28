@@ -635,6 +635,9 @@ impl HarnessLauncher for Herdr {
         lock(&self.terminals).retain(|terminal| terminal.address != address);
         Ok(())
     }
+    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         *lock(&self.named) += 1;
         Ok(Vec::new())

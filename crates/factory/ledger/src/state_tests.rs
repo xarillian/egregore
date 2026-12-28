@@ -1,7 +1,7 @@
-use egregore_factory_rules::daemon::work_state::WaitsOn;
+use egregore_factory_rules::daemon::work_state::{Step, WaitsOn};
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation,
-    RepoId, RunWork, StateStore as _, WaitObservation,
+    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, PullRequestEnding,
+    PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, WaitObservation,
 };
 use rusqlite::Connection;
 
@@ -76,8 +76,8 @@ fn a_run_holds_each_state_its_agent_reaches_and_then_its_outcome() {
 
     // Execute
     let launched = ledger.record_run_start(&agent("t1", "working"), T0).expect("launch");
-    let unchanged = ledger.observe_agents(&[agent("t1", "working")], T0 + 60).expect("same");
-    let idle = ledger.observe_agents(&[agent("t1", "idle")], T0 + 120).expect("idle");
+    let unchanged = ledger.observe_agents(&[agent("t1", "working")], &[], T0 + 60).expect("same");
+    let idle = ledger.observe_agents(&[agent("t1", "idle")], &[], T0 + 120).expect("idle");
     let since = column(&ledger, "SELECT state_since FROM runs");
     let ended = ledger.end_run("t1", "merged", T0 + 180).expect("end").expect("an open run");
     let again = ledger.end_run("t1", "merged", T0 + 240).expect("already ended");
@@ -103,11 +103,63 @@ fn an_agent_whose_terminal_closed_is_gone_and_one_the_daemon_never_launched_gets
     let repair = AgentObservation { work: RunWork::PullRequest(51), model: None, ..agent("t2", "working") };
 
     // Execute
-    let changes = ledger.observe_agents(&[repair], T0 + 60).expect("observe");
+    let changes = ledger.observe_agents(&[repair], &[], T0 + 60).expect("observe");
 
     // Assert
     assert_eq!(lines(&changes), ["#42/ldthmrgp outcome ->gone", "PR 51/ldthmrgp implement ->working"]);
     assert_eq!(column(&ledger, "SELECT terminal FROM runs WHERE ended_at IS NULL"), [Some("t2".to_owned())]);
+}
+
+#[test]
+fn a_run_ends_at_the_pass_time_when_its_finish_time_is_missing_or_outside_the_run() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    for terminal in ["t1", "t2", "t3", "t4"] {
+        ledger.record_run_start(&agent(terminal, "working"), T0).expect("launch");
+    }
+    let finished = |terminal: &str, finished_at| FinishedTerminal { terminal: terminal.to_owned(), finished_at };
+    let times = [finished("t1", T0 + 30), finished("t2", T0 - 1), finished("t3", T0 + 61)];
+
+    // Execute
+    ledger.observe_agents(&[], &times, T0 + 60).expect("observe");
+
+    // Assert
+    let pass = Some("2026-12-22T20:01:00Z".to_owned());
+    assert_eq!(
+        column(&ledger, "SELECT ended_at FROM runs ORDER BY terminal"),
+        [Some("2026-12-22T20:00:30Z".to_owned()), pass.clone(), pass.clone(), pass]
+    );
+    assert_eq!(column(&ledger, "SELECT DISTINCT at FROM changes WHERE field = 'outcome'").len(), 1);
+}
+
+#[test]
+fn a_step_change_names_who_the_issue_waited_on_last_in_the_step_it_left() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let see = |step, waits_on, at| {
+        let seen = StepObservation { issue: "#42".to_owned(), step, waits_on };
+        ledger.observe_steps(&repo(), &[seen], at).expect("observe");
+    };
+
+    // Execute
+    see(Step::Implementation, Some(WaitsOn::Agent), T0);
+    see(Step::Implementation, Some(WaitsOn::Operator), T0 + 60);
+    ledger.observe_steps(&repo(), &[], T0 + 120).expect("no state this pass");
+    see(Step::PullRequest, None, T0 + 180);
+    see(Step::Merged, None, T0 + 240);
+
+    // Assert
+    let rows = "SELECT at || ' ' || COALESCE(old, '-') || '>' || new || ' ' || COALESCE(waited_on, '-')
+                FROM step_changes ORDER BY id";
+    assert_eq!(
+        column(&ledger, rows).into_iter().flatten().collect::<Vec<_>>(),
+        [
+            "2026-12-22T20:00:00Z ->implementation -",
+            "2026-12-22T20:03:00Z implementation>pull request operator",
+            "2026-12-22T20:04:00Z pull request>merged -",
+        ]
+    );
+    assert_eq!(column(&ledger, "SELECT since FROM issue_steps"), [Some("2026-12-22T20:04:00Z".to_owned())]);
 }
 
 #[test]
@@ -118,7 +170,7 @@ fn a_new_status_message_is_stored_without_a_change() {
     let busy = AgentObservation { status_message: Some("running tests".to_owned()), ..agent("t1", "working") };
 
     // Execute
-    let changes = ledger.observe_agents(&[busy], T0 + 60).expect("observe");
+    let changes = ledger.observe_agents(&[busy], &[], T0 + 60).expect("observe");
 
     // Assert
     assert_eq!(changes, []);

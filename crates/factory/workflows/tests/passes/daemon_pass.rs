@@ -1,8 +1,9 @@
 //! What one pass launches, records, and tells the agents.
 
+use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{Letter, StateStore as _, WaitObservation};
-use egregore_factory_workflows::daemon::PassContext;
+use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
 
 use crate::world::{Factory, TestResult, question, red};
@@ -16,6 +17,80 @@ fn implementing(machine: &str) -> TestResult<(Factory, String)> {
     factory.pass(1_000)?;
     let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
     Ok((factory, agent))
+}
+
+/// Keeps the ledger of `factory` in a file named after `test`, so the test can read its rows with SQL.
+fn readable_ledger(factory: &mut Factory, test: &str) -> TestResult<StateReader> {
+    let path = std::env::temp_dir().join(format!("egregore-passes-{test}-{}.db", std::process::id()));
+    drop(std::fs::remove_file(&path));
+    factory.ledger = SqliteLedger::open(&path)?;
+    Ok(StateReader::open(&path)?)
+}
+
+/// Returns each change of step, as `<old>><new> <who it waited on>`.
+fn step_changes(state: &StateReader) -> TestResult<Vec<String>> {
+    let sql = "SELECT issue || ' ' || COALESCE(old, '-') || '>' || new || ' ' || COALESCE(waited_on, '-')
+               FROM step_changes ORDER BY id";
+    Ok(state.query(sql)?.rows.into_iter().flatten().collect())
+}
+
+#[test]
+fn an_issue_followed_from_the_queue_to_its_merge_leaves_one_row_per_change_of_step() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let state = readable_ledger(&mut factory, "steps")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.open_blockers = vec!["#41".to_owned()]);
+
+    // Execute
+    factory.pass(1_000)?;
+    factory.app.tracker.change(42, |issue| issue.open_blockers.clear());
+    factory.pass(1_060)?;
+    factory.pass(1_120)?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_180)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    factory.herdr.close(&agent);
+    // The forge closes the issue that the merged pull request names, so the tracker stops listing it.
+    factory.app.merge_all(1_200);
+    factory.app.tracker.remove(42);
+    factory.pass(1_240)?;
+    factory.pass(1_300)?;
+
+    // Assert
+    assert_eq!(
+        step_changes(&state)?,
+        [
+            "#42 ->queued -",
+            "#42 queued>implementation egregore",
+            "#42 implementation>pull request agent",
+            "#42 pull request>merged agent",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pass_that_cannot_read_pull_requests_records_no_change_of_step() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let state = readable_ledger(&mut factory, "unread")?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_060)?;
+    let before = step_changes(&state)?;
+
+    // Execute
+    factory.app.forge.fail_with(Some("HTTP 502"));
+    factory.pass_with(1_120, &PassContext { policy: ReadPolicy::BestEffort, ..PassContext::default() })?;
+    factory.app.forge.fail_with(None);
+    factory.pass(1_180)?;
+
+    // Assert
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert_eq!(step_changes(&state)?, before);
+    Ok(())
 }
 
 #[test]
