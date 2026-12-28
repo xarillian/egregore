@@ -61,8 +61,8 @@ use crate::wiring::{daemon_config_path, now_epoch_secs};
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
 const FEED_EVERY: Duration = Duration::from_secs(2);
-/// How often the daemon learns feed weights from the attention log.
-const LEARN_EVERY: Duration = Duration::from_secs(300);
+/// How often the daemon asks the store to learn feed weights. The store runs at most one pass a day.
+const CHECK_LEARNING_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How often the daemon prunes the attention log.
 const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -326,9 +326,11 @@ async fn deliver_news(divining: StoreHandle, swarm: SwarmHandle, log: Arc<dyn Da
     }
 }
 
-/// Proposes feed weights learned from the operator's attention every [`LEARN_EVERY`].
+/// Learns feed weights from the operator's attention whenever a pass is due, checking at startup and then every
+/// [`CHECK_LEARNING_EVERY`].
 async fn learn_from_attention(store: StoreHandle, log: Arc<FaceLog>) {
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + LEARN_EVERY, LEARN_EVERY);
+    // Do not sleep for a whole day. The timer stops while the machine sleeps, and a restart resets it.
+    let mut tick = tokio::time::interval(CHECK_LEARNING_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;

@@ -22,10 +22,11 @@ use egregore_swarm_core::InMemorySwarmState;
 
 /// Runs `controller` until `keep_running` returns `false`: a pass, then a rest, for as long as the swarm polls.
 ///
-/// The polling state lives in `state`, which `DaemonControl` updates. While paused, the loop checks it every
-/// `standby_step`. A rest that ends with the state changed or a pass requested reports [`Slept::Interrupted`], so a
-/// `sleep_fn` that wakes on either, as the daemon's does, brings it to the controller at once. A resume while the swarm
-/// already polls interrupts the rest too, so the next pass runs at once.
+/// The polling state lives in `state`, which `DaemonControl` updates. While paused, the loop runs no pass, and every
+/// `standby_step` it lets the controller observe if a read is due and checks the state again. A rest that ends with the
+/// state changed or a pass requested reports [`Slept::Interrupted`], so a `sleep_fn` that wakes on either, as the
+/// daemon's does, brings it to the controller at once. A resume while the swarm already polls interrupts the rest too,
+/// so the next pass runs at once.
 ///
 /// A controller whose rest is [`Rested::Held`] rests again without a pass between.
 ///
@@ -53,7 +54,11 @@ where
             seen = mark.state;
         }
         if mark.state == DaemonPollingState::Paused {
-            sleep_fn(standby_step);
+            controller.observe_when_due();
+            // A resume during the read woke no sleep, so look before sleeping.
+            if state.polling_mark()? == mark {
+                sleep_fn(standby_step);
+            }
             continue;
         }
         state.start_requested_pass()?;
@@ -90,13 +95,15 @@ mod tests {
 
     /// Records what the loop asked of it, in order.
     #[derive(Default)]
-    struct FakeController {
+    struct FakeController<'a> {
         calls: Vec<String>,
         /// Uninterrupted rests that hold before one is due.
         held_rests: usize,
+        /// The swarm the operator resumes while an observation runs.
+        resumed_while_observing: Option<&'a InMemorySwarmState>,
     }
 
-    impl Controller for FakeController {
+    impl Controller for FakeController<'_> {
         fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
             self.calls.push("tick".to_owned());
             drop(inhibitor.acquire(KeepAwake::Computer, "fake work"));
@@ -115,6 +122,13 @@ mod tests {
         fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
             self.calls.push(format!("{state:?}"));
             drop(inhibitor.release());
+        }
+
+        fn observe_when_due(&mut self) {
+            self.calls.push("observe".to_owned());
+            if let Some(state) = self.resumed_while_observing {
+                state.set_polling_state(DaemonPollingState::Polling).expect("resume");
+            }
         }
     }
 
@@ -186,7 +200,7 @@ mod tests {
         .expect("run");
 
         // Assert
-        assert_eq!(controller.calls, ["Paused"]);
+        assert_eq!(controller.calls, ["Paused", "observe", "observe", "observe"]);
         assert_eq!(sleeps, [Duration::from_secs(2); 3]);
         assert!(!inhibitor.is_active());
     }
@@ -215,7 +229,7 @@ mod tests {
         .expect("run");
 
         // Assert
-        assert_eq!(controller.calls, ["Paused", "Polling", "tick"]);
+        assert_eq!(controller.calls, ["Paused", "observe", "Polling", "tick"]);
     }
 
     #[test]
@@ -245,7 +259,7 @@ mod tests {
         .expect("run");
 
         // Assert
-        assert_eq!(controller.calls, ["tick", "rest Interrupted", "Paused"]);
+        assert_eq!(controller.calls, ["tick", "rest Interrupted", "Paused", "observe"]);
         assert_eq!(naps.first(), Some(&Duration::from_secs(300)), "the rest is one sleep");
     }
 
@@ -308,8 +322,75 @@ mod tests {
         .expect("run");
 
         // Assert
-        assert_eq!(controller.calls, ["tick", "rest Interrupted", "Paused"]);
+        assert_eq!(controller.calls, ["tick", "rest Interrupted", "Paused", "observe"]);
         assert_eq!(naps, [Duration::from_secs(2)], "only the paused loop's standby sleep ran");
+    }
+
+    #[test]
+    fn a_requested_pass_starts_nothing_while_paused_and_one_pass_after_a_resume() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        let mut controller = FakeController::default();
+        let mut inhibitor = FakeInhibitor(false);
+        let mut naps = 0;
+        let checks = Cell::new(0);
+
+        // Execute
+        run_supervision_loop(
+            &mut controller,
+            &state,
+            &mut inhibitor,
+            Duration::from_secs(2),
+            |_| {
+                naps += 1;
+                match naps {
+                    1 => state.request_pass().expect("request"),
+                    3 => state.set_polling_state(DaemonPollingState::Polling).expect("resume"),
+                    _ => {}
+                }
+            },
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() <= 6
+            },
+        )
+        .expect("run");
+
+        // Assert
+        assert_eq!(
+            controller.calls,
+            ["Paused", "observe", "observe", "observe", "Polling", "tick", "rest Through", "tick"]
+        );
+    }
+
+    #[test]
+    fn a_resume_during_an_observation_runs_a_pass_without_a_standby_sleep() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        let mut controller = FakeController { resumed_while_observing: Some(&state), ..FakeController::default() };
+        let mut inhibitor = FakeInhibitor(false);
+        let mut naps = Vec::new();
+        let checks = Cell::new(0);
+
+        // Execute
+        run_supervision_loop(
+            &mut controller,
+            &state,
+            &mut inhibitor,
+            Duration::from_secs(2),
+            |nap| naps.push(nap),
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() <= 2
+            },
+        )
+        .expect("run");
+
+        // Assert
+        assert_eq!(controller.calls, ["Paused", "observe", "Polling", "tick"]);
+        assert_eq!(naps, []);
     }
 
     /// Runs a controller that holds `held_rests` rests, for `checks` looks at whether to keep running. Calls `on_nap`
@@ -393,7 +474,8 @@ mod tests {
         let calls = held_calls(1, 8, pause_on_first_nap);
 
         // Assert
-        assert_eq!(calls, ["tick", "rest Interrupted", "Paused"]);
+        assert_eq!(calls[..4], ["tick", "rest Interrupted", "Paused", "observe"]);
+        assert!(calls[4..].iter().all(|call| call == "observe"), "{calls:?}");
     }
 
     #[test]

@@ -24,6 +24,24 @@ The daemon logs one line when it stops and one when it starts again, and the fir
 
 This stop is separate from the operator's pause. The ledger's polling state does not change, and a pause set before or during a stop stays in force after the limit resets. Resuming with `r` in the [[Daemon interface]] or with `egregore daemon run` runs one pass at once, and so does a question, reply, or verdict on the board. If no agent can start after that pass, the daemon stops again. A change to the machine config also waits for that pass, so resume to apply new slots during a stop.
 
+## While polling is paused
+
+A paused daemon runs no pass. It observes its projects instead: it reads them and records what it sees. The first observation runs at startup, and one follows each `poll_interval_secs` after the last pass or observation. A pause that comes later than that after the last pass, such as one during a long wait, gets an observation at once.
+
+An observation reads the same mirrors as a pass, with `ReadPolicy::BestEffort`. It writes only these:
+
+- the agents and pull requests it saw, to the `runs` and `pull_requests` tables
+- a `changes` row for each difference, each label change, and each issue that is no longer listed
+- a fault for each read that failed
+
+It runs no reconciler and no effect, sends no agent a message, wakes no archon, and holds no sleep inhibitor. It also leaves these for the next pass:
+
+- The `waits` table stays as the last pass wrote it.
+- No fault is cleared, and failed triage runs are not logged.
+- Comment hand-overs and returns of issues whose pull requests closed unmerged happen after a resume. An observation does not advance the comment or closed pull request cursor, so that pass still reads from where the last pass stopped. As at any start, a daemon that has run no pass yet hands over no earlier comment.
+
+A question, reply, or verdict on the board starts neither a pass nor an early observation. Resuming starts a full pass at once.
+
 ## See also
 
 - [[run]]

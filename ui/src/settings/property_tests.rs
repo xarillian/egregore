@@ -1,6 +1,6 @@
 use super::*;
 use proptest::prelude::*;
-use proptest::sample::select;
+use proptest::sample::{Index, select};
 use serde_json::{Map, Value, json};
 
 fn person() -> impl Strategy<Value = Person> {
@@ -101,5 +101,31 @@ proptest! {
             let [a, b, mixed] = [a, b, mixed].map(|color| (color >> shift) & 255);
             prop_assert!((a.min(b)..=a.max(b)).contains(&mixed), "{mixed} is not between {a} and {b}");
         }
+    }
+
+    #[test]
+    fn a_theme_file_without_named_colors_resolves_every_signal_color_and_any_override_wins(
+        colors in prop::collection::vec(0u32..=0xff_ffff, 19),
+        name in any::<Index>(),
+        over in 0u32..=0xff_ffff,
+    ) {
+        // Setup
+        let colors: Vec<String> = colors.into_iter().map(hex).collect();
+        let file = json!({
+            "background": colors[0], "foreground": colors[1], "selection": colors[2], "ansi": colors[3..],
+        });
+        let (palette, _) = parse_theme_file("mine", &file.to_string()).unwrap();
+
+        // Execute
+        let theme = resolve(&palette, &BTreeMap::new());
+        let names: Vec<&String> = theme.keys().collect();
+        let name = name.get(&names).as_str();
+        let overridden = resolve(&palette, &BTreeMap::from([(name.to_owned(), hex(over))]));
+
+        // Assert
+        for signal in ["red", "yellow", "blue", "red_foreground", "red_text", "yellow_text", "blue_text"] {
+            prop_assert!(theme.get(signal).and_then(|color| parse_hex(color)).is_some(), "{signal}");
+        }
+        prop_assert_eq!(&overridden[name], &hex(over));
     }
 }

@@ -9,14 +9,13 @@ use egregore_contracts::wire::{
 };
 use egregore_divining_domain::wire::{
     from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_new_engagement, read_new_spec,
-    read_new_thread_request, write_detail, write_event, write_message, write_proposal, write_question, write_spec,
-    write_summary, write_verdict,
+    read_new_thread_request, write_detail, write_event, write_message, write_question, write_spec, write_summary,
+    write_verdict,
 };
 use egregore_divining_domain::{
     Answer, AttachmentId, AttachmentVerdict, AuthorRole, EngagementKind, Message, NewEngagementEvent, NewQuestion,
-    NewReply, NewSpec, NewThread, NewVerdict, ProposalDecision, ProposalStatus, Question, RankWeights, ReactionKind,
-    ReactionTarget, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus,
-    ThreadSummary, Urgency, VerdictKind, WeightProposal,
+    NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail,
+    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_rank::wire::write_ranked;
@@ -132,19 +131,6 @@ fn question() -> Question {
         why: "Both fit.".to_owned(),
         thread_id: Some("thr-1".to_owned()),
         answer: Some(Answer { text: "Forks.".to_owned(), by: "aeon".to_owned(), at: 12 }),
-    }
-}
-
-fn proposal() -> WeightProposal {
-    WeightProposal {
-        id: "prop-1".to_owned(),
-        proposer_id: "aeon".to_owned(),
-        weights: RankWeights::default(),
-        rationale: "skips".to_owned(),
-        based_on_seq: Seq::new(13),
-        status: ProposalStatus::Approved,
-        created_at: 14,
-        resolved_at: Some(15),
     }
 }
 
@@ -385,27 +371,6 @@ impl dc::feed_viewer::Server for FakeBoard {
             self.record(format!("engagement {:?}", read_new_engagement(event)?));
         }
         write_seq(results.get().init_last_seq(), Seq::new(18));
-        Ok(())
-    }
-
-    async fn list_proposals(
-        self: Rc<Self>,
-        _params: dc::feed_viewer::ListProposalsParams,
-        mut results: dc::feed_viewer::ListProposalsResults,
-    ) -> capnp::Result<()> {
-        write_list(results.get().init_proposals(list_len(1)), &[proposal()], write_proposal);
-        Ok(())
-    }
-
-    async fn resolve_proposal(
-        self: Rc<Self>,
-        params: dc::feed_viewer::ResolveProposalParams,
-        mut results: dc::feed_viewer::ResolveProposalResults,
-    ) -> capnp::Result<()> {
-        let asked = params.get()?;
-        let id = text_str(asked.get_proposal_id()?)?;
-        self.record(format!("resolve {id} approve={} at {}", asked.get_approve(), asked.get_resolved_at()));
-        write_proposal(results.get().init_proposal(), &proposal());
         Ok(())
     }
 }
@@ -651,7 +616,7 @@ async fn spec_calls_return_the_spec_only_when_the_daemon_finds_one() {
 }
 
 #[tokio::test]
-async fn feed_calls_send_reactions_engagement_and_proposal_decisions() {
+async fn feed_calls_send_reactions_and_engagement() {
     // Setup
     let board = FakeBoard::default();
     let service = board.client();
@@ -667,27 +632,18 @@ async fn feed_calls_send_reactions_engagement_and_proposal_decisions() {
     let events = [opened.clone(), skipped.clone()];
 
     // Execute
-    let (last_seq, proposals, resolved) = LocalSet::new()
+    let last_seq = LocalSet::new()
         .run_until(async {
             let on_thread = ReactionTarget::Thread(thread_id());
             rpc_set_reaction(&service, &on_thread, "operator", ReactionKind::Pin, 42).await.expect("thread");
             let on_message = ReactionTarget::Message(message().id);
             rpc_set_reaction(&service, &on_message, "operator", ReactionKind::Upvote, 43).await.expect("message");
-            (
-                rpc_record_engagement(&service, &events).await.expect("record"),
-                rpc_list_proposals(&service).await.expect("list"),
-                [
-                    rpc_resolve_proposal(&service, "prop-1", ProposalDecision::Approve, 44).await.expect("approve"),
-                    rpc_resolve_proposal(&service, "prop-2", ProposalDecision::Reject, 45).await.expect("reject"),
-                ],
-            )
+            rpc_record_engagement(&service, &events).await.expect("record")
         })
         .await;
 
     // Assert
     assert_eq!(last_seq, Seq::new(18));
-    assert_eq!(proposals, [proposal()]);
-    assert_eq!(resolved, [proposal(), proposal()]);
     assert_eq!(
         *board.asked.borrow(),
         [
@@ -695,8 +651,6 @@ async fn feed_calls_send_reactions_engagement_and_proposal_decisions() {
             "react [] [msg-1] operator Upvote 43".to_owned(),
             format!("engagement {opened:?}"),
             format!("engagement {skipped:?}"),
-            "resolve prop-1 approve=true at 44".to_owned(),
-            "resolve prop-2 approve=false at 45".to_owned(),
         ]
     );
 }

@@ -101,6 +101,13 @@
       ]
     },
     {
+      "name": "Jost font",
+      "source": "https://github.com/googlefonts/Jost/tree/35f141c970538f1ed0f235789c19156b3ce2a762",
+      "files": [
+        "assets/fonts/OFL-Jost.txt"
+      ]
+    },
+    {
       "name": "JetBrains Mono fonts",
       "source": "https://github.com/JetBrains/JetBrainsMono",
       "files": [
