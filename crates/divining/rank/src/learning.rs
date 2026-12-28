@@ -9,16 +9,16 @@ use egregore_divining_domain::{EngagementEvent, EngagementKind, RankWeights, Thr
 
 /// How many telling events it takes to learn anything.
 const MIN_TELLING_EVENTS: usize = 5;
-/// One proposal moves a weight by a tenth, so a single odd week cannot reorder the feed.
+/// One pass moves a weight by a tenth, so a single odd day cannot reorder the feed.
 const GROW: f64 = 1.1;
 const SHRINK: f64 = 0.9;
 /// How far apart the best and worst targets must score before the operator counts as having favourites.
 const FAVOURITE_SPREAD: f64 = 2.0;
-/// The smallest change worth proposing to a weight, and to the recency half-life in seconds.
+/// The smallest change worth making to a weight, and to the recency half-life in seconds.
 const SMALLEST_CHANGE: f64 = 0.1;
 const SMALLEST_HALF_LIFE_CHANGE: f64 = 60.0;
 
-/// Weights learned from the attention log, with the reason the operator reads before approving them.
+/// Weights learned from the attention log, with the rationale stored beside them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LearnedWeights {
     pub weights: RankWeights,
@@ -90,7 +90,7 @@ struct Draft {
 
 impl Draft {
     /// Multiplies one weight by `factor`, stopping at the end of `range` it moves toward, unless that moves it by less
-    /// than `smallest`. A weight already past that end stays where the operator set it.
+    /// than `smallest`. A weight already past that end stays where it is.
     fn scale(
         &mut self,
         name: &str,
@@ -309,7 +309,7 @@ mod tests {
         events.extend(engage("cold", 60, &[EngagementKind::ThreadDismissed, EngagementKind::ThreadDismissed]));
 
         // Execute
-        let learned = learn_weights(&current, &events, &threads).expect("learn").expect("a proposal");
+        let learned = learn_weights(&current, &events, &threads).expect("learn").expect("new weights");
 
         // Assert
         let tenth_more = |weight: f64| (weight * 110.0).round() / 100.0;
@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn weights_at_their_limits_are_not_proposed_again() {
+    fn weights_at_their_limits_stay_where_they_are() {
         // Setup
         let at_limits = RankWeights {
             urgency_urgent: 120.0,
@@ -378,7 +378,7 @@ mod tests {
         // Execute
         let learned = habits.map(|(kind, weight)| {
             let changed = changes(&RankWeights::default(), &engage("t", 7_200, &[kind; 5]), &threads);
-            (weight, changed.expect("a proposal"))
+            (weight, changed.expect("new weights"))
         });
 
         // Assert
@@ -430,7 +430,7 @@ mod tests {
             changes(&RankWeights::default(), &[linger("read", 5_000), linger("seen", 1_000)].concat(), &threads);
 
         // Assert
-        let clear = clear.expect("a proposal");
+        let clear = clear.expect("new weights");
         assert!(clear.contains("board_affinity") && clear.contains("author_affinity"), "{clear}");
         assert_eq!(slight, None);
     }
@@ -443,7 +443,7 @@ mod tests {
 
         // Execute
         let [fast, steady, slow] = [1_799, 14_400, 14_401]
-            .map(|delay| changes(&RankWeights::default(), &answers(delay), &threads).expect("a proposal"));
+            .map(|delay| changes(&RankWeights::default(), &answers(delay), &threads).expect("new weights"));
 
         // Assert
         assert!(fast.contains("recency_weight") && fast.contains("recency_half_life_secs"), "{fast}");
@@ -486,7 +486,7 @@ mod tests {
 
         // Execute
         let learned = turning_away
-            .map(|kind| changes(&RankWeights::default(), &engage("t", 60, &[kind; 5]), &threads).expect("a proposal"));
+            .map(|kind| changes(&RankWeights::default(), &engage("t", 60, &[kind; 5]), &threads).expect("new weights"));
 
         // Assert
         for rationale in learned {
@@ -525,7 +525,7 @@ mod tests {
             .collect();
 
         // Execute
-        let learned = changes(&RankWeights::default(), &events, &threads).expect("a proposal");
+        let learned = changes(&RankWeights::default(), &events, &threads).expect("new weights");
 
         // Assert
         assert!(learned.contains("recency_half_life_secs 21600.00->23760.00"), "{learned}");

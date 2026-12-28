@@ -112,8 +112,8 @@ mod tests {
     use egregore_contracts::{SpecReview, SpecRuling, SpecVerdict};
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewThread,
-        NewVerdict, ProposalDecision, ProposalStatus, RankWeights, ReactionKind, ReactionTarget, RequestedFile,
-        ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
+        NewVerdict, RankWeights, ReactionKind, ReactionTarget, RequestedFile, ThreadEventBody, ThreadFilter,
+        ThreadStatus, Urgency, VerdictKind,
     };
     use rusqlite::Connection;
 
@@ -179,6 +179,7 @@ mod tests {
             old.execute_batch(
                 "CREATE TABLE external_links (thread_id TEXT, bridge TEXT);
                  CREATE TABLE attention_checkpoints (consumer TEXT PRIMARY KEY, last_seq INTEGER, updated_at INTEGER);
+                 CREATE TABLE weight_proposals (id TEXT PRIMARY KEY);
                  DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 4;",
             )
             .expect("recreate the old tables");
@@ -191,12 +192,56 @@ mod tests {
         let conn = Connection::open(&path).expect("raw connection");
         let tables: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('external_links', 'attention_checkpoints')",
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE name IN ('external_links', 'attention_checkpoints', 'weight_proposals')",
                 [],
                 |r| r.get(0),
             )
             .expect("count");
         assert_eq!(tables, 0);
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn an_older_database_keeps_its_approved_weights_and_counts_the_events_behind_every_ruling() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-weight-proposals-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        let approved = RankWeights { urgency_urgent: 99.0, ..RankWeights::default() };
+        {
+            drop(DiviningStore::open(&path).expect("open"));
+            let old = Connection::open(&path).expect("raw connection");
+            old.execute_batch(
+                "DROP TABLE rank_weights;
+                 CREATE TABLE rank_weights (id INTEGER PRIMARY KEY AUTOINCREMENT, weights_json TEXT NOT NULL,
+                     active INTEGER NOT NULL CHECK(active IN (0, 1)), source_proposal_id TEXT,
+                     activated_at INTEGER NOT NULL);
+                 CREATE TABLE weight_proposals (id TEXT PRIMARY KEY, proposer_id TEXT NOT NULL,
+                     weights_json TEXT NOT NULL, rationale TEXT NOT NULL DEFAULT '', based_on_seq INTEGER NOT NULL,
+                     status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, resolved_at INTEGER);
+                 INSERT INTO weight_proposals VALUES
+                     ('wp-1', 'divining', '{}', 'approved reason', 7, 'approved', 100, 110),
+                     ('wp-2', 'divining', '{}', 'rejected reason', 9, 'rejected', 200, 210),
+                     ('wp-3', 'divining', '{}', 'pending reason', 12, 'pending', 300, NULL);
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 7;",
+            )
+            .expect("recreate the old tables");
+            old.execute(
+                "INSERT INTO rank_weights (weights_json, active, source_proposal_id, activated_at)
+                 VALUES (?1, 1, 'wp-1', 110)",
+                [serde_json::to_string(&approved).expect("encode")],
+            )
+            .expect("seed the approved weights");
+        }
+
+        // Execute
+        drop(DiviningStore::open(&path).expect("upgrade"));
+        let active = DiviningStore::open(&path).expect("open again").active_weights().expect("weights");
+
+        // Assert
+        assert_eq!(active.weights, approved);
+        assert_eq!(active.rationale, "approved reason");
+        assert_eq!((active.based_on_seq, active.activated_at, active.learned_at), (Seq::new(9), 110, 110));
         drop(std::fs::remove_file(&path));
     }
 
@@ -371,33 +416,6 @@ mod tests {
         assert_eq!(updated.summary.status, ThreadStatus::Resolved);
         assert_eq!(updated.summary.unresolved_attachments, 0);
         assert!(store.list_threads(None, ThreadFilter::OpenOnly).expect("open").is_empty());
-    }
-
-    #[test]
-    fn weight_proposals_swap_single_active_row_atomically_on_approval() {
-        // Setup
-        let store = DiviningStore::open_in_memory().expect("store");
-        let initial = store.active_weights().expect("initial weights");
-        let proposed_weights = RankWeights { urgency_urgent: 99.0, ..RankWeights::default() };
-
-        // Execute
-        let proposal =
-            store.propose_weights("divining", &proposed_weights, "boost urgent", Seq::new(5), 2_000).expect("propose");
-        let before_approval = store.active_weights().expect("before approval");
-        let resolved = store.resolve_weight_proposal(&proposal.id, ProposalDecision::Approve, 2_010).expect("approve");
-        let after_approval = store.active_weights().expect("after approval");
-        let active_rows: i64 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))
-            .expect("count");
-
-        // Assert
-        assert_eq!(initial.weights.urgency_urgent, 75.0);
-        assert_eq!(before_approval.weights.urgency_urgent, 75.0);
-        assert_eq!(resolved.status, ProposalStatus::Approved);
-        assert_eq!(after_approval.weights.urgency_urgent, 99.0);
-        assert_eq!(after_approval.source_proposal_id.as_deref(), Some(proposal.id.as_str()));
-        assert_eq!(active_rows, 1);
     }
 
     #[test]
