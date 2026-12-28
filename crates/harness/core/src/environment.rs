@@ -89,3 +89,23 @@ pub struct EnvironmentSpec {
     pub subagents: Subagents,
     pub compaction: Compaction,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Compaction;
+
+    #[test]
+    fn each_compaction_has_the_form_that_claude_and_agy_read() {
+        // Setup
+        let cases = [
+            (Compaction::At(250_000), "250000", "AGY_CLI_AUTO_COMPACT_OVERRIDE=250000"),
+            (Compaction::AtModelWindow, "1000000", "AGY_CLI_AUTO_COMPACT_OVERRIDE=100%"),
+        ];
+
+        for (compaction, claude, agy) in cases {
+            // Execute / Assert
+            assert_eq!(compaction.claude_autocompact(), claude);
+            assert_eq!(compaction.agy_override(), agy);
+        }
+    }
+}

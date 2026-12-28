@@ -1029,6 +1029,61 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_window_of_a_subagents_model_does_not_move_the_handoff() {
+        // Setup: the session runs a model of 1,000,000 tokens, and its subagent one of 200,000.
+        let dir = scratch("subagent-window");
+        let script = dir.join("fake-claude.sh");
+        let body = "#!/bin/sh\n\
+             printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\",\"model\":\"claude-opus-5-6\"}'\n\
+             while IFS= read -r line; do\n\
+             printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[],\"usage\":{\"input_tokens\":170000}}}'\n\
+             printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s\",\"result\":\"ok\",\"modelUsage\":{\
+             \"claude-opus-5-6\":{\"contextWindow\":1000000},\"claude-sonnet-4-5\":{\"contextWindow\":200000}}}'\n\
+             done\n";
+        write_executable(&script, body).expect("write fake script");
+        let cfg = spawn_config("herald", &script, &dir, 600, 300_000);
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let result = pool.run_turn(&cfg, "wake", 1_000).await.expect("turn");
+        pool.shutdown_all().await;
+
+        // Assert
+        assert!(result.handoff_captured.is_none(), "170,000 is under both the limit and 80% of the session's window");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn the_window_reported_on_an_earlier_wake_still_moves_the_handoff() {
+        // Setup: claude names the model on every wake, and only the first result reports its window.
+        let dir = scratch("kept-window");
+        let script = dir.join("fake-claude.sh");
+        let body = "#!/bin/sh\n\
+             wake=0\n\
+             while IFS= read -r line; do\n\
+             wake=$((wake + 1))\n\
+             printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\",\"model\":\"claude-sonnet-5-6\"}'\n\
+             if [ \"$wake\" = 1 ]; then tokens=1000; usage=',\"modelUsage\":{\"claude-sonnet-5-6\":{\"contextWindow\":200000}}'\n\
+             else tokens=170000; usage=''; fi\n\
+             printf '{\"type\":\"assistant\",\"message\":{\"content\":[],\"usage\":{\"input_tokens\":%s}}}\\n' \"$tokens\"\n\
+             printf '{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s\",\"result\":\"ok\"%s}\\n' \"$usage\"\n\
+             done\n";
+        write_executable(&script, body).expect("write fake script");
+        let cfg = spawn_config("herald", &script, &dir, 600, 300_000);
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let first = pool.run_turn(&cfg, "wake", 1_000).await.expect("first turn");
+        let second = pool.run_turn(&cfg, "wake", 1_010).await.expect("second turn");
+        pool.shutdown_all().await;
+
+        // Assert
+        assert!(first.handoff_captured.is_none(), "1,000 tokens is far under the limit");
+        assert!(second.handoff_captured.is_some(), "170,000 is over 80% of the 200,000 window");
+        drop(fs::remove_dir_all(&dir));
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     enum Handoff {
         Captured,

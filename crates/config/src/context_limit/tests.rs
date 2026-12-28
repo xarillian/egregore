@@ -1,5 +1,6 @@
-use egregore_contracts::DEFAULT_CONTEXT_LIMIT;
+use egregore_contracts::{ContextLimit, DEFAULT_CONTEXT_LIMIT};
 
+use crate::context_limit::require_pi_window;
 use crate::machine::DaemonConfig;
 use crate::roles::Role;
 
@@ -169,4 +170,44 @@ fn a_harness_limit_is_checked_against_each_entry_that_inherits_it() {
     // Assert
     assert!(refused.contains("harnesses.claude.context_limit is 400000"), "{refused}");
     assert!(accepted.is_ok(), "{accepted:?}");
+}
+
+#[test]
+fn an_archons_limit_is_checked_against_the_model_of_its_role_slot() {
+    // Setup
+    let text = format!(
+        "{}[archons.smith]\ncontext_limit = 300000\n{}",
+        harness("claude", ""),
+        role_slot("smith", "claude", "model = \"claude-haiku-4-5\"")
+    );
+
+    // Execute
+    let refusal = refusal(&text);
+
+    // Assert
+    assert!(refusal.contains("archons.smith.context_limit is 300000"), "{refusal}");
+    assert!(refusal.contains("claude-haiku-4-5 on claude accepts 100000 to 200000"), "{refusal}");
+}
+
+#[test]
+fn a_pi_limit_is_accepted_from_50000_to_the_window_pi_reports_and_never_above_1000000() {
+    // Setup: the written limit, the window, and the range a refusal names.
+    let cases = [
+        (50_000, 272_000, None),
+        (272_000, 272_000, None),
+        (272_001, 272_000, Some("50000 to 272000")),
+        (49_999, 272_000, Some("50000 to 272000")),
+        (1_000_001, 2_000_000, Some("50000 to 1000000")),
+    ];
+
+    for (tokens, window, expected) in cases {
+        let limit = ContextLimit::Set { tokens, key: "harnesses.pi.context_limit".to_owned() };
+
+        // Execute
+        let refusal = require_pi_window(&limit, "gpt-6-sol", window).err().map(|err| err.to_string());
+
+        // Assert
+        assert_eq!(refusal.is_some(), expected.is_some(), "{tokens} of {window}: {refusal:?}");
+        assert!(refusal.zip(expected).is_none_or(|(refusal, range)| refusal.contains(range)), "{tokens}");
+    }
 }
