@@ -1,7 +1,7 @@
 //! What one pass launches, records, and tells the agents.
 
 use egregore_factory_rules::daemon::work_state::WaitsOn;
-use egregore_factory_rules::ports::{Letter, StateStore as _, WaitObservation};
+use egregore_factory_rules::ports::{Letter, OpenRequest, StateStore as _, WaitObservation};
 use egregore_factory_workflows::daemon::PassContext;
 use egregore_factory_workflows::dependency_graph::drawing_path;
 
@@ -145,6 +145,69 @@ fn a_repair_that_waits_is_kept_when_only_the_fingerprint_ties_its_pull_request_t
     assert_eq!(factory.waits(&factory.app)?, ["#42"]);
     let lines = factory.log.with("wait: agent");
     assert!(lines.iter().any(|line| line.starts_with("#42 ") && line.contains("stopped on an error")), "{lines:?}");
+    Ok(())
+}
+
+#[test]
+fn an_issue_waits_until_the_cooldown_the_daemon_holds_ends() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    factory.runtime.cool("claude", 5_000);
+
+    // Execute
+    factory.pass(1_000)?;
+
+    // Assert
+    let waits = factory.ledger.waits(&factory.app.repo)?;
+    let waits: Vec<_> = waits.iter().map(|wait| (wait.work.as_str(), wait.condition.as_str(), wait.until)).collect();
+    assert_eq!(waits, [("#42", "no_free_slot", Some(5_000))]);
+    Ok(())
+}
+
+#[test]
+fn a_message_held_for_a_slot_is_recorded_for_its_own_project() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("egregore/issue-42", &fingerprint.marker());
+    factory.herdr.turn(&agent, "idle");
+    factory.app.file(43, "Watch the manifest");
+    factory.app.file(44, "Check the manifest");
+    factory.pass(1_060)?;
+    factory.app.forge.finish_ci(&red());
+
+    // Execute
+    factory.pass(2_400)?;
+
+    // Assert
+    let held = factory.ledger.waits(&factory.app.repo)?;
+    assert!(
+        held.iter().any(|wait| wait.work == "CI repair for pull request #7" && wait.condition == "message_held"),
+        "{held:?}"
+    );
+    assert_eq!(factory.ledger.waits(&factory.other().repo)?, []);
+    Ok(())
+}
+
+#[test]
+fn two_open_questions_on_one_issue_share_its_row() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    factory.herdr.double(&agent, "second");
+    factory.herdr.turn(&agent, "idle");
+    factory.herdr.turn("second", "idle");
+    let second = OpenRequest { id: "q-2".to_owned(), ..question("second", 1_000) };
+    factory.specs.set_open_requests(vec![question(&agent, 1_000), second])?;
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    let waits = factory.ledger.waits(&factory.app.repo)?;
+    let reasons: Vec<_> = waits.iter().filter(|wait| wait.condition == "question").map(|wait| &wait.reason).collect();
+    assert_eq!(reasons, ["question q-1; question q-2"]);
     Ok(())
 }
 
