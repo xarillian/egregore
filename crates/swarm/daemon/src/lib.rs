@@ -88,7 +88,7 @@ mod tests {
     use std::time::Duration;
 
     use egregore_contracts::error::Result;
-    use egregore_contracts::{Controller, DaemonPollingState, Rested, SleepInhibitor, Slept};
+    use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, Rested, SleepInhibitor, Slept};
     use egregore_swarm_core::InMemorySwarmState;
 
     use super::run_supervision_loop;
@@ -106,7 +106,7 @@ mod tests {
     impl Controller for FakeController<'_> {
         fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
             self.calls.push("tick".to_owned());
-            drop(inhibitor.acquire("fake work"));
+            drop(inhibitor.acquire(KeepAwake::Computer, "fake work"));
         }
 
         fn rest(&mut self, _inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration) -> Slept) -> Rested {
@@ -135,7 +135,7 @@ mod tests {
     struct FakeInhibitor(bool);
 
     impl SleepInhibitor for FakeInhibitor {
-        fn acquire(&mut self, _reason: &str) -> Result<()> {
+        fn acquire(&mut self, _keep_awake: KeepAwake, _reason: &str) -> Result<()> {
             self.0 = true;
             Ok(())
         }
