@@ -47,7 +47,12 @@ fn an_agent_is_told_the_cores_and_memory_that_it_shares_with_every_other_agent()
     let told = agent_limits_context(&host, None).expect("context").expect("limits to tell");
 
     // Assert
-    assert!(told.starts_with("Every agent on this machine, and everything they start, shares one limit"), "{told}");
+    assert!(
+        told.starts_with(
+            "The agents that Egregore starts on this machine, and the processes they run, share one limit"
+        ),
+        "{told}"
+    );
     assert!(told.contains(&format!("{cores} of the machine's {cores} CPU cores")), "{told}");
     let memory = format!("{:.1}", limits.memory_gib);
     assert!(told.contains(&format!("{} GiB of memory", memory.trim_end_matches(".0"))), "{told}");
@@ -70,7 +75,7 @@ fn an_archon_with_shares_of_its_own_is_told_them_beside_the_shared_limit() {
     let cores = format!("{cores:.1}");
     let own =
         format!("- Your own scope, within the shared limit: at most {} CPU cores\n", cores.trim_end_matches(".0"));
-    assert!(told.contains("shares one limit"), "{told}");
+    assert!(told.contains("share one limit"), "{told}");
     assert!(told.contains(&own), "{told}");
     assert!(!told.contains("{{"), "{told}");
 }

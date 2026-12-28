@@ -49,7 +49,7 @@ An archon attached with `egregore archon attach` starts in the slice under the s
 ### What an agent hears about its limits
 
 - **At the start:** the context of every servitor, archon, and aeon has a section headed `# From Egregore's limits`. The section states the CPU cores and the GiB of memory that all agents share. For an archon, the section also lists its own `cpu_share` and `memory_share`, its `[archons.<name>.budget]` keys, and `handoff_max_tokens`. An archon on a machine without limits gets only that list.
-- **Build jobs:** Egregore sets `CARGO_BUILD_JOBS` to the whole cores within the CPU limit, and at least 1. The limit is `cpu_share` of the slice, or the lower `cpu_share` of an archon. A `--jobs` flag overrides the variable, and the variable limits one cargo process, not all the builds on the machine together.
+- **Build jobs:** Egregore sets `CARGO_BUILD_JOBS` to the whole cores within the CPU limit, and at least 1. The limit is `cpu_share` of the slice, or the lower `cpu_share` of an archon. The variable overrides `build.jobs` in a cargo config file, even when the configured value is lower. A `--jobs` flag overrides the variable. The variable limits one cargo process, not all the builds on the machine together.
 - **After a stopped process:** every 5 seconds, the running daemon reads `oom_kill` in the `memory.events` of each agent scope. When the count rises, the daemon tells the agent how many of its processes the system stopped, that memory ran out, and that the code may be correct. The kernel counts a process whether the scope, the slice, or the machine ran out of memory.
 
 When the daemon tells an agent depends on the agent:
