@@ -49,13 +49,15 @@ nighttime_slots = 1
 context_limit = 150000     # this model's window is 200,000
 ```
 
-Egregore refuses a value you write that the harness or the model does not accept, and the error names the key, the accepted range, and the model. A `context_limit` on a harness table is checked against every model that takes it. The default of 400,000 is never refused.
+Egregore refuses a value you write that the harness or the model does not accept, and the error names the key, the accepted range, and the model. A `context_limit` on a harness table must be in the harness's range, and is checked against every model that takes it. The default of 400,000 is never refused.
 
 | Harness | Accepted | When the model's context window is checked |
 |---|---|---|
 | `claude` | 100,000 to 1,000,000 | When the config loads. `claude-haiku-4-5` and `claude-opus-4-5` accept at most 200,000 |
 | `antigravity` | 50,000 to 1,000,000 | Never. agy reports no window, and caps the value at the active model's window itself |
 | `pi` | 50,000 to 1,000,000 | Before each pi launch, against the window pi reports for the model |
+
+For a written limit, Egregore asks pi for its models with `pi --mode rpc`, and refuses the launch if pi does not list them within 30 seconds. When several providers list a bare model id, the largest window counts. A pi archon is checked against the window pi reports when it starts, before the first prompt, and a refused wake keeps the archon's session.
 
 ## Compaction
 
