@@ -10,7 +10,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher, LedgerStore, StopRequest, TerminalInfo};
 
 /// Asks each working agent that the daemon launched to stop, once, and only while polling is stopped. It skips an agent
-/// that already has a stop request, open or resumed. A resting agent has no step to finish, and the aeon is not a launched agent, so neither is asked.
+/// that already has a stop request, open or resumed. A resting agent has no step to finish, and the aeon is not a
+/// launched agent, so neither is asked.
 ///
 /// An agent that does not take the message keeps no request, so the next call asks it again.
 ///
@@ -28,6 +29,8 @@ pub fn ask_agents_to_stop(
     }
     let log = LedgerLog::new(ledger, log, now_epoch_secs);
     let terminals = launcher.list_terminals()?;
+    // A closed agent's request would otherwise hold its address against the agent that has it now.
+    ledger.drop_closed_stop_requests(&terminals)?;
     let asked: BTreeSet<String> = ledger.stop_requests()?.into_iter().map(|request| request.terminal).collect();
     for terminal in &terminals {
         if !is_busy_status(&terminal.status_state) || asked.contains(&terminal.address) {
@@ -79,9 +82,7 @@ pub fn resume_agent(
 
 /// Returns the labels of the live agent named `name` whose stop request is open.
 fn asked_agent(requests: &[StopRequest], terminals: &[TerminalInfo], name: &str) -> Result<LabelledAgent> {
-    let live = |request: &StopRequest| {
-        LabelledAgent::read(terminals.iter().find(|terminal| terminal.address == request.terminal)?)
-    };
+    let live = |request: &StopRequest| LabelledAgent::read(terminals.iter().find(|terminal| request.is_for(terminal))?);
     let named = requests.iter().filter(|request| request.is_open() && request.names(name)).find_map(live);
     named.ok_or_else(|| Error::Validation(format!("`{name}` has no open stop request, so there is nothing to resume")))
 }

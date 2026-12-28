@@ -716,8 +716,9 @@ impl WorktreeManager for Worktrees {
     fn tear_down(&self, _: &Path, _: &[String]) -> Result<()> {
         unused()
     }
-    fn remove_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<()> {
-        unused()
+    fn remove_worktree(&self, _: &Path, worktree: &Path, _: &str) -> Result<()> {
+        lock(&self.checkouts).retain(|checkout| checkout.path != worktree);
+        Ok(())
     }
     fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
         repo_path.join("target")

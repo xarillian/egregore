@@ -29,7 +29,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest, TriageVerdictRecord,
+    RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest, TerminalInfo,
+    TriageVerdictRecord,
 };
 
 pub use query::{StateReader, Table};
@@ -230,7 +231,7 @@ impl LedgerStore for SqliteLedger {
     fn mark_stop_request_resumed(&self, terminal: &str, resumed_at: u64) -> Result<()> {
         self.do_mark_stop_request_resumed(terminal, resumed_at)
     }
-    fn drop_closed_stop_requests(&self, live: &[&str]) -> Result<()> {
+    fn drop_closed_stop_requests(&self, live: &[TerminalInfo]) -> Result<()> {
         self.do_drop_closed_stop_requests(live)
     }
 }

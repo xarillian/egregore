@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
@@ -6,7 +7,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, Approval, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId,
     IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, StackedBase, StateStore as _,
-    StatusVerdict, StopRequest, TriageVerdict, TriageVerdictRecord,
+    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use rusqlite::Connection;
@@ -203,6 +204,17 @@ fn stop_request(terminal: &str, asked_at: u64) -> StopRequest {
     StopRequest { terminal: terminal.to_owned(), agent: format!("agent-{terminal}"), asked_at, resumed_at: None }
 }
 
+fn terminal(address: &str) -> TerminalInfo {
+    TerminalInfo {
+        address: address.to_owned(),
+        name: Some(format!("agent-{address}")),
+        cwd: PathBuf::new(),
+        status_state: "working".to_owned(),
+        labels: BTreeMap::new(),
+        activity: TerminalActivity::default(),
+    }
+}
+
 #[test]
 fn each_polling_state_and_every_stop_request_survive_a_reopen() {
     // Setup
@@ -261,10 +273,10 @@ fn a_polling_state_saved_before_stop_existed_still_loads() {
 }
 
 #[test]
-fn a_resumed_request_lasts_until_the_polling_state_is_set_and_a_closed_terminal_loses_its_request() {
+fn a_resumed_request_lasts_until_the_polling_state_is_set_and_a_closed_agent_loses_its_request() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    for terminal in ["resumed", "open", "closed"] {
+    for terminal in ["resumed", "open", "closed", "reused"] {
         ledger.record_stop_request(&stop_request(terminal, 100)).expect("record");
     }
     ledger.mark_stop_request_resumed("resumed", 150).expect("resume");
@@ -273,8 +285,10 @@ fn a_resumed_request_lasts_until_the_polling_state_is_set_and_a_closed_terminal_
         requests.into_iter().map(|request| (request.terminal, request.resumed_at)).collect::<Vec<_>>()
     };
 
+    let successor = TerminalInfo { name: Some("successor".to_owned()), ..terminal("reused") };
+
     // Execute
-    ledger.drop_closed_stop_requests(&["resumed", "open"]).expect("drop closed");
+    ledger.drop_closed_stop_requests(&[terminal("resumed"), terminal("open"), successor]).expect("drop closed");
     let before = terminals(&ledger);
     ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 200).expect("stop");
     let after = terminals(&ledger);

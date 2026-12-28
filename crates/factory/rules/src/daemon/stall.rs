@@ -93,8 +93,8 @@ pub struct Assessment {
 pub enum Verdict {
     /// Working, and not stuck on one status.
     Acting,
-    /// Nothing is expected of it yet: its pull request awaits CI or review, it asked for an approval or an answer, or it
-    /// was asked to stop.
+    /// Nothing is expected of it yet: its pull request awaits CI or review, it asked for an approval or an answer, or
+    /// it was asked to stop.
     Waiting,
     Stalled(Stall),
 }

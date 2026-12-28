@@ -45,7 +45,8 @@ fn egregore_with_fake_hc(home: &Path) -> io::Result<Command> {
     Ok(command)
 }
 
-/// What the served daemon holds: its polling state, its log, its shutdown signal, and the agents it was asked to resume.
+/// What the served daemon holds: its polling state, its log, its shutdown signal, and the agents it was asked to
+/// resume.
 #[derive(Clone)]
 struct Daemon {
     state: InMemorySwarmState,

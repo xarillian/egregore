@@ -2,7 +2,9 @@ use rusqlite::{OptionalExtension as _, params};
 
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{Approval, BranchUpdate, DaemonPollingState, RepoId, StackedBase, StopRequest};
+use egregore_factory_rules::ports::{
+    Approval, BranchUpdate, DaemonPollingState, RepoId, StackedBase, StopRequest, TerminalInfo,
+};
 
 use super::{DbResult as _, SqliteLedger, epoch_to_sql, pr_number_from_sql, pr_number_param, sql_to_epoch};
 
@@ -225,9 +227,8 @@ impl SqliteLedger {
         Ok(())
     }
 
-    pub(crate) fn do_drop_closed_stop_requests(&self, live: &[&str]) -> Result<()> {
-        let mut closed =
-            self.do_stop_requests()?.into_iter().filter(|request| !live.contains(&request.terminal.as_str()));
+    pub(crate) fn do_drop_closed_stop_requests(&self, live: &[TerminalInfo]) -> Result<()> {
+        let mut closed = self.do_stop_requests()?.into_iter().filter(|request| !live.iter().any(|t| request.is_for(t)));
         closed.try_for_each(|request| self.do_clear_stop_request(&request.terminal))
     }
 }

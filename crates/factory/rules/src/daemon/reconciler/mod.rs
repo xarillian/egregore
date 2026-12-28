@@ -49,14 +49,14 @@ pub trait Reconciler {
 /// Default daemon reconcilers in execution order, which is also the order free harness slots go in: agents that were
 /// asked to stop come first, then verdict handover, then board mail, then stall nudges to resting agents, then agents
 /// with work on an open pull request (stacked pull request messages, branch-update notices, CI repair, conflict
-/// handover, comment handover), then spec handovers, then new issues in queue order. Release and cleanup run first to free labels and slots, and the stall watch stops stalled
-/// agents as well as nudging resting ones. The merge queue's merges and branch updates take no slot. Conflict handover
-/// follows CI repair, so an agent whose pull request is both red and conflicting hears of CI first and of the conflict
-/// on a later pass.
-/// Comment handover holds back comments on an issue whose spec awaits handover, so they reach the implementing agent
-/// instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a reopened
-/// pull request gets no new agent in the same pass. Issue triage runs just before dispatch, on the offered issues
-/// dispatch would launch, so dispatch claims those that pass in the same pass.
+/// handover, comment handover), then spec handovers, then new issues in queue order. Release and cleanup run first to
+/// free labels and slots, and the stall watch stops stalled agents as well as nudging resting ones. The merge queue's
+/// merges and branch updates take no slot. Conflict handover follows CI repair, so an agent whose pull request is both
+/// red and conflicting hears of CI first and of the conflict on a later pass. Comment handover holds back comments on
+/// an issue whose spec awaits handover, so they reach the implementing agent instead of waking the finished spec agent.
+/// Issue return precedes dispatch, so an issue it reclaims for a reopened pull request gets no new agent in the same
+/// pass. Issue triage runs just before dispatch, on the offered issues dispatch would launch, so dispatch claims those
+/// that pass in the same pass.
 pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 17] = [
     &ClaimRelease,
     &WorktreeCleanup,
