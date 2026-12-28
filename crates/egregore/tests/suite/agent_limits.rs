@@ -120,7 +120,10 @@ fn the_daemon_starts_the_aeon_in_a_scope_of_the_agents_slice_when_the_user_sessi
     let jobs: u32 = word_after(&run, "CARGO_BUILD_JOBS=").parse().map_err(io::Error::other)?;
     assert!(jobs >= 1, "{run}");
     let context = context_of(&run)?;
-    assert!(context.contains("# From Egregore's limits\n\nEvery agent on this machine"), "{context}");
+    assert!(
+        context.contains("# From Egregore's limits\n\nThe agents that Egregore starts on this machine"),
+        "{context}"
+    );
     assert!(context.contains("CPU cores and") && context.contains("GiB of memory"), "{context}");
     assert!(machine.logged_about_limits()?.is_empty());
     assert!(diagnosed.contains("all agents together may use 75% of all cores and 50% of the memory"), "{diagnosed}");

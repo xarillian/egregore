@@ -1425,14 +1425,14 @@ sandbox = "read_only"
             std::fs::read_to_string(file).expect("context")
         };
         let boxed_context = context(&boxed);
-        assert!(boxed_context.contains("# From Egregore's limits\n\nEvery agent"), "{boxed_context}");
+        assert!(boxed_context.contains("# From Egregore's limits\n\nThe agents"), "{boxed_context}");
         assert!(boxed_context.contains("- Your own scope, within the shared limit: at most "), "{boxed_context}");
         assert!(boxed_context.contains("- Wakes each day: 48\n"), "{boxed_context}");
         let free_context = context(&free);
-        assert!(free_context.contains("shares one limit") && !free_context.contains("own scope"), "{free_context}");
+        assert!(free_context.contains("share one limit") && !free_context.contains("own scope"), "{free_context}");
         let without_context = context(&without[0]);
         assert!(without_context.contains("# From Egregore's limits\n\nYour limits as an archon"), "{without_context}");
-        assert!(!without_context.contains("shares one limit"), "{without_context}");
+        assert!(!without_context.contains("share one limit"), "{without_context}");
         assert!(!without_context.contains("own scope"), "{without_context}");
         drop(std::fs::remove_dir_all(&dir));
     }

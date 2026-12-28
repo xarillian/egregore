@@ -628,7 +628,10 @@ mod tests {
         // Assert
         for launch in launches {
             let told = launch.expect("launch spec").environment.limits.expect("limits");
-            assert!(told.contains("Every agent on this machine, and everything they start, shares"), "{told}");
+            assert!(
+                told.contains("agents that Egregore starts on this machine, and the processes they run, share"),
+                "{told}"
+            );
             assert!(told.contains("CPU cores and") && told.contains("GiB of memory"), "{told}");
         }
     }
