@@ -49,7 +49,7 @@ async function folding(width: number) {
   };
   const bindings = { layout: () => root, layoutOptions: () => ({ sidebar_button: "rail" }), run, shared, setShared, window: () => ({ platform: "linux" }) };
   const side = await load("sheet-tabs", "sidebar.js",
-    "({ SIDEBAR, FOLD_UNDER, defaultWidth, expanded, findNode, foldSidebar, pagesLook, sidebarChoiceKey, toggleSidebar, unfoldSidebar })", bindings);
+    "({ SIDEBAR, FOLD_UNDER, defaultWidth, expanded, findNode, foldSidebar, pagesLook, sidebarChoiceKey, toggleSidebar, unfoldSidebar, windowFoldKey })", bindings);
   const Tabs = await load("sheet-tabs", "main.js", "Tabs", { ...side, ...bindings, sidebarMode: () => "rail", settings: () => ({ zoom: 1 }), View: class {} });
   const tabs = new Tabs();
   // The tab row is as wide as the window less the sidebar.
@@ -81,6 +81,12 @@ test("the person's own fold or unfold beats the window's width", async () => {
   h.side.toggleSidebar();
   h.resize(900);
   expect(h.sidebar.size.px).toBe(252);
+});
+
+test("a sidebar the person had folded before the window chose stays folded in a wide window", async () => {
+  const h = await folding(54);
+  h.resize(1400);
+  expect(h.sidebar.size.px).toBe(54);
 });
 
 test("unfolding restores the width the sidebar had when it was folded", async () => {
