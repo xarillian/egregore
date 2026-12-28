@@ -8,7 +8,7 @@ Usage:
 - `egregore config migrate [--write] [--config <path>] [--manifest <path>]`
 - `egregore config show [<prefix>] [--config <path>] [--manifest <path>]`
 - `egregore config schema <machine|manifest>`
-- `egregore config explain <key>`
+- `egregore config explain <key> [--config <path>] [--manifest <path>]`
 
 `egregore config migrate` rewrites the keys that Egregore no longer reads. It reads the machine config at `~/.config/egregore/config.toml`, the `.agents/egregore.toml` of the checkout that holds the current directory, and the `.agents/egregore.toml` of each project the machine config lists. `--config` and `--manifest` name other files. The command leaves rewritten manifests uncommitted.
 
@@ -50,7 +50,7 @@ The daemon reads keyed tables in file order. The order of the `[harnesses.<name>
 
 ## Show
 
-`egregore config show` prints every effective key of the machine config and the project manifest, one per line. Each line ends with the file and line that set the value, or `default` when the file leaves the key out. Machine keys start with `machine.` and manifest keys with `manifest.`. The first lines name the files the command read.
+`egregore config show` prints every effective key of the machine config and the project manifest, one per line. Each line ends with the file and line that set the value, or `default` when no file sets it. A manifest key that the project inherits names its line in the machine config, under `[defaults]`. When the machine config does not load, the manifest keys are shown without defaults and a note says why. Machine keys start with `machine.` and manifest keys with `manifest.`. The first lines name the files the command read.
 
 ```text
 $ egregore config show aeon
@@ -77,6 +77,14 @@ The command reads the machine config even when it does not load, such as before 
 `egregore config schema machine` and `egregore config schema manifest` print the JSON Schema of each file. Egregore generates the schema from the types that parse the file, so the schema lists every key Egregore reads, with its type, default, allowed values, and description. A default that holds for only one forge or tracker kind, such as the GitLab host or a Linear state, is not a schema default. The key's description gives it instead. The repository commits the output as `schemas/machine.schema.json` and `schemas/manifest.schema.json`, and a unit test fails when either file is stale.
 
 `egregore config explain <key>` prints a key's description, type, default, and allowed values, then those of every key under it. Write the key as dotted TOML, such as `aeon.watch_minutes` or `projects."owner/repo".path`. A key the file chooses, such as the repository under `[projects]`, matches any name. A list entry's key matches with or without its `[]`, so `role_slots.role` and `role_slots[].role` name the same key. A table lists its keys, so `explain review` prints every key of `[review]`, and `explain projects."owner/repo"` prints every key of a project. When both files have the key, as `agents.spec.skills` is, the command prints both. When no key of either file starts with the given segments, the command exits with failure.
+
+Below each key's description, `explain` prints the value in force and its source, as `show` names it:
+
+```text
+In force: review.max_diff_lines = 800  # ~/.config/egregore/config.toml:12
+```
+
+A key that no file sets and that has no default, or a file that does not load, gets a line that says why there is no value. The documentation still prints.
 
 [[Machine config]] and [[Project manifest]] list every key in a table generated from the same schema.
 

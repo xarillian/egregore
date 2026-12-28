@@ -60,6 +60,8 @@ A launch merges the role's two tables, with the manifest over the machine config
 - `claude.settings` and `antigravity.settings` merge key by key, and the manifest's value wins. The manifest's `antigravity.hooks` replaces the machine config's.
 - `no_context = true` in either table silences the warning.
 
+The machine config takes no `[defaults.agents]`, since its `[agents.<role>]` tables already add to every project's. See [[Machine config#Defaults for every project]].
+
 - Skills, commands, context files, and MCP servers mean the same thing on every harness. Plugins and other harness-specific settings go in the harness's own sub-table.
 - A `skills` entry is a skill directory holding `SKILL.md`, or a directory whose subdirectories holding `SKILL.md` are each a skill. `exclude_skills` entries take the same forms and remove those skills again. An exclusion written through a link matches the skill it resolves to. An exclusion in either table removes skills that either table gives. The role's baseline is always given.
 - An exclusion that names no skill directory fails the launch, since a typo there would let the skill through. An exclusion may name a real skill that the role is not given, so a machine config exclusion aimed at one project's skill does nothing in other projects.
