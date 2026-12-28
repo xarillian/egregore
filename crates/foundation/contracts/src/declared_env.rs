@@ -394,4 +394,16 @@ mod tests {
         // Assert
         assert!(unconfigured);
     }
+
+    #[test]
+    fn a_role_that_names_anything_besides_model_attribution_is_configured() {
+        // Setup
+        let role = DeclaredEnvironment { no_context: true, ..table(Some(ModelAttribution::Allowed)) };
+
+        // Execute
+        let unconfigured = role.is_unconfigured();
+
+        // Assert
+        assert!(!unconfigured);
+    }
 }

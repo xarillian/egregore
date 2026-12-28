@@ -24,7 +24,7 @@ use egregore_factory_rules::triage::classifiers::{
 };
 use egregore_factory_rules::triage::review_rules::{
     CheckConclusion, HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off,
-    model_attribution_hold,
+    marked_attribution, model_attribution_hold,
 };
 use egregore_factory_rules::triage::summary::{ReviewClassifierSummary, ReviewJudgement, render_summary};
 
@@ -320,15 +320,6 @@ fn decide_pull_request(
     })
 }
 
-/// Returns the model attribution the marker in `pr`'s body allows. A fork's marker allows nothing, since anyone can
-/// type it into the description of their own pull request.
-fn marked_attribution(pr: &PullRequest) -> ModelAttribution {
-    match pr.origin {
-        PullRequestOrigin::SameRepository => ModelAttribution::in_body(&pr.body),
-        PullRequestOrigin::Fork => ModelAttribution::Refused,
-    }
-}
-
 /// Asks the classifiers and lints about a pull request that passed the fixed rules.
 ///
 /// # Errors
@@ -384,6 +375,14 @@ impl fmt::Debug for WorkingTreeDeps<'_> {
     }
 }
 
+/// What a dry run on a working tree found.
+#[derive(Debug)]
+pub struct WorkingTreeDecision {
+    pub verdict: ReviewVerdict,
+    /// The model attribution lines that would have held the change, had its attribution not been allowed.
+    pub allowed_attribution: Vec<String>,
+}
+
 /// Decides the verdict review triage would give a pull request carrying the working tree's change.
 ///
 /// Judges everything since the merge base of the base ref and `HEAD`, uncommitted edits to tracked files included,
@@ -397,7 +396,7 @@ pub fn review_working_tree(
     deps: &WorkingTreeDeps<'_>,
     config: &ProjectConfig,
     review: &WorkingTreeReview<'_>,
-) -> Result<ReviewVerdict> {
+) -> Result<WorkingTreeDecision> {
     let base = review.base.unwrap_or(&config.default_branch);
     let WorkingChange { merge_base, diff } = working_change(deps.git, review.repo_path, base)?;
     let head = deps.git.snapshot_working_tree(review.repo_path)?;
@@ -409,10 +408,26 @@ pub fn review_working_tree(
         description: review.description,
         attribution: review.attribution,
     };
-    let reasons = change_rules(config, deps.git, deps.rules, &change)?.holds;
+    let ChangeFindings { holds, allowed_attribution } = change_rules(config, deps.git, deps.rules, &change)?;
+    let verdict = judge_working_tree(deps, config, review, holds, &diff)?;
+    Ok(WorkingTreeDecision { verdict, allowed_attribution })
+}
+
+/// Judges a working-tree change in which the fixed rules any change can break found `holds`.
+///
+/// # Errors
+///
+/// Returns the reason the classifiers or lints could not judge it.
+fn judge_working_tree(
+    deps: &WorkingTreeDeps<'_>,
+    config: &ProjectConfig,
+    review: &WorkingTreeReview<'_>,
+    holds: Vec<HoldReason>,
+    diff: &ChangeDiff,
+) -> Result<ReviewVerdict> {
     let named_issue =
         review.issue.clone().or_else(|| extract_issue_id(review.description, review.head_ref, &config.tracker));
-    let issue_id = match FixedRules::judge(reasons, named_issue) {
+    let issue_id = match FixedRules::judge(holds, named_issue) {
         FixedRules::Held(reasons) => return Ok(ReviewVerdict::Held(reasons)),
         FixedRules::Passed(issue_id) => issue_id,
     };
@@ -422,7 +437,7 @@ pub fn review_working_tree(
     let tracker = (deps.tracker)()?;
     let model_diff = diff.for_model();
     let proposal = Proposal { issue_id: &issue_id, title: "", description: review.description, diff: &model_diff };
-    judges.verdict(tracker.as_ref(), review.repo_path, config, &proposal, &diff)
+    judges.verdict(tracker.as_ref(), review.repo_path, config, &proposal, diff)
 }
 
 /// The decision model review triage chose, and the lints it judges beside the review classifiers.

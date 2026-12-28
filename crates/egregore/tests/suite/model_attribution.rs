@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use egregore_contracts::model_attribution::{MODEL_ATTRIBUTION_ENV, ModelAttribution};
 use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, ServitorLaunch, wrap_with_identity};
 
+const EGREGORE: &str = env!("CARGO_BIN_EXE_egregore");
 const ATTRIBUTED: &str = "Add notes\n\nCo-Authored-By: Claude <noreply@anthropic.com>";
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -59,7 +61,7 @@ impl Checkout {
     /// Returns the two terminals egregore launches agents in.
     fn identities(&self) -> [AgentIdentityConfig; 2] {
         let servitor = ServitorLaunch {
-            egregore_bin: PathBuf::from(env!("CARGO_BIN_EXE_egregore")),
+            egregore_bin: PathBuf::from(EGREGORE),
             config_path: None,
             tool_dir: self.home.join("wrappers"),
             search_path: None,
@@ -92,7 +94,7 @@ fn git_commit() -> Vec<String> {
 }
 
 fn refusing() -> AttributionCheck {
-    AttributionCheck::Installed { egregore_bin: PathBuf::from(env!("CARGO_BIN_EXE_egregore")) }
+    AttributionCheck::Installed { egregore_bin: PathBuf::from(EGREGORE) }
 }
 
 fn stderr(output: &Output) -> String {
@@ -206,4 +208,49 @@ fn git_configuration_the_terminal_already_carries_still_applies_beside_the_check
     assert!(clean.status.success(), "{}", stderr(&clean));
     assert!(!attributed.status.success(), "the check still refuses");
     assert_eq!(checkout.git(&["log", "-1", "--format=%an"]).expect("author"), "Inherited Name");
+}
+
+#[test]
+fn the_commit_msg_hook_refuses_attribution_in_a_message_file_and_in_a_payload_unless_the_terminal_allows_it() {
+    // Setup
+    let checkout = Checkout::new().expect("checkout");
+    let message_file = checkout.home.join("message");
+    fs::write(&message_file, ATTRIBUTED).expect("message file");
+    let message_file = message_file.display().to_string();
+    let payload = serde_json::json!({ "message": ATTRIBUTED }).to_string();
+    let hook = |argument: &str, attribution: ModelAttribution| {
+        checkout
+            .command(EGREGORE)
+            .args(["hook", "claude", "commit-msg", argument])
+            .env(MODEL_ATTRIBUTION_ENV, attribution.env_value())
+            .output()
+            .expect("hook runs")
+    };
+
+    // Execute
+    let refused = [&message_file, &payload].map(|argument| hook(argument, ModelAttribution::Refused));
+    let allowed = hook(&message_file, ModelAttribution::Allowed);
+
+    // Assert
+    for output in refused {
+        assert!(!output.status.success());
+        let shown = stderr(&output);
+        assert!(shown.contains("`Co-Authored-By: Claude <noreply@anthropic.com>`"), "{shown}");
+    }
+    assert!(!stderr(&allowed).contains("carries model attribution"), "{}", stderr(&allowed));
+}
+
+#[test]
+fn diagnose_names_the_version_of_the_git_that_runs_the_commit_check() {
+    // Setup
+    let checkout = Checkout::new().expect("checkout");
+    let version = checkout.git(&["--version"]).expect("git version");
+
+    // Execute
+    let output = checkout.command(EGREGORE).arg("diagnose").output().expect("diagnose runs");
+
+    // Assert
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let line = printed.lines().find(|line| line.contains("git-version")).expect("a git-version line");
+    assert!(line.contains(&version), "{line}");
 }

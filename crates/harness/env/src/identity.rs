@@ -40,27 +40,35 @@ impl AttributionCheck {
         })
     }
 
-    /// Returns the shell lines that export the setting and, while it is off, add the hook after whatever git
-    /// configuration the terminal already carries in `GIT_CONFIG_COUNT`. Git reads the hook in every repository.
+    /// Returns the shell lines that export the setting and, while it is off, add the hook to the terminal's git
+    /// configuration. Git reads the hook in every repository.
     fn lines(&self) -> Vec<String> {
         let export =
             |attribution: ModelAttribution| format!("export {MODEL_ATTRIBUTION_ENV}={}", attribution.env_value());
         let Self::Installed { egregore_bin } = self else {
             return vec![export(ModelAttribution::Allowed)];
         };
-        // git runs the command in a shell, and this script is a shell too, so the path is quoted for both.
+        // git runs the command in a shell, so quote the path for that shell. `git_config_lines` quotes the whole
+        // command for this one.
         let command = format!("{} hook commit-attribution", shell_quote(&egregore_bin.display().to_string()));
-        vec![
-            export(ModelAttribution::Refused),
-            "git_entry=${GIT_CONFIG_COUNT:-0}".to_owned(),
-            format!(
-                "export \"GIT_CONFIG_KEY_$git_entry={ATTRIBUTION_HOOK}.event\" \"GIT_CONFIG_VALUE_$git_entry=commit-msg\""
-            ),
-            format!("export \"GIT_CONFIG_KEY_$((git_entry + 1))={ATTRIBUTION_HOOK}.command\""),
-            format!("export \"GIT_CONFIG_VALUE_$((git_entry + 1))=\"{}", shell_quote(&command)),
-            "export \"GIT_CONFIG_COUNT=$((git_entry + 2))\"".to_owned(),
-        ]
+        let (event, run) = (format!("{ATTRIBUTION_HOOK}.event"), format!("{ATTRIBUTION_HOOK}.command"));
+        let mut lines = vec![export(ModelAttribution::Refused)];
+        lines.extend(git_config_lines(&[(&event, "commit-msg"), (&run, &command)]));
+        lines
     }
+}
+
+/// Returns the shell lines that add each of `entries`, a git configuration key and its value, after whatever the
+/// terminal already carries in `GIT_CONFIG_COUNT`.
+fn git_config_lines(entries: &[(&str, &str)]) -> Vec<String> {
+    let mut lines = vec!["git_entry=${GIT_CONFIG_COUNT:-0}".to_owned()];
+    for (key, value) in entries {
+        let value = shell_quote(value);
+        lines.push(format!("export \"GIT_CONFIG_KEY_$git_entry={key}\" \"GIT_CONFIG_VALUE_$git_entry=\"{value}"));
+        lines.push("git_entry=$((git_entry + 1))".to_owned());
+    }
+    lines.push("export \"GIT_CONFIG_COUNT=$git_entry\"".to_owned());
+    lines
 }
 
 /// Check run before spawning a servitor terminal, so a broken App key fails in the daemon and not in the agent.
@@ -223,27 +231,29 @@ fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
     tool_wrappers::install(servitor)?;
     let gh_dir = shell_quote(&servitor.gh_config_dir.display().to_string());
     let tool_dir = shell_quote(&servitor.tool_dir.display().to_string());
-    let helper = shell_quote(&egregore_credential_helper(&servitor.egregore_bin, servitor.config_path.as_deref()));
-    Ok(vec![
+    let helper = egregore_credential_helper(&servitor.egregore_bin, servitor.config_path.as_deref());
+    let mut lines = vec![
         unset_secret_variables(&servitor.unset_env_vars),
         format!("export PATH={tool_dir}:\"$PATH\""),
         format!("mkdir -p {gh_dir} || exit 1"),
         format!("export GH_CONFIG_DIR={gh_dir}"),
-        "export GIT_CONFIG_COUNT=2".to_owned(),
-        "export GIT_CONFIG_KEY_0=credential.helper".to_owned(),
-        "export GIT_CONFIG_VALUE_0=".to_owned(),
-        "export GIT_CONFIG_KEY_1=credential.helper".to_owned(),
-        format!("export GIT_CONFIG_VALUE_1={helper}"),
-    ])
+        // Drop the git configuration the terminal inherits.
+        "unset GIT_CONFIG_COUNT".to_owned(),
+    ];
+    // The empty helper clears the helpers that git's configuration files name.
+    lines.extend(git_config_lines(&[("credential.helper", ""), ("credential.helper", &helper)]));
+    Ok(lines)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::process::Command;
 
     use egregore_test_support::output_when_free;
 
     use super::{AgentIdentityConfig, AttributionCheck, ServitorLaunch, wrap_with_identity};
+    use crate::shell_quote;
     use crate::tool_wrappers::tests::{executable, scratch, servitor};
 
     #[test]
@@ -293,5 +303,44 @@ mod tests {
         assert!(script.contains("BW_SESSION"), "{script}");
         assert!(script.contains("OP_SERVICE_ACCOUNT_TOKEN"), "{script}");
         assert!(script.contains("FORGEJO_TOKEN"), "{script}");
+    }
+
+    #[test]
+    fn a_terminal_that_checks_attribution_adds_its_hook_after_the_git_configuration_it_inherited() {
+        // Setup
+        let dir = scratch("identity-attribution-hook");
+        let egregore_bin = PathBuf::from("/opt/egregore");
+        let probe = "git config --get-regexp '^(hook|user)[.]'; echo \"$EGREGORE_MODEL_ATTRIBUTION\"";
+        let inner: Vec<String> = ["/bin/sh", "-c", probe].map(str::to_owned).into();
+        let checks = [AttributionCheck::Installed { egregore_bin }, AttributionCheck::Skipped];
+
+        // Execute
+        let printed = checks.map(|check| {
+            let wrapped =
+                wrap_with_identity(inner.clone(), &AgentIdentityConfig::operator(["UNSET_ME"]), &check).expect("wrap");
+            let output = Command::new(&wrapped[0])
+                .args(&wrapped[1..])
+                .current_dir(&dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .envs([("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "user.name")])
+                .env("GIT_CONFIG_VALUE_0", "Inherited")
+                .output()
+                .expect("probe");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        });
+
+        // Assert
+        let command = format!("{} hook commit-attribution", shell_quote("/opt/egregore"));
+        assert_eq!(
+            printed,
+            [
+                format!(
+                    "user.name Inherited\nhook.egregore-attribution.event commit-msg\n\
+                     hook.egregore-attribution.command {command}\nrefused\n"
+                ),
+                "user.name Inherited\nallowed\n".to_owned(),
+            ]
+        );
     }
 }
