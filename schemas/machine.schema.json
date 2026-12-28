@@ -763,6 +763,27 @@
       },
       "type": "object"
     },
+    "keep_awake": {
+      "default": "computer",
+      "description": "What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "The computer sleeps and locks as usual.",
+          "type": "string"
+        },
+        {
+          "const": "computer",
+          "description": "The computer stays awake, and the screen can turn off and lock.",
+          "type": "string"
+        },
+        {
+          "const": "screen",
+          "description": "The computer and the screen stay on.",
+          "type": "string"
+        }
+      ]
+    },
     "notify": {
       "additionalProperties": false,
       "description": "Where the maintainer hears about pending decisions.",

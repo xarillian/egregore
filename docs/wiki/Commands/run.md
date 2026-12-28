@@ -59,6 +59,7 @@ A change applies as a whole or not at all. The daemon keeps the last valid confi
 Changes affect agents that are already running as follows:
 
 - **Model, harness, and environment:** agents keep what they launched with.
+- **Sleep:** after a change to `keep_awake`, the next pass replaces or releases the sleep inhibitor. See [[Machine config]].
 - **Fewer slots:** a harness with more running agents than slots launches nothing new, and its agents keep running. An idle agent gets no messages until a slot is free, so on a harness with zero slots its messages wait. An agent whose `[harnesses.<name>]` table is gone needs no slot and still gets its messages.
 - **Credentials:** agents ask the daemon for a credential on each call, so they act as the new identity after `identity` or `[github_app]` changes. See [[Secrets#The credential socket]].
 - **Removed projects:** agents keep running and still count against their harness's slots. The daemon does nothing more for the project, which includes hand-overs, the stall watch, and worktree cleanup.

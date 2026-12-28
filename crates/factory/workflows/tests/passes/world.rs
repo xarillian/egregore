@@ -711,20 +711,20 @@ impl DaemonLog for Lines {
     }
 }
 
-/// Holds sleep off while told to.
+/// Holds sleep off while told to, keeping what it was last told to keep awake.
 #[derive(Default)]
-pub(crate) struct Inhibitor(bool);
+pub(crate) struct Inhibitor(Option<KeepAwake>);
 
 impl SleepInhibitor for Inhibitor {
-    fn acquire(&mut self, _: &str) -> Result<()> {
-        self.0 = true;
+    fn acquire(&mut self, keep_awake: KeepAwake, _: &str) -> Result<()> {
+        self.0 = Some(keep_awake);
         Ok(())
     }
     fn release(&mut self) -> Result<()> {
-        self.0 = false;
+        self.0 = None;
         Ok(())
     }
     fn is_active(&self) -> bool {
-        self.0
+        self.0.is_some()
     }
 }
