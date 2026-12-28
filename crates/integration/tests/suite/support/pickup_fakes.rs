@@ -8,7 +8,7 @@ use std::sync::Arc;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error;
-use egregore_factory_rules::ports::{RepoId, SleepInhibitor};
+use egregore_factory_rules::ports::{KeepAwake, RepoId, SleepInhibitor};
 use egregore_factory_workflows::daemon::OwnedProject;
 use serde_json::{Value, json};
 
@@ -471,7 +471,7 @@ pub(crate) fn connect(
 pub(crate) struct NoInhibitor;
 
 impl SleepInhibitor for NoInhibitor {
-    fn acquire(&mut self, _: &str) -> error::Result<()> {
+    fn acquire(&mut self, _: KeepAwake, _: &str) -> error::Result<()> {
         Ok(())
     }
     fn release(&mut self) -> error::Result<()> {
