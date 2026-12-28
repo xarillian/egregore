@@ -84,11 +84,12 @@ mod tests {
     use crate::runner::fake::FakeRunner;
 
     const METADATA: &str = r#"{"workspace_root":"/repo","packages":[]}"#;
-    const COMMANDS: [&str; 6] = [
+    const COMMANDS: [&str; 7] = [
         "cargo fmt --all -- --check",
         "cargo clippy --workspace --all-targets --locked -- -D warnings",
         "RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --locked",
         "cargo metadata --format-version 1 --no-deps --locked",
+        "cargo metadata --manifest-path ui/Cargo.toml --format-version 1 --no-deps --locked",
         "cargo nextest run --workspace --all-targets --locked --no-fail-fast",
         "python3 -m unittest discover -s .github/scripts -p test_*.py -v",
     ];
@@ -98,16 +99,20 @@ mod tests {
     }
 
     #[test]
-    fn each_check_runs_its_one_command() {
-        for (check, command) in Check::value_variants().iter().zip(COMMANDS) {
+    fn each_check_runs_its_own_commands() {
+        let mut commands = COMMANDS.iter();
+        for check in Check::value_variants() {
             // Setup
             let runner = passing();
+            // Crate boundaries reads the metadata of each Cargo workspace.
+            let count = if *check == Check::CrateBoundaries { 2 } else { 1 };
+            let expected: Vec<&str> = commands.by_ref().take(count).copied().collect();
 
             // Execute
             check.run(&runner).expect("check passes");
 
             // Assert
-            assert_eq!(runner.lines(), [command]);
+            assert_eq!(runner.lines(), expected);
         }
     }
 

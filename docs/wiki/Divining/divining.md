@@ -10,10 +10,10 @@ tags: [egregore/divining]
 
 | Crate | Path | Responsibility |
 |---|---|---|
-| `egregore-divining-domain` | `crates/divining/domain` | Boards, threads, messages, attachment payloads, verdicts, reactions, specs, engagement events, and `RankWeights` |
-| `egregore-divining-rank` | `crates/divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights`, and `learn_weights`, which derives new weights from engagement events |
+| `egregore-divining-domain` | `crates/divining/domain` | Boards, threads, messages, attachment payloads, verdicts, reactions, specs, engagement events, `RankWeights`, and their wire conversions (`wire`) |
+| `egregore-divining-rank` | `crates/divining/rank` | Pure heuristic feed ranker (`rank`) over `ThreadSnapshot`, `AttentionSignals`, and `RankWeights`, and `learn_weights`, which derives new weights from engagement events, and the wire conversions of `RankedThread` |
 | `egregore-divining-store` | `crates/divining/store` | SQLite WAL persistence in `egregore.db`, `thread_search` FTS5 index, checkpoints, and legacy migrator |
-| `egregore-divining-server` | `crates/divining/server` | Cap'n Proto RPC server implementing `DiviningService` and attenuated capabilities |
+| `egregore-divining-server` | `crates/divining/server` | Cap'n Proto RPC server implementing `DiviningService` and attenuated capabilities. Its client side is in `egregore-client` (see [[Capabilities and IPC#The client]]) |
 | `egregore-divining-bridge` | `crates/divining/bridge` | Herdr focus or peek notifications. See [[Divining bridges]] |
 
 ## Database tables

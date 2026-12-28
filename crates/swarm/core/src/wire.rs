@@ -1,37 +1,35 @@
-//! Wire conversion helpers between Rust contracts and generated `swarm_capnp` structs.
+//! Conversions between `swarm` types and the generated `swarm_capnp` builders and readers.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use egregore_contracts::swarm_capnp as sc;
+use egregore_contracts::wire::list_len;
 use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
-use egregore_swarm_core::{AgentAlarm, AlarmStatus, ItemClosure, MailboxPriority, PeerRole};
 
-use crate::persistent::{ArchonSummary, RpcEnqueueOutcome, RpcMailboxItemRequest};
+use crate::{
+    AgentAlarm, AlarmStatus, ArchonSummary, ItemClosure, MailboxPriority, PeerRole, RpcEnqueueOutcome,
+    RpcMailboxItemRequest,
+};
 
-/// Returns `len` as the length of a Cap'n Proto list, which counts in `u32`.
-pub(crate) fn list_len(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
-}
-
-pub(crate) fn to_capnp_polling(state: DaemonPollingState) -> sc::PollingState {
+pub fn to_capnp_polling(state: DaemonPollingState) -> sc::PollingState {
     match state {
         DaemonPollingState::Polling => sc::PollingState::Polling,
         DaemonPollingState::Paused => sc::PollingState::Paused,
     }
 }
 
-pub(crate) fn from_capnp_polling(state: sc::PollingState) -> DaemonPollingState {
+pub fn from_capnp_polling(state: sc::PollingState) -> DaemonPollingState {
     match state {
         sc::PollingState::Polling => DaemonPollingState::Polling,
         sc::PollingState::Paused => DaemonPollingState::Paused,
     }
 }
 
-pub(crate) fn to_capnp_tone(tone: LogTone) -> sc::LogTone {
+pub fn to_capnp_tone(tone: LogTone) -> sc::LogTone {
     match tone {
         LogTone::Plain => sc::LogTone::Plain,
         LogTone::Quiet => sc::LogTone::Quiet,
@@ -39,7 +37,7 @@ pub(crate) fn to_capnp_tone(tone: LogTone) -> sc::LogTone {
     }
 }
 
-pub(crate) fn from_capnp_tone(tone: sc::LogTone) -> LogTone {
+pub fn from_capnp_tone(tone: sc::LogTone) -> LogTone {
     match tone {
         sc::LogTone::Plain => LogTone::Plain,
         sc::LogTone::Quiet => LogTone::Quiet,
@@ -47,7 +45,7 @@ pub(crate) fn from_capnp_tone(tone: sc::LogTone) -> LogTone {
     }
 }
 
-pub(crate) fn to_capnp_block(block: LogBlock) -> sc::LogBlock {
+pub fn to_capnp_block(block: LogBlock) -> sc::LogBlock {
     match block {
         LogBlock::None => sc::LogBlock::None,
         LogBlock::PassStart => sc::LogBlock::PassStart,
@@ -55,7 +53,7 @@ pub(crate) fn to_capnp_block(block: LogBlock) -> sc::LogBlock {
     }
 }
 
-pub(crate) fn from_capnp_block(block: sc::LogBlock) -> LogBlock {
+pub fn from_capnp_block(block: sc::LogBlock) -> LogBlock {
     match block {
         sc::LogBlock::None => LogBlock::None,
         sc::LogBlock::PassStart => LogBlock::PassStart,
@@ -63,7 +61,7 @@ pub(crate) fn from_capnp_block(block: sc::LogBlock) -> LogBlock {
     }
 }
 
-pub(crate) fn write_log_record(mut builder: sc::log_record::Builder<'_>, rec: &LogRecord) {
+pub fn write_log_record(mut builder: sc::log_record::Builder<'_>, rec: &LogRecord) {
     builder.reborrow().init_seq().set_value(rec.seq);
     builder.set_timestamp(&rec.timestamp);
     builder.set_verb(&rec.verb);
@@ -82,7 +80,12 @@ pub(crate) fn write_log_record(mut builder: sc::log_record::Builder<'_>, rec: &L
     }
 }
 
-pub(crate) fn read_log_record(reader: sc::log_record::Reader<'_>) -> capnp::Result<LogRecord> {
+/// Reads a [`LogRecord`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable, not valid UTF-8, or holds a value outside the schema.
+pub fn read_log_record(reader: sc::log_record::Reader<'_>) -> capnp::Result<LogRecord> {
     let seq = reader.get_seq()?.get_value();
     let timestamp = reader.get_timestamp()?.to_string()?;
     let verb = reader.get_verb()?.to_string()?;
@@ -94,7 +97,7 @@ pub(crate) fn read_log_record(reader: sc::log_record::Reader<'_>) -> capnp::Resu
     Ok(LogRecord { seq, timestamp, verb, text, sentences, tone, block, next_pass })
 }
 
-pub(crate) fn write_terminal(mut builder: sc::terminal_snapshot::Builder<'_>, t: &TerminalInfo) {
+pub fn write_terminal(mut builder: sc::terminal_snapshot::Builder<'_>, t: &TerminalInfo) {
     builder.set_address(&t.address);
     if let Some(name) = &t.name {
         builder.set_has_name(true);
@@ -134,7 +137,12 @@ pub(crate) fn write_terminal(mut builder: sc::terminal_snapshot::Builder<'_>, t:
     }
 }
 
-pub(crate) fn read_terminal(reader: sc::terminal_snapshot::Reader<'_>) -> capnp::Result<TerminalInfo> {
+/// Reads a [`TerminalInfo`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable or not valid UTF-8.
+pub fn read_terminal(reader: sc::terminal_snapshot::Reader<'_>) -> capnp::Result<TerminalInfo> {
     let address = reader.get_address()?.to_string()?;
     let name = if reader.get_has_name() { Some(reader.get_name()?.to_string()?) } else { None };
     let cwd = PathBuf::from(reader.get_cwd()?.to_string()?);
@@ -173,7 +181,7 @@ pub(crate) fn read_terminal(reader: sc::terminal_snapshot::Reader<'_>) -> capnp:
     })
 }
 
-pub(crate) fn write_activity_mark(mut builder: sc::activity_mark_record::Builder<'_>, mark: &ActivityMark) {
+pub fn write_activity_mark(mut builder: sc::activity_mark_record::Builder<'_>, mark: &ActivityMark) {
     builder.set_terminal(&mark.terminal);
     builder.set_state(&mark.state);
     if let Some(msg) = &mark.status_message {
@@ -187,7 +195,12 @@ pub(crate) fn write_activity_mark(mut builder: sc::activity_mark_record::Builder
     builder.set_since(mark.since);
 }
 
-pub(crate) fn read_activity_mark(reader: sc::activity_mark_record::Reader<'_>) -> capnp::Result<ActivityMark> {
+/// Reads an [`ActivityMark`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable or not valid UTF-8.
+pub fn read_activity_mark(reader: sc::activity_mark_record::Reader<'_>) -> capnp::Result<ActivityMark> {
     let status_message =
         if reader.get_has_status_message() { Some(reader.get_status_message()?.to_string()?) } else { None };
     let foreground = if reader.get_has_foreground() { Some(reader.get_foreground()?.to_string()?) } else { None };
@@ -200,14 +213,19 @@ pub(crate) fn read_activity_mark(reader: sc::activity_mark_record::Reader<'_>) -
     })
 }
 
-pub(crate) fn write_held_message(mut builder: sc::held_message_record::Builder<'_>, msg: &HeldMessage, held_at: u64) {
+pub fn write_held_message(mut builder: sc::held_message_record::Builder<'_>, msg: &HeldMessage, held_at: u64) {
     builder.set_terminal(&msg.terminal);
     builder.set_about(&msg.about);
     builder.set_reason(&msg.reason);
     builder.set_held_at(held_at);
 }
 
-pub(crate) fn read_held_message(reader: sc::held_message_record::Reader<'_>) -> capnp::Result<(HeldMessage, u64)> {
+/// Reads a [`HeldMessage`] and when it was held from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable or not valid UTF-8.
+pub fn read_held_message(reader: sc::held_message_record::Reader<'_>) -> capnp::Result<(HeldMessage, u64)> {
     Ok((
         HeldMessage {
             terminal: reader.get_terminal()?.to_string()?,
@@ -218,7 +236,7 @@ pub(crate) fn read_held_message(reader: sc::held_message_record::Reader<'_>) -> 
     ))
 }
 
-pub(crate) fn write_cooldown(mut builder: sc::cooldown::Builder<'_>, cooldown: &Cooldown) {
+pub fn write_cooldown(mut builder: sc::cooldown::Builder<'_>, cooldown: &Cooldown) {
     builder.set_harness(&cooldown.harness);
     if let Some(model) = &cooldown.model {
         builder.set_has_model(true);
@@ -227,18 +245,28 @@ pub(crate) fn write_cooldown(mut builder: sc::cooldown::Builder<'_>, cooldown: &
     builder.set_until(cooldown.until);
 }
 
-pub(crate) fn read_cooldown(reader: sc::cooldown::Reader<'_>) -> capnp::Result<Cooldown> {
+/// Reads a [`Cooldown`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable or not valid UTF-8.
+pub fn read_cooldown(reader: sc::cooldown::Reader<'_>) -> capnp::Result<Cooldown> {
     let model = if reader.get_has_model() { Some(reader.get_model()?.to_string()?) } else { None };
     Ok(Cooldown { harness: reader.get_harness()?.to_string()?, model, until: reader.get_until() })
 }
 
-pub(crate) fn write_agent_counts(mut builder: sc::agent_counts::Builder<'_>, counts: &AgentCounts) {
+pub fn write_agent_counts(mut builder: sc::agent_counts::Builder<'_>, counts: &AgentCounts) {
     builder.set_working(u32::try_from(counts.working).unwrap_or(u32::MAX));
     builder.set_waiting(u32::try_from(counts.waiting).unwrap_or(u32::MAX));
     builder.set_aeon(&counts.aeon);
 }
 
-pub(crate) fn read_agent_counts(reader: sc::agent_counts::Reader<'_>) -> capnp::Result<AgentCounts> {
+/// Reads an [`AgentCounts`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable or not valid UTF-8.
+pub fn read_agent_counts(reader: sc::agent_counts::Reader<'_>) -> capnp::Result<AgentCounts> {
     Ok(AgentCounts {
         working: usize::try_from(reader.get_working()).unwrap_or(usize::MAX),
         waiting: usize::try_from(reader.get_waiting()).unwrap_or(usize::MAX),
@@ -246,21 +274,21 @@ pub(crate) fn read_agent_counts(reader: sc::agent_counts::Reader<'_>) -> capnp::
     })
 }
 
-pub(crate) const fn to_capnp_priority(priority: MailboxPriority) -> sc::MailboxPriority {
+pub const fn to_capnp_priority(priority: MailboxPriority) -> sc::MailboxPriority {
     match priority {
         MailboxPriority::Waking => sc::MailboxPriority::Waking,
         MailboxPriority::Passive => sc::MailboxPriority::Passive,
     }
 }
 
-pub(crate) const fn from_capnp_priority(priority: sc::MailboxPriority) -> MailboxPriority {
+pub const fn from_capnp_priority(priority: sc::MailboxPriority) -> MailboxPriority {
     match priority {
         sc::MailboxPriority::Waking => MailboxPriority::Waking,
         sc::MailboxPriority::Passive => MailboxPriority::Passive,
     }
 }
 
-pub(crate) const fn to_capnp_enqueue_outcome(outcome: RpcEnqueueOutcome) -> sc::EnqueueOutcome {
+pub const fn to_capnp_enqueue_outcome(outcome: RpcEnqueueOutcome) -> sc::EnqueueOutcome {
     match outcome {
         RpcEnqueueOutcome::Queued => sc::EnqueueOutcome::Queued,
         RpcEnqueueOutcome::Deduplicated => sc::EnqueueOutcome::Deduplicated,
@@ -268,7 +296,7 @@ pub(crate) const fn to_capnp_enqueue_outcome(outcome: RpcEnqueueOutcome) -> sc::
     }
 }
 
-pub(crate) const fn from_capnp_enqueue_outcome(outcome: sc::EnqueueOutcome) -> RpcEnqueueOutcome {
+pub const fn from_capnp_enqueue_outcome(outcome: sc::EnqueueOutcome) -> RpcEnqueueOutcome {
     match outcome {
         sc::EnqueueOutcome::Queued => RpcEnqueueOutcome::Queued,
         sc::EnqueueOutcome::Deduplicated => RpcEnqueueOutcome::Deduplicated,
@@ -276,24 +304,21 @@ pub(crate) const fn from_capnp_enqueue_outcome(outcome: sc::EnqueueOutcome) -> R
     }
 }
 
-pub(crate) const fn to_capnp_closure(closure: ItemClosure) -> sc::ItemClosure {
+pub const fn to_capnp_closure(closure: ItemClosure) -> sc::ItemClosure {
     match closure {
         ItemClosure::Answered => sc::ItemClosure::Answered,
         ItemClosure::Dismissed => sc::ItemClosure::Dismissed,
     }
 }
 
-pub(crate) const fn from_capnp_closure(closure: sc::ItemClosure) -> ItemClosure {
+pub const fn from_capnp_closure(closure: sc::ItemClosure) -> ItemClosure {
     match closure {
         sc::ItemClosure::Answered => ItemClosure::Answered,
         sc::ItemClosure::Dismissed => ItemClosure::Dismissed,
     }
 }
 
-pub(crate) fn write_mailbox_item_request(
-    mut builder: sc::mailbox_item_request::Builder<'_>,
-    req: &RpcMailboxItemRequest,
-) {
+pub fn write_mailbox_item_request(mut builder: sc::mailbox_item_request::Builder<'_>, req: &RpcMailboxItemRequest) {
     builder.set_agent_name(&req.agent_name);
     builder.set_source(&req.source);
     builder.set_dedupe_key(&req.dedupe_key);
@@ -308,9 +333,12 @@ pub(crate) fn write_mailbox_item_request(
     builder.set_arrived_at(req.arrived_at);
 }
 
-pub(crate) fn read_mailbox_item_request(
-    reader: sc::mailbox_item_request::Reader<'_>,
-) -> capnp::Result<RpcMailboxItemRequest> {
+/// Reads an [`RpcMailboxItemRequest`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable, not valid UTF-8, or holds a value outside the schema.
+pub fn read_mailbox_item_request(reader: sc::mailbox_item_request::Reader<'_>) -> capnp::Result<RpcMailboxItemRequest> {
     let opt = |raw: &str| (!raw.trim().is_empty()).then(|| raw.to_owned());
     let peer_role_raw = reader.get_peer_role()?.to_str()?;
     Ok(RpcMailboxItemRequest {
@@ -329,7 +357,7 @@ pub(crate) fn read_mailbox_item_request(
     })
 }
 
-pub(crate) fn write_archon_summary(mut builder: sc::archon_summary::Builder<'_>, summary: &ArchonSummary) {
+pub fn write_archon_summary(mut builder: sc::archon_summary::Builder<'_>, summary: &ArchonSummary) {
     builder.set_name(&summary.name);
     builder.set_lifecycle(&summary.lifecycle);
     builder.set_state(&summary.state);
@@ -347,7 +375,12 @@ pub(crate) fn write_archon_summary(mut builder: sc::archon_summary::Builder<'_>,
     builder.set_last_batch_outcome(&summary.last_batch_outcome);
 }
 
-pub(crate) fn read_archon_summary(reader: sc::archon_summary::Reader<'_>) -> capnp::Result<ArchonSummary> {
+/// Reads an [`ArchonSummary`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable or not valid UTF-8.
+pub fn read_archon_summary(reader: sc::archon_summary::Reader<'_>) -> capnp::Result<ArchonSummary> {
     Ok(ArchonSummary {
         name: reader.get_name()?.to_string()?,
         lifecycle: reader.get_lifecycle()?.to_string()?,
@@ -362,7 +395,7 @@ pub(crate) fn read_archon_summary(reader: sc::archon_summary::Reader<'_>) -> cap
     })
 }
 
-pub(crate) fn write_archon_alarm(mut builder: sc::archon_alarm_record::Builder<'_>, alarm: &AgentAlarm) {
+pub fn write_archon_alarm(mut builder: sc::archon_alarm_record::Builder<'_>, alarm: &AgentAlarm) {
     builder.set_id(&alarm.id);
     builder.set_agent_name(&alarm.agent_name);
     builder.set_fire_at(alarm.fire_at);
@@ -372,7 +405,12 @@ pub(crate) fn write_archon_alarm(mut builder: sc::archon_alarm_record::Builder<'
     builder.set_created_at(alarm.created_at);
 }
 
-pub(crate) fn read_archon_alarm(reader: sc::archon_alarm_record::Reader<'_>) -> capnp::Result<AgentAlarm> {
+/// Reads an [`AgentAlarm`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable or not valid UTF-8, or if the status is not an alarm status.
+pub fn read_archon_alarm(reader: sc::archon_alarm_record::Reader<'_>) -> capnp::Result<AgentAlarm> {
     let status_raw = reader.get_status()?.to_str()?;
     let status = AlarmStatus::parse(status_raw).map_err(|err| capnp::Error::failed(err.to_string()))?;
     Ok(AgentAlarm {
@@ -457,7 +495,178 @@ mod properties {
             })
     }
 
+    /// Writes `$sent` with `$write` into a new message and returns what `$read` reads back.
+    macro_rules! over_the_wire {
+        (($($sent:expr),+), $write:ident, $read:ident) => {{
+            let mut message = capnp::message::Builder::new_default();
+            $write(message.init_root(), $($sent),+);
+            $read(message.get_root_as_reader().expect("root")).expect("read back")
+        }};
+    }
+
+    /// Optional text that the wire can hold: blank text reads back as `None`.
+    fn optional_text() -> impl Strategy<Value = Option<String>> {
+        prop::option::of("[a-z#/ ]{0,8}[a-z]")
+    }
+
+    fn mailbox_item() -> impl Strategy<Value = RpcMailboxItemRequest> {
+        use PeerRole::{Aeon, Archon, Bridge, Operator, Servitor, System, Unknown};
+        let roles = vec![Operator, Servitor, Aeon, Archon, Bridge, System, Unknown];
+        (
+            any::<[String; 6]>(),
+            prop::sample::select(vec![MailboxPriority::Waking, MailboxPriority::Passive]),
+            (optional_text(), prop::option::of(prop::sample::select(roles)), optional_text(), optional_text()),
+            any::<u64>(),
+        )
+            .prop_map(
+                |(
+                    [agent_name, source, dedupe_key, title, body, payload_json],
+                    priority,
+                    (peer_id, peer_role, thread_id, reply_channel),
+                    arrived_at,
+                )| RpcMailboxItemRequest {
+                    agent_name,
+                    source,
+                    dedupe_key,
+                    priority,
+                    peer_id,
+                    peer_role,
+                    thread_id,
+                    reply_channel,
+                    title,
+                    body,
+                    payload_json,
+                    arrived_at,
+                },
+            )
+    }
+
+    fn archon_summary() -> impl Strategy<Value = ArchonSummary> {
+        (any::<[String; 4]>(), any::<[u32; 4]>(), any::<Option<u64>>(), any::<u64>()).prop_map(
+            |(
+                [name, lifecycle, state, last_batch_outcome],
+                [queued_waking, queued_passive, wakes_today, refused_wakes_today],
+                next_wake_at,
+                last_context_tokens,
+            )| ArchonSummary {
+                name,
+                lifecycle,
+                state,
+                queued_waking,
+                queued_passive,
+                next_wake_at,
+                last_context_tokens,
+                wakes_today,
+                refused_wakes_today,
+                last_batch_outcome,
+            },
+        )
+    }
+
+    fn alarm() -> impl Strategy<Value = AgentAlarm> {
+        let statuses = vec![AlarmStatus::Pending, AlarmStatus::Fired, AlarmStatus::Cancelled];
+        (any::<[String; 4]>(), any::<[u64; 2]>(), prop::sample::select(statuses)).prop_map(
+            |([id, agent_name, reason, created_by], [fire_at, created_at], status)| AgentAlarm {
+                id,
+                agent_name,
+                fire_at,
+                reason,
+                created_by,
+                status,
+                created_at,
+            },
+        )
+    }
+
     proptest! {
+        #[test]
+        fn a_mailbox_item_request_survives_the_wire(sent in mailbox_item()) {
+            // Setup / Execute
+            let received = over_the_wire!((&sent), write_mailbox_item_request, read_mailbox_item_request);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn an_archon_summary_survives_the_wire(sent in archon_summary()) {
+            // Setup / Execute
+            let received = over_the_wire!((&sent), write_archon_summary, read_archon_summary);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn an_alarm_survives_the_wire(sent in alarm()) {
+            // Setup / Execute
+            let received = over_the_wire!((&sent), write_archon_alarm, read_archon_alarm);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn a_cooldown_survives_the_wire(
+            harness in any::<String>(),
+            model in any::<Option<String>>(),
+            until in any::<u64>(),
+        ) {
+            // Setup
+            let sent = Cooldown { harness, model, until };
+
+            // Execute
+            let received = over_the_wire!((&sent), write_cooldown, read_cooldown);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn an_activity_mark_survives_the_wire(
+            [terminal, state] in any::<[String; 2]>(),
+            status_message in any::<Option<String>>(),
+            foreground in any::<Option<String>>(),
+            since in any::<u64>(),
+        ) {
+            // Setup
+            let sent = ActivityMark { terminal, state, status_message, foreground, since };
+
+            // Execute
+            let received = over_the_wire!((&sent), write_activity_mark, read_activity_mark);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn a_held_message_and_when_it_was_held_survive_the_wire(
+            [terminal, about, reason] in any::<[String; 3]>(),
+            held_at in any::<u64>(),
+        ) {
+            // Setup
+            let sent = HeldMessage { terminal, about, reason };
+
+            // Execute
+            let received = over_the_wire!((&sent, held_at), write_held_message, read_held_message);
+
+            // Assert
+            prop_assert_eq!(received, (sent, held_at));
+        }
+
+        #[test]
+        fn agent_counts_survive_the_wire(working in any::<u32>(), waiting in any::<u32>(), aeon in any::<String>()) {
+            // Setup
+            let count = |raw: u32| usize::try_from(raw).expect("u32 fits usize");
+            let sent = AgentCounts { working: count(working), waiting: count(waiting), aeon };
+
+            // Execute
+            let received = over_the_wire!((&sent), write_agent_counts, read_agent_counts);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
         #[test]
         fn a_terminal_survives_the_wire(sent in terminal()) {
             // Setup
@@ -483,5 +692,23 @@ mod properties {
             // Assert
             prop_assert_eq!(received, sent);
         }
+    }
+
+    #[test]
+    fn every_polling_state_enqueue_outcome_and_closure_survives_the_wire() {
+        // Setup
+        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused];
+        let outcomes = [RpcEnqueueOutcome::Queued, RpcEnqueueOutcome::Deduplicated, RpcEnqueueOutcome::UnknownAgent];
+        let closures = [ItemClosure::Answered, ItemClosure::Dismissed];
+
+        // Execute
+        let read_states = states.map(|state| from_capnp_polling(to_capnp_polling(state)));
+        let read_outcomes = outcomes.map(|outcome| from_capnp_enqueue_outcome(to_capnp_enqueue_outcome(outcome)));
+        let read_closures = closures.map(|closure| from_capnp_closure(to_capnp_closure(closure)));
+
+        // Assert
+        assert_eq!(read_states, states);
+        assert_eq!(read_outcomes, outcomes);
+        assert_eq!(read_closures, closures);
     }
 }

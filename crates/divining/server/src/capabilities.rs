@@ -10,22 +10,24 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::factory_capnp::issue_desk;
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
-use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
+use egregore_contracts::wire::{
+    list_len, read_cursor, read_seq, read_texts, read_thread_id, text_str, write_list, write_seq,
+};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
+use egregore_divining_domain::wire::{
+    from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_board_scope, read_new_engagement,
+    read_new_spec, read_new_thread_request, write_board, write_detail, write_event, write_message, write_proposal,
+    write_question, write_spec, write_summary, write_verdict,
+};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, NewQuestion, NewReply, NewThread, NewVerdict,
     ProposalDecision, ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
+use egregore_divining_rank::wire::write_ranked;
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 
-use crate::wire::{
-    from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, list_len, read_board_scope,
-    read_new_engagement, read_new_spec, read_new_thread_request, read_texts, text_str, write_board, write_detail,
-    write_event, write_list, write_message, write_proposal, write_question, write_ranked, write_spec, write_summary,
-    write_verdict,
-};
 use crate::worker::StoreHandle;
 
 /// Controls whether a `BoardPoster` capability may submit verdicts.
@@ -602,7 +604,7 @@ impl dc::question_desk::Server for QuestionDeskServer {
         if let Some(agent) = self.identity.as_ref().and_then(BoardIdentity::only_from) {
             questions.retain(|question| question.agent == agent);
         }
-        write_list(results.get().init_questions(list_len(&questions)), &questions, write_question);
+        write_list(results.get().init_questions(list_len(questions.len())), &questions, write_question);
         Ok(())
     }
 }
@@ -629,7 +631,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
         let mut ranked = ranked_feed(&self.handle, p.get_board_id()?, filter, p.get_now_epoch_secs()).await?;
         ranked.retain(|thread| self.shows(&thread.summary));
-        write_list(results.get().init_threads(list_len(&ranked)), &ranked, write_ranked);
+        write_list(results.get().init_threads(list_len(ranked.len())), &ranked, write_ranked);
         Ok(())
     }
 
@@ -639,7 +641,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         mut results: dc::board_reader::ListBoardsResults,
     ) -> capnp::Result<()> {
         let boards = self.handle.list_boards().await?;
-        write_list(results.get().init_boards(list_len(&boards)), &boards, write_board);
+        write_list(results.get().init_boards(list_len(boards.len())), &boards, write_board);
         Ok(())
     }
 
@@ -653,7 +655,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
         let mut threads = self.handle.list_threads(board_id, filter).await?;
         threads.retain(|thread| self.shows(thread));
-        write_list(results.get().init_threads(list_len(&threads)), &threads, write_summary);
+        write_list(results.get().init_threads(list_len(threads.len())), &threads, write_summary);
         Ok(())
     }
 
@@ -687,7 +689,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         if p.get_limit() > 0 {
             threads.truncate(usize::try_from(p.get_limit()).unwrap_or(usize::MAX));
         }
-        write_list(results.get().init_threads(list_len(&threads)), &threads, write_summary);
+        write_list(results.get().init_threads(list_len(threads.len())), &threads, write_summary);
         Ok(())
     }
 
@@ -745,7 +747,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
             .into_iter()
             .filter(|ev| self.scope.permits(&ev.thread_id))
             .collect();
-        write_list(results.get().init_events(list_len(&events)), &events, write_event);
+        write_list(results.get().init_events(list_len(events.len())), &events, write_event);
         Ok(())
     }
 
@@ -803,7 +805,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
             .into_iter()
             .filter_map(|(thread_id, verdict)| self.scope.permits(&thread_id).then_some(verdict))
             .collect();
-        write_list(results.get().init_verdicts(list_len(&verdicts)), &verdicts, write_verdict);
+        write_list(results.get().init_verdicts(list_len(verdicts.len())), &verdicts, write_verdict);
         Ok(())
     }
 
@@ -833,7 +835,7 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let p = params.get()?;
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
         let ranked = ranked_feed(&self.handle, p.get_board_id()?, filter, p.get_now_epoch_secs()).await?;
-        write_list(results.get().init_threads(list_len(&ranked)), &ranked, write_ranked);
+        write_list(results.get().init_threads(list_len(ranked.len())), &ranked, write_ranked);
         Ok(())
     }
 
@@ -940,7 +942,7 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         mut results: dc::feed_viewer::ListProposalsResults,
     ) -> capnp::Result<()> {
         let proposals = self.handle.list_proposals().await?;
-        write_list(results.get().init_proposals(list_len(&proposals)), &proposals, write_proposal);
+        write_list(results.get().init_proposals(list_len(proposals.len())), &proposals, write_proposal);
         Ok(())
     }
 

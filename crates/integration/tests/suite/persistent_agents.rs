@@ -6,6 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use egregore_client::{
+    rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_archons, rpc_schedule_alarm,
+    rpc_set_briefing, rpc_set_mute,
+};
 use egregore_config::DaemonConfig;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{Result, SwarmRuntimeState};
@@ -14,16 +18,15 @@ use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::{
     ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority,
-    PeerRole, SlotAvailability, SwarmCapability, SwarmGrants, TriggerKind,
+    MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, SlotAvailability, SwarmCapability, SwarmGrants,
+    TriggerKind,
 };
 use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
 use egregore_swarm_server::{
-    AgentSwarmIdentity, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmHandle, SwarmStoreBackend,
-    rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_archons, rpc_schedule_alarm,
-    rpc_set_briefing, rpc_set_mute, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
+    AgentSwarmIdentity, SwarmHandle, SwarmStoreBackend, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
 };
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 use egregore_test_support::{temp_socket_dir, write_executable};
@@ -238,6 +241,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             agent_name: spec.name.clone(),
             harness: HarnessKind::Claude,
             model: "sonnet".to_owned(),
+            scope: Vec::new(),
             argv: vec![self.script.display().to_string()],
             cwd: self.cwd.clone(),
             env: BTreeMap::new(),
@@ -506,7 +510,6 @@ fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_pat
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
-            limits: egregore_swarm_runtime::sandbox::ResourceLimits::default(),
         };
         let mut argv = sandbox.wrap_archon(&room).expect("wrap");
         let probe = format!(
