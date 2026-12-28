@@ -293,7 +293,7 @@ for (const width of [268, 44]) test(`the focused agent's row is marked as select
     panes: () => list.map(a => ({ ...a, terminal: a.address })), focused: () => ({ agent: "t2" }),
     spaces: () => [{ tabs: list.map(a => ({ id: a.tab, name: a.address, named: true })) }],
     layout: () => ({ id: "sidebar", size: { px: width } }), shared: () => "grouped",
-    theme: () => ({ selected: "selected", hover: "hover" }), setAgentOrder() {},
+    theme: () => ({ solid: "solid", solid_foreground: "#000000", hover: "hover" }), setAgentOrder() {},
     div: element, v_flex: element, h_flex: element, svg: element, image: element,
   });
   const fills = new Map<string, unknown>();
@@ -302,7 +302,7 @@ for (const width of [268, 44]) test(`the focused agent's row is marked as select
     (node?.children ?? []).forEach(walk);
   };
   walk(agents.render({}).node);
-  expect([...fills]).toEqual([["ag-t1", undefined], ["ag-t2", "selected"]]);
+  expect([...fills]).toEqual([["ag-t1", undefined], ["ag-t2", "solid"]]);
 });
 
 test("a title that opens with a bracket keeps it; each agent's own prefix still goes", () => {
