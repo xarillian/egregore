@@ -1,6 +1,6 @@
 //! The factory as a controller the swarm supervision loop hosts. A tick is one best-effort pass over the projects. A
 //! rest waits for the next pass and wakes early when a slot frees or a harness cooldown ends. While no harness can start
-//! an agent, a rest holds off every pass until one can.
+//! an agent, a rest holds off every pass until one can. While polling is paused, the controller only observes.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -13,14 +13,14 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::stall::advance_activity;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor, TerminalInfo};
+use egregore_factory_rules::ports::{DaemonPollingState, KeepAwake, SleepInhibitor, TerminalInfo};
 
 use super::mirror::LIST_TERMINALS;
 use super::observations::clear_faults;
 use super::{
     DaemonDeps, PassContext, ProjectRoster, ReadPolicy, UnknownAgentState, WaitOptions, WakeReason, count_active_runs,
-    launch_stop, next_step, pass_closing, poll_terminals, regina_hour, run_recorded_pass, update_sleep_inhibitor,
-    wait_for_next_pass,
+    launch_stop, next_step, pass_closing, poll_terminals, regina_hour, run_observation, run_recorded_pass,
+    update_sleep_inhibitor, wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
 
@@ -42,8 +42,8 @@ impl<N, D, W> ControllerOptions<N, D, W> {
 }
 
 /// Runs best-effort factory passes over `projects`, bringing them and their machine config up to date before each
-/// pass. A failed pass, sleep inhibitor, digest, or log write is logged, falling back to `stderr` when the log fails,
-/// and the next pass runs on schedule.
+/// pass. A failed pass, observation, sleep inhibitor, digest, or log write is logged, falling back to `stderr` when the
+/// log fails, and the next pass runs on schedule.
 pub struct FactoryController<'a, N, D, W> {
     projects: &'a mut dyn ProjectRoster,
     deps: &'a DaemonDeps<'a>,
@@ -58,6 +58,8 @@ pub struct FactoryController<'a, N, D, W> {
     warned_states: BTreeSet<UnknownAgentState>,
     /// When polling starts again, while no harness can start an agent.
     held_until: Option<u64>,
+    /// When a paused controller observes again, one interval after the last pass or observation.
+    next_observation_at: u64,
 }
 
 impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
@@ -96,6 +98,7 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
             last_pass_at: 0,
             warned_states: BTreeSet::new(),
             held_until: None,
+            next_observation_at: 0,
         }
     }
 }
@@ -150,6 +153,18 @@ where
         record_or_stderr(self.deps.log, &mut self.options.stderr, &DaemonEvent::PollingStopped { until });
     }
 
+    /// Observes the projects as of `now`. It leaves the machine config and manifests as the last pass read them, since
+    /// reloading them changes running agents.
+    fn observe(&mut self, now: u64) {
+        let Self { projects, deps, options, .. } = self;
+        let log = LedgerLog::new(deps.ledger, deps.log, now);
+        let pass_log = PassLog::new(&log);
+        let deps = DaemonDeps { log: &pass_log, ..**deps };
+        if let Err(err) = run_observation(projects.config(), &projects.handles(), &deps, regina_hour(now), now) {
+            pass_log.report_failure(&mut options.stderr, "observe projects", &err);
+        }
+    }
+
     /// Sleeps one step of a polling stop that ends at `until`. It compares the wall clock at each step, since a single
     /// long sleep would not count the time the machine was suspended. A slot that frees does not end the stop.
     ///
@@ -161,7 +176,7 @@ where
         inhibitor: &mut dyn SleepInhibitor,
         sleep: &mut dyn FnMut(Duration) -> Slept,
     ) -> Rested {
-        let Self { deps, options, .. } = self;
+        let Self { projects, deps, options, .. } = self;
         let remaining = Duration::from_secs(until.saturating_sub((options.now_epoch_secs)()));
         if remaining.is_zero() || sleep(next_step(remaining, options.poll_step)) == Slept::Interrupted {
             return Rested::Due;
@@ -169,7 +184,8 @@ where
         let now = (options.now_epoch_secs)();
         let log = LedgerLog::new(deps.ledger, deps.log, now);
         let stderr = &mut options.stderr;
-        let polled = poll_terminals(deps.launcher, inhibitor, &mut |call, err| {
+        let keep_awake = projects.config().keep_awake;
+        let polled = poll_terminals(deps.launcher, inhibitor, keep_awake, &mut |call, err| {
             log_loop_failure(&log, stderr, call, err);
         });
         if let Some(Err(err)) = polled.map(|terminals| sample_activity(deps, &terminals, now)) {
@@ -212,7 +228,7 @@ where
                         record_or_stderr(deps.log, &mut options.stderr, &unknown.event());
                     }
                 }
-                if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {
+                if let Err(err) = update_sleep_inhibitor(inhibitor, config.keep_awake, summary.active_runs) {
                     log_loop_failure(deps.log, &mut options.stderr, "hold sleep inhibitor", &err);
                 }
                 if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
@@ -225,21 +241,17 @@ where
                 summary.active_runs
             }
             Err(pass_err) => {
-                if pass_log.write_failed.load(Ordering::Relaxed) {
-                    // The daemon log itself failed, so stderr is the only remaining channel.
-                    drop(writeln!(options.stderr, "Daemon log write failed: {pass_err}"));
-                } else if !pass_log.call_failed_logged.load(Ordering::Relaxed) {
-                    log_loop_failure(deps.log, &mut options.stderr, "run pass", pass_err);
-                }
+                pass_log.report_failure(&mut options.stderr, "run pass", pass_err);
                 if pass_log.list_terminals_failed.load(Ordering::Relaxed) {
                     0
                 } else {
-                    reconcile_inhibitor_after_failure(deps, inhibitor, &mut options.stderr)
+                    reconcile_inhibitor_after_failure(deps, inhibitor, config.keep_awake, &mut options.stderr)
                 }
             }
         };
         let finished_at = (options.now_epoch_secs)();
         let interval = options.interval(config);
+        self.next_observation_at = finished_at.saturating_add(interval.as_secs());
         self.active_runs = active_runs;
         let stop = self.find_stop(finished_at);
         let next_pass_at = stop.unwrap_or_else(|| finished_at.saturating_add(interval.as_secs()));
@@ -291,7 +303,7 @@ where
         let Self { deps, options, .. } = self;
         match state {
             DaemonPollingState::Paused => {
-                if let Err(err) = update_sleep_inhibitor(inhibitor, 0) {
+                if let Err(err) = inhibitor.release() {
                     log_loop_failure(deps.log, &mut options.stderr, "release sleep inhibitor", &err);
                 }
                 record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonPaused);
@@ -301,10 +313,21 @@ where
             }
         }
     }
+
+    fn observe_when_due(&mut self) {
+        let now = (self.options.now_epoch_secs)();
+        if now < self.next_observation_at {
+            return;
+        }
+        self.observe(now);
+        // Wait a full interval after a failed read too.
+        let interval = self.options.interval(self.projects.config());
+        self.next_observation_at = (self.options.now_epoch_secs)().saturating_add(interval.as_secs());
+    }
 }
 
-/// Wraps the daemon log for one tick, noting what the pass logged, so a failed tick neither logs its failure twice nor
-/// lists the terminals again after that listing failed.
+/// Wraps the daemon log for one tick or observation, noting what it logged, so a failure is not logged twice and a
+/// failed tick does not list the terminals again after that listing failed.
 struct PassLog<'a> {
     inner: &'a dyn DaemonLog,
     call_failed_logged: AtomicBool,
@@ -319,6 +342,16 @@ impl<'a> PassLog<'a> {
             call_failed_logged: AtomicBool::new(false),
             list_terminals_failed: AtomicBool::new(false),
             write_failed: AtomicBool::new(false),
+        }
+    }
+
+    /// Logs the failure of `call`, unless a line already names it, writing it to `stderr` when the log itself failed.
+    fn report_failure(&self, stderr: &mut dyn Write, call: &str, error: &Error) {
+        if self.write_failed.load(Ordering::Relaxed) {
+            // The daemon log itself failed, so stderr is the only remaining channel.
+            drop(writeln!(stderr, "Daemon log write failed: {error}"));
+        } else if !self.call_failed_logged.load(Ordering::Relaxed) {
+            log_loop_failure(self.inner, stderr, call, error);
         }
     }
 }
@@ -346,12 +379,13 @@ impl DaemonLog for PassLog<'_> {
 fn reconcile_inhibitor_after_failure(
     deps: &DaemonDeps<'_>,
     inhibitor: &mut dyn SleepInhibitor,
+    keep_awake: KeepAwake,
     stderr: &mut dyn Write,
 ) -> usize {
     match deps.launcher.list_terminals() {
         Ok(terminals) => {
             let active = count_active_runs(&terminals);
-            if let Err(err) = update_sleep_inhibitor(inhibitor, active) {
+            if let Err(err) = update_sleep_inhibitor(inhibitor, keep_awake, active) {
                 log_loop_failure(deps.log, stderr, "hold sleep inhibitor", &err);
             }
             active

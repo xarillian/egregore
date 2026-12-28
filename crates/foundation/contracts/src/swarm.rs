@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::context_limit::ContextLimit;
 use crate::declared_env::{DeclaredEnvironment, EmbeddedSkill};
 use crate::error::Result;
@@ -539,14 +542,28 @@ pub trait WorktreeManager: Sync {
     fn bring_guarded_files(&self, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles>;
 }
 
-/// OS power-management inhibitor preventing idle/lid-close sleep while coding agents are active.
+/// What the sleep inhibitor keeps awake while coding agents work, set by `keep_awake` in the machine configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KeepAwake {
+    /// The computer sleeps and locks as usual.
+    Off,
+    /// The computer stays awake, and the screen can turn off and lock.
+    #[default]
+    Computer,
+    /// The computer and the screen stay on.
+    Screen,
+}
+
+/// OS power-management inhibitor keeping the machine awake while coding agents are active.
 pub trait SleepInhibitor {
-    /// Acquires (or keeps holding) the sleep inhibitor with human-readable `reason`.
+    /// Acquires (or keeps holding) the sleep inhibitor for `keep_awake` with human-readable `reason`. A different
+    /// `keep_awake` replaces what is held, and [`KeepAwake::Off`] releases it.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::error::Error::Io`] if the platform inhibitor command fails to spawn.
-    fn acquire(&mut self, reason: &str) -> Result<()>;
+    /// Returns [`crate::error::Error::Io`] if the platform inhibitor command fails to spawn, leaving what was held.
+    fn acquire(&mut self, keep_awake: KeepAwake, reason: &str) -> Result<()>;
 
     /// Releases the sleep inhibitor if currently held.
     ///
@@ -593,6 +610,10 @@ pub trait Controller {
 
     /// Reacts to the maintainer pausing or resuming polling. A paused controller should let the machine sleep.
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor);
+
+    /// Reads and records what the work sees when a read is due, and changes nothing outside egregore's own records.
+    /// The loop calls it at each standby step while polling is paused.
+    fn observe_when_due(&mut self);
 }
 
 /// Pure-RAM swarm runtime state served by the daemon over Cap'n Proto RPC (never stored in SQLite).

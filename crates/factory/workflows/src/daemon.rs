@@ -18,8 +18,9 @@ use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingI
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
-    MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
+    BoardStore, ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, KeepAwake,
+    LedgerStore, MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation,
+    WorktreeManager,
 };
 
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
@@ -256,16 +257,7 @@ fn run_recorded_pass(
     let repos: Vec<RepoId> = projects.iter().map(|project| project.repo.clone()).collect();
     deps.log.record(&DaemonEvent::PassStarted { projects: &repos })?;
 
-    let observed = mirror::observe_world(
-        config,
-        projects,
-        deps,
-        ResourceSet::DAEMON_PASS,
-        context.policy,
-        current_hour,
-        now_epoch_secs,
-    )?;
-    observations::record_observations(deps, &observed)?;
+    let observed = observe_projects(config, projects, deps, context.policy, current_hour, now_epoch_secs)?;
     failed_runs::log_failed_triage_runs(deps, projects, &observed.snapshot)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
@@ -314,6 +306,34 @@ fn run_recorded_pass(
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)
+}
+
+/// Reads what a pass reads of `projects`, and records the agents and pull requests it saw.
+fn observe_projects(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    policy: ReadPolicy,
+    current_hour: u8,
+    now_epoch_secs: u64,
+) -> Result<ObservedPass> {
+    let resources = ResourceSet::DAEMON_PASS;
+    let observed = mirror::observe_world(config, projects, deps, resources, policy, current_hour, now_epoch_secs)?;
+    observations::record_observations(deps, &observed)?;
+    Ok(observed)
+}
+
+/// Observes `projects` without acting on what it reads. `deps.log` already records in the ledger.
+fn run_observation(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    current_hour: u8,
+    now_epoch_secs: u64,
+) -> Result<()> {
+    let policy = ReadPolicy::BestEffort;
+    let observed = observe_projects(config, projects, deps, policy, current_hour, now_epoch_secs)?;
+    mirror::commit_observed_state(deps, &observed.snapshot, &observed.previous)
 }
 
 /// Returns the live aeon terminal, counting one this pass launched.
@@ -413,7 +433,11 @@ where
         for unknown in &summary.unknown_states {
             deps.log.record(&unknown.event())?;
         }
-        deps.check(None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
+        deps.check(
+            None,
+            "hold sleep inhibitor",
+            update_sleep_inhibitor(inhibitor, config.keep_awake, summary.active_runs),
+        )?;
         deps.check(None, "send digest", send_due_digest(config, deps.ledger, hour, started_at, connect_digest))?;
         observations::clear_faults(deps, started_at, started_at)?;
         Ok(summary)
@@ -511,7 +535,7 @@ where
         }
         remaining = remaining.saturating_sub(step);
 
-        let polled = poll_terminals(launcher, inhibitor, &mut options.on_step_failure);
+        let polled = poll_terminals(launcher, inhibitor, config.keep_awake, &mut options.on_step_failure);
         match polled.map(|terminals| count_active_runs(&terminals)) {
             Some(current_active) if current_active < tracked_active => return WakeReason::SlotFreed,
             Some(current_active) => tracked_active = current_active,
@@ -574,20 +598,30 @@ fn is_cooling_down(
 fn poll_terminals(
     launcher: &dyn HarnessLauncher,
     inhibitor: &mut dyn SleepInhibitor,
+    keep_awake: KeepAwake,
     on_step_failure: &mut dyn FnMut(&'static str, &Error),
 ) -> Option<Vec<TerminalInfo>> {
     let terminals = launcher.list_terminals().map_err(|err| on_step_failure(LIST_TERMINALS_STEP, &err)).ok()?;
-    if let Err(err) = update_sleep_inhibitor(inhibitor, count_active_runs(&terminals)) {
+    if let Err(err) = update_sleep_inhibitor(inhibitor, keep_awake, count_active_runs(&terminals)) {
         on_step_failure(HOLD_INHIBITOR_STEP, &err);
     }
     Some(terminals)
 }
 
-/// Keeps OS sleep inhibited while `active_runs > 0` and releases it once zero runs remain active.
+/// Holds the sleep inhibitor for `keep_awake` while `active_runs > 0`, and releases it once no run remains active or
+/// `keep_awake` is [`KeepAwake::Off`].
 ///
 /// # Errors
 ///
 /// Returns an error if acquiring or releasing the OS sleep inhibitor fails.
-pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: usize) -> Result<()> {
-    if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
+pub fn update_sleep_inhibitor(
+    inhibitor: &mut dyn SleepInhibitor,
+    keep_awake: KeepAwake,
+    active_runs: usize,
+) -> Result<()> {
+    if active_runs > 0 && keep_awake != KeepAwake::Off {
+        inhibitor.acquire(keep_awake, "Active egregore agent runs in progress")
+    } else {
+        inhibitor.release()
+    }
 }
