@@ -9,8 +9,8 @@ use egregore_contracts::{KeepAwake, SleepInhibitor};
 /// while automated coding runs are in progress. [`KeepAwake`] selects what the subprocess blocks.
 ///
 /// On Linux the subprocess blocks in `--mode=block`, allowing lid-close suspend immediately once released. On macOS
-/// `caffeinate -s` prevents AC system sleep (battery clamshell sleep requires root `pmset disablesleep`, which
-/// `egregore` avoids). Other platforms start no subprocess.
+/// `caffeinate -i -s` prevents idle and AC system sleep (battery clamshell sleep requires root `pmset disablesleep`,
+/// which `egregore` avoids). Other platforms start no subprocess.
 #[derive(Debug, Default)]
 pub struct SystemSleepInhibitor {
     child: Option<Child>,
