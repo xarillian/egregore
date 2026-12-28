@@ -81,19 +81,25 @@ pub(crate) fn refuse_plain_mutants() -> Result<()> {
     Err(PLAIN_MUTANTS_REFUSAL.to_owned())
 }
 
-/// Runs the mutants of `workspace` in the diff between the merge base with `base` and the working tree, and scores them
-/// as the pull request job does. The score goes to the `summary` file, or to stdout without one.
+/// Runs the mutants in the diff between the merge base with `diff.base` and the working tree, and scores them. The score
+/// goes to the `summary` file, or to stdout without one.
+///
+/// With `diff.shard`, runs only that part and does not score it. `score` scores the results of all shards together.
 pub(crate) fn run_diff(
     runner: &dyn Runner,
     machine: Machine,
-    workspace: Workspace,
-    base: &str,
+    diff: &DiffRun<'_>,
     summary: Option<&Path>,
     stdout: &mut dyn Write,
 ) -> Result<()> {
+    let &DiffRun { workspace, base, shard } = diff;
     let diff = DiffFile::write(&diff_against(runner, workspace, base)?)?;
     let count = count_mutants(runner, workspace, &diff)?;
-    let planned = scorer("plan-pr").args(["--workspace", workspace.policy_key(), "--mutant-count", &count.to_string()]);
+    let mut planned =
+        scorer("plan-pr").args(["--workspace", workspace.policy_key(), "--mutant-count", &count.to_string()]);
+    if let Some(shard) = shard {
+        planned = planned.args(["--shard", shard]);
+    }
     let Some(plan) = Plan::parse(&read(runner, &planned)?)? else {
         return record(NOTHING_TO_MUTATE, summary, stdout);
     };
@@ -102,6 +108,9 @@ pub(crate) fn run_diff(
         mutants = mutants.args(shard_options(&plan.shard));
     }
     run_mutants(runner, machine, &mutants)?;
+    if shard.is_some() {
+        return if plan.warning.is_empty() { Ok(()) } else { record(&plan.warning, summary, stdout) };
+    }
     let score =
         scorer("score").args(["--mode", "pr", "--results-dir", workspace.results_dir(), "--warning", &plan.warning]);
     run(runner, &with_summary(score, summary))
@@ -119,10 +128,36 @@ pub(crate) fn run_subsystem(runner: &dyn Runner, machine: Machine, subsystem: &s
     run_mutants(runner, machine, &mutants)
 }
 
-/// Scores the weekly results under `results_dir`, which holds one directory for each subsystem.
-pub(crate) fn score_weekly(runner: &dyn Runner, results_dir: &Path, summary: Option<&Path>) -> Result<()> {
-    let score = scorer("score").args(["--mode", "weekly", "--results-dir"]).arg(results_dir);
+/// Scores the results under `results_dir`, which holds one directory for each job that ran mutants.
+pub(crate) fn score(runner: &dyn Runner, floors: Floors, results_dir: &Path, summary: Option<&Path>) -> Result<()> {
+    let score = scorer("score").args(["--mode", floors.scorer_mode(), "--results-dir"]).arg(results_dir);
     run(runner, &with_summary(score, summary))
+}
+
+/// The mutants of a branch to run.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DiffRun<'a> {
+    pub(crate) workspace: Workspace,
+    pub(crate) base: &'a str,
+    pub(crate) shard: Option<&'a str>,
+}
+
+/// Which floors a score is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Floors {
+    /// Those of whole packages, for the weekly workflow
+    Weekly,
+    /// Those of changed lines, for a pull request
+    Pr,
+}
+
+impl Floors {
+    const fn scorer_mode(self) -> &'static str {
+        match self {
+            Self::Weekly => "weekly",
+            Self::Pr => "pr",
+        }
+    }
 }
 
 /// How to run a diff that has mutants.
@@ -236,7 +271,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{DiffFile, NOTHING_TO_MUTATE, Workspace, run_diff, run_subsystem, score_weekly};
+    use super::{DiffFile, DiffRun, Floors, NOTHING_TO_MUTATE, Workspace, run_diff, run_subsystem, score};
     use crate::run_cap::Machine;
     use crate::runner::Result;
     use crate::runner::fake::FakeRunner;
@@ -256,9 +291,11 @@ mod tests {
             .answer(PLAN, 0, plan)
     }
 
+    const WHOLE_DIFF: DiffRun<'_> = DiffRun { workspace: Workspace::Egregore, base: "origin/main", shard: None };
+
     fn mutate(runner: &FakeRunner, summary: Option<&Path>) -> (Result<()>, String) {
         let mut stdout = Vec::new();
-        let outcome = run_diff(runner, Machine::CiRunner, Workspace::Egregore, "origin/main", summary, &mut stdout);
+        let outcome = run_diff(runner, Machine::CiRunner, &WHOLE_DIFF, summary, &mut stdout);
         (outcome, String::from_utf8(stdout).expect("utf-8"))
     }
 
@@ -330,6 +367,24 @@ mod tests {
         assert!(line_starting(&runner, RUN).expect("a run").ends_with(" --sharding round-robin --shard 0/2"));
         let score = line_starting(&runner, SCORE).expect("a score");
         assert!(score.ends_with("--warning \"sampling 0/2\" --summary-file /summary.md"), "{score}");
+    }
+
+    #[test]
+    fn one_shard_of_the_diff_runs_its_part_and_leaves_the_score_to_a_later_job() {
+        // Setup
+        let runner = planned(CAPPED).answer(LIST, 0, "[{}]").answer(RUN, 2, "");
+        let shard = DiffRun { shard: Some("0/4"), ..WHOLE_DIFF };
+        let mut stdout = Vec::new();
+
+        // Execute
+        let outcome = run_diff(&runner, Machine::CiRunner, &shard, None, &mut stdout);
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        assert!(line_starting(&runner, PLAN).expect("a plan").ends_with(" --shard 0/4"));
+        assert!(line_starting(&runner, RUN).is_some());
+        assert_eq!(line_starting(&runner, SCORE), None);
+        assert_eq!(String::from_utf8(stdout).expect("utf-8"), "sampling 0/2\n");
     }
 
     #[test]
@@ -415,7 +470,8 @@ mod tests {
         let runner = planned(WHOLE).answer("cargo-mutants mutants --dir ui --output ui --list", 0, "[{}, {}]");
 
         // Execute
-        let outcome = run_diff(&runner, Machine::CiRunner, Workspace::Ui, "origin/main", None, &mut Vec::new());
+        let window = DiffRun { workspace: Workspace::Ui, ..WHOLE_DIFF };
+        let outcome = run_diff(&runner, Machine::CiRunner, &window, None, &mut Vec::new());
 
         // Assert
         assert_eq!(outcome, Ok(()));
@@ -490,21 +546,23 @@ mod tests {
     }
 
     #[test]
-    fn the_weekly_score_covers_the_whole_results_directory() {
-        // Setup
-        let runner = FakeRunner::default();
+    fn a_score_covers_the_whole_results_directory_under_the_floors_asked_for() {
+        for (floors, mode) in [(Floors::Weekly, "weekly"), (Floors::Pr, "pr")] {
+            // Setup
+            let runner = FakeRunner::default();
 
-        // Execute
-        let outcome = score_weekly(&runner, Path::new("/subsystems"), Some(Path::new("/summary.md")));
+            // Execute
+            let outcome = score(&runner, floors, Path::new("/results"), Some(Path::new("/summary.md")));
 
-        // Assert
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(
-            runner.lines(),
-            [format!(
-                "{SCORE} --policy .cargo/mutants-policy.toml --mode weekly --results-dir /subsystems \
-                 --summary-file /summary.md"
-            )]
-        );
+            // Assert
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(
+                runner.lines(),
+                [format!(
+                    "{SCORE} --policy .cargo/mutants-policy.toml --mode {mode} --results-dir /results \
+                     --summary-file /summary.md"
+                )]
+            );
+        }
     }
 }
