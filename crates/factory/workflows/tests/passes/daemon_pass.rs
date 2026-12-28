@@ -128,6 +128,27 @@ fn a_false_row_in_waits_holds_no_launch_and_the_pass_replaces_it() -> TestResult
 }
 
 #[test]
+fn a_repair_that_waits_is_kept_when_only_the_fingerprint_ties_its_pull_request_to_an_issue() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("load-the-manifest", &fingerprint.marker());
+    factory.app.tracker.remove(42);
+    factory.app.forge.finish_ci(&red());
+    factory.herdr.turn(&agent, "error");
+
+    // Execute
+    factory.pass(10_000)?;
+
+    // Assert
+    assert_eq!(factory.waits(&factory.app)?, ["#42"]);
+    let lines = factory.log.with("wait: agent");
+    assert!(lines.iter().any(|line| line.starts_with("#42 ") && line.contains("stopped on an error")), "{lines:?}");
+    Ok(())
+}
+
+#[test]
 fn an_issue_waiting_behind_two_launches_gets_one_line_while_both_agents_work() -> TestResult {
     // Setup
     let factory = Factory::new("", MANIFEST)?;
