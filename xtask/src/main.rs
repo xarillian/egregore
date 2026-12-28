@@ -20,7 +20,7 @@ mod setup;
 mod ui;
 
 use checks::Check;
-use mutants::Workspace;
+use mutants::{DiffRun, Floors, Workspace};
 use run_cap::{Machine, Turn};
 use runner::{Invocation, Result, Runner, SystemRunner, read, run};
 
@@ -57,6 +57,9 @@ enum Command {
         /// Workspace whose mutants run [default: each one in turn]
         #[arg(long)]
         workspace: Option<Workspace>,
+        /// Part of the mutants to run without a score, such as `0/4`
+        #[arg(long, requires = "workspace")]
+        shard: Option<String>,
     },
     /// Run the mutation tests of one subsystem's packages, for the weekly workflow
     MutantsSubsystem {
@@ -72,8 +75,11 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
-    /// Score the mutation results of every subsystem, for the weekly workflow
+    /// Score the mutation results of several jobs together
     MutantsScore {
+        /// Floors the score is held to
+        #[arg(long, default_value = "weekly")]
+        floors: Floors,
         /// Directory that holds the downloaded results
         #[arg(value_parser = absolute_path())]
         results_dir: PathBuf,
@@ -123,14 +129,15 @@ fn dispatch(
         Command::Single(check) => check.run(runner),
         Command::Ui(task) => task.run(runner),
         Command::Schemas => run(runner, &schemas_invocation()),
-        Command::Mutants { base, workspace } => {
+        Command::Mutants { base, workspace, shard } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
             let _turn = mutation_turn(machine, stderr)?;
             let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
             let workspaces = workspace.map_or_else(|| Workspace::value_variants().to_vec(), |one| vec![one]);
-            workspaces
-                .into_iter()
-                .try_for_each(|one| mutants::run_diff(runner, machine, one, &base, summary.as_deref(), stdout))
+            workspaces.into_iter().try_for_each(|workspace| {
+                let diff = DiffRun { workspace, base: &base, shard: shard.as_deref() };
+                mutants::run_diff(runner, machine, &diff, summary.as_deref(), stdout)
+            })
         }
         Command::MutantsSubsystem { subsystem, shard } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
@@ -138,8 +145,9 @@ fn dispatch(
             mutants::run_subsystem(runner, machine, &subsystem, shard.as_deref())
         }
         Command::PlainMutants { .. } => mutants::refuse_plain_mutants(),
-        Command::MutantsScore { results_dir } => {
-            mutants::score_weekly(runner, &results_dir, step_summary(env::var_os("GITHUB_STEP_SUMMARY")).as_deref())
+        Command::MutantsScore { floors, results_dir } => {
+            let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
+            mutants::score(runner, floors, &results_dir, summary.as_deref())
         }
         Command::Fuzz { target, seconds } => run(runner, &fuzz_invocation(&target, seconds)),
         Command::Install { root } => install(runner, root.as_deref()),

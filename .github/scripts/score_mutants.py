@@ -112,31 +112,27 @@ def subsystem_package_args(policy: Policy, subsystem: str, metadata: dict[str, o
     return [item for package in packages for item in ("-p", package)]
 
 
-def plan_pr_run(policy: Policy, workspace: str, mutant_count: int) -> dict[str, object]:
-    if mutant_count <= 0:
+def plan_pr_run(policy: Policy, workspace: str, mutant_count: int, shard: str = "0/1") -> dict[str, object]:
+    """Plans one `shard` of the run, such as `2/4`. Together, the shards run the mutants that `0/1` would."""
+    index, shards = (int(part) for part in shard.split("/"))
+    max_mutants = policy.pr_max_mutants[workspace]
+    divisor = max(1, math.ceil(mutant_count / max_mutants))
+    if index * divisor >= mutant_count:
         return {
             "run": False,
             "mutant_count": 0,
             "shard_arg": "",
             "capped_warning": "",
         }
-    max_mutants = policy.pr_max_mutants[workspace]
-    if mutant_count <= max_mutants:
-        return {
-            "run": True,
-            "mutant_count": mutant_count,
-            "shard_arg": "",
-            "capped_warning": "",
-        }
-    divisor = math.ceil(mutant_count / max_mutants)
     capped_warning = (
-        f"Diff matched {mutant_count} mutants, exceeding the single-runner budget "
-        f"({max_mutants}); sampling shard 0/{divisor}."
+        f"Diff matched {mutant_count} mutants, exceeding the budget ({max_mutants}); sampling shard 0/{divisor}."
+        if divisor > 1
+        else ""
     )
     return {
         "run": True,
         "mutant_count": mutant_count,
-        "shard_arg": f"0/{divisor}",
+        "shard_arg": f"{index * divisor}/{shards * divisor}" if shards * divisor > 1 else "",
         "capped_warning": capped_warning,
     }
 
@@ -383,10 +379,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Plan and score cargo-mutants runs.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    plan_cmd = subparsers.add_parser("plan-pr", help="Plan a single-runner PR diff run.")
+    plan_cmd = subparsers.add_parser("plan-pr", help="Plan a PR diff run, or one shard of it.")
     plan_cmd.add_argument("--policy", type=pathlib.Path, required=True)
     plan_cmd.add_argument("--workspace", required=True)
     plan_cmd.add_argument("--mutant-count", type=int, required=True)
+    plan_cmd.add_argument("--shard", default="0/1")
     plan_cmd.add_argument("--github-output", type=pathlib.Path)
 
     subsystem_cmd = subparsers.add_parser("subsystem-packages", help="List tracked Cargo packages in one subsystem.")
@@ -405,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     policy = load_policy(args.policy)
 
     if args.command == "plan-pr":
-        plan = plan_pr_run(policy, args.workspace, args.mutant_count)
+        plan = plan_pr_run(policy, args.workspace, args.mutant_count, args.shard)
         if args.github_output:
             write_github_output(args.github_output, plan)
         print(json.dumps(plan))
