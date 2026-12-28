@@ -5,6 +5,8 @@ use crate::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 use crate::rank_weights::RankWeights;
 use crate::{common_capnp, divining_capnp};
 
+pub mod graph;
+
 /// Writes `id` into a generated `common_capnp::board_id::Builder`.
 pub fn write_board_id(mut builder: common_capnp::board_id::Builder<'_>, id: &BoardId) {
     builder.set_value(id.as_str());
@@ -17,7 +19,7 @@ pub fn write_board_id(mut builder: common_capnp::board_id::Builder<'_>, id: &Boa
 /// Returns [`Error::Ipc`] if the Cap'n Proto field is unreadable or invalid UTF-8, or
 /// [`Error::Validation`] if the value is not a valid board ID.
 pub fn read_board_id(reader: common_capnp::board_id::Reader<'_>) -> Result<BoardId> {
-    let text = utf8(reader.get_value()?)?;
+    let text = text_str(reader.get_value()?)?;
     BoardId::parse(text)
 }
 
@@ -33,7 +35,7 @@ pub fn write_thread_id(mut builder: common_capnp::thread_id::Builder<'_>, id: &T
 /// Returns [`Error::Ipc`] if the Cap'n Proto field is unreadable or invalid UTF-8, or
 /// [`Error::Validation`] if the value is not a valid thread ID.
 pub fn read_thread_id(reader: common_capnp::thread_id::Reader<'_>) -> Result<ThreadId> {
-    let text = utf8(reader.get_value()?)?;
+    let text = text_str(reader.get_value()?)?;
     ThreadId::parse(text)
 }
 
@@ -49,7 +51,7 @@ pub fn write_message_id(mut builder: common_capnp::message_id::Builder<'_>, id: 
 /// Returns [`Error::Ipc`] if the Cap'n Proto field is unreadable or invalid UTF-8, or
 /// [`Error::Validation`] if the value is not a valid message ID.
 pub fn read_message_id(reader: common_capnp::message_id::Reader<'_>) -> Result<MessageId> {
-    let text = utf8(reader.get_value()?)?;
+    let text = text_str(reader.get_value()?)?;
     MessageId::parse(text)
 }
 
@@ -115,8 +117,45 @@ pub fn read_rank_weights(reader: divining_capnp::rank_weights::Reader<'_>) -> Ra
 }
 
 /// Reads a Cap'n Proto text field as UTF-8.
-fn utf8(reader: capnp::text::Reader<'_>) -> Result<&str> {
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] if the field is not valid UTF-8.
+pub fn text_str(reader: capnp::text::Reader<'_>) -> Result<&str> {
     reader.to_str().map_err(|err| Error::Ipc(err.to_string()))
+}
+
+/// Returns `len` as the length of a Cap'n Proto list, capped at `u32::MAX`.
+#[must_use]
+pub fn list_len(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Writes each of `items` with `write` into `list`, which holds [`list_len`] of `items.len()` slots.
+pub fn write_list<T: capnp::traits::OwnedStruct, I>(
+    mut list: capnp::struct_list::Builder<'_, T>,
+    items: &[I],
+    write: impl Fn(T::Builder<'_>, &I),
+) {
+    for (index, item) in (0..).zip(items) {
+        write(list.reborrow().get(index), item);
+    }
+}
+
+/// Writes `texts` into `list`, which holds [`list_len`] of `texts.len()` slots.
+pub fn write_texts(mut list: capnp::text_list::Builder<'_>, texts: &[String]) {
+    for (index, text) in (0..).zip(texts) {
+        list.set(index, text);
+    }
+}
+
+/// Reads every text of `list`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] if a text is unreadable or not valid UTF-8.
+pub fn read_texts(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>> {
+    list.iter().map(|text| Ok(text_str(text?)?.to_owned())).collect()
 }
 
 #[cfg(test)]

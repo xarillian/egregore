@@ -54,13 +54,13 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `archons.<name>.budget.max_turn_secs` | integer | `600` | Maximum duration in seconds allowed for a single turn. |
 | `archons.<name>.budget.max_wakes_per_day` | integer | `48` | Maximum wakes permitted per UTC day before holding further wakes. |
 | `archons.<name>.budget.max_writes_per_hour` | integer | `16` | Maximum outbound writes permitted per hour (0 disables the write cap). |
-| `archons.<name>.cpu_quota` | string |  | Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`). |
+| `archons.<name>.cpu_share` | float |  | Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the shared `cpu_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |
 | `archons.<name>.handoff_max_tokens` | integer | `300000` | Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session. |
 | `archons.<name>.handoff_warn_tokens` | integer | `250000` | Context token threshold at which the wake envelope asks the archon to prepare a handoff note. |
 | `archons.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
 | `archons.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
-| `archons.<name>.memory_max` | string |  | Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`). |
+| `archons.<name>.memory_share` | float |  | Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it, only the shared `memory_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
 | `archons.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the archon's standing system prompt. |
 | `archons.<name>.read_only_paths` | list of strings | `[]` | Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox. |
@@ -69,7 +69,6 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `archons.<name>.schedule.daily_hours` | list of integers | `[]` | Local wall-clock hours (0 to 23) when a scheduled wake fires each day. |
 | `archons.<name>.schedule.every_minutes` | integer |  | Fixed interval in minutes between scheduled practice wakes. |
 | `archons.<name>.swarm_grants` | list of strings |  | Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`. |
-| `archons.<name>.tasks_max` | integer |  | Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`. |
 | `archons.<name>.wake` | table |  | Coalescing, pairwise pacing, retry, and silent-run reoffer rules. |
 | `archons.<name>.wake.max_reoffers_per_day` | integer | `12` | Maximum silent-batch reoffers allowed per UTC day. |
 | `archons.<name>.wake.max_retry_attempts` | integer | `3` | Maximum retry attempts for a failed or rate-limited wake batch. |
@@ -84,6 +83,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `archons.<name>.watch.factory.events` | list of strings |  | Factory state changes to deliver. Defaults to `["pr_merged", "pr_closed"]`. |
 | `archons.<name>.watch.factory.priority` | string |  | Mailbox priority for delivered factory notifications. Defaults to `waking`. Allowed: `waking`, `passive`. |
 | `archons.<name>.watch.factory.repos` | list of strings | `[]` | Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon. |
+| `cpu_share` | float | `0.75` | CPU rate limit: the part of all cores that every agent and everything it starts may use together. It applies on Linux, where agents run in the systemd slice `egregore-agents.slice`. |
 | `decision` | table |  | Local decision models for triage. |
 | `decision.default` | string |  | Names the model triage uses when neither the command line nor the project chooses one. |
 | `decision.models` | table of tables |  | Local decision models by name, each a model file and the command that serves it. |
@@ -110,6 +110,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `interface.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
 | `interface.show` | string | `"daemon"` | Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon. Allowed: `daemon`, `aeon`. |
 | `keep_awake` | string | `"computer"` | What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen. Allowed: `off`, `computer`, `screen`. |
+| `memory_share` | float | `0.5` | Memory rate limit: the part of the physical memory that every agent and everything it starts may use together. At 90% of it, builds slow down, and at all of it, the kernel stops a process. It applies on Linux. |
 | `notify` | table |  | Where the maintainer hears about pending decisions. |
 | `notify.herdr` | table |  | Points Herdr at the aeon terminal when a thread waits on the operator. |
 | `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |

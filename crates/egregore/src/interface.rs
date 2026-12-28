@@ -14,6 +14,11 @@ use std::thread;
 use std::time::Duration;
 
 use capnp::capability::Rc;
+use egregore_client::{
+    SwarmSnapshot, decode_log_record, rpc_all_graph_snapshots, rpc_get_spec, rpc_get_thread, rpc_list_archons,
+    rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_request_shutdown, rpc_revise_spec, rpc_set_polling_state,
+    rpc_set_reaction, rpc_submit_verdict, rpc_subscribe_logs, rpc_swarm_snapshot,
+};
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::xdg::{agent_swarm_socket_path, runtime_socket_path};
@@ -23,12 +28,9 @@ use egregore_divining_domain::{
     ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
-use egregore_divining_server::{
-    StoreHandle, rpc_get_spec, rpc_get_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_revise_spec,
-    rpc_set_reaction, rpc_submit_verdict, spawn_divining_uds_server,
-};
+use egregore_divining_server::{StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::DiviningStore;
-use egregore_factory_graph::{GraphRegistry, rpc_all_graph_snapshots, spawn_factory_uds_server};
+use egregore_factory_graph::{GraphRegistry, spawn_factory_uds_server};
 use egregore_factory_rules::aeon::InterfaceMode;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
@@ -43,11 +45,7 @@ use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_server::{
-    AgentSwarmIdentity, SwarmHandle, SwarmSnapshot, decode_log_record, rpc_list_archons, rpc_request_shutdown,
-    rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_agent_swarm_uds_server,
-    spawn_swarm_uds_server,
-};
+use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, LocalSet};
@@ -375,7 +373,7 @@ pub(crate) fn mode_choice(daemon_cfg: &DaemonConfig) -> ModeChoice {
 /// Reports each startup step: in the interface and `daemon.log`, or only its warnings on the console.
 #[derive(Debug)]
 pub(crate) enum Steps<'a> {
-    Console,
+    Console(&'a FaceLog),
     Interface(Box<Interface>, &'a FaceLog),
 }
 
@@ -387,7 +385,7 @@ impl<'a> Steps<'a> {
     /// Returns an I/O error when the interface cannot take the terminal.
     pub(crate) fn open(log: &'a FaceLog, daemon_cfg: &DaemonConfig) -> Result<Self> {
         let FaceLog::Interface(_) = log else {
-            return Ok(Self::Console);
+            return Ok(Self::Console(log));
         };
         let settings = Settings { mode: mode_choice(daemon_cfg) };
         Ok(Self::Interface(Box::new(Interface::enter(&settings)?), log))
@@ -395,7 +393,7 @@ impl<'a> Steps<'a> {
 
     pub(crate) fn begin(&mut self, label: &str, doing: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(()),
+            Self::Console(_) => Ok(()),
             Self::Interface(ui, _) => Ok(ui.begin_step(label, doing)?),
         }
     }
@@ -403,7 +401,7 @@ impl<'a> Steps<'a> {
     /// Shows startup step `label` as finished, and records it in `daemon.log`.
     pub(crate) fn finish(&mut self, label: &str, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(()),
+            Self::Console(_) => Ok(()),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupStep { step: label, outcome: text })?;
                 Ok(ui.finish_step(label, text)?)
@@ -414,7 +412,7 @@ impl<'a> Steps<'a> {
     /// Shows a startup warning: on its own line in the interface and in `daemon.log`, or on stderr.
     pub(crate) fn warn(&mut self, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(writeln!(io::stderr().lock(), "warning: {text}")?),
+            Self::Console(_) => Ok(writeln!(io::stderr().lock(), "warning: {text}")?),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupWarning { warning: text })?;
                 Ok(ui.warn("warning", text)?)
@@ -426,11 +424,20 @@ impl<'a> Steps<'a> {
     /// `daemon.log`, or on stderr.
     pub(crate) fn alarm(&mut self, label: &str, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(writeln!(io::stderr().lock(), "{label}: {text}")?),
+            Self::Console(_) => Ok(writeln!(io::stderr().lock(), "{label}: {text}")?),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupWarning { warning: &format!("{label}: {text}") })?;
                 Ok(ui.warn(label, text)?)
             }
+        }
+    }
+
+    /// Shows a problem as [`Self::alarm`] does, and records it in `daemon.log` from the console too, where a daemon
+    /// without a terminal keeps it.
+    pub(crate) fn alarm_on_record(&mut self, label: &str, text: &str) -> Result<()> {
+        match self {
+            Self::Console(log) => log.record(&DaemonEvent::StartupWarning { warning: &format!("{label}: {text}") }),
+            Self::Interface(..) => self.alarm(label, text),
         }
     }
 
@@ -455,7 +462,7 @@ impl<'a> Steps<'a> {
     /// Returns the interface once startup is over, for the thread that runs it.
     pub(crate) fn into_interface(self) -> Option<Box<Interface>> {
         match self {
-            Self::Console => None,
+            Self::Console(_) => None,
             Self::Interface(ui, _) => Some(ui),
         }
     }
@@ -954,9 +961,9 @@ fn to_new_engagement(ev: &BoardEngagement) -> NewEngagementEvent {
 
 #[cfg(test)]
 mod tests {
+    use egregore_client::SwarmSnapshot;
     use egregore_contracts::{AgentCounts, Cooldown, DaemonPollingState};
     use egregore_interface::{UsageLimit, UsageLimits};
-    use egregore_swarm_server::SwarmSnapshot;
 
     use super::{DAY_SECS, usage_limits};
 

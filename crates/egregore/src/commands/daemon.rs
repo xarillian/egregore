@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 
+use egregore_client::{rpc_polling_state, rpc_set_polling_state};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{Controller, LogBlock, LogRecord, LogTone, Rested, SleepInhibitor, Slept};
@@ -37,6 +38,7 @@ use egregore_swarm_daemon::{
     AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, RouteOutcome, ensure_aeon_running, prompt_aeon_watch,
     run_supervision_loop,
 };
+use egregore_swarm_runtime::agent_slice::Shares;
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -47,7 +49,7 @@ use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataServer};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend, rpc_polling_state, rpc_set_polling_state};
+use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 
 use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
@@ -356,7 +358,7 @@ fn run_foreground(
         Face::Console => AeonPlace::OwnTab,
     };
     let own_egregore = env::current_exe()?;
-    let sandbox = sandbox_host(&mut startup, &own_egregore)?;
+    let sandbox = sandbox_host(&mut startup, &own_egregore, &daemon_cfg)?;
     let builder = MachineBuilder {
         config_path: config_path.map(Path::to_path_buf),
         sandbox: sandbox.clone(),
@@ -705,8 +707,8 @@ fn supervise_aeon(
     Ok(())
 }
 
-/// Returns what this machine offers every servitor's sandbox, warning when bubblewrap is not installed.
-fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path) -> Result<SandboxHost> {
+/// Returns what this machine offers every agent, warning when bubblewrap is not installed or agents cannot be limited.
+fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path, daemon_cfg: &DaemonConfig) -> Result<SandboxHost> {
     let mut host = SandboxHost::for_machine()?;
     if host.bwrap.is_none() {
         startup.alarm(
@@ -714,6 +716,7 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path) -> Result<SandboxH
             "no servitor will start, because servitors run only inside bubblewrap and `bwrap` is not on PATH. Install bubblewrap and restart the daemon.",
         )?;
     }
+    limit_agents(startup, &mut host, daemon_cfg)?;
     // Agents find this build first on their PATH. A build outside the home directories the sandbox shows, such as one
     // under `target/`, has to be shown to servitors too.
     host.read_only.push(own_egregore.to_path_buf());
@@ -722,6 +725,14 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path) -> Result<SandboxH
         host.writable.push(memory_dir.to_path_buf());
     }
     Ok(host)
+}
+
+/// Has `host` start agents in the limited slice, or warns why they run without limits.
+fn limit_agents(startup: &mut Steps<'_>, host: &mut SandboxHost, daemon_cfg: &DaemonConfig) -> Result<()> {
+    let Some(reason) = host.limit_agents(Shares::of_machine(daemon_cfg)) else {
+        return Ok(());
+    };
+    startup.alarm_on_record("limits", &format!("agents run without CPU and memory limits, because {reason}"))
 }
 
 /// Runs the interface on its own thread until the operator stops it, then asks the daemon to stop too. Returns the

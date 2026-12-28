@@ -1,5 +1,5 @@
-//! Hardened bubblewrap and cgroup v2 command builders for persistent agent sandbox profiles
-//! (`AgentWorkspace`, `ReadOnly`, and `Unsandboxed`).
+//! Hardened bubblewrap command builders for persistent agent sandbox profiles (`AgentWorkspace`, `ReadOnly`, and
+//! `Unsandboxed`).
 
 use std::collections::BTreeMap;
 use std::env;
@@ -39,22 +39,6 @@ const BASE_ENV_ALLOWLIST: [&str; 9] = [
     "XDG_RUNTIME_DIR",
 ];
 
-/// Optional cgroup v2 limits applied through `systemd-run --user --scope`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ResourceLimits {
-    pub memory_max: Option<String>,
-    pub tasks_max: Option<u32>,
-    pub cpu_quota: Option<String>,
-}
-
-impl ResourceLimits {
-    /// Returns whether no resource limit is set.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.memory_max.is_none() && self.tasks_max.is_none() && self.cpu_quota.is_none()
-    }
-}
-
 /// Runtime room configuration for launching one persistent agent.
 #[derive(Debug, Clone)]
 pub struct ArchonRoom<'a> {
@@ -70,14 +54,12 @@ pub struct ArchonRoom<'a> {
     pub swarm_socket: Option<&'a Path>,
     /// Explicit environment variables passed through `--setenv` after `--clearenv`.
     pub env_allowlist: BTreeMap<String, String>,
-    pub limits: ResourceLimits,
 }
 
-/// Builds the full sandbox wrapper prefix (optional `systemd-run`, then `bwrap ... --`).
+/// Builds the full sandbox wrapper prefix (`bwrap ... --`).
 pub(super) fn build_archon_command(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
-    let mut command = systemd_prefix(host, &room.limits);
     match room.profile {
-        SandboxProfile::Unsandboxed => Ok(command),
+        SandboxProfile::Unsandboxed => Ok(Vec::new()),
         SandboxProfile::Worktree => Err(Error::Config(
             "persistent agent sandbox builder does not wrap `worktree` profiles; use `Sandbox::wrap`".to_owned(),
         )),
@@ -88,32 +70,11 @@ pub(super) fn build_archon_command(host: &SandboxHost, room: &ArchonRoom<'_>) ->
                         .to_owned(),
                 )
             })?;
-            command.push(bwrap.display().to_string());
+            let mut command = vec![bwrap.display().to_string()];
             command.extend(bwrap_archon_args(host, room)?);
             Ok(command)
         }
     }
-}
-
-fn systemd_prefix(host: &SandboxHost, limits: &ResourceLimits) -> Vec<String> {
-    if limits.is_empty() {
-        return Vec::new();
-    }
-    let Some(systemd_run) = &host.systemd_run else {
-        return Vec::new();
-    };
-    let mut prefix = vec![systemd_run.display().to_string(), "--user".to_owned(), "--scope".to_owned()];
-    if let Some(mem) = &limits.memory_max {
-        prefix.extend(["-p".to_owned(), format!("MemoryMax={mem}")]);
-    }
-    if let Some(tasks) = limits.tasks_max {
-        prefix.extend(["-p".to_owned(), format!("TasksMax={tasks}")]);
-    }
-    if let Some(cpu) = &limits.cpu_quota {
-        prefix.extend(["-p".to_owned(), format!("CPUQuota={cpu}")]);
-    }
-    prefix.push("--".to_owned());
-    prefix
 }
 
 fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
@@ -229,7 +190,7 @@ mod tests {
 
     use egregore_swarm_core::{NetworkPolicy, SandboxProfile};
 
-    use super::{ArchonRoom, ResourceLimits};
+    use super::ArchonRoom;
     use crate::sandbox::{Sandbox, SandboxHost};
 
     fn scratch(label: &str) -> PathBuf {
@@ -276,33 +237,13 @@ mod tests {
             board_socket: Some(&board),
             swarm_socket: Some(&swarm),
             env_allowlist: BTreeMap::from([("CUSTOM_FLAG".to_owned(), "1".to_owned())]),
-            limits: ResourceLimits {
-                memory_max: Some("2G".to_owned()),
-                tasks_max: Some(128),
-                cpu_quota: Some("100%".to_owned()),
-            },
         };
 
         // Execute
         let args = sandbox.wrap_archon(&room).expect("wrap");
 
         // Assert
-        assert_eq!(
-            &args[..10],
-            [
-                "/usr/sbin/systemd-run",
-                "--user",
-                "--scope",
-                "-p",
-                "MemoryMax=2G",
-                "-p",
-                "TasksMax=128",
-                "-p",
-                "CPUQuota=100%",
-                "--",
-            ]
-        );
-        assert_eq!(args[10], "/usr/bin/bwrap");
+        assert_eq!(args[0], "/usr/bin/bwrap");
         assert!(args.iter().any(|a| a == "--new-session"));
         assert!(args.iter().any(|a| a == "--unshare-net"));
         assert!(args.iter().any(|a| a == "--clearenv"));
@@ -379,7 +320,6 @@ mod tests {
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
-            limits: ResourceLimits::default(),
         };
 
         // Execute
@@ -410,7 +350,6 @@ mod tests {
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
-            limits: ResourceLimits::default(),
         };
         let worktree = ArchonRoom { profile: SandboxProfile::Worktree, ..unsandboxed.clone() };
 
@@ -421,10 +360,6 @@ mod tests {
         // Assert
         assert!(unsandboxed_args.is_empty());
         assert!(worktree_err.is_err());
-        assert!(ResourceLimits::default().is_empty());
-        assert!(!ResourceLimits { memory_max: Some("1G".to_owned()), ..ResourceLimits::default() }.is_empty());
-        assert!(!ResourceLimits { tasks_max: Some(32), ..ResourceLimits::default() }.is_empty());
-        assert!(!ResourceLimits { cpu_quota: Some("50%".to_owned()), ..ResourceLimits::default() }.is_empty());
 
         let ro_no_overlay = ArchonRoom {
             profile: SandboxProfile::ReadOnly,

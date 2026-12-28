@@ -227,10 +227,13 @@
             },
             "type": "object"
           },
-          "cpu_quota": {
-            "description": "Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`).",
+          "cpu_share": {
+            "description": "Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the\nshared `cpu_share` limits the archon, and a value above the shared one has no effect.",
+            "format": "double",
+            "maximum": 1,
+            "minimum": 0.05,
             "type": [
-              "string",
+              "number",
               "null"
             ]
           },
@@ -275,10 +278,13 @@
               }
             ]
           },
-          "memory_max": {
-            "description": "Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`).",
+          "memory_share": {
+            "description": "Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it,\nonly the shared `memory_share` limits the archon, and a value above the shared one has no effect.",
+            "format": "double",
+            "maximum": 1,
+            "minimum": 0.1,
             "type": [
-              "string",
+              "number",
               "null"
             ]
           },
@@ -395,15 +401,6 @@
               ]
             },
             "type": "array"
-          },
-          "tasks_max": {
-            "description": "Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
           },
           "wake": {
             "additionalProperties": false,
@@ -542,6 +539,14 @@
       },
       "description": "User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by\narchon name. `aeon` is the built-in resident archon.",
       "type": "object"
+    },
+    "cpu_share": {
+      "default": 0.75,
+      "description": "CPU rate limit: the part of all cores that every agent and everything it starts may use together. It applies on\nLinux, where agents run in the systemd slice `egregore-agents.slice`.",
+      "format": "double",
+      "maximum": 1,
+      "minimum": 0.05,
+      "type": "number"
     },
     "decision": {
       "additionalProperties": false,
@@ -783,6 +788,14 @@
           "type": "string"
         }
       ]
+    },
+    "memory_share": {
+      "default": 0.5,
+      "description": "Memory rate limit: the part of the physical memory that every agent and everything it starts may use together.\nAt 90% of it, builds slow down, and at all of it, the kernel stops a process. It applies on Linux.",
+      "format": "double",
+      "maximum": 1,
+      "minimum": 0.1,
+      "type": "number"
     },
     "notify": {
       "additionalProperties": false,

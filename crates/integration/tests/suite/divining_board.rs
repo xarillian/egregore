@@ -4,16 +4,17 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use egregore_client::{
+    rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply, rpc_search_threads,
+    rpc_submit_verdict,
+};
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::ids::BoardId;
 use egregore_divining_domain::{
     AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RequestedFile, ThreadFilter,
     ThreadStatus, Urgency, VerdictKind,
 };
-use egregore_divining_server::{
-    StoreHandle, rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply, rpc_search_threads,
-    rpc_submit_verdict, spawn_divining_uds_server,
-};
+use egregore_divining_server::{StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::{DiviningStore, migrate_from_legacy_ledger};
 use egregore_ipc::rpc::connect_uds;
 use tokio::task::LocalSet;

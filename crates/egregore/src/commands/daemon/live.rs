@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use clap::Args;
 
+use egregore_client::{rpc_recent_logs, rpc_request_shutdown};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{LogBlock, LogRecord};
 use egregore_factory_rules::error::Result;
-use egregore_swarm_server::{rpc_recent_logs, rpc_request_shutdown};
 
 use crate::rpc::call_if_live;
 

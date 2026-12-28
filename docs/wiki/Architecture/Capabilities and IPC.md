@@ -54,6 +54,19 @@ The same thread runs these tasks:
 
 Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses. The operator bridge (Herdr notifications) runs every 60 seconds on its own `operator-bridge` thread.
 
+## The client
+
+`egregore-client` (`crates/client`) holds the calls a client makes on `divining.sock`, `swarm.sock`, and `factory.sock`, such as `rpc_reply`, `rpc_swarm_snapshot`, and `rpc_graph_snapshot`. The CLI and the terminal interface call the daemon through it. It depends on no store and no server crate, so a program can use it without linking SQLite. It re-exports the types its functions name, because `ui/` may not depend on a `divining` or `swarm` crate.
+
+The client and the servers share the conversions between Rust types and the wire, so each conversion lives beside the type it converts. A struct's writer and reader sit in one file, where a property test checks them against each other.
+
+| Module | Converts |
+|---|---|
+| `egregore_contracts::wire` | IDs, rank weights, and dependency graph snapshots (`wire::graph`) |
+| `egregore_divining_domain::wire` | Threads, messages, attachments, verdicts, specs, questions, proposals, and engagement events |
+| `egregore_divining_rank::wire` | Ranked threads |
+| `egregore_swarm_core::wire` | Terminals, log records, mailbox items, archon summaries, and alarms |
+
 ## Agent sockets
 
 Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DIR/egregore/agents/<terminal-name>/board.sock` and starts the agent under `env EGREGORE_BOARD_SOCKET=<path> PATH=<dir>:... CARGO_INCREMENTAL=0`, because `hc run` has no environment flag and does not pass its own environment on. `<dir>` holds the daemon's own `egregore`, so an agent runs the daemon's build rather than whichever `egregore` its shell finds first. Agents build without incremental compilation, because its caches grow without bound in every target directory. The sandbox shows servitors that binary read-only. The socket serves a `DiviningService` that grants these capabilities:
