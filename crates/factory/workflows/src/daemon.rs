@@ -256,16 +256,7 @@ fn run_recorded_pass(
     let repos: Vec<RepoId> = projects.iter().map(|project| project.repo.clone()).collect();
     deps.log.record(&DaemonEvent::PassStarted { projects: &repos })?;
 
-    let observed = mirror::observe_world(
-        config,
-        projects,
-        deps,
-        ResourceSet::DAEMON_PASS,
-        context.policy,
-        current_hour,
-        now_epoch_secs,
-    )?;
-    observations::record_observations(deps, &observed)?;
+    let observed = observe_projects(config, projects, deps, context.policy, current_hour, now_epoch_secs)?;
     failed_runs::log_failed_triage_runs(deps, projects, &observed.snapshot)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
@@ -314,6 +305,34 @@ fn run_recorded_pass(
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)
+}
+
+/// Reads what a pass reads of `projects`, and records the agents and pull requests it saw.
+fn observe_projects(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    policy: ReadPolicy,
+    current_hour: u8,
+    now_epoch_secs: u64,
+) -> Result<ObservedPass> {
+    let resources = ResourceSet::DAEMON_PASS;
+    let observed = mirror::observe_world(config, projects, deps, resources, policy, current_hour, now_epoch_secs)?;
+    observations::record_observations(deps, &observed)?;
+    Ok(observed)
+}
+
+/// Observes `projects` without acting on what it reads. `deps.log` already records in the ledger.
+fn run_observation(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    current_hour: u8,
+    now_epoch_secs: u64,
+) -> Result<()> {
+    let policy = ReadPolicy::BestEffort;
+    let observed = observe_projects(config, projects, deps, policy, current_hour, now_epoch_secs)?;
+    mirror::commit_observed_state(deps, &observed.snapshot, &observed.previous)
 }
 
 /// Returns the live aeon terminal, counting one this pass launched.
