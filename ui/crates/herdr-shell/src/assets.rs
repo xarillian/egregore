@@ -238,6 +238,9 @@ fn report_missing(requested: &str, resolved: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+    use std::path::Component;
 
     fn sandbox(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("gpui-shell-assets-{}-{name}", std::process::id()));
@@ -356,5 +359,18 @@ mod tests {
         assert!(assets.load(r"\\?\C:\Windows\win.ini").is_err(), "a drive path leaves the directory");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    proptest! {
+        #[test]
+        fn an_asset_path_never_leaves_the_application(
+            parts in prop::collection::vec(select(vec!["..", ".", "", "icons", "...", "a.svg"]), 1..8),
+        ) {
+            let resolved = AppAssets::relative_path(&parts.join("/"));
+
+            prop_assert!(!parts.contains(&"..") || resolved.is_none());
+            let names = |path: &PathBuf| path.components().all(|part| matches!(part, Component::Normal(_)));
+            prop_assert!(resolved.as_ref().is_none_or(names), "{resolved:?}");
+        }
     }
 }

@@ -376,3 +376,53 @@ impl InlineTokenCallbacks {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Text in pieces, some of which are tokens.
+    fn content() -> impl Strategy<Value = InputContent> {
+        let piece = ("([a-z]|é|日|😀){1,6}", prop::option::of(("[a-z]{1,4}", "[a-zé]{1,4}")));
+        prop::collection::vec(piece, 0..8).prop_map(|pieces| {
+            let text: String = pieces.iter().map(|(text, _)| text.as_str()).collect();
+            let mut content = InputContent::new(text);
+            let mut start = 0;
+            for (text, token) in pieces {
+                let range = start..start + text.len();
+                start = range.end;
+                if let Some((id, label)) = token {
+                    let token = InlineToken::new(id, text).with_label(label);
+                    content = content.with_token(range, token).expect("tokens that don't overlap");
+                }
+            }
+            content
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn a_script_that_sets_the_content_it_read_changes_nothing(content in content()) {
+            let read = content_data(&content);
+
+            let set = decode_content(&read).expect("content that was read");
+
+            prop_assert_eq!(set, content);
+        }
+
+        #[test]
+        fn a_script_offset_is_a_place_between_two_characters_or_refused(
+            text in "([a-z]|é|日|😀){0,8}",
+            offset in 0u32..20,
+        ) {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let before = units.get(..offset as usize).and_then(|units| String::from_utf16(units).ok());
+
+            let place = byte_offset(&text, &Data::Number(f64::from(offset)));
+
+            prop_assert_eq!(place.ok(), before.map(|text| text.len()));
+        }
+    }
+}

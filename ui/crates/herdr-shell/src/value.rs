@@ -138,6 +138,7 @@ pub fn arg(args: &[Bridged], index: usize, method: &str) -> ShellResult<Bridged>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn hex_colors_parse_in_every_supported_length() {
@@ -176,5 +177,16 @@ mod tests {
     fn semantic_color_names_are_rejected() {
         let error = Bridged::Str("border".into()).as_color().unwrap_err();
         assert!(error.to_string().contains("cx.theme().colors"));
+    }
+
+    proptest! {
+        #[test]
+        fn text_is_a_color_only_if_every_character_is_a_hex_digit(hex in "[0-9a-fA-F+é-]{0,9}") {
+            let digits = hex.chars().all(|c| c.is_ascii_hexdigit());
+
+            let color = parse_hex(&hex);
+
+            prop_assert_eq!(color.is_some(), digits && matches!(hex.len(), 3 | 6 | 8));
+        }
     }
 }
