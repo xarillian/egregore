@@ -25,6 +25,8 @@ As the servitor, Egregore first writes `gh` and `glab` wrappers into `$XDG_STATE
 3. It creates the isolated `GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/egregore/gh` or `~/.config/egregore/gh`, and exports it, so `gh` never reads the operator's login.
 4. It points git at `egregore token --git-credential` through `GIT_CONFIG_COUNT` and clears any credential helper set before it.
 
+Under both identities, the wrapper then exports `EGREGORE_MODEL_ATTRIBUTION` as `allowed` or `refused`. While the agent's [[Agent environments#Model attribution|`model_attribution`]] is off, the wrapper also appends the `commit-attribution` git hook to `GIT_CONFIG_COUNT`. The entries go after the servitor's credential helper entries, or after the entries that an operator's terminal already carries.
+
 No token appears in the terminal's environment, `argv`, `ps`, or `hc get --json`. Each `gh` or `glab` call gets a token that the daemon minted for that call, so an agent that runs longer than the token's hour keeps working.
 
 Both sides guard against calling each other in a loop when no token is set:

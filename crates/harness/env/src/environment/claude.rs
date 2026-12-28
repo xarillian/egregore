@@ -9,6 +9,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use egregore_contracts::error::Result;
+use egregore_contracts::model_attribution::ModelAttribution;
 use egregore_harness_core::HarnessKind;
 
 use super::code_intelligence;
@@ -60,9 +61,10 @@ pub(super) fn write(
 }
 
 /// Returns the user's settings and then the repository's, without the user's plugins, with the code intelligence plugins
-/// the repository's languages call for, auto memory off, and Claude's trailers suppressed, under the role's own claude
-/// settings, with account connectors off whatever any of them says. The role's `enabledPlugins` merge entry by entry, so
-/// a role turns one detected plugin off and keeps the rest.
+/// the repository's languages call for and auto memory off, under the role's own claude settings, with account
+/// connectors off whatever any of them says. While the role's `model_attribution` is off, Claude's trailers are
+/// suppressed whatever any of them says too. The role's `enabledPlugins` merge entry by entry, so a role turns one
+/// detected plugin off and keeps the rest.
 fn settings(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Map<String, Value>> {
     let mut settings = read_json_object(&machine.claude_dir.join("settings.json"))?;
     // The repository's own settings would load through the project and local sources that are switched off.
@@ -83,10 +85,12 @@ fn settings(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Ma
     }
     // Auto memory loads the user's MEMORY.md files into context.
     settings.insert("autoMemoryEnabled".to_owned(), Value::Bool(false));
-    // Egregore's attribution rules forbid the Co-Authored-By trailer, so every role gets this whatever the user set.
-    settings.insert("attribution".to_owned(), serde_json::json!({ "commit": "", "pr": "" }));
     if let Some(claude) = &contents.spec.declared.claude {
         merge_into(&mut settings, &claude.settings);
+    }
+    // Blank Claude Code's own trailers last, so that neither the user's nor the role's settings turn them back on.
+    if contents.spec.declared.model_attribution() == ModelAttribution::Refused {
+        settings.insert("attribution".to_owned(), serde_json::json!({ "commit": "", "pr": "" }));
     }
     settings.insert("disableClaudeAiConnectors".to_owned(), Value::Bool(true));
     Ok(settings)

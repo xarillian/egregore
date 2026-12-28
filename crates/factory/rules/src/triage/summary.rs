@@ -74,23 +74,35 @@ const LINTS: Group = Group {
 /// Tells a reader that `max_diff_lines = 0` held nothing for its size, rather than that the change was under a limit.
 pub const SIZE_LIMIT_OFF: &str = "Size limit off: max_diff_lines = 0 holds no change for its size.";
 
+/// Heads the attribution lines that the pull request body's marker let through review triage.
+pub const ATTRIBUTION_ALLOWED: &str = "Model attribution allowed by the marker in the pull request body:";
+
 const APPROVAL_NOTE: &str = "> **Override:** Approve the head commit to merge anyway.";
 
 /// Renders the action-first Markdown summary review triage writes to its job summary.
 ///
 /// `size_limit` is the project's `max_diff_lines`. Without one, the summary says the size limit is off.
+/// `allowed_attribution` names each line of model attribution that the pull request body's marker let through.
 #[must_use]
 pub fn render_summary(
     verdict: &str,
     reasons: &[HoldReason],
     judgement: Option<&ReviewJudgement>,
     size_limit: Option<NonZeroUsize>,
+    allowed_attribution: &[String],
 ) -> String {
     let mut out = String::new();
     push_line(&mut out, &format!("## {verdict}"));
     out.push('\n');
     if size_limit.is_none() {
         push_line(&mut out, &format!("> {SIZE_LIMIT_OFF}\n"));
+    }
+    if !allowed_attribution.is_empty() {
+        push_line(&mut out, &format!("{ATTRIBUTION_ALLOWED}\n"));
+        for line in allowed_attribution {
+            push_line(&mut out, &format!("- {line}"));
+        }
+        out.push('\n');
     }
 
     if let Some(judgement) = judgement {
@@ -271,8 +283,8 @@ mod tests {
     fn summary_without_a_size_limit_says_the_limit_is_off() {
         let note = "> Size limit off: max_diff_lines = 0 holds no change for its size.";
 
-        let off = render_summary("May merge on its own", &[], None, None);
-        let limited = render_summary("May merge on its own", &[], None, NonZeroUsize::new(500));
+        let off = render_summary("May merge on its own", &[], None, None, &[]);
+        let limited = render_summary("May merge on its own", &[], None, NonZeroUsize::new(500), &[]);
 
         assert!(off.starts_with(&format!("## May merge on its own\n\n{note}\n")), "{off}");
         assert!(!limited.contains("Size limit off"), "{limited}");
@@ -288,7 +300,7 @@ mod tests {
         });
         let judgement = ReviewJudgement { classifiers: scored("jev-1.14.0", 0.8, vec![held]), lints: None };
 
-        let summary = render_summary("Requires maintainer review", &[], Some(&judgement), NonZeroUsize::new(500));
+        let summary = render_summary("Requires maintainer review", &[], Some(&judgement), NonZeroUsize::new(500), &[]);
 
         assert!(summary.contains("**1 of 1 check fell below the 80% merge threshold:**"), "{summary}");
         assert!(summary.contains("- **`diff`** - **25%** toward merging *(top concern: `restates` at 75%)*"));
@@ -307,7 +319,7 @@ mod tests {
             lints: Some(scored("jev-1.14.0", 0.9, vec![holding("lint:comments", 0.85), passing("lint:names", 0.93)])),
         };
 
-        let summary = render_summary("May merge on its own", &[], Some(&judgement), NonZeroUsize::new(500));
+        let summary = render_summary("May merge on its own", &[], Some(&judgement), NonZeroUsize::new(500), &[]);
 
         assert!(judgement.passed());
         assert!(summary.contains("**Passed:** `diff` (95%)"), "{summary}");
@@ -330,7 +342,7 @@ mod tests {
             lints: Some(scored("jev-1.14.0", 0.8, vec![holding("lint:comments", 0.3)])),
         };
 
-        let summary = render_summary("May merge on its own", &[], Some(&judgement), NonZeroUsize::new(500));
+        let summary = render_summary("May merge on its own", &[], Some(&judgement), NonZeroUsize::new(500), &[]);
 
         assert!(summary.contains("**1 of 1 lint fell below the 80% lint floor:**"), "{summary}");
     }
@@ -342,7 +354,7 @@ mod tests {
             lints: Some(scored("jev-1.14.0", 0.8, vec![passing("lint:comments", 0.8)])),
         };
 
-        let summary = render_summary("May merge on its own", &[], Some(&judgement), NonZeroUsize::new(500));
+        let summary = render_summary("May merge on its own", &[], Some(&judgement), NonZeroUsize::new(500), &[]);
 
         assert!(judgement.passed());
         assert!(summary.contains("**Lints passed:** `lint:comments` (80%)"), "{summary}");

@@ -13,9 +13,10 @@ use egregore_factory_rules::config::{ProjectConfig, ReviewConfig};
 use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::decision::DecisionChoice;
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{ClassifierBackend, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
-use egregore_factory_rules::triage::summary::SIZE_LIMIT_OFF;
+use egregore_factory_rules::triage::summary::{ATTRIBUTION_ALLOWED, SIZE_LIMIT_OFF};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_logged_issue_triage};
 use egregore_factory_workflows::triage::review::{
     CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDeps,
@@ -188,9 +189,12 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
     let ports = ReviewPorts::connect(args, &config, &choice)?;
     match decide_review(&ports.deps(None), &ports.input(args, &config), &config)? {
         ReviewDecision::Stale { head_sha } => skip_stale(&head_sha),
-        ReviewDecision::Decided { verdict, .. } => {
-            print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict, &config.review)
-        }
+        ReviewDecision::Decided { verdict, allowed_attribution, .. } => print_verdict(
+            "Dry run: nothing was published to the pull request or the ledger.",
+            &verdict,
+            &config.review,
+            &allowed_attribution,
+        ),
         ReviewDecision::Unclassified { failure, .. } => Err(failure),
     }
 }
@@ -223,6 +227,7 @@ fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &Deci
         issue,
         head_ref: &head_ref,
         description: &description,
+        attribution: ModelAttribution::from_env(),
     };
     let verdict = review_working_tree(&deps, config, &review)?;
     print_verdict(
@@ -230,6 +235,7 @@ fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &Deci
          so they were skipped, and the classifiers saw no pull request title.",
         &verdict,
         &config.review,
+        &[],
     )
 }
 
@@ -239,9 +245,14 @@ fn load_project(args: &ReviewArgs) -> Result<(ProjectConfig, DecisionChoice)> {
     Ok((config, choice))
 }
 
-fn print_verdict(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Result<ExitCode> {
+fn print_verdict(
+    preamble: &str,
+    verdict: &ReviewVerdict,
+    review: &ReviewConfig,
+    allowed_attribution: &[String],
+) -> Result<ExitCode> {
     let mut out = io::stdout().lock();
-    for line in report_lines(preamble, verdict, review) {
+    for line in report_lines(preamble, verdict, review, allowed_attribution) {
         writeln!(out, "{line}")?;
     }
     Ok(match verdict.conclusion() {
@@ -250,9 +261,16 @@ fn print_verdict(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig)
     })
 }
 
-fn report_lines(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Vec<String> {
+fn report_lines(
+    preamble: &str,
+    verdict: &ReviewVerdict,
+    review: &ReviewConfig,
+    allowed_attribution: &[String],
+) -> Vec<String> {
     let size_note = review.max_diff_lines.is_none().then(|| SIZE_LIMIT_OFF.to_owned());
-    iter::once(preamble.to_owned()).chain(size_note).chain(verdict.lines()).collect()
+    let heading = (!allowed_attribution.is_empty()).then(|| ATTRIBUTION_ALLOWED.to_owned());
+    let attribution_note = heading.into_iter().chain(allowed_attribution.iter().map(|line| format!("  {line}")));
+    iter::once(preamble.to_owned()).chain(size_note).chain(attribution_note).chain(verdict.lines()).collect()
 }
 
 struct ReviewPorts {
@@ -307,7 +325,7 @@ impl ReviewPorts {
 mod tests {
     use clap::Parser;
     use egregore_factory_rules::config::ReviewConfig;
-    use egregore_factory_rules::triage::summary::SIZE_LIMIT_OFF;
+    use egregore_factory_rules::triage::summary::{ATTRIBUTION_ALLOWED, SIZE_LIMIT_OFF};
     use egregore_factory_workflows::triage::review::ReviewVerdict;
 
     use super::{ReviewArgs, report_lines};
@@ -328,12 +346,24 @@ mod tests {
         let off = ReviewConfig { max_diff_lines: None, ..ReviewConfig::default() };
 
         // Execute
-        let without_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &off);
-        let with_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default());
+        let without_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &off, &[]);
+        let with_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default(), &[]);
 
         // Assert
         assert_eq!(without_limit[..2], ["Dry run.", SIZE_LIMIT_OFF]);
         assert!(!with_limit.iter().any(|line| line == SIZE_LIMIT_OFF), "{with_limit:?}");
+    }
+
+    #[test]
+    fn dry_run_report_names_the_model_attribution_the_marker_let_through() {
+        // Setup
+        let allowed = ["commit 1111111: Co-Authored-By: Claude".to_owned()];
+
+        // Execute
+        let report = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default(), &allowed);
+
+        // Assert
+        assert_eq!(report[..3], ["Dry run.", ATTRIBUTION_ALLOWED, "  commit 1111111: Co-Authored-By: Claude"]);
     }
 
     #[test]

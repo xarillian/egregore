@@ -1,6 +1,6 @@
 //! What a spawned agent or aeon terminal starts with: no secret in its environment, and, when agents act as the
 //! servitor, a `gh`, `glab`, and `git` that ask egregore for a token on every call and never reach the operator's
-//! own logins.
+//! own logins. While the agent's `model_attribution` is off, its git also refuses an attributed commit.
 
 use std::env;
 use std::ffi::OsString;
@@ -9,9 +9,59 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egregore_contracts::error::Result;
+use egregore_contracts::model_attribution::{MODEL_ATTRIBUTION_ENV, ModelAttribution};
 
+use crate::environment::running_binary;
 use crate::tool_wrappers;
 use crate::{shell_quote, xdg_path};
+
+/// The git configured hook that runs on `commit-msg` beside whatever hooks a repository has.
+const ATTRIBUTION_HOOK: &str = "hook.egregore-attribution";
+
+/// Whether a launched terminal checks its commits for model attribution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttributionCheck {
+    /// The agent's `model_attribution` is on.
+    Skipped,
+    /// The agent's `model_attribution` is off, so git runs `egregore_bin` on every commit message.
+    Installed { egregore_bin: PathBuf },
+}
+
+impl AttributionCheck {
+    /// Returns the check for an agent whose setting is `attribution`, run by the binary launching it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the running binary's path cannot be read.
+    pub fn for_setting(attribution: ModelAttribution) -> Result<Self> {
+        Ok(match attribution {
+            ModelAttribution::Allowed => Self::Skipped,
+            ModelAttribution::Refused => Self::Installed { egregore_bin: running_binary()? },
+        })
+    }
+
+    /// Returns the shell lines that export the setting and, while it is off, add the hook after whatever git
+    /// configuration the terminal already carries in `GIT_CONFIG_COUNT`. Git reads the hook in every repository.
+    fn lines(&self) -> Vec<String> {
+        let export =
+            |attribution: ModelAttribution| format!("export {MODEL_ATTRIBUTION_ENV}={}", attribution.env_value());
+        let Self::Installed { egregore_bin } = self else {
+            return vec![export(ModelAttribution::Allowed)];
+        };
+        // git runs the command in a shell, and this script is a shell too, so the path is quoted for both.
+        let command = format!("{} hook commit-attribution", shell_quote(&egregore_bin.display().to_string()));
+        vec![
+            export(ModelAttribution::Refused),
+            "git_entry=${GIT_CONFIG_COUNT:-0}".to_owned(),
+            format!(
+                "export \"GIT_CONFIG_KEY_$git_entry={ATTRIBUTION_HOOK}.event\" \"GIT_CONFIG_VALUE_$git_entry=commit-msg\""
+            ),
+            format!("export \"GIT_CONFIG_KEY_$((git_entry + 1))={ATTRIBUTION_HOOK}.command\""),
+            format!("export \"GIT_CONFIG_VALUE_$((git_entry + 1))=\"{}", shell_quote(&command)),
+            "export \"GIT_CONFIG_COUNT=$((git_entry + 2))\"".to_owned(),
+        ]
+    }
+}
 
 /// Check run before spawning a servitor terminal, so a broken App key fails in the daemon and not in the agent.
 pub type IdentityPreflight = Arc<dyn Fn() -> Result<()> + Send + Sync>;
@@ -123,19 +173,25 @@ fn token_invocation(egregore_bin: &Path, config_path: Option<&Path>) -> String {
     }
 }
 
-/// Wraps `inner` in `/bin/sh -c '... exec "$@"'` that sets up the terminal for `identity`, never putting a token in
-/// `argv`, where `hc get` would show it to every terminal.
+/// Wraps `inner` in `/bin/sh -c '... exec "$@"'` that sets up the terminal for `identity` and `attribution`, never
+/// putting a token in `argv`, where `hc get` would show it to every terminal. [`AgentIdentityConfig::Untouched`]
+/// returns `inner` as it is.
 ///
 /// # Errors
 ///
 /// Returns an error when the servitor's tool wrappers cannot be written.
-pub fn wrap_with_identity(inner: Vec<String>, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
+pub fn wrap_with_identity(
+    inner: Vec<String>,
+    identity: &AgentIdentityConfig,
+    attribution: &AttributionCheck,
+) -> Result<Vec<String>> {
     let lines = match identity {
         AgentIdentityConfig::Untouched => return Ok(inner),
         AgentIdentityConfig::Operator { unset_env_vars } => vec![unset_secret_variables(unset_env_vars)],
         AgentIdentityConfig::Servitor(servitor) => servitor_lines(servitor)?,
     };
-    let script = lines.into_iter().chain(["exec \"$@\"".to_owned()]).collect::<Vec<_>>().join("; ");
+    let script =
+        lines.into_iter().chain(attribution.lines()).chain(["exec \"$@\"".to_owned()]).collect::<Vec<_>>().join("; ");
     let mut wrapped = Vec::with_capacity(inner.len() + 4);
     wrapped.extend(["/bin/sh".to_owned(), "-c".to_owned(), script, "_".to_owned()]);
     wrapped.extend(inner);
@@ -187,7 +243,7 @@ mod tests {
 
     use egregore_test_support::output_when_free;
 
-    use super::{AgentIdentityConfig, ServitorLaunch, wrap_with_identity};
+    use super::{AgentIdentityConfig, AttributionCheck, ServitorLaunch, wrap_with_identity};
     use crate::tool_wrappers::tests::{executable, scratch, servitor};
 
     #[test]
@@ -200,7 +256,8 @@ mod tests {
         let wrapper = launch.tool_dir.join("gh");
 
         // Execute
-        wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch)).expect("wrap");
+        wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch), &AttributionCheck::Skipped)
+            .expect("wrap");
         let output = output_when_free(Command::new(wrapper).arg("api")).expect("runs");
 
         // Assert
@@ -216,7 +273,8 @@ mod tests {
         let wrapper = launch.tool_dir.join("gh");
 
         // Execute
-        wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch)).expect("wrap");
+        wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch), &AttributionCheck::Skipped)
+            .expect("wrap");
 
         // Assert
         assert!(!wrapper.exists());
@@ -228,7 +286,7 @@ mod tests {
         let identity = AgentIdentityConfig::operator(["FORGEJO_TOKEN"]);
 
         // Execute
-        let wrapped = wrap_with_identity(vec!["true".to_owned()], &identity).expect("wrap");
+        let wrapped = wrap_with_identity(vec!["true".to_owned()], &identity, &AttributionCheck::Skipped).expect("wrap");
 
         // Assert
         let script = &wrapped[2];

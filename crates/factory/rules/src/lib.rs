@@ -19,4 +19,4 @@ pub use egregore_config::{
     aeon, compose, config, decision, environment, labels, migration, notify, persistent, pickup, prompts, roles,
     schema, secrets, share, stage, strata,
 };
-pub use egregore_contracts::{BETTERLEAKS_MISSING, error, fingerprint, git as diff, guardrails};
+pub use egregore_contracts::{BETTERLEAKS_MISSING, error, fingerprint, git as diff, guardrails, model_attribution};

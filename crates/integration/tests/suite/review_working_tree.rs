@@ -6,6 +6,7 @@ use crate::support::{COMMENTS_LINT, ClassifierSet, FixedModel, MockServer, TempR
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierBackend, IssueTracker, RepoId,
 };
@@ -71,6 +72,17 @@ fn issue_tracker() -> io::Result<MockServer> {
 }
 
 fn review(repo: &TempRepo, model: &FixedModel, head_ref: &str, description: &str) -> Result<ReviewVerdict> {
+    review_allowing(ModelAttribution::Refused, repo, model, head_ref, description)
+}
+
+/// Reviews as [`review`] does, for a session whose `model_attribution` is `attribution`.
+fn review_allowing(
+    attribution: ModelAttribution,
+    repo: &TempRepo,
+    model: &FixedModel,
+    head_ref: &str,
+    description: &str,
+) -> Result<ReviewVerdict> {
     let tracker_server = issue_tracker()?;
     let connect = || -> Result<Box<dyn IssueTracker>> {
         Ok(Box::new(GitHubAdapter::with_urls(
@@ -80,7 +92,7 @@ fn review(repo: &TempRepo, model: &FixedModel, head_ref: &str, description: &str
             "tok",
         )))
     };
-    review_with(repo, model, &connect, head_ref, description)
+    review_with(repo, model, &connect, head_ref, description, attribution)
 }
 
 fn review_with(
@@ -89,10 +101,12 @@ fn review_with(
     tracker: &TrackerConnector<'_>,
     head_ref: &str,
     description: &str,
+    attribution: ModelAttribution,
 ) -> Result<ReviewVerdict> {
     let deps = WorkingTreeDeps { tracker, classifier: Some(model), git: &LocalGit::default(), rules: &LocalRuleRunner };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
-    let review = WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref, description };
+    let review =
+        WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref, description, attribution };
     review_working_tree(&deps, &config, &review)
 }
 
@@ -215,8 +229,14 @@ fn change_too_large_for_the_model_is_held_for_the_maintainer_naming_its_size() {
         rules: &LocalRuleRunner,
     };
     let config = ProjectConfig::load_from_repo(&repo.path).expect("config");
-    let review =
-        WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref: BRANCH, description: "" };
+    let review = WorkingTreeReview {
+        repo_path: &repo.path,
+        base: None,
+        issue: None,
+        head_ref: BRANCH,
+        description: "",
+        attribution: ModelAttribution::Refused,
+    };
 
     let verdict = review_working_tree(&deps, &config, &review).expect("a size hold is a verdict");
 
@@ -313,7 +333,8 @@ fn change_naming_no_issue_is_held_without_connecting_to_the_tracker() {
     let no_credentials =
         || -> Result<Box<dyn IssueTracker>> { Err(Error::Config("no tracker credentials".to_owned())) };
 
-    let verdict = review_with(&repo, &model, &no_credentials, "feature", "").expect("review");
+    let verdict =
+        review_with(&repo, &model, &no_credentials, "feature", "", ModelAttribution::Refused).expect("review");
 
     assert_eq!(
         lines(&verdict),
@@ -370,6 +391,22 @@ fn model_attribution_in_a_commit_or_the_description_holds_naming_each_line() {
 }
 
 #[test]
+fn allowed_model_attribution_holds_nothing_in_the_working_tree() {
+    // Setup
+    let repo = repo_with_change("review-wt-attribution-allowed").expect("repo");
+    repo.write("src/lib.rs", "pub fn ok() -> u8 { 3 }\n").expect("edit");
+    repo.git(&["commit", "--quiet", "-am", "feat: return 3\n\nCo-Authored-By: Claude <noreply@anthropic.com>"])
+        .expect("attributed commit");
+    let model = passing_model();
+
+    // Execute
+    let verdict = review_allowing(ModelAttribution::Allowed, &repo, &model, BRANCH, "Closes #12\n").expect("review");
+
+    // Assert
+    assert_eq!(lines(&verdict)[0], "[PASS] fixed rules          none hold the change");
+}
+
+#[test]
 fn person_credited_as_coauthor_passes_the_fixed_rules() {
     let repo = repo_with_change("review-wt-coauthor").expect("repo");
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 3 }\n").expect("edit");
@@ -393,8 +430,14 @@ fn lints_without_a_decision_model_cannot_review_the_working_tree() {
         rules: &LocalRuleRunner,
     };
     let config = ProjectConfig::load_from_repo(&repo.path).expect("config");
-    let review =
-        WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref: BRANCH, description: "" };
+    let review = WorkingTreeReview {
+        repo_path: &repo.path,
+        base: None,
+        issue: None,
+        head_ref: BRANCH,
+        description: "",
+        attribution: ModelAttribution::Refused,
+    };
 
     let result = review_working_tree(&deps, &config, &review);
 

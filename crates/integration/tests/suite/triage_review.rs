@@ -17,9 +17,9 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
-    DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation, RepoId,
-    Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict, TriageVerdict, TriageVerdictRecord,
-    WaitObservation,
+    DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
+    PullRequestOrigin, RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict,
+    TriageVerdict, TriageVerdictRecord, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -673,6 +673,11 @@ struct ForgeAnswers {
     body: &'static str,
     /// The `.agents/egregore.toml` on the base.
     manifest: &'static str,
+    /// The message of the pull request's commit.
+    commit_message: &'static str,
+    /// A file the pull request adds, besides its change to `src/lib.rs`.
+    added_file: Option<&'static str>,
+    origin: PullRequestOrigin,
 }
 
 impl ForgeAnswers {
@@ -686,6 +691,9 @@ impl ForgeAnswers {
         test_lines: 0,
         body: "Closes #12",
         manifest: "default_branch = \"main\"\n\n[review]\nmax_diff_lines = 1500\n",
+        commit_message: "feat: return 2",
+        added_file: None,
+        origin: PullRequestOrigin::SameRepository,
     };
     /// Fails CI, so fixed rules hold the pull request, and accepts every write.
     const FAILING_CI: Self = Self { ci_conclusion: "failure", ..Self::PASSING };
@@ -702,6 +710,9 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
         test_lines,
         body,
         manifest,
+        commit_message,
+        added_file,
+        origin,
     } = answers;
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
@@ -717,7 +728,10 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
     if test_lines > 0 {
         repo.write("tests/size.rs", &"// test\n".repeat(test_lines))?;
     }
-    let head_sha = repo.commit_branch("egregore/12-update-ok", "feat: return 2")?;
+    if let Some(path) = added_file {
+        repo.write(path, "added\n")?;
+    }
+    let head_sha = repo.commit_branch("egregore/12-update-ok", commit_message)?;
     repo.git(&["checkout", "--quiet", "main"])?;
 
     let head_clone = head_sha.clone();
@@ -726,7 +740,7 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
         ("GET", "/repos/xarillian/egregore/pulls/42") => with_auto_merge(&pr_payload(&PrFixture {
             number: 42,
             author: "xarillian",
-            from_fork: false,
+            from_fork: origin == PullRequestOrigin::Fork,
             body,
             base_sha: &base_sha,
             head_sha: &head_clone,
@@ -1322,6 +1336,16 @@ fn dry_run(
     classifier: Option<&dyn ClassifierBackend>,
     ledger: &VerdictLedger,
 ) -> egregore_factory_rules::error::Result<ReviewVerdict> {
+    Ok(decide(repo, server, classifier, ledger)?.0)
+}
+
+/// Returns [`dry_run`]'s verdict with the model attribution lines the pull request's marker let through.
+fn decide(
+    repo: &TempRepo,
+    server: &MockServer,
+    classifier: Option<&dyn ClassifierBackend>,
+    ledger: &VerdictLedger,
+) -> egregore_factory_rules::error::Result<(ReviewVerdict, Vec<String>)> {
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore")?,
         &server.base_url,
@@ -1340,7 +1364,7 @@ fn dry_run(
     };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
     match decide_review(&deps, &dispatch_input(repo), &config)? {
-        ReviewDecision::Decided { verdict, .. } => Ok(verdict),
+        ReviewDecision::Decided { verdict, allowed_attribution, .. } => Ok((verdict, allowed_attribution)),
         ReviewDecision::Unclassified { failure, .. } => Err(failure),
         ReviewDecision::Stale { head_sha } => Err(Error::Validation(format!("{head_sha} is stale"))),
     }
@@ -1407,6 +1431,90 @@ fn pull_request_whose_description_carries_model_attribution_is_held_naming_the_l
             "Verdict: Requires maintainer review",
         ]
     );
+}
+
+/// A pull request whose description carries the model attribution marker and whose commit is attributed to a model.
+const MARKED_AND_ATTRIBUTED: ForgeAnswers = ForgeAnswers {
+    body: "Closes #12\n\n<!-- egregore:model-attribution allowed -->",
+    commit_message: "feat: return 2\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+    ..ForgeAnswers::PASSING
+};
+
+/// Returns how review triage names the attribution line of [`MARKED_AND_ATTRIBUTED`]'s commit at `head_sha`.
+fn attributed_line(repo: &TempRepo, head_sha: &str) -> io::Result<String> {
+    let short = repo.git(&["log", "-1", "--format=%h", head_sha])?;
+    Ok(format!("commit {short}: Co-Authored-By: Claude <noreply@anthropic.com>"))
+}
+
+#[test]
+fn marked_internal_pull_request_passes_with_an_attributed_commit_that_the_summary_names() {
+    // Setup
+    let (repo, head_sha, server) = auto_merging_pr("review-marked", MARKED_AND_ATTRIBUTED).expect("fixture");
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+    let line = attributed_line(&repo, &head_sha).expect("commit");
+
+    // Execute
+    let (verdict, allowed) = decide(&repo, &server, Some(&model), &VerdictLedger::default()).expect("dry run decides");
+    let (published, _) = publish_on(&repo, &server, &model).expect("triage publishes");
+
+    // Assert
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
+    assert_eq!(allowed, [line.as_str()]);
+    assert_eq!(published.status["description"], "May merge on its own");
+    let note = format!("Model attribution allowed by the marker in the pull request body:\n\n- {line}\n");
+    assert!(published.summary.contains(&note), "{}", published.summary);
+}
+
+#[test]
+fn marker_lifts_only_the_attribution_hold_and_a_protected_file_still_holds() {
+    // Setup
+    let answers = ForgeAnswers { added_file: Some("Cargo.toml"), ..MARKED_AND_ATTRIBUTED };
+    let (repo, head_sha, server) = auto_merging_pr("review-marked-protected", answers).expect("fixture");
+
+    // Execute
+    let (verdict, allowed) = decide(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    // Assert
+    assert_eq!(
+        verdict.lines(),
+        ["[FAIL] fixed rules          changes protected files: Cargo.toml", "Verdict: Requires maintainer review"]
+    );
+    assert_eq!(allowed, [attributed_line(&repo, &head_sha).expect("commit")]);
+}
+
+#[test]
+fn a_forks_marker_allows_no_model_attribution() {
+    // Setup
+    let answers = ForgeAnswers { origin: PullRequestOrigin::Fork, ..MARKED_AND_ATTRIBUTED };
+    let (repo, _head_sha, server) = auto_merging_pr("review-marked-fork", answers).expect("fixture");
+
+    // Execute
+    let (verdict, allowed) = decide(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    // Assert
+    let lines = verdict.lines();
+    assert!(lines.iter().any(|line| line.contains("carries model attribution: commit ")), "{lines:?}");
+    assert!(allowed.is_empty(), "{allowed:?}");
+}
+
+#[test]
+fn a_person_credited_as_coauthor_passes_with_or_without_the_marker() {
+    // Setup
+    let person = "feat: return 2\n\nCo-Authored-By: Ada Lovelace <ada@example.com>";
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+
+    for body in ["Closes #12", MARKED_AND_ATTRIBUTED.body] {
+        let answers = ForgeAnswers { body, commit_message: person, ..ForgeAnswers::PASSING };
+        let (repo, _head_sha, server) = auto_merging_pr("review-person", answers).expect("fixture");
+
+        // Execute
+        let (verdict, allowed) =
+            decide(&repo, &server, Some(&model), &VerdictLedger::default()).expect("dry run decides");
+
+        // Assert
+        assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{body}");
+        assert!(allowed.is_empty(), "{allowed:?}");
+    }
 }
 
 #[test]
