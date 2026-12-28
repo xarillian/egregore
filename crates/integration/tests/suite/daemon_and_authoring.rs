@@ -18,7 +18,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, NamedTab,
+    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, KeepAwake, LaunchOutcome, NamedTab,
     PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_workflows::authoring::create_pr;
@@ -815,23 +815,36 @@ fn sleep_inhibitor_tracks_active_runs_and_releases_child_process() {
     assert!(!inhibitor.is_active());
 
     // Zero active runs leaves sleep uninhibited.
-    update_sleep_inhibitor(&mut inhibitor, 0).expect("release when idle");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 0).expect("release when idle");
     assert!(!inhibitor.is_active());
 
     // Active run spawns inhibitor process and holds it across subsequent ticks.
-    update_sleep_inhibitor(&mut inhibitor, 2).expect("acquire on active runs");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 2).expect("acquire on active runs");
     assert!(inhibitor.is_active());
-    update_sleep_inhibitor(&mut inhibitor, 1).expect("keep holding while still busy");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 1).expect("keep holding while still busy");
     assert!(inhibitor.is_active());
 
     // Zero active runs terminates and reaps the inhibitor subprocess.
-    update_sleep_inhibitor(&mut inhibitor, 0).expect("release once finished");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 0).expect("release once finished");
     assert!(!inhibitor.is_active());
 
     // Drop also releases an active inhibitor without panicking.
-    update_sleep_inhibitor(&mut inhibitor, 1).expect("re-acquire");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 1).expect("re-acquire");
     assert!(inhibitor.is_active());
     drop(inhibitor);
+}
+
+#[test]
+fn keep_awake_off_starts_no_inhibitor_while_a_run_is_active() {
+    // Setup
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["/no/such/inhibitor".to_owned()]);
+
+    // Execute
+    let updated = update_sleep_inhibitor(&mut inhibitor, KeepAwake::Off, 1);
+
+    // Assert
+    assert!(updated.is_ok(), "{updated:?}");
+    assert!(!inhibitor.is_active());
 }
 
 struct MockWaitLauncher {
@@ -911,7 +924,7 @@ fn wait_for_next_pass_wakes_on_slot_freed_and_releases_inhibitor() {
     let swarm = egregore_swarm_core::InMemorySwarmState::new();
     let launcher = MockWaitLauncher::new(vec![vec![active_terminal()], Vec::new()]);
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
-    inhibitor.acquire("active").expect("acquire");
+    inhibitor.acquire(KeepAwake::Computer, "active").expect("acquire");
     let mut sleeps = Vec::new();
     let mut failures: Vec<&str> = Vec::new();
 
@@ -1057,7 +1070,7 @@ fn wait_for_next_pass_goes_on_after_a_failed_step_and_wakes_on_slot_freed() {
     let swarm = egregore_swarm_core::InMemorySwarmState::new();
     let launcher = MockWaitLauncher { fail_on_call: Some(0), ..MockWaitLauncher::new(vec![Vec::new()]) };
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
-    inhibitor.acquire("active").expect("acquire");
+    inhibitor.acquire(KeepAwake::Computer, "active").expect("acquire");
     let mut sleeps = Vec::new();
     let mut failures: Vec<(&str, String)> = Vec::new();
 
