@@ -180,6 +180,9 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
+/// Starts the slot name of the copy that counts for a page.
+const COUNT_SLOT: &str = "count:";
+
 /// How far down the window the command palette hangs, as a share of its height.
 const PALETTE_DROP: f32 = 0.1;
 
@@ -1613,10 +1616,9 @@ impl AppWindow {
 
     /// Returns the copy of each counting page's mod, which the window draws at zero size.
     fn count_copies(&self) -> impl Iterator<Item = (String, Instance)> + '_ {
-        mods::pages(&self.folders)
-            .into_iter()
-            .filter(|(_, page)| page.count)
-            .map(|(id, _)| (format!("count:{id}"), Instance { name: id.to_owned(), props: json!({ "part": "count" }) }))
+        mods::pages(&self.folders).into_iter().filter(|(_, page)| page.count).map(|(id, _)| {
+            (format!("{COUNT_SLOT}{id}"), Instance { name: id.to_owned(), props: json!({ "part": "count" }) })
+        })
     }
 
     /// Draws the page counts, so their copies run like any shown one.
@@ -5176,8 +5178,10 @@ impl AppWindow {
     /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
     fn publish_shown_copies(&self) {
         let (_, shown) = self.visible();
+        // A counting copy is drawn at no size, so a mod's command does not reach it.
+        let on_screen = shown.iter().filter(|(slot, _)| !slot.starts_with(COUNT_SLOT));
         mods::set_shown_copies(
-            shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect(),
+            on_screen.filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect(),
         );
     }
 
