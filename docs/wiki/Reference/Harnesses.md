@@ -18,6 +18,7 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 - `default_model` and `default_effort`, which a role pool entry on the harness takes when it names no model or effort, and which every role uses when it has no `[[role_slots]]` entries.
 - `stall_minutes`, how long an agent may go without the step its stage expects. See [[Stall watch]].
 - `default_cooldown_minutes`, how long Egregore avoids a harness after a rate limit. See [[Daemon pass]].
+- `context_limit`, the context tokens a session on it may hold. See [[#Context limit]].
 
 Every harness starts with its own discovery of skills, commands, instruction files, MCP servers, and plugins turned off, pointed at an environment directory Egregore writes from the role's `[agents.<role>]` table and the baseline. The flags and variables each harness takes are in [[Agent environments]].
 
@@ -25,15 +26,56 @@ Which harness, model, and effort an agent runs on comes from its role's pool, no
 
 A harness can also act as a decision model: `[classifier] backend = "harness"` runs a command several times and votes. See [[Project manifest]].
 
+## Context limit
+
+`context_limit` is the number of context tokens a session may hold. The default is 400,000 on every harness. Three keys set it, and the first one set wins:
+
+1. `context_limit` on a `[[role_slots]]` entry, for that role on that entry.
+2. `[archons.<name>] context_limit`, for that archon.
+3. `[harnesses.<name>] context_limit`, for every agent on the harness.
+
+```toml
+[harnesses.claude]
+daytime_slots = 2
+nighttime_slots = 2
+context_limit = 300000
+
+[[role_slots]]
+role = "implementation"
+harness = "claude"
+model = "claude-haiku-4-5"
+daytime_slots = 1
+nighttime_slots = 1
+context_limit = 150000     # this model's window is 200,000
+```
+
+Egregore refuses a value you write that the harness or the model does not accept, and the error names the key, the accepted range, and the model. A `context_limit` on a harness table is checked against every model that takes it. The default of 400,000 is never refused.
+
+| Harness | Accepted | When the model's context window is checked |
+|---|---|---|
+| `claude` | 100,000 to 1,000,000 | When the config loads. `claude-haiku-4-5` and `claude-opus-4-5` accept at most 200,000 |
+| `antigravity` | 50,000 to 1,000,000 | Never. agy reports no window, and caps the value at the active model's window itself |
+| `pi` | 50,000 to 1,000,000 | Before each pi launch, against the window pi reports for the model |
+
 ## Compaction
 
-Every agent session that Egregore launches (spec, implementation, and aeon) compacts at 400,000 tokens. The maintainer set this limit on 2026-12-17. When a model's context window is smaller than 400,000 tokens, the session compacts at that model's own limit instead.
+A spec, implementation, or aeon session compacts at its limit. When the model's context window is smaller, the session compacts at that model's own limit instead.
 
-Each harness receives the 400,000-token limit through its own mechanism:
+| Harness | Spec, implementation, and aeon | Archon |
+|---|---|---|
+| `claude` | `--autocompact <limit>` | `--autocompact 1000000` |
+| `antigravity` | `AGY_CLI_AUTO_COMPACT_OVERRIDE=<limit>` in the `env` prefix | `AGY_CLI_AUTO_COMPACT_OVERRIDE=100%` |
+| `pi` | `--egregore-compact-at <limit>` to `egregore-hooks.ts` | No flag |
 
-- `claude`: `--autocompact 400000` on every launch. Claude Code clamps values above the model's context window to that window.
-- `antigravity`: `AGY_CLI_AUTO_COMPACT_OVERRIDE=400000` in the `env` prefix beside `ANTIGRAVITY_CONFIG_REL_DIR`. Antigravity clamps values above the active model's context window to that window.
-- `pi`: `COMPACT_AT_TOKENS = 400_000` in `egregore-hooks.ts`. After each completed `turn_end`, the extension reads `ctx.getContextUsage()`. When `tokens` reaches 400,000, the extension calls `ctx.compact()`, skips the `stop` hook while compaction aborts the turn, and sends a continuation message once compaction finishes. Models with a smaller context window trigger pi's built-in compaction at `contextWindow - reserveTokens` before the extension threshold is reached.
+Claude Code and Antigravity clamp a value above the active model's context window to that window. On pi, the extension reads `ctx.getContextUsage()` after each completed `turn_end`. When `tokens` reaches the limit, it calls `ctx.compact()`, skips the `stop` hook while compaction aborts the turn, and sends a continuation message once compaction finishes. pi's built-in compaction at `contextWindow - reserveTokens` still applies.
+
+## Archon handoff
+
+An archon starts a new session at its limit, so its harness is told to compact only at the model's context window. `egregore archon attach` passes the same setting when it resumes a configured archon on claude or agy.
+
+After the turn in which the context reaches the handoff point, Egregore asks the archon for a handoff note and retires the session. The next wake starts a new session with the note. The handoff point is the limit, or 80% of the model's context window when that is lower. claude and pi report the window. agy does not, so its handoff point is the limit.
+
+The highest usage any message of the turn reported counts, so a turn that the harness compacted still hands off. A session that gives no note is resumed on the next wake.
 
 ## Documentation
 
