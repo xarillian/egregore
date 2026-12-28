@@ -13,8 +13,8 @@ import { agents, appHome, commands, layouts, keys, pages, panes, run, spaces, te
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
-// 10 rows: with the search line it fits the popup (at most 85% of the
-// window) down to ~580 px windows at zoom 1.3.
+// With the title and the search field, 9 rows fit on screen in windows down to
+// about 640 px tall at zoom 1.3.
 const SHOWN = 9;
 const ROW_H = 36;
 const HEAD_H = 26;
