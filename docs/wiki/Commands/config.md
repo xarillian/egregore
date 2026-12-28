@@ -41,6 +41,7 @@ The command applies these rewrites:
 | Manifest | `[tracker] assignee` | Moved to `[pickup] assignee` as a one-item list |
 | Manifest | `[spec] destination` | Deleted. Specs live in `egregore.db` (`specs` table) owned by `divining`. |
 | Either file | No `#:schema` first line | A first line `#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/<file>.schema.json`, where `<file>` is `machine` or `manifest`. Taplo and Tombi read the line and validate the file against the schema. |
+| Machine config | `[archons.<name>]` `memory_max`, `cpu_quota`, and `tasks_max` | Deleted. A share is a part of one machine, so the command converts no value. It prints each old value and names `memory_share` for `memory_max` and `cpu_share` for `cpu_quota`. Until you set one, only the shared limit applies to the archon. `tasks_max` has no replacement. See [[Usage optimization#CPU and memory limits]]. |
 | Manifest | A `~/` or `/` path under `[agents.<role>]` | Moved to the same key of `[agents.<role>]` in the machine config, once, where it applies to the role in every project. A manifest table that the move leaves empty is deleted. Without a machine config, the command refuses the files. |
 
 The command also rewrites a list written inline, such as `projects = [{ repo = "a/b", path = "/r" }]`. Its tables go to the end of the file, since a table cannot sit among the top-level keys. An inline list loses the comments between its elements.
