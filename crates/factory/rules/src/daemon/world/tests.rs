@@ -282,6 +282,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
 
     assert!(view.is_worktree_removed(&green, &wt_path));
     assert!(view.is_harness_cooling("claude"));
+    assert!(!view.is_harness_cooling("codex"));
     assert!(view.is_issue_claimed(&green, &IssueId::GitHub(9)));
     assert_eq!(view.fingerprinted_agent(&fingerprint("tst-abc123")), ImplementingAgent::Busy, "launched this pass");
     assert_eq!(view.active_runs_by_repo().get(&green).copied(), Some(1));
