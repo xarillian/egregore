@@ -283,3 +283,26 @@ export default class Header extends View {
     // Assert
     assert_eq!((alone, split), (None, Some(json!(true))));
 }
+
+#[test]
+fn a_command_for_a_page_reaches_it_only_while_it_is_on_screen() {
+    in_own_process("page_command_delivery");
+}
+
+#[gpui::test]
+fn page_command_delivery(cx: &mut gpui::TestAppContext) {
+    if !running_alone("page_command_delivery") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_inbox(cx, tab_block());
+
+    // Execute
+    let counting_only = crate::mods::send_command("inbox", "archive");
+    script(&view, cx, "page.open", serde_json::json!({ "name": "Inbox" }));
+    cx.run_until_parked();
+    let shown = crate::mods::send_command("inbox", "archive");
+
+    // Assert
+    assert_eq!((counting_only, shown), (false, true));
+}
