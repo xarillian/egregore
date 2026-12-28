@@ -5,6 +5,7 @@ use egregore_divining_domain::RankWeights;
 use rusqlite::{Connection, params};
 
 use crate::DbResult;
+use crate::migrate::table_has_column;
 
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
@@ -100,23 +101,14 @@ CREATE TABLE IF NOT EXISTS rank_weights (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     weights_json TEXT NOT NULL,
     active INTEGER NOT NULL CHECK(active IN (0, 1)),
-    source_proposal_id TEXT,
-    activated_at INTEGER NOT NULL
+    rationale TEXT NOT NULL DEFAULT '',
+    based_on_seq INTEGER NOT NULL DEFAULT 0,
+    activated_at INTEGER NOT NULL,
+    learned_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rank_weights_single_active
     ON rank_weights(active) WHERE active = 1;
-
-CREATE TABLE IF NOT EXISTS weight_proposals (
-    id TEXT PRIMARY KEY,
-    proposer_id TEXT NOT NULL,
-    weights_json TEXT NOT NULL,
-    rationale TEXT NOT NULL DEFAULT '',
-    based_on_seq INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
-    created_at INTEGER NOT NULL,
-    resolved_at INTEGER
-);
 
 CREATE TABLE IF NOT EXISTS reactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -294,6 +286,33 @@ fn move_spec_verdicts(conn: &Connection) -> Result<()> {
     tx.commit().db()
 }
 
+/// Adds what a learning pass records to `rank_weights`, copies over what each approved proposal recorded, and drops
+/// `weight_proposals`, which an older binary creates again. The events behind a rejected proposal count as used, so no
+/// pass applies what the operator refused. `source_proposal_id` stays in an upgraded database, because a daemon still
+/// running that binary selects it until it restarts. The `divining` version 7 row marks it done.
+fn drop_weight_proposals(conn: &Connection) -> Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
+    if !table_has_column(&tx, "rank_weights", "based_on_seq")? {
+        tx.execute_batch(
+            "ALTER TABLE rank_weights ADD COLUMN rationale TEXT NOT NULL DEFAULT '';
+             ALTER TABLE rank_weights ADD COLUMN based_on_seq INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE rank_weights ADD COLUMN learned_at INTEGER NOT NULL DEFAULT 0;
+             UPDATE rank_weights SET rationale = p.rationale, based_on_seq = p.based_on_seq, learned_at = activated_at
+             FROM weight_proposals p WHERE p.id = rank_weights.source_proposal_id;
+             UPDATE rank_weights SET based_on_seq = MAX(based_on_seq,
+                 (SELECT COALESCE(MAX(based_on_seq), 0) FROM weight_proposals WHERE status = 'rejected'))
+             WHERE active = 1;",
+        )
+        .db()?;
+    }
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS weight_proposals;
+         INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 7, 0);",
+    )
+    .db()?;
+    tx.commit().db()
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
@@ -307,6 +326,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     drop_external_links(conn)?;
     drop_attention_checkpoints(conn)?;
     move_spec_verdicts(conn)?;
+    drop_weight_proposals(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;
@@ -314,7 +334,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         let weights_json = serde_json::to_string(&RankWeights::default())
             .map_err(|err| Error::Database(format!("failed to serialize default rank weights: {err}")))?;
         conn.execute(
-            "INSERT INTO rank_weights (weights_json, active, source_proposal_id, activated_at) VALUES (?1, 1, NULL, 0)",
+            "INSERT INTO rank_weights (weights_json, active, activated_at) VALUES (?1, 1, 0)",
             params![weights_json],
         )
         .db()?;

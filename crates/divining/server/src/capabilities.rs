@@ -16,12 +16,12 @@ use egregore_contracts::wire::{
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_divining_domain::wire::{
     from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_board_scope, read_new_engagement,
-    read_new_spec, read_new_thread_request, write_board, write_detail, write_event, write_message, write_proposal,
-    write_question, write_spec, write_summary, write_verdict,
+    read_new_spec, read_new_thread_request, write_board, write_detail, write_event, write_message, write_question,
+    write_spec, write_summary, write_verdict,
 };
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, NewQuestion, NewReply, NewThread, NewVerdict,
-    ProposalDecision, ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
+    ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_rank::wire::write_ranked;
@@ -197,8 +197,7 @@ impl BoardIdentity {
 }
 
 /// The `DiviningService` behind an agent's own socket. It acts only as its identity, and a servitor reads only what it
-/// started. It grants none of the operator's capabilities, so an agent cannot record engagement or resolve weight
-/// proposals.
+/// started. It grants none of the operator's capabilities, so an agent cannot record engagement.
 struct AgentServiceServer {
     handle: StoreHandle,
     identity: BoardIdentity,
@@ -933,31 +932,6 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let events = params.get()?.get_events()?.iter().map(read_new_engagement).collect::<Result<_>>()?;
         let last_seq = self.handle.record_engagement(events).await?;
         write_seq(results.get().init_last_seq(), last_seq);
-        Ok(())
-    }
-
-    async fn list_proposals(
-        self: Rc<Self>,
-        _params: dc::feed_viewer::ListProposalsParams,
-        mut results: dc::feed_viewer::ListProposalsResults,
-    ) -> capnp::Result<()> {
-        let proposals = self.handle.list_proposals().await?;
-        write_list(results.get().init_proposals(list_len(proposals.len())), &proposals, write_proposal);
-        Ok(())
-    }
-
-    async fn resolve_proposal(
-        self: Rc<Self>,
-        params: dc::feed_viewer::ResolveProposalParams,
-        mut results: dc::feed_viewer::ResolveProposalResults,
-    ) -> capnp::Result<()> {
-        let p = params.get()?;
-        let decision = if p.get_approve() { ProposalDecision::Approve } else { ProposalDecision::Reject };
-        let resolved = self
-            .handle
-            .resolve_proposal(text_str(p.get_proposal_id()?)?.to_owned(), decision, p.get_resolved_at())
-            .await?;
-        write_proposal(results.get().init_proposal(), &resolved);
         Ok(())
     }
 
