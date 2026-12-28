@@ -37,6 +37,7 @@ use egregore_swarm_daemon::{
     AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, RouteOutcome, ensure_aeon_running, prompt_aeon_watch,
     run_supervision_loop,
 };
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, Shares, limit_slice, probe};
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -356,7 +357,7 @@ fn run_foreground(
         Face::Console => AeonPlace::OwnTab,
     };
     let own_egregore = env::current_exe()?;
-    let sandbox = sandbox_host(&mut startup, &own_egregore)?;
+    let sandbox = sandbox_host(&mut startup, &own_egregore, &daemon_cfg)?;
     let builder = MachineBuilder {
         config_path: config_path.map(Path::to_path_buf),
         sandbox: sandbox.clone(),
@@ -705,8 +706,8 @@ fn supervise_aeon(
     Ok(())
 }
 
-/// Returns what this machine offers every servitor's sandbox, warning when bubblewrap is not installed.
-fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path) -> Result<SandboxHost> {
+/// Returns what this machine offers every agent, warning when bubblewrap is not installed or agents cannot be limited.
+fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path, daemon_cfg: &DaemonConfig) -> Result<SandboxHost> {
     let mut host = SandboxHost::for_machine()?;
     if host.bwrap.is_none() {
         startup.alarm(
@@ -714,6 +715,7 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path) -> Result<SandboxH
             "no servitor will start, because servitors run only inside bubblewrap and `bwrap` is not on PATH. Install bubblewrap and restart the daemon.",
         )?;
     }
+    limit_agents(startup, &mut host, daemon_cfg)?;
     // Agents find this build first on their PATH. A build outside the home directories the sandbox shows, such as one
     // under `target/`, has to be shown to servitors too.
     host.read_only.push(own_egregore.to_path_buf());
@@ -722,6 +724,22 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path) -> Result<SandboxH
         host.writable.push(memory_dir.to_path_buf());
     }
     Ok(host)
+}
+
+/// Limits the slice that agents run in and has `host` start them there, or warns why agents run without limits.
+fn limit_agents(startup: &mut Steps<'_>, host: &mut SandboxHost, daemon_cfg: &DaemonConfig) -> Result<()> {
+    let reason = match probe(AGENTS_SLICE) {
+        Limits::Available(systemd_run) => match limit_slice(AGENTS_SLICE, Shares::of_machine(daemon_cfg)) {
+            Ok(()) => {
+                host.systemd_run = Some(systemd_run);
+                return Ok(());
+            }
+            Err(err) => err.to_string(),
+        },
+        Limits::Unavailable(reason) => reason,
+        Limits::Unsupported => return Ok(()),
+    };
+    startup.alarm_on_record("limits", &format!("agents run without CPU and memory limits, because {reason}"))
 }
 
 /// Runs the interface on its own thread until the operator stops it, then asks the daemon to stop too. Returns the

@@ -158,6 +158,61 @@ fn the_credential_socket_answers_for_an_edited_identity() -> io::Result<()> {
     Ok(())
 }
 
+/// Returns how much `CPUQuota` a `share` of this machine's cores is.
+#[cfg(target_os = "linux")]
+fn cpu_quota(share: f64) -> io::Result<String> {
+    let stat = fs::read_to_string("/proc/stat")?;
+    let cores = stat.lines().filter(|line| line.starts_with("cpu") && !line.starts_with("cpu ")).count();
+    let cores = u32::try_from(cores).map_err(io::Error::other)?;
+    Ok(format!("CPUQuota={:.2}%", share * f64::from(cores) * 100.0))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_running_daemon_puts_edited_limits_on_the_slice_and_on_the_running_scope_of_an_archon() -> io::Result<()> {
+    // Setup
+    let mut daemon = Daemon::new()?;
+    let calls = daemon.home.join("systemctl.calls");
+    let systemctl = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n  show) echo /fake ;;\n  list-units) echo \"egregore-archon.smith.1.scope loaded active running smith\" ;;\nesac\n",
+        calls.display()
+    );
+    write_executable(&daemon.home.join("bin/systemctl"), &systemctl)?;
+    write_executable(&daemon.home.join("bin/systemd-run"), "#!/bin/sh\necho cpu memory\n")?;
+    let limits_set = || -> io::Result<Vec<String>> {
+        let calls = fs::read_to_string(&calls)?;
+        Ok(calls.lines().filter(|call| call.contains("set-property")).map(str::to_owned).collect())
+    };
+    daemon.start("[archons.smith]\ncpu_share = 0.5\n")?;
+    // The daemon may list terminals before it has set the limits.
+    if !wait_until(PATIENCE, || limits_set().is_ok_and(|set| !set.is_empty())) {
+        return Err(io::Error::other("the daemon set no limit at startup"));
+    }
+    let at_start = limits_set()?;
+
+    // Execute
+    daemon.write("memory_share = 0.25\n[archons.smith]\nmemory_share = 0.2\n")?;
+    daemon.wait_for_lines("Reloaded the machine config from ", 1)?;
+    let after_edit = limits_set()?;
+
+    // Assert
+    let slice = "--user set-property --runtime egregore-agents.slice";
+    let swap = "MemorySwapMax=0";
+    assert_eq!(at_start, [format!("{slice} MemoryMax=50.00% MemoryHigh=45.00% {swap} {}", cpu_quota(0.75)?)]);
+    assert_eq!(
+        after_edit[1..],
+        [
+            format!("{slice} MemoryMax=25.00% MemoryHigh=22.50% {swap} {}", cpu_quota(0.75)?),
+            // The archon no longer sets `cpu_share`, so its scope's quota is lifted.
+            format!(
+                "--user set-property --runtime egregore-archon.smith.1.scope MemoryMax=20.00% MemoryHigh=18.00% {swap} CPUQuota="
+            ),
+        ]
+    );
+    assert!(daemon.terminate()?, "the daemon that applied the limits is the one that started");
+    Ok(())
+}
+
 #[test]
 fn a_strata_server_whose_entry_left_the_config_is_stopped_as_the_daemon_stops() -> io::Result<()> {
     // Setup
