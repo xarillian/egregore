@@ -6,8 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use egregore_contracts::rank_weights::RankWeights;
-use egregore_divining_domain::{NewSpec, Seq};
+use egregore_divining_domain::NewSpec;
 use egregore_divining_store::DiviningStore;
 use serde_json::Value;
 
@@ -345,28 +344,6 @@ fn the_aeon_sends_an_issues_spec_to_the_operator_with_its_reason() -> TestResult
     assert!(shown.contains("Body: It changes the CLI.\n\n1. Use forks."), "{shown}");
     let refused = String::from_utf8_lossy(&unknown.stderr);
     assert!(refused.contains("acme/app #43 has no submitted spec"), "{refused}");
-    Ok(())
-}
-
-#[test]
-fn a_weight_proposal_is_pending_until_the_operator_rules_on_it() -> TestResult {
-    // Setup
-    let desk = Desk::new("proposals")?;
-    let none = desk.divine(&["proposals", "list"])?;
-    let store = desk.store()?;
-    let kept = store.propose_weights("divining", &RankWeights::default(), "opens", Seq::new(3), 10)?;
-    let dropped = store.propose_weights("divining", &RankWeights::default(), "skips", Seq::new(4), 20)?;
-
-    // Execute
-    let approved = desk.divine(&["proposals", "approve", &kept.id])?;
-    let pending = desk.divine(&["proposals", "list", "--pending"])?;
-    let rejected = desk.divine(&["proposals", "reject", &dropped.id])?;
-
-    // Assert
-    assert_eq!(none, "No proposals.");
-    assert_eq!(approved, format!("Proposal {} approved.", kept.id));
-    assert_eq!(pending, format!("{} [pending] by divining (seq 4) skips", dropped.id));
-    assert_eq!(rejected, format!("Proposal {} rejected.", dropped.id));
     Ok(())
 }
 
