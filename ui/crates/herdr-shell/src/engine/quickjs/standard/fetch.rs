@@ -303,6 +303,8 @@ fn same_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use proptest::sample::select;
 
     #[test]
     fn only_location_redirect_statuses_are_followed() {
@@ -485,6 +487,43 @@ mod tests {
             ("https://api.example.test:8443/next", false),
         ] {
             assert_eq!(same_origin(&origin, &reqwest::Url::parse(candidate).expect("URL")), expected, "{candidate}");
+        }
+    }
+
+    /// A scheme, host and port, with the port that the URL stands for.
+    fn origin() -> impl Strategy<Value = (reqwest::Url, (&'static str, &'static str, u16))> {
+        let port = prop::option::of(select(vec![80u16, 443, 8443]));
+        (select(vec!["http", "https"]), select(vec!["example.com", "api.example.com", "[::1]"]), port).prop_map(
+            |(scheme, host, port)| {
+                let written = port.map(|port| format!(":{port}")).unwrap_or_default();
+                let url = reqwest::Url::parse(&format!("{scheme}://{host}{written}/")).expect("URL");
+                (url, (scheme, host, port.unwrap_or(if scheme == "http" { 80 } else { 443 })))
+            },
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn a_redirect_carries_headers_and_bodies_only_within_one_origin(
+            (current, from) in origin(),
+            (next, to) in origin(),
+            method in select(vec![reqwest::Method::GET, reqwest::Method::POST]),
+            header in prop::option::of(select(vec!["authorization", "cookie", "x-api-key"])),
+        ) {
+            // Setup
+            let capabilities = crate::Capabilities::new().network(crate::NetworkGrant::Unrestricted);
+            let mut headers = reqwest::header::HeaderMap::new();
+            if let Some(name) = header {
+                headers.insert(name, "secret".parse().expect("a header value"));
+            }
+
+            // Execute
+            let allowed = authorize_redirect(&capabilities, &method, &current, &next, &headers).is_ok();
+
+            // Assert
+            let downgrade = from.0 == "https" && to.0 == "http";
+            let sensitive = header.is_some() || method != reqwest::Method::GET;
+            prop_assert_eq!(allowed, !downgrade && (from == to || !sensitive), "{} to {}", current, next);
         }
     }
 }

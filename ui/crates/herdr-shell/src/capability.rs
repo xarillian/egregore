@@ -485,6 +485,9 @@ fn normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+    use std::path::Component;
 
     /// A real directory, because a grant is now an open handle rather than a
     /// string: there is nothing to hold onto a path that does not exist.
@@ -585,6 +588,44 @@ mod tests {
         let capabilities = Capabilities::new().execute(ExecuteGrant::Allowed(vec!["git".into()]));
         assert!(capabilities.may_run("git"));
         assert!(!capabilities.may_run("curl"));
+    }
+
+    fn traversal() -> impl Strategy<Value = Vec<&'static str>> {
+        prop::collection::vec(select(vec!["..", ".", "", "a", "b c", "...", "日"]), 1..8)
+    }
+
+    /// Whether some start of the path is above the directory it starts in.
+    fn climbs_out(path: &[&str]) -> bool {
+        let mut depth = 0;
+        path.iter().any(|part| {
+            depth += match *part {
+                ".." => -1,
+                "." | "" => 0,
+                _ => 1,
+            };
+            depth < 0
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn a_granted_path_names_something_inside_the_root(parts in traversal()) {
+            // Setup
+            let root = Root::new("any-path");
+            let path = PathBuf::from(format!("./{}", parts.join("/")));
+
+            for asked in [path.clone(), root.0.join(&path)] {
+                // Execute
+                let grant = root.granted().open(&asked, Access::Read);
+
+                // Assert
+                if let Ok(grant) = &grant {
+                    let inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
+                    prop_assert!(grant.path().components().all(inside), "{asked:?} became {:?}", grant.path());
+                }
+                prop_assert!(grant.is_ok() || climbs_out(&parts), "{asked:?} stays inside the root");
+            }
+        }
     }
 }
 

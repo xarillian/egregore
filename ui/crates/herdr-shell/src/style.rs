@@ -593,6 +593,8 @@ fn edit_distance(left: &str, right: &str) -> usize {
 mod tests {
     use super::*;
     use gpui::{Fill, Hsla, px};
+    use proptest::prelude::*;
+    use proptest::sample::{Index, select};
 
     #[test]
     fn the_reflection_table_is_populated() {
@@ -715,5 +717,31 @@ mod tests {
         assert_eq!(edit_distance("", "abc"), 3);
         assert_eq!(edit_distance("abc", "abc"), 0);
         assert_eq!(edit_distance("items_centre", "items_center"), 2);
+    }
+
+    proptest! {
+        #[test]
+        fn edit_distance_is_the_same_both_ways_and_a_detour_is_never_shorter(
+            [a, b, c] in prop::array::uniform3("[abé]{0,6}"),
+        ) {
+            let direct = edit_distance(&a, &b);
+
+            prop_assert_eq!(direct, edit_distance(&b, &a));
+            prop_assert_eq!(direct == 0, a == b);
+            prop_assert!(direct <= edit_distance(&a, &c) + edit_distance(&c, &b));
+        }
+
+        #[test]
+        fn a_style_name_missing_one_letter_suggests_a_name_one_edit_away(
+            name in select(known_names()),
+            missing in any::<Index>(),
+        ) {
+            let mut typo = name.to_owned();
+            typo.remove(missing.index(name.len()));
+
+            let suggestion = suggest(&typo);
+
+            prop_assert!(suggestion.is_some_and(|found| edit_distance(&typo, found) <= 1), "{typo}: {suggestion:?}");
+        }
     }
 }
