@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
+use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, ToolOutcome, TranscriptSource};
 
 use super::{last_title, str_at, text_event, text_of_value, tokens_at};
 
@@ -126,6 +126,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                     call_id: id,
                     content: input,
                     at: at.to_owned(),
+                    outcome: None,
                 });
             }
             "tool_result" => {
@@ -137,12 +138,19 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                     call_id,
                     content: text,
                     at: at.to_owned(),
+                    outcome: Some(outcome(block)),
                 });
             }
             _ => {}
         }
     }
     out
+}
+
+/// Returns how the call of a `tool_result` block ended. Claude Code leaves `is_error` out of a result that succeeded.
+fn outcome(block: &serde_json::Value) -> ToolOutcome {
+    let failed = block.get("is_error").and_then(serde_json::Value::as_bool) == Some(true);
+    if failed { ToolOutcome::Failed } else { ToolOutcome::Succeeded }
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +172,7 @@ fn spoken_text(role: &str, origin: MessageOrigin, text: &str, at: &str) -> Vec<N
             call_id: None,
             content: text.to_owned(),
             at: at.to_owned(),
+            outcome: None,
         }];
     }
     text_event("harness", text, at)

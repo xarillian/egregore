@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, TranscriptSource};
+use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, ToolOutcome, TranscriptSource};
 
 use super::{last_title, skill_read, str_at, text_event, text_of_value, tokens_at};
 
@@ -20,6 +20,12 @@ pub fn sources(transcript: &Path, session_id: &str) -> Vec<TranscriptSource> {
         session_id: session_id.to_owned(),
         parent_session_id: None,
     }]
+}
+
+/// Returns how the call of a result ended, or `None` when the result has no `isError`.
+fn outcome(result: &serde_json::Value) -> Option<ToolOutcome> {
+    let is_error = result.get("isError")?.as_bool()?;
+    Some(if is_error { ToolOutcome::Failed } else { ToolOutcome::Succeeded })
 }
 
 /// Returns the file a `read` call reads.
@@ -65,6 +71,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                             call_id: id,
                             content: args,
                             at: at.to_owned(),
+                            outcome: None,
                         });
                         out.extend(read_path(block).and_then(|path| skill_read(path, at)));
                     }
@@ -77,7 +84,8 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
             let tool = msg.get("toolName").and_then(serde_json::Value::as_str).map(str::to_owned);
             let call_id = msg.get("toolCallId").and_then(serde_json::Value::as_str).map(str::to_owned);
             let content = msg.get("content").map(text_of_value).unwrap_or_default();
-            vec![NormalizedEvent { kind: "tool_result".to_owned(), tool, call_id, content, at: at.to_owned() }]
+            let outcome = outcome(msg);
+            vec![NormalizedEvent { kind: "tool_result".to_owned(), tool, call_id, content, at: at.to_owned(), outcome }]
         }
         _ => Vec::new(),
     }

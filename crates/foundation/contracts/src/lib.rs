@@ -17,6 +17,7 @@ pub mod identity;
 pub mod ids;
 pub mod log;
 pub mod rank_weights;
+pub mod session;
 pub mod sigil;
 pub mod spec_review;
 pub mod swarm;
@@ -33,6 +34,7 @@ pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure
 pub use identity::operator_name;
 pub use ids::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
 pub use log::{LogBlock, LogRecord, LogTone, StructuredLog};
+pub use session::{ISSUE_ENV, SessionOrigin};
 pub use spec_review::{SpecReview, SpecRuling, SpecVerdict};
 pub use swarm::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ActivityMark, AeonLaunchSpec,

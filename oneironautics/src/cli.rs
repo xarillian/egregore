@@ -1,5 +1,6 @@
 //! Command-line interface for `oneironautics`.
 
+use std::env;
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use egregore_harness_core::transcript::HookSession;
 use crate::context::session_context;
 use crate::dreams::{end_dream, start_dream, write_note};
 use crate::error::{Error, Result};
-use crate::ingest::{ingest, start_session};
+use crate::ingest::{SessionEnvironment, SessionStart, ingest, start_session};
 use crate::log::{default_db_path, open_log, open_log_read_only};
 use crate::mask::BetterleaksMasker;
 use crate::project::project_of;
@@ -156,8 +157,17 @@ fn dream(db: &Path, command: DreamCommand, out: &mut impl Write) -> Result<()> {
 /// Prints the memory instructions, and registers the session with the project it started in.
 fn context_hook(harness: HarnessKind, db: &Path, out: &mut impl Write) -> Result<()> {
     let session = transcript::from_hook(harness, &read_payload()?);
-    let registered =
-        open_log(db).and_then(|conn| start_session(&conn, harness, &session.session_id, &session.cwd, None));
+    let environment = SessionEnvironment::read(|name| env::var_os(name));
+    let registered = open_log(db).and_then(|conn| {
+        let started_at = now_iso()?;
+        let start = SessionStart {
+            cwd: &session.cwd,
+            parent_session_id: None,
+            started_at: Some(&started_at),
+            environment: &environment,
+        };
+        start_session(&conn, harness, &session.session_id, start)
+    });
     if let Err(err) = registered {
         record_hook_error(db, "context", harness, &session, &err);
     }
@@ -170,9 +180,11 @@ fn context_hook(harness: HarnessKind, db: &Path, out: &mut impl Write) -> Result
 fn ingest_hook(harness: HarnessKind, db: &Path, out: &mut impl Write) -> Result<()> {
     let payload = read_payload()?;
     let session = transcript::from_hook(harness, &payload);
+    let environment = SessionEnvironment::read(|name| env::var_os(name));
     let logged = open_log(db).and_then(|mut conn| {
         let masker = BetterleaksMasker::new();
-        ingest(&mut conn, &masker, harness, &session.transcript, &session.session_id, &session.cwd)
+        let (transcript, session_id, cwd) = (&session.transcript, &session.session_id, &session.cwd);
+        ingest(&mut conn, &masker, harness, transcript, session_id, cwd, &environment)
     });
     if let Err(err) = logged {
         record_hook_error(db, "ingest", harness, &session, &err);
