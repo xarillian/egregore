@@ -373,9 +373,7 @@ impl fmt::Display for Condition {
             Self::AgentErrored { terminal, .. } => {
                 write!(f, "agent {terminal} carries its fingerprint and stopped on an error. Close it to free the work")
             }
-            Self::NoFingerprint => {
-                f.write_str("it has no fingerprint, since it was claimed before fingerprints existed")
-            }
+            Self::NoFingerprint => f.write_str("it has no fingerprint egregore knows, so no agent takes it over"),
             Self::CheckedOutElsewhere { branch, path } => {
                 write!(
                     f,
