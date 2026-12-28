@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::body_marker::replace_marker_lines;
+use crate::body_marker::end_with_marker;
 use crate::ids::RepoId;
 use crate::sigil::sigil;
 
@@ -74,7 +74,8 @@ impl fmt::Display for Fingerprint {
 /// Returns `body` without its marker lines and with `fingerprint`'s marker on a line of its own at the end.
 #[must_use]
 pub fn with_marker(body: &str, fingerprint: &Fingerprint) -> String {
-    replace_marker_lines(body, |line| marker_value(line).is_some(), Some(&fingerprint.marker()))
+    let kept = body.split('\n').filter(|line| marker_value(line).is_none());
+    end_with_marker(kept, Some(&fingerprint.marker()))
 }
 
 /// Returns the 64-bit FNV-1a hash of `bytes`.

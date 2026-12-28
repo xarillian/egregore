@@ -45,7 +45,12 @@ pub fn validate_commit_attribution(message: &str, attribution: ModelAttribution)
     if attribution == ModelAttribution::Allowed {
         return HookVerdict::Allow;
     }
-    let committed: Vec<&str> = message.lines().take_while(|line| !is_scissors(line)).collect();
+    let committed: Vec<&str> = message
+        .lines()
+        .zip(message.lines().skip(1).chain([""]))
+        .take_while(|(line, next)| !is_scissors(line, next))
+        .map(|(line, _)| line)
+        .collect();
     let committed = committed.join("\n");
     let attributed = attribution_lines(&committed);
     if attributed.is_empty() {
@@ -55,8 +60,12 @@ pub fn validate_commit_attribution(message: &str, attribution: ModelAttribution)
     HookVerdict::Refuse(format!("commit message carries model attribution: {}", lines.join(", ")))
 }
 
-fn is_scissors(line: &str) -> bool {
-    line.strip_suffix(SCISSORS).is_some_and(|comment| !comment.is_empty() && !comment.contains(char::is_whitespace))
+/// Returns whether `line` is git's scissors line: a comment prefix of any `core.commentString`, then the dashes, with
+/// another comment line as `next`, as git writes it.
+fn is_scissors(line: &str, next: &str) -> bool {
+    line.strip_suffix(SCISSORS)
+        .filter(|comment| !comment.is_empty() && !comment.contains(char::is_whitespace))
+        .is_some_and(|comment| next.starts_with(comment))
 }
 
 /// Validates a commit message against Conventional Commits rules, and refuses model attribution unless `attribution`
@@ -336,14 +345,17 @@ Revert the merge commit.
         let trailer = "Co-Authored-By: Claude <noreply@anthropic.com>";
         let scissors = "# ------------------------ >8 ------------------------";
         let in_the_diff = format!("Add a test\n\n{scissors}\n# Do not modify.\n+{trailer}\n");
-        let in_the_message = format!("Add a test\n\n{trailer}\n{scissors}\n+diff\n");
+        let in_the_message = format!("Add a test\n\n{trailer}\n{scissors}\n# Do not modify.\n+diff\n");
+        let after_a_lone_scissors_line = format!("Add a test\n\n{scissors}\n{trailer}\n");
 
         // Execute
         let below = validate_commit_attribution(&in_the_diff, ModelAttribution::Refused);
         let above = validate_commit_attribution(&in_the_message, ModelAttribution::Refused);
+        let kept_by_git = validate_commit_attribution(&after_a_lone_scissors_line, ModelAttribution::Refused);
 
         // Assert
         assert_eq!(below, HookVerdict::Allow);
         assert!(matches!(above, HookVerdict::Refuse(reason) if reason.contains(trailer)));
+        assert!(matches!(kept_by_git, HookVerdict::Refuse(reason) if reason.contains(trailer)));
     }
 }
