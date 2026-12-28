@@ -20,20 +20,18 @@ mod tests {
 
     use capnp::capability::Rc;
     use egregore_client::{
-        rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals,
-        rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_reply,
-        rpc_resolve_proposal, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags,
-        rpc_submit_verdict,
+        rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_threads, rpc_post_thread,
+        rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_revise_spec, rpc_save_spec,
+        rpc_search_threads, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict,
     };
     use egregore_contracts::divining_capnp as dc;
     use egregore_contracts::factory_capnp::issue_desk;
-    use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
+    use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
     use egregore_contracts::wire::write_cursor;
     use egregore_divining_domain::wire::{read_event, write_new_thread_request};
     use egregore_divining_domain::{
         Answer, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewQuestion,
-        NewReply, NewSpec, NewThread, NewVerdict, ProposalDecision, ProposalStatus, RankWeights, RequestedFile,
-        ThreadEvent, ThreadFilter, Urgency, VerdictKind,
+        NewReply, NewSpec, NewThread, NewVerdict, RequestedFile, ThreadEvent, ThreadFilter, Urgency, VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
     use egregore_ipc::rpc::{connect_duplex, connect_uds};
@@ -585,60 +583,84 @@ mod tests {
         assert!(received_ids.iter().all(|id| id == "thr-1"));
     }
 
-    #[tokio::test]
-    async fn engagement_the_interface_records_becomes_a_proposal_the_operator_can_approve() {
-        // Setup
-        let store = DiviningStore::open_in_memory().expect("store");
-        let default_boost = store.active_weights().expect("weights").weights.open_boost;
-        let handle = StoreHandle::spawn(store);
-        let opened = NewEngagementEvent {
+    /// A time past the first day of the epoch, so a learning pass is due.
+    const LEARNING_DUE: u64 = 100_000;
+
+    fn opened(thread: &ThreadId) -> NewEngagementEvent {
+        NewEngagementEvent {
             kind: EngagementKind::ThreadOpened,
-            thread_id: None,
+            thread_id: Some(thread.clone()),
             board_id: None,
             dwell_ms: 0,
             metadata_json: "{}".to_owned(),
-            created_at: 500,
-        };
+            created_at: 10_060,
+        }
+    }
+
+    #[tokio::test]
+    async fn engagement_the_interface_records_changes_the_weights_the_feed_scores_with() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
 
         // Execute
-        let (proposals, resolved) = LocalSet::new()
+        let feed = LocalSet::new()
             .run_until(async {
                 let service = service_client(handle.clone());
-                rpc_record_engagement(&service, &vec![opened; 5]).await.expect("record");
-                let learned = handle.learn_from_attention(600).await.expect("learn").expect("a proposal");
-                let proposals = rpc_list_proposals(&service).await.expect("list");
-                let resolved = rpc_resolve_proposal(&service, &learned.id, ProposalDecision::Approve, 650).await;
-                (proposals, resolved.expect("approve"))
+                let thread = handle.post_thread(sample_new_thread("acme", "Opened often")).await.expect("post");
+                let events = vec![opened(&thread.summary.id); 5];
+                rpc_record_engagement(&service, &events).await.expect("record");
+                handle.learn_from_attention(LEARNING_DUE).await.expect("learn").expect("new weights");
+                rpc_ranked_feed(&service, None, ThreadFilter::OpenOnly, LEARNING_DUE).await.expect("feed")
             })
             .await;
 
         // Assert
-        assert_eq!(proposals.len(), 1);
-        assert_eq!(resolved.status, ProposalStatus::Approved);
-        assert!(resolved.weights.open_boost > default_boost);
+        let reasons = &feed[0].reasons;
+        assert!(reasons.contains(&"urgent (+82.5)".to_owned()), "{reasons:?}");
+        assert!(reasons.contains(&"opens=5 (+11.0)".to_owned()), "{reasons:?}");
     }
 
     #[tokio::test]
-    async fn client_helpers_cover_reactions_replies_search_proposals_and_specs() {
+    async fn a_thread_posted_after_a_learning_pass_takes_its_place_in_the_next_feed() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let normal = NewThread { urgency: Urgency::Normal, ..sample_new_thread("acme", "Older note") };
+
+        // Execute
+        let (posted, feed) = LocalSet::new()
+            .run_until(async {
+                let service = service_client(handle.clone());
+                let older = handle.post_thread(normal).await.expect("post older");
+                let answered = handle.post_thread(sample_new_thread("acme", "Answered")).await.expect("post");
+                let events = vec![opened(&answered.summary.id); 5];
+                rpc_record_engagement(&service, &events).await.expect("record");
+                handle.learn_from_attention(LEARNING_DUE).await.expect("learn").expect("new weights");
+                let urgent = handle.post_thread(sample_new_thread("acme", "New and urgent")).await.expect("post new");
+                let feed =
+                    rpc_ranked_feed(&service, None, ThreadFilter::OpenOnly, LEARNING_DUE + 1).await.expect("feed");
+                ((urgent.summary.id, older.summary.id), feed)
+            })
+            .await;
+
+        // Assert
+        let place = |id: &ThreadId| feed.iter().position(|ranked| &ranked.summary.id == id).expect("in the feed");
+        let (urgent, older) = posted;
+        assert!(place(&urgent) < place(&older), "{feed:?}");
+        let reasons = &feed[place(&urgent)].reasons;
+        assert!(reasons.contains(&"urgent (+82.5)".to_owned()), "{reasons:?}");
+    }
+
+    #[tokio::test]
+    async fn client_helpers_cover_reactions_replies_search_and_specs() {
         // Setup
         let dir = temp_socket_dir("full-client");
         let sock = dir.join("divining.sock");
         let store = DiviningStore::open_in_memory().expect("store");
-        store.propose_weights("divining", &RankWeights::default(), "nudge", Seq::new(1), 10_000).expect("propose");
         let handle = StoreHandle::spawn(store);
         let local = LocalSet::new();
 
         // Execute
-        let (
-            search_len,
-            reply_body,
-            saved_rev,
-            latest_body,
-            revised_rev,
-            proposals_before,
-            proposals_after,
-            verdict_ok,
-        ) = local
+        let (search_len, reply_body, saved_rev, latest_body, revised_rev, verdict_ok) = local
             .run_until(async {
                 let server = spawn_divining_uds_server(&sock, handle).expect("spawn server");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
@@ -739,17 +761,6 @@ mod tests {
                 .await
                 .expect("revise");
 
-                let proposals_before = rpc_list_proposals(&service).await.expect("list prop");
-                let _resolved = rpc_resolve_proposal(
-                    &service,
-                    &proposals_before[0].id,
-                    egregore_divining_domain::ProposalDecision::Reject,
-                    10_080,
-                )
-                .await
-                .expect("reject");
-                let proposals_after = rpc_list_proposals(&service).await.expect("list after");
-
                 let verdict = rpc_submit_verdict(
                     &service,
                     &NewVerdict {
@@ -776,8 +787,6 @@ mod tests {
                     saved.revision,
                     fetched_spec.map(|s| s.body).unwrap_or(latest.body),
                     revised.revision,
-                    proposals_before.len(),
-                    proposals_after[0].status,
                     verdict.verdict == VerdictKind::Approve,
                 )
             })
@@ -789,8 +798,6 @@ mod tests {
         assert_eq!(saved_rev, 1);
         assert_eq!(latest_body, "# Spec v1");
         assert_eq!(revised_rev, 2);
-        assert_eq!(proposals_before, 1);
-        assert_eq!(proposals_after, egregore_divining_domain::ProposalStatus::Rejected);
         assert!(verdict_ok);
         drop(fs::remove_dir_all(&dir));
     }
