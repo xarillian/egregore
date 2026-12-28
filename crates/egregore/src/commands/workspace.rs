@@ -11,7 +11,7 @@ use egregore_factory_rules::aeon::{DAEMON_TERMINAL_NAME, ShownPane, is_aeon_term
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::roles::Role;
-use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{HarnessLauncher as _, PaneManager as _, RepoId, TerminalInfo};
@@ -161,7 +161,9 @@ pub(crate) fn summon_aeon(
     let environment = aeon_environment(daemon_cfg, cwd)?;
     let sections = [factory_aeon_section(daemon_cfg, aeon_cfg)];
     let services = AeonServices { store: swarm_store, runtime_state: deps.runtime_state, launcher: deps.launcher };
-    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.log, event);
+    // No pass runs yet to record what the launch reports, such as a usage limit.
+    let log = LedgerLog::new(deps.ledger, deps.log, now);
+    let mut record = |event: &AeonEvent<'_>| record_aeon_event(&log, event);
     drop(ensure_aeon_running(
         daemon_cfg,
         &services,

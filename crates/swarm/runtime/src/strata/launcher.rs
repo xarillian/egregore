@@ -61,6 +61,10 @@ impl HarnessLauncher for StrataLauncher<'_> {
         self.inner.kill_and_remove(address)
     }
 
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        self.inner.finished_at(address)
+    }
+
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         self.inner.name_pending_tabs(terminals)
     }

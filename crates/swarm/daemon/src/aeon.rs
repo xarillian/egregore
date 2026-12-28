@@ -151,7 +151,7 @@ pub fn ensure_aeon_running(
                 record_aeon_launch(services.store, &spec, &terminal_address, aeon.watch_minutes, now_epoch_secs)?;
                 return Ok(Some(AeonLaunched { spec, terminal_address }));
             }
-            Ok(LaunchOutcome::RateLimited { reason }) => {
+            Ok(LaunchOutcome::RateLimited { reason, .. }) => {
                 let cooldown_ends_at = config.default_cooldown_end(now_epoch_secs);
                 services.runtime_state.set_model_cooldown(&spec.harness, &spec.model, cooldown_ends_at)?;
                 on_event(&AeonEvent::ModelRateLimited {
@@ -330,6 +330,9 @@ mod tests {
         }
         fn kill_and_remove(&self, _: &str) -> Result<()> {
             Ok(())
+        }
+        fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+            Ok(None)
         }
         fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
             Ok(Vec::new())

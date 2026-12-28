@@ -12,8 +12,8 @@ use egregore_factory_rules::daemon::world::{
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ClosedObservation, HeadCi, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
-    RunWork, TerminalInfo, WaitObservation,
+    AgentObservation, Change, ClosedObservation, FinishedTerminal, HeadCi, IssueId, PullRequestEnding,
+    PullRequestObservation, RepoId, RunWork, StepObservation, TerminalInfo, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::linked_issue_number;
 
@@ -29,7 +29,8 @@ pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass
     let at = snapshot.now_epoch_secs;
     let agents: Vec<AgentObservation> =
         snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger)).collect();
-    let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, at))?;
+    let finished = finished_terminals(deps, snapshot)?;
+    let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, &finished, at))?;
     log_changes(deps.log, &changes)?;
     for project in &snapshot.projects {
         let (open, closed) = observed_pull_requests(project);
@@ -37,6 +38,57 @@ pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass
         log_changes(deps.log, &deps.check(Some(&project.repo), "record pull requests", observed)?)?;
     }
     diff.projects.iter().try_for_each(|project| log_labels(deps.log, project))
+}
+
+/// Asks the launcher when each terminal with an open run finished, for those `snapshot` no longer lists. A terminal it
+/// cannot answer for is left out, so its run ends at the time of the pass.
+fn finished_terminals(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<Vec<FinishedTerminal>> {
+    // Ask before the ledger's transaction opens, so no `hc` process runs under its write lock.
+    let open = deps.check(None, "read open runs", deps.ledger.open_run_terminals())?;
+    let listed = |terminal: &str| snapshot.terminals.iter().any(|listed| listed.address == terminal);
+    let mut finished = Vec::new();
+    for terminal in open.into_iter().filter(|terminal| !listed(terminal)) {
+        let asked = deps.launcher.finished_at(&terminal);
+        if let Some(finished_at) = deps.tolerate(None, "read finish time", asked)?.flatten() {
+            finished.push(FinishedTerminal { terminal, finished_at });
+        }
+    }
+    Ok(finished)
+}
+
+/// Records the step each issue in `states` is at, so the ledger holds each change of step. A project the pass could not
+/// read in full keeps the steps last stored, since a missing read can move an issue back a step and forward again.
+///
+/// # Errors
+///
+/// Returns an error if the ledger or the log cannot be written.
+pub(super) fn record_steps(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+) -> Result<()> {
+    for project in snapshot.projects.iter().filter(|project| is_read_in_full(project)) {
+        let issues = states.iter().filter(|((repo, _), _)| *repo == project.repo);
+        let steps: Vec<StepObservation> = issues
+            .map(|((_, issue), state)| StepObservation {
+                issue: issue.to_string(),
+                step: state.step,
+                waits_on: state.conditions.first().map(Condition::waits_on),
+            })
+            .collect();
+        let observed = deps.ledger.observe_steps(&project.repo, &steps, snapshot.now_epoch_secs);
+        deps.check(Some(&project.repo), "record issue steps", observed)?;
+    }
+    Ok(())
+}
+
+/// Returns whether the pass read everything an issue's step comes from. Closed pull requests may be skipped, which the
+/// pass does until it has a cursor for them.
+fn is_read_in_full(project: &ProjectWorld) -> bool {
+    project.issues.as_ref().is_some()
+        && project.open_prs.as_ref().is_some()
+        && project.worktrees.as_ref().is_some()
+        && project.closed_prs.failure().is_none()
 }
 
 /// Records the work that waits in each project once a pass ends with `states` and `summary`, and logs each change. An

@@ -61,7 +61,7 @@ use crate::interface::{
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
 use crate::memory_stops::MemoryStopWatcher;
 use crate::operator_bridge::OperatorBridge;
-use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
+use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner, SettleServices};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::window::WindowLink;
@@ -468,13 +468,14 @@ fn run_foreground(
                 &context,
             )
             .map(drop);
-            drop(persistent_runner.drain_in_flight(
-                &daemon_cfg,
-                &aeon_store,
-                &specs,
-                &runtime_state,
-                now_epoch_secs,
-            )?);
+            let services = SettleServices {
+                config: &daemon_cfg,
+                store: &aeon_store,
+                divining: &specs,
+                ledger: &ledger,
+                runtime_state: &runtime_state,
+            };
+            drop(persistent_runner.drain_in_flight(services, now_epoch_secs)?);
             persistent_runner.shutdown();
             once_result
         }
@@ -594,6 +595,10 @@ impl<L: egregore_contracts::HarnessLauncher> egregore_contracts::HarnessLauncher
 
     fn kill_and_remove(&self, address: &str) -> Result<()> {
         self.inner.kill_and_remove(address)
+    }
+
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        self.inner.finished_at(address)
     }
 
     fn name_pending_tabs(
@@ -1058,6 +1063,9 @@ mod tests {
                     .map_err(|err| egregore_contracts::Error::Config(err.to_string()))?
                     .push(address.to_owned());
                 Ok(())
+            }
+            fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+                Ok(None)
             }
             fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
                 Ok(vec![NamedTab { address: "t-inner".to_owned(), name: "tab-1".to_owned() }])

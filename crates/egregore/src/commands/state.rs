@@ -25,6 +25,13 @@ use crate::wiring::resolve_ledger_path;
 ///   waits          repo, work, condition, reason, `waits_on`, until, since
 ///   faults         repo, call, error, `first_seen`, `last_seen`, count, `cleared_at`
 ///   changes        id, at, repo, subject, field, old, new, reason
+///   issue_steps    repo, issue, step, `waits_on`, since
+///   step_changes   id, at, repo, issue, old, new, `waited_on`
+///   usage_limits   id, at, harness, `resets_at`
+///
+/// An `unknown` run is from before runs recorded how they ended, and its `ended_at` is when the database was upgraded.
+/// A `step_changes` row without `old` is when egregore first saw the issue. A `resets_at` is empty when the harness
+/// did not say when the limit resets.
 ///
 /// The questions servitors asked and the approvals they wait on, with times as epoch seconds:
 ///

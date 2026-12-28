@@ -30,6 +30,7 @@ fn agent() -> TestResult<AgentLaunchSpec> {
         cargo_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
         fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
+        issue: None,
     })
 }
 

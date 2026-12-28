@@ -154,8 +154,8 @@ CREATE TABLE IF NOT EXISTS daemon_state (
 );
 ";
 
-/// State tables added in ledger schema v3. Times are UTC text such as `2026-12-22T20:00:00Z`, so they sort and read
-/// as written.
+/// State tables added in ledger schema v3, and the step and usage limit tables added in v5. Times are UTC text such as
+/// `2026-12-22T20:00:00Z`, so they sort and read as written.
 const STATE_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,6 +227,33 @@ CREATE TABLE IF NOT EXISTS change_reads (
     reader TEXT PRIMARY KEY,
     last_id INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS issue_steps (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    step TEXT NOT NULL,
+    waits_on TEXT,
+    since TEXT NOT NULL,
+    PRIMARY KEY (repo, issue)
+);
+
+CREATE TABLE IF NOT EXISTS step_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    old TEXT,
+    new TEXT NOT NULL,
+    waited_on TEXT
+);
+
+CREATE TABLE IF NOT EXISTS usage_limits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    resets_at TEXT,
+    UNIQUE (harness, resets_at)
+);
 ";
 
 /// Copies the runs of earlier releases, which never recorded how a run ended. Releases before v2 stored
@@ -279,7 +306,7 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
-         VALUES ('ledger', 3, 0), ('ledger', 4, 0)",
+         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0)",
         [],
     )
     .db()?;
