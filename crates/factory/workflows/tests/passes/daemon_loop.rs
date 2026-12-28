@@ -1,12 +1,13 @@
 //! The daemon's loop around its passes: faults, rests, pauses, and stops.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{HarnessLauncher as _, LedgerStore as _, Stage};
+use egregore_factory_rules::ports::{Checkout, HarnessLauncher as _, LedgerStore as _, Stage};
 use egregore_factory_workflows::daemon::{ControllerOptions, FactoryController, FixedRoster, PassContext, run_once};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_factory_workflows::stop::resume_agent;
@@ -563,6 +564,36 @@ fn an_agent_resting_at_stop_gets_no_message_then_or_after_play() -> TestResult {
 
     // Assert
     assert_eq!(factory.herdr.take_sent(&agent), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn play_closes_a_stopped_agent_whose_pull_request_merged_instead_of_telling_it_to_continue() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.app.open_pull_request(7, 42);
+    factory.worktrees.hold(Checkout {
+        path: PathBuf::from("/worktrees/issue-42"),
+        branch: "egregore/issue-42".to_owned(),
+        head: "abc1234".to_owned(),
+        fingerprint: None,
+    });
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.turn(&agent, "done");
+        factory.app.merge_all(1_000);
+        set_polling(&factory, controller, DaemonPollingState::Polling)?;
+        controller.tick(&mut Inhibitor::default());
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    assert_eq!(factory.herdr.list_terminals()?, Vec::new());
     Ok(())
 }
 

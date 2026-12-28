@@ -592,7 +592,7 @@ fn load_ledger_snapshot(
 /// Reads the open stop requests of the agents among `terminals`.
 fn load_stop_requests(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<Vec<StopRequest>> {
     let mut requests = deps.check(None, "read stop requests", deps.ledger.stop_requests())?;
-    requests.retain(|request| request.is_open() && terminals.iter().any(|t| t.address == request.terminal));
+    requests.retain(|request| request.is_open() && terminals.iter().any(|t| request.is_for(t)));
     Ok(requests)
 }
 

@@ -29,9 +29,8 @@ pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass
         snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger)).collect();
     let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, at))?;
     log_changes(deps.log, &changes)?;
-    // A closed terminal's request has no agent to continue, and Herdr may give its address to a new one.
-    let live: Vec<&str> = snapshot.terminals.iter().map(|terminal| terminal.address.as_str()).collect();
-    deps.check(None, "drop stop requests", deps.ledger.drop_closed_stop_requests(&live))?;
+    // A closed agent's request has no agent to continue.
+    deps.check(None, "drop stop requests", deps.ledger.drop_closed_stop_requests(&snapshot.terminals))?;
     for project in &snapshot.projects {
         let (open, closed) = observed_pull_requests(project);
         let observed = deps.ledger.observe_pull_requests(&project.repo, &open, &closed, at);

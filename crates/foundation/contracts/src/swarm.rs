@@ -96,6 +96,13 @@ impl StopRequest {
         self.resumed_at.is_none()
     }
 
+    /// Returns whether this request was made to the agent in `terminal`. Herdr may give a closed terminal's address to
+    /// a new agent, so the agent name has to match too.
+    #[must_use]
+    pub fn is_for(&self, terminal: &TerminalInfo) -> bool {
+        self.terminal == terminal.address && self.agent == terminal.name_or_address()
+    }
+
     /// Returns whether `agent` is this request's terminal address or agent name.
     #[must_use]
     pub fn names(&self, agent: &str) -> bool {
@@ -115,7 +122,7 @@ impl StopProgress {
     /// Returns how far the agent in `terminal` has got, or `None` when no open request in `requests` is for it.
     #[must_use]
     pub fn of(requests: &[StopRequest], terminal: &TerminalInfo) -> Option<Self> {
-        let asked = requests.iter().any(|request| request.is_open() && request.terminal == terminal.address);
+        let asked = requests.iter().any(|request| request.is_open() && request.is_for(terminal));
         let busy = is_busy_status(&terminal.status_state);
         asked.then_some(if busy { Self::Stopping } else { Self::Stopped })
     }

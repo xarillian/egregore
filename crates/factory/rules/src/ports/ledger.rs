@@ -10,6 +10,7 @@ use crate::triage::review_rules::CheckConclusion;
 
 use super::{
     BranchUpdate, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore, StatusVerdict, StopRequest,
+    TerminalInfo,
 };
 
 /// Triage verdict persisted for analytics and override tracking.
@@ -386,12 +387,12 @@ pub trait LedgerStore: StateStore {
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn mark_stop_request_resumed(&self, terminal: &str, resumed_at: u64) -> Result<()>;
 
-    /// Removes the stop request of each terminal that is not among `live`.
+    /// Removes each stop request that is for none of the agents in `live`.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query or write failure.
-    fn drop_closed_stop_requests(&self, live: &[&str]) -> Result<()>;
+    fn drop_closed_stop_requests(&self, live: &[TerminalInfo]) -> Result<()>;
 }
 
 /// Pure-RAM store holding per-repository mirror cursors and observed pull requests.

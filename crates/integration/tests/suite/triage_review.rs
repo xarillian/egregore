@@ -19,7 +19,7 @@ use egregore_factory_rules::ports::{
     AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
     DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
     PullRequestOrigin, RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict, StopRequest,
-    TriageVerdict, TriageVerdictRecord, WaitObservation,
+    TerminalInfo, TriageVerdict, TriageVerdictRecord, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1250,7 +1250,7 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
-    fn drop_closed_stop_requests(&self, _live: &[&str]) -> Result<(), Error> {
+    fn drop_closed_stop_requests(&self, _live: &[TerminalInfo]) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

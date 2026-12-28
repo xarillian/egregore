@@ -275,8 +275,8 @@ fn live_daemon_terminal() -> bool {
     HerdrAdapter::default().list_terminals().is_ok_and(|terminals| terminals.iter().any(is_daemon_terminal))
 }
 
-/// Runs the paused or stopped daemon in this terminal behind its interface, for bare `egregore`. The aeon starts as one of
-/// its startup steps, in a pane beside this terminal. With a `link`, the daemon stops when that window closes.
+/// Runs the paused or stopped daemon in this terminal behind its interface, for bare `egregore`. The aeon starts as one
+/// of its startup steps, in a pane beside this terminal. With a `link`, the daemon stops when that window closes.
 ///
 /// # Errors
 ///
@@ -549,9 +549,7 @@ fn run_foreground(
                 now_epoch_secs,
                 || live.digest_delivery(),
                 &context,
-            )
-            // A `--once` run has no loop to ask working agents to stop.
-            .and_then(|_| ask_agents_to_stop(deps.launcher, deps.ledger, deps.log, now_epoch_secs()));
+            );
             drop(persistent_runner.drain_in_flight(
                 &daemon_cfg,
                 &aeon_store,
@@ -560,7 +558,10 @@ fn run_foreground(
                 now_epoch_secs,
             )?);
             persistent_runner.shutdown();
-            once_result
+            // A `--once` run has no loop to ask working agents to stop. Ask after the drain, since a Stop can arrive
+            // during it, and even when the pass failed.
+            let asked = ask_agents_to_stop(deps.launcher, deps.ledger, deps.log, now_epoch_secs());
+            once_result.map(drop).and(asked)
         }
         RunMode::Loop(interval_override) => thread::scope(|scope| {
             let memory_stops =
