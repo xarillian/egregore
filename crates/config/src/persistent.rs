@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::keyed::Keyed;
+use crate::share::{CpuShare, MemoryShare};
 
 const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
 
@@ -244,12 +245,12 @@ pub(crate) struct ArchonFields {
     /// Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`.
     #[serde(default)]
     swarm_grants: Vec<SwarmCapabilityConfig>,
-    /// Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`).
-    memory_max: Option<String>,
-    /// Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`.
-    tasks_max: Option<u32>,
-    /// Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`).
-    cpu_quota: Option<String>,
+    /// Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the
+    /// shared `cpu_share` limits the archon, and a value above the shared one has no effect.
+    cpu_share: Option<CpuShare>,
+    /// Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it,
+    /// only the shared `memory_share` limits the archon, and a value above the shared one has no effect.
+    memory_share: Option<MemoryShare>,
     /// Optional typed wake schedule (`every_minutes`, `daily_hours`, or both).
     schedule: Option<ArchonScheduleConfig>,
     /// Coalescing, pairwise pacing, retry, and silent-run reoffer rules.
@@ -275,9 +276,8 @@ pub struct ArchonConfig {
     pub handoff_warn_tokens: u64,
     pub handoff_max_tokens: u64,
     pub swarm_grants: Vec<SwarmCapabilityConfig>,
-    pub memory_max: Option<String>,
-    pub tasks_max: Option<u32>,
-    pub cpu_quota: Option<String>,
+    pub cpu_share: Option<CpuShare>,
+    pub memory_share: Option<MemoryShare>,
     pub schedule: Option<ArchonScheduleConfig>,
     pub wake: ArchonWakeConfig,
     pub budget: ArchonBudgetConfig,
@@ -300,9 +300,8 @@ impl Keyed for ArchonConfig {
             handoff_warn_tokens: fields.handoff_warn_tokens,
             handoff_max_tokens: fields.handoff_max_tokens,
             swarm_grants: fields.swarm_grants,
-            memory_max: fields.memory_max,
-            tasks_max: fields.tasks_max,
-            cpu_quota: fields.cpu_quota,
+            cpu_share: fields.cpu_share,
+            memory_share: fields.memory_share,
             schedule: fields.schedule,
             wake: fields.wake,
             budget: fields.budget,

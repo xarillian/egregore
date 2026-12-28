@@ -16,6 +16,7 @@ use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, OwnedProject};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
 use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
@@ -234,7 +235,7 @@ impl LiveMachine {
     /// Returns why the config cannot be applied, having changed nothing.
     pub(crate) fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
         let loaded = reload_projects(config, &self.scope, running)?;
-        let warnings = unset_optional_secrets(config, &loaded, secret);
+        let mut warnings = unset_optional_secrets(config, &loaded, secret);
         let projects = connect_projects(loaded, config, self.ledger_path.as_deref())?;
         let credentials = LocalCredentials::for_machine(Some(config))?;
         let machine = self.builder.build(config)?;
@@ -251,6 +252,9 @@ impl LiveMachine {
         if let Some(interface) = &self.interface {
             // An interface that already closed has nothing left to redraw.
             drop(interface.send(Update::Mode(mode_choice(config))));
+        }
+        if self.builder.sandbox.systemd_run.is_some() {
+            warnings.extend(relimit(config));
         }
         Ok(Applied { projects, warnings })
     }
@@ -277,6 +281,21 @@ impl LiveMachine {
         }
         Some(delivery)
     }
+}
+
+/// Puts the CPU and memory limits of `config` on the agents that already run, returning a warning for each that could
+/// not be. Sets every limit, so that one that failed before is tried again.
+fn relimit(config: &DaemonConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Err(err) = limit_unit(AGENTS_SLICE, Shares::of_machine(config)) {
+        warnings.push(format!("the limits of {AGENTS_SLICE} did not change: {err}"));
+    }
+    for archon in &config.archons {
+        if let Err(err) = limit_archon_scopes(&archon.name, Shares::of_archon(archon)) {
+            warnings.push(format!("the limits of archon {} did not change: {err}", archon.name));
+        }
+    }
+    warnings
 }
 
 #[cfg(test)]

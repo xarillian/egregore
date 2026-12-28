@@ -22,6 +22,7 @@ pub mod sandbox;
 pub mod schema;
 pub mod secrets;
 pub mod settings;
+pub mod share;
 pub mod stage;
 pub mod strata;
 pub mod subscription;

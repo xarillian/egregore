@@ -13,9 +13,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
+    AeonLaunchSpec, ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
 };
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
@@ -618,4 +619,19 @@ pub(crate) fn recorded(path: &Path, terminator: &str) -> io::Result<Vec<String>>
         Err(err) => return Err(err),
     };
     Ok(text.split(terminator).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
+}
+
+/// Returns a launch of the aeon in `cwd`.
+pub(crate) fn aeon_spec(cwd: &Path) -> AeonLaunchSpec {
+    AeonLaunchSpec {
+        name: "aeon".to_owned(),
+        heading: "Aeon".to_owned(),
+        harness: "claude".to_owned(),
+        model: String::new(),
+        mode: None,
+        effort: String::new(),
+        cwd: cwd.to_path_buf(),
+        prompt: "Watch".to_owned(),
+        environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
+    }
 }
