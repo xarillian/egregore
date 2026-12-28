@@ -6,14 +6,13 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 
-use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::migration::ConfigFile;
-use egregore_factory_rules::schema::{Field, KeyDoc, explain, fields, layered_fields, names, pretty};
+use egregore_factory_rules::schema::{Field, KeyDoc, explain, fields, names, pretty};
 
 use super::migrate::named_or_checkout_manifest;
-use super::show::{read, source};
+use super::show::{inherited_fields, read, source};
 use crate::wiring::{daemon_config_path, defaults_path};
 
 #[derive(Args)]
@@ -138,13 +137,7 @@ fn manifest_values(args: &ExplainArgs, machine: Option<&str>) -> Result<FileValu
     let Some(text) = read(&path)? else {
         return Ok(Err(format!("there is no project manifest at {}", path.display())));
     };
-    if let Err(err) = ProjectConfig::parse(&text) {
-        return Ok(Err(format!("the project manifest does not load: {err}")));
-    }
-    Ok(match layered_fields(&text, machine) {
-        Ok(fields) => Ok((path, fields)),
-        Err(err) => Err(format!("the machine config does not load: {err}")),
-    })
+    Ok(inherited_fields(&text, machine).map(|fields| (path, fields)))
 }
 
 fn describe(out: &mut impl Write, file: ConfigFile, doc: &KeyDoc) -> Result<()> {
