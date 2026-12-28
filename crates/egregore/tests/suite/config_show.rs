@@ -174,6 +174,23 @@ fn show_and_explain_in_a_sandbox_name_the_line_of_the_defaults_the_daemon_handed
 }
 
 #[test]
+fn show_leaves_out_the_defaults_of_a_manifest_that_does_not_load_on_its_own() {
+    // Setup
+    let home = ScratchHome::new("config-show-refused-manifest").expect("scratch home");
+    let defaults = "[defaults.snags]\ntarget = \"github\"\nrepo = \"acme/snags\"\n";
+    fs::write(home.0.join(".config/egregore/config.toml"), defaults).expect("machine config");
+    fs::write(home.0.join("egregore.toml"), "[snags]\nrepo = \"acme/other\"\n").expect("manifest");
+
+    // Execute
+    let show = home.show(&["manifest.snags"]).expect("show");
+
+    // Assert
+    let out = String::from_utf8_lossy(&show.stdout);
+    assert!(out.contains("# [defaults]: not shown, because the project manifest does not load: "), "{out}");
+    assert!(!out.contains("acme/snags"), "{out}");
+}
+
+#[test]
 fn explain_prints_the_documentation_and_why_there_is_no_value_when_a_file_does_not_load() {
     // Setup
     let home = ScratchHome::new("config-explain-broken").expect("scratch home");
