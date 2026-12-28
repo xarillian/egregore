@@ -21,19 +21,19 @@ export default class SheetSide extends View {
   }
 
   button(t, id, glyph, label, action) {
-    return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7)
+    return h_flex().id(id).size(26).flex_none().items_center().justify_center()
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, 15));
   }
 
   search(t, mac, width) {
     const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
-    return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
-      .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
+    return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8)
+      .bg(t.background).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
-      .child(image(`frame/welcome/egregore${settings().dark ? "" : "-light"}.png`).size(16).rounded(4).flex_none())
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
-      .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
+      .child(image(`frame/welcome/egregore${settings().dark ? "" : "-light"}.png`).size(16).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(15).child("Search or run"))
+      .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(13).child(hint)));
   }
 
   top(t, narrow, mac, width) {
@@ -65,7 +65,7 @@ export default class SheetSide extends View {
 
   heading(t, title) {
     return h_flex().h(30).flex_none().px(8).items_center().justify_between()
-      .text_size(11.5).font_medium().text_color(t.dim).child(title);
+      .text_size(13).font_medium().text_color(t.dim).child(title);
   }
 
   footer(t, narrow) {
@@ -80,8 +80,8 @@ export default class SheetSide extends View {
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
-      .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
-        .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
+      .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center()
+        .text_size(15).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(machine ? "server" : "monitor", 15))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
       .child(settings);
@@ -108,7 +108,7 @@ export default class SheetSide extends View {
       this.narrow = narrow;
       this.revealSpace();
     }
-    return v_flex().size_full().min_h(0).text_size(13)
+    return v_flex().size_full().min_h(0).text_size(15)
       .on_window_mouse_move((e, cx) => {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
@@ -132,9 +132,9 @@ export default class SheetSide extends View {
     const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
       `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
-    return v_flex().size_full().min_h(0).text_size(13)
+    return v_flex().size_full().min_h(0).text_size(15)
       .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sort)))
-      .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+      .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(14).line_height("20px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)

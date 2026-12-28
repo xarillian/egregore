@@ -88,7 +88,7 @@ fn file(name: &str) -> PathBuf {
     mods::app_dir().join(name)
 }
 
-fn is_dark(a: gpui::WindowAppearance) -> bool {
+pub(crate) fn is_dark(a: gpui::WindowAppearance) -> bool {
     matches!(a, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
 
@@ -6296,9 +6296,7 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| {
-                    d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg()
-                })
+                .when(!o.bare, |d| d.bg(c("popover")).border_2().border_color(c("foreground")))
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
@@ -6333,7 +6331,7 @@ impl AppWindow {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.35))
+                        .bg(gpui::rgba(0x1a1a_1888))
                         .occlude()
                         .flex()
                         .items_center()
@@ -6379,8 +6377,6 @@ impl AppWindow {
                 }
             }
         }
-        // The padding gives the cards' shadows room while keeping their positions.
-        let shadow = px(16.0);
         windows.push(
             div()
                 .absolute()
@@ -6395,8 +6391,6 @@ impl AppWindow {
                     layer.child(
                         div()
                             .id(TOAST_STACK_ID)
-                            .p(shadow)
-                            .m(-shadow)
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.toast_scroll)

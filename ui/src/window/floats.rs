@@ -139,7 +139,6 @@ impl AppWindow {
             (Content::Terminal { .. }, _, Some(t)) => div()
                 .w(settings::z(560.0))
                 .h(settings::z(320.0))
-                .rounded(settings::z(10.0))
                 .overflow_hidden()
                 .child(super::shown_terminal(&t.view, cx))
                 .into_any_element(),
@@ -149,7 +148,6 @@ impl AppWindow {
             (_, Some(Copy { error: Some(e), inst, .. }), _) => div()
                 .max_w(settings::z(360.0))
                 .p_2()
-                .rounded(settings::z(8.0))
                 .bg(c("popover"))
                 .text_xs()
                 .text_color(c("blocked"))
@@ -210,30 +208,26 @@ impl AppWindow {
             inner = inner.absolute().left(x).top(pad);
         }
         let (id, owner_id, hover_id) = (f.id.clone(), owner.id.clone(), f.id.clone());
-        let mut body =
-            div()
-                .id(SharedString::from(slot.clone()))
-                .relative()
-                .when(!empty, |b| {
-                    b.py(pad)
-                        .bg(c("popover"))
-                        .border_1()
-                        .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                        .rounded(settings::z(12.0))
-                        .shadow_lg()
-                })
-                .when_some(cut.zip(natural), |b, (c, n)| {
-                    b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
-                })
-                .occlude()
-                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+        let mut body = div()
+            .id(SharedString::from(slot.clone()))
+            .relative()
+            .when(!empty, |b| {
+                b.py(pad).bg(c("popover")).border_1().border_color(c(if drag.is_some() { "accent" } else { "border" }))
+            })
+            .when_some(cut.zip(natural), |b, (c, n)| {
+                b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
+            })
+            .occlude()
+            .on_hover(
+                cx.listener(move |this, hovered: &bool, window, cx| {
                     this.float_hovered(&hover_id, *hovered, window, cx)
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)),
-                )
-                .child(inner);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)),
+            )
+            .child(inner);
         if let Some(a) = self.float_anims.get(&f.id) {
             let left = 1.0 - spring(a.start.elapsed().as_secs_f32() * 1000.0 / SNAP_MS);
             body = body.left(a.from.x * left).top(a.from.y * left);

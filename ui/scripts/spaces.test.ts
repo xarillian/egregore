@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { contrast, load } from "./test-support";
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
 
@@ -13,7 +14,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
-  const env = { layout: null as unknown };
+  const env = { layout: null as unknown, colors: null as Record<string, string> | null };
   // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
   const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); } }) };
   const theme = () => new Proxy({}, { get: () => "#000000" });
@@ -40,8 +41,8 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
       expect(name).toBe("space.move");
       moves.push(args);
     },
-    ...Array(4).fill(() => element), () => null, () => availability, execGit, () => ({ active: true }), watch,
-    ScrollHandle, theme, () => env.layout, () => {},
+    ...Array(4).fill(() => element), (key: string) => key === "space.colors" ? env.colors : null, () => availability, execGit, () => ({ active: true }), watch,
+    ScrollHandle, theme, () => env.layout, (_key: string, colors: Record<string, string>) => { env.colors = colors; },
   );
   const view = new Spaces();
   view.reconnecting = {};
@@ -592,4 +593,59 @@ test("space rows keep the full label and omit matching git details after an emoj
   expect(rowLabels("🐼 Herdr-App")).toEqual(["🐼", "🐼 Herdr-App", "topic", "↑2"]);
   expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "✌🏻 topic", "herdr-app", "↑2"]);
   expect(rowLabels("🐼 topic", "└─")).toEqual(["🐼 topic", "↑2"]);
+});
+
+const MARK_NAMES = ["ansi1", "ansi2", "ansi3", "ansi4", "ansi5", "ansi6"];
+const CUSTOM = ["#000000", "#777777", "#c8302a", "#e8c018", "#f5f2e8", "#ffffff"];
+
+const sidebarSpaces = (bindings: Record<string, unknown>) =>
+  load("sheet-side", "spaces.js", "({ SpaceList, markFill, letterMark })", bindings);
+
+test("the letter on every space mark has a contrast of at least 4.5 to 1", async () => {
+  let ink = "";
+  const element: any = new Proxy({}, { get: (_, method) => (...args: any[]) => {
+    if (method === "text_color") ink = args[0];
+    return element;
+  } });
+  const side = await sidebarSpaces({ h_flex: () => element, layoutOptions: () => ({ space_marks: "letter" }) });
+  const list = new Function("View", `${source}; return { MARK, letterColor };`)(class {});
+
+  for (const color of [...MARK_NAMES, ...CUSTOM]) {
+    const fill = color.startsWith("#") ? color : list.MARK[color];
+    expect(contrast(fill, list.letterColor(fill)), `spaces mod, ${color}`).toBeGreaterThanOrEqual(4.5);
+
+    const shown = side.markFill({}, color);
+    side.letterMark("egregore", shown, 18, 10.5);
+    expect(contrast(shown, ink), `sidebar, ${color}`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+const manySpaces = () => Array.from({ length: 9 }, (_, i) => ({ id: `s${i}`, name: `space ${i}`, folder: "/repo" }));
+
+test("a new space is never colored red or yellow, and a stored color stays", () => {
+  const h = harness([], new Map(), manySpaces());
+  h.env.colors = { s0: "ansi1", s1: "ansi3" };
+  h.view.grouped = () => [];
+
+  h.view.render();
+
+  const { s0, s1, ...assigned } = h.env.colors!;
+  expect([s0, s1]).toEqual(["ansi1", "ansi3"]);
+  expect(Object.keys(assigned)).toHaveLength(7);
+  expect(Object.values(assigned).filter(color => color === "ansi1" || color === "ansi3")).toEqual([]);
+});
+
+test("the sidebar never colors a new space red or yellow, and keeps a stored color", async () => {
+  let colors: Record<string, string> = { s0: "ansi1", s1: "ansi3" };
+  const { SpaceList } = await sidebarSpaces({
+    machines: () => [], shared: () => colors, setShared: (_key: string, next: Record<string, string>) => { colors = next; },
+  });
+  const list = Object.assign(Object.create(SpaceList.prototype), { machinesLoaded: false, grouped: () => [] });
+
+  list.rows({}, false, manySpaces());
+
+  const { s0, s1, ...assigned } = colors;
+  expect([s0, s1]).toEqual(["ansi1", "ansi3"]);
+  expect(Object.keys(assigned)).toHaveLength(7);
+  expect(Object.values(assigned).filter(color => color === "ansi1" || color === "ansi3")).toEqual([]);
 });

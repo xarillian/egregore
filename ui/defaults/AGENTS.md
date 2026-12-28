@@ -472,19 +472,21 @@ layout's look and a block can differ:
   "terminal_padding": [10, 6], "terminal_opacity": 1, ... }
 ```
 
-- `theme`: `graphite`, `ink`, `moss` (dark), `paper` (light), or the name
-  of a file in `themes/`; or one for each appearance:
+- `theme`: `egregore-light`, `egregore-dark`, `graphite`, `ink`, `moss` (dark),
+  `paper` (light), or the name of a file in `themes/`; or one for each appearance:
   `"theme": { "light": "paper", "dark": "graphite" }` follows the system's
   light or dark mode (or the person's `appearance`). `app.theme {name}`
   sets the half of the name's lightness. A layout without a theme shows
-  settings.json's theme, else graphite or paper. `colors` overrides any theme color by name (see
+  settings.json's theme, else `egregore-light` or `egregore-dark`. `colors`
+  overrides any theme color by name (see
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
   writing hex when a layout should work light and dark.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. egregore ships
-  `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
+  `egregore-light`, `egregore-dark` and `atom-one-dark`; a file of the same
+  name in `themes/` replaces the shipped one. The original unedited Atom One Dark and Win98 theme files
   are upgraded to readable terminal colors; edited theme files are kept.
   A theme named like a layout (`themes/win98.json`) is
   that layout's own: Settings offers it only there.
@@ -507,18 +509,18 @@ layout's look and a block can differ:
 - `font` / `font_size`: the terminals', the Files preview's and the Changes
   diff's (px at zoom 1); `ui_font`: the mods' (their text sizes are their own,
   in px, and follow zoom). Optional: without them a layout uses settings.json's,
-  else egregore's (JetBrains Mono 14, Geist).
+  else egregore's (JetBrains Mono 14, Jost).
   egregore (main) leaves these unset; Terminals sets text size 15, and Herdr 98
   brings its own fonts.
-  JetBrains Mono, Geist Mono and Geist ship with egregore; any installed font
+  JetBrains Mono, Jost, Geist Mono and Geist ship with egregore; any installed font
   works (a terminal font the machine lacks falls back to JetBrains Mono).
   A layout brings its own fonts: `.ttf`/`.otf` files in a mod's `fonts/`
   folder (or the home's `fonts/`) load at start and on the next look change,
   so a layout and its mod folder travel together (Herdr 98's do: its pixel
   fonts are in `mods/win98/fonts/`).
-- `font_weight` (100..900): the terminals' text weight. Default 500
-  (Medium); 400 is Regular, 300 Light, using the family's nearest face.
-- `font_weight_bold` (100..900): bold terminal weight (default 700), using the nearest face.
+- `font_weight` (100..900): the terminals' text weight. Default 400
+  (Regular); 500 is Medium, 300 Light, using the family's nearest face.
+- `font_weight_bold` (100..900): bold terminal weight (default 600), using the nearest face.
 - `pane_scrollbars` in settings.json (default `true`): show terminal scrollback
   with a slim thumb and track. Drag the thumb or click the track to jump there.
   With little or no terminal padding, the hit lane overlays the last 8px;

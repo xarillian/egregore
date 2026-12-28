@@ -1753,6 +1753,15 @@ pub fn init(cx: &mut App) {
     apply_theme(cx);
 }
 
+/// Squares every corner of the kit's own widgets. `full` stays, for status dots.
+fn square_corners(radius: &mut gpui_base::RadiusTokens) {
+    let square = gpui::px(0.0);
+    radius.sm = square;
+    radius.md = square;
+    radius.lg = square;
+    radius.xl = square;
+}
+
 /// Maps the theme onto the tokens mods read through `cx.theme().colors`.
 pub fn apply_theme(cx: &mut App) {
     let t = crate::settings::theme();
@@ -1777,6 +1786,7 @@ pub fn apply_theme(cx: &mut App) {
                 gpui_base::ThemeAppearance::Light
             };
             theme.tokens.colors = colors;
+            square_corners(&mut theme.tokens.radius);
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }

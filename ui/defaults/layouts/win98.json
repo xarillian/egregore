@@ -37,7 +37,7 @@
                 "height": 25.714,
                 "position": "top"
               },
-              "background": "#000000",
+              "background": "background",
               "border": {
                 "width": 4.286,
                 "color": "#c0c0c0"

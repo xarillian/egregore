@@ -1247,7 +1247,7 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
+fn confirm_dialog_background_is_square_like_its_frame(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let mut p = props();
@@ -1255,7 +1255,44 @@ fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) 
     p["command"] = json!({"name": "space.close", "args": {"id": "s1"}});
     let tree = describe(cx, &staged, "mods/confirm", true, p, updates(), None).unwrap();
     let root = tree.lines().find(|l| l.contains(":id[Str(\"confirm\")]")).unwrap();
-    assert!(root.contains(".rounded[Number(8.0)]"), "the dialog background must follow the frame's corners: {root}");
+    assert!(!root.contains(".rounded"), "the dialog background must be square like its frame: {root}");
+}
+
+/// Whether a described element has a corner other than `rounded_full`, which status dots keep, or a shadow.
+fn is_rounded_or_shadowed(line: &str) -> bool {
+    line.replace(".rounded_full", "").contains(".rounded") || line.contains(".shadow")
+}
+
+#[gpui::test]
+fn shipped_mods_other_than_win98_describe_no_rounded_corner_and_no_shadow(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let entries = staged.entries();
+    let shown = entries.iter().filter(|entry| *entry != "mods/win98").map(|entry| (entry.as_str(), json!({}), None));
+    let parts = [
+        json!({"part":"top"}),
+        json!({"part":"spaces"}),
+        json!({"part":"agents"}),
+        json!({"part":"foot"}),
+        json!({"menu":"machines"}),
+        json!({"menu":"space","space":"s1"}),
+    ];
+    let sidebar = parts.into_iter().map(|part| ("mods/sheet-side", part, None));
+    let sections =
+        ["look", "machines", "alerts"].into_iter().map(|section| ("frame/settings", json!({"section":section}), None));
+    let pages = (1..=4).map(|page| ("frame/welcome", json!({}), Some(format!("this.page = {page};"))));
+    for (entry, patch, setup) in shown.chain(sidebar).chain(sections).chain(pages) {
+        // Setup
+        let mut p = props();
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+
+        // Execute
+        let tree = describe(cx, &staged, entry, true, p, updates(), setup.as_deref())
+            .unwrap_or_else(|e| panic!("{entry} {patch}: {e:#}"));
+
+        // Assert
+        assert_eq!(tree.lines().find(|line| is_rounded_or_shadowed(line)), None, "{entry} {patch}");
+    }
 }
 
 #[gpui::test]
