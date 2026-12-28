@@ -11,8 +11,8 @@ use egregore_factory_rules::BETTERLEAKS_MISSING;
 use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig, ReviewConfig,
-    SpecConfig, TrackerConfig, TrackerKind,
+    ClassifierBackendKind, ForgeConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
+    ReviewConfig, SpecConfig, TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
@@ -114,6 +114,7 @@ pub fn run_doctor(
                 format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
             ));
             findings.push(check_size_limit(&in_repository.review));
+            findings.extend(check_forge(&cfg.forge, &in_repository.forge));
             let backend = in_repository.classifier.backend;
             findings.push(check_triage_secrets(&cfg.triage.environment, backend, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
@@ -175,6 +176,18 @@ fn check_agent_environment(repo_path: &Path, home: &Path, role: &Role, declared:
     } else {
         DoctorFinding::warn(check, format!("{role} agents will not launch on this machine: {}", problems.join("; ")))
     }
+}
+
+/// Fails when `[defaults.forge]` gives the project a forge that review triage, which reads the manifest alone, would not
+/// use.
+fn check_forge(layered: &ForgeConfig, in_repository: &ForgeConfig) -> Option<DoctorFinding> {
+    (layered != in_repository).then(|| {
+        DoctorFinding::fail(
+            "forge",
+            "[defaults.forge] sets this project's forge, but review triage reads the manifest alone: set [forge] in \
+             .agents/egregore.toml",
+        )
+    })
 }
 
 /// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting
