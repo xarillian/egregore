@@ -14,6 +14,7 @@ mod divine;
 mod github_token;
 mod guarded_merge;
 mod isolated;
+mod learning;
 mod lint;
 mod listings;
 mod processes;

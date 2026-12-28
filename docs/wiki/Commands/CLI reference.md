@@ -12,7 +12,7 @@ tags: [egregore/commands]
 | `egregore status` | [[status]] |
 | `egregore graph` | [[graph]] |
 | `egregore config migrate`, `show`, `schema`, `explain` | [[config]] |
-| `egregore divine approval`, `ask`, `reply`, `post`, `list`, `show`, `search`, `tag`, `verdict`, `record`, `migrate`, `proposals` | [[divine]] |
+| `egregore divine approval`, `ask`, `reply`, `post`, `list`, `show`, `search`, `tag`, `verdict`, `record`, `migrate` | [[divine]] |
 | `egregore state` | [[state]] |
 | `egregore issue create`, `egregore issue resolve` | [[file and open]], [[resolve]] |
 | `egregore pr open`, `egregore pr merge-default` | [[file and open]] |
