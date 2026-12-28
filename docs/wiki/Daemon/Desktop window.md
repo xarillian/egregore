@@ -1,0 +1,53 @@
+---
+summary: egregore's own window, what bare `egregore` does with it, and how the daemon's lifetime follows it.
+tags: [egregore/daemon]
+---
+# Desktop window
+
+`egregore-ui` is egregore's desktop window, a fork of Herdr's desktop app in `ui/`. It shows the terminals that herdr-core runs, and has its own name, home (`~/.config/egregore-ui`), and socket, so it runs beside Herdr. Both windows read the same spaces and tabs from herdr-core.
+
+## What bare `egregore` does
+
+| Where it runs | What it does |
+|---|---|
+| A plain console, or a terminal in Herdr | Opens or raises the window, which runs the [[Daemon interface]] |
+| A terminal of the window | Runs the interface in that terminal |
+| A machine without `egregore-ui` | Runs the interface in a Herdr terminal, and prints how to install the window |
+| No desktop: an SSH session, or Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` | Runs the interface in a Herdr terminal |
+
+It looks for `egregore-ui` beside its own executable, then on `PATH`. The window's `interface.start` command puts the interface to the left of a running aeon's pane. Without one, the interface gets a tab in the space made for the directory `egregore` started in, or a new space. The pane closes when the interface ends.
+
+While a daemon runs in the window, bare `egregore` raises the window on that daemon's interface and exits 0. While one runs anywhere else, it starts nothing and exits non-zero.
+
+## Window link
+
+The window sets `EGREGORE_WINDOW` to the path of its socket in the terminals it starts on this machine. The daemon passes it on to the aeon, because `hc run` does not.
+
+- **Lifetime.** A looping daemon in a terminal of the window keeps a connection to that socket. When the connection ends, the daemon stops as `egregore daemon stop` asks it to, after the step in progress. Closing the window quits it on every platform, so closing, quitting, a crash, and `kill -9` all stop the daemon. Minimizing or hiding the window does not. Agents, the aeon included, keep their terminals.
+- **Images.** The window draws no Kitty images, so the interface paints its composition in cell backgrounds there.
+- **Commands.** `egregore-ui do` and `egregore-ui ls` in such a terminal go to the window that started it, unless `EGREGORE_UI_HOME` names another.
+
+A daemon in a terminal without `EGREGORE_WINDOW`, or in one that outlived its window, runs on its own.
+
+## Config of a space
+
+**Config** in a space's menu lists each setting in force for that space, the project's manifest above the machine config. **Config** in the machines menu lists the machine config alone, and `egregore-ui do app.config` opens either. Defaults are grey. Clicking a setting shows its description and a control that writes that one key, so comments and the other lines stay as they are. A refused value shows its reason and leaves the file alone. An edit from an editor shows in the open list.
+
+- The space's folder decides the project. A worktree's settings come from its main checkout ([[Project boundary]]).
+- A space on another machine has no config here, and its list says so.
+- The list is generated from the schemas in `crates/config`. An optional key without a default appears once the file sets it, as do the keys of an absent table such as `[aeon]`.
+
+A space made in a project's folder has the kind `egregore-project`, which mods read as `spaces()[n].kind`. It is stored in the space document that Herdr shares, as `egregore.kind`, and Herdr keeps it unread. Mods read the settings with `resolvedConfig(spaceId)`, which is read-only.
+
+The list is a GPUI view that layouts name `egregore:config`, as they name a mod. `ui/src/panels.rs` holds these names and looks them up before mods. Herdr reports that name as a missing mod.
+
+## Installing
+
+`cargo install --locked --path ui` installs the window from a checkout. From then on, `cargo xtask install` and [[update]] replace it together with `egregore`. `egregore-ui --version` prints the commit it was built from.
+
+## See also
+
+- [[Daemon interface]]
+- [[Herdr]]
+- [[run]]
+- [[Workspace and distribution]]

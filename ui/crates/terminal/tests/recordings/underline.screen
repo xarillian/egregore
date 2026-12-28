@@ -1,0 +1,71 @@
+134 64 0
+|[undeadleech@undeadlap underline]$ echo -e "\e[4mUNDERLINED\e[0m"
+|UNDERLINED
+  0-9 Named(Foreground) Named(Background) None 0008 -
+|[undeadleech@undeadlap underline]$ echo -e "\e[4:1mUNDERLINED\e[4:0m"
+|UNDERLINED
+  0-9 Named(Foreground) Named(Background) None 0008 -
+|[undeadleech@undeadlap underline]$ echo -e "\e[4:2mUNDERLINED\e[24m"
+|UNDERLINED
+  0-9 Named(Foreground) Named(Background) None 0800 -
+|[undeadleech@undeadlap underline]$ echo -e "\e[4:3;21mUNDERLINED\e[0m"
+|UNDERLINED
+  0-9 Named(Foreground) Named(Background) None 0800 -
+|[undeadleech@undeadlap underline]$ echo -e "\e[4;4:2mUNDERLINED\e[0m"
+|UNDERLINED
+  0-9 Named(Foreground) Named(Background) None 0800 -
+|[undeadleech@undeadlap underline]$ echo -e "\e[4:2;4:1mUNDERLINED\e[0m"
+|UNDERLINED
+  0-9 Named(Foreground) Named(Background) None 0008 -
+|[undeadleech@undeadlap underline]$
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

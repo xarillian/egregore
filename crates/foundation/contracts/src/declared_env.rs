@@ -1,4 +1,4 @@
-//! Declared harness environment configuration shared between `crates/foundation/config` and `crates/harness/core`.
+//! Declared harness environment configuration shared between `crates/config` and `crates/harness/core`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

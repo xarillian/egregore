@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/config",
     "crates/divining/*",
     "crates/egregore",
     "crates/factory/*",
@@ -12,6 +13,7 @@ members = [
     "oneironautics",
     "xtask",
 ]
+exclude = ["ui"]
 
 [workspace.package]
 # Egregore is not versioned: this stays at 0.1.0 and nobody bumps it. The commit tells builds apart.
@@ -21,7 +23,8 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 egregore-betterleaks = { path = "crates/foundation/betterleaks" }
-egregore-config = { path = "crates/foundation/config" }
+egregore-build-commit = { path = "crates/foundation/build-commit" }
+egregore-config = { path = "crates/config" }
 egregore-contracts = { path = "crates/foundation/contracts" }
 egregore-contracts-gen = { path = "crates/foundation/contracts-gen" }
 egregore-divining-bridge = { path = "crates/divining/bridge" }
@@ -57,6 +60,7 @@ capnpc = "0.28"
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["io"] }
 jiff = "1"
+notify = "7"
 proptest = "1"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 ring = "0.17"

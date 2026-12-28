@@ -1,0 +1,34 @@
+106 30 0
+|[kchibisov@NightLord alacritty]$ printf "\e[31;1;4;9mTEST asd\n"
+|TEST asd
+  0-7 Named(Red) Named(Background) None 020a -
+|[kchibisov@NightLord alacritty]$ echo -e "\033[100;@"
+  0-52 Named(Red) Named(Background) None 020a -
+|
+|[kchibisov@NightLord alacritty]$
+  0-32 Named(Red) Named(Background) None 020a -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

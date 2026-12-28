@@ -22,6 +22,7 @@ pub mod spec_review;
 pub mod swarm;
 pub mod time;
 pub mod usage_limit;
+pub mod window;
 pub mod wire;
 pub mod xdg;
 

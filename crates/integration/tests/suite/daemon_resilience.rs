@@ -274,7 +274,7 @@ impl HarnessLauncher for FaultyLauncher {
 
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         if self.fail_tab_naming {
-            return Err(Error::Config("invalid `herdr-app ls` output".to_owned()));
+            return Err(Error::Config("invalid `egregore-ui ls` output".to_owned()));
         }
         Ok(Vec::new())
     }
@@ -1069,7 +1069,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
 
     let once_msgs = once_log.messages();
     assert!(
-        once_msgs.contains(&"name Herdr tabs  fault: Configuration error: invalid `herdr-app ls` output".to_owned()),
+        once_msgs.contains(&"name Herdr tabs  fault: Configuration error: invalid `egregore-ui ls` output".to_owned()),
         "{once_msgs:?}"
     );
     assert!(once_msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{once_msgs:?}");

@@ -1,0 +1,117 @@
+[workspace]
+members = ["crates/herdr-shell", "crates/terminal"]
+exclude = ["crates/herdr-shell/rquickjs-compat"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package]
+name = "egregore-ui"
+version = "0.1.21"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["render-to-image"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+herdr-shell = { path = "crates/herdr-shell" }
+gpui-base = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp"] }
+png = "0.17"
+ttf-parser = "0.25"
+smallvec = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-bidi = "0.3.18"
+fancy-regex = "0.19"
+regex = "1"
+notify = "7"
+sha2 = "0.10"
+terminal = { path = "crates/terminal" }
+egregore-config = { path = "../crates/config" }
+
+[[test]]
+name = "shot_pixels"
+path = "tests/shot_pixels.rs"
+harness = false
+
+[dev-dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+herdr-shell = { path = "crates/herdr-shell", features = ["render-test-support"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["test-support"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_linux = { package = "gpui-pre-linux", version = "=0.3.14", features = ["render-to-image"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.14", features = ["render-to-image"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString"] }
+
+[target.'cfg(windows)'.dependencies]
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.14", features = ["render-to-image"] }
+uds_windows = "1.2"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console", "Win32_System_Com", "Win32_Media_Multimedia"] }
+
+[build-dependencies]
+egregore-build-commit = "0.1.0"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+# Herdr patches these toolkits, and lists each patch in `vendor/PATCHES.md` at this commit.
+# Move every `herdr-app` commit in `ui/` together, or Cargo builds two copies of GPUI.
+# herdr-shell's LLRT modules must share its quickjs-jit VM.
+[patch.crates-io]
+# Patched in because cargo-mutants copies `ui/` and corrects the paths of patches, but not of build dependencies.
+egregore-build-commit = { path = "../crates/foundation/build-commit" }
+# HERDR: production frame capture without test-support dependencies.
+gpui-pre = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+gpui-pre-wgpu = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+gpui-pre-apple = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+rquickjs = { path = "crates/herdr-shell/rquickjs-compat" }
+# HERDR: an idle window stops waking every vsync.
+gpui-pre-macos = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+# HERDR: snapping a maximized window to a half kept its old size.
+gpui-pre-linux = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+# HERDR: XIM's Latin-1/COMPOUND_TEXT must decode without panicking.
+zed-xim = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+xim-ctext = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+# HERDR: Windows completes dead keys through native text input.
+gpui-pre-windows = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+
+# HERDR: the JIT copied all its call feedback on every refresh scan and
+# threw it away, ~40% of the main thread with a mod of many small
+# object-returning functions (longbridge/quickjs-jit#38).
+[patch."https://github.com/longbridge/quickjs-jit"]
+quickjs-jit-runtime = { git = "https://github.com/herdrdev/herdr-app", rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1" }
+
+# With --target (CI builds Intel Macs on Apple Silicon), stripping a macOS
+# proc-macro loses what rustc loads from it: "can't find crate". Build-time
+# code only; the app itself is still stripped.
+[profile.release.build-override]
+strip = "none"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Workspace members are excluded from `"*"`; keep the mod runtime optimized in dev/sandbox builds.
+[profile.dev.package.herdr-shell]
+opt-level = 2

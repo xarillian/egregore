@@ -26,7 +26,7 @@ fn classify_package(workspace_root: &Path, manifest_path: &Path) -> Subsystem {
     let parts: Vec<&str> = rel.components().filter_map(|c| c.as_os_str().to_str()).collect();
     match parts.as_slice() {
         ["crates", "foundation", "style", ..] => Subsystem::FoundationStyle,
-        ["crates", "foundation", ..] => Subsystem::Foundation,
+        ["crates", "config" | "foundation", ..] => Subsystem::Foundation,
         ["crates", "harness", ..] => Subsystem::Harness,
         ["crates", "swarm", ..] => Subsystem::Swarm,
         ["crates", "divining", ..] => Subsystem::Divining,
@@ -221,7 +221,7 @@ mod tests {
         // Setup
         let json = metadata(
             &[
-                pkg("egregore-config", "crates/foundation/config/Cargo.toml", ""),
+                pkg("egregore-config", "crates/config/Cargo.toml", ""),
                 pkg("egregore-test-support", "crates/foundation/test-support/Cargo.toml", ""),
                 pkg("egregore", "crates/egregore/Cargo.toml", &dep("xtask")),
                 pkg(
@@ -254,7 +254,7 @@ mod tests {
         let json = metadata(
             &[
                 pkg("stray", "crates/stray/Cargo.toml", ""),
-                pkg("egregore-config", "foundation/config/Cargo.toml", ""),
+                pkg("egregore-ipc", "foundation/ipc/Cargo.toml", ""),
                 pkg("egregore", "crates/egregore/Cargo.toml", ""),
                 pkg("egregore-integration", "crates/integration/Cargo.toml", ""),
             ]
@@ -269,7 +269,7 @@ mod tests {
             violations,
             [
                 "stray: /repo/crates/stray/Cargo.toml is outside every subsystem directory",
-                "egregore-config: /repo/foundation/config/Cargo.toml is outside every subsystem directory",
+                "egregore-ipc: /repo/foundation/ipc/Cargo.toml is outside every subsystem directory",
             ]
         );
     }

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import pathlib
@@ -36,9 +37,9 @@ class ScoreMutantsTests(unittest.TestCase):
 
     def test_plan_pr_skips_zero_runs_normal_uncapped_and_samples_huge_diffs(self) -> None:
         # Setup / Execute
-        zero = sm.plan_pr_run(self.policy, 0)
-        normal = sm.plan_pr_run(self.policy, 120)
-        huge = sm.plan_pr_run(self.policy, 1200)
+        zero = sm.plan_pr_run(self.policy, "egregore", 0)
+        normal = sm.plan_pr_run(self.policy, "egregore", 120)
+        huge = sm.plan_pr_run(self.policy, "egregore", 1200)
 
         # Assert
         self.assertFalse(zero["run"])
@@ -49,6 +50,16 @@ class ScoreMutantsTests(unittest.TestCase):
         self.assertTrue(huge["run"])
         self.assertEqual(huge["shard_arg"], "0/3")
         self.assertIn("sampling shard 0/3", str(huge["capped_warning"]))
+
+    def test_plan_pr_samples_a_diff_by_the_budget_of_its_workspace(self) -> None:
+        # Setup
+        policy = dataclasses.replace(self.policy, pr_max_mutants={"egregore": 500, "ui": 150})
+
+        # Execute
+        shards = [sm.plan_pr_run(policy, workspace, 400)["shard_arg"] for workspace in ("egregore", "ui")]
+
+        # Assert
+        self.assertEqual(shards, ["", "0/3"])
 
     def test_packages_for_subsystem_excludes_non_production_crates(self) -> None:
         # Setup
@@ -146,7 +157,7 @@ class ScoreMutantsTests(unittest.TestCase):
         # Setup
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            for subsystem in list(self.policy.subsystems)[:-1]:
+            for subsystem in self.policy.subsystems.keys() - {"egregore"}:
                 write_results(root, f"mutants-subsystem-{subsystem}", [("egregore-contracts", "CaughtMutant")])
 
             # Execute
@@ -174,6 +185,59 @@ class ScoreMutantsTests(unittest.TestCase):
             self.assertFalse(result.passed)
             self.assertEqual(len(result.failures), 1)
             self.assertIn("egregore-factory-forge", result.failures[0])
+
+    def test_weekly_counts_a_sharded_subsystem_only_when_every_shard_reports(self) -> None:
+        for reported, passed in [((0, 1), True), ((0,), False)]:
+            with self.subTest(reported=reported), tempfile.TemporaryDirectory() as tmp:
+                # Setup
+                root = pathlib.Path(tmp)
+                for subsystem in self.policy.subsystems.keys() - {"ui"}:
+                    write_results(root, f"mutants-subsystem-{subsystem}", [("egregore-contracts", "CaughtMutant")])
+                for shard in reported:
+                    write_results(root, f"mutants-subsystem-Ui-shard-{shard}-of-2", [("terminal", "CaughtMutant")])
+
+                # Execute
+                result = sm.score_weekly(self.policy, root)
+
+                # Assert
+                self.assertEqual(result.passed, passed, result.failures)
+                self.assertEqual("Missing outcomes from subsystem jobs: ui" in result.summary_markdown, not passed)
+
+    def test_weekly_holds_a_package_to_its_recorded_score_and_asks_to_raise_it(self) -> None:
+        # Setup
+        policy = dataclasses.replace(self.policy, subsystems={}, recorded={"terminal": 40.0})
+        cases = [
+            (3, False, "`terminal` scored 30.00% (floor 40%)"),
+            (4, True, "| 40.00% | PASS |"),
+            (6, True, "Raise its [recorded] line to 60."),
+            (9, True, "Remove its [recorded] line"),
+        ]
+        for caught, passed, message in cases:
+            with self.subTest(caught=caught), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                outcomes = [("terminal", "CaughtMutant")] * caught + [("terminal", "MissedMutant")] * (10 - caught)
+                write_results(root, "mutants.out", outcomes)
+
+                # Execute
+                result = sm.score_weekly(policy, root)
+
+                # Assert
+                self.assertEqual(result.passed, passed)
+                self.assertIn(message, result.summary_markdown)
+
+    def test_pr_holds_changed_lines_to_the_floor_whatever_the_recorded_score(self) -> None:
+        # Setup
+        policy = dataclasses.replace(self.policy, recorded={"terminal": 40.0})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            outcomes = [("terminal", "CaughtMutant")] * 6 + [("terminal", "MissedMutant")] * 4
+            write_results(root, "mutants.out", outcomes)
+
+            # Execute
+            result = sm.score_pr(policy, root)
+
+            # Assert
+            self.assertFalse(result.passed)
 
 
 if __name__ == "__main__":

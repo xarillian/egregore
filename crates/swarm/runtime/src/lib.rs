@@ -23,8 +23,6 @@ pub mod worktree;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use egregore_contracts::error::{Error, Result};
 
@@ -61,66 +59,4 @@ pub(crate) fn read_json(path: &Path) -> Result<serde_json::Value> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Object(serde_json::Map::new())),
         Err(err) => Err(err.into()),
     }
-}
-
-/// A file's new text, written beside the file and waiting to replace it in one rename.
-#[must_use]
-#[derive(Debug)]
-pub struct StagedFile {
-    staged: PathBuf,
-    target: PathBuf,
-}
-
-impl StagedFile {
-    fn new(target: &Path, text: &str) -> Result<Self> {
-        if let Some(dir) = target.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        static STAGED: AtomicU64 = AtomicU64::new(0);
-        let staged =
-            target.with_extension(format!("egregore-tmp-{}-{}", process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
-        let file = Self { staged, target: target.to_path_buf() };
-        fs::write(&file.staged, text)?;
-        if let Ok(replaced) = fs::metadata(target) {
-            fs::set_permissions(&file.staged, replaced.permissions())?;
-        }
-        Ok(file)
-    }
-
-    /// Renames the staged copy over the file.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Io`] when the rename fails, which leaves the file as it was.
-    pub fn replace(self) -> Result<()> {
-        fs::rename(&self.staged, &self.target)?;
-        Ok(())
-    }
-}
-
-impl Drop for StagedFile {
-    fn drop(&mut self) {
-        if self.staged.exists() {
-            drop(fs::remove_file(&self.staged));
-        }
-    }
-}
-
-/// Writes `text` beside the file at `path`, preserving symlinks when replacing it.
-///
-/// # Errors
-///
-/// Returns [`Error::Io`] when the directory cannot be created or the staged copy cannot be written.
-pub fn stage_through_links(path: &Path, text: &str) -> Result<StagedFile> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    StagedFile::new(&target, text)
-}
-
-/// Replaces the file at `path` with `text` in one rename, keeping its permissions and symlinks.
-///
-/// # Errors
-///
-/// Returns [`Error::Io`] when the directory cannot be created or the file cannot be written or renamed.
-pub fn write_through_links(path: &Path, text: &str) -> Result<()> {
-    stage_through_links(path, text)?.replace()
 }

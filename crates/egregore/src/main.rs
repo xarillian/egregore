@@ -25,6 +25,7 @@ mod operator_bridge;
 mod persistent_runner;
 mod projects;
 mod rpc;
+mod window;
 mod wiring;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
@@ -41,7 +42,7 @@ pub(crate) enum OutputFormat {
     name = "egregore",
     version = VERSION,
     about = "Egregore is a software factory for agent-driven development",
-    long_about = "Egregore is a software factory for agent-driven development. Runs the paused daemon's interface in this terminal, and starts the aeon beside it, when run with no subcommand."
+    long_about = "Egregore is a software factory for agent-driven development. Opens egregore's window with the paused daemon's interface and the aeon beside it, when run with no subcommand. In a terminal of that window, or without a desktop, runs the interface in this terminal."
 )]
 struct Cli {
     /// Path to the daemon config TOML (defaults to ~/.config/egregore/config.toml).
@@ -118,7 +119,7 @@ enum Commands {
     Tally(commands::tally::TallyArgs),
     /// Generate a digest brief of recent factory activity.
     Brief(commands::brief::BriefArgs),
-    /// Install the head of `main` over the running binary, and over an `oneironautics` installed beside it.
+    /// Install the head of `main` over the running binary, and over an `oneironautics` or `egregore-ui` installed beside it.
     Update,
     /// List the hooks agents run (list).
     Hook {

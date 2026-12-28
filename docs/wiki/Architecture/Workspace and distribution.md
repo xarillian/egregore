@@ -8,11 +8,11 @@ The `egregore` repository is the primary home for shared agentic tooling, skills
 
 ## Workspace layout
 
-The Cargo workspace contains 32 crates, and eight subsystems hold 31 of them. Seven subsystems live under `crates/`. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
+The Cargo workspace contains 33 crates, and eight subsystems hold 32 of them. Seven subsystems live under `crates/`. `crates/config` belongs to the foundation subsystem and sits beside it, because the desktop window in `ui/` depends on it too. `oneironautics` sits at the top level because it is a product of its own, which machine dotfiles use without the factory:
 
 | Subsystem | Crates | Responsibility |
 |---|---|---|
-| `crates/foundation/` (8) | `betterleaks`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
+| `crates/foundation/` (8), `crates/config/` (1) | `betterleaks`, `build-commit`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across subsystems: secret scanner wrapper, the commit that `--version` prints, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
 | `crates/harness/` (3) | `core`, `adapters`, `env` | Stateless leaf tier for Claude Code, Antigravity, and pi: generic event types, launch builders, hook replies, transcript parsers, environment assembly, guardrails, secret guard, output filter, and usage-limit parsing. |
 | `crates/divining/` (5) | `domain`, `rank`, `store`, `server`, `bridge` | Message board, ranked feed, specs, attention log, `thread_search` FTS5 index, Cap'n Proto RPC server, and the Herdr bridge. Owns the `divining` tables in `egregore.db`. See [[divining]]. |
 | `oneironautics/` (1) | `oneironautics` | Standalone memory log backed by `~/.local/state/oneironautics/memory.db`, with transcript ingestion, read-only `oneironautics query` (`websearch()`), and notes from dreams. See [[oneironautics]]. |
@@ -28,6 +28,18 @@ Two crates sit outside the subsystems. `xtask/` holds the development commands. 
 `cargo xtask` is the one place for commands that work on this repository. The `egregore` binary holds only the commands that people running the factory use. `.cargo/config.toml` defines the alias, and `cargo xtask help` lists every command.
 
 `cargo xtask check` runs `fmt`, `clippy`, `doc`, `crate-boundaries`, `test`, and `scorer`. It continues past a failed check and ends with the names of the checks that failed. `test` runs under `cargo nextest`, which runs tests from different programs at the same time, and `cargo xtask setup` names the install command when it is missing. The project's `verify_cmd` is `["cargo", "xtask", "check"]`, so the `stop` hook and CI run the same list. `cargo xtask <name>` runs one check alone. `cargo xtask` without a command prints the help and exits with failure.
+
+The commands for the window in `ui/` are under `cargo xtask ui`, which lists them when it runs without a subcommand:
+
+| Command | What it does |
+|---|---|
+| `cargo xtask ui check` | Checks the format of the window's code, then runs its tests |
+| `cargo xtask ui mods` | Runs the Bun tests of the bundled mods, and checks that the command reference is current |
+| `cargo xtask ui docs` | Regenerates `ui/docs/commands.md` |
+| `cargo xtask ui api` | Regenerates the mod API declarations in `ui/api/`. `--bless` also accepts a change that breaks existing mods |
+| `cargo xtask ui notices` | Regenerates `ui/THIRD-PARTY-NOTICES` |
+
+`check` leaves the window out, because its first build takes minutes and the `stop` hook runs `check` in every session. The `Window` job of the `CI` workflow runs `ui check` and `ui mods` on Linux and macOS, and a failure blocks the merge. It skips the tests when `ui/`, `crates/config`, `crates/foundation`, and `xtask` have not changed.
 
 ## Fuzz targets
 
@@ -45,14 +57,14 @@ A run saves an input that fails under `fuzz/artifacts/<target>/`. When you fix w
 
 The workspace enforces a strict subsystem dependency DAG in `xtask/src/crate_boundaries.rs`, run by `cargo xtask crate-boundaries`, `.githooks/pre-commit`, and CI:
 
-- `crates/foundation/*` depends only on `crates/foundation/*`. `crates/foundation/style` is restricted to `crates/interface/`, `crates/egregore/`, and `crates/integration/`.
+- `crates/foundation/*` and `crates/config` depend only on each other. Every rule below that allows `crates/foundation/*` allows `crates/config`. `crates/foundation/style` is restricted to `crates/interface/`, `crates/egregore/`, and `crates/integration/`.
 - `crates/harness/*` depends only on `crates/foundation/*`.
 - `oneironautics/` and `crates/swarm/` depend only on `crates/foundation/*` and `crates/harness/*`.
 - `crates/divining/`, `crates/factory/`, and `crates/interface/` depend only on `crates/foundation/*` (never `crates/harness/*`).
 - No stateful subsystem imports another stateful subsystem's implementation crate. Cross-subsystem calls go through Cap'n Proto object capabilities; see [[Capabilities and IPC]].
 - Among `crates/swarm/*`, only `egregore-swarm-store` may depend on `rusqlite`.
 - `xtask` depends on no workspace package, and no workspace package depends on `xtask`. `cargo xtask setup` therefore compiles on a machine that lacks `capnp`.
-- Every crate belongs to a subsystem or is `xtask`. The check rejects a crate in any other directory, such as `crates/stray` or a top-level `foundation/config`.
+- Every crate belongs to a subsystem or is `xtask`. The check rejects a crate in any other directory, such as `crates/stray` or a top-level `foundation/ipc`.
 - `crates/foundation/contracts-gen` omits `[lints] workspace = true` so `capnpc`-generated `#[allow(...)]` output does not weaken root lints, and is excluded from `cargo mutants`.
 - Every other library crate root, `crates/egregore/src/main.rs`, and `xtask/src/main.rs` opens with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 
@@ -71,7 +83,7 @@ cargo xtask crate-boundaries
 - `.github/workflows/egregore-binary.yml` builds Egregore on each push to `main` and saves the binary in the Actions cache under its commit. Review triage in this repository runs that binary, and compiles Egregore when the cache has none for the commit. Other repositories cannot read this cache, so their review triage always compiles.
 - On GitLab, `egregore sync` reconciles labels only.
 - The integration tests of `crates/egregore` and of `crates/integration` each build as one program, `tests/suite/main.rs`, with a module for each test file. An edit to a low-level crate therefore links two test programs instead of 75. Run one file's tests with a name filter, such as `cargo test --package egregore-integration --test suite strata::`.
-- Mutation testing enforces per-package floors declared in `.cargo/mutants-policy.toml` (Tier 1 at 95%, Tier 2 at 90%, and Tier 3 at 80%) with crate-local tests (`test_workspace = false`). Pull requests run `cargo xtask mutants`, which mutates only the diff, in a single `Mutation testing / Diff` job through `.github/workflows/mutants-pr.yml` and fail when 10 or more viable mutants fall below their floor. The same command checks a branch locally against `origin/main`. Weekly runs group the workspace into nine jobs (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, `Xtask`, and `Egregore`) through `.github/workflows/mutants.yml`. The `[subsystems]` table in the policy file maps each job to its directories, and `Egregore` covers `crates/egregore` and `crates/integration`. Each job runs `cargo xtask mutants-subsystem`, and the `Score` job scores every tracked package with `cargo xtask mutants-score`.
+- Mutation testing enforces per-package floors declared in `.cargo/mutants-policy.toml` (Tier 1 at 95%, Tier 2 at 90%, and Tier 3 at 80%) with crate-local tests (`test_workspace = false`). Pull requests run `cargo xtask mutants`, which mutates only the diff, through `.github/workflows/mutants-pr.yml`. The `CI` workflow calls it, so a failing score blocks the merge. They fail when 10 or more viable mutants fall below their floor. The same command checks a branch locally against `origin/main`. `ui/` is a second Cargo workspace, so its mutants run in a job of their own (`--workspace ui`), under the settings in `ui/.cargo/mutants.toml`. Weekly runs group the workspace into nine jobs (`Foundation`, `Harness`, `Divining`, `Oneironautics`, `Swarm`, `Factory`, `Interface`, `Xtask`, and `Egregore`) through `.github/workflows/mutants.yml`. The `[subsystems]` table in the policy file maps each job to its directories, and `Egregore` covers `crates/egregore` and `crates/integration`. Each job runs `cargo xtask mutants-subsystem`, and the `Score` job scores every tracked package with `cargo xtask mutants-score`. The `ui` subsystem is too large for one job, so it runs in shards, and it counts as missing unless every shard reports. A package of `ui/` that scores below its floor has its best weekly score in the `[recorded]` table. A lower score fails the weekly run, and a better one replaces the recorded one.
 - Outside GitHub Actions, mutation runs share the systemd user slice `egregore-mutants.slice`, which may use a quarter of the machine's memory, no swap, and half of its CPUs. A second run waits until the first one ends. When the slice reaches its memory limit, the kernel kills the largest process in it, so a mutant that allocates without end fails its tests and counts as caught. The copies that cargo-mutants builds go to `/var/tmp`, because `/tmp` is often held in memory. Without a systemd user session, as in the [[Servitor sandbox]] or on macOS, the command fails before any mutant runs.
 - `.cargo/config.toml` aliases `cargo mutants` to a command that prints the capped commands and fails. The alias applies in the checkout and in every worktree below it.
 

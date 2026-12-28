@@ -68,7 +68,7 @@ How Egregore reads and writes GitHub, GitLab, and Linear.
 
 Terms used across the notes.
 
-- [[Herdr]]: What Herdr, herdr-core, herdr-app, and `hc` are, how Egregore uses them, and where their documentation lives.
+- [[Herdr]]: What Herdr, herdr-core, the windows, and `hc` are, how Egregore uses them, and where their documentation lives.
 - [[Harnesses]]: The agent programs Egregore starts, what a harness config holds, and where each program's documentation lives.
 - [[External systems]]: Every outside system Egregore talks to, what it is used for, and where to find its documentation.
 - [[Glossary]]: Definitions of the terms this specification uses, each linked to the note that explains it.
@@ -114,7 +114,7 @@ One note per `egregore` command.
 - [[resolve]]: The command (`egregore issue resolve`) an implementing agent runs to close an issue it found already solved.
 - [[divine]]: How servitors ask for approvals and answers, the aeon posts decisions, and the operator reads and rules on the board (`egregore divine`).
 - [[state]]: How `egregore state` answers questions about agents, pull requests, waits, faults, and changes with one SQL statement.
-- [[update]]: Rebuilds the installed egregore binary, and an oneironautics beside it, from the newest `origin/main` commit.
+- [[update]]: Rebuilds the installed egregore binary, and an oneironautics or egregore-ui beside it, from the newest `origin/main` commit.
 - [[token]]: Prints a GitHub App installation token for the agent identity, or answers git as a credential helper.
 
 ### Daemon
@@ -124,6 +124,7 @@ The `egregore daemon run` loop, its slots, and its logs.
 - [[Daemon pass]]: What one pass reads and how effects apply once.
 - [[Daemon reconcilers]]: The reconcilers a pass runs in order, and what each decides.
 - [[Daemon log and console]]: What `daemon.log` records, how each line reads, and which lines are about the daemon itself.
+- [[Desktop window]]: egregore's own window, what bare `egregore` does with it, and how the daemon's lifetime follows it.
 - [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.
 - [[Fingerprints]]: The fingerprint that ties an issue's agents, worktree, and pull request together, and how the daemon routes work by it.
 - [[Usage optimization]]: Circuit breakers in daemon RAM, schedule windows, role pools, dispatch gating, stall windows, and the shared build cache.

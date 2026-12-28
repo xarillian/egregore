@@ -1,0 +1,74 @@
+name: Window
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  changes:
+    name: Find changes to the window
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      window: ${{ steps.diff.outputs.window }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      # A pull request checks out its merge commit, whose first parent is the base branch.
+      - name: Compare with the base
+        id: diff
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- \
+            ui crates/config crates/foundation xtask rust-toolchain.toml .github/workflows/ui.yml; then
+            echo "window=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "window=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    name: Test on ${{ matrix.runner }}
+    needs: changes
+    if: needs.changes.outputs.window == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            ui
+
+      - name: Install the Linux packages
+        if: runner.os == 'Linux'
+        run: ui/scripts/ci-apt
+
+      - name: Install Cap'n Proto
+        if: runner.os == 'macOS'
+        run: brew install capnp
+
+      - name: Check the format and run the tests
+        run: cargo xtask ui check
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Test the bundled mods
+        run: cargo xtask ui mods

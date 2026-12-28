@@ -1,0 +1,7 @@
+# The mutation tests retry a failing test, so one that fails under load does not count as a caught mutant.
+[profile.mutants]
+fail-fast = true
+flaky-result = "pass"
+retries = { backoff = "exponential", count = 2, delay = "1s", jitter = true }
+# `notices` checks the hash of `Cargo.toml`, where cargo-mutants makes the path dependencies absolute.
+default-filter = "not binary(notices)"

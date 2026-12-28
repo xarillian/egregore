@@ -11,10 +11,11 @@ use std::process::{Command, ExitCode, ExitStatus};
 
 use egregore_factory_rules::error::{Error, Result};
 
-const REPOSITORY: &str = "https://github.com/xarillian/egregore";
+pub(crate) const REPOSITORY: &str = "https://github.com/xarillian/egregore";
 const MAIN: &str = "refs/heads/main";
 const EGREGORE: &str = "egregore";
-const ONEIRONAUTICS: &str = "oneironautics";
+/// The binaries `update` replaces only where they are installed beside `egregore`.
+const COMPANIONS: [&str; 2] = ["oneironautics", "egregore-ui"];
 
 /// Names the commit this binary was built from, or `unknown` when its source was not a git checkout.
 const BUILD_COMMIT: &str = env!("EGREGORE_COMMIT");
@@ -80,13 +81,13 @@ fn outdated_packages(out: &mut impl io::Write, binary: &Path, head: &str) -> Res
     Ok(outdated)
 }
 
-/// Returns `egregore`, and `oneironautics` when its binary is beside `binary`.
+/// Returns `egregore`, and each of [`COMPANIONS`] whose binary is beside `binary`.
 fn installed_packages(binary: &Path) -> Vec<Package> {
     let mut packages = vec![Package { name: EGREGORE, commit: Some(BUILD_COMMIT.to_owned()) }];
-    let oneironautics = binary.with_file_name(ONEIRONAUTICS);
-    if oneironautics.is_file() {
-        packages.push(Package { name: ONEIRONAUTICS, commit: installed_commit(&oneironautics) });
-    }
+    packages.extend(COMPANIONS.into_iter().filter_map(|name| {
+        let companion = binary.with_file_name(name);
+        companion.is_file().then(|| Package { name, commit: installed_commit(&companion) })
+    }));
     packages
 }
 
@@ -106,7 +107,7 @@ fn version_commit(version: &str) -> Option<&str> {
     version.trim().strip_suffix(')')?.rsplit_once(" (").map(|(_, commit)| commit)
 }
 
-fn install_root(binary: &Path) -> Result<&Path> {
+pub(crate) fn install_root(binary: &Path) -> Result<&Path> {
     binary.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "bin")).and_then(Path::parent).ok_or_else(
         || {
             Error::Validation(format!(

@@ -3,7 +3,6 @@ name = "egregore"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-build = "../../build_commit.rs"
 
 [dependencies]
 capnp = { workspace = true }
@@ -36,6 +35,9 @@ oneironautics = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+
+[build-dependencies]
+egregore-build-commit = { workspace = true }
 
 [dev-dependencies]
 egregore-test-support = { workspace = true }
