@@ -1,0 +1,260 @@
+//! A daemon that answers `swarm.sock` and `divining.sock` with what a test sets. It writes the Cap'n Proto answers
+//! itself, because `ui/` may not depend on the crates that serve the real ones.
+use capnp::capability::Rc;
+use egregore_client::{DaemonPollingState, divining_capnp as dc, rpc_set_polling_state, swarm_capnp as sc};
+use egregore_contracts::xdg::runtime_socket_path;
+use egregore_ipc::{
+    rpc::{connect_uds, spawn_uds_server},
+    uds::PrivateUnixListener,
+};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::{sync::oneshot, task::LocalSet};
+
+#[derive(Clone)]
+pub(crate) struct FakeThread {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) replies: Vec<String>,
+    /// The note of the verdict on its spec draft, which also resolves the thread.
+    pub(crate) answer: Option<String>,
+}
+
+impl FakeThread {
+    pub(crate) fn new(id: &str, title: &str) -> Self {
+        Self { id: id.into(), title: title.into(), replies: Vec::new(), answer: None }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Answers {
+    pub(crate) polling: DaemonPollingState,
+    pub(crate) threads: Vec<FakeThread>,
+    pub(crate) score: f64,
+    /// Each read of the board so far, such as `ranked_feed` or `get_thread thr-1`.
+    pub(crate) asked: Vec<String>,
+}
+
+/// Serves both sockets on a thread of its own while started.
+#[derive(Default)]
+pub(crate) struct FakeDaemon {
+    answers: Arc<Mutex<Answers>>,
+    serving: Option<(oneshot::Sender<()>, std::thread::JoinHandle<()>)>,
+}
+
+impl FakeDaemon {
+    pub(crate) fn answers(&self) -> MutexGuard<'_, Answers> {
+        self.answers.lock().unwrap()
+    }
+
+    pub(crate) fn start(&mut self) {
+        let (stop, stopped) = oneshot::channel();
+        let (listening, listens) = std::sync::mpsc::channel();
+        let server = Server(self.answers.clone());
+        let thread = std::thread::spawn(move || {
+            block_on(async {
+                let swarm = server.clone();
+                let _swarm = spawn_uds_server(listener("swarm"), move |_| {
+                    capnp_rpc::new_client::<sc::swarm_service::Client, _>(swarm.clone()).client
+                });
+                let _divining = spawn_uds_server(listener("divining"), move |_| {
+                    capnp_rpc::new_client::<dc::divining_service::Client, _>(server.clone()).client
+                });
+                listening.send(()).unwrap();
+                // A test that ends without `stop` drops the sender, which also ends the serving.
+                stopped.await.ok();
+            });
+        });
+        listens.recv().unwrap();
+        self.serving = Some((stop, thread));
+    }
+
+    /// Stops serving, which removes the sockets and closes every connection.
+    pub(crate) fn stop(&mut self) {
+        let (stop, thread) = self.serving.take().unwrap();
+        stop.send(()).unwrap();
+        thread.join().unwrap();
+    }
+}
+
+/// Pauses or resumes the daemon through its socket, as another client would.
+pub(crate) fn set_polling_state(state: DaemonPollingState) {
+    block_on(async {
+        let path = runtime_socket_path("swarm").unwrap();
+        let (client, _task) = connect_uds::<sc::swarm_service::Client>(&path).await.unwrap();
+        rpc_set_polling_state(&client, state, 0).await.unwrap();
+    });
+}
+
+/// Runs `future` on a current-thread runtime, and drops every task it spawned.
+fn block_on(future: impl Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    LocalSet::new().block_on(&runtime, future);
+}
+
+fn listener(service: &str) -> PrivateUnixListener {
+    PrivateUnixListener::bind(&runtime_socket_path(service).unwrap()).unwrap()
+}
+
+#[derive(Clone)]
+struct Server(Arc<Mutex<Answers>>);
+
+impl Server {
+    fn client<C: capnp::capability::FromServer<Self>>(&self) -> C {
+        capnp_rpc::new_client(self.clone())
+    }
+
+    fn open_threads(&self) -> Vec<FakeThread> {
+        self.0.lock().unwrap().threads.iter().filter(|thread| thread.answer.is_none()).cloned().collect()
+    }
+}
+
+impl sc::swarm_service::Server for Server {
+    async fn daemon_control(
+        self: Rc<Self>,
+        _params: sc::swarm_service::DaemonControlParams,
+        mut results: sc::swarm_service::DaemonControlResults,
+    ) -> capnp::Result<()> {
+        results.get().set_control(self.client());
+        Ok(())
+    }
+}
+
+impl sc::daemon_control::Server for Server {
+    async fn polling_state(
+        self: Rc<Self>,
+        _params: sc::daemon_control::PollingStateParams,
+        mut results: sc::daemon_control::PollingStateResults,
+    ) -> capnp::Result<()> {
+        results.get().set_state(match self.0.lock().unwrap().polling {
+            DaemonPollingState::Polling => sc::PollingState::Polling,
+            DaemonPollingState::Paused => sc::PollingState::Paused,
+        });
+        Ok(())
+    }
+
+    async fn set_polling_state(
+        self: Rc<Self>,
+        params: sc::daemon_control::SetPollingStateParams,
+        _results: sc::daemon_control::SetPollingStateResults,
+    ) -> capnp::Result<()> {
+        self.0.lock().unwrap().polling = match params.get()?.get_state()? {
+            sc::PollingState::Polling => DaemonPollingState::Polling,
+            sc::PollingState::Paused => DaemonPollingState::Paused,
+        };
+        Ok(())
+    }
+}
+
+impl dc::divining_service::Server for Server {
+    async fn board_reader(
+        self: Rc<Self>,
+        _params: dc::divining_service::BoardReaderParams,
+        mut results: dc::divining_service::BoardReaderResults,
+    ) -> capnp::Result<()> {
+        results.get().set_reader(self.client());
+        Ok(())
+    }
+
+    async fn feed_viewer(
+        self: Rc<Self>,
+        _params: dc::divining_service::FeedViewerParams,
+        mut results: dc::divining_service::FeedViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.client());
+        Ok(())
+    }
+}
+
+impl dc::board_reader::Server for Server {
+    async fn ranked_feed(
+        self: Rc<Self>,
+        _params: dc::board_reader::RankedFeedParams,
+        mut results: dc::board_reader::RankedFeedResults,
+    ) -> capnp::Result<()> {
+        let threads = self.open_threads();
+        let score = {
+            let mut answers = self.0.lock().unwrap();
+            answers.asked.push("ranked_feed".into());
+            answers.score
+        };
+        let mut list = results.get().init_threads(u32::try_from(threads.len()).unwrap());
+        for (index, thread) in (0..).zip(&threads) {
+            let mut ranked = list.reborrow().get(index);
+            write_summary(ranked.reborrow().init_summary(), thread);
+            ranked.set_score(score);
+        }
+        Ok(())
+    }
+
+    async fn get_thread(
+        self: Rc<Self>,
+        params: dc::board_reader::GetThreadParams,
+        mut results: dc::board_reader::GetThreadResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_thread_id()?.get_value()?.to_string()?;
+        let found = {
+            let mut answers = self.0.lock().unwrap();
+            answers.asked.push(format!("get_thread {id}"));
+            answers.threads.iter().find(|thread| thread.id == id).cloned()
+        };
+        let thread = found.ok_or_else(|| capnp::Error::failed(format!("no thread {id}")))?;
+        write_detail(results.get().init_thread(), &thread);
+        Ok(())
+    }
+}
+
+impl dc::feed_viewer::Server for Server {
+    async fn get_spec(
+        self: Rc<Self>,
+        _params: dc::feed_viewer::GetSpecParams,
+        mut results: dc::feed_viewer::GetSpecResults,
+    ) -> capnp::Result<()> {
+        let mut found = results.get();
+        found.set_found(true);
+        let mut spec = found.init_spec();
+        spec.set_id("spec-1");
+        spec.set_body("# Spec");
+        Ok(())
+    }
+}
+
+fn write_summary(mut summary: dc::thread_summary::Builder<'_>, thread: &FakeThread) {
+    summary.reborrow().init_id().set_value(thread.id.as_str());
+    summary.reborrow().init_board_id().set_value("egregore");
+    summary.set_author_id("servitor-1");
+    summary.set_title(thread.title.as_str());
+    summary.set_reply_count(u32::try_from(thread.replies.len()).unwrap());
+    summary.set_status(match thread.answer {
+        None => dc::ThreadStatus::Open,
+        Some(_) => dc::ThreadStatus::Resolved,
+    });
+}
+
+/// Writes `thread` with its replies and one spec draft.
+fn write_detail(mut detail: dc::thread_detail::Builder<'_>, thread: &FakeThread) {
+    write_summary(detail.reborrow().init_summary(), thread);
+    let mut messages = detail.reborrow().init_messages(u32::try_from(thread.replies.len()).unwrap());
+    for (index, reply) in (0..).zip(&thread.replies) {
+        let mut message = messages.reborrow().get(index);
+        message.reborrow().init_id().set_value(format!("msg-{index}").as_str());
+        message.reborrow().init_thread_id().set_value(thread.id.as_str());
+        message.set_body(reply.as_str());
+    }
+    let mut draft = detail.init_attachments(1).get(0);
+    draft.set_id("att-1");
+    draft.reborrow().init_thread_id().set_value(thread.id.as_str());
+    draft.set_kind(dc::AttachmentKind::SpecDraft);
+    draft.set_payload_json(
+        r##"{"kind":"spec_draft","repo":"acme/app","issue":"#7","episode":1,"spec_id":"spec-1","revision":2}"##,
+    );
+    match &thread.answer {
+        None => draft.init_verdict().set_none(()),
+        Some(note) => {
+            let mut verdict = draft.init_verdict().init_resolved();
+            verdict.set_attachment_id("att-1");
+            verdict.set_actor_id("operator");
+            verdict.set_actor_role(dc::AuthorRole::Operator);
+            verdict.set_note(note.as_str());
+        }
+    }
+}

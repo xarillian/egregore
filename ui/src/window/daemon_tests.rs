@@ -1,0 +1,300 @@
+/// Reads all three functions, and writes what each one gave under its own `at` prop.
+const DAEMON_PROBE: &str = r#"
+    import { View, div } from "gpui-kit";
+    import { daemon, inbox, thread, props, setShared } from "herdr";
+    export default class Probe extends View {
+      render() {
+        const at = props()?.at ?? "probe";
+        setShared(`${at}.daemon`, daemon());
+        setShared(`${at}.inbox`, inbox());
+        for (const id of props()?.threads ?? ["thr-1", "thr-2"]) setShared(`${at}.${id}`, thread(id));
+        return div();
+      }
+    }"#;
+
+const NOT_RUNNING: &str = "The daemon is not running.";
+
+/// Runs `name` alone, with a runtime directory of its own for the daemon's sockets.
+fn with_a_runtime_dir(name: &str) {
+    let dir = egregore_test_support::temp_socket_dir("ui-daemon");
+    std::fs::create_dir_all(&dir).unwrap();
+    in_own_process_with(name, &[("XDG_RUNTIME_DIR", dir.to_str().unwrap())]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn daemon_with(threads: &[(&str, &str)]) -> crate::daemon::fake::FakeDaemon {
+    let mut daemon = crate::daemon::fake::FakeDaemon::default();
+    daemon.answers().threads =
+        threads.iter().map(|&(id, title)| crate::daemon::fake::FakeThread::new(id, title)).collect();
+    daemon.start();
+    daemon
+}
+
+fn open_probe(
+    cx: &mut gpui::TestAppContext,
+    layout: serde_json::Value,
+) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
+    // The daemon's reader calls from its own thread, which it may do while the window opens.
+    cx.executor().allow_parking();
+    open_window(cx, "daemon-probe", DAEMON_PROBE, layout)
+}
+
+fn probe_block(props: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "id": "main", "type": "block", "content": { "mod": "daemon-probe", "props": props } })
+}
+
+/// Waits until the probe wrote `wanted` at `pointer` of the shared value `key`, and returns that whole value.
+fn until(cx: &mut gpui::VisualTestContext, key: &str, pointer: &str, wanted: serde_json::Value) -> serde_json::Value {
+    let described = format!("{key} at {pointer:?} to be {wanted}");
+    wait_for(cx, &described, || crate::mods::shared(key).filter(|read| read.pointer(pointer) == Some(&wanted)))
+}
+
+/// Waits until the daemon has answered `reads` more reads of the feed.
+fn after_reads(cx: &mut gpui::VisualTestContext, daemon: &crate::daemon::fake::FakeDaemon, reads: usize) {
+    let count = || daemon.answers().asked.iter().filter(|asked| *asked == "ranked_feed").count();
+    let wanted = count() + reads;
+    wait_for(cx, "more reads of the feed", || (count() >= wanted).then_some(()));
+}
+
+#[test]
+fn a_mod_outside_the_source_tree_reads_the_daemon_the_inbox_and_a_thread() {
+    with_a_runtime_dir("mod_reads_daemon");
+}
+
+#[gpui::test]
+fn mod_reads_daemon(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_reads_daemon") {
+        return;
+    }
+    let _daemon = daemon_with(&[("thr-1", "Forks or clones?")]);
+    let (_view, cx) = open_probe(cx, probe_block(json!(null)));
+
+    let state = until(cx, "probe.daemon", "/polling", json!("polling"));
+    let inbox = until(cx, "probe.inbox", "/threads/0/title", json!("Forks or clones?"));
+    let thread = until(cx, "probe.thr-1", "/thread/attachments/0/text", json!("# Spec"));
+    let unknown = until(cx, "probe.thr-2", "/running", json!(true));
+
+    assert_eq!(state, json!({ "running": true, "error": null, "polling": "polling" }));
+    assert_eq!((&inbox["threads"][0]["id"], &inbox["threads"][0]["replies"]), (&json!("thr-1"), &json!(0)));
+    assert_eq!(thread["thread"]["attachments"][0]["kind"], "spec_draft");
+    assert!(unknown["error"].as_str().unwrap().contains("no thread thr-2"), "{unknown}");
+    assert_eq!(unknown["thread"], json!(null));
+}
+
+#[test]
+fn a_new_thread_a_reply_and_an_answer_reach_a_mod_while_the_daemon_polls_and_while_it_is_paused() {
+    with_a_runtime_dir("thread_changes_reach_mod");
+}
+
+#[gpui::test]
+fn thread_changes_reach_mod(cx: &mut gpui::TestAppContext) {
+    use egregore_client::DaemonPollingState;
+    use serde_json::json;
+    if !running_alone("thread_changes_reach_mod") {
+        return;
+    }
+    let daemon = daemon_with(&[]);
+    let (_view, cx) = open_probe(cx, probe_block(json!(null)));
+    until(cx, "probe.inbox", "/running", json!(true));
+
+    for (polling, shown, id) in
+        [(DaemonPollingState::Polling, "polling", "thr-1"), (DaemonPollingState::Paused, "paused", "thr-2")]
+    {
+        daemon.answers().polling = polling;
+        until(cx, "probe.daemon", "/polling", json!(shown));
+        let key = format!("probe.{id}");
+
+        daemon.answers().threads.push(crate::daemon::fake::FakeThread::new(id, shown));
+        until(cx, "probe.inbox", "/threads/0/id", json!(id));
+        until(cx, &key, "/thread/title", json!(shown));
+
+        daemon.answers().threads.last_mut().unwrap().replies.push("Forks.".into());
+        until(cx, "probe.inbox", "/threads/0/replies", json!(1));
+        until(cx, &key, "/thread/messages/0/body", json!("Forks."));
+
+        daemon.answers().threads.last_mut().unwrap().answer = Some("go".into());
+        until(cx, "probe.inbox", "/threads", json!([]));
+        until(cx, &key, "/thread/attachments/0/verdict/note", json!("go"));
+    }
+}
+
+#[test]
+fn the_daemon_function_changes_when_another_client_pauses_and_resumes_the_daemon() {
+    with_a_runtime_dir("mod_sees_pause");
+}
+
+#[gpui::test]
+fn mod_sees_pause(cx: &mut gpui::TestAppContext) {
+    use egregore_client::DaemonPollingState;
+    use serde_json::json;
+    if !running_alone("mod_sees_pause") {
+        return;
+    }
+    let _daemon = daemon_with(&[]);
+    let (_view, cx) = open_probe(cx, probe_block(json!(null)));
+    until(cx, "probe.daemon", "/polling", json!("polling"));
+
+    crate::daemon::fake::set_polling_state(DaemonPollingState::Paused);
+    until(cx, "probe.daemon", "/polling", json!("paused"));
+    crate::daemon::fake::set_polling_state(DaemonPollingState::Polling);
+    until(cx, "probe.daemon", "/polling", json!("polling"));
+}
+
+#[test]
+fn each_function_keeps_its_last_value_and_says_so_when_the_daemon_stops() {
+    with_a_runtime_dir("mod_keeps_last_values");
+}
+
+#[gpui::test]
+fn mod_keeps_last_values(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_keeps_last_values") {
+        return;
+    }
+    let mut daemon = daemon_with(&[("thr-1", "Kept")]);
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1"] })));
+    until(cx, "probe.daemon", "/polling", json!("polling"));
+    until(cx, "probe.inbox", "/threads/0/title", json!("Kept"));
+    until(cx, "probe.thr-1", "/thread/title", json!("Kept"));
+
+    daemon.stop();
+    let state = until(cx, "probe.daemon", "/error", json!(NOT_RUNNING));
+    let inbox = until(cx, "probe.inbox", "/error", json!(NOT_RUNNING));
+    let thread = until(cx, "probe.thr-1", "/error", json!(NOT_RUNNING));
+    daemon.answers().threads[0].title = "Changed".into();
+    daemon.start();
+    let again = until(cx, "probe.thr-1", "/thread/title", json!("Changed"));
+
+    assert_eq!(state, json!({ "running": false, "error": NOT_RUNNING, "polling": "polling" }));
+    assert_eq!((&inbox["running"], &inbox["threads"][0]["title"]), (&json!(false), &json!("Kept")));
+    assert_eq!((&thread["running"], &thread["thread"]["title"]), (&json!(false), &json!("Kept")));
+    assert_eq!((&again["running"], &again["error"]), (&json!(true), &json!(null)));
+    until(cx, "probe.daemon", "/error", json!(null));
+    until(cx, "probe.inbox", "/threads/0/title", json!("Changed"));
+}
+
+#[test]
+fn each_function_says_that_no_daemon_runs_when_none_ever_did() {
+    with_a_runtime_dir("mod_reads_no_daemon");
+}
+
+#[gpui::test]
+fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_reads_no_daemon") {
+        return;
+    }
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1"] })));
+
+    let state = until(cx, "probe.daemon", "/error", json!(NOT_RUNNING));
+    let inbox = until(cx, "probe.inbox", "/error", json!(NOT_RUNNING));
+    let thread = until(cx, "probe.thr-1", "/error", json!(NOT_RUNNING));
+
+    assert_eq!(state, json!({ "running": false, "error": NOT_RUNNING, "polling": null }));
+    assert_eq!(inbox, json!({ "running": false, "error": NOT_RUNNING, "threads": [] }));
+    assert_eq!(thread, json!({ "running": false, "error": NOT_RUNNING, "thread": null }));
+}
+
+#[test]
+fn a_mod_in_a_space_on_another_machine_gets_an_error_and_one_in_the_sidebar_does_not() {
+    with_a_runtime_dir("mod_on_another_machine");
+}
+
+#[gpui::test]
+fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_on_another_machine") {
+        return;
+    }
+    let _daemon = daemon_with(&[("thr-1", "Here")]);
+    let probe = |at: &str| json!({ "mod": "daemon-probe", "props": { "at": at, "threads": ["thr-1"] } });
+    let layout = json!({ "id": "main", "type": "row", "children": [
+        { "id": "side", "type": "block", "size": { "px": 200 }, "content": probe("side") },
+        { "id": "context", "type": "block",
+          "content": { "tab": "active", "pane": { "lone": true, "header": { "content": probe("header") } } } },
+    ] });
+    let (view, cx) = open_probe(cx, layout);
+
+    view.update_in(cx, |this, window, cx| {
+        let content = super::Content::Mod { name: "daemon-probe".into(), props: json!({ "at": "pane" }) };
+        let tab = super::Tab::with_pane("tab", "", super::Node::block("pane", content));
+        this.model.add_space("space", "test", "/", tab);
+        this.model.space_mut("space").unwrap().machine = Some("far".into());
+        this.sync(window, cx);
+    });
+
+    let away = "This space is on far, and the daemon can only be read there.";
+    for at in ["pane", "header"] {
+        let state = until(cx, &format!("{at}.daemon"), "/error", json!(away));
+        let inbox = until(cx, &format!("{at}.inbox"), "/error", json!(away));
+        assert_eq!(state, json!({ "running": false, "error": away, "polling": null }));
+        assert_eq!(inbox, json!({ "running": false, "error": away, "threads": [] }));
+    }
+    until(cx, "pane.thr-1", "/error", json!(away));
+    until(cx, "side.daemon", "/polling", json!("polling"));
+    until(cx, "side.inbox", "/threads/0/title", json!("Here"));
+    until(cx, "side.thr-1", "/thread/title", json!("Here"));
+}
+
+#[test]
+fn a_feed_whose_scores_alone_changed_does_not_redraw_its_readers() {
+    with_a_runtime_dir("scores_do_not_redraw");
+}
+
+#[gpui::test]
+fn scores_do_not_redraw(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("scores_do_not_redraw") {
+        return;
+    }
+    let daemon = daemon_with(&[("thr-1", "Before")]);
+    let (view, cx) = open_probe(cx, probe_block(json!({ "threads": [] })));
+    until(cx, "probe.daemon", "/polling", json!("polling"));
+    until(cx, "probe.inbox", "/threads/0/title", json!("Before"));
+    after_reads(cx, &daemon, 1);
+    let renders = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, _| this.runtime.as_ref().unwrap().read_metrics().script_renders())
+    };
+    let settled = renders(cx);
+
+    daemon.answers().score = 9.0;
+    after_reads(cx, &daemon, 2);
+    let rescored = renders(cx);
+    daemon.answers().threads[0].title = "After".into();
+    until(cx, "probe.inbox", "/threads/0/title", json!("After"));
+
+    assert_eq!(rescored, settled);
+    assert!(renders(cx) > settled);
+}
+
+#[test]
+fn a_thread_is_no_longer_read_after_the_last_copy_that_read_it_unloads() {
+    with_a_runtime_dir("closed_copy_stops_reading");
+}
+
+#[gpui::test]
+fn closed_copy_stops_reading(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("closed_copy_stops_reading") {
+        return;
+    }
+    let daemon = daemon_with(&[("thr-1", "Both read"), ("thr-2", "Popup reads")]);
+    let (view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1"] })));
+    until(cx, "probe.thr-1", "/thread/title", json!("Both read"));
+    view.update_in(cx, |this, window, cx| {
+        let spec = json!({ "mod": "daemon-probe", "props": { "at": "popup" } });
+        this.open_overlay("popup".into(), spec, window, cx);
+    });
+    until(cx, "popup.thr-2", "/thread/title", json!("Popup reads"));
+
+    view.update_in(cx, |this, window, cx| this.close_overlay("popup", window, cx));
+    // A read that began before the popup closed may still ask for its thread.
+    after_reads(cx, &daemon, 2);
+    daemon.answers().asked.clear();
+    after_reads(cx, &daemon, 2);
+
+    let asked = daemon.answers().asked.clone();
+    assert!(asked.contains(&"get_thread thr-1".to_owned()), "{asked:?}");
+    assert!(!asked.contains(&"get_thread thr-2".to_owned()), "{asked:?}");
+}

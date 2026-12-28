@@ -10,6 +10,7 @@ mod config_panel;
 mod configs;
 mod control;
 mod core_bin;
+mod daemon;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod files;
