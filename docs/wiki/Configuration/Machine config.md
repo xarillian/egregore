@@ -50,10 +50,9 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `archons.<name>.budget.max_turn_secs` | integer | `600` | Maximum duration in seconds allowed for a single turn. |
 | `archons.<name>.budget.max_wakes_per_day` | integer | `48` | Maximum wakes permitted per UTC day before holding further wakes. |
 | `archons.<name>.budget.max_writes_per_hour` | integer | `16` | Maximum outbound writes permitted per hour (0 disables the write cap). |
+| `archons.<name>.context_limit` | integer |  | Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness. A `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a smaller context window hands off at 80% of it. |
 | `archons.<name>.cpu_share` | float |  | Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the shared `cpu_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |
-| `archons.<name>.handoff_max_tokens` | integer | `300000` | Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session. |
-| `archons.<name>.handoff_warn_tokens` | integer | `250000` | Context token threshold at which the wake envelope asks the archon to prepare a handoff note. |
 | `archons.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
 | `archons.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
 | `archons.<name>.memory_share` | float |  | Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it, only the shared `memory_share` limits the archon, and a value above the shared one has no effect. |
@@ -96,6 +95,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `github_app.installation_id` | integer |  | ID of the App's installation on the repositories egregore manages. |
 | `github_app.private_key_path` | string |  | Path to the App's private key file. A leading `~/` expands to the home directory. |
 | `harnesses` | table of tables |  | Harnesses on this machine, one table per harness name. Their order is the order of a role pool that has no `[[role_slots]]` entries. |
+| `harnesses.<name>.context_limit` | integer |  | Context tokens at which an agent on this harness compacts, or an archon on it hands off to a new session. Without it, 400,000. `claude` takes 100,000 or more and the other harnesses 50,000 or more, up to 1,000,000 and the model's context window. |
 | `harnesses.<name>.daytime_slots` | integer |  | Agents of this harness that may run at once during the daytime window. |
 | `harnesses.<name>.default_effort` | string | `""` | Reasoning effort a role pool entry on this harness runs at when it names none. |
 | `harnesses.<name>.default_model` | string | `""` | Model a role pool entry on this harness runs when it names none. |
@@ -114,6 +114,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `projects.<name>.max_concurrent` | integer |  | Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them. |
 | `projects.<name>.path` | string |  | Path to the repository's main checkout on this machine. |
 | `role_slots` | list of tables |  | Ordered pools of harness, model, and effort for each role. A role without entries draws from the harnesses. |
+| `role_slots[].context_limit` | integer |  | Context tokens the role is limited to on this entry. Without it, the archon's `context_limit`, then the harness's, then 400,000. |
 | `role_slots[].daytime_slots` | integer |  | Agents of the role this entry may run at once during the daytime window. |
 | `role_slots[].effort` | string |  | Reasoning effort the role runs at. Without it, the harness's `default_effort`. |
 | `role_slots[].harness` | string |  | Harness the role runs on. It needs a `[harnesses.<name>]` table. |
