@@ -202,7 +202,7 @@ test("Enter opens the selected page, and Escape returns to the pane", async () =
   h.press("enter");
   h.press("escape");
   h.press("right");
-  expect(h.ran).toEqual([["page.open", { name: "Inbox" }], ["pane.go", { direction: "right" }], ["pane.go", { direction: "right" }]]);
+  expect(h.ran).toEqual([["page.open", { name: "Inbox", mod: "inbox" }], ["pane.go", { direction: "right" }], ["pane.go", { direction: "right" }]]);
 });
 
 test("the banner's yellow band goes with the daemon and its red one with the last count, and the agents stay", async () => {
