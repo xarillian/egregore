@@ -38,6 +38,33 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Returns a failed CI run.
+pub(crate) fn red() -> HeadCi {
+    HeadCi::Failed(CiFailure {
+        workflow_name: "CI".to_owned(),
+        run_url: "https://ci.example/runs/7".to_owned(),
+        run_id: Some(7),
+        failed_at_epoch_secs: 900,
+        has_newer_run: false,
+    })
+}
+
+/// Returns the question about #42 that `agent` asked the aeon at `asked_at`.
+pub(crate) fn question(agent: &str, asked_at: u64) -> OpenRequest {
+    OpenRequest {
+        id: "q-1".to_owned(),
+        agent: agent.to_owned(),
+        asked_at,
+        kind: RequestKind::Question(AskedQuestion {
+            repo: "acme/app".to_owned(),
+            issue: "#42".to_owned(),
+            question: "Which store holds it?".to_owned(),
+            why: "Both fit.".to_owned(),
+            with: AnswerFrom::Aeon,
+        }),
+    }
+}
+
 /// The project `acme/app` under test, and an `acme/other` nothing happens in.
 pub(crate) struct Factory {
     pub(crate) config: DaemonConfig,
@@ -50,6 +77,8 @@ pub(crate) struct Factory {
     pub(crate) specs: MemorySpecStore,
     pub(crate) log: Lines,
     mirrors: InMemoryMirrorStore,
+    /// The writes asked of either project's tracker and forge.
+    writes: Journal,
 }
 
 impl Factory {
@@ -62,10 +91,12 @@ impl Factory {
             herdr.seed_aeon();
         }
         let worktrees = Worktrees { journal: Arc::clone(&herdr.journal), ..Worktrees::default() };
+        let writes = Journal::default();
         Ok(Self {
             config,
-            app: Project::new("acme/app", manifest)?,
-            other: Project::new("acme/other", "")?,
+            app: Project::new("acme/app", manifest, &writes)?,
+            other: Project::new("acme/other", "", &writes)?,
+            writes,
             herdr,
             worktrees,
             runtime: Runtime::default(),
@@ -121,8 +152,18 @@ impl Factory {
         Ok(self.ledger.waits(&project.repo)?.into_iter().map(|wait| wait.work).collect())
     }
 
+    /// Returns the writes asked of the trackers and forges, oldest first.
+    pub(crate) fn writes(&self) -> Vec<String> {
+        lock(&self.writes).clone()
+    }
+
     pub(crate) fn other(&self) -> &Project {
         &self.other
+    }
+
+    /// Returns the open pull request last observed on `branch` of `acme/app`.
+    pub(crate) fn pull_request_on_branch(&self, branch: &str) -> Result<Option<u64>> {
+        self.mirrors.open_pull_request_on_branch(&self.app.repo, branch)
     }
 }
 
@@ -135,12 +176,13 @@ pub(crate) struct Project {
 }
 
 impl Project {
-    fn new(repo: &str, manifest: &str) -> Result<Self> {
+    fn new(repo: &str, manifest: &str, writes: &Journal) -> Result<Self> {
         let repo = RepoId::parse(repo)?;
         Ok(Self {
             config: ProjectConfig::parse(&format!("{TRACKER}{manifest}"))?,
-            tracker: Tracker::default(),
+            tracker: Tracker { writes: Arc::clone(writes), ..Tracker::default() },
             forge: Forge {
+                writes: Arc::clone(writes),
                 repo: repo.clone(),
                 open: Mutex::default(),
                 closed: Mutex::default(),
@@ -208,23 +250,44 @@ impl Project {
 
     /// Merges every open pull request.
     pub(crate) fn merge_all(&self, at: u64) {
+        self.close_all(at, PullRequestEnding::Merged);
+    }
+
+    /// Closes every open pull request without merging it.
+    pub(crate) fn abandon_all(&self, at: u64) {
+        self.close_all(at, PullRequestEnding::Closed);
+    }
+
+    fn close_all(&self, at: u64, ending: PullRequestEnding) {
         let open = std::mem::take(&mut *lock(&self.forge.open));
-        let merged = open.into_iter().map(|pr| ClosedPullRequest {
+        let closed = open.into_iter().map(|pr| ClosedPullRequest {
             number: pr.number,
             head_ref: pr.head_ref,
             base_ref: pr.base_ref,
             labels: pr.labels,
-            merged: true,
+            merged: ending == PullRequestEnding::Merged,
             closed_at_epoch_secs: at,
             body: pr.body,
         });
-        lock(&self.forge.closed).extend(merged);
+        lock(&self.forge.closed).extend(closed);
     }
+}
+
+/// Records that `call` was asked to change something.
+fn wrote(writes: &Journal, call: &str) {
+    lock(writes).push(call.to_owned());
+}
+
+/// Records and fails a write no test lets through.
+fn unused_write<T>(writes: &Journal, call: &str) -> Result<T> {
+    wrote(writes, call);
+    unused()
 }
 
 #[derive(Default)]
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
+    writes: Journal,
 }
 
 impl Tracker {
@@ -262,37 +325,39 @@ impl IssueTracker for Tracker {
         Ok(Vec::new())
     }
     fn release_issue(&self, _: &IssueId, _: &[String]) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "release_issue")
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        wrote(&self.writes, "claim_issue");
         self.set_stage(id, Stage::InProgress)
     }
     fn mark_ready(&self, _: &IssueId, _: Option<&str>) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "mark_ready")
     }
     fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "drop_claim")
     }
     fn mark_not_ready(&self, _: &IssueId, _: SentBackBy, _: &[String], _: TriageOnFail) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "mark_not_ready")
     }
     fn comment_on_issue(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "comment_on_issue")
     }
     fn close_as_solved(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "close_as_solved")
     }
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        wrote(&self.writes, "set_stage");
         for issue in lock(&self.issues).iter_mut().filter(|issue| issue.issue_id == *id) {
             issue.stage = stage;
         }
         Ok(IssueTransition::State { to: format!("{stage:?}") })
     }
     fn revert_stage(&self, _: &IssueId, _: Stage, _: &str) -> Result<IssueTransition> {
-        unused()
+        unused_write(&self.writes, "revert_stage")
     }
     fn create_issue(&self, _: &IssueDraft) -> Result<IssueId> {
-        unused()
+        unused_write(&self.writes, "create_issue")
     }
     fn list_blocking_relations(&self, _: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         Ok(lock(&self.issues)
@@ -312,6 +377,7 @@ impl IssueTracker for Tracker {
 
 pub(crate) struct Forge {
     repo: RepoId,
+    writes: Journal,
     open: Mutex<Vec<OpenPullRequest>>,
     closed: Mutex<Vec<ClosedPullRequest>>,
     /// The error every listing of pull requests answers with, while set.
@@ -337,7 +403,7 @@ impl CodeForge for Forge {
         Ok(AuthenticatedActor { login: "egregore-operator".to_owned(), is_bot: false })
     }
     fn comment_on_pull_request(&self, _: u64, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "comment_on_pull_request")
     }
     fn get_pull_request(&self, _: u64) -> Result<PullRequest> {
         unused()
@@ -346,7 +412,7 @@ impl CodeForge for Forge {
         unused()
     }
     fn dispatch_review_triage(&self, _: u64, _: &str, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "dispatch_review_triage")
     }
     fn list_pr_reviews(&self, _: u64) -> Result<Vec<PrReview>> {
         unused()
@@ -379,13 +445,13 @@ impl CodeForge for Forge {
         Ok(true)
     }
     fn merge_pull_request(&self, _: u64, _: &str, _: MergeMethod) -> Result<HeadGuarded> {
-        unused()
+        unused_write(&self.writes, "merge_pull_request")
     }
     fn update_pull_request_branch(&self, _: u64, _: &str) -> Result<HeadGuarded> {
-        unused()
+        unused_write(&self.writes, "update_pull_request_branch")
     }
     fn change_pull_request_base(&self, _: u64, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "change_pull_request_base")
     }
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         match &*lock(&self.down) {
@@ -403,34 +469,34 @@ impl CodeForge for Forge {
         Ok(None)
     }
     fn create_pull_request(&self, _: &PullRequestDraft) -> Result<CreatedPullRequest> {
-        unused()
+        unused_write(&self.writes, "create_pull_request")
     }
     fn create_commit_status(&self, _: &CommitStatusRequest) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "create_commit_status")
     }
     fn branch_rulesets(&self, _: &str) -> Result<Vec<BranchRuleset>> {
         unused()
     }
     fn add_merge_rule(&self, _: u64, _: &RequiredCheck) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "add_merge_rule")
     }
     fn create_merge_rule(&self, _: &str, _: &str, _: &RequiredCheck) -> Result<String> {
-        unused()
+        unused_write(&self.writes, "create_merge_rule")
     }
     fn environment_secret_names(&self, _: &str) -> Result<Option<Vec<String>>> {
         unused()
     }
     fn disable_auto_merge(&self, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "disable_auto_merge")
     }
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         unused()
     }
     fn create_label(&self, _: LabelSpec) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "create_label")
     }
     fn update_label(&self, _: LabelSpec) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "update_label")
     }
 }
 
@@ -441,6 +507,8 @@ pub(crate) struct Herdr {
     prompts: Mutex<Vec<String>>,
     sent: Mutex<Vec<(String, String)>>,
     listings: Mutex<usize>,
+    /// The error every listing of terminals answers with, while set.
+    down: Mutex<Option<String>>,
     named: Mutex<usize>,
     journal: Journal,
 }
@@ -497,6 +565,10 @@ impl Herdr {
         heard.into_iter().map(|(_, text)| text).collect()
     }
 
+    pub(crate) fn fail_with(&self, error: &str) {
+        *lock(&self.down) = Some(error.to_owned());
+    }
+
     /// Returns how many times the terminals were listed.
     pub(crate) fn listings(&self) -> usize {
         *lock(&self.listings)
@@ -525,7 +597,10 @@ impl Herdr {
 impl HarnessLauncher for Herdr {
     fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
         *lock(&self.listings) += 1;
-        Ok(lock(&self.terminals).clone())
+        match &*lock(&self.down) {
+            Some(error) => Err(Error::Config(error.clone())),
+            None => Ok(lock(&self.terminals).clone()),
+        }
     }
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push(format!("launch {}", spec.work.kind));
@@ -539,6 +614,7 @@ impl HarnessLauncher for Herdr {
         Ok(self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect()))
     }
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
+        lock(&self.journal).push("launch aeon".to_owned());
         Ok(self.open(&spec.name, &spec.cwd, &spec.prompt, BTreeMap::new()))
     }
     fn send(&self, address: &str, text: &str) -> Result<()> {
@@ -698,18 +774,29 @@ impl SwarmRuntimeState for Runtime {
 
 /// The lines the daemon log printed.
 #[derive(Default)]
-pub(crate) struct Lines(RefCell<Vec<String>>);
+pub(crate) struct Lines {
+    printed: RefCell<Vec<String>>,
+    /// The error every write answers with, while set.
+    down: RefCell<Option<String>>,
+}
 
 impl Lines {
+    pub(crate) fn fail_with(&self, error: &str) {
+        *self.down.borrow_mut() = Some(error.to_owned());
+    }
+
     /// Returns the lines that contain `text`.
     pub(crate) fn with(&self, text: &str) -> Vec<String> {
-        self.0.borrow().iter().filter(|line| line.contains(text)).cloned().collect()
+        self.printed.borrow().iter().filter(|line| line.contains(text)).cloned().collect()
     }
 }
 
 impl DaemonLog for Lines {
     fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-        self.0.borrow_mut().push(event.notice(&|at| at.to_string()).line);
+        if let Some(error) = &*self.down.borrow() {
+            return Err(Error::Config(error.clone()));
+        }
+        self.printed.borrow_mut().push(event.notice(&|at| at.to_string()).line);
         Ok(())
     }
     fn local_time(&self, epoch_secs: u64) -> String {

@@ -160,16 +160,16 @@ export default class MachineAdd extends View {
 
   logoutCard(t, m) {
     const command = `sudo loginctl enable-linger -- ${shellArg(m.logout_linger_user ?? "<user>")}`;
-    return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(10)
+    return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8)
       .bg(t.blocked + "14").border_1().border_color(t.blocked + "40")
-      .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
-      .child(div().text_size(12.5).line_height("18px").text_color(t.muted)
+      .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
+      .child(div().text_size(15).line_height("20px").text_color(t.muted)
         .child("The server ends your programs when your last login closes, for example when your laptop sleeps."))
-      .child(div().text_size(12.5).text_color(t.muted).child(`Run this on ${m.name} once:`))
+      .child(div().text_size(15).text_color(t.muted).child(`Run this on ${m.name} once:`))
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(command))
-        .child(div().id(`ma-logout-copy-${m.name}`).px(10).py(4).rounded(6).bg(t.raised).text_color(t.foreground)
-          .text_size(12).cursor_pointer().hover(s => s.bg(t.hover))
+        .child(div().flex_1().min_w(0).text_size(14).text_color(t.foreground).child(command))
+        .child(div().id(`ma-logout-copy-${m.name}`).px(10).py(4).bg(t.raised).text_color(t.foreground)
+          .text_size(14).cursor_pointer().hover(s => s.bg(t.hover))
           .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
           .child(this.copiedCommand === command ? "Copied" : "Copy")));
   }
@@ -181,19 +181,18 @@ export default class MachineAdd extends View {
       .mb(8)
       .p(12)
       .gap(8)
-      .rounded(10)
       .bg(t.blocked + "14")
       .border_1()
       .border_color(t.blocked + "40")
-      .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`${mac.name} is a Mac: allow its folders once`))
+      .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`${mac.name} is a Mac: allow its folders once`))
       .child(
         div()
-          .text_size(12.5)
-          .line_height("18px")
+          .text_size(15)
+          .line_height("20px")
           .text_color(t.muted)
           .child("macOS asks on the Mac's own screen before an agent reads Desktop, Documents or Downloads, and waits until someone answers. Give herdr-core Full Disk Access there and it never asks again: in the list, press + and pick this file:"),
       )
-      .child(div().px(8).py(4).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(12).text_color(t.foreground).child(mac.core))
+      .child(div().px(8).py(4).bg(t.background).border_1().border_color(t.border).text_size(14).text_color(t.foreground).child(mac.core))
       .child(
         h_flex()
           .gap(8)
@@ -205,10 +204,9 @@ export default class MachineAdd extends View {
               .px(12)
               .flex()
               .items_center()
-              .rounded(7)
               .bg(t.solid)
               .text_color(t.solid_foreground)
-              .text_size(12)
+              .text_size(14)
               .font_medium()
               .cursor_pointer()
               .hover((s) => s.opacity(0.88))
@@ -219,7 +217,7 @@ export default class MachineAdd extends View {
               })
               .child(`Open the setting on ${mac.name}`),
           )
-          .when(Boolean(this.opened[target]), (el) => el.child(div().text_size(12).text_color(t.dim).child("It's open on the Mac's screen."))),
+          .when(Boolean(this.opened[target]), (el) => el.child(div().text_size(14).text_color(t.dim).child("It's open on the Mac's screen."))),
       );
   }
 
@@ -235,10 +233,10 @@ export default class MachineAdd extends View {
     const text = String(this.state[target]).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const command = `hc machine add ${shellArg(target)}`;
     return v_flex().gap(5)
-      .child(div().text_size(12).text_color(t.blocked).child(TextView.html(`ma-message-${target}`, `<span>${text}</span>`).selectable(true)))
+      .child(div().text_size(14).text_color(t.blocked).child(TextView.html(`ma-message-${target}`, `<span>${text}</span>`).selectable(true)))
       .when(this.pending.has(target), (el) => el.child(h_flex().child(div()
-        .id(`ma-copy-${target}`).px(10).py(4).rounded(6).bg(t.raised).text_color(t.foreground)
-        .text_size(12).cursor_pointer().hover(s => s.bg(t.hover))
+        .id(`ma-copy-${target}`).px(10).py(4).bg(t.raised).text_color(t.foreground)
+        .text_size(14).cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
         .child(this.copiedCommand === command ? "Copied" : "Copy"))));
   }
@@ -248,20 +246,19 @@ export default class MachineAdd extends View {
     const done = this.isAdded(target);
     const machine = this.added.find(m => m.target === target || m.name === target || m.host === target);
     const right = done
-      ? h_flex().gap(5).items_center().text_size(12).text_color(t.ansi2).child(svg(I("circle-check")).size(13)).child("Added")
+      ? h_flex().gap(5).items_center().text_size(14).text_color(t.ansi2).child(svg(I("circle-check")).size(13)).child("Added")
       : st === "adding"
-        ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(900)).child("Connecting")
+        ? h_flex().gap(6).items_center().text_size(14).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(900)).child("Connecting")
         : div()
               .id(`ma-add-${target}`)
               .px(10)
               .h(26)
               .flex()
               .items_center()
-              .rounded(7)
               .border_1()
               .border_color(t.input)
               .bg(t.raised)
-              .text_size(12)
+              .text_size(14)
               .font_medium()
               .cursor_pointer()
               .hover((s) => s.bg(t.hover))
@@ -277,12 +274,11 @@ export default class MachineAdd extends View {
           .px(10)
           .gap(10)
           .items_center()
-          .rounded(8)
           .hover((s) => s.bg(t.hover))
           .when(idle, (el) => el.cursor_pointer().on_click((_e, cx) => this.add(target, cx)))
           .child(svg(I("server")).size(15).text_color(t.muted))
-          .child(div().flex_none().text_size(13).text_color(t.foreground).child(label))
-          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(sub ?? ""))
+          .child(div().flex_none().text_size(15).text_color(t.foreground).child(label))
+          .child(div().flex_1().min_w(0).truncate().text_size(14).text_color(t.dim).child(sub ?? ""))
           .child(right),
       )
       .when(typeof st === "string" && st !== "adding", (el) => el.child(div().px(35).pb(6).child(this.message(t, target))))
@@ -302,16 +298,16 @@ export default class MachineAdd extends View {
       .p(18)
       .bg(t.popover)
       .text_color(t.foreground)
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child("Add a machine")).child(div().id("ma-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(18).font_semibold().child("Add a machine")).child(div().id("ma-esc").px(6).py(2).text_size(13).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(
         div()
           .pt(6)
-          .text_size(12.8)
+          .text_size(15)
           .line_height("19px")
           .text_color(t.muted)
           .child("A VPS, a Mac mini, a box at home: egregore reaches it over ssh, and agents there keep running while your laptop sleeps."),
       )
-      .child(div().pt(16).pb(6).text_size(11.5).font_medium().text_color(t.dim).child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
+      .child(div().pt(16).pb(6).text_size(13).font_medium().text_color(t.dim).child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
       .child(
         v_flex()
           .id("ma-hosts")
@@ -321,13 +317,13 @@ export default class MachineAdd extends View {
           .overflow_y_scroll()
           .children(
             this.hosts === null
-              ? [div().px(10).py(8).text_size(12.5).text_color(t.dim).child("Reading ~/.ssh/config…")]
+              ? [div().px(10).py(8).text_size(15).text_color(t.dim).child("Reading ~/.ssh/config…")]
               : hosts.filter(h => !this.isAdded(h.alias)).map((h) => this.row(t, h.alias, h.alias, [h.user, h.hostname].filter(Boolean).join("@") || (h.aliases.length ? `also ${h.aliases.join(", ")}` : ""))),
           ),
       )
       .when(this.added.length > 0, el => el.child(v_flex().id("ma-added").max_h(280).min_h(0).overflow_y_scroll()
         .children(this.added.map(m => this.row(t, m.target, m.name, m.target)))))
-      .child(div().pt(14).pb(6).text_size(11.5).font_medium().text_color(t.dim).child("Or type how ssh reaches it"))
+      .child(div().pt(14).pb(6).text_size(13).font_medium().text_color(t.dim).child("Or type how ssh reaches it"))
       .child(
         h_flex()
           .gap(8)
@@ -338,11 +334,10 @@ export default class MachineAdd extends View {
               .px(10)
               .gap(6)
               .items_center()
-              .rounded(8)
               .border_1()
-              .border_color(this.inputFocused ? t.accent : t.input)
+              .border_color(this.inputFocused ? t.ring : t.input)
               .bg(t.background)
-              .text_size(13)
+              .text_size(15)
               .text_color(t.foreground),
           )
           .child(
@@ -352,10 +347,9 @@ export default class MachineAdd extends View {
               .px(14)
               .flex()
               .items_center()
-              .rounded(8)
               .bg(t.solid)
               .text_color(t.solid_foreground)
-              .text_size(12.5)
+              .text_size(15)
               .font_medium()
               .when(!this.typed.trim(), (el) => el.opacity(0.4))
               .cursor_pointer()

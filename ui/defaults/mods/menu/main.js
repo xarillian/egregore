@@ -74,6 +74,8 @@ function items(p, git) {
         ["New space", "space.new", {}],
         ["Config", "app.config", {}],
         ["Keybinds", "app.help", {}],
+        ["Theme: egregore light", "app.theme", { name: "egregore-light" }],
+        ["Theme: egregore dark", "app.theme", { name: "egregore-dark" }],
         ["Theme: graphite", "app.theme", { name: "graphite" }],
         ["Theme: ink", "app.theme", { name: "ink" }],
         ["Theme: moss", "app.theme", { name: "moss" }],
@@ -176,7 +178,7 @@ export default class Menu extends View {
       .min_h(0)
       .p(5)
       .bg(t.popover)
-      .text_size(12.8)
+      .text_size(15)
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
@@ -194,7 +196,6 @@ export default class Menu extends View {
             .h(31)
             .px(8)
             .gap(9)
-            .rounded(7)
             .items_center()
             .justify_between()
             .text_color(t.foreground)
@@ -203,7 +204,7 @@ export default class Menu extends View {
             .on_click((_e, cx) => this.choose(i, cx))
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().child(it[0]))
-            .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
+            .child(div().text_size(13).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
       );
   }
