@@ -76,6 +76,7 @@ proptest! {
     fn weighted_children_without_limits_divide_what_the_fixed_ones_leave(
         sizes in prop::collection::vec(size(), 1..6),
         available in 0.0f32..4000.0,
+        zoom in 0.5f32..3.0,
     ) {
         // Setup
         let children: Vec<_> = sizes
@@ -86,16 +87,16 @@ proptest! {
                 node
             })
             .collect();
-        let fixed: f32 = sizes.iter().map(|size| if let Span::Px { px } = size { *px } else { 0.0 }).sum();
+        let fixed: f32 = sizes.iter().map(|size| if let Span::Px { px } = size { px * zoom } else { 0.0 }).sum();
         let weights: f32 = children.iter().map(weight).sum();
 
         // Execute
-        let shares = shares(&children.iter().collect::<Vec<_>>(), available, 1.0);
+        let shares = shares(&children.iter().collect::<Vec<_>>(), available, zoom);
 
         // Assert
         for (node, share) in children.iter().zip(shares) {
             let expected = match node.size {
-                Some(Span::Px { px }) => px,
+                Some(Span::Px { px }) => px * zoom,
                 _ => (available - fixed).max(0.0) * weight(node) / weights,
             };
             prop_assert!((share - expected).abs() < 0.01, "{share} is not {expected}");

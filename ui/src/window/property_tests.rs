@@ -60,12 +60,18 @@ proptest! {
         layout.window_blur = true;
         layout.preview = Some("layouts/mine.svg".into());
         layout.cloned_from = Some(ClonedFrom { name: "herdr".into(), version: "1.0.0".into() });
+        let with_options = serde_json::json!({
+            "type": "row",
+            "children": [],
+            "options": { "rail": { "kind": "switch", "label": "Rail", "default": false, "set": {} } },
+        });
+        layout.options = serde_json::from_value::<Node>(with_options).unwrap().options;
         layout.toast = Some("my-toast".into());
         layout.terminal_menu = Some("my-menu".into());
         layout.link_handlers = vec!["my-links".into()];
         let root_fields = |root: &Node| {
             let mut fields = serde_json::to_value(root).unwrap();
-            let names = ["titlebar", "traffic_lights", "window_blur", "preview", "cloned_from", "toast", "terminal_menu", "link_handlers"];
+            let names = ["options", "titlebar", "traffic_lights", "window_blur", "preview", "cloned_from", "toast", "terminal_menu", "link_handlers"];
             names.map(|name| fields[name].take())
         };
         let shown = |root: &Node| root.visible_blocks().iter().map(|block| block.id.clone()).collect::<Vec<_>>();
@@ -82,5 +88,6 @@ proptest! {
         prop_assert_eq!(shown(&docked), expected);
         prop_assert_eq!(docked.axis(), Some(if matches!(place, "left" | "right") { Axis::Row } else { Axis::Column }));
         prop_assert_eq!(root_fields(&docked), root_fields(&layout));
+        prop_assert!(docked.id != "wrapper" || docked.divider.is_some(), "nothing to drag between the mod and the rest");
     }
 }
