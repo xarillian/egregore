@@ -29,9 +29,10 @@ const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper",
 // The pages, spaces and agents the window shows.
 let world = { pages: [] as any[], spaces: [] as any[], panes: [] as any[], agents: [] as any[], terminals: [] as any[] };
 const ran: unknown[][] = [];
+let tree: unknown = null;
 const values = {
   pages: () => world.pages, spaces: () => world.spaces, panes: () => world.panes, agents: () => world.agents,
-  terminals: () => world.terminals, run: (...args: unknown[]) => ran.push(args), props: () => ({}), closeOverlay() {},
+  terminals: () => world.terminals, layout: () => tree, run: (...args: unknown[]) => ran.push(args), props: () => ({}), closeOverlay() {},
   localStorage: { getItem: () => null, setItem() {} },
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
   commands: () => [
@@ -147,6 +148,22 @@ test("search finds a page, a space, and an agent by its work or its title, and E
     expect(ran, query).toEqual([[command, args]]);
   }
   world = { pages: [], spaces: [], panes: [], agents: [], terminals: [] };
+});
+
+test("search offers to fold the sidebar only in a layout with the tab row that folds it", () => {
+  // Setup
+  const view = new Palette();
+  view.query = "fold"; view.recent = [];
+  const offered = () => view.rows().some((r: any) => r.e.name === "sheet-tabs.fold");
+
+  // Execute
+  const without = offered();
+  tree = { children: [{ children: [{ content: { mod: "sheet-tabs" } }] }] };
+  const within = offered();
+  tree = null;
+
+  // Assert
+  expect([without, within]).toEqual([false, true]);
 });
 
 test("search wraps its arrows at both ends and says when nothing matches", () => {

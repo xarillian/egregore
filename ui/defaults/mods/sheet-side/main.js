@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, nextCommand, openOverlay, props, run, settings, spaces, theme, window } from "herdr";
+import { agents, checking, keys, layout, openOverlay, props, run, settings, spaces, theme, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { PagesSidebar } from "./pages.js";
@@ -13,7 +13,6 @@ export default class SheetSide extends View {
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();
-    if (this.part === "top" && persist) this.listenForFold(cx);
     if (options?.look === "pages") {
       this.pages = new PagesSidebar(this.part, cx, persist);
     } else if (this.part === "spaces") {
@@ -22,17 +21,6 @@ export default class SheetSide extends View {
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
     }
-  }
-
-  // The palette's "Fold or unfold the sidebar".
-  listenForFold(cx) {
-    cx.spawn(async cx => {
-      for (;;) {
-        if (await nextCommand() !== "fold") continue;
-        toggleSidebar();
-        cx.notify();
-      }
-    });
   }
 
   button(t, id, glyph, label, action) {

@@ -67,6 +67,18 @@ export default class Tabs extends View {
     this.shown = [];
     this.widths = new Map();
     this.edges = { left: [], right: [] };
+    if (!checking()) this.listenForFold(cx);
+  }
+
+  // The palette's "Fold or unfold the sidebar".
+  listenForFold(cx) {
+    cx.spawn(async cx => {
+      for (;;) {
+        if (await nextCommand() !== "fold") continue;
+        toggleSidebar();
+        cx.notify();
+      }
+    });
   }
 
   // The scroll position only settles after layout: look once things have moved.
