@@ -177,7 +177,7 @@ fn one_statement_answers_each_question_the_aeon_asked_of_the_log() -> TestResult
     // Execute
     let changed = factory.answer("SELECT subject, new FROM changes WHERE at >= '2025-12-22T11:00:00Z' ORDER BY id")?;
     let running = factory.answer("SELECT issue, agent, stage, state FROM runs WHERE ended_at IS NULL")?;
-    let specs = factory.answer("SELECT work, reason FROM waits WHERE work LIKE 'spec hand-over%'")?;
+    let specs = factory.answer("SELECT work, reason FROM waits WHERE condition = 'spec_with_aeon'")?;
     let implementer = factory.answer("SELECT agent, outcome FROM runs WHERE issue = '#175'")?;
     let handed_over = factory.answer("SELECT outcome FROM runs WHERE issue = '#200' AND stage = 'spec'")?;
     let merged = factory.answer("SELECT state FROM pull_requests WHERE number = 206")?;
@@ -190,7 +190,7 @@ fn one_statement_answers_each_question_the_aeon_asked_of_the_log() -> TestResult
     // Assert
     assert_eq!(changed.len(), 2, "#175 ended and #202 started: {changed:?}");
     assert_eq!(running, ["#202\tbcdfghjk\timplement\tworking"]);
-    assert_eq!(specs, ["spec hand-over for #300\tits spec waits for the aeon's review"]);
+    assert_eq!(specs, ["#300\tits spec waits for the aeon's review"]);
     assert_eq!(implementer, ["qwrtzpsd\tstopped: idle with no open pull request"]);
     assert_eq!(handed_over, ["spec handed over"]);
     assert_eq!(merged, ["merged"]);
