@@ -16,7 +16,7 @@ tags: [egregore/commands]
 | `waits` | Each thing that work waits for, who it waits on, since when, and until when if known |
 | `faults` | Calls that failed, how often, and when each worked again |
 | `changes` | Every change to the four tables above, and every other daemon action on agent work, oldest first |
-| `issue_steps` | Each issue's current step, who it waits on, and since when |
+| `issue_steps` | Each issue's last recorded step, who it waits on, and since when. A closed issue keeps its row |
 | `step_changes` | Each change of step, oldest first |
 | `usage_limits` | Each usage limit a harness reported, with its reset time if it gave one |
 | `questions` | Questions servitors asked the aeon, and their answers |

@@ -29,9 +29,10 @@ use crate::wiring::resolve_ledger_path;
 ///   step_changes   id, at, repo, issue, old, new, `waited_on`
 ///   usage_limits   id, at, harness, `resets_at`
 ///
-/// An `unknown` run is from before runs recorded how they ended, and its `ended_at` is when the database was upgraded.
-/// A `step_changes` row without `old` is when egregore first saw the issue. A `resets_at` is empty when the harness
-/// did not say when the limit resets.
+/// An `unknown` run is from before runs recorded how they ended. If it was still open, its `ended_at` is when the
+/// database was upgraded. An `issue_steps` row stays when the issue closes, with its last step. A `step_changes` row
+/// without `old` is when egregore first saw the issue. A `resets_at` is empty when the harness did not say when the
+/// limit resets.
 ///
 /// The questions servitors asked and the approvals they wait on, with times as epoch seconds:
 ///
