@@ -55,7 +55,7 @@ pub(crate) fn merge_holds(
     .collect()
 }
 
-/// Returns whether `pr` misses none of the [`merge_holds`].
+/// Returns whether `pr` misses none of the requirements `merge_holds` checks.
 #[must_use]
 pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> bool {
     merge_holds(pr, default_branch, forge, maintainer).is_empty()

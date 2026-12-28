@@ -4,13 +4,13 @@ use std::path::PathBuf;
 use super::{Condition, Repair, Step, WorkState, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
-use crate::daemon::effect::Intent;
-use crate::daemon::reconciler::{Reconciler, SpecHandover};
+use crate::daemon::effect::{Effect, Intent};
+use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
-    STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    STAGE_LABEL, SourceFailure, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
@@ -193,6 +193,25 @@ impl Scene {
             ledger: LedgerSnapshot::default(),
             overlay: PassOverlay::default(),
         }
+    }
+
+    /// Issue #5 claimed by no one and passed by issue triage.
+    fn dispatchable() -> Self {
+        let mut scene = Self::queued();
+        scene.overlay.pass_triage(&repo(), &IssueId::GitHub(5));
+        scene
+    }
+
+    /// Issue #5 as [`Scene::dispatchable`] has it, with a pull request from its branch.
+    fn unclaimed_with_pull_request() -> Self {
+        let mut scene = Self::dispatchable();
+        scene.project.open_prs = Observed::Fresh(vec![pull_request()]);
+        scene
+    }
+
+    fn launches(&self) -> bool {
+        let intents = self.view_at(NOW, |view| Dispatch.reconcile(view));
+        intents.iter().any(|intent| matches!(intent.effect, Effect::LaunchAgent(_)))
     }
 
     fn queued() -> Self {
@@ -724,6 +743,39 @@ fn a_denial_waits_for_its_spec_agents_slot_and_once_told_the_agent_is_writing() 
     // Assert
     let waits = Condition::AgentWithoutSlot { terminal: "t5".to_owned(), reason: claude_full() };
     assert_eq!((held, heard), (at(Step::Spec, [waits]), at(Step::Spec, [Condition::WritingSpec])));
+}
+
+#[test]
+fn an_unclaimed_issue_whose_factory_pull_request_is_open_shows_it_and_gets_no_second_agent() {
+    // Setup
+    let mut in_worktree = Scene::unclaimed_with_pull_request();
+    in_worktree.project.worktrees = Observed::Fresh(vec![worktree(PullRequestBranchState::Open)]);
+    let mut fingerprinted = Scene::unclaimed_with_pull_request();
+    fingerprinted.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), fingerprint());
+
+    // Execute
+    let states = [in_worktree.state().step, fingerprinted.state().step];
+    let launches = [in_worktree.launches(), fingerprinted.launches()];
+
+    // Assert
+    assert_eq!((states, launches), ([Step::PullRequest; 2], [false; 2]));
+}
+
+#[test]
+fn an_unclaimed_issue_with_only_a_hand_opened_pull_request_stays_queued_for_dispatch() {
+    let scene = Scene::unclaimed_with_pull_request();
+
+    assert_eq!((scene.state(), scene.launches()), (at(Step::Queued, []), true));
+}
+
+#[test]
+fn dispatch_launches_nothing_while_the_open_pull_requests_are_unread() {
+    let mut scene = Scene::dispatchable();
+    assert!(scene.launches(), "the issue is dispatched while the pull requests are read");
+    let failure = SourceFailure { call: "list pull requests", message: "HTTP 502".to_owned() };
+    scene.project.open_prs = Observed::Failed(failure);
+
+    assert!(!scene.launches());
 }
 
 #[test]

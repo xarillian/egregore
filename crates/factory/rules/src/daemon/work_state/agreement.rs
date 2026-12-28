@@ -76,9 +76,11 @@ impl Action {
             Self::ResolveConflict => state.step == Step::PullRequest && holds(&Condition::ResolvingConflict),
             Self::Merge => state.step == Step::PullRequest && holds(&Condition::Merge),
             Self::DispatchTriage => state.step == Step::PullRequest && !holds(&Condition::Ci),
+            // Reverting the marker on an issue whose pull request is open changes no step.
             Self::RevertReady => {
-                state.step == Step::Queued
-                    && held.any(|condition| matches!(condition, Condition::UntrustedReady { .. }))
+                state.step == Step::PullRequest
+                    || (state.step == Step::Queued
+                        && held.any(|condition| matches!(condition, Condition::UntrustedReady { .. })))
             }
             Self::AnswerComments => state.step != Step::SpecReview,
         }
@@ -283,10 +285,16 @@ fn worktree_path(number: u64) -> PathBuf {
 }
 
 impl Case {
-    /// Returns the pull request, which only a claimed issue with no spec to hand over has.
+    /// Returns the pull request, which only an issue with no spec to hand over has.
     fn pull_request(&self) -> Option<Pull> {
         let handing_over = !matches!(self.spec, Spec::Absent | Spec::Unwritten);
-        self.pull.filter(|_| self.stage.is_claimed() && !handing_over)
+        self.pull.filter(|_| !handing_over)
+    }
+
+    /// Returns whether the pull request was opened by hand for an issue no one has claimed: no fingerprint is stored for
+    /// it, and no worktree holds its branch. Its merge and review triage change no step of the issue.
+    fn has_hand_opened_pull_request(&self) -> bool {
+        !self.stage.is_claimed() && self.stored != Stored::Fingerprint && self.worktree == Worktree::Gone
     }
 
     fn queued(&self, id: IssueId, number: u64) -> QueuedIssue {
@@ -645,7 +653,12 @@ impl Built {
 /// Returns every action the reconcilers plan in the world `setting` describes, with the state of its issue.
 fn planned(setting: &Setting) -> Vec<(u64, Action, WorkState)> {
     let built = setting.build();
-    DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| built.planned(reconciler)).collect()
+    let changes_no_step = |(number, action, _): &(u64, Action, WorkState)| {
+        let case = &setting.cases[usize::try_from(number - 1).expect("index")];
+        matches!(action, Action::Merge | Action::DispatchTriage) && case.has_hand_opened_pull_request()
+    };
+    let planned = DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| built.planned(reconciler));
+    planned.filter(|planned| !changes_no_step(planned)).collect()
 }
 
 fn status() -> impl Strategy<Value = &'static str> {

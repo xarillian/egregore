@@ -103,6 +103,41 @@ pub fn issue_of_agent(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<
     Some((repo, issue))
 }
 
+/// Returns the issues in `project` whose factory pull request is open. Such an issue is past the queue whether or not
+/// anyone has claimed it, and dispatch launches no agent for it.
+pub(crate) fn issues_with_factory_pull_request(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
+    let pull_requests = pull_requests_by_issue(world, project).into_iter();
+    pull_requests.filter(|(_, pr)| is_factory_work(world, project, pr)).map(|(issue, _)| issue).collect()
+}
+
+/// Returns each issue's open pull request: a factory one before any other, then the lowest-numbered.
+fn pull_requests_by_issue<'a>(
+    world: &WorldView<'_>,
+    project: &'a ProjectWorld,
+) -> BTreeMap<IssueId, &'a OpenPullRequest> {
+    let mut open: Vec<&OpenPullRequest> = project.open_prs.as_ref().into_iter().flatten().collect();
+    open.sort_by_key(|pr| {
+        (world.pr_fingerprint(&project.repo, pr).is_none(), !has_worktree(project, &pr.head_ref), pr.number)
+    });
+    let mut pull_requests = BTreeMap::new();
+    for pr in open {
+        let fingerprint = world.pr_fingerprint(&project.repo, pr);
+        if let Some(issue) = owner(world, project, fingerprint, &pr.body, &pr.head_ref) {
+            pull_requests.entry(issue).or_insert(pr);
+        }
+    }
+    pull_requests
+}
+
+/// Returns whether `pr` is the factory's: it carries a stored fingerprint, or its branch has a managed worktree.
+fn is_factory_work(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
+    world.pr_fingerprint(&project.repo, pr).is_some() || has_worktree(project, &pr.head_ref)
+}
+
+fn has_worktree(project: &ProjectWorld, branch: &str) -> bool {
+    project.worktrees.as_ref().is_some_and(|worktrees| worktrees.iter().any(|state| state.worktree.branch == branch))
+}
+
 /// What the state of every issue is read from.
 struct Pass<'p, 'w> {
     world: &'p WorldView<'w>,
@@ -114,8 +149,10 @@ struct Pass<'p, 'w> {
 /// One project's pull requests and comments, sorted out by issue once for all of its issues.
 struct ProjectIssues<'w> {
     project: &'w ProjectWorld,
-    /// Each issue's open pull request: the one carrying a fingerprint, then the lowest-numbered.
+    /// Each issue's open pull request, as [`pull_requests_by_issue`] picks it.
     pull_requests: BTreeMap<IssueId, &'w OpenPullRequest>,
+    /// The issues [`issues_with_factory_pull_request`] names.
+    underway: BTreeSet<IssueId>,
     /// The issues whose pull request merged, as the closed pull requests and the worktrees show.
     merged: BTreeSet<IssueId>,
     /// The new comments waiting for an agent.
@@ -124,17 +161,13 @@ struct ProjectIssues<'w> {
 
 impl<'w> ProjectIssues<'w> {
     fn read(world: &WorldView<'_>, project: &'w ProjectWorld) -> Self {
-        let mut open: Vec<&OpenPullRequest> = project.open_prs.as_ref().into_iter().flatten().collect();
-        open.sort_by_key(|pr| (world.pr_fingerprint(&project.repo, pr).is_none(), pr.number));
-        let mut pull_requests = BTreeMap::new();
-        for pr in open {
-            let fingerprint = world.pr_fingerprint(&project.repo, pr);
-            if let Some(issue) = owner(world, project, fingerprint, &pr.body, &pr.head_ref) {
-                pull_requests.entry(issue).or_insert(pr);
-            }
+        Self {
+            project,
+            pull_requests: pull_requests_by_issue(world, project),
+            underway: issues_with_factory_pull_request(world, project),
+            merged: merged_issues(world, project),
+            comments: sort_comments(world, project).1,
         }
-        let merged = merged_issues(world, project);
-        Self { project, pull_requests, merged, comments: sort_comments(world, project).1 }
     }
 
     /// Returns the issues the project lists, claimed agents' specs are stored for, or its pull requests belong to.
@@ -164,7 +197,8 @@ impl<'p, 'w> Pass<'p, 'w> {
         let listed = project.listed_issue(issue);
         let claimed_now = world.is_issue_claimed(repo, issue);
         let claimed = claimed_now || listed.is_some_and(|listed| listed.stage.is_claimed());
-        let (step, mut conditions) = if let Some(queued) = listed.filter(|_| !claimed) {
+        let queued = listed.filter(|_| !claimed && !issues.underway.contains(issue));
+        let (step, mut conditions) = if let Some(queued) = queued {
             (Step::Queued, self.queued_conditions(project, queued))
         } else if let Some(pr) = issues.pull_requests.get(issue) {
             (Step::PullRequest, self.pull_request_conditions(issues, issue, pr))

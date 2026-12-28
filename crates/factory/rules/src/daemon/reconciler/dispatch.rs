@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::daemon::effect::{Intent, LaunchIntent};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
-use crate::daemon::work_state::Condition;
+use crate::daemon::work_state::{Condition, issues_with_factory_pull_request};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::daemon::{DispatchForecast, QueuedIssue, Stage, WaitingIssue, select_next_dispatch, waiting_issues};
 use crate::fingerprint::Fingerprint;
@@ -96,8 +96,15 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
         .iter()
         .filter_map(|project| {
             let issues = project.issues.as_ref()?;
+            // Launch nothing while the open pull requests are unread, since one may already carry an issue's work.
+            project.open_prs.as_ref()?;
+            let underway = issues_with_factory_pull_request(world, project);
             let admit = &admit;
-            Some(issues.iter().filter(move |issue| is_pickup_candidate(world, project, issue) && admit(project, issue)))
+            Some(issues.iter().filter(move |issue| {
+                !underway.contains(&issue.issue_id)
+                    && is_pickup_candidate(world, project, issue)
+                    && admit(project, issue)
+            }))
         })
         .flatten()
         .cloned()

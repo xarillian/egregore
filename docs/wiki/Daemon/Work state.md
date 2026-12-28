@@ -14,18 +14,18 @@ The first rule that matches an issue gives its step.
 
 | Order | Rule | Step |
 |---|---|---|
-| 1 | The tracker lists the issue, and no one has claimed it | `queued` |
+| 1 | The tracker lists the issue, no one has claimed it, and it has no open factory pull request | `queued` |
 | 2 | An open pull request belongs to the issue | `pull request` |
 | 3 | The issue's pull request merged, and no agent with its fingerprint is busy | `merged` |
 | 4 | A submitted spec has no implementing agent yet | `spec` when the spec is denied, otherwise `spec review` |
 | 5 | A claimed issue has no spec yet in a project with the [[Spec stage]] | `spec` |
 | 6 | The issue is claimed | `implementation` |
 
-An issue that matches no rule has no state. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows the one with a stored fingerprint, and then the lowest number.
+An issue that matches no rule has no state. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows a factory pull request before any other, and then the lowest number.
+
+A factory pull request carries a stored fingerprint, or its branch has a managed worktree. While one is open, dispatch launches no agent for its issue. Dispatch also launches nothing in a project whose open pull requests it cannot read, since one of them may already carry an issue.
 
 A queued issue with no conditions is one that dispatch launches next. A merged issue has no conditions.
-
-Rule 1 comes first even when the unclaimed issue has an open factory pull request. The reconcilers can still repair, merge, or triage that pull request, and the state of the issue does not show it.
 
 ## Conditions
 
