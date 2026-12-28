@@ -61,7 +61,7 @@ Eight cold `cargo build --locked --workspace --all-targets` runs started at once
 
 With a shared target directory, cargo's lock on the build directory lets one build compile at a time, so the peak is that of one build. With a directory for each, the builds reached `MemoryHigh`, where the kernel slowed them down and stopped no process. Other agents and the real-limit tests ran at the same time, outside the slice, so the durations are not those of an idle machine. The lowest `MemAvailable` sampled was 3.0 GiB.
 
-A runaway `tail /dev/zero` in a slice with `MemoryMax=128M` and `MemoryHigh=115M` was stopped after 27 seconds. While the eight builds ran, the four real-limit tests took 346 seconds instead of 20, and the slow one was the test that stops a runaway. The time for a slice of the default size is not measured.
+A runaway `tail /dev/zero` in a slice with `MemoryMax=128M` and `MemoryHigh=115M` was stopped after 27 seconds. The load of the machine changes that time: with the eight builds running, a test run that stopped the same runaway took 346 seconds instead of 20. The time for a slice of the default size is not measured.
 
 ## See also
 
