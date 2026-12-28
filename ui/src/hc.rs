@@ -1236,4 +1236,29 @@ mod tests {
             assert_eq!(read_frame(&mut &bytes[..end]), None, "{end} bytes");
         }
     }
+
+    use proptest::prelude::*;
+
+    type Frame = (u32, u8, Vec<u8>);
+
+    proptest! {
+        #[test]
+        fn frames_read_back_in_order_and_a_cut_one_is_not_read(
+            frames in prop::collection::vec(any::<Frame>(), 1..5),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            // Setup
+            let (last, whole) = frames.split_last().unwrap();
+            let mut sent: Vec<u8> = whole.iter().flat_map(|(channel, kind, payload)| encode(*channel, *kind, payload)).collect();
+            let end = encode(last.0, last.1, &last.2);
+            sent.extend(&end[..cut.index(end.len())]);
+            let mut sent = sent.as_slice();
+
+            // Execute
+            let read: Vec<Frame> = std::iter::from_fn(|| read_frame(&mut sent)).collect();
+
+            // Assert
+            prop_assert_eq!(read, whole);
+        }
+    }
 }

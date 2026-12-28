@@ -271,6 +271,9 @@ impl View {
 }
 
 #[cfg(test)]
+mod property_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::Axis;

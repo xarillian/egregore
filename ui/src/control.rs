@@ -264,4 +264,32 @@ mod tests {
         assert_eq!(asked.join().unwrap(), json!({ "raise": true }));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    use proptest::prelude::*;
+
+    fn argument() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            any::<bool>().prop_map(Value::from),
+            any::<i64>().prop_map(Value::from),
+            prop::collection::vec("[ -~]{0,6}", 0..3).prop_map(Value::from),
+            "[a-z][a-z \"{}-]{0,8}[.]".prop_map(Value::from),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn arguments_mean_the_same_as_flags_and_as_json(arguments in prop::collection::btree_map("[a-z]{1,8}", argument(), 1..5)) {
+            // Setup
+            let expected: Value = arguments.clone().into_iter().collect();
+            let written = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+            let flags: Vec<String> = arguments.iter().flat_map(|(key, value)| [format!("--{key}"), written(value)]).collect();
+
+            // Execute
+            let (from_flags, from_json) = (parse_args(&flags), parse_args(&[expected.to_string()]));
+
+            // Assert
+            prop_assert_eq!(from_flags.as_ref(), Ok(&expected));
+            prop_assert_eq!(from_json.as_ref(), Ok(&expected));
+        }
+    }
 }
