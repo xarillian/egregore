@@ -88,9 +88,44 @@ fn marker_line_numbers(body: &str) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
+    use std::io::{self, Write as _};
+    use std::process::Command;
+
     use proptest::prelude::*;
 
-    use super::{MARKER, ModelAttribution};
+    use super::{MARKER, MODEL_ATTRIBUTION_ENV, ModelAttribution};
+
+    /// Prints the setting of this process's terminal, for the test that runs this one with the variable set.
+    #[test]
+    fn prints_the_setting_of_this_terminal() {
+        writeln!(io::stdout(), "setting={:?}", ModelAttribution::from_env()).expect("stdout");
+    }
+
+    /// Returns what a child of this test process prints as the setting of a terminal whose variable holds `value`.
+    fn setting_printed_with(value: Option<&str>) -> io::Result<String> {
+        let mut child = Command::new(env::current_exe()?);
+        child.args(["model_attribution::tests::prints_the_setting_of_this_terminal", "--exact", "--nocapture"]);
+        match value {
+            Some(value) => child.env(MODEL_ATTRIBUTION_ENV, value),
+            None => child.env_remove(MODEL_ATTRIBUTION_ENV),
+        };
+        Ok(String::from_utf8_lossy(&child.output()?.stdout).into_owned())
+    }
+
+    #[test]
+    fn a_terminal_has_the_setting_its_environment_states_and_refuses_attribution_without_one() {
+        // Setup
+        let values = [Some("allowed"), Some("refused"), None];
+
+        // Execute
+        let [allowed, refused, unset] = values.map(|value| setting_printed_with(value).expect("child"));
+
+        // Assert
+        assert!(allowed.contains("setting=Allowed"), "{allowed}");
+        assert!(refused.contains("setting=Refused"), "{refused}");
+        assert!(unset.contains("setting=Refused"), "{unset}");
+    }
 
     /// Bodies that hold marker lines among their text often enough to matter.
     fn bodies() -> impl Strategy<Value = String> {

@@ -12,7 +12,7 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
-    ReviewVerdict, TrackerConnector, WorkingTreeDeps, WorkingTreeReview, review_working_tree,
+    ReviewVerdict, TrackerConnector, WorkingTreeDecision, WorkingTreeDeps, WorkingTreeReview, review_working_tree,
 };
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner};
 
@@ -72,7 +72,7 @@ fn issue_tracker() -> io::Result<MockServer> {
 }
 
 fn review(repo: &TempRepo, model: &FixedModel, head_ref: &str, description: &str) -> Result<ReviewVerdict> {
-    review_allowing(ModelAttribution::Refused, repo, model, head_ref, description)
+    Ok(review_allowing(ModelAttribution::Refused, repo, model, head_ref, description)?.verdict)
 }
 
 /// Reviews as [`review`] does, for a session whose `model_attribution` is `attribution`.
@@ -82,7 +82,7 @@ fn review_allowing(
     model: &FixedModel,
     head_ref: &str,
     description: &str,
-) -> Result<ReviewVerdict> {
+) -> Result<WorkingTreeDecision> {
     let tracker_server = issue_tracker()?;
     let connect = || -> Result<Box<dyn IssueTracker>> {
         Ok(Box::new(GitHubAdapter::with_urls(
@@ -102,7 +102,7 @@ fn review_with(
     head_ref: &str,
     description: &str,
     attribution: ModelAttribution,
-) -> Result<ReviewVerdict> {
+) -> Result<WorkingTreeDecision> {
     let deps = WorkingTreeDeps { tracker, classifier: Some(model), git: &LocalGit::default(), rules: &LocalRuleRunner };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
     let review =
@@ -238,7 +238,7 @@ fn change_too_large_for_the_model_is_held_for_the_maintainer_naming_its_size() {
         attribution: ModelAttribution::Refused,
     };
 
-    let verdict = review_working_tree(&deps, &config, &review).expect("a size hold is a verdict");
+    let verdict = review_working_tree(&deps, &config, &review).expect("a size hold is a verdict").verdict;
 
     assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
     assert_eq!(
@@ -334,7 +334,7 @@ fn change_naming_no_issue_is_held_without_connecting_to_the_tracker() {
         || -> Result<Box<dyn IssueTracker>> { Err(Error::Config("no tracker credentials".to_owned())) };
 
     let verdict =
-        review_with(&repo, &model, &no_credentials, "feature", "", ModelAttribution::Refused).expect("review");
+        review_with(&repo, &model, &no_credentials, "feature", "", ModelAttribution::Refused).expect("review").verdict;
 
     assert_eq!(
         lines(&verdict),
@@ -400,10 +400,12 @@ fn allowed_model_attribution_holds_nothing_in_the_working_tree() {
     let model = passing_model();
 
     // Execute
-    let verdict = review_allowing(ModelAttribution::Allowed, &repo, &model, BRANCH, "Closes #12\n").expect("review");
+    let decision = review_allowing(ModelAttribution::Allowed, &repo, &model, BRANCH, "Closes #12\n").expect("review");
 
     // Assert
-    assert_eq!(lines(&verdict)[0], "[PASS] fixed rules          none hold the change");
+    assert_eq!(lines(&decision.verdict)[0], "[PASS] fixed rules          none hold the change");
+    let [line] = decision.allowed_attribution.as_slice() else { panic!("{decision:?}") };
+    assert!(line.ends_with(": Co-Authored-By: Claude <noreply@anthropic.com>"), "{line}");
 }
 
 #[test]

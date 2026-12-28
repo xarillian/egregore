@@ -75,7 +75,19 @@ const LINTS: Group = Group {
 pub const SIZE_LIMIT_OFF: &str = "Size limit off: max_diff_lines = 0 holds no change for its size.";
 
 /// Heads the attribution lines that the pull request body's marker let through review triage.
-pub const ATTRIBUTION_ALLOWED: &str = "Model attribution allowed by the marker in the pull request body:";
+pub const ALLOWED_BY_MARKER: &str = "Model attribution allowed by the marker in the pull request body:";
+
+/// Heads the attribution lines that the session's setting let through a working-tree dry run.
+pub const ALLOWED_BY_SETTING: &str = "Model attribution allowed by this session's `model_attribution` setting:";
+
+/// Returns `heading` and then a bullet for each line of model attribution in `allowed`, or nothing when there is none.
+#[must_use]
+pub fn attribution_note(heading: &str, allowed: &[String]) -> Vec<String> {
+    if allowed.is_empty() {
+        return Vec::new();
+    }
+    iter::once(heading.to_owned()).chain(allowed.iter().map(|line| format!("- {line}"))).collect()
+}
 
 const APPROVAL_NOTE: &str = "> **Override:** Approve the head commit to merge anyway.";
 
@@ -97,12 +109,8 @@ pub fn render_summary(
     if size_limit.is_none() {
         push_line(&mut out, &format!("> {SIZE_LIMIT_OFF}\n"));
     }
-    if !allowed_attribution.is_empty() {
-        push_line(&mut out, &format!("{ATTRIBUTION_ALLOWED}\n"));
-        for line in allowed_attribution {
-            push_line(&mut out, &format!("- {line}"));
-        }
-        out.push('\n');
+    if let Some((heading, bullets)) = attribution_note(ALLOWED_BY_MARKER, allowed_attribution).split_first() {
+        push_line(&mut out, &format!("{heading}\n\n{}\n", bullets.join("\n")));
     }
 
     if let Some(judgement) = judgement {
@@ -246,7 +254,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
 
-    use super::{ReviewClassifierSummary, ReviewJudgement, render_summary};
+    use super::{ALLOWED_BY_MARKER, ReviewClassifierSummary, ReviewJudgement, render_summary};
     use crate::config::ProbabilityFloor;
     use crate::triage::classifiers::{ClassifierDoubt, ClassifierScore};
 
@@ -277,6 +285,22 @@ mod tests {
             floor: ProbabilityFloor::new(floor).expect("floor"),
             answers,
         }
+    }
+
+    #[test]
+    fn a_summary_names_each_attribution_line_the_marker_let_through_and_otherwise_says_nothing_of_the_marker() {
+        // Setup
+        let allowed = ["commit 1111111: Co-Authored-By: Claude".to_owned(), "description: Generated".to_owned()];
+
+        // Execute
+        let named = render_summary("Passed", &[], None, NonZeroUsize::new(1), &allowed);
+        let without = render_summary("Passed", &[], None, NonZeroUsize::new(1), &[]);
+
+        // Assert
+        let note =
+            format!("{ALLOWED_BY_MARKER}\n\n- commit 1111111: Co-Authored-By: Claude\n- description: Generated\n\n");
+        assert!(named.contains(&note), "{named}");
+        assert!(!without.contains(ALLOWED_BY_MARKER), "{without}");
     }
 
     #[test]

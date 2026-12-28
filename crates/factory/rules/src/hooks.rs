@@ -347,15 +347,19 @@ Revert the merge commit.
         let in_the_diff = format!("Add a test\n\n{scissors}\n# Do not modify.\n+{trailer}\n");
         let in_the_message = format!("Add a test\n\n{trailer}\n{scissors}\n# Do not modify.\n+diff\n");
         let after_a_lone_scissors_line = format!("Add a test\n\n{scissors}\n{trailer}\n");
+        let after_bare_dashes = format!("Add a test\n\n{}\n{trailer}\n", scissors.trim_start_matches('#'));
 
         // Execute
         let below = validate_commit_attribution(&in_the_diff, ModelAttribution::Refused);
         let above = validate_commit_attribution(&in_the_message, ModelAttribution::Refused);
-        let kept_by_git = validate_commit_attribution(&after_a_lone_scissors_line, ModelAttribution::Refused);
+        let kept_by_git = [after_a_lone_scissors_line, after_bare_dashes]
+            .map(|message| validate_commit_attribution(&message, ModelAttribution::Refused));
 
         // Assert
         assert_eq!(below, HookVerdict::Allow);
         assert!(matches!(above, HookVerdict::Refuse(reason) if reason.contains(trailer)));
-        assert!(matches!(kept_by_git, HookVerdict::Refuse(reason) if reason.contains(trailer)));
+        for verdict in kept_by_git {
+            assert!(matches!(&verdict, HookVerdict::Refuse(reason) if reason.contains(trailer)), "{verdict:?}");
+        }
     }
 }
