@@ -244,6 +244,24 @@ pub const PROMPTS: &[Prompt] = &[
         "Asks the aeon to answer it or to put it before the operator"
     ),
     prompt!(
+        "crates/swarm/runtime/src/prompts/agent_limits.md",
+        Reader::Roles(EVERY_ROLE),
+        "At launch, on a machine that limits agents",
+        "States the CPU and memory limits that every agent shares"
+    ),
+    prompt!(
+        "crates/swarm/runtime/src/prompts/archon_limits.md",
+        Reader::Roles(EVERY_ROLE),
+        "At the launch of an archon, and of no other agent",
+        "States the archon's own shares, budget, and context limit"
+    ),
+    prompt!(
+        "crates/swarm/runtime/src/prompts/memory_stop.md",
+        Reader::Roles(EVERY_ROLE),
+        "The system stops a process in an agent's scope because memory ran out",
+        "Says that memory was the reason and that the code may be correct"
+    ),
+    prompt!(
         "crates/harness/env/src/environment/prompts/herdr_instructions.md",
         Reader::Roles(EVERY_ROLE),
         "At launch, unless one of the operator's hooks already gives them, and when the `herdr` hook runs in a Herdr terminal",

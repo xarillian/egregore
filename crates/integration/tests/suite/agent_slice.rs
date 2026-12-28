@@ -4,13 +4,13 @@
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_swarm_runtime::agent_slice::{
-    Agent, BASH_ENV, Limits, Shares, install_bash_env, limit_archon_scopes, probe, scope_prefix,
+    Agent, BASH_ENV, Limits, Shares, install_bash_env, limit_archon_scopes, probe, scope_prefix, stopped_processes,
 };
 
 use crate::support::TestResult;
@@ -107,6 +107,36 @@ fn a_command_that_allocates_without_end_is_stopped_at_the_limit_and_its_agent_ke
     // Assert
     assert_eq!(stdout(&agent), "the agent saw 137\n");
     assert!(agent.status.success(), "{}", agent.status);
+    fs::remove_dir_all(state)?;
+    Ok(())
+}
+
+#[test]
+fn a_command_stopped_at_the_limit_of_the_slice_is_counted_in_its_own_scope_and_in_no_other() -> TestResult {
+    // Setup: both scopes stay up until the counts are read.
+    let Some(slice) = Slice::limited_to("counted", "128M")? else { return Ok(()) };
+    let state = std::env::temp_dir().join(format!("egregore-counted-{}", std::process::id()));
+    let bash_env = install_bash_env(&state)?;
+    let started = |name: &str, script: &str| -> TestResult<Child> {
+        let mut command = slice.run(Agent::Terminal(name), &[], script)?;
+        let mut child = command.env(BASH_ENV, &bash_env).stdout(Stdio::piped()).spawn()?;
+        BufReader::new(child.stdout.take().ok_or("no stdout")?).read_line(&mut String::new())?;
+        Ok(child)
+    };
+    let quiet = started("quiet", "echo up; exec sleep 600")?;
+
+    // Execute
+    let runaway = started("runaway", &format!("{RUNAWAY}; echo stopped; exec sleep 600"))?;
+    let stopped = stopped_processes(&slice.name);
+    for mut child in [quiet, runaway] {
+        child.kill()?;
+        child.wait()?;
+    }
+
+    // Assert
+    let stopped = stopped?;
+    let prefix = Agent::Terminal("runaway").unit_prefix();
+    assert!(matches!(stopped.as_slice(), [scope] if scope.unit.starts_with(&prefix) && scope.count > 0), "{stopped:?}");
     fs::remove_dir_all(state)?;
     Ok(())
 }

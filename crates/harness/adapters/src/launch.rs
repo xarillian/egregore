@@ -165,6 +165,7 @@ mod tests {
             removed_tools: ToolRestrictions::default(),
             code_intelligence: CodeIntelligence::Disabled,
             subagents: Subagents::Herdr,
+            limits: None,
         }
     }
 

@@ -25,7 +25,7 @@ use egregore_contracts::{
 
 use app::{AppTab, HerdrApp};
 
-use crate::agent_slice::{Agent, BASH_ENV, Shares};
+use crate::agent_slice::{Agent, Shares};
 use crate::git::main_checkout_root;
 use crate::sandbox::{AgentRoom, Sandbox};
 
@@ -234,7 +234,8 @@ impl HerdrAdapter {
     /// Appends the agent's command after `--`. On a host that can limit agents, the command starts in a scope of its
     /// own. A servitor with a `room` runs inside the sandbox. The command runs through `env` with
     /// `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, with `PATH` set when it knows the daemon's own
-    /// `egregore`, and with `BASH_ENV` set when it has a sandbox host, because `hc run` has no environment flag.
+    /// `egregore`, with `BASH_ENV` set when it has a sandbox host, and with `CARGO_BUILD_JOBS` set when that host limits
+    /// agents, because `hc run` has no environment flag.
     fn push_agent_command(
         &self,
         cmd: &mut Command,
@@ -244,11 +245,11 @@ impl HerdrAdapter {
     ) -> Result<()> {
         cmd.arg("--");
         let socket = self.board_sockets.as_ref().map(|BoardSockets(mint)| mint(name)).transpose()?;
-        let mut shell_env = None;
+        let mut scope_env = Vec::new();
         if let Some(sandbox) = &self.sandbox {
             let scope = sandbox.host().agent_scope(Agent::Terminal(name), Shares::default())?;
+            scope_env.extend(scope.env().into_iter().map(|(key, value)| OsString::from(format!("{key}={value}"))));
             cmd.args(scope.command);
-            shell_env = Some(OsString::from(format!("{BASH_ENV}={}", scope.bash_env)));
             if let Some(room) = room {
                 cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
             }
@@ -256,7 +257,7 @@ impl HerdrAdapter {
         let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
         // Incremental caches grow without bound in each agent's target directory and filled the operator's disk.
         let not_incremental = OsString::from("CARGO_INCREMENTAL=0");
-        cmd.arg("env").args(board.iter().chain(&self.agent_path).chain(&shell_env).chain([&not_incremental]));
+        cmd.arg("env").args(board.iter().chain(&self.agent_path).chain(&scope_env).chain([&not_incremental]));
         cmd.args(agent_cmd);
         Ok(())
     }

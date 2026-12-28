@@ -93,6 +93,16 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Returns what follows `before` in `run`, up to the next space, or nothing when `run` lacks it.
+fn word_after<'a>(run: &'a str, before: &str) -> &'a str {
+    run.split_once(before).and_then(|(_, rest)| rest.split_whitespace().next()).unwrap_or_default()
+}
+
+/// Returns the context file that the `hc run` of an agent on Claude names.
+fn context_of(run: &str) -> io::Result<String> {
+    fs::read_to_string(word_after(run, "--append-system-prompt-file "))
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_daemon_starts_the_aeon_in_a_scope_of_the_agents_slice_when_the_user_session_can_limit_it() -> io::Result<()> {
@@ -107,6 +117,11 @@ fn the_daemon_starts_the_aeon_in_a_scope_of_the_agents_slice_when_the_user_sessi
     let scope =
         format!("-- {} --user --scope --quiet --collect --slice egregore-agents.slice", machine.bin("systemd-run"));
     assert!(run.contains(&scope), "{run}");
+    let jobs: u32 = word_after(&run, "CARGO_BUILD_JOBS=").parse().map_err(io::Error::other)?;
+    assert!(jobs >= 1, "{run}");
+    let context = context_of(&run)?;
+    assert!(context.contains("# From Egregore's limits\n\nEvery agent on this machine"), "{context}");
+    assert!(context.contains("CPU cores and") && context.contains("GiB of memory"), "{context}");
     assert!(machine.logged_about_limits()?.is_empty());
     assert!(diagnosed.contains("all agents together may use 75% of all cores and 50% of the memory"), "{diagnosed}");
     Ok(())
@@ -124,6 +139,9 @@ fn without_a_user_session_agents_start_without_limits_and_the_daemon_and_diagnos
 
     // Assert
     assert!(!run.contains("systemd-run") && run.contains("claude"), "{run}");
+    assert!(!run.contains("CARGO_BUILD_JOBS"), "{run}");
+    let context = context_of(&run)?;
+    assert!(!context.contains("Egregore's limits"), "{context}");
     let logged = machine.logged_about_limits()?;
     let reason = format!("agents run without CPU and memory limits, because `{}` failed", machine.bin("systemd-run"));
     assert_eq!(logged.len(), 1, "{logged:?}");

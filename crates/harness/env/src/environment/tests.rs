@@ -89,6 +89,7 @@ fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnviro
         },
         code_intelligence: if role == Role::Aeon { CodeIntelligence::Disabled } else { CodeIntelligence::Enabled },
         subagents: Subagents::Herdr,
+        limits: None,
     }
 }
 
@@ -334,6 +335,30 @@ fn an_agent_that_cannot_start_subagents_hears_nothing_of_herdr() {
 
     // Assert
     assert!(!fs::read_to_string(dir.join("context.md")).expect("context").contains("Herdr"));
+}
+
+#[test]
+fn every_harness_and_role_reads_the_limits_in_its_context() {
+    // Setup
+    let fixture = Fixture::new();
+    let context_files =
+        [(Harness::Claude, "context.md"), (Harness::Antigravity, "AGENTS.md"), (Harness::Pi, "context.md")];
+    let launches = context_files
+        .into_iter()
+        .flat_map(|(harness, file)| [Role::Spec, Role::Implementation, Role::Aeon].map(|role| (harness, file, role)));
+
+    for (harness, file, role) in launches {
+        let unlimited = fixture.environment(role, RoleEnvironment::default());
+        let limited = EnvironmentSpec { limits: Some("You may use 3 cores.".to_owned()), ..unlimited.clone() };
+
+        // Execute
+        let [told, untold] = [limited, unlimited]
+            .map(|spec| fs::read_to_string(fixture.build(&spec, harness).1.join(file)).expect("context"));
+
+        // Assert
+        assert!(told.contains("# From Egregore's limits\n\nYou may use 3 cores.\n"), "{role:?} {harness:?}: {told}");
+        assert!(!untold.contains("Egregore's limits"), "{role:?} {harness:?}: {untold}");
+    }
 }
 
 #[test]
