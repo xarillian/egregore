@@ -1,6 +1,7 @@
 //! Incremental watermarked transcript ingestion with tool-call attribution and fail-closed masking.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
@@ -9,11 +10,39 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use crate::error::{Error, Result};
 use crate::mask::Masker;
-use crate::project::project_of;
+use crate::project::{issue_of_worktree, project_of};
 use crate::role::{AEON, OTHER, role_of};
+use egregore_contracts::{ISSUE_ENV, SessionOrigin};
 use egregore_harness_adapters::transcript;
 use egregore_harness_core::HarnessKind;
-use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, TranscriptSource};
+use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, ToolOutcome, TranscriptSource};
+
+/// What a hook's environment says of the session that runs it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionEnvironment {
+    /// The issue the agent was launched for.
+    pub issue: Option<String>,
+    pub origin: Option<SessionOrigin>,
+}
+
+impl SessionEnvironment {
+    /// Reads the environment `lookup` gives. An empty variable counts as unset.
+    #[must_use]
+    pub fn read(lookup: impl Fn(&str) -> Option<OsString>) -> Self {
+        let issue = lookup(ISSUE_ENV).and_then(|issue| issue.into_string().ok()).filter(|issue| !issue.is_empty());
+        Self { issue, origin: SessionOrigin::of(lookup) }
+    }
+}
+
+/// What the session log records of a session when it first sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionStart<'a> {
+    pub cwd: &'a Path,
+    pub parent_session_id: Option<&'a str>,
+    /// `None` leaves the time of the session's first event.
+    pub started_at: Option<&'a str>,
+    pub environment: &'a SessionEnvironment,
+}
 
 /// Ingests all unread complete JSONL lines for `session_id` and its harness sub-sources.
 ///
@@ -27,40 +56,44 @@ pub fn ingest(
     transcript: &Path,
     session_id: &str,
     cwd: &Path,
+    environment: &SessionEnvironment,
 ) -> Result<()> {
     let sources = transcript::sources(harness, transcript, session_id, &|path| watermark(conn, path).unwrap_or(0) > 0);
     for source in sources {
-        ingest_source(conn, masker, harness, &source, cwd)?;
+        let parent_session_id = source.parent_session_id.as_deref();
+        let start = SessionStart { cwd, parent_session_id, started_at: None, environment };
+        ingest_source(conn, masker, harness, &source, start)?;
     }
     Ok(())
 }
 
-/// Ensures the parent/child session row exists, preserving the project recorded at start.
+/// Ensures the parent/child session row exists, preserving the project, issue, and origin recorded at start. The issue
+/// is the one the environment names, else the one of the worktree the session runs in.
 ///
 /// # Errors
 ///
 /// Returns [`crate::error::Error::Sqlite`] if querying or inserting fails.
-pub fn start_session(
-    conn: &Connection,
-    harness: HarnessKind,
-    session_id: &str,
-    cwd: &Path,
-    parent_session_id: Option<&str>,
-) -> Result<()> {
+pub fn start_session(conn: &Connection, harness: HarnessKind, session_id: &str, start: SessionStart<'_>) -> Result<()> {
+    let SessionStart { cwd, parent_session_id, started_at, environment } = start;
     let exists: Option<i64> =
         conn.query_row("SELECT 1 FROM sessions WHERE id = ?1", [session_id], |r| r.get(0)).optional()?;
     if exists.is_some() {
         return Ok(());
     }
     let project = project_of(cwd);
+    let issue = environment.issue.clone().or_else(|| issue_of_worktree(cwd));
     conn.execute(
-        "INSERT OR IGNORE INTO sessions (id, harness, project, cwd, parent_session_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR IGNORE INTO sessions (id, harness, project, cwd, parent_session_id, started_at, issue, origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             session_id,
             harness.as_str(),
             project.to_string_lossy().as_ref(),
             cwd.to_string_lossy().as_ref(),
-            parent_session_id
+            parent_session_id,
+            started_at,
+            issue,
+            environment.origin.map(SessionOrigin::as_str)
         ],
     )?;
     Ok(())
@@ -71,7 +104,7 @@ fn ingest_source(
     masker: &dyn Masker,
     harness: HarnessKind,
     source: &TranscriptSource,
-    cwd: &Path,
+    start: SessionStart<'_>,
 ) -> Result<()> {
     let from = watermark(conn, &source.file)?;
     let (records, end) = records_since(&source.file, from)?;
@@ -93,7 +126,7 @@ fn ingest_source(
         None => None,
     };
 
-    start_session(conn, harness, &source.session_id, cwd, source.parent_session_id.as_deref())?;
+    start_session(conn, harness, &source.session_id, start)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(title) = masked_title {
@@ -174,10 +207,12 @@ fn append_events(conn: &Connection, session_id: &str, events: &[NormalizedEvent]
 
     {
         let mut insert = conn.prepare(
-            "INSERT INTO events (session_id, seq, at, kind, tool, call_id, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO events (session_id, seq, at, kind, tool, call_id, content, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
         for ev in events {
-            insert.execute(params![session_id, seq, &ev.at, &ev.kind, &ev.tool, &ev.call_id, &ev.content])?;
+            let outcome = ev.outcome.map(ToolOutcome::as_str);
+            insert.execute(params![session_id, seq, &ev.at, &ev.kind, &ev.tool, &ev.call_id, &ev.content, outcome])?;
             seq += 1;
         }
     }

@@ -36,6 +36,26 @@ pub struct NormalizedEvent {
     pub call_id: Option<String>,
     pub content: String,
     pub at: String,
+    /// How the call of a `tool_result` ended, or `None` for another kind and when the harness does not say.
+    pub outcome: Option<ToolOutcome>,
+}
+
+/// How a tool call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOutcome {
+    Succeeded,
+    Failed,
+}
+
+impl ToolOutcome {
+    /// Returns the word the session log stores.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 /// Token counts of one model request, persisted into `requests`.
