@@ -197,9 +197,10 @@ shared `"workspace.panels"`. `egregore-classic` ("Classic") is the window
 The sidebar lists an agent by its work: `aeon` first, then egregore's agents
 as their stage and number (`impl-528`, from the `egregore.stage`,
 `egregore.issue` or `egregore.pull_request` labels, with `egregore.title` on
-hover), then every other running agent by its tab. Helpers have no row there.
+hover), then every other running agent by its tab. A helper has a row there only
+while it is blocked.
 A window narrower than 1100 px folds the sidebar to a rail of icons, until
-the person folds or unfolds it (`sheet-side.fold`, the palette's Fold or
+the person folds or unfolds it (`sheet-tabs.fold`, the palette's Fold or
 unfold the sidebar).
 
 Under Settings > Look, Pane gaps sets the space between split panes

@@ -167,6 +167,23 @@ test("a folded sidebar draws no names or headings, and each row keeps its name o
   }
 });
 
+test("a helper has a row only while it is blocked", async () => {
+  // Setup
+  const world = workspace();
+  const helper = world.terminals.find(terminal => terminal.address === "a6")!;
+  const quiet = await sidebar(world);
+  quiet.render();
+  const without = quiet.order();
+
+  // Execute
+  helper.status = "blocked";
+  quiet.render();
+
+  // Assert
+  expect(without).not.toContain("a6");
+  expect(quiet.order()).toContain("a6");
+});
+
 test("selecting an agent focuses its pane, and gives an agent without one a tab", async () => {
   const h = await sidebar();
   h.openAgent("a2");

@@ -193,7 +193,8 @@ function workName(labels) {
   return [STAGE_NAMES[stage] ?? stage, number].filter(Boolean).join("-");
 }
 
-// A helper's work shows under the agent that started it, which already has a row.
+// A helper's work shows under the agent that started it, which already has a row,
+// until the helper needs the person.
 function helps(address, byAddress, listed) {
   const seen = new Set([address]);
   for (let parent = byAddress.get(address)?.parent; parent && !seen.has(parent); parent = byAddress.get(parent)?.parent) {
@@ -214,11 +215,8 @@ function workRows(terminals, agents, panes, spaces) {
   const byAddress = new Map(terminals.map(terminal => [terminal.address, terminal]));
   const statuses = new Map(agents.map(agent => [agent.address, agent.status]));
   const daemon = address => byAddress.get(address)?.labels?.["egregore.role"] === "daemon";
-  const mark = (address, name) => {
-    const status = statuses.get(address) ?? byAddress.get(address)?.status;
-    if (status === "blocked" || status === "error") return "blocked";
-    return name === AEON ? AEON : "agent";
-  };
+  const waits = address => ["blocked", "error"].includes(statuses.get(address) ?? byAddress.get(address)?.status);
+  const mark = (address, name) => waits(address) ? "blocked" : name === AEON ? AEON : "agent";
   const labelled = terminals
     .filter(terminal => terminal.state === "live" && !daemon(terminal.address))
     .map(terminal => ({ address: terminal.address, name: workName(terminal.labels), title: terminal.labels?.["egregore.title"] }))
@@ -229,7 +227,7 @@ function workRows(terminals, agents, panes, spaces) {
     .map(agent => ({ address: agent.address, name: nameOf(agent), title: agent.title }));
   const rows = [...labelled.filter(row => row.name === AEON), ...labelled.filter(row => row.name !== AEON), ...others];
   const listed = new Set(rows.map(row => row.address));
-  return rows.filter(row => !helps(row.address, byAddress, listed)).map(row => ({ ...row, mark: mark(row.address, row.name) }));
+  return rows.filter(row => waits(row.address) || !helps(row.address, byAddress, listed)).map(row => ({ ...row, mark: mark(row.address, row.name) }));
 }
 
 // The places to go: every page, space and running agent.
