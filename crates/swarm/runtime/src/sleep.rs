@@ -26,10 +26,7 @@ impl SystemSleepInhibitor {
     }
 
     fn spawn_inhibitor(&self, keep_awake: KeepAwake, reason: &str) -> Result<Option<Child>> {
-        let argv = match &self.custom_command {
-            Some(argv) => Some(argv.clone()),
-            None => platform_inhibitor(Platform::current(), keep_awake, reason),
-        };
+        let argv = self.custom_command.clone().or_else(|| platform_inhibitor(Platform::current(), keep_awake, reason));
         argv.map(|argv| spawn(&argv)).transpose()
     }
 
@@ -190,23 +187,29 @@ mod tests {
         assert_eq!(commands, expected.map(|(_, _, command)| command));
     }
 
+    /// Returns an inhibitor whose subprocess runs `shell`, appends its PID to `pids`, and holds until its input closes.
+    fn recording_inhibitor(shell: &str, pids: &Path) -> SystemSleepInhibitor {
+        let pids = pids.display().to_string();
+        SystemSleepInhibitor::with_command(owned(&[shell, "-c", "echo $$ >> \"$0\"; exec cat", &pids]))
+    }
+
     #[test]
     fn a_new_keep_awake_value_replaces_the_subprocess_and_the_same_value_keeps_it() {
         // Setup
         let pids = scratch_dir("replace").join("pids");
         drop(fs::remove_file(&pids));
-        let path = pids.display().to_string();
-        let mut inhibitor =
-            SystemSleepInhibitor::with_command(owned(&["sh", "-c", "echo $$ >> \"$0\"; exec cat", &path]));
+        let mut inhibitor = recording_inhibitor("sh", &pids);
 
         // Execute
         inhibitor.acquire(KeepAwake::Computer, "busy").expect("acquire");
         let first = started(&pids, 1);
         inhibitor.acquire(KeepAwake::Computer, "busy").expect("keep holding");
+        let kept = is_alive(&first[0]);
         inhibitor.acquire(KeepAwake::Screen, "busy").expect("replace");
         let both = started(&pids, 2);
 
         // Assert
+        assert!(kept, "the same value keeps the subprocess");
         assert_eq!(both.len(), 2, "{both:?}");
         assert!(!is_alive(&first[0]), "the replaced subprocess is reaped");
         assert!(is_alive(&both[1]));
@@ -215,20 +218,22 @@ mod tests {
     #[test]
     fn a_replacement_that_cannot_start_leaves_the_first_subprocess_held() {
         // Setup
-        let program = scratch_dir("failed-replace").join("cat");
-        drop(fs::remove_file(&program));
-        std::os::unix::fs::symlink("/bin/cat", &program).expect("link cat");
-        let mut inhibitor = SystemSleepInhibitor::with_command(vec![program.display().to_string()]);
+        let dir = scratch_dir("failed-replace");
+        let (shell, pids) = (dir.join("sh"), dir.join("pids"));
+        drop(fs::remove_file(&shell));
+        drop(fs::remove_file(&pids));
+        std::os::unix::fs::symlink("/bin/sh", &shell).expect("link sh");
+        let mut inhibitor = recording_inhibitor(&shell.display().to_string(), &pids);
         inhibitor.acquire(KeepAwake::Computer, "busy").expect("acquire");
-        let first = inhibitor.child.as_ref().map(Child::id);
-        fs::remove_file(&program).expect("unlink cat");
+        let first = started(&pids, 1);
+        fs::remove_file(&shell).expect("unlink sh");
 
         // Execute
         let replaced = inhibitor.acquire(KeepAwake::Screen, "busy");
 
         // Assert
         assert!(replaced.is_err());
-        assert_eq!(inhibitor.child.as_ref().map(Child::id), first);
-        assert!(inhibitor.is_running().expect("wait"));
+        assert!(inhibitor.is_active());
+        assert!(is_alive(&first[0]));
     }
 }
