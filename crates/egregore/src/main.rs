@@ -307,9 +307,6 @@ mod tests {
             &["egregore", "divine", "record", "--question", "Which?", "--answer", "A"],
             &["egregore", "divine", "search", "ship"],
             &["egregore", "divine", "migrate", "--from", "/tmp/old.db", "--db", "/tmp/new.db"],
-            &["egregore", "divine", "proposals", "list", "--pending", "--format", "json"],
-            &["egregore", "divine", "proposals", "approve", "wp-1"],
-            &["egregore", "divine", "proposals", "reject", "wp-1"],
         ];
 
         // Execute / Assert

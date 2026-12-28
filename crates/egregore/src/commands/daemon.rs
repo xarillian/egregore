@@ -231,7 +231,7 @@ fn name_aeon(startup: &mut Steps<'_>, herdr: &HerdrAdapter) -> Result<()> {
 
 /// How often the running daemon looks for Strata servers that have gone unused.
 const STRATA_TENDING_INTERVAL: Duration = Duration::from_secs(60);
-/// How often a paused daemon checks whether polling has resumed.
+/// How often a paused daemon checks whether polling has resumed, and whether an observation is due.
 const STANDBY_STEP: Duration = Duration::from_secs(2);
 /// How often a stopping daemon checks that the interface's terminal is still open.
 const INTERFACE_CHECK: Duration = Duration::from_millis(200);
@@ -650,6 +650,11 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
 
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
         self.factory.polling_changed(state, inhibitor);
+    }
+
+    fn observe_when_due(&mut self) {
+        // Leave `aeon` and persistent agents to `tick`, so a paused daemon prompts and wakes none.
+        self.factory.observe_when_due();
     }
 }
 

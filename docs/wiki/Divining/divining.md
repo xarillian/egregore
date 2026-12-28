@@ -30,8 +30,7 @@ tags: [egregore/divining]
 | `thread_tags` | Tags on a thread, each with `set_by` `author` or `board` |
 | `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
-| `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history |
-| `weight_proposals` | Pending, approved, and rejected `RankWeights` proposals learned from `attention_log` |
+| `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history, with why each was learned and when the last learning pass ran |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, `dismiss`, and `snooze` on either a thread or a message, with foreign-key checks |
 | `bridge_cursors` | Where each bridge has read up to. The operator bridge keeps the creation time of the last thread it announced |
 | `attention_log` | Append-only engagement stream with monotonic `seq` and a `high_frequency` flag |
@@ -61,7 +60,7 @@ Structured attachments replace separate legacy queues:
 
 `egregore-divining-rank::rank(threads, attention, weights, now_epoch_secs)` is a pure function that returns `RankedThread` entries sorted by score descending, then `last_activity_at` descending, then ascending thread ID.
 
-Default weights in `crates/divining/domain/src/weights.rs`:
+Default weights in `crates/foundation/contracts/src/rank_weights.rs`:
 
 | Weight | Default | Role |
 |---|---|---|
@@ -80,7 +79,7 @@ Default weights in `crates/divining/domain/src/weights.rs`:
 | `dismiss_penalty` | `120.0` | Subtracted when dismissed |
 | `snooze_penalty` | `60.0` | Subtracted when snoozed |
 
-The daemon learns new weights from the attention log and proposes them. Active weights change only when the operator approves a proposal through `egregore divine proposals approve <id>` or `FeedViewer::resolveProposal`. See [[Learning from attention]].
+The daemon learns new weights from the attention log once a day and applies them. See [[Learning from attention]].
 
 ## Attention log
 
