@@ -16,6 +16,10 @@ The first line of the file names its JSON Schema, which editors with Taplo or To
 
 A key written `<name>` is one the file chooses, such as a repository under `[projects]`. A key written `[]` is a field of each entry in a list of tables.
 
+## Keeping the computer awake
+
+`keep_awake` applies while an agent works (see [[Daemon pass]]). On Linux, egregore takes a `systemd-inhibit` block lock. Before systemd 257, logind did not enforce such a lock against requests from the user who holds it, so under `"computer"` an idle daemon such as hypridle can still suspend the computer. `"screen"` also blocks the idle state that these daemons watch.
+
 ## Keys
 
 <!-- Generated from the schema by `cargo xtask schemas`. -->
