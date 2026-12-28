@@ -56,4 +56,6 @@ pub struct EnvironmentSpec {
     pub removed_tools: ToolRestrictions,
     pub code_intelligence: CodeIntelligence,
     pub subagents: Subagents,
+    /// What the agent is told about its limits, or `None` when it has none.
+    pub limits: Option<String>,
 }

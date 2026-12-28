@@ -48,7 +48,8 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
         )?;
         return Ok(ExitCode::FAILURE);
     }
-    let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
+    // This launcher has no sandbox host, so the agents it starts have no limits.
+    let launcher = build_herdr_launcher(&daemon_cfg, config_path, None)?;
     let scope = ProjectScope::StartedIn(env::current_dir()?);
     // Check before anything starts, so a refusal reaches the operator as plain text.
     load_runnable_projects(&daemon_cfg, &scope)?;

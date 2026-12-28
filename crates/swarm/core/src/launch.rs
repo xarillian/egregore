@@ -41,6 +41,8 @@ pub fn to_environment_spec(bundle: &EnvironmentBundle) -> EnvironmentSpec {
         },
         code_intelligence,
         subagents,
+        // The launch site knows the host, so it fills this in.
+        limits: None,
     }
 }
 
