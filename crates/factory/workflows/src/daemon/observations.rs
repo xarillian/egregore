@@ -1,17 +1,19 @@
 //! Records what a pass observed of agents, pull requests, and waiting work in the ledger, and logs each change.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use egregore_contracts::board_name;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
+use egregore_factory_rules::daemon::work_state::{Condition, WorkState};
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, is_busy_status,
 };
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ClosedObservation, HeadCi, PullRequestEnding, PullRequestObservation, RunWork,
-    TerminalInfo, WaitObservation,
+    AgentObservation, Change, ClosedObservation, HeadCi, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
+    RunWork, TerminalInfo, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::linked_issue_number;
 
@@ -37,33 +39,58 @@ pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass
     diff.projects.iter().try_for_each(|project| log_labels(deps.log, project))
 }
 
-/// Records the work that waits in each project once a pass ends with `summary`, and logs each change.
+/// Records the work that waits in each project once a pass ends with `states` and `summary`, and logs each change. An
+/// issue has one row for each of its conditions that no agent ends by going on with its work.
 ///
 /// # Errors
 ///
 /// Returns an error if the ledger or the log cannot be written.
-pub(super) fn record_waits(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot, summary: &PassSummary) -> Result<()> {
+pub(super) fn record_waits(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    summary: &PassSummary,
+) -> Result<()> {
     for project in &snapshot.projects {
-        // Keyed by the work, since a reconciler that plans again names the same wait twice.
-        let waits: BTreeMap<String, String> = summary
-            .waiting
-            .iter()
-            .filter(|waiting| waiting.issue.repo == project.repo)
-            .map(|waiting| (waiting.issue.issue_id.to_string(), waiting.reason.to_string()))
-            .chain(
-                summary
-                    .other_waits
-                    .iter()
-                    .filter(|(repo, _)| *repo == project.repo)
-                    .map(|(_, wait)| (wait.work.clone(), wait.reason.clone())),
-            )
-            .collect();
-        let waits: Vec<WaitObservation> =
-            waits.into_iter().map(|(work, reason)| WaitObservation { work, reason }).collect();
+        let issues = states.iter().filter(|((repo, _), _)| *repo == project.repo).flat_map(|((_, issue), state)| {
+            let recorded = state.conditions.iter().filter(|condition| condition.is_recorded());
+            recorded.map(move |condition| issue_wait(issue, condition))
+        });
+        let others = summary.other_waits.iter().filter(|(repo, _)| *repo == project.repo).map(|(_, wait)| wait.clone());
+        let waits = one_per_condition(issues.chain(others));
         let observed = deps.ledger.observe_waits(&project.repo, &waits, snapshot.now_epoch_secs);
         log_changes(deps.log, &deps.check(Some(&project.repo), "record waiting work", observed)?)?;
     }
     Ok(())
+}
+
+fn issue_wait(issue: &IssueId, condition: &Condition) -> WaitObservation {
+    WaitObservation {
+        work: issue.to_string(),
+        condition: condition.name().to_owned(),
+        waits_on: condition.waits_on(),
+        reason: condition.to_string(),
+        until: condition.until(),
+    }
+}
+
+/// Joins the reasons of the waits that share a work and a condition, such as two open questions, since the ledger holds
+/// one row for each pair.
+fn one_per_condition(waits: impl Iterator<Item = WaitObservation>) -> Vec<WaitObservation> {
+    let mut rows: BTreeMap<(String, String), WaitObservation> = BTreeMap::new();
+    for wait in waits {
+        match rows.entry((wait.work.clone(), wait.condition.clone())) {
+            Entry::Vacant(row) => {
+                row.insert(wait);
+            }
+            Entry::Occupied(mut row) if row.get().reason != wait.reason => {
+                let reason = &mut row.get_mut().reason;
+                *reason = format!("{reason}; {}", wait.reason);
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+    rows.into_values().collect()
 }
 
 /// Clears each fault not seen since `since` and logs that it cleared.

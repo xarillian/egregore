@@ -3,10 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::daemon::effect::{Intent, LaunchIntent};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
+use crate::daemon::work_state::Condition;
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{
-    DispatchForecast, QueuedIssue, Stage, WaitReason, WaitingIssue, select_next_dispatch, waiting_issues,
-};
+use crate::daemon::{DispatchForecast, QueuedIssue, Stage, WaitingIssue, select_next_dispatch, waiting_issues};
 use crate::fingerprint::Fingerprint;
 use crate::ports::RepoId;
 
@@ -60,16 +59,26 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     forecast(world, |_, _| true)
 }
 
-/// Returns whether `issue` in `project` may take a slot: at the stage its tracker picks issues up at, not marked ready
-/// by an untrusted actor, and neither reverted, sent back by issue triage, nor claimed earlier in this pass.
+/// Returns whether `issue` in `project` may take a slot: nothing keeps it from pickup, and no earlier intent of this
+/// pass claimed it.
 #[must_use]
 fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
-    project.tracker.pickup_stages().contains(&issue.stage)
-        && issue.untrusted_ready_marker(&project.maintainer).is_none()
-        && !world.is_issue_reverted(&project.repo, &issue.issue_id)
-        && !world.was_sent_back(&project.repo, &issue.issue_id)
-        && !project.left_judged_in_place(issue)
-        && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+    pickup_hold(world, project, issue).is_none() && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+}
+
+/// Returns why `issue` in `project` is not ready for pickup: marked ready by an untrusted actor, not at the stage its
+/// tracker picks issues up at, reverted in this pass, or sent back by issue triage.
+pub(crate) fn pickup_hold(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> Option<Condition> {
+    if let Some(actor) = issue.untrusted_ready_marker(&project.maintainer) {
+        return Some(Condition::UntrustedReady { actor: actor.to_owned() });
+    }
+    if !project.tracker.pickup_stages().contains(&issue.stage)
+        || world.is_issue_reverted(&project.repo, &issue.issue_id)
+    {
+        return Some(Condition::NotReady { stage: issue.stage });
+    }
+    let sent_back = world.was_sent_back(&project.repo, &issue.issue_id) || project.left_judged_in_place(issue);
+    sent_back.then_some(Condition::NotReady { stage: Stage::UnderSpecified })
 }
 
 /// Computes the forecast over the pickup candidates that `admit` lets through.
@@ -108,8 +117,8 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
             fingerprints.insert((issue.repo.clone(), issue.issue_id.clone()), fingerprint);
             true
         }
-        Err(reason) => {
-            carried.push(WaitingIssue { issue: issue.clone(), reason });
+        Err(hold) => {
+            carried.push(WaitingIssue { issue: issue.clone(), conditions: vec![hold] });
             false
         }
     });
@@ -140,7 +149,7 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
 /// # Errors
 ///
 /// Returns why the issue waits: a live agent already carries its fingerprint, or its worktree carries other work's.
-fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fingerprint, WaitReason> {
+fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fingerprint, Condition> {
     let branch = issue.branch();
     let worktree = world
         .active_checkouts(&issue.repo)
@@ -150,12 +159,12 @@ fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fi
     let carried = worktree.and_then(|checkout| checkout.fingerprint.as_ref());
     let fingerprint = match (world.issue_fingerprint(&issue.repo, &issue.issue_id), worktree, carried) {
         (Some(stored), Some(worktree), Some(carried)) if carried != stored => {
-            return Err(WaitReason::WorktreeCarriesOther { path: worktree.path.clone(), fingerprint: carried.clone() });
+            return Err(Condition::WorktreeCarriesOther { path: worktree.path.clone(), fingerprint: carried.clone() });
         }
         (Some(stored), _, _) => stored.clone(),
         (None, _, Some(carried)) => carried.clone(),
         (None, _, None) => Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title),
     };
     let live = world.live_agents_with(&fingerprint).next().map(|terminal| terminal.address.clone());
-    live.map_or(Ok(fingerprint), |terminal| Err(WaitReason::FingerprintLive { terminal }))
+    live.map_or(Ok(fingerprint), |terminal| Err(Condition::FingerprintLive { terminal }))
 }

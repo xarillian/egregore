@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::aeon::{AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
+use crate::daemon::DaemonConfig;
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
 use crate::daemon::stall::RecordedPause;
-use crate::daemon::{DaemonConfig, WaitReason};
+use crate::daemon::work_state::Condition;
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
@@ -39,9 +40,10 @@ impl SubmittedSpec {
 /// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LedgerSnapshot {
-    pub cooling_harnesses: BTreeSet<String>,
-    /// `(harness, model)` pairs of role pool entries cooling down after a rate limit.
-    pub cooling_models: BTreeSet<(String, String)>,
+    /// When each cooling harness's cooldown ends (Unix epoch seconds).
+    pub cooling_harnesses: BTreeMap<String, u64>,
+    /// When the cooldown of each `(harness, model)` of a cooling role pool entry ends (Unix epoch seconds).
+    pub cooling_models: BTreeMap<(String, String), u64>,
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
@@ -101,7 +103,8 @@ pub struct PassOverlay {
     pub passed_triage: BTreeSet<(RepoId, IssueId)>,
     /// Offered issues that issue triage sent back to the maintainer in this pass, so they left the queue.
     pub sent_back: BTreeSet<(RepoId, IssueId)>,
-    pub cooling_harnesses: BTreeSet<String>,
+    /// When each cooldown this pass set ends (Unix epoch seconds), by harness.
+    pub cooling_harnesses: BTreeMap<String, u64>,
     pub taken_terminal_names: BTreeSet<String>,
     pub handled_comments: BTreeSet<EffectKey>,
     /// Fingerprints minted for issues whose first agent launched in this pass.
@@ -203,9 +206,10 @@ impl PassOverlay {
         self.reverted_issues.insert((repo.clone(), issue_id.clone()));
     }
 
-    /// Records that `harness` hit a rate limit and should cool down for the rest of this pass.
-    pub fn cool_down(&mut self, harness: &str) {
-        self.cooling_harnesses.insert(harness.to_owned());
+    /// Records that `harness` hit a rate limit and cools down until `until` (Unix epoch seconds).
+    pub fn cool_down(&mut self, harness: &str, until: u64) {
+        let end = self.cooling_harnesses.entry(harness.to_owned()).or_default();
+        *end = until.max(*end);
     }
 
     /// Records that a terminal was sent a prompt in this pass so later reconcilers treat it as busy.
@@ -350,21 +354,21 @@ impl<'a> WorldView<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`WaitReason::CheckedOutElsewhere`] when `branch` is checked out only without the fingerprint, where
+    /// Returns [`Condition::CheckedOutElsewhere`] when `branch` is checked out only without the fingerprint, where
     /// no agent may start and git refuses a second worktree.
     pub fn launch_checkout(
         &self,
         repo: &RepoId,
         fingerprint: &Fingerprint,
         branch: &str,
-    ) -> Result<Option<&'a Checkout>, WaitReason> {
+    ) -> Result<Option<&'a Checkout>, Condition> {
         let on_branch: Vec<&'a Checkout> =
             self.active_checkouts(repo).unwrap_or_default().into_iter().filter(|c| c.branch == branch).collect();
         if let Some(carrying) = on_branch.iter().find(|c| c.fingerprint.as_ref() == Some(fingerprint)) {
             return Ok(Some(carrying));
         }
         match on_branch.first() {
-            Some(other) => Err(WaitReason::CheckedOutElsewhere { branch: branch.to_owned(), path: other.path.clone() }),
+            Some(other) => Err(Condition::CheckedOutElsewhere { branch: branch.to_owned(), path: other.path.clone() }),
             None => Ok(None),
         }
     }
@@ -387,16 +391,24 @@ impl<'a> WorldView<'a> {
         busy
     }
 
-    /// Returns whether `harness` is cooling down in either persisted ledger state or this pass's overlay.
+    /// Returns when `harness` stops cooling down, from persisted ledger state or this pass's overlay, or `None` when it
+    /// does not cool.
     #[must_use]
-    pub fn is_harness_cooling(&self, harness: &str) -> bool {
-        self.ledger.cooling_harnesses.contains(harness) || self.overlay.cooling_harnesses.contains(harness)
+    pub fn harness_cooling_until(&self, harness: &str) -> Option<u64> {
+        self.ledger.cooling_harnesses.get(harness).max(self.overlay.cooling_harnesses.get(harness)).copied()
     }
 
-    /// Returns whether `model` on `harness` is cooling down in persisted ledger state.
+    /// Returns when `model` on `harness` stops cooling down in persisted ledger state, or `None` when it does not cool.
     #[must_use]
-    pub fn is_model_cooling(&self, harness: &str, model: &str) -> bool {
-        self.ledger.cooling_models.iter().any(|(h, m)| h == harness && m == model)
+    pub fn model_cooling_until(&self, harness: &str, model: &str) -> Option<u64> {
+        let cooling = self.ledger.cooling_models.iter().find(|((h, m), _)| h == harness && m == model);
+        cooling.map(|(_, until)| *until)
+    }
+
+    /// Returns whether `harness` is cooling down.
+    #[must_use]
+    pub fn is_harness_cooling(&self, harness: &str) -> bool {
+        self.harness_cooling_until(harness).is_some()
     }
 
     /// Collects all terminal names currently in use or reserved during this pass.

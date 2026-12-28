@@ -42,7 +42,12 @@ impl Reconciler for VerdictHandover {
 
 /// Returns whether `status` on `pr` is a trusted verdict its agent has not heard and can act on. A hold on a head that
 /// came from updating an approved branch waits for the maintainer's fresh approval, not for the agent.
-fn is_news(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitStatus) -> bool {
+pub(crate) fn is_news(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    status: &CommitStatus,
+) -> bool {
     let verdict = &status.verdict;
     verdict.is_trusted_review_triage(project.forge, &project.maintainer)
         && world.handed_over_verdict(&project.repo, pr) != Some(verdict)

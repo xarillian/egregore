@@ -1,0 +1,737 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use super::{Condition, Repair, Step, WorkState, state_of};
+use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::daemon::effect::Intent;
+use crate::daemon::reconciler::{Reconciler, SpecHandover};
+use crate::daemon::roles::Role;
+use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
+use crate::daemon::world::{
+    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
+    STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+};
+use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
+use crate::fingerprint::{Fingerprint, with_marker};
+use crate::labels::Priority;
+use crate::ports::{
+    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget,
+    ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId,
+    RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
+};
+
+const BRANCH: &str = "egregore/issue-5";
+const WORKTREE: &str = "/repo/.agents/worktrees/issue-5";
+const NOW: u64 = 10_000;
+const TWO_SLOTS: &str = "[harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\n";
+
+fn repo() -> RepoId {
+    RepoId::parse("acme/app").expect("repo")
+}
+
+fn fingerprint() -> Fingerprint {
+    Fingerprint::parse("i5-aaaaaa").expect("fingerprint")
+}
+
+fn config(toml: &str) -> DaemonConfig {
+    DaemonConfig::parse(toml).expect("config")
+}
+
+fn issue(number: u64, stage: Stage) -> QueuedIssue {
+    QueuedIssue {
+        repo: repo(),
+        issue_id: IssueId::GitHub(number),
+        stage,
+        title: format!("Issue {number}"),
+        priority: Priority::P2,
+        issue_type: None,
+        labels: Vec::new(),
+        created_at: "2026-12-07T00:00:00Z".to_owned(),
+        branch_hint: None,
+        open_blockers: Vec::new(),
+        stage_actor: None,
+        previous_stage: None,
+        label_actors: Vec::new(),
+    }
+}
+
+fn project(issues: Vec<QueuedIssue>) -> ProjectWorld {
+    ProjectWorld {
+        repo: repo(),
+        spec_enabled: false,
+        ci: CiConfig::default(),
+        auto_merge: AutoMergeMode::Squash,
+        default_branch: "main".to_owned(),
+        forge: ForgeKind::GitHub,
+        tracker: TrackerKind::GitHub,
+        triage_on_fail: TriageOnFail::default(),
+        maintainer: "acme".to_owned(),
+        default_branch_failure: Observed::Fresh(None),
+        issues: Observed::Fresh(issues),
+        closed_issues: Observed::Fresh(Vec::new()),
+        open_prs: Observed::Fresh(Vec::new()),
+        closed_prs: Observed::Fresh(Vec::new()),
+        worktrees: Observed::Fresh(Vec::new()),
+        checkouts: Observed::Fresh(Vec::new()),
+        comments: Observed::Fresh(Vec::new()),
+        stacked_prs: Observed::Skipped,
+        merge_state: Observed::Skipped,
+        failed_runs: Observed::Skipped,
+        triage_statuses: Observed::Skipped,
+    }
+}
+
+fn checkout(carried: Option<Fingerprint>) -> Checkout {
+    Checkout {
+        path: PathBuf::from(WORKTREE),
+        branch: BRANCH.to_owned(),
+        head: "sha-50".to_owned(),
+        fingerprint: carried,
+    }
+}
+
+fn worktree(pull_request: PullRequestBranchState) -> WorktreeState {
+    WorktreeState { worktree: checkout(Some(fingerprint())), pull_request, dirty: false }
+}
+
+fn agent(stage: &str, status: &str) -> TerminalInfo {
+    TerminalInfo {
+        address: "t5".to_owned(),
+        name: Some("issue-5".to_owned()),
+        cwd: PathBuf::from(WORKTREE),
+        status_state: status.to_owned(),
+        labels: BTreeMap::from([
+            (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+            (REPO_LABEL.to_owned(), repo().to_string()),
+            (ISSUE_LABEL.to_owned(), "#5".to_owned()),
+            (STAGE_LABEL.to_owned(), stage.to_owned()),
+            (FINGERPRINT_LABEL.to_owned(), fingerprint().to_string()),
+        ]),
+        activity: TerminalActivity::default(),
+    }
+}
+
+/// An agent on other work, which only holds a slot.
+fn other_agent() -> TerminalInfo {
+    let mut other = agent("implement", "working");
+    other.address = "t9".to_owned();
+    other.name = Some("issue-9".to_owned());
+    other.cwd = PathBuf::from("/elsewhere");
+    other.labels.remove(FINGERPRINT_LABEL);
+    other.labels.insert(ISSUE_LABEL.to_owned(), "#9".to_owned());
+    other
+}
+
+fn aeon() -> TerminalInfo {
+    TerminalInfo {
+        address: "t-aeon".to_owned(),
+        name: Some(AEON_TERMINAL_NAME.to_owned()),
+        cwd: PathBuf::from("/repo"),
+        status_state: "working".to_owned(),
+        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
+        activity: TerminalActivity::default(),
+    }
+}
+
+fn failure() -> CiFailure {
+    CiFailure {
+        workflow_name: "CI".to_owned(),
+        run_url: "https://ci.example/1".to_owned(),
+        run_id: None,
+        failed_at_epoch_secs: 100,
+        has_newer_run: false,
+    }
+}
+
+fn verdict(state: &str) -> StatusVerdict {
+    StatusVerdict {
+        state: state.to_owned(),
+        description: "Classifier held diff".to_owned(),
+        creator: Some("github-actions[bot]".to_owned()),
+    }
+}
+
+/// Issue #5's pull request, which passed CI and review triage and merges cleanly.
+fn pull_request() -> OpenPullRequest {
+    OpenPullRequest {
+        number: 50,
+        title: "Fix 5".to_owned(),
+        head_sha: "sha-50".to_owned(),
+        head_ref: BRANCH.to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        ci: HeadCi::Passed,
+        review_triage: Some(verdict("success")),
+        body: with_marker("", &fingerprint()),
+        label_actors: Vec::new(),
+        mergeable: Mergeability::Clean,
+        approval: Approval::None,
+        unresolved_threads: false,
+    }
+}
+
+fn ruled(verdict: SpecVerdict) -> SpecReview {
+    SpecReview::Ruled(SpecRuling { verdict, by: "aeon".to_owned(), reason: String::new(), at: 900 })
+}
+
+/// One project as a pass sees it, with issue #5 in it.
+struct Scene {
+    config: DaemonConfig,
+    project: ProjectWorld,
+    terminals: Vec<TerminalInfo>,
+    ledger: LedgerSnapshot,
+    overlay: PassOverlay,
+}
+
+impl Scene {
+    fn of(project: ProjectWorld) -> Self {
+        Self {
+            config: config(TWO_SLOTS),
+            project,
+            terminals: Vec::new(),
+            ledger: LedgerSnapshot::default(),
+            overlay: PassOverlay::default(),
+        }
+    }
+
+    fn queued() -> Self {
+        Self::of(project(vec![issue(5, Stage::Triage)]))
+    }
+
+    /// Issue #5 claimed, with its fingerprint stored and its worktree checked out.
+    fn claimed() -> Self {
+        let mut scene = Self::of(project(vec![issue(5, Stage::InProgress)]));
+        scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), fingerprint());
+        scene.project.checkouts = Observed::Fresh(vec![checkout(Some(fingerprint()))]);
+        scene
+    }
+
+    fn with_pull_request(edit: impl FnOnce(&mut OpenPullRequest)) -> Self {
+        let mut scene = Self::claimed();
+        let mut pr = pull_request();
+        edit(&mut pr);
+        scene.project.open_prs = Observed::Fresh(vec![pr]);
+        scene.project.worktrees = Observed::Fresh(vec![worktree(PullRequestBranchState::Open)]);
+        scene
+    }
+
+    fn red() -> Self {
+        Self::with_pull_request(|pr| pr.ci = HeadCi::Failed(failure()))
+    }
+
+    fn specced(review: SpecReview) -> Self {
+        let mut scene = Self::claimed();
+        scene.project.spec_enabled = true;
+        scene.config = config(&format!("[aeon]\n\n{TWO_SLOTS}"));
+        let spec = SubmittedSpec { episode: 1, revision: 1, review, delivered: BTreeSet::new() };
+        scene.ledger.awaiting_handover.insert((repo(), IssueId::GitHub(5)), spec);
+        scene
+    }
+
+    fn agent(mut self, stage: &str, status: &str) -> Self {
+        self.terminals.push(agent(stage, status));
+        self
+    }
+
+    fn terminal(mut self, terminal: TerminalInfo) -> Self {
+        self.terminals.push(terminal);
+        self
+    }
+
+    fn ask(mut self, kind: RequestKind) -> Self {
+        self.ledger.open_requests.push(OpenRequest {
+            id: "q-3".to_owned(),
+            agent: "issue-5".to_owned(),
+            asked_at: 500,
+            kind,
+        });
+        self
+    }
+
+    fn view_at<T>(&self, now_epoch_secs: u64, read: impl FnOnce(&WorldView<'_>) -> T) -> T {
+        let snapshot = WorldSnapshot {
+            projects: vec![self.project.clone()],
+            terminals: self.terminals.clone(),
+            current_hour: 14,
+            now_epoch_secs,
+        };
+        let diff = WorldDiff::default();
+        read(&WorldView {
+            config: &self.config,
+            snapshot: &snapshot,
+            diff: &diff,
+            ledger: &self.ledger,
+            overlay: &self.overlay,
+        })
+    }
+
+    fn state_at(&self, now_epoch_secs: u64) -> Option<WorkState> {
+        self.view_at(now_epoch_secs, |view| state_of(view, &repo(), &IssueId::GitHub(5)))
+    }
+
+    fn spec_handover(&self) -> Vec<Intent> {
+        self.view_at(NOW, |view| SpecHandover.reconcile(view))
+    }
+
+    fn state(&self) -> WorkState {
+        self.state_at(NOW).expect("issue #5 has a state")
+    }
+}
+
+fn at(step: Step, conditions: impl IntoIterator<Item = Condition>) -> WorkState {
+    WorkState { step, conditions: conditions.into_iter().collect() }
+}
+
+fn question(with: AnswerFrom) -> RequestKind {
+    RequestKind::Question(AskedQuestion {
+        repo: "acme/app".to_owned(),
+        issue: "5".to_owned(),
+        question: "Which one?".to_owned(),
+        why: "Two fit.".to_owned(),
+        with,
+    })
+}
+
+fn claude_full() -> HoldReason {
+    HoldReason::HarnessFull { harness: "claude".to_owned(), slots: SlotUse { held: 1, planned: 0, limit: 1 } }
+}
+
+const ONE_SLOT: &str = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"sonnet\"\n";
+
+#[test]
+fn a_queued_issue_that_nothing_holds_has_no_conditions() {
+    assert_eq!(Scene::queued().state(), at(Step::Queued, []));
+}
+
+#[test]
+fn a_queued_issue_waits_on_its_open_blockers_and_the_red_default_branch_at_once() {
+    // Setup
+    let mut scene = Scene::queued();
+    let blocked = QueuedIssue { open_blockers: vec!["#2".to_owned()], ..issue(5, Stage::Triage) };
+    scene.project.issues = Observed::Fresh(vec![blocked]);
+    scene.project.default_branch_failure = Observed::Fresh(Some("https://ci.example/9".to_owned()));
+
+    // Execute
+    let state = scene.state();
+
+    // Assert
+    let expected = [Condition::DefaultBranchRed, Condition::OpenBlockers(vec!["#2".to_owned()])];
+    assert_eq!(state, at(Step::Queued, expected));
+}
+
+#[test]
+fn a_queued_issue_waits_while_its_project_runs_its_max_concurrent() {
+    let mut scene = Scene::queued().terminal(other_agent());
+    scene.config = config(&format!("[projects.\"acme/app\"]\npath = \"/repo\"\nmax_concurrent = 1\n\n{TWO_SLOTS}"));
+
+    assert_eq!(scene.state(), at(Step::Queued, [Condition::ProjectFull { limit: 1 }]));
+}
+
+#[test]
+fn a_queued_issue_waits_for_a_slot_and_gives_no_time_while_the_pool_is_full() {
+    let mut scene = Scene::queued().terminal(other_agent());
+    scene.config = config(ONE_SLOT);
+
+    let state = scene.state();
+
+    let skipped = vec![SkippedEntry { entry: "claude/sonnet".to_owned(), reason: claude_full() }];
+    let waits = Condition::NoFreeSlot { role: Role::Implementation, skipped };
+    assert_eq!(waits.until(), None);
+    assert_eq!(state, at(Step::Queued, [waits]));
+}
+
+#[test]
+fn a_slot_wait_whose_every_entry_cools_down_ends_with_the_earliest_cooldown() {
+    // Setup
+    let mut scene = Scene::queued();
+    scene.config = config(
+        "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"sonnet\"\n\
+         [harnesses.codex]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"gpt\"\n",
+    );
+    scene.ledger.cooling_harnesses = BTreeMap::from([("claude".to_owned(), 30_000), ("codex".to_owned(), 20_000)]);
+
+    // Execute
+    let state = scene.state();
+
+    // Assert
+    assert_eq!(state.conditions.iter().map(Condition::until).collect::<Vec<_>>(), [Some(20_000)]);
+}
+
+#[test]
+fn a_queued_issue_waits_while_an_agent_carrying_its_fingerprint_is_live() {
+    let mut scene = Scene::queued().agent("implement", "idle");
+    scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), fingerprint());
+
+    let live = Condition::FingerprintLive { terminal: "t5".to_owned() };
+    assert_eq!(scene.state(), at(Step::Queued, [live]));
+}
+
+#[test]
+fn a_queued_issue_waits_while_its_worktree_carries_the_fingerprint_of_other_work() {
+    let mut scene = Scene::queued();
+    let other = Fingerprint::parse("thr-bbbbbb").expect("fingerprint");
+    scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), fingerprint());
+    scene.project.checkouts = Observed::Fresh(vec![checkout(Some(other.clone()))]);
+
+    let carries = Condition::WorktreeCarriesOther { path: PathBuf::from(WORKTREE), fingerprint: other };
+    assert_eq!(scene.state(), at(Step::Queued, [carries]));
+}
+
+#[test]
+fn a_listed_issue_at_another_stage_is_not_ready() {
+    let scene = Scene::of(project(vec![issue(5, Stage::UnderSpecified)]));
+
+    assert_eq!(scene.state(), at(Step::Queued, [Condition::NotReady { stage: Stage::UnderSpecified }]));
+}
+
+#[test]
+fn an_issue_marked_ready_by_someone_else_waits_on_the_operator() {
+    let ready = QueuedIssue { stage_actor: Some("mallory".to_owned()), ..issue(5, Stage::Ready) };
+    let scene = Scene::of(project(vec![ready]));
+
+    assert_eq!(scene.state(), at(Step::Queued, [Condition::UntrustedReady { actor: "mallory".to_owned() }]));
+}
+
+#[test]
+fn a_claimed_issue_is_implementing_while_its_agent_lives() {
+    let busy = Scene::claimed().agent("implement", "working");
+    let resting = Scene::claimed().agent("implement", "idle");
+
+    let expected = at(Step::Implementation, [Condition::Implementing]);
+    assert_eq!((busy.state(), resting.state()), (expected.clone(), expected));
+}
+
+#[test]
+fn a_claimed_issue_no_agent_runs_waits_on_the_live_aeon_and_else_on_the_operator() {
+    let with_aeon = Scene::claimed().terminal(aeon());
+    let without = Scene::claimed();
+
+    let waits = |with| at(Step::Implementation, [Condition::NoAgent { with }]);
+    assert_eq!((with_aeon.state(), without.state()), (waits(AnswerFrom::Aeon), waits(AnswerFrom::Operator)));
+}
+
+#[test]
+fn an_errored_agent_waits_on_the_live_aeon_and_else_on_the_operator() {
+    let with_aeon = Scene::claimed().agent("implement", "error").terminal(aeon());
+    let without = Scene::claimed().agent("implement", "error");
+
+    let waits = |with| at(Step::Implementation, [Condition::AgentErrored { terminal: "t5".to_owned(), with }]);
+    assert_eq!((with_aeon.state(), without.state()), (waits(AnswerFrom::Aeon), waits(AnswerFrom::Operator)));
+}
+
+#[test]
+fn a_resting_agent_with_an_open_question_waits_on_whoever_has_it_and_is_not_implementing() {
+    let state = |with| Scene::claimed().agent("implement", "idle").ask(question(with)).state();
+
+    let waits = |with| at(Step::Implementation, [Condition::Question { id: "q-3".to_owned(), with }]);
+    assert_eq!(state(AnswerFrom::Aeon), waits(AnswerFrom::Aeon));
+    assert_eq!(state(AnswerFrom::Operator), waits(AnswerFrom::Operator));
+}
+
+#[test]
+fn a_file_request_waits_on_the_operator() {
+    let request = RequestKind::Approval { title: "Approve 1 file".to_owned() };
+    let scene = Scene::claimed().agent("implement", "idle").ask(request);
+
+    let waits = Condition::FileRequest { id: "q-3".to_owned(), title: "Approve 1 file".to_owned() };
+    assert_eq!(scene.state(), at(Step::Implementation, [waits]));
+}
+
+#[test]
+fn a_specced_claim_without_a_spec_is_writing_it() {
+    let mut scene = Scene::claimed().agent("spec", "working");
+    scene.project.spec_enabled = true;
+    scene.ledger.unspecced.insert((repo(), IssueId::GitHub(5)), 1);
+
+    assert_eq!(scene.state(), at(Step::Spec, [Condition::WritingSpec]));
+}
+
+#[test]
+fn a_spec_agent_still_working_after_it_submitted_is_writing_the_spec() {
+    let scene = Scene::specced(SpecReview::WithAeon).agent("spec", "working");
+
+    assert_eq!(scene.state(), at(Step::SpecReview, [Condition::WritingSpec]));
+}
+
+#[test]
+fn a_submitted_spec_waits_on_the_aeon_and_for_one_to_start() {
+    let with_aeon = Scene::specced(SpecReview::WithAeon).agent("spec", "done").terminal(aeon());
+    let without = Scene::specced(SpecReview::WithAeon).agent("spec", "done");
+
+    assert_eq!(with_aeon.state(), at(Step::SpecReview, [Condition::SpecWithAeon]));
+    assert_eq!(without.state(), at(Step::SpecReview, [Condition::NoLiveAeon]));
+}
+
+#[test]
+fn a_spec_to_approve_waits_on_the_operator() {
+    let on_the_board = Scene::specced(SpecReview::WithOperator);
+    let mut no_aeon = Scene::specced(SpecReview::WithAeon);
+    no_aeon.config = config(TWO_SLOTS);
+
+    let expected = at(Step::SpecReview, [Condition::SpecWithOperator]);
+    assert_eq!((on_the_board.state(), no_aeon.state()), (expected.clone(), expected));
+}
+
+#[test]
+fn an_approved_spec_stays_in_review_with_what_holds_the_implementing_agent() {
+    let mut scene = Scene::specced(ruled(SpecVerdict::Approved)).terminal(other_agent());
+    scene.config = config(ONE_SLOT);
+
+    let skipped = vec![SkippedEntry { entry: "claude/sonnet".to_owned(), reason: claude_full() }];
+    let waits = Condition::NoFreeSlot { role: Role::Implementation, skipped };
+    assert_eq!(scene.state(), at(Step::SpecReview, [waits]));
+}
+
+#[test]
+fn a_denied_spec_goes_back_to_the_spec_step() {
+    let scene = Scene::specced(ruled(SpecVerdict::Denied)).agent("spec", "done");
+
+    assert_eq!(scene.state(), at(Step::Spec, [Condition::WritingSpec]));
+}
+
+#[test]
+fn a_spec_for_an_issue_claimed_before_fingerprints_existed_waits_on_the_operator() {
+    let mut scene = Scene::specced(SpecReview::WithAeon);
+    scene.ledger.fingerprints.clear();
+
+    assert_eq!(scene.state(), at(Step::SpecReview, [Condition::NoFingerprint]));
+}
+
+#[test]
+fn an_unfinished_run_waits_on_ci() {
+    let scene = Scene::with_pull_request(|pr| pr.ci = HeadCi::Unfinished);
+
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::Ci]));
+}
+
+#[test]
+fn a_run_that_ended_neither_way_waits_on_the_operator() {
+    let scene = Scene::with_pull_request(|pr| pr.ci = HeadCi::Other("cancelled".to_owned()));
+
+    let waits = Condition::CiInconclusive { conclusion: "cancelled".to_owned() };
+    assert_eq!(scene.state(), at(Step::PullRequest, [waits]));
+}
+
+#[test]
+fn a_red_head_gives_when_its_repair_starts_and_is_fixing_ci_from_then_on() {
+    // Setup
+    let mut scene = Scene::red();
+    scene.project.ci.repair_delay_minutes = 10;
+
+    // Execute
+    let before = scene.state_at(699).expect("state");
+    let after = scene.state_at(700).expect("state");
+
+    // Assert
+    let delay = Condition::CiRepairDelay { starts_at: 700 };
+    assert_eq!(delay.until(), Some(700));
+    assert_eq!(before, at(Step::PullRequest, [delay]));
+    assert_eq!(after, at(Step::PullRequest, [Condition::FixingCi]));
+}
+
+#[test]
+fn a_red_head_with_no_attempts_left_waits_on_the_operator() {
+    let mut scene = Scene::red();
+    let attempts = scene.project.ci.max_repair_attempts;
+    scene.ledger.ci_repair_attempts.insert((repo(), 50, "sha-50".to_owned()), attempts);
+
+    let used_up = Condition::RepairAttemptsUsedUp { repair: Repair::Ci, attempts: u64::from(attempts) };
+    assert_eq!(scene.state(), at(Step::PullRequest, [used_up]));
+}
+
+#[test]
+fn a_red_head_that_review_triage_holds_shows_no_wait_on_the_operator() {
+    let scene = Scene::with_pull_request(|pr| {
+        pr.ci = HeadCi::Failed(failure());
+        pr.review_triage = Some(verdict("failure"));
+    });
+
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::FixingCi]));
+}
+
+#[test]
+fn a_failed_review_triage_run_is_a_hold_with_the_run_as_its_reason() {
+    let run = CiFailure { workflow_name: "Review triage".to_owned(), ..failure() };
+    let scene = Scene::with_pull_request(|pr| pr.ci = HeadCi::Failed(run));
+
+    let held = Condition::HeldByReviewTriage { reason: "https://ci.example/1".to_owned() };
+    assert_eq!(scene.state(), at(Step::PullRequest, [held]));
+}
+
+#[test]
+fn a_passed_head_without_a_final_verdict_waits_on_review_triage() {
+    let none = Scene::with_pull_request(|pr| pr.review_triage = None);
+    let pending = Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("pending")));
+
+    let expected = at(Step::PullRequest, [Condition::ReviewTriage]);
+    assert_eq!((none.state(), pending.state()), (expected.clone(), expected));
+}
+
+#[test]
+fn a_held_verdict_waits_on_the_operator_and_a_working_agent_is_answering_it() {
+    let resting = Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("failure")));
+    let answering =
+        Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("failure"))).agent("implement", "working");
+
+    let held = Condition::HeldByReviewTriage { reason: "Classifier held diff".to_owned() };
+    assert_eq!(resting.state(), at(Step::PullRequest, [held.clone()]));
+    assert_eq!(answering.state(), at(Step::PullRequest, [held, Condition::AnsweringReview]));
+}
+
+#[test]
+fn a_held_head_from_an_updated_approved_branch_waits_for_a_fresh_approval() {
+    let mut scene = Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("failure")));
+    scene.ledger.reapproval_heads.insert((repo(), 50, "sha-50".to_owned()));
+
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::AwaitsReapproval]));
+}
+
+#[test]
+fn an_unresolved_thread_is_answered_by_an_agent() {
+    let scene = Scene::with_pull_request(|pr| pr.unresolved_threads = true);
+
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::AnsweringReview]));
+}
+
+#[test]
+fn an_unhandled_comment_is_answered_by_an_agent() {
+    let mut scene = Scene::with_pull_request(|_| {}).agent("implement", "idle");
+    scene.project.comments = Observed::Fresh(vec![ForgeComment {
+        id: 1,
+        kind: CommentKind::Comment,
+        target: CommentTarget::PullRequest(50),
+        author: "acme".to_owned(),
+        author_can_write: true,
+        body: "Please rename this.".to_owned(),
+        url: String::new(),
+        location: None,
+        created_at_epoch_secs: 500,
+    }]);
+
+    let expected = [Condition::AnsweringReview, Condition::Merge];
+    assert_eq!(scene.state(), at(Step::PullRequest, expected));
+}
+
+#[test]
+fn a_busy_agent_on_a_pull_request_with_nothing_to_answer_is_implementing() {
+    let scene = Scene::with_pull_request(|_| {}).agent("implement", "working");
+
+    let expected = [Condition::Implementing, Condition::Merge];
+    assert_eq!(scene.state(), at(Step::PullRequest, expected));
+}
+
+#[test]
+fn a_passed_pull_request_waits_on_egregore_for_the_merge() {
+    let clean = Scene::with_pull_request(|_| {});
+    let computing = Scene::with_pull_request(|pr| pr.mergeable = Mergeability::Unknown);
+
+    let expected = at(Step::PullRequest, [Condition::Merge]);
+    assert_eq!((clean.state(), computing.state()), (expected.clone(), expected));
+}
+
+#[test]
+fn a_passed_pull_request_that_egregore_does_not_merge_says_why() {
+    let mut by_hand = Scene::with_pull_request(|_| {});
+    by_hand.project.auto_merge = AutoMergeMode::Off;
+    let mut red_branch = Scene::with_pull_request(|_| {});
+    red_branch.project.default_branch_failure = Observed::Fresh(Some("https://ci.example/9".to_owned()));
+    let blocked = Scene::with_pull_request(|pr| pr.mergeable = Mergeability::Blocked);
+    let stacked = Scene::with_pull_request(|pr| pr.base_ref = "egregore/issue-4".to_owned());
+
+    let waits = |condition| at(Step::PullRequest, [condition]);
+    assert_eq!(by_hand.state(), waits(Condition::MergeByHand));
+    assert_eq!(red_branch.state(), waits(Condition::DefaultBranchRed));
+    assert_eq!(blocked.state(), waits(Condition::MergeBlocked));
+    assert_eq!(stacked.state(), waits(Condition::StackedOn { base: "egregore/issue-4".to_owned() }));
+}
+
+#[test]
+fn a_conflicting_head_is_resolved_by_an_agent_until_its_attempts_run_out() {
+    let mut scene = Scene::with_pull_request(|pr| pr.mergeable = Mergeability::Conflicting);
+    let resolving = scene.state();
+    let attempts = u64::from(scene.project.ci.max_repair_attempts);
+    scene.ledger.conflict_repair_attempts.insert((repo(), 50, "sha-50".to_owned()), attempts);
+
+    let used_up = Condition::RepairAttemptsUsedUp { repair: Repair::Conflict, attempts };
+    assert_eq!(resolving, at(Step::PullRequest, [Condition::ResolvingConflict]));
+    assert_eq!(scene.state(), at(Step::PullRequest, [used_up]));
+}
+
+#[test]
+fn a_repair_waits_while_its_branch_is_checked_out_without_its_fingerprint() {
+    let mut scene = Scene::red();
+    scene.project.checkouts = Observed::Fresh(vec![checkout(None)]);
+
+    let elsewhere = Condition::CheckedOutElsewhere { branch: BRANCH.to_owned(), path: PathBuf::from(WORKTREE) };
+    assert_eq!(scene.state(), at(Step::PullRequest, [elsewhere]));
+}
+
+#[test]
+fn a_repair_for_a_resting_agent_waits_for_its_slot() {
+    let mut scene = Scene::red().agent("implement", "idle").terminal(other_agent());
+    scene.config = config(ONE_SLOT);
+
+    let waits = Condition::AgentWithoutSlot { terminal: "t5".to_owned(), reason: claude_full() };
+    assert_eq!(scene.state(), at(Step::PullRequest, [waits]));
+}
+
+#[test]
+fn a_denial_waits_for_its_spec_agents_slot_and_once_told_the_agent_is_writing() {
+    // Setup
+    let mut scene = Scene::specced(ruled(SpecVerdict::Denied)).agent("spec", "done");
+    scene.config = config(&format!("[aeon]\n\n{ONE_SLOT}"));
+    let told = scene.spec_handover();
+    scene.terminals.push(other_agent());
+
+    // Execute
+    let held = scene.state();
+    for spec in scene.ledger.awaiting_handover.values_mut() {
+        spec.delivered.extend(told.iter().filter_map(|intent| intent.key.clone()));
+    }
+    let heard = scene.state();
+
+    // Assert
+    let waits = Condition::AgentWithoutSlot { terminal: "t5".to_owned(), reason: claude_full() };
+    assert_eq!((held, heard), (at(Step::Spec, [waits]), at(Step::Spec, [Condition::WritingSpec])));
+}
+
+#[test]
+fn an_unlisted_issue_with_an_open_pull_request_still_has_a_state() {
+    let mut scene = Scene::with_pull_request(|_| {});
+    scene.project.issues = Observed::Fresh(Vec::new());
+
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::Merge]));
+}
+
+#[test]
+fn a_merged_pull_request_ends_the_issue_unless_an_agent_still_works_under_its_fingerprint() {
+    // Setup
+    let mut resting = Scene::claimed().agent("implement", "idle");
+    resting.project.issues = Observed::Fresh(Vec::new());
+    resting.project.worktrees = Observed::Fresh(vec![worktree(PullRequestBranchState::Merged)]);
+    let mut closed = Scene::claimed();
+    closed.project.closed_prs = Observed::Fresh(vec![ClosedPullRequest {
+        number: 50,
+        head_ref: BRANCH.to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        merged: true,
+        closed_at_epoch_secs: 900,
+        body: String::new(),
+    }]);
+    let mut reopened = Scene::claimed().agent("implement", "working");
+    reopened.project.worktrees = Observed::Fresh(vec![worktree(PullRequestBranchState::Merged)]);
+
+    // Execute
+    let states = (resting.state(), closed.state(), reopened.state());
+
+    // Assert
+    let merged = at(Step::Merged, []);
+    assert_eq!(states, (merged.clone(), merged, at(Step::Implementation, [Condition::Implementing])));
+}
+
+#[test]
+fn an_issue_the_pass_shows_nothing_of_has_no_state() {
+    assert_eq!(Scene::of(project(Vec::new())).state_at(NOW), None);
+}
