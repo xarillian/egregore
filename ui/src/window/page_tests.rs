@@ -21,6 +21,17 @@ fn add_inbox_page() {
     std::fs::write(folder.join("main.js"), INBOX).unwrap();
 }
 
+/// Draws until the mods have run on what the last draw gave them.
+fn settle(cx: &mut gpui::VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+}
+
 fn open_with_inbox(
     cx: &mut gpui::TestAppContext,
     layout: serde_json::Value,
@@ -154,15 +165,6 @@ export default class Probe extends View {
         this.live.insert("t2".into(), json!({ "address": "t2" }));
         this.sync(window, cx);
     });
-    let settle = |cx: &mut gpui::VisualTestContext| {
-        for _ in 0..3 {
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            });
-        }
-    };
     let headers = || ["probe.pa", "probe.pb"].map(crate::mods::shared);
     let rows = |cx: &mut gpui::VisualTestContext| {
         view.update(cx, |this, cx| ["pa", "pb"].map(|pane| this.terms[pane].view.read(cx).dimensions().1))
@@ -256,15 +258,6 @@ export default class Header extends View {
         this.documents.entry(String::new()).or_default().available = true;
         this.sync(window, cx);
     });
-    let settle = |cx: &mut gpui::VisualTestContext| {
-        for _ in 0..3 {
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            });
-        }
-    };
 
     // Execute
     let opened = script(&view, cx, "page.open", json!({ "name": "Inbox" }));

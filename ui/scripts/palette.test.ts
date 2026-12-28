@@ -1,25 +1,9 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { Element, element, find, load, texts } from "./test-support";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
-class Element {
-  nodes: Element[] = [];
-  calls: Record<string, any[]> = {};
-  constructor() {
-    const proxy: Element = new Proxy(this, {
-      get: (target, key: string) => key in target ? (target as any)[key] : (...args: any[]) => {
-        if (key === "child") target.nodes.push(args[0]);
-        else if (key === "children") target.nodes.push(...args[0]);
-        else if (key === "when") { if (args[0]) args[1](proxy); }
-        else target.calls[key] = args;
-        return proxy;
-      },
-    });
-    return proxy;
-  }
-}
 const source = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
-const element = () => new Element();
 let platform = "linux";
 const icons: string[] = [];
 let dark = true;
@@ -63,13 +47,6 @@ const body = source
   .replace("export default class Palette", "class Palette")
   .replace("export async function modPalettes", "async function modPalettes");
 const { Palette, modPalettes, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, keyOf, formatShortcut };`)(...Object.values(values));
-function find(root: Element, id: string): Element | undefined {
-  if (root?.calls?.id?.[0] === id) return root;
-  for (const child of root?.nodes ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-}
 
 test("shortcut labels follow the key grammar on both platforms", () => {
   for (const [keys, linux, mac] of [
@@ -108,8 +85,7 @@ test("palette follows small pixel movements and converted wheel deltas", () => {
   }
 });
 
-const work = await readFile(new URL("../defaults/mods/sheet-side/work.js", import.meta.url), "utf8");
-const sidebarRows = new Function(`${work.replace(/^export /gm, "")}\nreturn workRows;`)();
+const sidebarRows = await load("sheet-side", "work.js", "workRows");
 const paletteRows = new Function(...Object.keys(values), `${body}\nreturn workRows;`)(...Object.values(values));
 const running = {
   pages: [{ mod: "inbox", name: "Inbox" }],
@@ -177,8 +153,7 @@ test("search wraps its arrows at both ends and says when nothing matches", () =>
   expect(view.at).toBe(0);
   view.rows = () => [];
   view.query = "zebra";
-  const words = (node: any): string[] => typeof node === "string" ? [node] : (node?.nodes ?? []).flatMap(words);
-  expect(words(view.render())).toContain("No match.");
+  expect(texts(view.render())).toContain("No match.");
 });
 
 test("palette scrolls past group titles with small movements", () => {
