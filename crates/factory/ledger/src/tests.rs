@@ -316,6 +316,7 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::Conflict, "conflict"),
         (EffectKind::Handover, "handover"),
         (EffectKind::Launch, "launch"),
+        (EffectKind::MemoryStop, "memory-stop"),
         (EffectKind::Merge, "merge"),
         (EffectKind::Nudge, "nudge"),
         (EffectKind::Pause, "pause"),

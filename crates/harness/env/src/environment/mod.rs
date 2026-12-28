@@ -202,6 +202,7 @@ struct Contents<'a> {
     /// The repository's `CLAUDE.md`.
     claude_md: Option<ContextSection>,
     context_files: Vec<ContextSection>,
+    limits: Option<ContextSection>,
     extra_context: Option<ContextSection>,
     spec: &'a EnvironmentSpec,
 }
@@ -224,6 +225,10 @@ impl<'a> Contents<'a> {
             };
             Ok(Some(ContextSection { source: format!("the repository's {name}"), text: fs::read_to_string(path)? }))
         };
+        let limits = spec
+            .limits
+            .as_ref()
+            .map(|text| ContextSection { source: "Egregore's limits".to_owned(), text: text.clone() });
         let extra_context = extra_context
             .filter(|text| !text.trim().is_empty())
             .map(|text| ContextSection { source: "Egregore".to_owned(), text: text.to_owned() });
@@ -234,18 +239,19 @@ impl<'a> Contents<'a> {
             agents_md: repo_file("AGENTS.md")?,
             claude_md: repo_file("CLAUDE.md")?,
             context_files,
+            limits,
             extra_context,
             spec,
         })
     }
 
     /// Returns the Herdr instructions when the user's hooks do not already give them, then `repo_files`, then the
-    /// manifest's context files, and then any extra context from Egregore.
+    /// manifest's context files, the agent's limits, and then any extra context from Egregore.
     fn context(&self, user_hooks: &Value, harness: HarnessKind, repo_files: &[&ContextSection]) -> String {
         let herdr = (self.spec.subagents == Subagents::Herdr && !mentions_herdr(user_hooks))
             .then(|| ContextSection { source: "Herdr".to_owned(), text: herdr_instructions(harness) });
-        let sections =
-            herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files).chain(&self.extra_context);
+        let from_egregore = self.limits.iter().chain(&self.extra_context);
+        let sections = herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files).chain(from_egregore);
         sections
             .map(|section| format!("# From {}\n\n{}\n", section.source, section.text.trim_end()))
             .collect::<Vec<_>>()

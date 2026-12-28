@@ -21,6 +21,7 @@ mod interface;
 mod issue_command;
 mod issue_desk;
 mod live_machine;
+mod memory_stops;
 mod operator_bridge;
 mod persistent_runner;
 mod projects;
