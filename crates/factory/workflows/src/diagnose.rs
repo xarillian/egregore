@@ -353,6 +353,8 @@ pub enum AgentLimits<'a> {
     },
     /// Linux whose systemd user session cannot limit agents, and why.
     Unavailable(&'a str),
+    /// This process already runs in the slice of this name, where a sandbox hides the session bus.
+    Inside(&'a str),
     MacOs,
 }
 
@@ -372,6 +374,10 @@ pub fn check_agent_limits(limits: AgentLimits<'_>) -> DoctorFinding {
         AgentLimits::Unavailable(reason) => {
             DoctorFinding::fail(CHECK, format!("agents run without CPU and memory limits, because {reason}"))
         }
+        AgentLimits::Inside(slice) => DoctorFinding::skip(
+            CHECK,
+            format!("cannot check from inside {slice}, where a sandbox hides the session bus"),
+        ),
         AgentLimits::MacOs => DoctorFinding::warn(CHECK, "agents have no CPU or memory limit on macOS"),
     }
 }

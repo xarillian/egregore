@@ -1347,6 +1347,8 @@ sandbox = "read_only"
 
     #[test]
     fn sandboxed_and_unsandboxed_archons_start_in_scopes_with_their_own_shares_only_on_a_host_that_can_limit() {
+        use egregore_swarm_runtime::agent_slice::install_bash_env;
+
         // Setup
         use egregore_factory_rules::roles::ArchonModelCandidate;
         use egregore_harness_env::environment::Machine;
@@ -1399,7 +1401,7 @@ sandbox = "read_only"
         assert!(free_scope.contains(&format!("{slice}free.")), "{free_scope}");
         assert!(!free_scope.contains("Memory") && !free_scope.contains("CPU"), "{free_scope}");
         assert!(without.iter().all(|spawn| spawn.scope.is_empty()), "{without:?}");
-        let bash_env = dir.join("state/environments/bash_env.sh").display().to_string();
+        let bash_env = install_bash_env(&dir.join("state")).expect("script").display().to_string();
         assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "BASH_ENV", &bash_env]), "{:?}", boxed.argv);
         assert_eq!(free.env.get("BASH_ENV"), Some(&bash_env));
         drop(std::fs::remove_dir_all(&dir));

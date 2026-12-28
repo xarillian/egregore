@@ -24,7 +24,7 @@ use egregore_factory_workflows::diagnose::{
     run_doctor,
 };
 use egregore_harness_env::secret_guard::BetterleaksScanner;
-use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe};
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
 use egregore_swarm_runtime::docker::compose_projects;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
@@ -177,6 +177,7 @@ fn diagnose_agent_limits(machine: Option<&DaemonConfig>) -> DoctorFinding {
             cpu: machine.map_or_else(CpuShare::default, |cfg| cfg.cpu_share),
             memory: machine.map_or_else(MemoryShare::default, |cfg| cfg.memory_share),
         }),
+        Limits::Unavailable(_) if runs_inside(AGENTS_SLICE) => check_agent_limits(AgentLimits::Inside(AGENTS_SLICE)),
         Limits::Unavailable(reason) => check_agent_limits(AgentLimits::Unavailable(&reason)),
         Limits::Unsupported => check_agent_limits(AgentLimits::MacOs),
     }

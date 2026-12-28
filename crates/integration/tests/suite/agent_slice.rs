@@ -134,9 +134,9 @@ fn a_changed_share_applies_to_the_running_scope_of_an_archon() -> TestResult {
     let mut cgroup = String::new();
     BufReader::new(running.stdout.take().ok_or("no stdout")?).read_line(&mut cgroup)?;
     let cgroup = Path::new("/sys/fs/cgroup").join(cgroup.trim().trim_start_matches('/'));
-    let limits = || -> io::Result<[String; 2]> {
+    let limits = || -> io::Result<[String; 3]> {
         let read = |file: &str| fs::read_to_string(cgroup.join(file)).map(|text| text.trim().to_owned());
-        Ok([read("memory.max")?, read("cpu.max")?])
+        Ok([read("memory.max")?, read("memory.swap.max")?, read("cpu.max")?])
     };
 
     // Execute
@@ -149,9 +149,9 @@ fn a_changed_share_applies_to_the_running_scope_of_an_archon() -> TestResult {
     running.wait()?;
 
     // Assert
-    let [memory, cpu] = limited?;
-    assert!(memory.parse::<u64>().is_ok() && !cpu.starts_with("max "), "{memory} {cpu}");
-    let [memory, cpu] = lifted?;
-    assert!(memory == "max" && cpu.starts_with("max "), "{memory} {cpu}");
+    let [memory, swap, cpu] = limited?;
+    assert!(memory.parse::<u64>().is_ok() && swap == "0" && !cpu.starts_with("max "), "{memory} {swap} {cpu}");
+    let [memory, swap, cpu] = lifted?;
+    assert!(memory == "max" && swap == "max" && cpu.starts_with("max "), "{memory} {swap} {cpu}");
     Ok(())
 }

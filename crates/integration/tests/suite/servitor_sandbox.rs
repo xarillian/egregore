@@ -10,6 +10,7 @@ use crate::support::{PlainBuilder, TempRepo, aeon_spec, create_executable_script
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
+use egregore_swarm_runtime::agent_slice::install_bash_env;
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
 
@@ -90,8 +91,9 @@ impl Lab {
     }
 
     /// Returns the `BASH_ENV` assignment each launched agent gets.
-    fn bash_env(&self) -> String {
-        format!("BASH_ENV={}", self.dir.path.join("home/.local/state/egregore/environments/bash_env.sh").display())
+    fn bash_env(&self) -> TestResult<String> {
+        let installed = install_bash_env(&self.dir.path.join("home/.local/state/egregore"))?;
+        Ok(format!("BASH_ENV={}", installed.display()))
     }
 
     /// Returns each `hc run` the launcher made.
@@ -129,7 +131,7 @@ fn a_servitor_runs_in_bubblewrap_with_its_guardrails_read_only() -> TestResult {
     assert!(
         run.ends_with(&format!(
             " -- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp/board.sock {} CARGO_INCREMENTAL=0 claude --task",
-            lab.bash_env()
+            lab.bash_env()?
         )),
         "{run}"
     );
