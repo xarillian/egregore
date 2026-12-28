@@ -177,8 +177,7 @@ fn window_drag_gesture(cx: &mut gpui::TestAppContext) {
     open("one", cx);
     let centered = bounds("one", cx);
     let near = |a: gpui::Point<gpui::Pixels>, b: gpui::Point<gpui::Pixels>| {
-        // The measured box leaves out the window's 1 px border.
-        assert!((a.x - b.x).abs() <= px(1.) && (a.y - b.y).abs() <= px(1.), "{a:?} is not {b:?}");
+        assert!((a.x - b.x).abs() < px(0.01) && (a.y - b.y).abs() < px(0.01), "{a:?} is not {b:?}");
     };
     near(centered.center(), point(px(400.), px(250.)));
 
@@ -376,6 +375,5 @@ fn window_with_terminal_drag(cx: &mut gpui::TestAppContext) {
 
     // Assert
     assert_eq!(after_terminal, start);
-    let moved = after_mod - start;
-    assert!((moved.x - px(60.)).abs() <= px(1.) && (moved.y - px(40.)).abs() <= px(1.), "{moved:?}");
+    assert_eq!(after_mod, start + point(px(60.), px(40.)));
 }
