@@ -32,6 +32,7 @@ use egregore_factory_workflows::daemon::OwnedProject;
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_harness_adapters::launch::build_command;
 use egregore_harness_core::HarnessKind;
+use egregore_harness_core::launch::LaunchSpec;
 use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::{
     AgentIdentityConfig, IdentityPreflight, ServitorLaunch, default_gh_config_dir, default_tool_dir,
@@ -229,11 +230,13 @@ pub(crate) struct StandardHarnessBuilder {
     zone: TimeZone,
     /// The `pi` that lists each model's context window.
     pi_bin: String,
+    /// What each agent and aeon it launches is told about its limits.
+    limits: Option<String>,
 }
 
 impl StandardHarnessBuilder {
     pub(crate) fn new(identity: AgentIdentityConfig) -> Self {
-        Self { identity, zone: TimeZone::system(), pi_bin: "pi".to_owned() }
+        Self { identity, zone: TimeZone::system(), pi_bin: "pi".to_owned(), limits: None }
     }
 
     /// Refuses a pi launch whose written limit is above its model's window. The Strata launcher runs first, so pi
@@ -243,6 +246,24 @@ impl StandardHarnessBuilder {
             Some(HarnessKind::Pi) => require_model_window(&self.pi_bin, limit, model),
             Some(HarnessKind::Claude | HarnessKind::Antigravity) | None => Ok(()),
         }
+    }
+
+    fn with_limits(mut self, limits: Option<String>) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    fn agent_launch_spec(&self, spec: &egregore_factory_rules::ports::AgentLaunchSpec) -> Result<LaunchSpec> {
+        Ok(self.told_limits(egregore_swarm_core::launch::agent_to_launch_spec(spec)?))
+    }
+
+    fn aeon_launch_spec(&self, spec: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<LaunchSpec> {
+        Ok(self.told_limits(egregore_swarm_core::launch::aeon_to_launch_spec(spec)?))
+    }
+
+    fn told_limits(&self, mut spec: LaunchSpec) -> LaunchSpec {
+        spec.environment.limits.clone_from(&self.limits);
+        spec
     }
 }
 
@@ -255,12 +276,12 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
         // Point git at the repository's hooks from here, since the agent's sandbox sees `.git/config` read-only.
         egregore_harness_env::guardrails::run_start(&spec.worktree)?;
         self.require_pi_window(&spec.harness, &spec.model, &spec.context_limit)?;
-        build_command(&egregore_swarm_core::launch::agent_to_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
+        build_command(&self.agent_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
     }
 
     fn build_aeon_command(&self, spec: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<Vec<String>> {
         self.require_pi_window(&spec.harness, &spec.model, &spec.context_limit)?;
-        build_command(&egregore_swarm_core::launch::aeon_to_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
+        build_command(&self.aeon_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
     }
 
     fn looks_rate_limited(&self, text: &str) -> bool {
@@ -277,13 +298,18 @@ pub(crate) fn build_readonly_herdr_launcher() -> HerdrAdapter {
     HerdrAdapter::default().with_command_builder(Arc::new(StandardHarnessBuilder::new(AgentIdentityConfig::Untouched)))
 }
 
-/// Returns the Herdr launcher, whose agent and aeon terminals act as this machine's identity.
-pub(crate) fn build_herdr_launcher(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<HerdrAdapter> {
+/// Returns the Herdr launcher, whose agent and aeon terminals act as this machine's identity and are told `limits`.
+pub(crate) fn build_herdr_launcher(
+    daemon_cfg: &DaemonConfig,
+    config_path: Option<&Path>,
+    limits: Option<String>,
+) -> Result<HerdrAdapter> {
     let identity = match daemon_cfg.identity() {
         Identity::Operator => AgentIdentityConfig::operator(Secret::variable_names()),
         Identity::Servitor => AgentIdentityConfig::Servitor(servitor_launch(daemon_cfg, config_path)?),
     };
-    Ok(HerdrAdapter::default().with_command_builder(Arc::new(StandardHarnessBuilder::new(identity))))
+    let builder = StandardHarnessBuilder::new(identity).with_limits(limits);
+    Ok(HerdrAdapter::default().with_command_builder(Arc::new(builder)))
 }
 
 fn servitor_launch(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<ServitorLaunch> {
@@ -617,6 +643,83 @@ mod tests {
             assert!(refusal.contains("harnesses.pi.context_limit is 300000"), "{refusal}");
         }
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_spec_agent_an_implementing_agent_and_the_aeon_are_each_told_the_limits_they_share() {
+        use egregore_contracts::ContextLimit;
+        use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
+        use egregore_factory_rules::fingerprint::Fingerprint;
+        use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, IssueId};
+        use egregore_harness_env::identity::AgentIdentityConfig;
+        use egregore_swarm_runtime::agent_limits::agent_limits_context;
+        use egregore_swarm_runtime::agent_slice::Shares;
+        use egregore_swarm_runtime::sandbox::SandboxHost;
+
+        use super::StandardHarnessBuilder;
+
+        // Setup
+        let shares = Shares::of_machine(&DaemonConfig::parse("").expect("machine config"));
+        let host = SandboxHost {
+            systemd_run: Some("/usr/bin/systemd-run".into()),
+            slice_shares: shares,
+            ..SandboxHost::for_machine().expect("host")
+        };
+        let builder = StandardHarnessBuilder::new(AgentIdentityConfig::Untouched)
+            .with_limits(agent_limits_context(&host, None).expect("limits"));
+        let environment = |role: &str| {
+            let mut bundle = AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle();
+            bundle.profile_label = role.to_owned();
+            bundle
+        };
+        let agent = |role: &str, work: AgentWork| AgentLaunchSpec {
+            name: "ldthmrgp".to_owned(),
+            title: "#605: Limits".to_owned(),
+            heading: "(#605) Limits".to_owned(),
+            repo: RepoId::parse("acme/app").expect("repo"),
+            harness: "claude".to_owned(),
+            model: String::new(),
+            effort: String::new(),
+            work: work.to_work_ref(),
+            worktree: "/wt".into(),
+            branch: "main".to_owned(),
+            prompt: "Do #605".to_owned(),
+            cargo_target_dir: None,
+            environment: environment(role),
+            context_limit: ContextLimit::Default,
+            fingerprint: Fingerprint::parse("servitor-abc123").expect("fingerprint"),
+        };
+        let aeon = AeonLaunchSpec {
+            name: "aeon".to_owned(),
+            heading: "aeon".to_owned(),
+            harness: "claude".to_owned(),
+            model: String::new(),
+            mode: None,
+            effort: String::new(),
+            cwd: "/work".into(),
+            prompt: "Run the factory".to_owned(),
+            environment: environment("aeon"),
+            context_limit: ContextLimit::Default,
+        };
+        let issue = IssueId::GitHub(605);
+
+        // Execute
+        let launches = [
+            builder.agent_launch_spec(&agent("spec", AgentWork::Spec(issue.clone()))),
+            builder.agent_launch_spec(&agent("implementation", AgentWork::Implement(issue))),
+            builder.aeon_launch_spec(&aeon),
+        ];
+
+        // Assert
+        for launch in launches {
+            let told = launch.expect("launch spec").environment.limits.expect("limits");
+            assert!(
+                told.contains("agents that Egregore starts on this machine, and the processes they run, share"),
+                "{told}"
+            );
+            assert!(told.contains("CPU cores and") && told.contains("GiB of memory"), "{told}");
+        }
     }
 
     #[test]

@@ -88,6 +88,8 @@ pub struct EnvironmentSpec {
     pub code_intelligence: CodeIntelligence,
     pub subagents: Subagents,
     pub compaction: Compaction,
+    /// What the agent is told about its limits, or `None` when it has none.
+    pub limits: Option<String>,
 }
 
 #[cfg(test)]

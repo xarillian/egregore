@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use crate::support::TestResult;
 use crate::support::{PlainBuilder, TempRepo, aeon_spec, create_executable_script};
+use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_contracts::ContextLimit;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
-use egregore_swarm_runtime::agent_slice::install_bash_env;
+use egregore_swarm_runtime::agent_slice::{Shares, build_jobs, install_bash_env};
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
 
@@ -39,16 +40,17 @@ impl Lab {
         Ok(Self { dir, calls })
     }
 
-    fn launcher(&self) -> HerdrAdapter {
+    fn launcher(&self) -> TestResult<HerdrAdapter> {
         self.launcher_on(None)
     }
 
     /// Returns a launcher for a host that starts agents in scopes through `systemd_run`, when given.
-    fn launcher_on(&self, systemd_run: Option<PathBuf>) -> HerdrAdapter {
+    fn launcher_on(&self, systemd_run: Option<PathBuf>) -> TestResult<HerdrAdapter> {
         let home = self.dir.path.join("home");
         let host = SandboxHost {
             bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
             systemd_run,
+            slice_shares: Shares::default(),
             runtime_dir: None,
             state_dir: home.join(".local/state/egregore"),
             memory_dir: home.join(".local/state/oneironautics"),
@@ -59,8 +61,8 @@ impl Lab {
             masked: Vec::new(),
             home,
         };
-        let sandbox = Sandbox::new(host);
-        HerdrAdapter::with_bin(
+        let sandbox = Sandbox::new(SandboxHost { slice_shares: whole_machine()?, ..host });
+        Ok(HerdrAdapter::with_bin(
             self.dir.path.join("hc").display().to_string(),
             Duration::from_secs(5),
             Duration::from_millis(10),
@@ -69,7 +71,7 @@ impl Lab {
         .with_board_sockets(BoardSockets::new(|agent| {
             Ok(PathBuf::from(format!("/run/egregore/agents/{agent}/board.sock")))
         }))
-        .with_sandbox(sandbox)
+        .with_sandbox(sandbox))
     }
 
     fn agent(&self) -> TestResult<AgentLaunchSpec> {
@@ -108,6 +110,11 @@ impl Lab {
     }
 }
 
+/// Returns shares that give agents every core and all the memory.
+fn whole_machine() -> TestResult<Shares> {
+    Ok(Shares { cpu: Some(CpuShare::new(1.0)?), memory: Some(MemoryShare::new(1.0)?) })
+}
+
 /// Returns whether `call` mounts `path` with `flag`, from the host path onto the same place.
 fn mounts(call: &str, flag: &str, path: &Path) -> bool {
     let path = path.display();
@@ -118,7 +125,7 @@ fn mounts(call: &str, flag: &str, path: &Path) -> bool {
 fn a_servitor_runs_in_bubblewrap_with_its_guardrails_read_only() -> TestResult {
     // Setup
     let lab = Lab::new("sandboxed-launch")?;
-    let launcher = lab.launcher();
+    let launcher = lab.launcher()?;
 
     // Execute
     launcher.launch(&lab.agent()?)?;
@@ -144,7 +151,7 @@ fn a_servitor_runs_in_bubblewrap_with_its_guardrails_read_only() -> TestResult {
 fn a_servitor_and_the_aeon_each_start_in_a_scope_of_the_agents_slice_that_holds_the_sandbox() -> TestResult {
     // Setup
     let lab = Lab::new("scoped-launch")?;
-    let launcher = lab.launcher_on(Some(PathBuf::from("/usr/bin/systemd-run")));
+    let launcher = lab.launcher_on(Some(PathBuf::from("/usr/bin/systemd-run")))?;
 
     // Execute
     launcher.launch(&lab.agent()?)?;
@@ -162,6 +169,8 @@ fn a_servitor_and_the_aeon_each_start_in_a_scope_of_the_agents_slice_that_holds_
             " --description egregore agent {name} --expand-environment=no --property OOMPolicy=continue -- {inner}"
         );
         assert!(run.contains(&options), "{run}");
+        let jobs = build_jobs(CpuShare::new(1.0)?)?;
+        assert!(run.contains(&format!(" CARGO_BUILD_JOBS={jobs} CARGO_INCREMENTAL=0 ")), "{run}");
     }
     Ok(())
 }
@@ -170,7 +179,7 @@ fn a_servitor_and_the_aeon_each_start_in_a_scope_of_the_agents_slice_that_holds_
 fn without_limits_no_agent_starts_in_a_scope() -> TestResult {
     // Setup
     let lab = Lab::new("unscoped-launch")?;
-    let launcher = lab.launcher_on(None);
+    let launcher = lab.launcher_on(None)?;
 
     // Execute
     launcher.launch(&lab.agent()?)?;

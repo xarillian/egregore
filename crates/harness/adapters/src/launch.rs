@@ -166,6 +166,7 @@ mod tests {
             code_intelligence: CodeIntelligence::Disabled,
             subagents: Subagents::Herdr,
             compaction: Compaction::At(400_000),
+            limits: None,
         }
     }
 

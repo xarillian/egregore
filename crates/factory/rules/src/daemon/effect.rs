@@ -40,6 +40,8 @@ pub enum EffectKind {
     Handover,
     /// The first agent of a claim episode launched.
     Launch,
+    /// An agent heard that the system stopped one of its processes because memory ran out.
+    MemoryStop,
     Merge,
     Nudge,
     /// A red default branch paused dispatch.

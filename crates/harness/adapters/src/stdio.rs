@@ -615,6 +615,7 @@ mod tests {
                 code_intelligence: CodeIntelligence::Disabled,
                 subagents: Subagents::Unavailable,
                 compaction: Compaction::At(400_000),
+                limits: None,
             },
             resume_session_id: Some("sess-42".to_owned()),
             session_dir: Some(PathBuf::from("/state/egregore/archons/herald/sessions")),
