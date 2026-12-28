@@ -94,6 +94,32 @@ fn a_pass_that_cannot_read_pull_requests_records_no_change_of_step() -> TestResu
 }
 
 #[test]
+fn a_merge_first_seen_by_a_pass_that_cannot_list_issues_is_still_recorded() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let state = readable_ledger(&mut factory, "merge")?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_060)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    factory.herdr.close(&agent);
+
+    // Execute
+    factory.app.merge_all(1_100);
+    factory.app.tracker.remove(42);
+    factory.app.tracker.fail_with(Some("HTTP 502"));
+    factory.pass_with(1_120, &PassContext { policy: ReadPolicy::BestEffort, ..PassContext::default() })?;
+    factory.app.tracker.fail_with(None);
+    factory.pass(1_180)?;
+
+    // Assert
+    let changes = step_changes(&state)?;
+    assert_eq!(changes.last().map(String::as_str), Some("#42 pull request>merged agent"), "{changes:?}");
+    Ok(())
+}
+
+#[test]
 fn a_ready_issue_gets_one_agent_whose_run_the_ledger_follows_to_its_end() -> TestResult {
     // Setup
     let factory = Factory::new("", MANIFEST)?;
