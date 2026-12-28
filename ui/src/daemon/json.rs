@@ -1,4 +1,4 @@
-//! The daemon's answers in the shapes `herdr.d.ts` declares. Times become milliseconds since the epoch.
+//! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
     Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, Message, RankedThread, RequestedFile, Result,
     ThreadDetail, ThreadSummary,

@@ -1,7 +1,8 @@
 /// Reads all three functions, and writes what each one gave under its own `at` prop.
 const DAEMON_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
-    import { daemon, inbox, thread, props, setShared } from "herdr";
+    import { daemon, inbox, thread } from "egregore";
+    import { props, setShared } from "herdr";
     export default class Probe extends View {
       render() {
         const at = props()?.at ?? "probe";
@@ -237,7 +238,8 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
     until(cx, "side.thr-1", "/thread/title", json!("Here"));
 
     view.update_in(cx, |this, window, cx| {
-        let link = "import { daemon, setShared } from 'herdr';\n\
+        let link = "import { daemon } from 'egregore';\n\
+                    import { setShared } from 'herdr';\n\
                     export function handleLink() { setShared('link.daemon', daemon()); return true; }";
         std::fs::write(this.folders["daemon-probe"].dir.join("link.js"), link).unwrap();
         let click = crate::links::Click { handlers: vec![("daemon-probe".into(), json!("thr-1"))], native: None };
