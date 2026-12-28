@@ -88,7 +88,11 @@ fn cpu_quota(share: CpuShare, cores: u32) -> String {
 /// Counts every online core. `available_parallelism` would instead follow the calling process's own quota and
 /// affinity.
 fn online_cores() -> Result<u32> {
-    let stat = std::fs::read_to_string("/proc/stat")?;
+    cores_in(&fs::read_to_string("/proc/stat")?)
+}
+
+/// Counts the `cpu<N>` lines of `/proc/stat`.
+fn cores_in(stat: &str) -> Result<u32> {
     let listed = stat
         .lines()
         .filter(|line| line.strip_prefix("cpu").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())));
@@ -294,94 +298,4 @@ fn bash_env_script(inherited: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::process::Command;
-
-    use proptest::prelude::*;
-
-    use egregore_config::share::{CpuShare, MemoryShare};
-
-    use super::{BASH_ENV, Shares, bash_env_script, cpu_quota, memory_properties, write_bash_env};
-
-    /// Returns the number in a `Name=12.34%` property.
-    fn percent(property: &str) -> f64 {
-        property.split(['=', '%']).nth(1).expect("a value").parse().expect("a percentage")
-    }
-
-    #[test]
-    fn the_command_shell_still_reads_the_file_that_bash_env_named_for_the_daemon() {
-        // Setup
-        let dir = std::env::temp_dir().join(format!("egregore-inherited-env-{}", std::process::id()));
-        fs::create_dir_all(&dir).expect("scratch");
-        let operators = dir.join("a \"quoted\" env.sh");
-        fs::write(&operators, "export FROM_OPERATOR=kept\n").expect("operator's file");
-        let written = dir.join("bash_env.sh");
-        fs::write(&written, bash_env_script(operators.to_str())).expect("script");
-
-        // Execute
-        let ran = Command::new("bash")
-            .args(["-c", "echo \"$FROM_OPERATOR $?\""])
-            .env(BASH_ENV, &written)
-            .output()
-            .expect("bash");
-
-        // Assert
-        assert_eq!(String::from_utf8_lossy(&ran.stdout), "kept 0\n");
-        fs::remove_dir_all(dir).expect("cleanup");
-    }
-
-    #[test]
-    fn a_running_scope_loses_every_memory_limit_that_a_removed_share_had_set() {
-        // Setup
-        let name = |property: &str| property.split('=').next().unwrap_or(property).to_owned();
-        let set = memory_properties(MemoryShare::default()).map(|property| name(&property));
-
-        // Execute
-        let lifted: Vec<String> = Shares::default().lifted().map(name).collect();
-
-        // Assert
-        assert!(set.iter().all(|limit| lifted.contains(limit)), "set {set:?}, lifted {lifted:?}");
-    }
-
-    #[test]
-    fn a_process_with_another_bash_env_leaves_the_script_of_the_first_as_it_was() {
-        // Setup
-        let state = std::env::temp_dir().join(format!("egregore-two-envs-{}", std::process::id()));
-        let operators = state.join("operators.sh");
-        let daemons = write_bash_env(&state, Some(operators.as_os_str())).expect("daemon's script");
-        let written = fs::read_to_string(&daemons).expect("script");
-
-        // Execute
-        let attached = write_bash_env(&state, None).expect("attach's script");
-        let restarted = write_bash_env(&state, Some(daemons.as_os_str())).expect("script of a nested daemon");
-
-        // Assert
-        assert!(attached != daemons && restarted != daemons && restarted != attached);
-        assert_eq!(fs::read_to_string(&daemons).expect("script"), written);
-        fs::remove_dir_all(state).expect("cleanup");
-    }
-
-    proptest! {
-        #[test]
-        fn memory_high_is_nine_tenths_of_memory_max_with_no_swap(share in MemoryShare::LEAST..=1.0) {
-            // Execute
-            let [max, high, swap] = memory_properties(MemoryShare::new(share).expect("in range"));
-
-            // Assert
-            prop_assert!((percent(&max) - share * 100.0).abs() <= 0.005, "{}", max);
-            prop_assert!((percent(&high) - percent(&max) * 0.9).abs() <= 0.01, "{} {}", high, max);
-            prop_assert_eq!(swap, "MemorySwapMax=0");
-        }
-
-        #[test]
-        fn a_cpu_quota_never_exceeds_all_cores(share in CpuShare::LEAST..=1.0, cores in 1_u32..1024) {
-            // Execute
-            let quota = cpu_quota(CpuShare::new(share).expect("in range"), cores);
-
-            // Assert
-            prop_assert!(percent(&quota) <= f64::from(cores) * 100.0, "{}", quota);
-            prop_assert!(percent(&quota) > 0.0, "{}", quota);
-        }
-    }
-}
+mod tests;
