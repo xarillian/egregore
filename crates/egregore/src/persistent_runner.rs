@@ -698,7 +698,7 @@ fn build_worker_spawn_config(
     // egregore starts an archon's next session itself, so the harness compacts only at the model's window.
     let mut env_spec = to_environment_spec(&agent_env.to_environment_bundle(), Compaction::AtModelWindow);
     let context_limit = candidate.context_limit.tokens();
-    env_spec.limits = agent_limits_context(&host, Some(ArchonLimits { shares, spec, context_limit }))?;
+    env_spec.limits = agent_limits_context(&host, Some(ArchonLimits { shares, spec, harness, context_limit }))?;
     let confinement = match (spec.sandbox, spec.network) {
         (SandboxProfile::ReadOnly, NetworkPolicy::None) => StdioConfinement::ReadOnlyOffline,
         (SandboxProfile::ReadOnly, NetworkPolicy::Host) => StdioConfinement::ReadOnly,

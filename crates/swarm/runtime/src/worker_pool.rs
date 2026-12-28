@@ -35,7 +35,7 @@ const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(500);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 /// Share of a model's context window at which a session hands off when that comes before its limit, so that the harness
 /// does not compact it first.
-const HANDOFF_WINDOW_PERCENT: u64 = 80;
+pub(crate) const HANDOFF_WINDOW_PERCENT: u64 = 80;
 const STDERR_TAIL_LINES: usize = 16;
 
 /// Spawn command and lifecycle limits for one persistent-agent stdio worker.
