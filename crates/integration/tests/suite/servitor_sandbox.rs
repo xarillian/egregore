@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::support::TestResult;
-use crate::support::{PlainBuilder, TempRepo, create_executable_script};
+use crate::support::{PlainBuilder, TempRepo, aeon_spec, create_executable_script};
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
+use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
 use egregore_swarm_runtime::herdr::{BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
 
@@ -89,20 +89,6 @@ impl Lab {
         })
     }
 
-    fn aeon(&self) -> AeonLaunchSpec {
-        AeonLaunchSpec {
-            name: "aeon".to_owned(),
-            heading: "aeon".to_owned(),
-            harness: "claude".to_owned(),
-            model: String::new(),
-            mode: None,
-            effort: String::new(),
-            cwd: self.dir.path.clone(),
-            prompt: "Watch".to_owned(),
-            environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
-        }
-    }
-
     /// Returns the `BASH_ENV` assignment each launched agent gets.
     fn bash_env(&self) -> String {
         format!("BASH_ENV={}", self.dir.path.join("home/.local/state/egregore/environments/bash_env.sh").display())
@@ -158,7 +144,7 @@ fn a_servitor_and_the_aeon_each_start_in_a_scope_of_the_agents_slice_that_holds_
 
     // Execute
     launcher.launch(&lab.agent()?)?;
-    launcher.launch_aeon(&lab.aeon())?;
+    launcher.launch_aeon(&aeon_spec(&lab.dir.path))?;
 
     // Assert
     let runs = lab.runs()?;
@@ -184,7 +170,7 @@ fn without_limits_no_agent_starts_in_a_scope() -> TestResult {
 
     // Execute
     launcher.launch(&lab.agent()?)?;
-    launcher.launch_aeon(&lab.aeon())?;
+    launcher.launch_aeon(&aeon_spec(&lab.dir.path))?;
 
     // Assert
     let runs = lab.runs()?;

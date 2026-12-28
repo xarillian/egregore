@@ -38,7 +38,7 @@ use egregore_swarm_core::{
 use egregore_swarm_daemon::{
     PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
 };
-use egregore_swarm_runtime::agent_slice::{Agent, BASH_ENV, Shares, install_bash_env};
+use egregore_swarm_runtime::agent_slice::{Agent, BASH_ENV, Shares};
 use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::strata::StrataServer;
@@ -724,7 +724,7 @@ fn build_worker_spawn_config(
     // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
     // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
     let swarm_socket = agent_swarm_socket_path(&spec.name)?;
-    let bash_env = install_bash_env(&sandbox_host.state_dir)?.display().to_string();
+    let scope = sandbox_host.agent_scope(Agent::Archon(&spec.name), Shares::of_archon(agent_cfg))?;
     let room = ArchonRoom {
         agent_name: &spec.name,
         profile: spec.sandbox,
@@ -734,7 +734,7 @@ fn build_worker_spawn_config(
         read_only_paths: &read_only_paths,
         board_socket: Some(&board_socket),
         swarm_socket: Some(&swarm_socket),
-        env_allowlist: BTreeMap::from([(BASH_ENV.to_owned(), bash_env.clone())]),
+        env_allowlist: BTreeMap::from([(BASH_ENV.to_owned(), scope.bash_env.clone())]),
     };
     let mut argv = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
     argv.extend(harness_argv);
@@ -743,13 +743,13 @@ fn build_worker_spawn_config(
     if spec.sandbox == SandboxProfile::Unsandboxed {
         env.insert(egregore_contracts::xdg::BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        env.insert(BASH_ENV.to_owned(), bash_env);
+        env.insert(BASH_ENV.to_owned(), scope.bash_env);
     }
     Ok(WorkerSpawnConfig {
         agent_name: spec.name.clone(),
         harness,
         model: candidate.model.clone(),
-        scope: sandbox_host.agent_scope(Agent::Archon(&spec.name), Shares::of_archon(agent_cfg))?,
+        scope: scope.command,
         argv,
         cwd,
         env,

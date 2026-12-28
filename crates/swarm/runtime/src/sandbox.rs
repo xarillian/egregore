@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
 
-use crate::agent_slice::{self, AGENTS_SLICE, Agent, Shares};
+use crate::agent_slice::{self, AGENTS_SLICE, Agent, Limits, Shares, install_bash_env};
 use crate::xdg_path;
 
 mod approved;
@@ -120,18 +120,45 @@ impl SandboxHost {
         })
     }
 
-    /// Returns the command, up to `--`, that starts `agent` in a scope of its own limited to `shares`, or nothing on a
-    /// host that cannot limit agents. It goes before `bwrap`, which hides the session bus `systemd-run` needs.
+    /// Limits the slice that agents run in to `shares` and has this host start them there. Returns why agents run
+    /// without limits, or `None` when they have them or this machine has none to give.
+    pub fn limit_agents(&mut self, shares: Shares) -> Option<String> {
+        match agent_slice::probe(AGENTS_SLICE) {
+            Limits::Available(systemd_run) => match agent_slice::limit_unit(AGENTS_SLICE, shares) {
+                Ok(()) => {
+                    self.systemd_run = Some(systemd_run);
+                    None
+                }
+                Err(err) => Some(err.to_string()),
+            },
+            Limits::Unavailable(reason) => Some(reason),
+            Limits::Unsupported => None,
+        }
+    }
+
+    /// Returns what starts `agent` in a scope of its own limited to `shares`, and installs the file its commands read.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`agent_slice::scope_prefix`].
-    pub fn agent_scope(&self, agent: Agent<'_>, shares: Shares) -> Result<Vec<String>> {
-        self.systemd_run.as_deref().map_or_else(
+    /// Returns the errors of [`agent_slice::scope_prefix`] and [`install_bash_env`].
+    pub fn agent_scope(&self, agent: Agent<'_>, shares: Shares) -> Result<AgentScope> {
+        let command = self.systemd_run.as_deref().map_or_else(
             || Ok(Vec::new()),
             |systemd_run| agent_slice::scope_prefix(systemd_run, AGENTS_SLICE, agent, shares),
-        )
+        )?;
+        let bash_env = install_bash_env(&self.state_dir)?.display().to_string();
+        Ok(AgentScope { command, bash_env })
     }
+}
+
+/// What a host adds to an agent's launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentScope {
+    /// The command, up to `--`, that starts the agent in its scope, or nothing on a host that cannot limit agents. It
+    /// goes before `bwrap`, which hides the session bus that `systemd-run` needs.
+    pub command: Vec<String>,
+    /// The value of [`agent_slice::BASH_ENV`] in the agent's environment.
+    pub bash_env: String,
 }
 
 /// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else

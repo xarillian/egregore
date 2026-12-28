@@ -34,4 +34,3 @@ pub use machine::{
     ScheduleConfig,
 };
 pub use persistent::ArchonConfig;
-pub use share::{CpuShare, MemoryShare};

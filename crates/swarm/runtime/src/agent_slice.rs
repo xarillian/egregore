@@ -189,15 +189,6 @@ fn trial_scope(slice: &str) -> Result<PathBuf> {
     }
 }
 
-/// Limits everything in `slice` together to `shares`, until the next reboot. The slice need not run yet.
-///
-/// # Errors
-///
-/// Returns [`Error::Config`] if `systemctl` fails.
-pub fn limit_slice(slice: &str, shares: Shares) -> Result<()> {
-    set_limits(slice, shares)
-}
-
 /// Limits each running scope of archon `name` to `shares`, lifting the limit of a share that is not set.
 ///
 /// # Errors
@@ -207,17 +198,23 @@ pub fn limit_archon_scopes(name: &str, shares: Shares) -> Result<()> {
     let pattern = format!("egregore-archon.{name}.*.scope");
     let listed = systemctl(&["list-units", "--plain", "--no-legend", &pattern])?;
     for unit in listed.lines().filter_map(|line| line.split_whitespace().next()) {
-        if let Err(err) = set_limits(unit, shares) {
-            // A scope that ended after the listing has nothing left to limit.
-            if systemctl(&["is-active", "--quiet", unit]).is_ok() {
-                return Err(err);
-            }
+        // A scope that ended after the listing has nothing left to limit.
+        if let Err(err) = limit_unit(unit, shares)
+            && systemctl(&["is-active", "--quiet", unit]).is_ok()
+        {
+            return Err(err);
         }
     }
     Ok(())
 }
 
-fn set_limits(unit: &str, shares: Shares) -> Result<()> {
+/// Limits everything in the slice or scope `unit` together to `shares` until the next reboot, lifting the limit of a
+/// share that is not set. A slice need not run yet.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if `systemctl` fails.
+pub fn limit_unit(unit: &str, shares: Shares) -> Result<()> {
     let mut properties = shares.properties()?;
     properties.extend(shares.lifted().map(str::to_owned));
     let mut args = vec!["set-property", "--runtime", unit];
@@ -250,8 +247,8 @@ fn output_of(command: &mut Command) -> Result<String> {
 pub fn install_bash_env(state_dir: &Path) -> Result<PathBuf> {
     let path = state_dir.join("environments/bash_env.sh");
     let inherited = env::var_os(BASH_ENV).filter(|named| !named.is_empty() && Path::new(named) != path);
-    let script = bash_env_script(inherited.as_deref().map(|named| named.to_string_lossy()).as_deref());
-    write_if_changed(&path, &script, None)?;
+    let inherited = inherited.map(|named| named.to_string_lossy().into_owned());
+    write_if_changed(&path, &bash_env_script(inherited.as_deref()), None)?;
     Ok(path)
 }
 

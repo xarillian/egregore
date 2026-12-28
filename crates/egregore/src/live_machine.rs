@@ -16,7 +16,7 @@ use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, OwnedProject};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
-use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_slice};
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
 use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
@@ -241,8 +241,6 @@ impl LiveMachine {
         let machine = self.builder.build(config)?;
         let outgoing = self.strata.left_out_by(&config.strata)?;
 
-        let last = self.strata.machine.current();
-
         // Replace only from here on, where nothing can fail. Set the outgoing servers before the config that drops
         // them, so the keeper never misses one.
         self.strata.set_outgoing(outgoing);
@@ -256,7 +254,7 @@ impl LiveMachine {
             drop(interface.send(Update::Mode(mode_choice(config))));
         }
         if self.builder.sandbox.systemd_run.is_some() {
-            warnings.extend(relimit(&last.config, config));
+            warnings.extend(relimit(config));
         }
         Ok(Applied { projects, warnings })
     }
@@ -285,22 +283,15 @@ impl LiveMachine {
     }
 }
 
-/// Puts each CPU or memory limit that `next` changes from `last` on the agents that already run, returning a warning
-/// for each that could not be.
-fn relimit(last: &DaemonConfig, next: &DaemonConfig) -> Vec<String> {
+/// Puts the CPU and memory limits of `config` on the agents that already run, returning a warning for each that could
+/// not be. Sets every limit, so that one that failed before is tried again.
+fn relimit(config: &DaemonConfig) -> Vec<String> {
     let mut warnings = Vec::new();
-    let shared = Shares::of_machine(next);
-    if shared != Shares::of_machine(last)
-        && let Err(err) = limit_slice(AGENTS_SLICE, shared)
-    {
+    if let Err(err) = limit_unit(AGENTS_SLICE, Shares::of_machine(config)) {
         warnings.push(format!("the limits of {AGENTS_SLICE} did not change: {err}"));
     }
-    for archon in &next.archons {
-        let shares = Shares::of_archon(archon);
-        let was = last.archons.iter().find(|old| old.name == archon.name).map(Shares::of_archon);
-        if was != Some(shares)
-            && let Err(err) = limit_archon_scopes(&archon.name, shares)
-        {
+    for archon in &config.archons {
+        if let Err(err) = limit_archon_scopes(&archon.name, Shares::of_archon(archon)) {
             warnings.push(format!("the limits of archon {} did not change: {err}", archon.name));
         }
     }

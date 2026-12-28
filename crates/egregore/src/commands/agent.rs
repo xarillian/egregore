@@ -14,10 +14,11 @@ use egregore_contracts::xdg::{
     BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
 };
 use egregore_contracts::{Error, LogBlock, LogRecord, Result};
+use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole, SandboxProfile};
 use egregore_swarm_daemon::spec_from_config;
-use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Agent, BASH_ENV, Limits, Shares, install_bash_env, probe};
+use egregore_swarm_runtime::agent_slice::{Agent, BASH_ENV, Shares};
 use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
 use egregore_swarm_server::{
     ArchonSummary, ArchonSwarmBackend as _, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend,
@@ -806,7 +807,8 @@ fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     };
 
-    let resume_result = run_interactive_resume(&args.name, &prep.harness, &prep.session_id, agent_cfg);
+    let archon = daemon_cfg.as_ref().zip(agent_cfg);
+    let resume_result = run_interactive_resume(&args.name, &prep.harness, &prep.session_id, archon);
     let agent_done = args.name.clone();
     drop(call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         rpc_complete_attach(&service, &agent_done).await
@@ -819,18 +821,16 @@ fn run_interactive_resume(
     agent_name: &str,
     harness: &str,
     session_id: &str,
-    agent_cfg: Option<&ArchonConfig>,
+    archon: Option<(&DaemonConfig, &ArchonConfig)>,
 ) -> Result<()> {
     let mut sandbox_host = SandboxHost::for_machine()?;
-    if agent_cfg.is_some() {
-        match probe(AGENTS_SLICE) {
-            Limits::Available(systemd_run) => sandbox_host.systemd_run = Some(systemd_run),
-            Limits::Unavailable(reason) => {
-                writeln!(io::stderr().lock(), "{agent_name} runs without CPU and memory limits, because {reason}")?;
-            }
-            Limits::Unsupported => {}
-        }
+    // No daemon may have run since the last reboot, so the slice may not have its limits yet.
+    if let Some((daemon_cfg, _)) = archon
+        && let Some(reason) = sandbox_host.limit_agents(Shares::of_machine(daemon_cfg))
+    {
+        writeln!(io::stderr().lock(), "{agent_name} runs without CPU and memory limits, because {reason}")?;
     }
+    let agent_cfg = archon.map(|(_, agent_cfg)| agent_cfg);
     let (argv, cwd, env) = build_attach_command(agent_name, harness, session_id, agent_cfg, &sandbox_host)?;
     let (program, rest) =
         argv.split_first().ok_or_else(|| Error::Config("interactive attach command is empty".to_owned()))?;
@@ -880,13 +880,13 @@ fn build_attach_command(
     let read_only_paths: Vec<PathBuf> = agent_cfg
         .map(|cfg| cfg.read_only_paths.iter().map(|p| expand_tilde_path(p, &sandbox_host.home)).collect())
         .unwrap_or_default();
-    let bash_env = agent_cfg
-        .map(|_| install_bash_env(&sandbox_host.state_dir).map(|path| path.display().to_string()))
-        .transpose()?;
     // An attached archon keeps the limits that a woken one has.
-    let mut argv = match agent_cfg {
-        Some(cfg) => sandbox_host.agent_scope(Agent::Archon(agent_name), Shares::of_archon(cfg))?,
-        None => Vec::new(),
+    let (mut argv, bash_env) = match agent_cfg {
+        Some(cfg) => {
+            let scope = sandbox_host.agent_scope(Agent::Archon(agent_name), Shares::of_archon(cfg))?;
+            (scope.command, Some((BASH_ENV.to_owned(), scope.bash_env)))
+        }
+        None => (Vec::new(), None),
     };
     if let Some(spec) = spec.as_ref()
         && spec.sandbox != SandboxProfile::Unsandboxed
@@ -900,13 +900,13 @@ fn build_attach_command(
             read_only_paths: &read_only_paths,
             board_socket: Some(&board_socket),
             swarm_socket: Some(&swarm_socket),
-            env_allowlist: bash_env.into_iter().map(|path| (BASH_ENV.to_owned(), path)).collect(),
+            env_allowlist: bash_env.into_iter().collect(),
         };
         argv.extend(Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?);
     } else {
         env.insert(BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        env.extend(bash_env.into_iter().map(|path| (BASH_ENV.to_owned(), path)));
+        env.extend(bash_env);
     }
     argv.append(&mut harness_argv);
     Ok((argv, cwd, env))

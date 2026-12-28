@@ -10,6 +10,8 @@ use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use crate::processes::{serving_strata, signal, wait_for_exit, wait_until};
+#[cfg(target_os = "linux")]
+use crate::support::user_session_stand_ins;
 use egregore_factory_rules::secrets::Credential;
 use egregore_swarm_runtime::secrets::broker;
 use egregore_test_support::{temp_socket_dir, write_executable};
@@ -173,12 +175,11 @@ fn a_running_daemon_puts_edited_limits_on_the_slice_and_on_the_running_scope_of_
     // Setup
     let mut daemon = Daemon::new()?;
     let calls = daemon.home.join("systemctl.calls");
-    let systemctl = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n  show) echo /fake ;;\n  list-units) echo \"egregore-archon.smith.1.scope loaded active running smith\" ;;\nesac\n",
+    let script = format!(
+        "echo \"$*\" >> '{}'\n[ \"$2\" = list-units ] && echo egregore-archon.smith.1.scope loaded active running smith",
         calls.display()
     );
-    write_executable(&daemon.home.join("bin/systemctl"), &systemctl)?;
-    write_executable(&daemon.home.join("bin/systemd-run"), "#!/bin/sh\necho cpu memory\n")?;
+    user_session_stand_ins(&daemon.home.join("bin"), &script)?;
     let limits_set = || -> io::Result<Vec<String>> {
         let calls = fs::read_to_string(&calls)?;
         Ok(calls.lines().filter(|call| call.contains("set-property")).map(str::to_owned).collect())
