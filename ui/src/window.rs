@@ -476,7 +476,8 @@ struct Overlay {
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
-    /// `at: "top"`: centered, this far below the window's top.
+    /// `at: "top"`: centered, this far below the window's top. Up to 1, a share
+    /// of the window's height.
     top: Option<f32>,
     /// As tall as its content (size.height is the most).
     fit: bool,
@@ -4734,8 +4735,7 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let offset = f32::from(window.viewport_size().height) * PALETTE_DROP / settings::zoom();
-                    let spec = json!({ "mod": "frame-palette", "kind": "dialog", "at": "top", "offset": offset, "width": 620 });
+                    let spec = json!({ "mod": "frame-palette", "kind": "dialog", "at": "top", "offset": PALETTE_DROP, "width": 620 });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -6435,6 +6435,7 @@ impl AppWindow {
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            let top = o.top.map(|offset| span(offset, viewport.height));
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
@@ -6487,8 +6488,8 @@ impl AppWindow {
                         .occlude()
                         .flex()
                         .justify_center()
-                        .map(|d| match o.top {
-                            Some(off) => d.items_start().pt(settings::z(off)),
+                        .map(|d| match top {
+                            Some(top) => d.items_start().pt(top),
                             None => d.items_center(),
                         })
                         .when(!o.modal, |d| {
@@ -6501,9 +6502,9 @@ impl AppWindow {
                         .into_any_element(),
                 ),
                 OverlayKind::Popup => {
-                    let at = match o.top {
+                    let at = match top {
                         // Centered, hanging from `offset` px below the top (a drop-down from a bar).
-                        Some(off) => point((viewport.width - w) / 2.0, settings::z(off)),
+                        Some(top) => point((viewport.width - w) / 2.0, top),
                         None => o.at,
                     };
                     overlays.push(
