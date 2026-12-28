@@ -129,9 +129,11 @@ fn pull_requests_by_issue<'a>(
     pull_requests
 }
 
-/// Returns whether `pr` is the factory's: it carries a stored fingerprint, or its branch has a managed worktree.
+/// Returns whether `pr` is the factory's: it carries a stored fingerprint, or its branch has a managed worktree. While
+/// the worktrees are unread, any pull request may be.
 fn is_factory_work(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
-    world.pr_fingerprint(&project.repo, pr).is_some() || has_worktree(project, &pr.head_ref)
+    let unread = project.worktrees.as_ref().is_none();
+    unread || world.pr_fingerprint(&project.repo, pr).is_some() || has_worktree(project, &pr.head_ref)
 }
 
 fn has_worktree(project: &ProjectWorld, branch: &str) -> bool {
@@ -202,7 +204,7 @@ impl<'p, 'w> Pass<'p, 'w> {
             (Step::Queued, self.queued_conditions(project, queued))
         } else if let Some(pr) = issues.pull_requests.get(issue) {
             (Step::PullRequest, self.pull_request_conditions(issues, issue, pr))
-        } else if self.is_merged(issues, issue) {
+        } else if !(claimed && owes_spec(world, repo, issue)) && self.is_merged(issues, issue) {
             return Some(WorkState { step: Step::Merged, conditions: Vec::new() });
         } else if let Some(spec) = standing_spec(world, repo, issue) {
             self.spec_state(repo, issue, spec)
@@ -345,9 +347,23 @@ impl<'p, 'w> Pass<'p, 'w> {
             }
             None => {}
         }
-        if let Some(batch) = issues.comments_on(|batch| batch.branch == pr.head_ref || is_about(batch, issue)) {
+        let batch = issues.comments_on(|batch| batch.branch == pr.head_ref || is_about(batch, issue));
+        if let Some(batch) = batch {
             conditions.push(Condition::AnsweringReview);
             conditions.extend(held(&batch.fingerprint, &batch.branch));
+        }
+        let agents = issue_agents(world, repo, issue);
+        let stuck = match classify_agents(agents, |terminal| world.is_terminal_busy(terminal)) {
+            ImplementingAgent::Errored(agent) => Some(Condition::agent_errored(world, agent)),
+            // Comment hand-over starts an agent for a new comment. Nothing starts one for a thread it already handled.
+            ImplementingAgent::Absent if batch.is_none() && pr.unresolved_threads => Some(Condition::no_agent(world)),
+            ImplementingAgent::Absent | ImplementingAgent::Ready(_) | ImplementingAgent::Busy => None,
+        };
+        if let Some(stuck) = stuck {
+            if batch.is_none() {
+                conditions.retain(|condition| *condition != Condition::AnsweringReview);
+            }
+            conditions.push(stuck);
         }
         conditions.extend(self.due_message_hold(project, pr));
         conditions.extend(busy_condition(world, repo, issue, &conditions));
@@ -397,6 +413,13 @@ fn request_condition(world: &WorldView<'_>, agent: &TerminalInfo) -> Option<Cond
         RequestKind::Question(asked) => Condition::Question { id, with: asked.with },
         RequestKind::Approval { title } => Condition::FileRequest { id, title: title.clone() },
     })
+}
+
+/// Returns whether the claim on `issue` still waits for its spec, or for the hand-over of one, which no merged pull
+/// request ends.
+fn owes_spec(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> bool {
+    let unspecced = world.ledger.unspecced.contains_key(&(repo.clone(), issue.clone()));
+    unspecced || world.awaiting_handover(repo, issue).is_some()
 }
 
 /// Returns the spec no implementing agent has taken over. One launched earlier in this pass takes it over.

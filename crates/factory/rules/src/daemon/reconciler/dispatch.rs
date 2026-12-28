@@ -96,8 +96,6 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
         .iter()
         .filter_map(|project| {
             let issues = project.issues.as_ref()?;
-            // Launch nothing while the open pull requests are unread, since one may already carry an issue's work.
-            project.open_prs.as_ref()?;
             let underway = issues_with_factory_pull_request(world, project);
             let admit = &admit;
             Some(issues.iter().filter(move |issue| {
@@ -135,6 +133,11 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
             .cloned()
             .unwrap_or_else(|| Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title))
     };
+    // Launch nothing where the open pull requests are unread, since one may already carry an issue's work. Such an issue
+    // still waits for whatever else holds it.
+    let (mut queued, unread): (Vec<QueuedIssue>, Vec<QueuedIssue>) = queued
+        .into_iter()
+        .partition(|issue| world.project(&issue.repo).is_some_and(|project| project.open_prs.as_ref().is_some()));
     let hour = world.snapshot.current_hour;
     let mut slots = Slots::from_world(world);
     let mut dispatched = Vec::new();
@@ -145,6 +148,7 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
         queued.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
         dispatched.push(plan);
     }
+    queued.extend(unread);
     let mut waiting = waiting_issues(world.config, &slots, &green_repos, &spec_repos, &queued, hour);
     waiting.extend(carried);
     DispatchForecast { dispatched, waiting }
