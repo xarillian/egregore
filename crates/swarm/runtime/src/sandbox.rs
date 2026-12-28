@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
+use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
 
 use crate::agent_slice::{self, AGENTS_SLICE, Agent, Limits, Shares, install_bash_env};
 use crate::xdg_path;
@@ -159,6 +160,13 @@ pub struct AgentScope {
     pub command: Vec<String>,
     /// The value of [`agent_slice::BASH_ENV`] in the agent's environment.
     pub bash_env: String,
+}
+
+/// Returns where the daemon writes the machine config's `[defaults]` below `state_dir`, in the directory every sandbox
+/// mounts read-only. A directory mount shows each later rewrite.
+#[must_use]
+pub fn manifest_defaults_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("environments").join("manifest_defaults.toml")
 }
 
 /// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else
@@ -454,6 +462,8 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     args.mount("--ro-bind-try", &host.state_dir.join("environments"));
     args.mount("--ro-bind-try", &host.state_dir.join("pi"));
     args.socket_directories([Some(host.broker_socket.as_path()), room.board_socket]);
+    let defaults = manifest_defaults_file(&host.state_dir).display().to_string();
+    args.flags(&["--setenv", MANIFEST_DEFAULTS_ENV, &defaults]);
     for path in &host.read_only {
         args.mount("--ro-bind-try", path);
     }

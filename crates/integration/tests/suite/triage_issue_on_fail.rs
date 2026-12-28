@@ -4,12 +4,14 @@ use crate::support::TestResult;
 use crate::support::{MockServer, RecordedRequest, TempRepo, github_status_moves, github_status_reply};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
-use egregore_factory_rules::config::LinearStates;
+use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::Result as DomainResult;
 use egregore_factory_rules::ports::{IssueId, RepoId};
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage, run_logged_issue_triage};
+use egregore_factory_workflows::triage::issue::{
+    IssueTriageOutcome, TriagedProject, run_issue_triage, run_logged_issue_triage,
+};
 use std::sync::Mutex;
 
 const OPEN_QUESTION: &str = "## Description\n\nBounded work.\n\n## Open\n\n- Unsettled choice.";
@@ -87,7 +89,7 @@ fn failed_linear(on_fail: &str) -> Result<Vec<Effect>, Box<dyn std::error::Error
         None,
         &RepoId::parse("acme/app")?,
         &IssueId::Linear("CHR-197".to_owned()),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
         None,
     )?;
 
@@ -126,8 +128,14 @@ fn failed_github(on_fail: &str) -> Result<Vec<Effect>, Box<dyn std::error::Error
         "tok",
     );
 
-    let outcome =
-        run_issue_triage(&tracker, None, &RepoId::parse("acme/app")?, &IssueId::GitHub(12), &repo.path, None)?;
+    let outcome = run_issue_triage(
+        &tracker,
+        None,
+        &RepoId::parse("acme/app")?,
+        &IssueId::GitHub(12),
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
+        None,
+    )?;
 
     assert_eq!(outcome, IssueTriageOutcome::NotReady(vec!["has 1 entry under Open".to_owned()]));
     let requests = server.requests();
@@ -192,7 +200,15 @@ fn a_failing_verdict_with_none_is_still_written_to_the_daemon_log() -> TestResul
         GitHubAdapter::with_urls(app.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
     let log = Lines::default();
 
-    run_logged_issue_triage(&log, &tracker, None, &app, &IssueId::GitHub(12), &repo.path, None)?;
+    run_logged_issue_triage(
+        &log,
+        &tracker,
+        None,
+        &app,
+        &IssueId::GitHub(12),
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
+        None,
+    )?;
 
     assert_eq!(log.lines(), ["#12              issue triage: not ready, left alone (has 1 entry under Open) [app]"]);
     Ok(())

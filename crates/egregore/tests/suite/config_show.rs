@@ -15,6 +15,15 @@ impl ScratchHome {
         Ok(Self(path))
     }
 
+    fn explain(&self, key: &str) -> io::Result<Output> {
+        let manifest = self.0.join("egregore.toml");
+        isolated::egregore(&self.0)
+            .args(["config", "explain", key, "--manifest"])
+            .arg(manifest)
+            .current_dir(&self.0)
+            .output()
+    }
+
     fn show(&self, args: &[&str]) -> io::Result<Output> {
         let manifest = self.0.join("egregore.toml");
         isolated::egregore(&self.0)
@@ -109,4 +118,45 @@ fn show_prints_machine_keys_without_pools_when_the_machine_config_does_not_load(
     assert!(out.contains("\nmachine."), "{out}");
     assert!(out.contains("# resolved pools: none, because the machine config does not load"), "{out}");
     assert!(!out.contains("resolved."), "{out}");
+}
+
+#[test]
+fn show_and_explain_name_the_machine_configs_line_for_an_inherited_key() {
+    // Setup
+    let home = ScratchHome::new("config-show-inherited").expect("scratch home");
+    let machine = format!("{MACHINE}\n[defaults.review]\nmax_diff_lines = 900\n");
+    fs::write(home.0.join(".config/egregore/config.toml"), machine).expect("machine config");
+    fs::write(home.0.join("egregore.toml"), "[spec]\nenabled = true\n").expect("manifest");
+
+    // Execute
+    let show = home.show(&["manifest"]).expect("show");
+    let explain = home.explain("review.max_diff_lines").expect("explain");
+
+    // Assert
+    let show = String::from_utf8_lossy(&show.stdout);
+    let line = |key: &str| show.lines().find(|line| line.starts_with(key)).unwrap_or_default();
+    let inherited = line("manifest.review.max_diff_lines = 900");
+    assert!(inherited.ends_with("# ~/.config/egregore/config.toml:17"), "{show}");
+    assert!(line("manifest.spec.enabled = true").ends_with("egregore.toml:2"), "{show}");
+    assert!(line("manifest.spec.dir = ").ends_with("# default"), "{show}");
+    let explain = String::from_utf8_lossy(&explain.stdout);
+    let in_force = "In force: review.max_diff_lines = 900  # ~/.config/egregore/config.toml:17";
+    assert!(explain.contains(in_force), "{explain}");
+}
+
+#[test]
+fn explain_prints_the_documentation_and_why_there_is_no_value_when_a_file_does_not_load() {
+    // Setup
+    let home = ScratchHome::new("config-explain-broken").expect("scratch home");
+    fs::write(home.0.join(".config/egregore/config.toml"), "poll_interval_secs = 0\n").expect("machine config");
+    fs::write(home.0.join("egregore.toml"), "").expect("manifest");
+
+    // Execute
+    let explain = home.explain("review.max_diff_lines").expect("explain");
+
+    // Assert
+    let out = String::from_utf8_lossy(&explain.stdout);
+    assert!(explain.status.success(), "{out}");
+    assert!(out.contains("review.max_diff_lines (project manifest, integer)"), "{out}");
+    assert!(out.contains("No value, because the machine config does not load: "), "{out}");
 }

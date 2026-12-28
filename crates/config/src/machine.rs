@@ -12,6 +12,7 @@ use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::xdg_path;
 
 use crate::aeon::{AeonConfig, InterfaceConfig};
+use crate::config::ManifestDefaults;
 use crate::decision::DecisionConfig;
 use crate::environment::{AgentsConfig, require_machine_paths};
 use crate::error::{Error, Result};
@@ -225,7 +226,7 @@ pub enum Identity {
 }
 
 /// Daemon configuration parsed from `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DaemonConfig {
     /// Repositories that `egregore run` manages, one table per `owner/repo`.
@@ -287,6 +288,11 @@ pub struct DaemonConfig {
     /// Paths and servers on this machine that each role receives in every project, under the manifest's tables.
     #[serde(default)]
     pub agents: AgentsConfig,
+    /// Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage
+    /// never reads them.
+    #[serde(default)]
+    #[schemars(with = "crate::config::DefaultTables")]
+    pub defaults: ManifestDefaults,
     /// What the sandbox every servitor runs in keeps read-only in every repository.
     #[serde(default)]
     pub sandbox: crate::sandbox::SandboxConfig,
@@ -375,6 +381,7 @@ impl DaemonConfig {
         validate_entries(&config.strata)?;
         validate_role_slots(&config)?;
         config.sandbox.validate()?;
+        config.defaults.validate()?;
         Ok(config)
     }
 

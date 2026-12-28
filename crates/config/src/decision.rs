@@ -78,8 +78,9 @@ impl DecisionConfig {
 /// Chooses the classifier for one triage run.
 ///
 /// The `--decision-model` flag wins, then a project manifest whose `[classifier]` names a backend, then the machine's
-/// `[decision].default`, then the manifest's defaults (Jev). CI has no machine config, so without the flag it always
-/// runs the project's `[classifier]`. A project whose backend is `local` goes to [`choose_local_model`] instead.
+/// `[defaults.classifier]` backend, then its `[decision].default`, then the manifest's defaults (Jev). Review triage
+/// loads `project` without `[defaults]`. CI has no machine config, so without the flag it always runs the project's
+/// `[classifier]`. A project whose backend is `local` goes to [`choose_local_model`] instead.
 ///
 /// # Errors
 ///

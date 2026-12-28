@@ -50,6 +50,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     let bad = create_pr(
         &forge,
         &checkout.path,
+        &ProjectConfig::load_or_default(&checkout.path).expect("manifest"),
         &PullRequestDraft {
             title: "Bad PR".into(),
             body: "No issue link and an em dash \u{2014} oops".into(),
@@ -63,18 +64,12 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     assert!(github_server.requests().is_empty());
 
     let fingerprint = Fingerprint::parse("fxbg-3f9a2c").expect("fingerprint");
-    let ok = create_pr(
-        &forge,
-        &checkout.path,
-        &PullRequestDraft {
+    let ok = create_pr(&forge, &checkout.path, &ProjectConfig::load_or_default(&checkout.path).expect("manifest"), &PullRequestDraft {
             title: "Good PR".into(),
             body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
-        },
-        &lints,
-        Some(&fingerprint),
-    )
+        }, &lints, Some(&fingerprint))
     .expect("opens valid PR");
     assert_eq!(ok.pull_request.number, 9);
     assert_eq!(ok.notice, None);
@@ -103,18 +98,12 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
 
-    let opened = create_pr(
-        &forge,
-        &checkout.path,
-        &PullRequestDraft {
+    let opened = create_pr(&forge, &checkout.path, &ProjectConfig::load_or_default(&checkout.path).expect("manifest"), &PullRequestDraft {
             title: "Good PR".into(),
             body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
-        },
-        &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback },
-        None,
-    )
+        }, &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback }, None)
     .expect("lints never refuse");
 
     assert_eq!(opened.pull_request.number, 9);

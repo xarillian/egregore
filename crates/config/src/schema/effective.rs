@@ -7,6 +7,7 @@ use toml_edit::{Document, Item, TableLike};
 
 use super::{KeyDoc, NAME, keys};
 use crate::aeon::AeonConfig;
+use crate::config::ManifestDefaults;
 use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
@@ -28,8 +29,19 @@ pub struct Setting {
 pub enum Source {
     /// The file sets it at this 1-based line.
     Line(usize),
+    /// The manifest leaves it out, and inherits it from this 1-based line of the machine config's `[defaults]`.
+    Defaults(usize),
     /// The file leaves it out, and egregore uses its default.
     Default,
+}
+
+/// What a key holds once its file leaves it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    /// The value of the machine config's `[defaults]`.
+    Defaults,
+    /// Egregore's default.
+    Egregore,
 }
 
 /// Returns every key `text` sets, and every default it leaves in place, in schema order.
@@ -52,6 +64,7 @@ pub struct Field {
     /// Leads from the top of the file to the value.
     pub steps: Vec<Step>,
     pub doc: KeyDoc,
+    pub fallback: Fallback,
 }
 
 /// Returns the settings [`effective`] returns, each with its place in the file and its schema entry.
@@ -60,15 +73,70 @@ pub struct Field {
 ///
 /// Returns [`Error::Config`] if `text` is not TOML.
 pub fn fields(file: ConfigFile, text: &str) -> Result<Vec<Field>> {
+    walk_fields(file, text, None)
+}
+
+/// Returns the settings of the manifest `text` as it runs over the `[defaults]` of the machine config `machine`. An
+/// inherited setting names its line in `machine`, and its steps still lead to the key in the manifest.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if `text` is not TOML or `machine` does not load as a machine config.
+pub fn layered_fields(text: &str, machine: &str) -> Result<Vec<Field>> {
+    let inherited = Inherited {
+        defaults: DaemonConfig::parse(machine)?.defaults,
+        manifest: toml::from_str(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))?,
+        machine: parse_document(machine)?,
+    };
+    walk_fields(ConfigFile::Manifest, text, Some(&inherited))
+}
+
+fn walk_fields(file: ConfigFile, text: &str, inherited: Option<&Inherited<'_>>) -> Result<Vec<Field>> {
     let document = parse_document(text)?;
     let docs = keys(file);
     let mut found = Vec::new();
     for doc in docs.iter().filter(|doc| is_leaf(doc, &docs)) {
         let pattern: Vec<&str> = doc.key.split('.').collect();
-        let walk = Walk { file, text, doc, docs: &docs, pattern: &pattern };
+        let walk = Walk { file, text, doc, docs: &docs, pattern: &pattern, inherited };
         walk.expand(Some(document.as_table()), &pattern, &[], Presence::Present, &mut found);
     }
     Ok(found)
+}
+
+/// The machine config's `[defaults]` that a manifest runs over.
+struct Inherited<'a> {
+    defaults: ManifestDefaults,
+    manifest: toml::Table,
+    machine: Document<&'a str>,
+}
+
+impl Inherited<'_> {
+    /// Returns the value and source of the key that `steps` leads to in the manifest, when the manifest inherits it.
+    fn setting(&self, steps: &[Step]) -> Option<(String, Source)> {
+        let [Step::Key(table), Step::Key(key)] = steps else {
+            return None;
+        };
+        self.defaults.inherited_by(&self.manifest).get(table)?.get(key)?;
+        let written = self.machine.get("defaults")?.as_table_like()?.get(table)?.as_table_like()?;
+        let (name, item) = written.get_key_value(key)?;
+        let line = line_number(self.machine.raw(), name.span().or_else(|| item.span()))?;
+        Some((render(item), Source::Defaults(line)))
+    }
+
+    /// Returns what the key that `steps` leads to holds once the manifest leaves it out.
+    fn fallback(&self, steps: &[Step]) -> Fallback {
+        let [Step::Key(table), Step::Key(key)] = steps else {
+            return Fallback::Egregore;
+        };
+        let mut without = self.manifest.clone();
+        if let Some(own) = without.get_mut(table).and_then(toml::Value::as_table_mut) {
+            own.remove(key);
+        }
+        match self.defaults.inherited_by(&without).get(table).and_then(|inherited| inherited.get(key)) {
+            Some(_) => Fallback::Defaults,
+            None => Fallback::Egregore,
+        }
+    }
 }
 
 /// Returns each role's pool after harness defaults apply, keyed `roles.<role>[<index>]`, with the line of the
@@ -197,6 +265,7 @@ struct Walk<'a> {
     doc: &'a KeyDoc,
     docs: &'a [KeyDoc],
     pattern: &'a [&'a str],
+    inherited: Option<&'a Inherited<'a>>,
 }
 
 impl Walk<'_> {
@@ -249,22 +318,23 @@ impl Walk<'_> {
         presence: Presence,
         found: &mut Vec<Field>,
     ) {
-        let key = dotted(&steps);
-        let doc = self.doc.clone();
-        if let Some(item) = item {
+        let written = item.map(|item| {
             let span = table.and_then(|table| table.key(name)).and_then(toml_edit::Key::span).or_else(|| item.span());
-            let setting = Setting { key, value: render(item), source: line_of(self.text, span) };
-            found.push(Field { setting, steps, doc });
-            return;
-        }
-        let Some(default) = &self.doc.default else {
+            (render(item), line_of(self.text, span))
+        });
+        let inherited = || self.inherited.and_then(|inherited| inherited.setting(&steps));
+        let Some((value, source)) = written.or_else(inherited).or_else(|| self.default(presence)) else {
             return;
         };
-        if presence == Presence::Missing && is_empty(default) {
-            return;
-        }
-        let setting = Setting { key, value: default.clone(), source: Source::Default };
-        found.push(Field { setting, steps, doc });
+        let setting = Setting { key: dotted(&steps), value, source };
+        let fallback = self.inherited.map_or(Fallback::Egregore, |inherited| inherited.fallback(&steps));
+        found.push(Field { setting, doc: self.doc.clone(), fallback, steps });
+    }
+
+    /// Returns egregore's default for the key, unless it has none or is an empty one under a missing table.
+    fn default(&self, presence: Presence) -> Option<(String, Source)> {
+        let default = self.doc.default.as_ref()?;
+        (presence == Presence::Present || !is_empty(default)).then(|| (default.clone(), Source::Default))
     }
 
     /// Returns whether the defaults still apply under a missing table, the one the pattern reaches with `rest` left.
@@ -307,10 +377,12 @@ fn is_empty(default: &str) -> bool {
 }
 
 fn line_of(text: &str, span: Option<Range<usize>>) -> Source {
-    match span.and_then(|span| text.get(..span.start)) {
-        Some(before) => Source::Line(before.matches('\n').count() + 1),
-        None => Source::Default,
-    }
+    line_number(text, span).map_or(Source::Default, Source::Line)
+}
+
+/// Returns the 1-based line that `span` starts on.
+fn line_number(text: &str, span: Option<Range<usize>>) -> Option<usize> {
+    span.and_then(|span| text.get(..span.start)).map(|before| before.matches('\n').count() + 1)
 }
 
 fn bare_or_quoted(name: &str) -> String {

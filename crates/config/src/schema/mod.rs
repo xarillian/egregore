@@ -5,7 +5,7 @@ mod effective;
 #[cfg(test)]
 mod tests;
 
-pub use effective::{Field, Setting, Source, effective, fields, pools};
+pub use effective::{Fallback, Field, Setting, Source, effective, fields, layered_fields, pools};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -74,6 +74,16 @@ pub fn explain(file: ConfigFile, dotted: &str) -> Vec<KeyDoc> {
 fn matches(listed: &str, wanted: &str) -> bool {
     let without_list = |segment: &str| segment.strip_suffix("[]").unwrap_or(segment).to_owned();
     listed == NAME || without_list(listed) == without_list(wanted)
+}
+
+/// Returns whether `concrete`, a setting's key such as `projects."acme/app".path`, is one that `wanted` names, as
+/// [`explain`] reads it.
+#[must_use]
+pub fn names(wanted: &str, concrete: &str) -> bool {
+    let (wanted, concrete) = (segments(wanted), segments(concrete));
+    let unlisted = |segment: &str| segment.split('[').next().unwrap_or(segment).to_owned();
+    concrete.len() >= wanted.len()
+        && concrete.iter().zip(&wanted).all(|(concrete, wanted)| matches(&unlisted(wanted), &unlisted(concrete)))
 }
 
 /// Returns the keys of `file` whose schema carries no description.

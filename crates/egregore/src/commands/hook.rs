@@ -29,7 +29,7 @@ use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
 use super::listing::entry;
-use crate::wiring::{decision_model, lint_fallback};
+use crate::wiring::{decision_model, lint_fallback, manifest_defaults};
 
 #[derive(Subcommand)]
 pub(crate) enum HookAction {
@@ -375,7 +375,8 @@ fn hook_verdict(
             let connect = decision_model(None, None);
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
-            run_preflight(&directory, &body, branch, None, &lints)?
+            let config = ProjectConfig::load_layered_or_default(&directory, &manifest_defaults(None)?)?;
+            run_preflight(&directory, &config, &body, branch, None, &lints)?
         }
         HookEvent::Stop => match root {
             Some(root) if !extract_already_sent_back(harness, &payload) => {
@@ -419,7 +420,10 @@ fn enclosing_project(dir: &Path) -> std::result::Result<Option<ProjectConfig>, S
     let Some(root) = project_root(dir) else {
         return Ok(None);
     };
-    ProjectConfig::load_from_repo(root).map(Some).map_err(|err| format!("cannot read the project manifest: {err}"))
+    manifest_defaults(None)
+        .and_then(|defaults| ProjectConfig::load_layered(root, &defaults))
+        .map(Some)
+        .map_err(|err| format!("cannot read the project manifest: {err}"))
 }
 
 /// Returns the nearest directory at or above `dir` that holds `.agents/egregore.toml`.

@@ -1353,7 +1353,9 @@ All of it is in `herdr.d.ts`. In short:
 
 - Live data: `spaces()` (each with its tabs, status, name, named, folder,
   machine, kind, branch), `resolvedConfig(spaceId)` (the egregore config that applies to a space: every
-  setting in force by its dotted key, from the project's manifest and this computer's config; read-only),
+  setting in force by its dotted key, from the project's manifest and this computer's config, and in
+  `sources` whether each comes from that file, from the `[defaults]` of this computer's config, or from
+  egregore; read-only),
   `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),
