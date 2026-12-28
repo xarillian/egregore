@@ -1258,6 +1258,16 @@ fn confirm_dialog_background_is_square_like_its_frame(cx: &mut TestAppContext) {
     assert!(!root.contains(".rounded"), "the dialog background must be square like its frame: {root}");
 }
 
+#[gpui::test]
+fn the_kits_own_widgets_have_square_corners(cx: &mut TestAppContext) {
+    // Setup / Execute
+    cx.update(crate::mods::init);
+
+    // Assert
+    let radius = cx.update(|cx| gpui_base::Theme::global(cx).tokens.radius.clone());
+    assert_eq!([radius.sm, radius.md, radius.lg, radius.xl], [gpui::px(0.0); 4]);
+}
+
 /// Whether a described element has a corner other than `rounded_full`, which status dots keep, or a shadow.
 fn is_rounded_or_shadowed(line: &str) -> bool {
     line.replace(".rounded_full", "").contains(".rounded") || line.contains(".shadow")
