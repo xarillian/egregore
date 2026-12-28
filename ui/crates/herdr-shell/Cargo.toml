@@ -81,6 +81,7 @@ usvg = { version = "0.46", default-features = false }
 tracing = "0.1.41"
 
 [dev-dependencies]
+proptest = "1"
 tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 
