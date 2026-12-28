@@ -21,7 +21,7 @@ use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, DigestEmail, EmailSender, HarnessLauncher, IssueId,
+    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, DigestEmail, EmailSender, HarnessLauncher, IssueId, KeepAwake,
     LaunchOutcome, LedgerStore, MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity,
     TerminalInfo, WorktreeManager,
 };
@@ -145,30 +145,30 @@ enum InhibitorMode {
 }
 
 struct FakeInhibitor {
-    active: bool,
+    held: Option<KeepAwake>,
     mode: InhibitorMode,
 }
 
 impl FakeInhibitor {
     fn idle() -> Self {
-        Self { active: false, mode: InhibitorMode::Healthy }
+        Self { held: None, mode: InhibitorMode::Healthy }
     }
 
     fn held() -> Self {
-        Self { active: true, mode: InhibitorMode::Healthy }
+        Self { held: Some(KeepAwake::Computer), mode: InhibitorMode::Healthy }
     }
 
     fn failing() -> Self {
-        Self { active: false, mode: InhibitorMode::Failing }
+        Self { held: None, mode: InhibitorMode::Failing }
     }
 }
 
 impl SleepInhibitor for FakeInhibitor {
-    fn acquire(&mut self, _reason: &str) -> Result<()> {
+    fn acquire(&mut self, keep_awake: KeepAwake, _reason: &str) -> Result<()> {
         if matches!(self.mode, InhibitorMode::Failing) {
             return Err(Error::Io(std::io::Error::other("systemd-inhibit failed")));
         }
-        self.active = true;
+        self.held = Some(keep_awake);
         Ok(())
     }
 
@@ -176,12 +176,12 @@ impl SleepInhibitor for FakeInhibitor {
         if matches!(self.mode, InhibitorMode::Failing) {
             return Err(Error::Io(std::io::Error::other("systemd-inhibit release failed")));
         }
-        self.active = false;
+        self.held = None;
         Ok(())
     }
 
     fn is_active(&self) -> bool {
-        self.active
+        self.held.is_some()
     }
 }
 
@@ -603,8 +603,11 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         _ => (404, "{}".to_owned()),
     })
     .expect("mock");
-    let cfg =
-        DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display())).expect("cfg");
+    let cfg = DaemonConfig::parse(&format!(
+        "keep_awake = \"screen\"\n[projects.\"acme/app\"]\npath = \"{}\"\n",
+        work.path.display()
+    ))
+    .expect("cfg");
     let repo = RepoId::parse("acme/app").expect("repo");
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
@@ -661,7 +664,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     };
     let mut inhibitor_hold = FakeInhibitor::idle();
     run_passes(&cfg, &projects, &deps_hold, &mut inhibitor_hold, 1, |_| {}, || None);
-    assert!(inhibitor_hold.is_active(), "holds inhibitor when active terminals remain");
+    assert_eq!(inhibitor_hold.held, Some(KeepAwake::Screen), "a failed pass holds what keep_awake names");
 
     let ledger_ok = SqliteLedger::open_in_memory().expect("ledger");
     let launcher_flaky = FaultyLauncher::new(vec![Err(Error::Io(std::io::Error::other("hc down"))), Ok(Vec::new())]);
@@ -1323,6 +1326,7 @@ fn stopped_until(until: u64) -> String {
 }
 
 const RESTARTED: &str = "Polling started again after a usage limit.";
+const PAUSED: &str = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
 
 #[test]
 fn polling_stops_while_every_harness_cools_down_and_starts_again_by_itself() {
@@ -1385,14 +1389,15 @@ fn a_slot_that_frees_during_a_stop_releases_the_inhibitor_without_a_pass() {
 fn an_agent_that_resumes_during_a_stop_holds_the_inhibitor_again() {
     // Setup
     let until = EIGHT + 1_000;
-    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+    let config = format!("keep_awake = \"screen\"\n{CLAUDE_ALWAYS}");
+    let mut daemon = ClockedLoop::new(&config, until).expect("loop");
     daemon.launcher = FaultyLauncher::new(vec![Ok(Vec::new()), Ok(Vec::new()), Ok(vec![active_terminal()])]);
 
     // Execute
     daemon.run(EIGHT, EIGHT + 60, |_, _, _| {}).expect("run");
 
     // Assert
-    assert!(daemon.inhibitor.is_active());
+    assert_eq!(daemon.inhibitor.held, Some(KeepAwake::Screen));
     assert_eq!(daemon.polling_lines().iter().filter(|line| *line == "Pass started").count(), 1);
 }
 
@@ -1435,8 +1440,7 @@ fn an_operators_pause_during_a_stop_outlasts_the_usage_limit() {
 
     // Assert
     let next = format!("Next pass by <{until}>.");
-    let paused = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
-    assert_eq!(daemon.polling_lines(), ["Pass started", &next, &stopped_until(until), paused]);
+    assert_eq!(daemon.polling_lines(), ["Pass started", &next, &stopped_until(until), PAUSED]);
     assert_eq!(daemon.ledger.daemon_polling_state().expect("polling"), DaemonPollingState::Paused);
 }
 
@@ -1453,4 +1457,100 @@ fn a_pause_during_the_pass_records_the_stop_for_the_interface_without_logging_on
     // Assert
     assert_eq!(daemon.polling_lines(), ["Pass started", &format!("Next pass by <{until}>.")]);
     assert_eq!(daemon.swarm.launch_stop(EIGHT).expect("stop"), Some(until));
+}
+
+/// A harness cooldown that has ended before any loop starts.
+const NO_COOLDOWN: u64 = 0;
+
+/// Builds a loop whose swarm the operator paused before it starts.
+fn paused_loop() -> Result<ClockedLoop> {
+    let daemon = ClockedLoop::new(CLAUDE_ALWAYS, NO_COOLDOWN)?;
+    daemon.swarm.set_polling_state(DaemonPollingState::Paused)?;
+    Ok(daemon)
+}
+
+#[test]
+fn a_paused_daemon_observes_at_startup_and_then_at_each_interval() {
+    // Setup
+    let mut daemon = paused_loop().expect("loop");
+
+    // Execute
+    daemon.run(EIGHT, EIGHT + 601, |_, _, _| {}).expect("run");
+
+    // Assert
+    assert_eq!(daemon.launcher.list_calls.load(Ordering::Relaxed), 3, "at 0, 300, and 600 seconds");
+    assert_eq!(daemon.polling_lines(), [PAUSED]);
+}
+
+#[test]
+fn a_paused_daemon_holds_no_sleep_inhibitor_while_an_agent_works() {
+    // Setup
+    let mut daemon = paused_loop().expect("loop");
+    daemon.launcher = FaultyLauncher::new(vec![Ok(vec![active_terminal()])]);
+
+    // Execute
+    daemon.run(EIGHT, EIGHT + 601, |_, _, _| {}).expect("run");
+
+    // Assert
+    assert!(!daemon.inhibitor.is_active());
+}
+
+#[test]
+fn board_news_while_paused_starts_neither_a_pass_nor_an_early_observation() {
+    // Setup
+    let mut daemon = paused_loop().expect("loop");
+
+    // Execute
+    daemon.run(EIGHT, EIGHT + 601, |swarm, _, _| swarm.request_pass().expect("request")).expect("run");
+
+    // Assert
+    assert_eq!(daemon.launcher.list_calls.load(Ordering::Relaxed), 3);
+    assert_eq!(daemon.polling_lines(), [PAUSED]);
+}
+
+/// Runs a pass at [`EIGHT`], pauses at the first step of the wait after it, and returns how many times the terminals
+/// were listed by `end`.
+fn listings_after_an_early_pause(end: u64) -> Result<usize> {
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, EIGHT + 10_000)?;
+    let mut paused = Ok(());
+    daemon.run(EIGHT, end, |swarm, _, sleep| {
+        if sleep == 1 {
+            paused = swarm.set_polling_state(DaemonPollingState::Paused);
+        }
+    })?;
+    paused?;
+    Ok(daemon.launcher.list_calls.load(Ordering::Relaxed))
+}
+
+#[test]
+fn a_pause_after_a_pass_observes_one_interval_after_that_pass() {
+    // Setup
+    let (before_the_interval, after_it) = (EIGHT + 299, EIGHT + 301);
+
+    // Execute
+    let listings = [before_the_interval, after_it].map(|end| listings_after_an_early_pause(end).expect("run"));
+
+    // Assert
+    assert_eq!(listings, [1, 2], "the pass alone, then the pass and an observation");
+}
+
+#[test]
+fn a_resume_after_observations_runs_one_pass_at_once() {
+    // Setup
+    let mut daemon = paused_loop().expect("loop");
+    let resumed_at = EIGHT + 400;
+
+    // Execute
+    daemon
+        .run(EIGHT, resumed_at + 1, |swarm, _, sleep| {
+            if sleep == 200 {
+                swarm.set_polling_state(DaemonPollingState::Polling).expect("resume");
+            }
+        })
+        .expect("run");
+
+    // Assert
+    let next = format!("Next pass by <{}>.", resumed_at + 300);
+    assert_eq!(daemon.polling_lines(), [PAUSED, "Daemon polling resumed.", "Pass started", &next]);
+    assert_eq!(daemon.launcher.list_calls.load(Ordering::Relaxed), 3, "two observations and the pass");
 }

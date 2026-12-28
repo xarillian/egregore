@@ -772,6 +772,27 @@
       },
       "type": "object"
     },
+    "keep_awake": {
+      "default": "computer",
+      "description": "What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "The computer sleeps and locks as usual.",
+          "type": "string"
+        },
+        {
+          "const": "computer",
+          "description": "The computer stays awake, and the screen can turn off and lock.",
+          "type": "string"
+        },
+        {
+          "const": "screen",
+          "description": "The computer and the screen stay on.",
+          "type": "string"
+        }
+      ]
+    },
     "memory_share": {
       "default": 0.5,
       "description": "Memory rate limit: the part of the physical memory that every agent and everything it starts may use together.\nAt 90% of it, builds slow down, and at all of it, the kernel stops a process. It applies on Linux.",

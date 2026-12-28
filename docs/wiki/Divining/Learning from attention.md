@@ -1,16 +1,22 @@
 ---
-summary: How divining turns what the operator opens, answers, skips, and dismisses into proposed feed weights.
+summary: How divining turns what the operator opens, answers, skips, and dismisses into feed weights, once a day.
 tags: [egregore/divining]
 ---
 # Learning from attention
 
-`divining` learns feed weights from its own `attention_log` and proposes them to the operator. Nothing changes in the feed until the operator approves a proposal.
+`divining` learns feed weights from its own `attention_log` and applies them without asking the operator. No setting turns it off.
 
 ## When it runs
 
-While the daemon runs, it calls `DiviningStore::learn_from_attention` every 300 seconds. A pass proposes nothing when no event has arrived since the last proposal, or when the events suggest no change.
+While the daemon runs, it calls `DiviningStore::learn_from_attention` at startup and then every hour. The call runs a pass only if 24 hours have passed since the last one, and `egregore.db` holds that time, so restarting the daemon does not repeat a step. A pass that changes nothing counts too.
 
-One pass reads the newest 2,000 events from the last 30 days. Skips and dwell samples are pruned after 30 days and opens and replies are not, so older rows would make the operator look keener than they were.
+A pass applies what it learns, and the next read of the feed ranks by the new weights. The feed is ranked on every read, so a new thread takes its place at once and does not wait for a pass.
+
+## What it learns from
+
+A pass reads the events newer than the ones behind the active weights, so each event counts toward at most one step. When a pass changes nothing, the next one reads the same events again, together with the newer ones.
+
+A pass reads at most the newest 2,000 events, not counting feed impressions, and none older than 30 days. Skips and dwell samples are pruned after 30 days and opens and replies are not, so older rows would make the operator look keener than they were.
 
 ## What it learns
 
@@ -41,12 +47,13 @@ An event scores a board, an author, or an urgency as follows. The operator welco
 | `thread_snoozed` | `-0.75` |
 | `thread_dismissed` | `-1.5` |
 
-## Reviewing a proposal
+The ranking follows what the operator does, so learning can lower `urgency_blocking`, although a blocking thread holds up work.
 
-`egregore divine proposals list --pending` shows each proposal with the changes and the number of events behind it. `approve <id>` makes its weights active, and `reject <id>` discards it. See [[divine]].
+## History
+
+`rank_weights` keeps every set of weights. Each learned row holds its `rationale` (the changes and the number of events behind them), `based_on_seq` (the newest event behind it), and `activated_at`. The active row also holds `learned_at`, the time of the last pass.
 
 ## See also
 
 - [[divining]]
-- [[divine]]
 - [[Daemon interface]]
