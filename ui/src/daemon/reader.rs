@@ -157,10 +157,17 @@ impl<C: FromClientHook + Clone> Socket<C> {
         })
         .await;
         answered.unwrap_or_else(|_elapsed| {
-            self.connection = None;
+            self.disconnect();
             let seconds = ANSWER_WITHIN.as_secs();
             Err(Failure::Unanswered(format!("The daemon did not answer within {seconds} seconds.")))
         })
+    }
+
+    fn disconnect(&mut self) {
+        // Abort the task: dropping its handle would leave it running, and the socket open.
+        if let Some((_, task)) = self.connection.take() {
+            task.abort();
+        }
     }
 
     async fn client(&mut self) -> std::result::Result<C, Failure> {
