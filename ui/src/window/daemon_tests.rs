@@ -298,3 +298,39 @@ fn closed_copy_stops_reading(cx: &mut gpui::TestAppContext) {
     assert!(asked.contains(&"get_thread thr-1".to_owned()), "{asked:?}");
     assert!(!asked.contains(&"get_thread thr-2".to_owned()), "{asked:?}");
 }
+
+#[test]
+fn a_connection_to_a_daemon_that_does_not_answer_in_time_is_closed() {
+    with_a_runtime_dir("silent_daemon");
+}
+
+#[gpui::test]
+fn silent_daemon(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("silent_daemon") {
+        return;
+    }
+    let closed = silent_listener("swarm");
+    let (_view, cx) = open_probe(cx, probe_block(json!(null)));
+
+    let late = "The daemon did not answer within 5 seconds.";
+    let state = until(cx, "probe.daemon", "/error", json!(late));
+    wait_for(cx, "the window to close its connection", || closed.try_recv().ok());
+
+    assert_eq!(state, json!({ "running": false, "error": late, "polling": null }));
+}
+
+/// Listens on a socket of the daemon and answers nothing. The receiver hears when the first client closes.
+fn silent_listener(service: &str) -> std::sync::mpsc::Receiver<()> {
+    let path = egregore_contracts::xdg::runtime_socket_path(service).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    let (closed, closes) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut connection, _) = listener.accept().unwrap();
+        // Ends when the client closes, after what it sent.
+        std::io::copy(&mut connection, &mut std::io::sink()).unwrap();
+        closed.send(()).unwrap();
+    });
+    closes
+}
