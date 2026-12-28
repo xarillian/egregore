@@ -1955,6 +1955,7 @@ pub fn handle_link(
     name: &str,
     dir: &Path,
     click: &Value,
+    machine: Option<String>,
     window: &mut gpui::Window,
     cx: &mut App,
 ) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
@@ -1963,8 +1964,7 @@ pub fn handle_link(
         pin::pin,
         task::Poll,
     };
-    // A link handler sits in no pane, so it is in no space.
-    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, None);
+    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, machine);
     let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
