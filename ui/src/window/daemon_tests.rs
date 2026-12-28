@@ -6,6 +6,11 @@ const DAEMON_PROBE: &str = r#"
     export default class Probe extends View {
       render() {
         const at = props()?.at ?? "probe";
+        if (props()?.quiet) {
+          // Shares nothing: a new shared value redraws every mod.
+          inbox();
+          return div();
+        }
         setShared(`${at}.daemon`, daemon());
         setShared(`${at}.inbox`, inbox());
         for (const id of props()?.threads ?? ["thr-1", "thr-2"]) setShared(`${at}.${id}`, thread(id));
@@ -197,6 +202,53 @@ fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
     assert_eq!(thread, json!({ "running": false, "error": NOT_RUNNING, "thread": null }));
 }
 
+/// Shows a space on the machine `far`, whose one pane holds a probe that shares what it reads as `pane`.
+fn show_a_pane_on_another_machine(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) {
+    view.update_in(cx, |this, window, cx| {
+        let props = serde_json::json!({ "at": "pane" });
+        let content = super::Content::Mod { name: "daemon-probe".into(), props };
+        let tab = super::Tab::with_pane("tab", "", super::Node::block("pane", content));
+        this.model.add_space("space", "test", "/", tab);
+        this.model.space_mut("space").unwrap().machine = Some("far".into());
+        this.sync(window, cx);
+    });
+}
+
+/// Returns how often the window's mods have rendered.
+fn renders(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> u64 {
+    view.update(cx, |this, _| this.runtime.as_ref().unwrap().read_metrics().script_renders())
+}
+
+#[test]
+fn a_change_in_the_daemon_does_not_redraw_a_copy_in_a_space_on_another_machine() {
+    with_a_runtime_dir("remote_copy_is_not_redrawn");
+}
+
+#[gpui::test]
+fn remote_copy_is_not_redrawn(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("remote_copy_is_not_redrawn") {
+        return;
+    }
+    let daemon = daemon_with(&[("thr-1", "Before")]);
+    let layout = json!({ "id": "main", "type": "row", "children": [
+        { "id": "side", "type": "block", "size": { "px": 200 },
+          "content": { "mod": "daemon-probe", "props": { "quiet": true } } },
+        { "id": "context", "type": "block", "content": { "tab": "active" } },
+    ] });
+    let (view, cx) = open_probe(cx, layout);
+    show_a_pane_on_another_machine(&view, cx);
+    until(cx, "pane.inbox", "/running", json!(false));
+    after_reads(cx, &daemon, 2);
+    let settled = renders(&view, cx);
+
+    daemon.answers().threads[0].title = "After".into();
+    after_reads(cx, &daemon, 2);
+
+    // The copy in the sidebar alone.
+    assert_eq!(renders(&view, cx), settled + 1);
+}
+
 #[test]
 fn a_mod_in_a_space_on_another_machine_gets_an_error_and_one_in_the_sidebar_does_not() {
     with_a_runtime_dir("mod_on_another_machine");
@@ -217,13 +269,7 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
     ] });
     let (view, cx) = open_probe(cx, layout);
 
-    view.update_in(cx, |this, window, cx| {
-        let content = super::Content::Mod { name: "daemon-probe".into(), props: json!({ "at": "pane" }) };
-        let tab = super::Tab::with_pane("tab", "", super::Node::block("pane", content));
-        this.model.add_space("space", "test", "/", tab);
-        this.model.space_mut("space").unwrap().machine = Some("far".into());
-        this.sync(window, cx);
-    });
+    show_a_pane_on_another_machine(&view, cx);
 
     let away = "This space is on far, and the daemon can only be read there.";
     for at in ["pane", "header"] {
@@ -236,7 +282,6 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
     until(cx, "side.daemon", "/polling", json!("polling"));
     until(cx, "side.inbox", "/threads/0/title", json!("Here"));
     until(cx, "side.thr-1", "/thread/title", json!("Here"));
-
     view.update_in(cx, |this, window, cx| {
         let link = "import { daemon } from 'egregore';\n\
                     import { setShared } from 'herdr';\n\
@@ -264,19 +309,16 @@ fn scores_do_not_redraw(cx: &mut gpui::TestAppContext) {
     until(cx, "probe.daemon", "/polling", json!("polling"));
     until(cx, "probe.inbox", "/threads/0/title", json!("Before"));
     after_reads(cx, &daemon, 1);
-    let renders = |cx: &mut gpui::VisualTestContext| {
-        view.update(cx, |this, _| this.runtime.as_ref().unwrap().read_metrics().script_renders())
-    };
-    let settled = renders(cx);
+    let settled = renders(&view, cx);
 
     daemon.answers().score = 9.0;
     after_reads(cx, &daemon, 2);
-    let rescored = renders(cx);
+    let rescored = renders(&view, cx);
     daemon.answers().threads[0].title = "After".into();
     until(cx, "probe.inbox", "/threads/0/title", json!("After"));
 
     assert_eq!(rescored, settled);
-    assert!(renders(cx) > settled);
+    assert!(renders(&view, cx) > settled);
 }
 
 #[test]
