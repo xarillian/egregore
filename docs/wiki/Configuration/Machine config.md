@@ -45,6 +45,10 @@ A looping daemon applies an edit to `[defaults]` before its next pass. A sandbox
 
 Review triage does not apply the defaults, whether it runs in CI or by hand. See [[triage review]].
 
+## Keeping the computer awake
+
+`keep_awake` applies while an agent works (see [[Daemon pass]]). On Linux, egregore takes a `systemd-inhibit` block lock. Before systemd 257, logind did not enforce such a lock against requests from the user who holds it, so under `"computer"` an idle daemon such as hypridle can still suspend the computer. `"screen"` also blocks the idle state that these daemons watch.
+
 ## Keys
 
 <!-- Generated from the schema by `cargo xtask schemas`. -->
@@ -172,6 +176,7 @@ Review triage does not apply the defaults, whether it runs in CI or by hand. See
 | `interface` | table |  | Terminal interface presentation settings (`show` and `interface_mode`). |
 | `interface.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
 | `interface.show` | string | `"daemon"` | Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon. Allowed: `daemon`, `aeon`. |
+| `keep_awake` | string | `"computer"` | What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen. Allowed: `off`, `computer`, `screen`. |
 | `memory_share` | float | `0.5` | Memory rate limit: the part of the physical memory that every agent and everything it starts may use together. At 90% of it, builds slow down, and at all of it, the kernel stops a process. It applies on Linux. |
 | `notify` | table |  | Where the maintainer hears about pending decisions. |
 | `notify.herdr` | table |  | Points Herdr at the aeon terminal when a thread waits on the operator. |
