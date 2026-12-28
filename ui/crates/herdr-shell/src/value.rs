@@ -103,6 +103,10 @@ impl Bridged {
 }
 
 fn parse_hex(hex: &str) -> Option<Hsla> {
+    // `from_str_radix` also takes a sign.
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let expand = |c: char| {
         let d = c.to_digit(16)?;
         Some(d * 17)
