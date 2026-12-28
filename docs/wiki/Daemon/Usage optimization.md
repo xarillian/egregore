@@ -38,6 +38,7 @@ On Linux, the daemon starts every servitor, archon, and aeon in a systemd scope 
 Both keys are at the top level of the [[Machine config]]. An `[archons.<name>]` table takes the same two keys, which limit the scope of that archon. An archon's share is also a part of the whole machine, so a value above the slice's has no effect.
 
 - **At 90% of `MemoryMax`** (`MemoryHigh`), the kernel slows down the processes that allocate, so builds slow down before anything is stopped. Agents that allocate in the same slice slow down too.
+  In one measurement (16 cores, 31 GiB, systemd 262), `tail /dev/zero` in a slice with `MemoryMax=128M` and `MemoryHigh=115M` was stopped after 27 seconds. The time for a slice of the default size is not measured.
 - **At `MemoryMax`**, the kernel stops the process in the slice with the highest score. The slice and its scopes get no swap (`MemorySwapMax=0`), and `OOMPolicy=continue` keeps the rest of the scope running.
 - **Which process stops:** an agent and `bwrap` run at an `oom_score_adj` of 200. The daemon sets `BASH_ENV` to a file below `$XDG_STATE_HOME/egregore/environments` that raises each command an agent's Bash runs to 500, so the kernel stops a build before its agent. The file also reads the file that `BASH_ENV` named for the daemon. Only Bash reads `BASH_ENV`. A command that a harness runs in another shell, such as zsh, keeps the agent's score, so the kernel may stop the agent instead.
 - **A changed share** applies to running agents on the next config reload, without a restart.
