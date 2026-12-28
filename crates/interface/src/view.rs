@@ -341,6 +341,10 @@ impl Canvas<'_> {
             (Phase::Initializing, _) => "[egregore: initializing]".to_owned(),
             (Phase::Starting, _) => "starting".to_owned(),
             (Phase::Running, DaemonPollingState::Paused) => "paused".to_owned(),
+            (Phase::Running, DaemonPollingState::Stopped) => match model.agents.stopping {
+                0 => "stopped".to_owned(),
+                left => format!("stopping · {left} left"),
+            },
             (Phase::Running, DaemonPollingState::Polling) if model.limits.no_agents_until.is_some() => {
                 "waiting for a usage limit to reset".to_owned()
             }
@@ -704,7 +708,7 @@ impl Canvas<'_> {
                 self.draft_prompt(rect, "why deny ", draft);
                 return;
             }
-            Prompt::ConfirmStop => {
+            Prompt::ConfirmQuit => {
                 self.put(rect.x, rect.y, "quit egregore? press q to quit", self.styles.red, rect.width);
                 return;
             }
@@ -823,7 +827,11 @@ mod tests {
                 score: 50.0,
                 read_at: 0,
             }],
-            agents: Agents::from_counts(&AgentCounts { working: agents, waiting: 0, aeon: "t17r".to_owned() }),
+            agents: Agents::from_counts(&AgentCounts {
+                working: agents,
+                aeon: "t17r".to_owned(),
+                ..AgentCounts::default()
+            }),
             polling: DaemonPollingState::Polling,
             limits: UsageLimits::default(),
             now: 3_000,
@@ -1299,7 +1307,7 @@ mod tests {
         let cfg_text = text(&buf_cfg);
 
         model.screen = super::Screen::Main;
-        model.prompt = super::Prompt::ConfirmStop;
+        model.prompt = super::Prompt::ConfirmQuit;
         let mut buf_stop = Buffer::empty(area);
         let _drawn_stop = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf_stop);
         let stop_text = text(&buf_stop);

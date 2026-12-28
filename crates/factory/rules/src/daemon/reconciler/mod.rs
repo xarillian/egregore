@@ -5,6 +5,7 @@ mod ci_repair;
 mod claim_release;
 mod dispatch;
 mod issue_return;
+mod resume_stopped;
 mod spec_handover;
 mod stacked_prs;
 mod stage_guard;
@@ -20,6 +21,7 @@ pub use ci_repair::CiRepair;
 pub use claim_release::ClaimRelease;
 pub use dispatch::{Dispatch, forecast_dispatch};
 pub use issue_return::IssueReturn;
+pub use resume_stopped::ResumeStopped;
 pub use spec_handover::{SpecHandover, handover_issue};
 pub use stacked_prs::StackedPullRequests;
 pub use stage_guard::StageGuard;
@@ -44,10 +46,10 @@ pub trait Reconciler {
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent>;
 }
 
-/// Default daemon reconcilers in execution order, which is also the order free harness slots go in: verdict handover
-/// comes first, then board mail, then stall nudges to resting agents, then agents with work on an open pull request (stacked pull
-/// request messages, branch-update notices, CI repair, conflict handover, comment handover), then spec handovers, then
-/// new issues in queue order. Release and cleanup run first to free labels and slots, and the stall watch stops stalled
+/// Default daemon reconcilers in execution order, which is also the order free harness slots go in: agents that were
+/// asked to stop come first, then verdict handover, then board mail, then stall nudges to resting agents, then agents
+/// with work on an open pull request (stacked pull request messages, branch-update notices, CI repair, conflict
+/// handover, comment handover), then spec handovers, then new issues in queue order. Release and cleanup run first to free labels and slots, and the stall watch stops stalled
 /// agents as well as nudging resting ones. The merge queue's merges and branch updates take no slot. Conflict handover
 /// follows CI repair, so an agent whose pull request is both red and conflicting hears of CI first and of the conflict
 /// on a later pass.
@@ -55,9 +57,10 @@ pub trait Reconciler {
 /// instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a reopened
 /// pull request gets no new agent in the same pass. Issue triage runs just before dispatch, on the offered issues
 /// dispatch would launch, so dispatch claims those that pass in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 16] = [
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 17] = [
     &ClaimRelease,
     &WorktreeCleanup,
+    &ResumeStopped,
     &VerdictHandover,
     &BoardMailDelivery,
     &StallWatch,

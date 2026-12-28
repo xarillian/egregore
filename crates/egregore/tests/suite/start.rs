@@ -34,6 +34,7 @@ case "$cmd" in
       [ "$1" = --name ] && echo "$2" >> "$dir/names"
       shift
     done ;;
+  get) printf '{"address":"t-%s","status":"working"}' "$2" ;;
   attach) echo "$*" >> "$dir/hc_attach" ;;
 esac
 "#;
@@ -392,5 +393,27 @@ fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pic
     assert!(stderr.contains("acme/billing: ") && stderr.contains("acme/ledger: "), "{stderr}");
     assert!(!stderr.contains("acme/shop"), "{stderr}");
     assert!(setup.hc_runs()?.is_empty(), "starts nothing");
+    Ok(())
+}
+
+#[test]
+fn a_once_run_launches_the_aeon_only_while_the_factory_is_neither_paused_nor_stopped() -> io::Result<()> {
+    for (before, launches) in [(None, 1), (Some("pause"), 0), (Some("stop"), 0)] {
+        // Setup
+        let setup = Setup::new()?;
+        let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));
+        let (config, ledger) = (config.display().to_string(), ledger.display().to_string());
+        if let Some(command) = before {
+            let set = setup.run_cli(&["daemon", command, "--ledger", &ledger])?;
+            assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+        }
+
+        // Execute
+        let ran = setup.run_cli(&["daemon", "run", "--once", "--config", &config, "--ledger", &ledger])?;
+
+        // Assert
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(setup.hc_runs()?.len(), launches, "after {before:?}");
+    }
     Ok(())
 }

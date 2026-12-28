@@ -11,7 +11,7 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
     AgentObservation, Change, ClosedObservation, HeadCi, PullRequestEnding, PullRequestObservation, RunWork,
-    TerminalInfo, WaitObservation,
+    StopProgress, TerminalInfo, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::linked_issue_number;
 
@@ -29,6 +29,9 @@ pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass
         snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger)).collect();
     let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, at))?;
     log_changes(deps.log, &changes)?;
+    // A closed terminal's request has no agent to continue, and Herdr may give its address to a new one.
+    let live: Vec<&str> = snapshot.terminals.iter().map(|terminal| terminal.address.as_str()).collect();
+    deps.check(None, "drop stop requests", deps.ledger.drop_closed_stop_requests(&live))?;
     for project in &snapshot.projects {
         let (open, closed) = observed_pull_requests(project);
         let observed = deps.ledger.observe_pull_requests(&project.repo, &open, &closed, at);
@@ -99,6 +102,7 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
         Some(request) => (BLOCKED.to_owned(), Some(request.to_string())),
         None => (terminal.status_state.clone(), terminal.activity.status_message.clone()),
     };
+    let state = StopProgress::of(&ledger.stop_requests, terminal).map_or(state, |stop| stop.as_str().to_owned());
     Some(AgentObservation {
         repo: agent.repo,
         work: match agent.work {
@@ -106,7 +110,7 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
             Work::PullRequest(number) => RunWork::PullRequest(number),
         },
         stage: agent.stage,
-        agent: terminal.name.clone().unwrap_or_else(|| terminal.address.clone()),
+        agent: terminal.name_or_address().to_owned(),
         terminal: terminal.address.clone(),
         harness: agent.harness,
         model: terminal.labels.get(MODEL_LABEL).cloned(),

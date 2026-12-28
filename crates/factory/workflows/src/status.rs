@@ -17,7 +17,7 @@ use egregore_factory_rules::daemon::{DaemonConfig, DispatchForecast, QueuedIssue
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
     AgentStage, CommitMessage, DaemonPollingState, FailedTriageRun, HeldMessage, OpenPullRequest, RepoId, Stage,
-    TerminalInfo,
+    StopProgress, StopRequest, TerminalInfo,
 };
 
 /// Order of agents in the pass summary; agents without a stage come after these.
@@ -279,7 +279,7 @@ fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent 
         terminal: terminal.address.clone(),
         harness: label(HARNESS_LABEL).unwrap_or_else(|| "?".to_owned()),
         model: label(MODEL_LABEL),
-        state: shown_state(terminal),
+        state: shown_state(&view.ledger.stop_requests, terminal),
         running_secs: since(terminal.activity.started_at_epoch_secs),
         state_secs: since(terminal.activity.status_since_epoch_secs),
         message: terminal.activity.status_message.clone(),
@@ -289,8 +289,12 @@ fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent 
     }
 }
 
-/// Returns the agent's `hc` state, or `paused at usage limit` while its screen shows its harness's limit.
-fn shown_state(terminal: &TerminalInfo) -> String {
+/// Returns `stopping` or `stopped` for an agent that was asked to stop, `paused at usage limit` while its screen shows
+/// its harness's limit, and its `hc` state otherwise.
+fn shown_state(stop_requests: &[StopRequest], terminal: &TerminalInfo) -> String {
+    if let Some(stop) = StopProgress::of(stop_requests, terminal) {
+        return stop.as_str().to_owned();
+    }
     if terminal.activity.usage_limit.is_some() {
         return "paused at usage limit".to_owned();
     }
@@ -336,6 +340,7 @@ impl FactoryStatus {
         let daemon_line = match self.daemon_polling {
             DaemonPollingState::Polling => "Daemon: polling".to_owned(),
             DaemonPollingState::Paused => "Daemon: paused (run `egregore daemon run` to start polling)".to_owned(),
+            DaemonPollingState::Stopped => "Daemon: stopped (run `egregore daemon run` to continue)".to_owned(),
         };
         let mut lines = vec![daemon_line];
         if let Some(binary) = &self.newer_daemon_binary {
@@ -725,13 +730,13 @@ mod tests {
             labels: Default::default(),
             activity: TerminalActivity::default(),
         };
-        assert_eq!(shown_state(&terminal), "done");
+        assert_eq!(shown_state(&[], &terminal), "done");
 
         terminal.activity.usage_limit =
             Some(UsageLimit { notice: "∷ Usage limit reached".to_owned(), resets_at: None });
         let mut paused = outlook();
         paused.agents = vec![RunningAgent {
-            state: shown_state(&terminal),
+            state: shown_state(&[], &terminal),
             ..agent("t-agent", Some("implement"), Some("#21"), None)
         }];
 

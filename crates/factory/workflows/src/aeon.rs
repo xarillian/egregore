@@ -92,7 +92,7 @@ pub(crate) fn cool_down_limited_aeon(
 /// Tells the running aeon the questions servitors have put to it and what was said on the threads it started, in one
 /// message.
 ///
-/// A failed send is logged and retried on the next pass.
+/// While polling is paused or stopped, the mail waits. A failed send is logged and retried on the next pass.
 ///
 /// # Errors
 ///
@@ -117,6 +117,11 @@ pub(crate) fn deliver_aeon_mail(
         mail.push((letter_key(AEON_TERMINAL_NAME, &letter.id), letter.clone()));
     }
     if mail.is_empty() {
+        return Ok(());
+    }
+    // Read the state just before the send, so a Pause or Stop that lands during a pass still holds the mail.
+    let polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
+    if polling.stands_by() {
         return Ok(());
     }
     let letters: Vec<Letter> = mail.iter().map(|(_, letter)| letter.clone()).collect();
