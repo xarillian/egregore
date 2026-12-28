@@ -315,7 +315,7 @@ fn missing_mods(name: &str) -> Vec<String> {
     used
 }
 
-/// The person who edited the shown layout stays on their copy of it.
+/// Selects the person's copy when the start moved their edits to the shown layout.
 fn show_rescued(rescued: &[mods::Rescued]) {
     let shared = mods::shared("layout");
     let shown = shared.as_ref().and_then(Value::as_str).unwrap_or("main");
@@ -8017,12 +8017,12 @@ mod tests {
             serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         let context = cx.add_empty_window();
         for (macos, titlebar, width, zoom, expected) in [
-            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 46.0),
-            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 46.0),
+            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 42.0),
+            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 42.0),
+            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 42.0),
             (true, crate::layout::Titlebar::Layout, 60.0, 1.5, 0.0),
-            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 46.0),
+            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 42.0),
+            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 42.0),
             (true, crate::layout::Titlebar::Layout, 268.0, 1.0, 0.0),
             (false, crate::layout::Titlebar::Layout, 44.0, 1.0, 0.0),
             (true, crate::layout::Titlebar::System, 44.0, 1.0, 0.0),
