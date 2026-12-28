@@ -40,7 +40,7 @@ The commands for the window in `ui/` are under `cargo xtask ui`, which lists the
 | `cargo xtask ui api` | Regenerates the mod API declarations in `ui/api/`. `--bless` also accepts a change that breaks existing mods |
 | `cargo xtask ui notices` | Regenerates `ui/THIRD-PARTY-NOTICES` |
 
-`check` leaves the window out, because its first build takes minutes and the `stop` hook runs `check` in every session. The `Window` job of the `CI` workflow runs `ui check` and `ui mods` on Linux and macOS, and a failure blocks the merge. It skips the tests when `ui/`, `crates/config`, `crates/foundation`, and `xtask` have not changed.
+`check` leaves the window out, because its first build takes minutes and the `stop` hook runs `check` in every session. The `Window` job of the `CI` workflow runs `ui check` and `ui mods` on Linux and macOS, and a failure blocks the merge. It skips the tests when nothing it watches has changed: `ui/`, `xtask`, `rust-toolchain.toml`, the workflow file, and the crates the window compiles (`crates/client`, `crates/config`, `crates/divining/domain`, `crates/divining/rank`, `crates/foundation`, `crates/harness/core`, and `crates/swarm/core`).
 
 ## Fuzz targets
 
