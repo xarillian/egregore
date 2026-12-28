@@ -1454,3 +1454,101 @@ fn a_pause_during_the_pass_records_the_stop_for_the_interface_without_logging_on
     assert_eq!(daemon.polling_lines(), ["Pass started", &format!("Next pass by <{until}>.")]);
     assert_eq!(daemon.swarm.launch_stop(EIGHT).expect("stop"), Some(until));
 }
+
+/// A harness cooldown that has ended before any loop starts.
+const NO_COOLDOWN: u64 = 0;
+
+const PAUSED: &str = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
+
+/// Builds a loop whose swarm the operator paused before it starts.
+fn paused_loop() -> Result<ClockedLoop> {
+    let daemon = ClockedLoop::new(CLAUDE_ALWAYS, NO_COOLDOWN)?;
+    daemon.swarm.set_polling_state(DaemonPollingState::Paused)?;
+    Ok(daemon)
+}
+
+#[test]
+fn a_paused_daemon_observes_at_startup_and_then_at_each_interval() {
+    // Setup
+    let mut daemon = paused_loop().expect("loop");
+
+    // Execute
+    daemon.run(EIGHT, EIGHT + 601, |_, _, _| {}).expect("run");
+
+    // Assert
+    assert_eq!(daemon.launcher.list_calls.load(Ordering::Relaxed), 3, "at 0, 300, and 600 seconds");
+    assert_eq!(daemon.polling_lines(), [PAUSED]);
+}
+
+#[test]
+fn a_paused_daemon_holds_no_sleep_inhibitor_while_an_agent_works() {
+    // Setup
+    let mut daemon = paused_loop().expect("loop");
+    daemon.launcher = FaultyLauncher::new(vec![Ok(vec![active_terminal()])]);
+
+    // Execute
+    daemon.run(EIGHT, EIGHT + 601, |_, _, _| {}).expect("run");
+
+    // Assert
+    assert!(!daemon.inhibitor.is_active());
+}
+
+#[test]
+fn board_news_while_paused_starts_neither_a_pass_nor_an_early_observation() {
+    // Setup
+    let mut daemon = paused_loop().expect("loop");
+
+    // Execute
+    daemon.run(EIGHT, EIGHT + 601, |swarm, _, _| swarm.request_pass().expect("request")).expect("run");
+
+    // Assert
+    assert_eq!(daemon.launcher.list_calls.load(Ordering::Relaxed), 3);
+    assert_eq!(daemon.polling_lines(), [PAUSED]);
+}
+
+/// Runs a pass at [`EIGHT`], pauses at the first step of the wait after it, and returns how many times the terminals
+/// were listed by `end`.
+fn listings_after_an_early_pause(end: u64) -> Result<usize> {
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, EIGHT + 10_000)?;
+    let mut paused = Ok(());
+    daemon.run(EIGHT, end, |swarm, _, sleep| {
+        if sleep == 1 {
+            paused = swarm.set_polling_state(DaemonPollingState::Paused);
+        }
+    })?;
+    paused?;
+    Ok(daemon.launcher.list_calls.load(Ordering::Relaxed))
+}
+
+#[test]
+fn a_pause_after_a_pass_observes_one_interval_after_that_pass() {
+    // Setup
+    let (before_the_interval, after_it) = (EIGHT + 299, EIGHT + 301);
+
+    // Execute
+    let listings = [before_the_interval, after_it].map(|end| listings_after_an_early_pause(end).expect("run"));
+
+    // Assert
+    assert_eq!(listings, [1, 2], "the pass alone, then the pass and an observation");
+}
+
+#[test]
+fn a_resume_after_observations_runs_one_pass_at_once() {
+    // Setup
+    let mut daemon = paused_loop().expect("loop");
+    let resumed_at = EIGHT + 400;
+
+    // Execute
+    daemon
+        .run(EIGHT, resumed_at + 1, |swarm, _, sleep| {
+            if sleep == 200 {
+                swarm.set_polling_state(DaemonPollingState::Polling).expect("resume");
+            }
+        })
+        .expect("run");
+
+    // Assert
+    let next = format!("Next pass by <{}>.", resumed_at + 300);
+    assert_eq!(daemon.polling_lines(), [PAUSED, "Daemon polling resumed.", "Pass started", &next]);
+    assert_eq!(daemon.launcher.list_calls.load(Ordering::Relaxed), 3, "two observations and the pass");
+}

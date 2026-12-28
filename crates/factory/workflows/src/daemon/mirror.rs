@@ -958,13 +958,47 @@ pub(super) fn commit_mirror_state(
                 .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
         });
         let comments_cursor = next_comments_cursor(view, project, prev);
-        let observed_prs =
-            open_prs.iter().map(|pr| ObservedPr { number: pr.number, head_ref: pr.head_ref.clone() }).collect();
+        let observed_prs = observed_prs(open_prs);
         let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project);
         let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched };
-        deps.check(Some(&project.repo), "save mirror state", deps.mirrors.save_project_mirror(&project.repo, &state))?;
+        save_project_mirror(deps, &project.repo, &state)?;
     }
     Ok(())
+}
+
+/// Persists the observed PR states and watched labels of each project whose open pull requests were read outside a pass,
+/// so the next read reports only later label changes.
+///
+/// The comment and closed pull request cursors hold, so the next pass still reads every comment and close since the last
+/// one. A project without a closed pull request cursor gets one at the time of this read, so a later read sees what
+/// closes from then on.
+pub(super) fn commit_observed_state(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    previous: &BTreeMap<RepoId, ProjectMirrorState>,
+) -> Result<()> {
+    for project in &snapshot.projects {
+        let Some(open_prs) = project.open_prs.as_ref() else {
+            continue;
+        };
+        let prev = previous.get(&project.repo);
+        let state = ProjectMirrorState {
+            comments_cursor: prev.and_then(|s| s.comments_cursor),
+            closed_prs_cursor: prev.and_then(|s| s.closed_prs_cursor).or(Some(snapshot.now_epoch_secs)),
+            observed_prs: observed_prs(open_prs),
+            watched: watched_state(prev.and_then(|s| s.watched.as_ref()), project),
+        };
+        save_project_mirror(deps, &project.repo, &state)?;
+    }
+    Ok(())
+}
+
+fn observed_prs(open_prs: &[OpenPullRequest]) -> Vec<ObservedPr> {
+    open_prs.iter().map(|pr| ObservedPr { number: pr.number, head_ref: pr.head_ref.clone() }).collect()
+}
+
+fn save_project_mirror(deps: &DaemonDeps<'_>, repo: &RepoId, state: &ProjectMirrorState) -> Result<()> {
+    deps.check(Some(repo), "save mirror state", deps.mirrors.save_project_mirror(repo, state))
 }
 
 /// Advances the comment cursor to now, but never past a comment still waiting for its agent, such as one whose agent
