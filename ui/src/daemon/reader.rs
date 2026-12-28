@@ -60,6 +60,8 @@ async fn read_state() {
 async fn read_board(mut wanted: watch::Receiver<BTreeSet<String>>) {
     let mut board = Socket::<dc::divining_service::Client>::new("divining");
     let mut sent = Sent::default();
+    // The text of each spec read so far, by spec id. A stored spec never changes.
+    let mut specs = HashMap::new();
     loop {
         let ids = wanted.borrow_and_update().clone();
         let feed = board.read(async |client| ranked_feed(&client).await).await;
@@ -69,10 +71,14 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<String>>) {
         for id in ids {
             let read = match &silent {
                 Some(failure) => Err(failure.clone()),
-                None => read_thread(&mut board, &id).await,
+                None => read_thread(&mut board, &id, &mut specs).await,
             };
             silent = unanswered(&read);
             sent.publish(Key::Thread(id), read);
+        }
+        // The daemon that answers next may keep another database, with other specs under these ids.
+        if silent.is_some() {
+            specs.clear();
         }
         tokio::select! {
             changed = wanted.changed() => if changed.is_err() {
@@ -99,30 +105,34 @@ async fn ranked_feed(client: &dc::divining_service::Client) -> Result<Value> {
 async fn read_thread(
     board: &mut Socket<dc::divining_service::Client>,
     id: &str,
+    specs: &mut HashMap<String, String>,
 ) -> std::result::Result<Value, Failure> {
     let id = ThreadId::parse(id).map_err(|error| Failure::Refused(error.to_string()))?;
     board
         .read(async |client| {
             let detail = rpc_get_thread(&client, &id).await?;
-            let specs = spec_texts(&client, &detail).await?;
-            json::thread(&detail, &specs)
+            fetch_specs(&client, &detail, specs).await?;
+            json::thread(&detail, specs)
         })
         .await
 }
 
-/// Returns the stored text of each spec that `detail` attaches, by spec id.
-async fn spec_texts(client: &dc::divining_service::Client, detail: &ThreadDetail) -> Result<HashMap<String, String>> {
-    let mut texts = HashMap::new();
+/// Adds to `specs` the stored text of each spec that `detail` attaches and `specs` lacks.
+async fn fetch_specs(
+    client: &dc::divining_service::Client,
+    detail: &ThreadDetail,
+    specs: &mut HashMap<String, String>,
+) -> Result<()> {
     for attachment in &detail.attachments {
         let AttachmentPayload::SpecDraft { spec_id, .. } = attachment.decode_payload()? else { continue };
-        if spec_id.is_empty() {
+        if spec_id.is_empty() || specs.contains_key(&spec_id) {
             continue;
         }
         if let Some(spec) = rpc_get_spec(client, &spec_id).await? {
-            texts.insert(spec_id, spec.body);
+            specs.insert(spec_id, spec.body);
         }
     }
-    Ok(texts)
+    Ok(())
 }
 
 /// The last read of each key that went to the window.

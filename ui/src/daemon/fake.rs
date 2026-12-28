@@ -39,7 +39,7 @@ pub(crate) struct Answers {
     pub(crate) polling: DaemonPollingState,
     pub(crate) threads: Vec<FakeThread>,
     pub(crate) score: f64,
-    /// Each read of the board so far, such as `ranked_feed` or `get_thread thr-1`.
+    /// Each read of the board so far, such as `ranked_feed`, `get_thread thr-1`, or `get_spec spec-1`.
     pub(crate) asked: Vec<String>,
 }
 
@@ -221,6 +221,7 @@ impl dc::feed_viewer::Server for Server {
         _params: dc::feed_viewer::GetSpecParams,
         mut results: dc::feed_viewer::GetSpecResults,
     ) -> capnp::Result<()> {
+        self.0.lock().unwrap().asked.push("get_spec spec-1".into());
         let mut found = results.get();
         found.set_found(true);
         let mut spec = found.init_spec();

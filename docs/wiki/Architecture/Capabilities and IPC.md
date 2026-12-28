@@ -68,7 +68,7 @@ The client and the servers share the conversions between Rust types and the wire
 | `egregore_divining_rank::wire` | Ranked threads |
 | `egregore_swarm_core::wire` | Terminals, log records, mailbox items, archon summaries, and alarms |
 
-The window reads on one thread of its own, `egregore-ui-daemon`, which runs a current-thread runtime and `LocalSet` and holds one connection to each socket (`ui/src/daemon/reader.rs`). The thread starts when a mod first reads the daemon. Every 2 seconds it reads the polling state, the ranked feed, and each thread that a loaded mod has read, and it sends the window only the answers that changed. Each read waits at most 5 seconds. The window reads on a timer because `ThreadSubscription` reports neither a spec that the daemon posts through its own store connection nor a change to the ranked feed, and the polling state has no subscription.
+The window reads on one thread of its own, `egregore-ui-daemon`, which runs a current-thread runtime and `LocalSet` and holds one connection to each socket (`ui/src/daemon/reader.rs`). The thread starts when a mod first reads the daemon. Every 2 seconds it reads the polling state, the ranked feed, and each thread that a loaded mod has read, and it sends the window only the answers that changed. It fetches the text of a spec once, because a stored spec never changes. Each read waits at most 5 seconds. The window reads on a timer because `ThreadSubscription` reports neither a spec that the daemon posts through its own store connection nor a change to the ranked feed, and the polling state has no subscription.
 
 ## Agent sockets
 
