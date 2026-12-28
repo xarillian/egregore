@@ -693,7 +693,7 @@ fn build_worker_spawn_config(
     let read_only_paths: Vec<PathBuf> =
         agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
     let agent_env = AgentEnvironment::for_archon(&spec.name, &config.agents);
-    let host = SandboxHost { slice_shares: Shares::of_machine(config), ..sandbox_host.clone() };
+    let host = sandbox_host.with_machine_shares(config);
     let shares = Shares::of_archon(agent_cfg);
     let mut env_spec = to_environment_spec(&agent_env.to_environment_bundle());
     env_spec.limits = agent_limits_context(&host, Some(ArchonLimits { shares, spec }))?;
@@ -738,7 +738,7 @@ fn build_worker_spawn_config(
         read_only_paths: &read_only_paths,
         board_socket: Some(&board_socket),
         swarm_socket: Some(&swarm_socket),
-        env_allowlist: scope.env(),
+        env_allowlist: scope.env.clone(),
     };
     let mut argv = Sandbox::new(host).wrap_archon(&room)?;
     argv.extend(harness_argv);
@@ -747,7 +747,7 @@ fn build_worker_spawn_config(
     if spec.sandbox == SandboxProfile::Unsandboxed {
         env.insert(egregore_contracts::xdg::BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        env.extend(scope.env());
+        env.extend(scope.env);
     }
     Ok(WorkerSpawnConfig {
         agent_name: spec.name.clone(),

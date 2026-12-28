@@ -570,13 +570,13 @@ mod tests {
         use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, IssueId};
         use egregore_harness_env::identity::AgentIdentityConfig;
         use egregore_swarm_runtime::agent_limits::agent_limits_context;
-        use egregore_swarm_runtime::agent_slice::{ScopeLimits, Shares};
+        use egregore_swarm_runtime::agent_slice::Shares;
         use egregore_swarm_runtime::sandbox::SandboxHost;
 
         use super::StandardHarnessBuilder;
 
         // Setup
-        let shares = Shares::of_machine(&DaemonConfig::parse("cpu_share = 1.0").expect("machine config"));
+        let shares = Shares::of_machine(&DaemonConfig::parse("").expect("machine config"));
         let host = SandboxHost {
             systemd_run: Some("/usr/bin/systemd-run".into()),
             slice_shares: shares,
@@ -626,12 +626,10 @@ mod tests {
         ];
 
         // Assert
-        let limits = ScopeLimits::of(shares).expect("limits");
-        let cores = format!("{:.1} of the machine's", limits.cores).replace(".0 ", " ");
         for launch in launches {
             let told = launch.expect("launch spec").environment.limits.expect("limits");
             assert!(told.contains("Every agent on this machine, and everything they start, shares"), "{told}");
-            assert!(told.contains(&cores) && told.contains("GiB of memory"), "{told}");
+            assert!(told.contains("CPU cores and") && told.contains("GiB of memory"), "{told}");
         }
     }
 

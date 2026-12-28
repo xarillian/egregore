@@ -2,6 +2,7 @@
 //! archon's own scope, the command that starts an agent in a scope, the file that makes the kernel stop an agent's
 //! build before the agent, and the processes of each scope that the kernel stopped at a memory limit.
 
+use std::cell::OnceCell;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -96,9 +97,9 @@ fn tighter<T: Copy + Into<f64>>(own: Option<T>, slice: Option<T>) -> Option<T> {
 
 /// The CPU cores and memory that shares of this machine come to.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScopeLimits {
-    pub cores: f64,
-    pub memory_gib: f64,
+pub(crate) struct ScopeLimits {
+    pub(crate) cores: f64,
+    pub(crate) memory_gib: f64,
 }
 
 impl ScopeLimits {
@@ -107,7 +108,7 @@ impl ScopeLimits {
     /// # Errors
     ///
     /// Returns [`Error::Config`] if a share is not set, or if the cores or the installed memory cannot be read.
-    pub fn of(shares: Shares) -> Result<Self> {
+    pub(crate) fn of(shares: Shares) -> Result<Self> {
         let unset = |key: &str| Error::Config(format!("no {key} is set for the agents"));
         let cpu = shares.cpu.ok_or_else(|| unset("cpu_share"))?;
         let memory = shares.memory.ok_or_else(|| unset("memory_share"))?;
@@ -278,7 +279,7 @@ fn trial_scope(slice: &str) -> Result<PathBuf> {
 ///
 /// Returns [`Error::Config`] if `systemctl` fails for a scope that is still running.
 pub fn limit_archon_scopes(name: &str, shares: Shares) -> Result<()> {
-    let pattern = format!("egregore-archon.{name}.*.scope");
+    let pattern = format!("{}*.scope", Agent::Archon(name).unit_prefix());
     let listed = systemctl(&["list-units", "--plain", "--no-legend", &pattern])?;
     for unit in listed.lines().filter_map(|line| line.split_whitespace().next()) {
         // A scope that ended after the listing has nothing left to limit.
@@ -313,17 +314,37 @@ pub struct StoppedProcesses {
     pub count: u64,
 }
 
-/// Returns each running scope of `slice` that has had a process stopped. A slice that does not run has none.
-///
-/// # Errors
-///
-/// Returns [`Error::Config`] if `systemctl` fails or a `memory.events` file has no readable `oom_kill` line, and
-/// [`Error::Io`] if the slice's control group cannot be read.
-pub fn stopped_processes(slice: &str) -> Result<Vec<StoppedProcesses>> {
-    let group = systemctl(&["show", "--property=ControlGroup", "--value", slice])?;
-    match group.trim() {
-        "" => Ok(Vec::new()),
-        group => stopped_in(Path::new(&format!("{CGROUP_ROOT}{group}"))),
+/// The scopes of one slice. The control group of a slice keeps its path, so it is looked up only until the slice first
+/// runs.
+#[derive(Debug)]
+pub struct SliceScopes {
+    slice: String,
+    cgroup: OnceCell<PathBuf>,
+}
+
+impl SliceScopes {
+    #[must_use]
+    pub fn new(slice: &str) -> Self {
+        Self { slice: slice.to_owned(), cgroup: OnceCell::new() }
+    }
+
+    /// Returns each running scope of the slice that has had a process stopped. A slice that does not run has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if `systemctl` fails or a `memory.events` file has no readable `oom_kill` line, and
+    /// [`Error::Io`] if the slice's control group cannot be read.
+    pub fn stopped_processes(&self) -> Result<Vec<StoppedProcesses>> {
+        self.cgroup()?.map_or_else(|| Ok(Vec::new()), stopped_in)
+    }
+
+    fn cgroup(&self) -> Result<Option<&Path>> {
+        if let Some(cgroup) = self.cgroup.get() {
+            return Ok(Some(cgroup));
+        }
+        let group = systemctl(&["show", "--property=ControlGroup", "--value", &self.slice])?;
+        let group = Some(group.trim()).filter(|group| !group.is_empty());
+        Ok(group.map(|group| self.cgroup.get_or_init(|| PathBuf::from(format!("{CGROUP_ROOT}{group}"))).as_path()))
     }
 }
 

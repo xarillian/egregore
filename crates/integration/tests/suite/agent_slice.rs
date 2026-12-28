@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_swarm_runtime::agent_slice::{
-    Agent, BASH_ENV, Limits, Shares, install_bash_env, limit_archon_scopes, probe, scope_prefix, stopped_processes,
+    Agent, BASH_ENV, Limits, Shares, SliceScopes, install_bash_env, limit_archon_scopes, probe, scope_prefix,
 };
 
 use crate::support::TestResult;
@@ -127,7 +127,7 @@ fn a_command_stopped_at_the_limit_of_the_slice_is_counted_in_its_own_scope_and_i
 
     // Execute
     let runaway = started("runaway", &format!("{RUNAWAY}; echo stopped; exec sleep 600"))?;
-    let stopped = stopped_processes(&slice.name);
+    let stopped = SliceScopes::new(&slice.name).stopped_processes();
     for mut child in [quiet, runaway] {
         child.kill()?;
         child.wait()?;

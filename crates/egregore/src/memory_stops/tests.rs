@@ -274,6 +274,6 @@ fn a_round_that_keeps_failing_is_logged_once() {
     // Assert
     assert_eq!(
         *daemon.log.0.borrow(),
-        ["failed tell agents about stopped processes failed: Configuration error: systemctl failed"]
+        ["fault tell agents about stopped processes fault: Configuration error: systemctl failed"]
     );
 }

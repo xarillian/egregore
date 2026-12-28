@@ -6,7 +6,7 @@ use std::{env, fs, io, thread};
 use proptest::prelude::*;
 
 use egregore_config::share::{CpuShare, MemoryShare};
-use egregore_test_support::write_executable;
+use egregore_test_support::{temp_socket_dir, write_executable};
 
 use super::{
     AGENTS_SLICE, Agent, BASH_ENV, Shares, StoppedProcesses, bash_env_script, cores_in, cpu_quota, install_bash_env,
@@ -326,7 +326,7 @@ fn write_events(dir: &Path, events: &str) {
 #[test]
 fn each_scope_of_a_slice_with_a_stopped_process_is_counted() {
     // Setup
-    let slice = env::temp_dir().join(format!("egregore-slice-events-{}", std::process::id()));
+    let slice = temp_socket_dir("slice-events");
     write_events(&slice.join("stopped.scope"), "max 4\noom 2\noom_kill 2\noom_group_kill 0\n");
     write_events(&slice.join("untouched.scope"), "oom_kill 0\n");
     write_events(&slice.join("nested.slice"), "oom_kill 7\n");
@@ -345,7 +345,7 @@ fn each_scope_of_a_slice_with_a_stopped_process_is_counted() {
 #[test]
 fn a_memory_events_file_without_an_oom_kill_count_is_an_error() {
     // Setup
-    let slice = env::temp_dir().join(format!("egregore-bad-events-{}", std::process::id()));
+    let slice = temp_socket_dir("bad-events");
     write_events(&slice.join("bad.scope"), "oom_group_kill 1\n");
 
     // Execute

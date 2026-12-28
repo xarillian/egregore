@@ -13,6 +13,7 @@ use egregore_contracts::{
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog as _, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
 use egregore_swarm_core::{MailboxPriority, PeerRole};
@@ -105,9 +106,10 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
             if !keep_running() {
                 return;
             }
-            let failure = stopped().and_then(|stopped| self.round(&stopped, now())).err().map(|err| err.to_string());
-            if let Some(failure) = failure.as_ref().filter(|_| failure != failing) {
-                self.report(failure);
+            let error = stopped().and_then(|stopped| self.round(&stopped, now())).err();
+            let failure = error.as_ref().map(ToString::to_string);
+            if let Some(error) = error.as_ref().filter(|_| failure != failing) {
+                self.report(error);
             }
             failing = failure;
         }
@@ -173,7 +175,7 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
             recipient.name(),
             scope.new
         );
-        self.emit("memory-stop", sentence)
+        self.log_told(sentence)
     }
 
     fn enqueue(&self, archon: &str, scope: &Unheard<'_>, body: String, now: u64) -> Result<()> {
@@ -195,11 +197,11 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
         self.store.enqueue_item(&item).map(drop)
     }
 
-    fn emit(&self, verb: &str, sentence: String) -> Result<()> {
+    fn log_told(&self, sentence: String) -> Result<()> {
         let record = LogRecord {
             seq: 0,
             timestamp: String::new(),
-            verb: verb.to_owned(),
+            verb: "memory-stop".to_owned(),
             text: sentence.clone(),
             sentences: vec![sentence],
             tone: LogTone::Warning,
@@ -209,8 +211,9 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
         self.log.emit(&record)
     }
 
-    fn report(&self, failure: &str) {
-        if let Err(err) = self.emit("failed", format!("tell agents about stopped processes failed: {failure}")) {
+    fn report(&self, error: &Error) {
+        let event = DaemonEvent::CallFailed { repo: None, call: "tell agents about stopped processes", error };
+        if let Err(err) = StructuredDaemonLog::new(self.log).record(&event) {
             drop(writeln!(io::stderr().lock(), "Daemon log write failed: {err}"));
         }
     }

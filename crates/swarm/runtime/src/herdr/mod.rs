@@ -248,7 +248,7 @@ impl HerdrAdapter {
         let mut scope_env = Vec::new();
         if let Some(sandbox) = &self.sandbox {
             let scope = sandbox.host().agent_scope(Agent::Terminal(name), Shares::default())?;
-            scope_env.extend(scope.env().into_iter().map(|(key, value)| OsString::from(format!("{key}={value}"))));
+            scope_env.extend(scope.env.into_iter().map(|(key, value)| OsString::from(format!("{key}={value}"))));
             cmd.args(scope.command);
             if let Some(room) = room {
                 cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);

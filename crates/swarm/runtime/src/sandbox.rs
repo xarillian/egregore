@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::iter;
 use std::path::{Path, PathBuf};
 
+use egregore_config::DaemonConfig;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
 
@@ -124,6 +124,12 @@ impl SandboxHost {
         })
     }
 
+    /// Returns this host with the shares that `config` gives all agents, which a config reload may have changed.
+    #[must_use]
+    pub fn with_machine_shares(&self, config: &DaemonConfig) -> Self {
+        Self { slice_shares: Shares::of_machine(config), ..self.clone() }
+    }
+
     /// Limits the slice that agents run in to `shares` and has this host start them there. Returns why agents run
     /// without limits, or `None` when they have them or this machine has none to give.
     pub fn limit_agents(&mut self, shares: Shares) -> Option<String> {
@@ -151,10 +157,12 @@ impl SandboxHost {
             || Ok(Vec::new()),
             |systemd_run| agent_slice::scope_prefix(systemd_run, AGENTS_SLICE, agent, shares),
         )?;
-        let limited_cpu = self.systemd_run.as_ref().and(shares.within(self.slice_shares).cpu);
-        let build_jobs = limited_cpu.map(|share| agent_slice::build_jobs(share).map(|jobs| jobs.to_string()));
         let bash_env = install_bash_env(&self.state_dir)?.display().to_string();
-        Ok(AgentScope { command, bash_env, build_jobs: build_jobs.transpose()? })
+        let mut env = BTreeMap::from([(BASH_ENV.to_owned(), bash_env)]);
+        if let Some(share) = self.systemd_run.as_ref().and(shares.within(self.slice_shares).cpu) {
+            env.insert(CARGO_BUILD_JOBS.to_owned(), agent_slice::build_jobs(share)?.to_string());
+        }
+        Ok(AgentScope { command, env })
     }
 }
 
@@ -164,20 +172,9 @@ pub struct AgentScope {
     /// The command, up to `--`, that starts the agent in its scope, or nothing on a host that cannot limit agents. It
     /// goes before `bwrap`, which hides the session bus that `systemd-run` needs.
     pub command: Vec<String>,
-    /// The value of [`agent_slice::BASH_ENV`] in the agent's environment.
-    pub bash_env: String,
-    /// The value of [`agent_slice::CARGO_BUILD_JOBS`] in the agent's environment, from the CPU limit of its scope, or
-    /// `None` on a host that cannot limit agents.
-    pub build_jobs: Option<String>,
-}
-
-impl AgentScope {
-    /// Returns the variables the agent's environment gets.
-    #[must_use]
-    pub fn env(&self) -> BTreeMap<String, String> {
-        let jobs = self.build_jobs.iter().map(|jobs| (CARGO_BUILD_JOBS.to_owned(), jobs.clone()));
-        iter::once((BASH_ENV.to_owned(), self.bash_env.clone())).chain(jobs).collect()
-    }
+    /// The variables the agent's environment gets: [`agent_slice::BASH_ENV`], and on a host that limits agents
+    /// [`agent_slice::CARGO_BUILD_JOBS`] from the CPU limit of its scope.
+    pub env: BTreeMap<String, String>,
 }
 
 /// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else
