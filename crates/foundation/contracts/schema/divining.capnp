@@ -61,12 +61,6 @@ enum EngagementKind {
   threadSnoozed @7;
 }
 
-enum ProposalStatus {
-  pending @0;
-  approved @1;
-  rejected @2;
-}
-
 struct Board {
   id @0 :Common.BoardId;
   slug @1 :Text;
@@ -157,35 +151,6 @@ struct NewEngagementEvent {
   dwellMs @3 :UInt64;
   metadataJson @4 :Text;
   createdAt @5 :UInt64;
-}
-
-struct RankWeights {
-  urgencyBlocking @0 :Float64;
-  urgencyUrgent @1 :Float64;
-  unresolvedAttachment @2 :Float64;
-  authorAffinity @3 :Float64;
-  boardAffinity @4 :Float64;
-  replyVelocity @5 :Float64;
-  unresolvedMention @6 :Float64;
-  recencyWeight @7 :Float64;
-  recencyHalfLifeSecs @8 :Float64;
-  openBoost @9 :Float64;
-  skipPenalty @10 :Float64;
-  pinBoost @11 :Float64;
-  dismissPenalty @12 :Float64;
-  snoozePenalty @13 :Float64;
-}
-
-struct WeightProposal {
-  id @0 :Text;
-  proposerId @1 :Text;
-  weights @2 :RankWeights;
-  rationale @3 :Text;
-  basedOnSeq @4 :Common.Seq;
-  status @5 :ProposalStatus;
-  createdAt @6 :UInt64;
-  resolvedAt @7 :UInt64;
-  hasResolvedAt @8 :Bool;
 }
 
 struct NewAttachment {
@@ -304,10 +269,8 @@ interface FeedViewer {
   submitVerdict @3 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, verdict :VerdictKind, choice :Text, note :Text, resolvedAt :UInt64) -> (resolved :AttachmentVerdict);
   setReaction @4 (threadId :Text, messageId :Text, actorId :Text, kind :ReactionKind, createdAt :UInt64) -> ();
   recordEngagement @5 (events :List(NewEngagementEvent)) -> (lastSeq :Common.Seq);
-  listProposals @6 () -> (proposals :List(WeightProposal));
-  resolveProposal @7 (proposalId :Text, approve :Bool, resolvedAt :UInt64) -> (proposal :WeightProposal);
-  getSpec @8 (specId :Text) -> (spec :SpecRecord, found :Bool);
-  reviseSpec @9 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, body :Text, note :Text, resolvedAt :UInt64) -> (spec :SpecRecord, resolved :AttachmentVerdict);
+  getSpec @6 (specId :Text) -> (spec :SpecRecord, found :Bool);
+  reviseSpec @7 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, body :Text, note :Text, resolvedAt :UInt64) -> (spec :SpecRecord, resolved :AttachmentVerdict);
 }
 
 interface DiviningService {
