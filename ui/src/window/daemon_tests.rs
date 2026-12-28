@@ -428,6 +428,27 @@ fn link_handler_stops_reading(cx: &mut gpui::TestAppContext) {
     assert!(!asked.contains(&"get_thread thr-2".to_owned()), "{asked:?}");
 }
 
+#[test]
+fn the_text_of_a_spec_is_fetched_once_however_often_its_thread_is_read() {
+    with_a_runtime_dir("spec_fetched_once");
+}
+
+#[gpui::test]
+fn spec_fetched_once(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("spec_fetched_once") {
+        return;
+    }
+    let daemon = daemon_with(&[("thr-1", "A spec")]);
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1"] })));
+    until(cx, "probe.thr-1", "/thread/attachments/0/text", json!("# Spec"));
+
+    after_reads(cx, &daemon, 2);
+
+    let asked = daemon.answers().asked.clone();
+    assert_eq!(asked.iter().filter(|asked| *asked == "get_spec spec-1").count(), 1, "{asked:?}");
+}
+
 /// Listens on a socket of the daemon and answers nothing. The receiver hears when the first client closes.
 fn silent_listener(service: &str) -> std::sync::mpsc::Receiver<()> {
     let path = egregore_contracts::xdg::runtime_socket_path(service).unwrap();
