@@ -394,6 +394,40 @@ fn hung_thread_read(cx: &mut gpui::TestAppContext) {
     assert!(!asked.contains(&"get_thread thr-2".to_owned()), "{asked:?}");
 }
 
+#[test]
+fn a_thread_a_link_handler_read_is_no_longer_read_after_the_handler_ends() {
+    with_a_runtime_dir("link_handler_stops_reading");
+}
+
+#[gpui::test]
+fn link_handler_stops_reading(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("link_handler_stops_reading") {
+        return;
+    }
+    let daemon = daemon_with(&[("thr-1", "The copy reads"), ("thr-2", "The handler reads")]);
+    let (view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1"] })));
+    until(cx, "probe.thr-1", "/thread/title", json!("The copy reads"));
+    view.update_in(cx, |this, window, cx| {
+        let link = "import { thread } from 'egregore';\n\
+                    import { setShared } from 'herdr';\n\
+                    export function handleLink() { thread('thr-2'); setShared('link', { done: true }); return true; }";
+        std::fs::write(this.folders["daemon-probe"].dir.join("link.js"), link).unwrap();
+        let click = crate::links::Click { handlers: vec![("daemon-probe".into(), json!("thr-2"))], native: None };
+        this.handle_link("main", "t1", &click, window, cx);
+    });
+    until(cx, "link", "/done", json!(true));
+
+    // A read that began before the handler ended may still ask for its thread.
+    after_reads(cx, &daemon, 2);
+    daemon.answers().asked.clear();
+    after_reads(cx, &daemon, 2);
+
+    let asked = daemon.answers().asked.clone();
+    assert!(asked.contains(&"get_thread thr-1".to_owned()), "{asked:?}");
+    assert!(!asked.contains(&"get_thread thr-2".to_owned()), "{asked:?}");
+}
+
 /// Listens on a socket of the daemon and answers nothing. The receiver hears when the first client closes.
 fn silent_listener(service: &str) -> std::sync::mpsc::Receiver<()> {
     let path = egregore_contracts::xdg::runtime_socket_path(service).unwrap();

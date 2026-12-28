@@ -1069,6 +1069,15 @@ pub(crate) fn forget_reads(copy: u64) {
     }
 }
 
+/// Forgets what a copy read when dropped, for a copy that lives as long as one call.
+struct ForgetReads(u64);
+
+impl Drop for ForgetReads {
+    fn drop(&mut self) {
+        forget_reads(self.0);
+    }
+}
+
 /// The host function of `daemon()` or `inbox()`, which take no argument.
 fn daemon_reader(
     reads: Rc<RefCell<LiveReads>>,
@@ -1986,10 +1995,12 @@ pub fn handle_link(
         pin::pin,
         task::Poll,
     };
-    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, machine);
+    let (copy, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, machine);
+    let reads = ForgetReads(copy);
     let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
+        let _reads = reads;
         let mut call = pin!(call);
         let mut timeout = pin!(timeout);
         poll_fn(|cx| {
