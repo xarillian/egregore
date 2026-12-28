@@ -128,22 +128,6 @@
           "label": "Letter"
         }
       ]
-    },
-    "helpers": {
-      "kind": "choice",
-      "label": "Helpers",
-      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
-      "default": "show",
-      "choices": [
-        {
-          "value": "show",
-          "label": "Show"
-        },
-        {
-          "value": "folded",
-          "label": "Folded"
-        }
-      ]
     }
   },
   "preview": "mods/sheet-tabs/preview.svg",
@@ -162,9 +146,9 @@
       "id": "sidebar",
       "type": "column",
       "size": {
-        "px": 268
+        "px": 252
       },
-      "min": 44,
+      "min": 54,
       "max": 480,
       "resizable": false,
       "children": [
@@ -172,66 +156,40 @@
           "id": "sidebar-top",
           "type": "block",
           "size": {
-            "px": 46
+            "px": 52
           },
           "window_drag": true,
           "content": {
             "mod": "sheet-side",
             "props": {
-              "part": "top"
+              "part": "top",
+              "look": "pages"
             }
           }
         },
         {
           "id": "sidebar-lists",
-          "type": "column",
-          "divider": {
-            "width": 1,
-            "color": "border",
-            "hover": "accent",
-            "active": "accent"
-          },
-          "children": [
-            {
-              "id": "spaces",
-              "type": "block",
-              "size": {
-                "weight": 1
-              },
-              "min": 90,
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "spaces"
-                }
-              }
-            },
-            {
-              "id": "agents",
-              "type": "block",
-              "size": {
-                "weight": 1
-              },
-              "min": 90,
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "agents"
-                }
-              }
+          "type": "block",
+          "content": {
+            "mod": "sheet-side",
+            "props": {
+              "part": "lists",
+              "look": "pages",
+              "focusable": true
             }
-          ]
+          }
         },
         {
           "id": "sidebar-footer",
           "type": "block",
           "size": {
-            "px": 32
+            "px": 45
           },
           "content": {
             "mod": "sheet-side",
             "props": {
-              "part": "foot"
+              "part": "foot",
+              "look": "pages"
             }
           }
         }
@@ -246,11 +204,14 @@
           "id": "tabs",
           "type": "block",
           "size": {
-            "px": 46
+            "px": 42
           },
           "window_drag": true,
           "content": {
-            "mod": "sheet-tabs"
+            "mod": "sheet-tabs",
+            "props": {
+              "look": "pages"
+            }
           }
         },
         {
@@ -258,15 +219,6 @@
           "type": "row",
           "resizable": false,
           "children": [
-            {
-              "id": "sheet-left-margin",
-              "type": "row",
-              "size": {
-                "px": 8
-              },
-              "hidden": true,
-              "children": []
-            },
             {
               "id": "sheet",
               "type": "row",
@@ -298,7 +250,22 @@
                         },
                         "program_background": true,
                         "height": 32
-                      }
+                      },
+                      "labelled_headers": [
+                        {
+                          "label": "egregore.role=aeon",
+                          "wider_than": 860,
+                          "header": {
+                            "content": {
+                              "mod": "sheet-pane",
+                              "props": {
+                                "part": "banner"
+                              }
+                            },
+                            "height": 118
+                          }
+                        }
+                      ]
                     }
                   }
                 },
@@ -350,24 +317,8 @@
                 "width": 1,
                 "color": "border"
               }
-            },
-            {
-              "id": "sheet-right-margin",
-              "type": "row",
-              "size": {
-                "px": 8
-              },
-              "children": []
             }
           ]
-        },
-        {
-          "id": "work-bottom",
-          "type": "row",
-          "size": {
-            "px": 8
-          },
-          "children": []
         }
       ]
     }

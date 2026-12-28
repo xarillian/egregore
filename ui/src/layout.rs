@@ -290,12 +290,60 @@ impl Header {
     }
 }
 
+/// A terminal label written `key=value`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TerminalLabel {
+    key: String,
+    value: String,
+}
+
+impl TryFrom<String> for TerminalLabel {
+    type Error = String;
+
+    fn try_from(label: String) -> Result<Self, Self::Error> {
+        match label.split_once('=') {
+            Some((key, value)) if !key.is_empty() => Ok(Self { key: key.to_owned(), value: value.to_owned() }),
+            _ => Err(format!("a terminal label is key=value, not {label:?}")),
+        }
+    }
+}
+
+impl From<TerminalLabel> for String {
+    fn from(label: TerminalLabel) -> Self {
+        format!("{}={}", label.key, label.value)
+    }
+}
+
+/// A header for the panes whose terminal carries `label`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LabelledHeader {
+    pub label: TerminalLabel,
+    /// Shows the header only in a window wider than this, in logical px.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wider_than: Option<f32>,
+    pub header: Header,
+}
+
+impl LabelledHeader {
+    fn fits(&self, window_width: f32) -> bool {
+        self.wider_than.is_none_or(|limit| window_width > limit)
+    }
+
+    fn matches(&self, labels: &Value, window_width: f32) -> bool {
+        labels[&self.label.key].as_str() == Some(self.label.value.as_str()) && self.fits(window_width)
+    }
+}
+
 /// How a layout wraps each pane of the tab it shows: a look, and a
 /// header mod per pane (told its `pane` and `terminal` in props).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaneFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<Header>,
+    /// Headers that replace `header` on the panes of labelled terminals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labelled_headers: Vec<LabelledHeader>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
     /// `sm`, `md` or `lg`.
@@ -324,6 +372,23 @@ pub struct PaneFrame {
     /// Frame a tab's only pane too (default: only when it's split).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lone: bool,
+}
+
+impl PaneFrame {
+    /// Returns the header of a pane whose terminal carries `labels`: the first
+    /// labelled header that matches in a window this wide, else `header`.
+    pub fn header_for(&self, labels: &Value, window_width: f32) -> Option<&Header> {
+        self.labelled_headers
+            .iter()
+            .find(|labelled| labelled.matches(labels, window_width))
+            .map(|labelled| &labelled.header)
+            .or(self.header.as_ref())
+    }
+
+    /// Returns whether a change of the window's width can change a pane's header.
+    pub fn crosses_header_limit(&self, old_width: f32, new_width: f32) -> bool {
+        self.labelled_headers.iter().any(|labelled| labelled.fits(old_width) != labelled.fits(new_width))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

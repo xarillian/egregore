@@ -187,6 +187,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "focused": true
             }]),
         ),
+        ("pages", json!([{ "mod": "inbox", "name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": 1 }])),
         (
             "panes",
             json!([{
@@ -300,9 +301,17 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         });
     }
 
-    for name in
-        ["playSound", "run", "setAgentOrder", "setWindowTitle", "setBadge", "openOverlay", "closeOverlay", "notify"]
-    {
+    for name in [
+        "playSound",
+        "run",
+        "setAgentOrder",
+        "setPageCount",
+        "setWindowTitle",
+        "setBadge",
+        "openOverlay",
+        "closeOverlay",
+        "notify",
+    ] {
         let state = state.clone();
         let key = name.to_owned();
         module = module.function(name, move |_| {
