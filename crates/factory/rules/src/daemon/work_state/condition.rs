@@ -146,6 +146,7 @@ pub enum Condition {
     AwaitsReapproval,
     MergeByHand,
     MergeBlocked,
+    ConflictWithoutWorktree,
     CiInconclusive {
         conclusion: String,
     },
@@ -194,6 +195,7 @@ impl Condition {
             | Self::AwaitsReapproval
             | Self::MergeByHand
             | Self::MergeBlocked
+            | Self::ConflictWithoutWorktree
             | Self::CiInconclusive { .. } => WaitsOn::Operator,
             Self::Question { with, .. } | Self::AgentErrored { with, .. } | Self::NoAgent { with } => (*with).into(),
             Self::WritingSpec
@@ -257,6 +259,7 @@ impl Condition {
             | Self::AwaitsReapproval
             | Self::MergeByHand
             | Self::MergeBlocked
+            | Self::ConflictWithoutWorktree
             | Self::CiInconclusive { .. }
             | Self::ResolvingConflict
             | Self::StackedOn { .. } => None,
@@ -297,6 +300,7 @@ impl Condition {
             Self::AwaitsReapproval => "awaits_reapproval",
             Self::MergeByHand => "merge_by_hand",
             Self::MergeBlocked => "merge_blocked",
+            Self::ConflictWithoutWorktree => "conflict_without_worktree",
             Self::CiInconclusive { .. } => "ci_inconclusive",
             Self::ResolvingConflict => "resolving_conflict",
             Self::StackedOn { .. } => "stacked_on",
@@ -339,6 +343,7 @@ impl Condition {
             | Self::AwaitsReapproval
             | Self::MergeByHand
             | Self::MergeBlocked
+            | Self::ConflictWithoutWorktree
             | Self::CiInconclusive { .. }
             | Self::ResolvingConflict
             | Self::StackedOn { .. } => self.waits_on() != WaitsOn::Agent,
@@ -392,6 +397,9 @@ impl fmt::Display for Condition {
             Self::AwaitsReapproval => f.write_str("its updated head needs a fresh approval"),
             Self::MergeByHand => f.write_str("auto_merge is off, so it merges by hand"),
             Self::MergeBlocked => f.write_str("the forge blocks the merge"),
+            Self::ConflictWithoutWorktree => {
+                f.write_str("its branch has no managed worktree, so no agent takes its conflict")
+            }
             Self::CiInconclusive { conclusion } => write!(f, "CI ended in {conclusion}"),
             Self::ResolvingConflict => f.write_str("resolving its conflict"),
             Self::StackedOn { base } => write!(f, "it is stacked on {base}"),

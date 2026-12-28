@@ -341,9 +341,9 @@ impl<'p, 'w> Pass<'p, 'w> {
                 |hold| hold,
                 |due| held(due.fingerprint, &pr.head_ref).unwrap_or(Condition::ResolvingConflict),
             )),
-            // No agent takes a conflict on a branch without a managed worktree, so someone has to clear it by hand.
+            // No reconciler takes a conflict on a branch without a managed worktree.
             None if conflicts_with_default_branch(pr, &project.default_branch) => {
-                conditions.push(Condition::MergeBlocked);
+                conditions.push(Condition::ConflictWithoutWorktree);
             }
             None => {}
         }

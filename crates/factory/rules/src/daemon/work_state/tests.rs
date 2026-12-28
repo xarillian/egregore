@@ -697,7 +697,7 @@ fn a_conflict_on_a_branch_without_a_managed_worktree_waits_on_the_operator() {
     let mut scene = Scene::with_pull_request(|pr| pr.mergeable = Mergeability::Conflicting);
     scene.project.worktrees = Observed::Fresh(Vec::new());
 
-    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::MergeBlocked]));
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::ConflictWithoutWorktree]));
 }
 
 #[test]
