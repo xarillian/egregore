@@ -44,13 +44,14 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     );
 
     let checkout = TempRepo::new("create-pr").expect("checkout without lints");
+    let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
     let git = LocalGit::default();
     let lints = lint_deps_without_model(&git);
 
     let bad = create_pr(
         &forge,
         &checkout.path,
-        &ProjectConfig::load_or_default(&checkout.path).expect("manifest"),
+        &config,
         &PullRequestDraft {
             title: "Bad PR".into(),
             body: "No issue link and an em dash \u{2014} oops".into(),
@@ -64,7 +65,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     assert!(github_server.requests().is_empty());
 
     let fingerprint = Fingerprint::parse("fxbg-3f9a2c").expect("fingerprint");
-    let ok = create_pr(&forge, &checkout.path, &ProjectConfig::load_or_default(&checkout.path).expect("manifest"), &PullRequestDraft {
+    let ok = create_pr(&forge, &checkout.path, &config, &PullRequestDraft {
             title: "Good PR".into(),
             body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),
@@ -94,11 +95,12 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
         "tok",
     );
     let checkout = linted_repo_with_change("create-pr-lint").expect("linted checkout");
+    let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
     let model = FixedModel::answering("comments", "restates", 0.9, "clean");
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
 
-    let opened = create_pr(&forge, &checkout.path, &ProjectConfig::load_or_default(&checkout.path).expect("manifest"), &PullRequestDraft {
+    let opened = create_pr(&forge, &checkout.path, &config, &PullRequestDraft {
             title: "Good PR".into(),
             body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),

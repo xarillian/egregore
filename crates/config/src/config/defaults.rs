@@ -104,6 +104,16 @@ impl ManifestDefaults {
             .collect()
     }
 
+    /// Returns whether `manifest` inherits `key` of `table` once it leaves that key out.
+    pub(crate) fn supplies(&self, table: &str, key: &str, manifest: &toml::Table) -> bool {
+        let Some(defaults) = self.0.get(table).and_then(toml::Value::as_table) else {
+            return false;
+        };
+        let mut own = manifest.get(table).and_then(toml::Value::as_table).map_or_else(toml::Table::new, Clone::clone);
+        own.remove(key);
+        defaults.contains_key(key) && !selects_otherwise(table, &own, defaults)
+    }
+
     /// Returns `manifest` with each inherited key added to it.
     pub(super) fn under(&self, mut manifest: toml::Table) -> toml::Table {
         for (name, inherited) in self.inherited_by(&manifest) {

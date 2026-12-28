@@ -106,7 +106,8 @@ pub fn run_doctor(
 ) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
     let config = ProjectConfig::load_layered(repo_path, defaults);
-    match (&config, ProjectConfig::load_from_repo(repo_path)) {
+    let in_repository = ProjectConfig::load_from_repo(repo_path);
+    match (&config, &in_repository) {
         (Ok(cfg), Ok(in_repository)) => {
             findings.push(DoctorFinding::pass(
                 "manifest",
@@ -122,8 +123,7 @@ pub fn run_doctor(
             findings.extend(check_tracker_maintainer(&cfg.tracker));
             findings.extend(check_agent_environments(repo_path, machine_agents, &cfg.agents));
         }
-        (Err(err), _) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
-        (Ok(_), Err(err)) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
+        (Err(err), _) | (_, Err(err)) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
 
     let forge_kind = config.as_ref().ok().map(|cfg| cfg.forge.kind);

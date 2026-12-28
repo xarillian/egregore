@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::error::Result;
 use egregore_factory_rules::hooks::{HookVerdict, validate_pr_body};
 
 use crate::lint::{LintDeps, advise_on_lints};
@@ -13,10 +12,7 @@ use crate::lint::{LintDeps, advise_on_lints};
 /// from. Only the body can refuse, and the lints come back as an advisory notice.
 ///
 /// `config` is the config in force for the checkout at `repo_path`.
-///
-/// # Errors
-///
-/// Returns an error when the lints' changes cannot be read.
+#[must_use]
 pub fn run_preflight(
     repo_path: &Path,
     config: &ProjectConfig,
@@ -24,11 +20,11 @@ pub fn run_preflight(
     head_ref: &str,
     base_branch: Option<&str>,
     lints: &LintDeps<'_>,
-) -> Result<HookVerdict> {
+) -> HookVerdict {
     let body_verdict = validate_pr_body(body, head_ref, &config.tracker);
     if body_verdict != HookVerdict::Allow {
-        return Ok(body_verdict);
+        return body_verdict;
     }
     let base = format!("origin/{}", base_branch.unwrap_or(&config.default_branch));
-    Ok(advise_on_lints(lints, config, repo_path, &base))
+    advise_on_lints(lints, config, repo_path, &base)
 }

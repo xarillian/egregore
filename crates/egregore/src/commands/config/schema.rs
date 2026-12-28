@@ -10,10 +10,10 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::migration::ConfigFile;
-use egregore_factory_rules::schema::{Field, KeyDoc, explain, fields, names, pretty};
+use egregore_factory_rules::schema::{Field, KeyDoc, explain, fields, layered_fields, names, pretty};
 
-use super::migrate::checkout_manifest;
-use super::show::{manifest_fields, read, source};
+use super::migrate::named_or_checkout_manifest;
+use super::show::{read, source};
 use crate::wiring::daemon_config_path;
 
 #[derive(Args)]
@@ -75,9 +75,7 @@ pub(super) fn handle_explain(args: &ExplainArgs) -> Result<ExitCode> {
             writeln!(stdout)?;
         }
         describe(&mut stdout, *file, doc)?;
-        let under = [format!("{}.", doc.key), format!("{}[].", doc.key)];
-        let holds_keys = found.iter().any(|(other, key)| other == file && under.iter().any(|p| key.key.starts_with(p)));
-        if !holds_keys {
+        if doc.is_leaf(found.iter().filter(|(other, _)| other == file).map(|(_, key)| key)) {
             values.print(&mut stdout, *file, &doc.key, &args.key)?;
         }
     }
@@ -137,11 +135,7 @@ impl InForce {
 
 /// Reads the manifest `args` names, or the current checkout's, over the `[defaults]` of the machine config `machine`.
 fn manifest_values(args: &ExplainArgs, machine: Option<&str>) -> Result<FileValues> {
-    let path = match &args.manifest {
-        Some(path) => Some(path.clone()),
-        None => checkout_manifest()?,
-    };
-    let Some(path) = path else {
+    let Some(path) = named_or_checkout_manifest(args.manifest.as_deref())? else {
         return Ok(Err("the current directory is in no checkout with a project manifest".to_owned()));
     };
     let Some(text) = read(&path)? else {
@@ -150,7 +144,10 @@ fn manifest_values(args: &ExplainArgs, machine: Option<&str>) -> Result<FileValu
     if let Err(err) = ProjectConfig::parse(&text) {
         return Ok(Err(format!("the project manifest does not load: {err}")));
     }
-    Ok(Ok((path, manifest_fields(&text, machine)?)))
+    Ok(match layered_fields(&text, machine) {
+        Ok(fields) => Ok((path, fields)),
+        Err(err) => Err(format!("the machine config does not load: {err}")),
+    })
 }
 
 fn describe(out: &mut impl Write, file: ConfigFile, doc: &KeyDoc) -> Result<()> {

@@ -356,7 +356,7 @@ impl ProjectConfig {
     ///
     /// Returns [`Error::Config`] if an existing manifest cannot be read or fails validation.
     pub fn load_or_default(repo_path: &Path) -> Result<Self> {
-        if Self::manifest_path(repo_path).is_file() { Self::load_from_repo(repo_path) } else { Self::parse("") }
+        Self::load_layered_or_default(repo_path, &ManifestDefaults::default())
     }
 
     /// Parses and validates TOML contents of `.agents/egregore.toml`.
