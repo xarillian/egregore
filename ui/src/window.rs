@@ -1624,8 +1624,8 @@ impl AppWindow {
 
     /// Draws the page counts, so their copies run like any shown one.
     fn render_counts(&self, cx: &mut Context<Self>) -> Div {
-        let slots: Vec<String> = self.count_copies().map(|(slot, _)| slot).collect();
-        div().absolute().size_0().overflow_hidden().children(slots.iter().map(|slot| self.render_slot(slot, cx)))
+        let copies = self.count_copies().map(|(slot, _)| self.render_slot(&slot, cx));
+        div().absolute().size_0().overflow_hidden().children(copies)
     }
 
     /// Mod slots whose copy may stay alive: every one in the layout (hidden
