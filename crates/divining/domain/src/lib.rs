@@ -14,6 +14,7 @@ pub mod reaction;
 pub mod spec;
 pub mod tags;
 pub mod weights;
+pub mod wire;
 
 pub use attachment::{
     Attachment, AttachmentKind, AttachmentPayload, AttachmentVerdict, FileChange, MAX_REQUESTED_FILE_BYTES,

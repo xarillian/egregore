@@ -4,9 +4,9 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
+use egregore_client::{rpc_list_proposals, rpc_resolve_proposal};
 use egregore_contracts::error::Result;
 use egregore_divining_domain::{ProposalDecision, ProposalStatus, WeightProposal};
-use egregore_divining_server::{rpc_list_proposals, rpc_resolve_proposal};
 use egregore_divining_store::DiviningStore;
 use serde::Serialize;
 
