@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use egregore_contracts::{Error, PromptSection, Result};
+use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Error, PromptSection, Result};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -519,8 +519,8 @@ pub struct ArchonSpec {
     pub network: NetworkPolicy,
     pub slot_mode: SlotMode,
     pub idle_ttl_secs: u64,
-    pub handoff_warn_tokens: u64,
-    pub handoff_max_tokens: u64,
+    /// Context tokens at which the agent hands off to a new session.
+    pub context_limit: u64,
     pub grants: SwarmGrants,
     pub schedule: Option<ScheduleSpec>,
     pub wake: WakePolicy,
@@ -538,8 +538,7 @@ impl ArchonSpec {
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::Slotless,
             idle_ttl_secs: 0,
-            handoff_warn_tokens: 250_000,
-            handoff_max_tokens: 300_000,
+            context_limit: DEFAULT_CONTEXT_LIMIT,
             grants: SwarmGrants::aeon(),
             schedule: if watch_minutes > 0 {
                 Some(ScheduleSpec { every_minutes: Some(watch_minutes), daily_hours: Vec::new() })
@@ -555,15 +554,9 @@ impl ArchonSpec {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] on invalid names, token thresholds, schedules, wake windows, or budgets.
+    /// Returns [`Error::Validation`] on invalid names, schedules, wake windows, or budgets.
     pub fn validate(&self) -> Result<()> {
         validate_archon_name(&self.name)?;
-        if self.handoff_warn_tokens >= self.handoff_max_tokens {
-            return Err(Error::Validation(format!(
-                "agent `{}` `handoff_warn_tokens` ({}) must be strictly less than `handoff_max_tokens` ({})",
-                self.name, self.handoff_warn_tokens, self.handoff_max_tokens
-            )));
-        }
         if let Some(schedule) = &self.schedule {
             schedule.validate()?;
         }
@@ -743,17 +736,12 @@ mod tests {
     }
 
     #[test]
-    fn spec_validation_enforces_token_schedule_wake_and_budget_invariants() {
+    fn spec_validation_enforces_schedule_wake_and_budget_invariants() {
         // Setup
         let base = ArchonSpec::builtin_aeon(15);
 
         // Execute / Assert
         assert!(base.validate().is_ok());
-
-        let mut bad_tokens = base.clone();
-        bad_tokens.handoff_warn_tokens = 300_000;
-        bad_tokens.handoff_max_tokens = 300_000;
-        assert!(bad_tokens.validate().is_err());
 
         let mut bad_wake = base.clone();
         bad_wake.wake = WakePolicy { settle_secs: 900, max_wait_secs: 600, ..WakePolicy::default() };

@@ -99,6 +99,10 @@ pub enum TurnOutcome {
 pub enum WorkerEvent {
     /// Harness initialized or resumed a concrete session identifier.
     SessionStarted { session_id: String },
+    /// Harness named the model that the session runs.
+    ModelStarted { model: String },
+    /// Harness reported the context window of `model`, which may also be one that only a subagent runs.
+    ContextWindow { model: String, tokens: u64 },
     /// Harness began processing a user turn.
     TurnStarted,
     /// Incremental or full assistant text emitted during the turn.

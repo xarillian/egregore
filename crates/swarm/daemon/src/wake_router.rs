@@ -7,7 +7,7 @@ use egregore_config::DaemonConfig;
 use egregore_config::persistent::{
     ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SandboxProfileConfig, SwarmCapabilityConfig,
 };
-use egregore_contracts::{Result, SwarmRuntimeState};
+use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
     AgentBudget, AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome,
@@ -59,8 +59,7 @@ pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
         network,
         slot_mode,
         idle_ttl_secs: cfg.idle_ttl_secs,
-        handoff_warn_tokens: cfg.handoff_warn_tokens,
-        handoff_max_tokens: cfg.handoff_max_tokens,
+        context_limit: cfg.context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT),
         grants: grants_from_config(&cfg.swarm_grants),
         schedule,
         wake: WakePolicy {
@@ -449,10 +448,7 @@ impl WakeRouter {
         let ephemeral_hibernated = spec.sandbox == SandboxProfile::ReadOnly && agent.state != ArchonState::WarmIdle;
         let harness_changed =
             chosen_harness.is_some_and(|h| agent.session_harness.as_deref().is_some_and(|prev| prev != h));
-        let starting_fresh = agent.active_session_id.is_none()
-            || agent.last_context_tokens >= spec.handoff_max_tokens
-            || ephemeral_hibernated
-            || harness_changed;
+        let starting_fresh = agent.active_session_id.is_none() || ephemeral_hibernated || harness_changed;
         let handoff_note = if starting_fresh { agent.handoff_note.as_deref() } else { None };
         let envelope = WakeEnvelope {
             agent_name: &spec.name,
@@ -464,8 +460,7 @@ impl WakeRouter {
             briefings: &briefings,
             handoff_note,
             last_context_tokens: if starting_fresh { 0 } else { agent.last_context_tokens },
-            handoff_warn_tokens: spec.handoff_warn_tokens,
-            handoff_max_tokens: spec.handoff_max_tokens,
+            context_limit: spec.context_limit,
         }
         .render();
 
@@ -1222,7 +1217,7 @@ nighttime_slots = 1
     }
 
     #[test]
-    fn mailbox_retention_handoff_rotation_and_rate_limit_reset_boundaries_hold() {
+    fn mailbox_retention_session_resume_at_the_limit_and_rate_limit_reset_boundaries_hold() {
         // Setup
         let cfg = herald_config();
         let store = SwarmStore::open_in_memory().expect("store");
@@ -1274,7 +1269,7 @@ nighttime_slots = 1
                 .expect("stale"),
         );
 
-        // Give herald an existing session whose context already reached `handoff_max_tokens`, plus a handoff note.
+        // Give herald an existing session whose context already reached its limit, plus an older handoff note.
         store
             .update_session(
                 "herald",
@@ -1293,7 +1288,7 @@ nighttime_slots = 1
                 "herald",
                 &egregore_swarm_store::TurnCompletionUpdate {
                     state: ArchonState::WarmIdle,
-                    last_context_tokens: spec.handoff_max_tokens,
+                    last_context_tokens: spec.context_limit,
                     idle_until: Some(now + 600),
                     turn_ended_at: two_days_ago,
                 },
@@ -1345,8 +1340,13 @@ nighttime_slots = 1
         assert_eq!(prepared.plan.waking_items.len(), 1, "two-day item stays pending while 15-day item expires");
         assert!(prepared.envelope.contains("Recent item"));
         assert!(!prepared.envelope.contains("Stale item"));
-        assert_eq!(prepared.resumed_session_id, None, "reaching handoff_max_tokens forces a fresh session");
-        assert!(prepared.envelope.contains("Carry CODENAME-77 across rotation."));
+        assert_eq!(
+            prepared.resumed_session_id.as_deref(),
+            Some("sess-old"),
+            "a session over the limit without a new note is resumed"
+        );
+        assert!(prepared.envelope.contains("egregore asks for a handoff note after this turn"));
+        assert!(!prepared.envelope.contains("Carry CODENAME-77"), "an older note is not repeated on resume");
         assert!(
             state.is_model_in_cooldown("pi", "qwen", now + 900).expect("cooling until default_end"),
             "reset timestamp equal to now must fall back to default_cooldown_end"

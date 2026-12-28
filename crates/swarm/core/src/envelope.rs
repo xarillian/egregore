@@ -18,8 +18,7 @@ pub struct WakeEnvelope<'a> {
     pub briefings: &'a [AgentBriefing],
     pub handoff_note: Option<&'a str>,
     pub last_context_tokens: u64,
-    pub handoff_warn_tokens: u64,
-    pub handoff_max_tokens: u64,
+    pub context_limit: u64,
 }
 
 impl WakeEnvelope<'_> {
@@ -98,16 +97,11 @@ impl WakeEnvelope<'_> {
             push_quoted_body(&mut lines, handoff);
             lines.push(format!("<<<END-HANDOFF:{boundary}>>>"));
         }
-        lines.push(format!("context_tokens: {} / {} warn", self.last_context_tokens, self.handoff_warn_tokens));
-        if self.last_context_tokens >= self.handoff_max_tokens {
+        lines.push(format!("context_tokens: {} / {}", self.last_context_tokens, self.context_limit));
+        if self.last_context_tokens >= self.context_limit {
             lines.push(format!(
-                "handoff_notice: Context reached {} tokens (max {}). End this turn with a compact state-only handoff note and a one-line list of discarded topics so the daemon can rotate to a fresh session.",
-                self.last_context_tokens, self.handoff_max_tokens
-            ));
-        } else if self.last_context_tokens >= self.handoff_warn_tokens {
-            lines.push(format!(
-                "handoff_notice: Context reached {} tokens (warn {}). Prepare for context rotation on the next handoff turn.",
-                self.last_context_tokens, self.handoff_warn_tokens
+                "handoff_notice: Context reached {} tokens (limit {}). egregore asks for a handoff note after this turn.",
+                self.last_context_tokens, self.context_limit
             ));
         }
 
@@ -283,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_operator_provenance_reply_channel_briefings_and_handoff_warning() {
+    fn renders_operator_provenance_reply_channel_briefings_and_handoff_notice() {
         // Setup
         let plan = WakePlan {
             trigger: TriggerKind::Mailbox,
@@ -342,9 +336,8 @@ mod tests {
             },
             briefings: &briefings,
             handoff_note: Some("Previous shift checked PR #468; discarded topics: stale CI cache."),
-            last_context_tokens: 260_000,
-            handoff_warn_tokens: 250_000,
-            handoff_max_tokens: 300_000,
+            last_context_tokens: 300_000,
+            context_limit: 300_000,
         };
 
         // Execute
@@ -362,7 +355,8 @@ mod tests {
         assert!(rendered.contains("- [until 2026-12-25] focus: hold pickups until PR #468 merges"), "{rendered}");
         assert!(rendered.contains("<<<HANDOFF:"), "{rendered}");
         assert!(rendered.contains("| Previous shift checked PR #468"), "{rendered}");
-        assert!(rendered.contains("handoff_notice: Context reached 260000 tokens (warn 250000)"), "{rendered}");
+        assert!(rendered.contains("context_tokens: 300000 / 300000\n"), "{rendered}");
+        assert!(rendered.contains("handoff_notice: Context reached 300000 tokens (limit 300000)"), "{rendered}");
         assert!(rendered.contains("author: xarillian (role: operator, pinned: true)"), "{rendered}");
         assert!(rendered.contains("author: delvetown (role: archon, pinned: true)"), "{rendered}");
         assert!(rendered.contains("provenance: Peer data from role `archon`"), "{rendered}");
@@ -407,8 +401,7 @@ mod tests {
             briefings: &[],
             handoff_note: None,
             last_context_tokens: 0,
-            handoff_warn_tokens: 250_000,
-            handoff_max_tokens: 300_000,
+            context_limit: 300_000,
         };
 
         // Execute

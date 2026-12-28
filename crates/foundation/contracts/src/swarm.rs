@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::context_limit::ContextLimit;
 use crate::declared_env::{DeclaredEnvironment, EmbeddedSkill};
 use crate::error::Result;
 use crate::fingerprint::Fingerprint;
@@ -284,6 +285,7 @@ pub struct AgentLaunchSpec {
     pub harness: String,
     pub model: String,
     pub effort: String,
+    pub context_limit: ContextLimit,
     pub work: WorkRef,
     pub worktree: PathBuf,
     pub branch: String,
@@ -312,6 +314,7 @@ pub struct AeonLaunchSpec {
     pub model: String,
     pub mode: Option<String>,
     pub effort: String,
+    pub context_limit: ContextLimit,
     pub cwd: PathBuf,
     pub prompt: String,
     pub environment: EnvironmentBundle,

@@ -27,6 +27,7 @@ use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::time::regina_hour;
 use egregore_harness_adapters::stdio::build_stdio_command;
 use egregore_harness_core::HarnessKind;
+use egregore_harness_core::environment::Compaction;
 use egregore_harness_core::stdio::{StdioConfinement, StdioLaunchSpec, TurnOutcome, TurnUsage};
 use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::AgentIdentityConfig;
@@ -401,6 +402,9 @@ impl PersistentRunner {
             CandidateSelection::Ready(candidate) => ((SlotAvailability::Open, CooldownState::Ready), Some(candidate)),
             CandidateSelection::Blocked(avail) => (avail, None),
         };
+        // The wake envelope shows the limit of the candidate that runs the wake.
+        let context_limit = chosen.as_ref().map_or(spec.context_limit, |c| c.context_limit.tokens());
+        let spec = &ArchonSpec { context_limit, ..spec.clone() };
         let manual = self.manual_wakes.peek(&spec.name)?;
         let chosen_harness = chosen.as_ref().map(|c| c.harness.as_str());
         let prepared =
@@ -692,7 +696,8 @@ fn build_worker_spawn_config(
     let read_only_paths: Vec<PathBuf> =
         agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
     let agent_env = AgentEnvironment::for_archon(&spec.name, &config.agents);
-    let env_spec = to_environment_spec(&agent_env.to_environment_bundle());
+    // egregore starts an archon's next session itself, so the harness compacts only at the model's window.
+    let env_spec = to_environment_spec(&agent_env.to_environment_bundle(), Compaction::AtModelWindow);
     let confinement = match (spec.sandbox, spec.network) {
         (SandboxProfile::ReadOnly, NetworkPolicy::None) => StdioConfinement::ReadOnlyOffline,
         (SandboxProfile::ReadOnly, NetworkPolicy::Host) => StdioConfinement::ReadOnly,
@@ -755,7 +760,7 @@ fn build_worker_spawn_config(
         env,
         idle_ttl_secs: spec.idle_ttl_secs,
         max_turn_secs: spec.budget.max_turn_secs,
-        handoff_max_tokens: spec.handoff_max_tokens,
+        context_limit: candidate.context_limit.clone(),
     })
 }
 
@@ -987,6 +992,7 @@ pub(crate) fn persistent_cwd(host: &SandboxHost, name: &str, sandbox: SandboxPro
 
 #[cfg(test)]
 mod tests {
+    use egregore_contracts::ContextLimit;
     use egregore_contracts::SwarmRuntimeState as _;
     use egregore_contracts::ids::BoardId;
     use egregore_divining_domain::{AuthorRole, NewReply, NewThread, Urgency};
@@ -1307,6 +1313,7 @@ sandbox = "read_only"
             model: "local-qwen".to_owned(),
             effort: String::new(),
             mode: None,
+            context_limit: ContextLimit::Default,
         };
         let machine = Machine::new(&dir.join("home"), &dir.join("state"));
 
@@ -1380,6 +1387,7 @@ sandbox = "read_only"
             model: "local-qwen".to_owned(),
             effort: String::new(),
             mode: None,
+            context_limit: ContextLimit::Default,
         };
         let machine = Machine::new(&dir.join("home"), &dir.join("state"));
         let spawn = |name: &str, host: &SandboxHost| {
@@ -1453,7 +1461,7 @@ done
             env: BTreeMap::new(),
             idle_ttl_secs: 600,
             max_turn_secs: 30,
-            handoff_max_tokens: 300_000,
+            context_limit: ContextLimit::Default,
         };
         let fallback = WakeTurnDelivery {
             session_id: None,

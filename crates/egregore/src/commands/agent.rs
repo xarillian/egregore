@@ -21,6 +21,7 @@ use egregore_contracts::xdg::{
 use egregore_contracts::{Error, LogBlock, LogRecord, Result};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
+use egregore_harness_core::environment::Compaction;
 use egregore_swarm_core::{
     ArchonSummary, ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest,
     SandboxProfile,
@@ -876,6 +877,9 @@ fn build_attach_command(
         }
         other => return Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
     };
+    if agent_cfg.is_some() {
+        compact_at_model_window(&mut harness_argv);
+    }
 
     let board_socket = agent_socket_path(agent_name)?;
     let swarm_socket = agent_swarm_socket_path(agent_name)?;
@@ -913,6 +917,17 @@ fn build_attach_command(
     }
     argv.append(&mut harness_argv);
     Ok((argv, cwd, env))
+}
+
+/// Makes a resumed `claude` or `agy` compact only at the model's window, as a woken archon does, so that the user's own
+/// setting cannot compact the session before its handoff. The pi session loads no extension that compacts it.
+fn compact_at_model_window(harness_argv: &mut Vec<String>) {
+    let compaction = Compaction::AtModelWindow;
+    match harness_argv.first().map(String::as_str) {
+        Some("claude") => harness_argv.extend(["--autocompact".to_owned(), compaction.claude_autocompact()]),
+        Some("agy") => drop(harness_argv.splice(0..0, ["env".to_owned(), compaction.agy_override()])),
+        _ => {}
+    }
 }
 
 fn handle_tail(args: &AgentTailArgs) -> Result<ExitCode> {
@@ -1059,6 +1074,11 @@ mod tests {
         };
         let cfg = egregore_factory_rules::daemon::DaemonConfig::parse("[archons.herald]\nsandbox = \"workspace\"\n")
             .expect("cfg");
+        let [claude, agy] = ["claude", "antigravity"].map(|harness| {
+            let (argv, _, _) = build_attach_command("herald", harness, "sess-1", Some(&cfg.archons[0]), &host)
+                .expect("configured attach");
+            argv
+        });
         let empty_resume = build_attach_command("herald", "claude", "", None, &host);
         let bad_harness = build_attach_command("herald", "unknown", "sess-1", None, &host);
         let (pi_argv, pi_cwd, _) =
@@ -1075,6 +1095,8 @@ mod tests {
         assert!(matches_agent(&matching_text, "herald"));
         assert!(matches_agent(&matching_sentence, "herald"));
         assert!(!matches_agent(&non_matching, "herald"));
+        assert!(claude.windows(2).any(|w| w == ["--autocompact", "1000000"]), "{claude:?}");
+        assert!(agy.iter().any(|w| w == "AGY_CLI_AUTO_COMPACT_OVERRIDE=100%"), "{agy:?}");
         assert_eq!(scoped_argv[0], "/usr/bin/systemd-run");
         assert!(scoped_argv.join(" ").contains(" -- /usr/bin/bwrap "), "{scoped_argv:?}");
         assert!(!matches_agent(&block_record, "herald"));
