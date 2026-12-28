@@ -92,6 +92,8 @@ pub enum TurnOutcome {
     Error,
     /// Turn was halted or rejected by a provider usage or rate limit.
     RateLimited,
+    /// The machine config stopped the turn before the harness received its prompt, so the session is intact.
+    Refused,
 }
 
 /// Structured event decoded from one stdout NDJSON frame of a stdio worker.

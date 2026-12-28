@@ -372,7 +372,9 @@ fn decode_agy_result(doc: &Value) -> Vec<WorkerEvent> {
     };
     let error_text = match outcome {
         TurnOutcome::Success => None,
-        TurnOutcome::Error | TurnOutcome::RateLimited => Some(error.unwrap_or_else(|| status.to_owned())),
+        TurnOutcome::Error | TurnOutcome::RateLimited | TurnOutcome::Refused => {
+            Some(error.unwrap_or_else(|| status.to_owned()))
+        }
     };
     vec![WorkerEvent::TurnCompleted { session_id, final_text, usage, cost_microusd: 0, outcome, error_text }]
 }
