@@ -320,6 +320,27 @@ fn silent_daemon(cx: &mut gpui::TestAppContext) {
     assert_eq!(state, json!({ "running": false, "error": late, "polling": null }));
 }
 
+#[test]
+fn a_thread_read_that_gets_no_answer_fails_the_other_threads_without_asking_for_them() {
+    with_a_runtime_dir("hung_thread_read");
+}
+
+#[gpui::test]
+fn hung_thread_read(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("hung_thread_read") {
+        return;
+    }
+    let daemon = daemon_with(&[("thr-1", "First"), ("thr-2", "Second")]);
+    daemon.answers().thread_reads = crate::daemon::fake::ThreadReads::Hung;
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1", "thr-2"] })));
+
+    until(cx, "probe.thr-2", "/error", json!("The daemon did not answer within 5 seconds."));
+
+    let asked = daemon.answers().asked.clone();
+    assert!(!asked.contains(&"get_thread thr-2".to_owned()), "{asked:?}");
+}
+
 /// Listens on a socket of the daemon and answers nothing. The receiver hears when the first client closes.
 fn silent_listener(service: &str) -> std::sync::mpsc::Receiver<()> {
     let path = egregore_contracts::xdg::runtime_socket_path(service).unwrap();

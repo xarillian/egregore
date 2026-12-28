@@ -65,17 +65,15 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<String>>) {
     loop {
         let ids = wanted.borrow_and_update().clone();
         let feed = board.read(async |client| ranked_feed(&client).await).await;
-        // Without an answer to this read, the threads would each wait for one in vain.
-        let silent = match &feed {
-            Err(failure @ Failure::Unanswered(_)) => Some(failure.clone()),
-            Ok(_) | Err(Failure::Refused(_)) => None,
-        };
+        // After a read with no answer, the reads left in the round would each wait for one in vain.
+        let mut silent = unanswered(&feed);
         sent.publish(Key::Inbox, feed);
         for id in ids {
             let read = match &silent {
                 Some(failure) => Err(failure.clone()),
                 None => read_thread(&mut board, &id).await,
             };
+            silent = unanswered(&read);
             sent.publish(Key::Thread(id), read);
         }
         tokio::select! {
@@ -84,6 +82,14 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<String>>) {
             },
             () = tokio::time::sleep(READ_EVERY) => {}
         }
+    }
+}
+
+/// Returns why `read` got no answer from the daemon.
+fn unanswered(read: &std::result::Result<Value, Failure>) -> Option<Failure> {
+    match read {
+        Err(failure @ Failure::Unanswered(_)) => Some(failure.clone()),
+        Ok(_) | Err(Failure::Refused(_)) => None,
     }
 }
 
