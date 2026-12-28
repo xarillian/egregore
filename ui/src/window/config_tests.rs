@@ -85,6 +85,8 @@ fn config_command(cx: &mut gpui::TestAppContext) {
     }
     let layout = serde_json::json!({ "id": "main", "type": "block", "content": { "mod": "config-probe" } });
     let (view, cx) = open_window(cx, "config-probe", "export default () => null;", layout);
+    // The config watcher calls from its own thread.
+    cx.executor().allow_parking();
     let press = |cx: &mut gpui::VisualTestContext| {
         view.update_in(cx, |this, window, cx| {
             this.run("app.config", serde_json::json!({}), window, cx);
@@ -111,6 +113,8 @@ fn panel_tab(cx: &mut gpui::TestAppContext) {
     }
     let layout = json!({ "id": "main", "type": "block", "content": { "tab": "active" } });
     let (view, cx) = open_window(cx, "config-probe", "export default () => null;", layout);
+    // The config watcher calls from its own thread.
+    cx.executor().allow_parking();
     let shown = view.update_in(cx, |this, window, cx| {
         this.core = crate::hc::answering(|_, _| json!({ "address": "t1" }));
         this.documents.get_mut("").unwrap().available = true;

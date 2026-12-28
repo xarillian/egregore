@@ -6828,17 +6828,20 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
         return;
     }
     let mut old = std::mem::replace(root, Node::new("", Kind::Row { children: vec![] }));
-    let toast = old.toast.take();
-    let terminal_menu = old.terminal_menu.take();
-    let link_handlers = std::mem::take(&mut old.link_handlers);
-    let options = old.options.take();
-    let children = if first { vec![block, old] } else { vec![old, block] };
-    let mut wrapper = Node::container(wrapper_id, axis, children);
-    wrapper.options = options;
-    wrapper.toast = toast;
-    wrapper.terminal_menu = terminal_menu;
-    wrapper.link_handlers = link_handlers;
-    wrapper.divider = Some(Divider { width: 1.0, color: "border".into(), hover: None, active: None });
+    let mut wrapper = Node {
+        cloned_from: old.cloned_from.take(),
+        options: old.options.take(),
+        titlebar: old.titlebar.take(),
+        traffic_lights: old.traffic_lights.take(),
+        window_blur: std::mem::take(&mut old.window_blur),
+        preview: old.preview.take(),
+        terminal_menu: old.terminal_menu.take(),
+        link_handlers: std::mem::take(&mut old.link_handlers),
+        toast: old.toast.take(),
+        divider: Some(Divider { width: 1.0, color: "border".into(), hover: None, active: None }),
+        ..Node::container(wrapper_id, axis, vec![])
+    };
+    *wrapper.children_mut().unwrap() = if first { vec![block, old] } else { vec![old, block] };
     *root = wrapper;
 }
 
@@ -7220,6 +7223,9 @@ fn changed_asset_paths(home: &std::path::Path, changed: &[std::path::PathBuf]) -
     }
     paths.into_iter().collect()
 }
+
+#[cfg(test)]
+mod property_tests;
 
 #[cfg(test)]
 mod tests {

@@ -753,6 +753,9 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
 }
 
 #[cfg(test)]
+pub(crate) mod property_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

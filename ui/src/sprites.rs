@@ -637,4 +637,28 @@ mod tests {
         })
         .unwrap();
     }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn braille_dots_stay_in_the_cell_apart_from_each_other_at_every_size(
+            pattern in prop::char::range('\u{2801}', '\u{28FF}'),
+            width in 4i32..64,
+            height in 8i32..128,
+        ) {
+            // Execute
+            let dots = braille(pattern, width, height).unwrap();
+
+            // Assert
+            prop_assert_eq!(dots.len(), (u32::from(pattern) & 0xFF).count_ones() as usize);
+            for (i, [left, top, right, bottom]) in dots.iter().copied().enumerate() {
+                prop_assert!(0 <= left && left < right && right <= width, "{left}..{right} in {width}");
+                prop_assert!(0 <= top && top < bottom && bottom <= height, "{top}..{bottom} in {height}");
+                for [l, t, r, b] in dots[i + 1..].iter().copied() {
+                    prop_assert!(r <= left || right <= l || b <= top || bottom <= t, "two dots touch in {width}×{height}");
+                }
+            }
+        }
+    }
 }

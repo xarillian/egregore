@@ -249,7 +249,7 @@ pub(crate) fn powershell_quote(word: &str) -> String {
 }
 
 /// The words back from `powershell_line`.
-fn powershell_words(line: &str) -> Option<Vec<String>> {
+pub(crate) fn powershell_words(line: &str) -> Option<Vec<String>> {
     let mut chars = line.strip_prefix("& ")?.chars().peekable();
     let mut words = Vec::new();
     while let Some(c) = chars.next() {
@@ -563,5 +563,18 @@ mod tests {
         assert_eq!((mine.as_str(), still_shipped), ("My Tool", shipped));
         assert!(broken.unwrap_err().starts_with("programs.json: "));
         assert_eq!(name("mytool"), "mytool", "a broken file leaves only the shipped table");
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn powershell_reads_back_the_words_of_any_command(words in prop::collection::vec("['‘’‚‛ \"$a-z\\PC]{0,12}", 0..5)) {
+            // Execute
+            let read = powershell_words(&powershell_line(&words));
+
+            // Assert
+            prop_assert_eq!(read, Some(words));
+        }
     }
 }

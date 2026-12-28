@@ -3016,4 +3016,28 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "49");
         std::fs::remove_file(path).unwrap();
     }
+
+    use crate::layout_sync::property_tests::json_with;
+    use proptest::prelude::*;
+
+    /// Fractions, and the whole numbers that `from_host` keeps whole.
+    fn number() -> impl Strategy<Value = Value> {
+        const LIMIT: i64 = 9_000_000_000_000_000;
+        let whole = 1 - LIMIT..LIMIT;
+        prop_oneof![
+            whole.prop_map(Value::from),
+            any::<f64>().prop_filter("a fraction", |n| n.fract() != 0.0).prop_map(Value::from),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn a_value_a_mod_gets_and_gives_back_is_the_same(value in json_with(number())) {
+            // Execute
+            let returned = from_host(&to_host(&value));
+
+            // Assert
+            prop_assert_eq!(returned, value);
+        }
+    }
 }

@@ -196,10 +196,9 @@ fn palette(name: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
 fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
     let f: ThemeFile = serde_json::from_str(text).map_err(|e| format!("themes/{name}.json: {e}"))?;
     let c = |k: &str, v: &str| {
-        let h = v.trim().trim_start_matches('#');
-        (h.len() == 6)
-            .then(|| u32::from_str_radix(h, 16).ok())
-            .flatten()
+        hex_digits(v)
+            .filter(|h| h.len() == 6)
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
             .ok_or(format!("themes/{name}.json: {k} {v:?} is not #rrggbb"))
     };
     let mut ansi = [0; 16];
@@ -655,8 +654,13 @@ impl Settings {
     }
 }
 
+/// The digits of a color like `#rrggbb`. `from_str_radix` also takes a leading `+`, which no color has.
+fn hex_digits(s: &str) -> Option<&str> {
+    Some(s.trim().trim_start_matches('#')).filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 pub fn parse_hex(s: &str) -> Option<Hsla> {
-    let h = s.trim().trim_start_matches('#');
+    let h = hex_digits(s)?;
     let v = u32::from_str_radix(h, 16).ok()?;
     let (rgb, a) = match h.len() {
         6 => (v, 255),
@@ -675,8 +679,7 @@ pub fn parse_hex(s: &str) -> Option<Hsla> {
 }
 
 pub fn rgb(s: &str) -> Rgb {
-    let h = s.trim().trim_start_matches('#');
-    let v = u32::from_str_radix(&h[..h.len().min(6)], 16).unwrap_or(0xff00ff);
+    let v = hex_digits(s).and_then(|h| u32::from_str_radix(h.get(..6)?, 16).ok()).unwrap_or(0xff00ff);
     Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
@@ -1057,6 +1060,9 @@ pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 
 /// Terminals' font unless a layout or settings.json picks another.
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
+
+#[cfg(test)]
+mod property_tests;
 
 #[cfg(test)]
 mod tests {

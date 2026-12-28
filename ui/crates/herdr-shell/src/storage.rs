@@ -472,6 +472,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use super::*;
+    use proptest::prelude::*;
 
     fn store() -> Storage {
         let mut store = Storage::new(std::env::temp_dir().join("gpui-shell-store-test.json"));
@@ -692,5 +693,107 @@ mod tests {
             Ok(_) => panic!("waiter limit must reject"),
         };
         assert!(error.contains("pending-waiter limit"), "{error}");
+    }
+
+    #[derive(Clone, Debug)]
+    enum StoreStep {
+        Set(u8),
+        Flush,
+        StartWrite,
+        FinishWrite(Result<(), String>),
+    }
+
+    fn store_step() -> impl Strategy<Value = StoreStep> {
+        prop_oneof![
+            any::<u8>().prop_map(StoreStep::Set),
+            Just(StoreStep::Flush),
+            Just(StoreStep::StartWrite),
+            prop_oneof![Just(Ok(())), Just(Err("disk full".to_owned()))].prop_map(StoreStep::FinishWrite),
+        ]
+    }
+
+    /// A store, the file it writes, and what each `flush` heard.
+    struct Session {
+        store: Storage,
+        on_disk: Rc<Cell<u64>>,
+        writing: Option<PendingWrite>,
+        sets: u64,
+        flushes: Rc<std::cell::RefCell<Vec<Option<Result<(), String>>>>>,
+        /// A `flush` that succeeded before its changes were in the file.
+        early: Rc<Cell<bool>>,
+    }
+
+    impl Session {
+        fn new() -> Self {
+            Self {
+                store: store(),
+                on_disk: Rc::default(),
+                writing: None,
+                sets: 0,
+                flushes: Rc::default(),
+                early: Rc::default(),
+            }
+        }
+
+        fn take(&mut self, step: StoreStep) {
+            match step {
+                StoreStep::Set(value) => {
+                    self.sets += 1;
+                    self.store.set("key".to_owned(), serde_json::json!([self.sets, value])).expect("a small value");
+                }
+                StoreStep::Flush => self.flush(),
+                StoreStep::StartWrite => self.writing = self.writing.take().or_else(|| self.store.begin_write()),
+                StoreStep::FinishWrite(result) => {
+                    let Some(write) = self.writing.take() else { return };
+                    let revision = write.revision();
+                    if result.is_ok() {
+                        let (_, body) = write.into_parts();
+                        let values: Json = serde_json::from_slice(&body).expect("JSON");
+                        self.on_disk.set(values["key"][0].as_u64().expect("the number of the change"));
+                    }
+                    self.store.finish_write(revision, result).into_iter().for_each(|wake| wake());
+                }
+            }
+        }
+
+        fn flush(&mut self) {
+            let (flushes, on_disk, early) = (self.flushes.clone(), self.on_disk.clone(), self.early.clone());
+            let (flush, wanted) = (flushes.borrow().len(), self.sets);
+            flushes.borrow_mut().push(None);
+            let settle = Box::new(move |outcome: Result<(), String>| {
+                early.set(early.get() || outcome.is_ok() && on_disk.get() < wanted);
+                flushes.borrow_mut()[flush] = Some(outcome);
+            });
+            if let Some(settle) = self.store.wait(settle).expect("few waiters") {
+                settle(Ok(()));
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_flush_succeeds_only_once_its_changes_are_on_disk_and_every_flush_ends(
+            steps in prop::collection::vec(store_step(), 0..30),
+        ) {
+            // Setup
+            let mut session = Session::new();
+
+            // Execute
+            for step in steps {
+                let before = session.on_disk.get();
+                session.take(step);
+                prop_assert!(session.on_disk.get() >= before, "an older write landed last");
+            }
+            session.take(StoreStep::Flush);
+            for _ in 0..2 {
+                session.take(StoreStep::StartWrite);
+                session.take(StoreStep::FinishWrite(Ok(())));
+            }
+
+            // Assert
+            prop_assert!(!session.early.get(), "a flush succeeded before its changes were on disk");
+            prop_assert_eq!(session.on_disk.get(), session.sets);
+            prop_assert!(session.flushes.borrow().iter().all(Option::is_some), "a flush never ended");
+        }
     }
 }

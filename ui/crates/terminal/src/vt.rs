@@ -25,6 +25,8 @@ const SCROLLBACK_LINES: usize = 10_000;
 const MAX_TEXT_ROWS: u64 = 128;
 /// How long a program can keep its finished frame on screen while it draws the next.
 const MAX_HOLD: Duration = Duration::from_secs(1);
+/// What ends a bracketed paste.
+const PASTE_END: &str = "\x1b[201~";
 
 /// A cell of the screen or its history. Rows count from the top of the history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,8 +593,15 @@ impl Vt {
     /// Wraps pasted text the way the program asked (bracketed paste or not).
     pub fn paste_bytes(&self, text: &str) -> Vec<u8> {
         if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
-            let clean = text.replace("\x1b[201~", "");
-            [b"\x1b[200~".as_slice(), clean.as_bytes(), b"\x1b[201~"].concat()
+            let mut clean = String::with_capacity(text.len());
+            for character in text.chars() {
+                clean.push(character);
+                // Check after each character: the text around a removed marker can join into another.
+                if clean.ends_with(PASTE_END) {
+                    clean.truncate(clean.len() - PASTE_END.len());
+                }
+            }
+            [b"\x1b[200~".as_slice(), clean.as_bytes(), PASTE_END.as_bytes()].concat()
         } else {
             text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
         }
