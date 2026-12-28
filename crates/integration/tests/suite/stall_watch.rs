@@ -19,7 +19,8 @@ use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    IssueId, IssueTracker, LedgerStore, Letter, OpenRequest, RepoId, RequestKind, SleepInhibitor, WorktreeManager,
+    IssueId, IssueTracker, KeepAwake, LedgerStore, Letter, OpenRequest, RepoId, RequestKind, SleepInhibitor,
+    WorktreeManager,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
@@ -319,7 +320,7 @@ struct RecordingInhibitor {
 }
 
 impl SleepInhibitor for RecordingInhibitor {
-    fn acquire(&mut self, _reason: &str) -> Result<()> {
+    fn acquire(&mut self, _keep_awake: KeepAwake, _reason: &str) -> Result<()> {
         self.active = true;
         Ok(())
     }
