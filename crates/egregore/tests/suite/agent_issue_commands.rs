@@ -239,6 +239,25 @@ fn a_submitted_spec_reaches_the_daemons_database_and_the_pending_list() -> TestR
 }
 
 #[test]
+fn a_paused_daemon_records_the_agents_it_observes() -> TestResult {
+    // Setup
+    let factory = Factory::start("observe")?;
+    let observed = format!("#7/{AGENT}");
+    let until = Instant::now() + Duration::from_secs(30);
+
+    // Execute
+    let mut changes = String::new();
+    while !changes.contains(&observed) && Instant::now() < until {
+        thread::sleep(Duration::from_millis(100));
+        changes = text(&factory.operator(&["state", "SELECT subject, field, new FROM changes"])?);
+    }
+
+    // Assert
+    assert!(changes.contains(&observed), "{changes}");
+    Ok(())
+}
+
+#[test]
 fn a_blocked_spec_sends_the_issue_back_with_the_signed_reason() -> TestResult {
     // Setup
     let factory = Factory::start("block")?;

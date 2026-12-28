@@ -1,5 +1,6 @@
 //! The daemon's loop around its passes: faults, rests, and pauses.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor as _, Slept};
@@ -12,17 +13,29 @@ use crate::world::{Factory, Inhibitor, TestResult, question, red};
 /// Runs `drive` on the controller of `factory`, whose clock moves a minute with each reading, and returns what it
 /// wrote to stderr.
 fn driven(factory: &Factory, drive: impl FnOnce(&mut dyn Controller)) -> TestResult<String> {
+    let mut now = 1_000;
+    let minute_per_reading = || {
+        now += 60;
+        now
+    };
+    driven_by(factory, minute_per_reading, drive)
+}
+
+/// Runs `drive` on the controller of `factory`, which reads the clock `now_epoch_secs` and has a one-minute interval,
+/// and returns what it wrote to stderr.
+fn driven_by(
+    factory: &Factory,
+    now_epoch_secs: impl FnMut() -> u64,
+    drive: impl FnOnce(&mut dyn Controller),
+) -> TestResult<String> {
     let handles = factory.projects();
     let mut projects = FixedRoster { config: &factory.config, projects: &handles };
     let (deps, context) = (factory.deps(), PassContext::default());
-    let (mut stderr, mut now) = (Vec::new(), 1_000);
+    let mut stderr = Vec::new();
     let options = ControllerOptions {
         interval_override: Some(Duration::from_secs(60)),
         poll_step: Duration::from_secs(5),
-        now_epoch_secs: || {
-            now += 60;
-            now
-        },
+        now_epoch_secs,
         connect_digest: || None::<DigestDelivery>,
         stderr: &mut stderr,
     };
@@ -307,5 +320,87 @@ fn a_forge_that_fails_while_paused_is_one_fault_and_the_next_observation_still_r
     assert_eq!(factory.log.with("HTTP 502").len(), 1, "{:?}", factory.log.with(""));
     let changes = factory.changes()?;
     assert!(changes.contains(&"PR 7 state open".to_owned()), "{changes:?}");
+    Ok(())
+}
+
+#[test]
+fn a_paused_factory_observes_again_only_once_a_whole_interval_has_passed() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let now = Cell::new(1_000);
+    let mut early = None;
+
+    // Execute
+    driven_by(
+        &factory,
+        || now.get(),
+        |controller| {
+            controller.observe_when_due();
+            factory.app.open_pull_request(7, 42);
+            now.set(1_059);
+            controller.observe_when_due();
+            early = Some(factory.changes());
+            now.set(1_060);
+            controller.observe_when_due();
+        },
+    )?;
+
+    // Assert
+    let opened = "PR 7 state open".to_owned();
+    let early = early.ok_or("the controller never ran")??;
+    assert!(!early.contains(&opened), "{early:?}");
+    let changes = factory.changes()?;
+    assert!(changes.contains(&opened), "{changes:?}");
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_observed_while_paused_stays_on_its_branch_when_the_forge_fails() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.open_pull_request(7, 42);
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.observe_when_due();
+        factory.app.forge.fail_with(Some("HTTP 502"));
+        controller.observe_when_due();
+        controller.observe_when_due();
+    })?;
+
+    // Assert
+    assert_eq!(factory.pull_request_on_branch("egregore/issue-42")?, Some(7));
+    Ok(())
+}
+
+#[test]
+fn an_observation_that_cannot_list_terminals_logs_the_failure_once() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.herdr.fail_with("Herdr is down");
+
+    // Execute
+    let stderr = driven(&factory, |controller| controller.observe_when_due())?;
+
+    // Assert
+    assert_eq!(factory.log.with("Herdr is down").len(), 1, "{:?}", factory.log.with(""));
+    assert!(factory.log.with("observe projects").is_empty(), "{:?}", factory.log.with(""));
+    assert_eq!(stderr, "");
+    Ok(())
+}
+
+#[test]
+fn an_observation_the_daemon_log_cannot_record_is_reported_on_stderr() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.open_pull_request(7, 42);
+    factory.log.fail_with("the disk is full");
+
+    // Execute
+    let stderr = driven(&factory, |controller| controller.observe_when_due())?;
+
+    // Assert
+    assert!(stderr.starts_with("Daemon log write failed: "), "{stderr}");
+    assert!(stderr.contains("the disk is full"), "{stderr}");
     Ok(())
 }
