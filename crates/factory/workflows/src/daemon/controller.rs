@@ -13,7 +13,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::stall::advance_activity;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor, TerminalInfo};
+use egregore_factory_rules::ports::{DaemonPollingState, KeepAwake, SleepInhibitor, TerminalInfo};
 
 use super::mirror::LIST_TERMINALS;
 use super::observations::clear_faults;
@@ -176,7 +176,7 @@ where
         inhibitor: &mut dyn SleepInhibitor,
         sleep: &mut dyn FnMut(Duration) -> Slept,
     ) -> Rested {
-        let Self { deps, options, .. } = self;
+        let Self { projects, deps, options, .. } = self;
         let remaining = Duration::from_secs(until.saturating_sub((options.now_epoch_secs)()));
         if remaining.is_zero() || sleep(next_step(remaining, options.poll_step)) == Slept::Interrupted {
             return Rested::Due;
@@ -184,7 +184,8 @@ where
         let now = (options.now_epoch_secs)();
         let log = LedgerLog::new(deps.ledger, deps.log, now);
         let stderr = &mut options.stderr;
-        let polled = poll_terminals(deps.launcher, inhibitor, &mut |call, err| {
+        let keep_awake = projects.config().keep_awake;
+        let polled = poll_terminals(deps.launcher, inhibitor, keep_awake, &mut |call, err| {
             log_loop_failure(&log, stderr, call, err);
         });
         if let Some(Err(err)) = polled.map(|terminals| sample_activity(deps, &terminals, now)) {
@@ -227,7 +228,7 @@ where
                         record_or_stderr(deps.log, &mut options.stderr, &unknown.event());
                     }
                 }
-                if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {
+                if let Err(err) = update_sleep_inhibitor(inhibitor, config.keep_awake, summary.active_runs) {
                     log_loop_failure(deps.log, &mut options.stderr, "hold sleep inhibitor", &err);
                 }
                 if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
@@ -244,7 +245,7 @@ where
                 if pass_log.list_terminals_failed.load(Ordering::Relaxed) {
                     0
                 } else {
-                    reconcile_inhibitor_after_failure(deps, inhibitor, &mut options.stderr)
+                    reconcile_inhibitor_after_failure(deps, inhibitor, config.keep_awake, &mut options.stderr)
                 }
             }
         };
@@ -302,7 +303,7 @@ where
         let Self { deps, options, .. } = self;
         match state {
             DaemonPollingState::Paused => {
-                if let Err(err) = update_sleep_inhibitor(inhibitor, 0) {
+                if let Err(err) = inhibitor.release() {
                     log_loop_failure(deps.log, &mut options.stderr, "release sleep inhibitor", &err);
                 }
                 record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonPaused);
@@ -378,12 +379,13 @@ impl DaemonLog for PassLog<'_> {
 fn reconcile_inhibitor_after_failure(
     deps: &DaemonDeps<'_>,
     inhibitor: &mut dyn SleepInhibitor,
+    keep_awake: KeepAwake,
     stderr: &mut dyn Write,
 ) -> usize {
     match deps.launcher.list_terminals() {
         Ok(terminals) => {
             let active = count_active_runs(&terminals);
-            if let Err(err) = update_sleep_inhibitor(inhibitor, active) {
+            if let Err(err) = update_sleep_inhibitor(inhibitor, keep_awake, active) {
                 log_loop_failure(deps.log, stderr, "hold sleep inhibitor", &err);
             }
             active

@@ -14,9 +14,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
-    HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, Letter, MirrorStore, NamedTab, NewStoredSpec, OpenRequest,
-    ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState,
-    TerminalInfo, WorktreeManager,
+    HarnessLauncher, HeldMessage, IssueId, KeepAwake, LaunchOutcome, Letter, MirrorStore, NamedTab, NewStoredSpec,
+    OpenRequest, ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec,
+    SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -230,7 +230,7 @@ impl DaemonLog for CaptureLog {
 #[derive(Default)]
 pub(crate) struct NoopInhibitor;
 impl SleepInhibitor for NoopInhibitor {
-    fn acquire(&mut self, _: &str) -> Result<()> {
+    fn acquire(&mut self, _: KeepAwake, _: &str) -> Result<()> {
         Ok(())
     }
     fn release(&mut self) -> Result<()> {
