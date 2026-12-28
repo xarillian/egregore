@@ -319,7 +319,7 @@ where
             return;
         }
         self.observe(now);
-        // A failed read waits for the next interval too.
+        // Wait a full interval after a failed read too.
         let interval = self.options.interval(self.projects.config());
         self.next_observation_at = (self.options.now_epoch_secs)().saturating_add(interval.as_secs());
     }
