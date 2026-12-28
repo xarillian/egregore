@@ -41,7 +41,7 @@ impl StateStore for SqliteLedger {
     fn end_run(&self, terminal: &str, outcome: &str, at: u64) -> Result<Option<Change>> {
         let changes = self.in_transaction(at, |writer| {
             let ended = writer.open_runs()?.into_iter().find(|run| run.terminal == terminal);
-            ended.map_or(Ok(()), |run| writer.end_run(&run, outcome, &writer.at_text.clone()))
+            ended.map_or(Ok(()), |run| writer.end_run(&run, outcome, None))
         })?;
         Ok(changes.into_iter().next())
     }
@@ -343,15 +343,16 @@ impl Writer<'_> {
         let finished = finished.filter(|finished| finished.finished_at <= self.at);
         let ended_at = finished.map(|finished| rfc3339_utc(finished.finished_at)).transpose()?;
         let ended_at = ended_at.filter(|ended_at| *ended_at >= run.started_at);
-        self.end_run(run, GONE, &ended_at.unwrap_or_else(|| self.at_text.clone()))
+        self.end_run(run, GONE, ended_at.as_deref())
     }
 
-    fn end_run(&mut self, run: &OpenRun, outcome: &str, ended_at: &str) -> Result<()> {
+    /// Ends `run` at `ended_at`, or now without one.
+    fn end_run(&mut self, run: &OpenRun, outcome: &str, ended_at: Option<&str>) -> Result<()> {
         self.tx
             .execute(
                 "UPDATE runs SET outcome = ?2, ended_at = ?3
                  WHERE id = ?1",
-                params![run.id, outcome, ended_at],
+                params![run.id, outcome, ended_at.unwrap_or(&self.at_text)],
             )
             .db()?;
         self.change(ChangeEntry {
@@ -376,6 +377,9 @@ impl Writer<'_> {
             .optional()
             .db()?;
         let (step, waits_on) = (seen.step.as_str(), seen.waits_on.map(WaitsOn::as_str));
+        if before.as_ref().is_some_and(|before| before.step == step && before.waits_on.as_deref() == waits_on) {
+            return Ok(());
+        }
         if before.as_ref().is_none_or(|before| before.step != step) {
             let (old, waited_on) = before.map(|before| (before.step, before.waits_on)).unzip();
             self.tx

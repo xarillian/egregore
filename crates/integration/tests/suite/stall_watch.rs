@@ -442,12 +442,16 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
     assert_eq!(factory.sends().expect("sends").len(), 1, "one nudge only");
 }
 
-/// Runs `test` over a pass of the daemon on `factory`, with `issue` served by GitHub and a ledger that `test` can read
-/// with SQL.
+/// Runs `test` over a pass of the daemon on `factory`, with `issue` served by GitHub. `test` also gets the swarm state
+/// the pass writes, and a reader of its ledger.
 fn with_recording_pass(
     factory: &Factory,
     issue: &Arc<Mutex<Issue>>,
-    test: impl FnOnce(&dyn Fn(u64) -> Result<PassSummary>, &StateReader),
+    test: impl FnOnce(
+        &dyn Fn(u64) -> Result<PassSummary>,
+        &InMemorySwarmState,
+        &StateReader,
+    ) -> std::result::Result<(), Box<dyn std::error::Error>>,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let server = github(issue)?;
     let repo = RepoId::parse("acme/app")?;
@@ -479,8 +483,7 @@ fn with_recording_pass(
         decision_model: &|_| Ok(None),
     };
     let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default());
-    test(&pass, &StateReader::open(&ledger_path)?);
-    Ok(())
+    test(&pass, &swarm, &StateReader::open(&ledger_path)?)
 }
 
 /// Returns the rows of `sql`, each with its cells joined by spaces.
@@ -491,7 +494,7 @@ fn rows(state: &StateReader, sql: &str) -> Result<Vec<String>> {
 #[test]
 fn a_run_whose_terminal_finished_between_passes_ends_when_herdr_says_it_finished() {
     let factory = Factory::new("stall-finished", "default_branch = \"main\"\n").expect("factory");
-    with_recording_pass(&factory, &Issue::claimed(""), |pass, state| {
+    with_recording_pass(&factory, &Issue::claimed(""), |pass, _, state| {
         factory.show_agent("t-impl", "implement", "working", "Running tests", &["claude"]).expect("agent");
         pass(T0).expect("pass");
         std::fs::remove_file(factory.work.path.join("terminals.json")).expect("unlist");
@@ -502,6 +505,7 @@ fn a_run_whose_terminal_finished_between_passes_ends_when_herdr_says_it_finished
 
         let ended = rows(state, "SELECT stage, outcome, ended_at FROM runs WHERE terminal = 't-impl'").expect("run");
         assert_eq!(ended, [format!("implement gone {}", rfc3339_utc(T0 + 30).expect("time"))]);
+        Ok(())
     })
     .expect("factory pass");
 }
@@ -509,7 +513,7 @@ fn a_run_whose_terminal_finished_between_passes_ends_when_herdr_says_it_finished
 #[test]
 fn an_agent_paused_at_its_usage_limit_stores_the_harness_and_the_reset_time_once() {
     let factory = Factory::new("stall-limit-row", "default_branch = \"main\"\n").expect("factory");
-    with_recording_pass(&factory, &Issue::claimed(""), |pass, state| {
+    with_recording_pass(&factory, &Issue::claimed(""), |pass, _, state| {
         factory.show_agent("t-impl", "implement", "done", "Waiting", &["claude"]).expect("agent");
         factory.show_copy_of_agent("t-impl", "t-second").expect("second agent");
         for terminal in ["t-impl", "t-second"] {
@@ -521,6 +525,7 @@ fn an_agent_paused_at_its_usage_limit_stores_the_harness_and_the_reset_time_once
         let limits = rows(state, "SELECT harness, resets_at FROM usage_limits").expect("limits");
         assert_eq!(limits, [format!("claude {}", rfc3339_utc(RESET).expect("time"))]);
         assert_eq!(rows(state, "SELECT COUNT(*) FROM changes WHERE new = 'paused'").expect("changes"), ["2"]);
+        Ok(())
     })
     .expect("factory pass");
 }
@@ -532,13 +537,14 @@ fn an_agent_that_does_not_start_in_time_stores_no_usage_limit() {
     create_executable_script(&factory.work.path, "fake_hc.sh", &never_working).expect("stub hc");
     let ready = Issue::claimed("");
     ready.lock().unwrap_or_else(PoisonError::into_inner).status = "Todo".to_owned();
-    with_recording_pass(&factory, &ready, |pass, state| {
+    with_recording_pass(&factory, &ready, |pass, _, state| {
         let summary = pass(T0).expect("pass");
 
         assert_eq!(summary.rate_limited_harnesses, ["claude"], "the harness still cools down");
         assert_eq!(rows(state, "SELECT harness FROM usage_limits").expect("limits"), Vec::<String>::new());
         let cooled = rows(state, "SELECT subject, field FROM changes WHERE field = 'rate limit'").expect("changes");
         assert_eq!(cooled, ["claude rate limit"]);
+        Ok(())
     })
     .expect("factory pass");
 }
@@ -963,40 +969,14 @@ fn with_paused_factory(
     test: impl FnOnce(&PausedFactory<'_>),
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let factory = Factory::new(prefix, "default_branch = \"main\"\n")?;
-    let server = github(&Issue::claimed(""))?;
-    let repo = RepoId::parse("acme/app")?;
-    let adapter =
-        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
-    let projects = [ProjectHandle {
-        repo,
-        path: factory.work.path.clone(),
-        config: ProjectConfig::load_from_repo(&factory.work.path)?,
-        tracker: &adapter,
-        forge: &adapter,
-    }];
-    let (config, launcher) = (factory.daemon_config()?, factory.launcher());
-    let log = daemon_log_in(&factory.work.path)?;
-    let ledger = SqliteLedger::open_in_memory()?;
-    let swarm = egregore_swarm_core::InMemorySwarmState::new();
-    let mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
-    let deps = DaemonDeps {
-        worktrees: &LocalWorktreeManager,
-        launcher: &launcher,
-        ledger: &ledger,
-        runtime_state: &swarm,
-        mirrors: &mirrors,
-        specs: support::spec_store::empty_specs(),
-        board: support::spec_store::empty_specs(),
-        log: &log,
-        decision_model: &|_| Ok(None),
-    };
-    let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default());
-    let paused = PausedFactory { factory: &factory, swarm: &swarm, pass: &pass };
-    paused.show_agent("done", T0 - 3_600)?;
-    paused.show_screen(PAUSED_SCREEN)?;
-    assert_eq!(pass(T0)?.rate_limited_harnesses, ["claude"]);
-    test(&paused);
-    Ok(())
+    with_recording_pass(&factory, &Issue::claimed(""), |pass, swarm, _| {
+        let paused = PausedFactory { factory: &factory, swarm, pass };
+        paused.show_agent("done", T0 - 3_600)?;
+        paused.show_screen(PAUSED_SCREEN)?;
+        assert_eq!(pass(T0)?.rate_limited_harnesses, ["claude"]);
+        test(&paused);
+        Ok(())
+    })
 }
 
 #[test]
