@@ -15,7 +15,7 @@ egregore-swarm-store = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
-proptest = { workspace = true }
+egregore-client = { workspace = true }
 
 [lints]
 workspace = true

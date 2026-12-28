@@ -18,10 +18,7 @@ use egregore_contracts::graph::{
     EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
 };
 use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
-pub use server::{
-    GraphRegistry, graph_viewer_client, rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects,
-    service_client, spawn_factory_uds_server,
-};
+pub use server::{GraphRegistry, graph_viewer_client, service_client, spawn_factory_uds_server};
 
 /// Issues joined by blocking relations, each placed in a column to the right of every issue that blocks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,15 +270,13 @@ mod rpc_tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use egregore_client::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects};
     use egregore_contracts::factory_capnp as fc;
     use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
     use egregore_ipc::rpc::connect_uds;
     use tokio::task::LocalSet;
 
-    use super::{
-        DependencyGraph, GraphRegistry, rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects,
-        spawn_factory_uds_server,
-    };
+    use super::{DependencyGraph, GraphRegistry, spawn_factory_uds_server};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 

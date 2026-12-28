@@ -11,12 +11,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use egregore_client::{rpc_save_spec, rpc_submit_verdict};
 use egregore_contracts::{SpecReview, divining_capnp as dc};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewSpec, NewThread, NewVerdict, SpecRecord,
     Urgency, VerdictKind,
 };
-use egregore_divining_server::{rpc_save_spec, rpc_submit_verdict};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::TrackerKind;

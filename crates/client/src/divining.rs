@@ -1,24 +1,24 @@
-//! Ergonomic async Cap'n Proto client helpers over `divining_capnp::divining_service::Client`.
+//! The calls a client makes on `divining.sock`, through `divining_capnp::divining_service::Client`.
 
 use std::rc::Rc;
 
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::Result;
 use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
-use egregore_contracts::wire::{write_cursor, write_seq, write_thread_id};
+use egregore_contracts::wire::{list_len, read_seq, write_cursor, write_list, write_seq, write_texts, write_thread_id};
+use egregore_divining_domain::wire::{
+    read_detail, read_event, read_message, read_proposal, read_question, read_spec, read_summary, read_verdict,
+    to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_new_engagement, write_new_spec,
+    write_new_thread_request,
+};
 use egregore_divining_domain::{
     Answer, AttachmentId, AttachmentVerdict, AuthorRole, Message, NewEngagementEvent, NewQuestion, NewReply, NewSpec,
     NewThread, NewVerdict, ProposalDecision, Question, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail,
     ThreadEvent, ThreadFilter, ThreadSummary, WeightProposal,
 };
 use egregore_divining_rank::RankedThread;
+use egregore_divining_rank::wire::read_ranked;
 use tokio::sync::mpsc;
-
-use crate::wire::{
-    list_len, read_detail, read_event, read_message, read_proposal, read_question, read_ranked, read_spec,
-    read_summary, read_verdict, to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_list,
-    write_new_engagement, write_new_spec, write_new_thread_request, write_texts,
-};
 
 /// Requests a `BoardPoster` capability and posts a new thread.
 ///
@@ -52,7 +52,7 @@ pub async fn rpc_set_tags(
     let mut req = poster.set_tags_request();
     write_thread_id(req.get().init_thread_id(), thread_id);
     req.get().set_actor_id(actor_id);
-    write_texts(req.get().init_tags(list_len(tags)), tags);
+    write_texts(req.get().init_tags(list_len(tags.len())), tags);
     let resp = req.send().promise.await?;
     read_summary(resp.get()?.get_thread()?)
 }
@@ -341,9 +341,9 @@ pub async fn rpc_record_engagement(
 ) -> Result<Seq> {
     let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
     let mut req = viewer.record_engagement_request();
-    write_list(req.get().init_events(list_len(events)), events, write_new_engagement);
+    write_list(req.get().init_events(list_len(events.len())), events, write_new_engagement);
     let resp = req.send().promise.await?;
-    Ok(egregore_contracts::wire::read_seq(resp.get()?.get_last_seq()?))
+    Ok(read_seq(resp.get()?.get_last_seq()?))
 }
 
 /// Requests a `FeedViewer` capability and lists all rank weight proposals.
@@ -428,3 +428,6 @@ impl dc::thread_event_sink::Server for ChannelSink {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
