@@ -25,7 +25,7 @@ Event kinds are `user`, `assistant`, `tool_call`, `tool_result`, `skill`, and `h
 
 `outcome` is `succeeded` or `failed` on a `tool_result`, and empty when the harness does not say and on every other kind.
 
-`issue` is `#<n>`, or empty for a session that works on no issue. `origin` is `egregore` for a session that the daemon or the egregore window started and `outside` for any other. It is empty when egregore cannot tell, as in a Herdr terminal with no egregore variable, and on sessions from before version 5. See [[Session ingestion]].
+`issue` is `#<n>`, or an identifier such as `OPS-7` on Linear, and empty for a session that works on no issue. `origin` is `egregore` for a session that the daemon or the egregore window started and `outside` for any other. It is empty when egregore cannot tell, as in a Herdr terminal with no egregore variable, and on sessions from before version 5. See [[Session ingestion]].
 
 ## Token usage views
 
