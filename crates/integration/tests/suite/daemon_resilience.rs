@@ -21,7 +21,7 @@ use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, DigestEmail, EmailSender, HarnessLauncher, IssueId,
+    AeonLaunchSpec, AgentLaunchSpec, DaemonPollingState, DigestEmail, EmailSender, HarnessLauncher, IssueId, KeepAwake,
     LaunchOutcome, LedgerStore, MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity,
     TerminalInfo, WorktreeManager,
 };
@@ -145,30 +145,30 @@ enum InhibitorMode {
 }
 
 struct FakeInhibitor {
-    active: bool,
+    held: Option<KeepAwake>,
     mode: InhibitorMode,
 }
 
 impl FakeInhibitor {
     fn idle() -> Self {
-        Self { active: false, mode: InhibitorMode::Healthy }
+        Self { held: None, mode: InhibitorMode::Healthy }
     }
 
     fn held() -> Self {
-        Self { active: true, mode: InhibitorMode::Healthy }
+        Self { held: Some(KeepAwake::Computer), mode: InhibitorMode::Healthy }
     }
 
     fn failing() -> Self {
-        Self { active: false, mode: InhibitorMode::Failing }
+        Self { held: None, mode: InhibitorMode::Failing }
     }
 }
 
 impl SleepInhibitor for FakeInhibitor {
-    fn acquire(&mut self, _reason: &str) -> Result<()> {
+    fn acquire(&mut self, keep_awake: KeepAwake, _reason: &str) -> Result<()> {
         if matches!(self.mode, InhibitorMode::Failing) {
             return Err(Error::Io(std::io::Error::other("systemd-inhibit failed")));
         }
-        self.active = true;
+        self.held = Some(keep_awake);
         Ok(())
     }
 
@@ -176,12 +176,12 @@ impl SleepInhibitor for FakeInhibitor {
         if matches!(self.mode, InhibitorMode::Failing) {
             return Err(Error::Io(std::io::Error::other("systemd-inhibit release failed")));
         }
-        self.active = false;
+        self.held = None;
         Ok(())
     }
 
     fn is_active(&self) -> bool {
-        self.active
+        self.held.is_some()
     }
 }
 
@@ -603,8 +603,11 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         _ => (404, "{}".to_owned()),
     })
     .expect("mock");
-    let cfg =
-        DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display())).expect("cfg");
+    let cfg = DaemonConfig::parse(&format!(
+        "keep_awake = \"screen\"\n[projects.\"acme/app\"]\npath = \"{}\"\n",
+        work.path.display()
+    ))
+    .expect("cfg");
     let repo = RepoId::parse("acme/app").expect("repo");
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
@@ -661,7 +664,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     };
     let mut inhibitor_hold = FakeInhibitor::idle();
     run_passes(&cfg, &projects, &deps_hold, &mut inhibitor_hold, 1, |_| {}, || None);
-    assert!(inhibitor_hold.is_active(), "holds inhibitor when active terminals remain");
+    assert_eq!(inhibitor_hold.held, Some(KeepAwake::Screen), "a failed pass holds what keep_awake names");
 
     let ledger_ok = SqliteLedger::open_in_memory().expect("ledger");
     let launcher_flaky = FaultyLauncher::new(vec![Err(Error::Io(std::io::Error::other("hc down"))), Ok(Vec::new())]);
@@ -1385,14 +1388,15 @@ fn a_slot_that_frees_during_a_stop_releases_the_inhibitor_without_a_pass() {
 fn an_agent_that_resumes_during_a_stop_holds_the_inhibitor_again() {
     // Setup
     let until = EIGHT + 1_000;
-    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+    let config = format!("keep_awake = \"screen\"\n{CLAUDE_ALWAYS}");
+    let mut daemon = ClockedLoop::new(&config, until).expect("loop");
     daemon.launcher = FaultyLauncher::new(vec![Ok(Vec::new()), Ok(Vec::new()), Ok(vec![active_terminal()])]);
 
     // Execute
     daemon.run(EIGHT, EIGHT + 60, |_, _, _| {}).expect("run");
 
     // Assert
-    assert!(daemon.inhibitor.is_active());
+    assert_eq!(daemon.inhibitor.held, Some(KeepAwake::Screen));
     assert_eq!(daemon.polling_lines().iter().filter(|line| *line == "Pass started").count(), 1);
 }
 

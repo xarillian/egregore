@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use egregore_contracts::KeepAwake;
 use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::xdg_path;
 
@@ -248,6 +249,9 @@ pub struct DaemonConfig {
     /// Minutes the daemon avoids a harness after a rate limit that names no reset time.
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
+    /// What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.
+    #[serde(default)]
+    pub keep_awake: KeepAwake,
     /// The morning digest email.
     #[serde(default)]
     pub digest: DigestConfig,
@@ -440,5 +444,27 @@ mod properties {
             // Assert
             prop_assert_eq!(daytime, expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_contracts::KeepAwake;
+
+    use super::DaemonConfig;
+
+    #[test]
+    fn keep_awake_reads_each_value_defaults_to_computer_and_refuses_others() {
+        // Setup
+        let configs =
+            ["", "keep_awake = \"off\"", "keep_awake = \"computer\"", "keep_awake = \"screen\"", "keep_awake = \"on\""];
+
+        // Execute
+        let read = configs.map(|config| DaemonConfig::parse(config).map(|parsed| parsed.keep_awake).ok());
+
+        // Assert
+        let expected =
+            [Some(KeepAwake::Computer), Some(KeepAwake::Off), Some(KeepAwake::Computer), Some(KeepAwake::Screen), None];
+        assert_eq!(read, expected);
     }
 }

@@ -38,7 +38,7 @@ pub use swarm::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ActivityMark, AeonLaunchSpec,
     AgentCounts, AgentLaunchSpec, Checkout, Controller, Cooldown, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME,
     DaemonPollingState, EnvironmentBundle, FINGERPRINT_LABEL, GuardedFiles, HARNESS_LABEL, HarnessCommandBuilder,
-    HarnessLauncher, HeldMessage, HookProfile, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_ROLE_VALUE,
+    HarnessLauncher, HeldMessage, HookProfile, KeepAwake, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_ROLE_VALUE,
     LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager, PromptSection, REPO_LABEL,
     Rested, STAGE_LABEL, SleepInhibitor, Slept, SubagentAccess, SwarmRuntimeState, TabNaming, TerminalActivity,
     TerminalInfo, WORKTREE_LABEL, WorkRef, WorktreeManager, advance_activity, board_name, is_aeon_name,

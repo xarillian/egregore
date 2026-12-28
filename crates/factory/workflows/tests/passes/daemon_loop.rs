@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use egregore_contracts::{Controller, DaemonPollingState, SleepInhibitor as _, Slept};
+use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
 use egregore_factory_workflows::daemon::{ControllerOptions, FactoryController, FixedRoster, PassContext, run_once};
 use egregore_factory_workflows::digest::DigestDelivery;
 
@@ -95,6 +95,30 @@ fn a_rest_with_an_agent_at_work_looks_every_step_until_something_interrupts_it()
     // Assert
     assert_eq!(naps, [5, 5, 5]);
     assert!(inhibitor.is_active(), "an agent still works");
+    Ok(())
+}
+
+#[test]
+fn keep_awake_off_holds_nothing_while_an_agent_works() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", "")?;
+    factory.config.keep_awake = KeepAwake::Off;
+    factory.app.file(42, "Load the manifest");
+    let mut inhibitor = Inhibitor::default();
+    let mut naps = 0;
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.tick(&mut inhibitor);
+        controller.rest(&mut inhibitor, &mut |_| {
+            naps += 1;
+            if naps == 3 { Slept::Interrupted } else { Slept::Through }
+        });
+    })?;
+
+    // Assert
+    assert_eq!(naps, 3, "an agent works, so the rest looks every step");
+    assert!(!inhibitor.is_active());
     Ok(())
 }
 
