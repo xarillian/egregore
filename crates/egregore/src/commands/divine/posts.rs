@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
+use egregore_client::{rpc_get_thread, rpc_latest_spec, rpc_post_thread, rpc_submit_verdict};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::BoardId;
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewThread, NewVerdict, SpecRecord, Urgency, VerdictKind,
 };
-use egregore_divining_server::{rpc_get_thread, rpc_latest_spec, rpc_post_thread, rpc_submit_verdict};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::ports::IssueId;
 

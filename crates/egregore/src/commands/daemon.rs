@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 
+use egregore_client::{rpc_polling_state, rpc_set_polling_state};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{Controller, LogBlock, LogRecord, LogTone, Rested, SleepInhibitor, Slept};
@@ -47,7 +48,7 @@ use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataServer};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend, rpc_polling_state, rpc_set_polling_state};
+use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 
 use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
