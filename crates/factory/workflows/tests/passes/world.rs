@@ -160,6 +160,11 @@ impl Factory {
     pub(crate) fn other(&self) -> &Project {
         &self.other
     }
+
+    /// Returns the open pull request last observed on `branch` of `acme/app`.
+    pub(crate) fn pull_request_on_branch(&self, branch: &str) -> Result<Option<u64>> {
+        self.mirrors.open_pull_request_on_branch(&self.app.repo, branch)
+    }
 }
 
 /// One repository, its manifest, its issues, and its pull requests.
@@ -502,6 +507,8 @@ pub(crate) struct Herdr {
     prompts: Mutex<Vec<String>>,
     sent: Mutex<Vec<(String, String)>>,
     listings: Mutex<usize>,
+    /// The error every listing of terminals answers with, while set.
+    down: Mutex<Option<String>>,
     named: Mutex<usize>,
     journal: Journal,
 }
@@ -558,6 +565,10 @@ impl Herdr {
         heard.into_iter().map(|(_, text)| text).collect()
     }
 
+    pub(crate) fn fail_with(&self, error: &str) {
+        *lock(&self.down) = Some(error.to_owned());
+    }
+
     /// Returns how many times the terminals were listed.
     pub(crate) fn listings(&self) -> usize {
         *lock(&self.listings)
@@ -586,7 +597,10 @@ impl Herdr {
 impl HarnessLauncher for Herdr {
     fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
         *lock(&self.listings) += 1;
-        Ok(lock(&self.terminals).clone())
+        match &*lock(&self.down) {
+            Some(error) => Err(Error::Config(error.clone())),
+            None => Ok(lock(&self.terminals).clone()),
+        }
     }
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push(format!("launch {}", spec.work.kind));
@@ -754,18 +768,29 @@ impl SwarmRuntimeState for Runtime {
 
 /// The lines the daemon log printed.
 #[derive(Default)]
-pub(crate) struct Lines(RefCell<Vec<String>>);
+pub(crate) struct Lines {
+    printed: RefCell<Vec<String>>,
+    /// The error every write answers with, while set.
+    down: RefCell<Option<String>>,
+}
 
 impl Lines {
+    pub(crate) fn fail_with(&self, error: &str) {
+        *self.down.borrow_mut() = Some(error.to_owned());
+    }
+
     /// Returns the lines that contain `text`.
     pub(crate) fn with(&self, text: &str) -> Vec<String> {
-        self.0.borrow().iter().filter(|line| line.contains(text)).cloned().collect()
+        self.printed.borrow().iter().filter(|line| line.contains(text)).cloned().collect()
     }
 }
 
 impl DaemonLog for Lines {
     fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-        self.0.borrow_mut().push(event.notice(&|at| at.to_string()).line);
+        if let Some(error) = &*self.down.borrow() {
+            return Err(Error::Config(error.clone()));
+        }
+        self.printed.borrow_mut().push(event.notice(&|at| at.to_string()).line);
         Ok(())
     }
     fn local_time(&self, epoch_secs: u64) -> String {
