@@ -29,7 +29,6 @@
         "4": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
             "gap": 4,
             "divider": null
           },
@@ -41,37 +40,18 @@
                 "border": {
                   "width": 1,
                   "color": "border"
-                },
-                "corners": {
-                  "radii": [
-                    11,
-                    11,
-                    11,
-                    11
-                  ],
-                  "outside": "chrome"
                 }
               }
             }
           },
           "panel": {
             "background": "background",
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
             "padding": 0
           }
         },
         "8": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
             "gap": 8,
             "divider": null
           },
@@ -83,37 +63,18 @@
                 "border": {
                   "width": 1,
                   "color": "border"
-                },
-                "corners": {
-                  "radii": [
-                    11,
-                    11,
-                    11,
-                    11
-                  ],
-                  "outside": "chrome"
                 }
               }
             }
           },
           "panel": {
             "background": "background",
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
             "padding": 0
           }
         },
         "12": {
           "sheet": {
             "background": "chrome",
-            "corners": null,
             "gap": 12,
             "divider": null
           },
@@ -125,30 +86,12 @@
                 "border": {
                   "width": 1,
                   "color": "border"
-                },
-                "corners": {
-                  "radii": [
-                    11,
-                    11,
-                    11,
-                    11
-                  ],
-                  "outside": "chrome"
                 }
               }
             }
           },
           "panel": {
             "background": "background",
-            "corners": {
-              "radii": [
-                11,
-                11,
-                11,
-                11
-              ],
-              "outside": "chrome"
-            },
             "padding": 0
           }
         }
@@ -328,15 +271,6 @@
               "id": "sheet",
               "type": "row",
               "background": "background",
-              "corners": {
-                "radii": [
-                  11,
-                  11,
-                  11,
-                  11
-                ],
-                "outside": "chrome"
-              },
               "children": [
                 {
                   "id": "main",
