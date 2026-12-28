@@ -41,7 +41,7 @@ export function labelsFor(list, panes, spaces) {
 }
 
 // The name egregore's labels give a terminal, or null without one.
-export function workName(labels) {
+function workName(labels) {
   if (labels?.["egregore.role"] === AEON) return AEON;
   const stage = labels?.["egregore.stage"];
   if (!stage) return null;

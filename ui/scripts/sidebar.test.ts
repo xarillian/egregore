@@ -24,7 +24,7 @@ async function folding(width: number) {
   };
   const bindings = { layout: () => root, layoutOptions: () => ({ sidebar_button: "rail" }), run, shared, setShared, window: () => ({ platform: "linux" }) };
   const side = await load("sheet-tabs", "sidebar.js",
-    "({ SIDEBAR, FOLD_UNDER, defaultWidth, expanded, findNode, foldSidebar, pagesLook, sidebarChoiceKey, toggleSidebar, unfoldSidebar, windowFoldKey })", bindings);
+    "({ SIDEBAR, defaultWidth, expanded, findNode, foldSidebar, pagesLook, sidebarChoiceKey, toggleSidebar, unfoldSidebar })", bindings);
   const Tabs = await load("sheet-tabs", "main.js", "Tabs", { ...side, ...bindings, sidebarMode: () => "rail", settings: () => ({ zoom: 1 }), View: class {} });
   const tabs = new Tabs();
   // The tab row is as wide as the window less the sidebar.
@@ -100,14 +100,16 @@ async function sidebar(world = workspace(), focus: Record<string, unknown> = { p
     }
     draggable(el: unknown) { return el; }
   }
+  const menus = await load("sheet-side", "menus.js", "({ icon, iconButton, openMachines, paletteHint, stopPress })",
+    { svg: element, h_flex: element, keys: () => [], openOverlay() {} });
   const bindings = {
-    div: element, svg: element, h_flex: element, v_flex: element, ScrollHandle: { new: () => ({ scroll_to_item: (index: number) => scrolled.push(index) }) },
-    SpaceList, current: (t: unknown) => t, shownName: (name: string) => name, spaceMark: element, icon: element, formatShortcut: () => "", workRows: work,
+    ...menus, div: element, svg: element, h_flex: element, v_flex: element, ScrollHandle: { new: () => ({ scroll_to_item: (index: number) => scrolled.push(index) }) },
+    SpaceList, current: (t: unknown) => t, shownName: (name: string) => name, spaceMark: element, workRows: work,
     pages: () => world.pages, spaces: () => world.spaces, panes: () => world.panes, agents: () => world.agents, terminals: () => world.terminals,
-    focused: () => focus, keys: () => [], layout: () => null, window: () => ({ platform: "linux" }), checking: () => false,
+    focused: () => focus, layout: () => null, window: () => ({ platform: "linux" }), checking: () => false,
     nextCommand: () => new Promise<string>(resolve => { command = resolve; }),
     run: (...args: unknown[]) => ran.push(args), setAgentOrder: (addresses: string[]) => { order = addresses; },
-    openOverlay() {}, toggleSidebar() {}, findNode: () => null,
+    toggleSidebar() {}, findNode: () => null,
   };
   const { PagesSidebar, openAgent } = await load("sheet-side", "pages.js", "({ PagesSidebar, openAgent })", bindings);
   const handle = { focused: false, focus() { this.focused = true; }, is_focused() { return this.focused; } };
