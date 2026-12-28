@@ -80,7 +80,7 @@ pub(crate) fn cool_down_limited_aeon(
     if let Some(harness) = &pause.harness {
         let cooled = deps.runtime_state.set_harness_cooldown(harness, ends_at);
         deps.check(None, "record harness cooldown", cooled)?;
-        overlay.cool_down(harness);
+        overlay.cool_down(harness, ends_at);
     }
     if seen {
         return Ok(());

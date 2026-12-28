@@ -240,6 +240,14 @@ impl Project {
         });
     }
 
+    /// Puts every open pull request on `branch` with only `marker` in its body.
+    pub(crate) fn rewrite_all(&self, branch: &str, marker: &str) {
+        for pr in lock(&self.forge.open).iter_mut() {
+            pr.head_ref = branch.to_owned();
+            pr.body = marker.to_owned();
+        }
+    }
+
     /// Makes every open pull request conflict with `main`, its body ending with `marker`.
     pub(crate) fn conflict_all(&self, marker: &str) {
         for pr in lock(&self.forge.open).iter_mut() {
