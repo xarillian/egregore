@@ -1,0 +1,302 @@
+use proptest::collection::vec;
+use proptest::option::weighted;
+use proptest::prelude::*;
+
+use super::ManifestDefaults;
+use crate::config::{ClassifierBackendKind, ProjectConfig};
+use crate::decision::{DecisionChoice, choose_decision_model};
+use crate::edit::{Step, with_value};
+use crate::machine::DaemonConfig;
+use crate::migration::ConfigFile;
+use crate::schema::{Source, layered_fields};
+
+fn defaults(machine: &str) -> ManifestDefaults {
+    DaemonConfig::parse(machine).expect("machine config").defaults
+}
+
+fn layered(manifest: &str, machine: &str) -> ProjectConfig {
+    ProjectConfig::layered(manifest, &defaults(machine)).expect("layered")
+}
+
+fn refusal(machine: &str) -> String {
+    DaemonConfig::parse(machine).expect_err("refused").to_string()
+}
+
+#[test]
+fn each_manifest_table_that_is_not_one_projects_own_takes_a_default() {
+    // Setup
+    let machine = r#"
+        [defaults.forge]
+        kind = "gitlab"
+        [defaults.classifier]
+        samples = 5
+        [defaults.review]
+        max_diff_lines = 9
+        [defaults.lint]
+        fallback = "local"
+        [defaults.worktree]
+        shared_target_dir = false
+        [defaults.triage]
+        on_fail = "move"
+        [defaults.snags]
+        target = "ledger"
+        [defaults.spec]
+        enabled = true
+        [defaults.ci]
+        max_repair_attempts = 7
+        [defaults.graph]
+        finished = true
+    "#;
+
+    // Execute
+    let config = layered("", machine);
+
+    // Assert
+    let taken = (
+        config.forge.kind.as_str(),
+        config.classifier.samples.get(),
+        config.review.max_diff_lines.map(std::num::NonZeroUsize::get),
+        config.lint.fallback,
+        config.worktree.shared_target_dir,
+        config.triage.on_fail.as_str(),
+        config.snags,
+        config.spec.enabled,
+        config.ci.max_repair_attempts,
+        config.graph.finished,
+    );
+    assert_eq!(
+        taken,
+        (
+            "gitlab",
+            5,
+            Some(9),
+            crate::config::LintFallback::Local,
+            false,
+            "move",
+            crate::config::SnagTarget::Ledger,
+            true,
+            7,
+            crate::stage::FinishedIssues::All
+        )
+    );
+}
+
+#[test]
+fn a_table_or_key_that_belongs_to_one_project_is_refused_by_name() {
+    for (machine, named) in [
+        ("[defaults.pickup]\nunfiltered = true\n", "[defaults.pickup]"),
+        ("[defaults.tracker]\nkind = \"linear\"\n", "[defaults.tracker]"),
+        ("[defaults.labels]\npriority_0 = \"urgent\"\n", "[defaults.labels]"),
+        ("[defaults.agents.spec]\nskills = [\"~/s\"]\n", "[agents.<role>]"),
+        ("[defaults]\ndefault_branch = \"trunk\"\n", "defaults.default_branch"),
+        ("[defaults]\nverify_cmd = [\"make\"]\n", "defaults.verify_cmd"),
+        ("[defaults]\nguard_cmd = [\"make\"]\n", "defaults.guard_cmd"),
+        ("[defaults]\nreview_rules_cmd = [\"make\"]\n", "defaults.review_rules_cmd"),
+    ] {
+        // Execute
+        let error = refusal(machine);
+
+        // Assert
+        assert!(error.contains(named), "{error}");
+    }
+}
+
+#[test]
+fn a_value_a_manifest_refuses_is_refused_as_a_default() {
+    for (table, key, named) in [
+        ("review", "min_probability = 2.0", "min_probability"),
+        ("spec", "dir = \"/tmp/specs\"", "spec.dir"),
+        ("snags", "repo = \"a/b\"", "snags.repo"),
+        ("forge", "kind = \"forgejo\"", "host is required"),
+        ("spec", "enable = true", "enable"),
+    ] {
+        // Execute
+        let error = refusal(&format!("[defaults.{table}]\n{key}\n"));
+
+        // Assert
+        assert!(error.contains(named) && error.contains("[defaults]"), "{error}");
+        assert!(ProjectConfig::parse(&format!("[{table}]\n{key}\n")).is_err(), "[{table}] {key}");
+    }
+}
+
+#[test]
+fn a_refused_default_is_not_written() {
+    // Setup
+    let steps = ["defaults", "review", "min_probability"].map(|key| Step::Key(key.to_owned()));
+
+    // Execute
+    let written = with_value(ConfigFile::Machine, "", &steps, Some(2.0.into()));
+
+    // Assert
+    assert!(written.expect_err("out of range").to_string().contains("min_probability"));
+}
+
+#[test]
+fn the_manifests_value_wins_even_when_it_is_egregores_own_default() {
+    // Execute
+    let config = layered("[spec]\nenabled = false\n", "[defaults.spec]\nenabled = true\ndir = \".specs\"\n");
+
+    // Assert
+    assert_eq!((config.spec.enabled, config.spec.dir.to_str()), (false, Some(".specs")));
+}
+
+#[test]
+fn a_list_in_the_manifest_replaces_the_default_list() {
+    // Execute
+    let config = layered("[review]\npasses = [\"/b\"]\n", "[defaults.review]\npasses = [\"/a\"]\n");
+
+    // Assert
+    assert_eq!(config.review.passes, ["/b"]);
+}
+
+#[test]
+fn another_forge_classifier_or_snag_target_inherits_nothing_of_its_table() {
+    // Setup
+    let machine = r#"
+        [defaults.forge]
+        host = "https://github.example"
+        [defaults.classifier]
+        backend = "jev"
+        model = "jev-9"
+        [defaults.snags]
+        target = "github"
+        repo = "acme/snags"
+    "#;
+    let manifest = "[forge]\nkind = \"gitlab\"\n[classifier]\nbackend = \"none\"\n[snags]\ntarget = \"ledger\"\n";
+
+    // Execute
+    let config = layered(manifest, machine);
+
+    // Assert
+    assert_eq!(config.forge.host, None);
+    assert_eq!(config.classifier.model, "none");
+    assert_eq!(config.snags, crate::config::SnagTarget::Ledger);
+}
+
+#[test]
+fn a_manifest_that_names_the_defaults_own_selection_or_none_inherits_per_key() {
+    // Setup
+    let machine = "[defaults.forge]\nkind = \"gitlab\"\nhost = \"https://gitlab.example\"\n";
+
+    // Execute
+    let hosts = ["[forge]\nkind = \"gitlab\"\n", "", "[forge]\nhost = \"https://own.example\"\n"]
+        .map(|manifest| layered(manifest, machine).forge.host);
+
+    // Assert
+    let inherited = Some("https://gitlab.example".to_owned());
+    assert_eq!(hosts, [inherited.clone(), inherited, Some("https://own.example".to_owned())]);
+}
+
+#[test]
+fn a_default_backend_beats_the_machines_decision_model_and_the_manifests_beats_both() {
+    // Setup
+    let machine = "[decision]\ndefault = \"small\"\n[decision.models.small]\npath = \"/m.gguf\"\n\
+                   [defaults.classifier]\nbackend = \"none\"\n";
+    let decision = DaemonConfig::parse(machine).expect("machine config").decision;
+    let backend_of = |manifest: &str| {
+        let classifier = layered(manifest, machine).classifier;
+        match choose_decision_model(None, &classifier, decision.as_ref()).expect("choice") {
+            DecisionChoice::Classifier(chosen) => chosen.backend,
+            DecisionChoice::Local { .. } => ClassifierBackendKind::Local,
+        }
+    };
+
+    // Execute
+    let chosen = [backend_of(""), backend_of("[classifier]\nbackend = \"jev\"\n")];
+
+    // Assert
+    assert_eq!(chosen, [ClassifierBackendKind::None, ClassifierBackendKind::Jev]);
+}
+
+/// Keys of the accepted tables, each with values that are valid on their own.
+const KEYS: [(&str, &str, &[&str]); 20] = [
+    ("forge", "kind", &["github", "gitlab", "forgejo"]),
+    ("forge", "host", &["https://h.example"]),
+    ("classifier", "backend", &["jev", "harness", "local", "none"]),
+    ("classifier", "model", &["m"]),
+    ("classifier", "samples", &["1", "5"]),
+    ("review", "max_diff_lines", &["0", "10"]),
+    ("review", "min_probability", &["0.5", "1.0"]),
+    ("review", "passes", &["[]", "[\"/a\"]"]),
+    ("lint", "fallback", &["local", "none"]),
+    ("worktree", "shared_target_dir", &["false", "true"]),
+    ("triage", "environment", &["Prod"]),
+    ("triage", "on_fail", &["move", "none"]),
+    ("snags", "target", &["tracker", "ledger", "github", "linear"]),
+    ("snags", "repo", &["a/b"]),
+    ("snags", "team_key", &["ENG"]),
+    ("snags", "project", &["p"]),
+    ("spec", "enabled", &["true", "false"]),
+    ("spec", "dir", &[".specs"]),
+    ("ci", "max_repair_attempts", &["1"]),
+    ("graph", "finished", &["true", "false"]),
+];
+
+/// Returns tables that set some of [`KEYS`].
+fn tables() -> impl Strategy<Value = toml::Table> {
+    vec(weighted(0.25, any::<prop::sample::Index>()), KEYS.len()).prop_map(|chosen| {
+        let mut tables = toml::Table::new();
+        for ((table, key, values), choice) in KEYS.iter().zip(chosen) {
+            let Some(value) = choice.and_then(|choice| values.get(choice.index(values.len()))) else {
+                continue;
+            };
+            let parsed = toml::from_str::<toml::Table>(&format!("v = {value}"));
+            let value = parsed.ok().and_then(|mut parsed| parsed.remove("v")).unwrap_or_else(|| (*value).into());
+            let entry = tables.entry(*table).or_insert_with(|| toml::Table::new().into());
+            entry.as_table_mut().expect("table").insert((*key).to_owned(), value);
+        }
+        tables
+    })
+}
+
+fn manifests() -> impl Strategy<Value = String> {
+    tables()
+        .prop_map(|tables| toml::to_string(&tables).expect("manifest"))
+        .prop_filter("a manifest that loads alone", |manifest| ProjectConfig::parse(manifest).is_ok())
+}
+
+fn machines() -> impl Strategy<Value = String> {
+    tables()
+        .prop_map(|tables| {
+            let machine: toml::Table = [("defaults".to_owned(), tables.into())].into_iter().collect();
+            toml::to_string(&machine).expect("machine config")
+        })
+        .prop_filter("a machine config that loads", |machine| DaemonConfig::parse(machine).is_ok())
+}
+
+proptest! {
+    #[test]
+    fn a_manifest_and_defaults_that_each_load_alone_load_together(manifest in manifests(), machine in machines()) {
+        // Execute
+        let config = ProjectConfig::layered(&manifest, &defaults(&machine));
+
+        // Assert
+        prop_assert!(config.is_ok(), "{config:?}");
+    }
+
+    #[test]
+    fn each_reported_value_is_the_one_the_project_runs_by(manifest in manifests(), machine in machines()) {
+        // Setup
+        let written: toml::Table = toml::from_str(&manifest).expect("manifest");
+        let run_by = defaults(&machine).under(written);
+
+        // Execute
+        let fields = layered_fields(&manifest, &machine).expect("fields");
+
+        // Assert
+        for field in fields {
+            let [Step::Key(table), Step::Key(key)] = field.steps.as_slice() else {
+                continue;
+            };
+            let run = run_by.get(table).and_then(|table| table.get(key));
+            let reported = toml::from_str::<toml::Table>(&format!("v = {}", field.setting.value));
+            let reported = reported.ok().and_then(|mut reported| reported.remove("v"));
+            match field.setting.source {
+                Source::Default => prop_assert_eq!(run, None, "{}", field.setting.key),
+                Source::Line(_) | Source::Defaults(_) => {
+                    prop_assert_eq!(run, reported.as_ref(), "{}", field.setting.key);
+                }
+            }
+        }
+    }
+}

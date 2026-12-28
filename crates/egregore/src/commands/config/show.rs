@@ -11,7 +11,7 @@ use clap::Args;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::migration::ConfigFile;
-use egregore_factory_rules::schema::{Setting, Source, effective, pools};
+use egregore_factory_rules::schema::{Field, Setting, Source, effective, fields, layered_fields, pools};
 
 use super::migrate::checkout_manifest;
 use crate::wiring::daemon_config_path;
@@ -29,6 +29,14 @@ pub(crate) struct ShowArgs {
     manifest: Option<PathBuf>,
 }
 
+/// Returns the manifest `text`'s settings over the `[defaults]` of the machine config `machine`, when there is one.
+pub(super) fn manifest_fields(text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
+    match machine {
+        Some(machine) => layered_fields(text, machine),
+        None => fields(ConfigFile::Manifest, text),
+    }
+}
+
 /// One namespace of printed keys and the file its values come from.
 struct Section {
     namespace: &'static str,
@@ -39,7 +47,9 @@ struct Section {
 pub(super) fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let prefix = args.prefix.as_deref().unwrap_or("");
-    let sections = sections(args, &mut stdout)?;
+    let machine_path = daemon_config_path(args.config.as_deref())?;
+    let machine = machine_path.as_path();
+    let sections = sections(args, machine, &mut stdout)?;
     if sections.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
@@ -49,7 +59,7 @@ pub(super) fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
             section.settings.iter().filter_map(move |setting| {
                 let key = format!("{}.{}", section.namespace, setting.key);
                 shown(prefix, section.namespace, &setting.key)
-                    .then(|| (key, setting.value.clone(), source(&section.path, setting.source)))
+                    .then(|| (key, setting.value.clone(), source(&section.path, machine, setting.source)))
             })
         })
         .collect();
@@ -66,19 +76,21 @@ pub(super) fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
 }
 
 /// Reads the machine config and the manifest, and notes on `out` each file the command reads or cannot find.
-fn sections(args: &ShowArgs, out: &mut impl Write) -> Result<Vec<Section>> {
+fn sections(args: &ShowArgs, machine: &Path, out: &mut impl Write) -> Result<Vec<Section>> {
     let mut sections = Vec::new();
-    let machine = daemon_config_path(args.config.as_deref())?;
-    match read(&machine)? {
+    let machine_text = read(machine)?;
+    match &machine_text {
         Some(text) => {
             writeln!(out, "# machine config: {}", machine.display())?;
             sections.push(Section {
                 namespace: "machine",
-                path: machine.clone(),
-                settings: effective(ConfigFile::Machine, &text)?,
+                path: machine.to_path_buf(),
+                settings: effective(ConfigFile::Machine, text)?,
             });
-            match pools(&text) {
-                Ok(settings) => sections.push(Section { namespace: "resolved", path: machine, settings }),
+            match pools(text) {
+                Ok(settings) => {
+                    sections.push(Section { namespace: "resolved", path: machine.to_path_buf(), settings });
+                }
                 Err(err) => writeln!(out, "# resolved pools: none, because the machine config does not load: {err}")?,
             }
         }
@@ -92,11 +104,8 @@ fn sections(args: &ShowArgs, out: &mut impl Write) -> Result<Vec<Section>> {
         Some(path) => match read(&path)? {
             Some(text) => {
                 writeln!(out, "# project manifest: {}", path.display())?;
-                sections.push(Section {
-                    namespace: "manifest",
-                    settings: effective(ConfigFile::Manifest, &text)?,
-                    path,
-                });
+                let settings = manifest_settings(&text, machine_text.as_deref(), out)?;
+                sections.push(Section { namespace: "manifest", settings, path });
             }
             None => writeln!(out, "# project manifest: none at {}", path.display())?,
         },
@@ -105,7 +114,20 @@ fn sections(args: &ShowArgs, out: &mut impl Write) -> Result<Vec<Section>> {
     Ok(sections)
 }
 
-fn read(path: &Path) -> Result<Option<String>> {
+/// Returns the manifest's settings, noting on `out` why they show no `[defaults]` when the machine config does not
+/// load.
+fn manifest_settings(text: &str, machine: Option<&str>, out: &mut impl Write) -> Result<Vec<Setting>> {
+    let fields = match manifest_fields(text, machine) {
+        Ok(fields) => fields,
+        Err(err) => {
+            writeln!(out, "# [defaults]: not shown, because the machine config does not load: {err}")?;
+            manifest_fields(text, None)?
+        }
+    };
+    Ok(fields.into_iter().map(|field| field.setting).collect())
+}
+
+pub(super) fn read(path: &Path) -> Result<Option<String>> {
     if !path.is_file() {
         return Ok(None);
     }
@@ -142,9 +164,11 @@ fn starts_with_segments(key: &str, prefix: &str) -> bool {
         || key.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
 }
 
-fn source(path: &Path, source: Source) -> String {
+/// Names where a value of the file at `path` comes from, which is the machine config at `machine` when inherited.
+pub(super) fn source(path: &Path, machine: &Path, source: Source) -> String {
     match source {
         Source::Line(line) => format!("{}:{line}", from_home(path)),
+        Source::Defaults(line) => format!("{}:{line}", from_home(machine)),
         Source::Default => "default".to_owned(),
     }
 }

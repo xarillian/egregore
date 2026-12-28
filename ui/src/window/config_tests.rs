@@ -1,4 +1,4 @@
-const PROJECT_CONFIG: &str = "poll_interval_secs = 300\n\n[aeon]\neffort = \"high\"\n";
+const PROJECT_CONFIG: &str = "poll_interval_secs = 300\n\n[aeon]\neffort = \"high\"\n\n[defaults.spec]\nenabled = true\n";
 
 /// Runs `name` alone, with a machine config that lists the project in `app`.
 fn with_a_project(name: &str) {
@@ -70,6 +70,8 @@ fn mod_reads_config(cx: &mut gpui::TestAppContext) {
 
     assert_eq!(first["kind"], "egregore-project");
     assert_eq!(first["manifest"]["settings"]["default_branch"], "trunk");
+    let sources = ["default_branch", "spec.enabled", "spec.dir"].map(|key| first["manifest"]["sources"][key].clone());
+    assert_eq!(sources, ["file", "defaults", "egregore"]);
     assert_eq!(second["error"], serde_json::Value::Null);
 }
 

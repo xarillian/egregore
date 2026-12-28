@@ -179,3 +179,15 @@ fn change_naming_no_issue_holds_without_tracker_credentials() {
         report(&output)
     );
 }
+
+#[test]
+fn a_dry_run_ignores_the_machine_configs_defaults_as_ci_does() {
+    let checkout = Checkout::new("no-defaults", NO_CLASSIFIER).expect("checkout");
+    let machine = fs::read_to_string(checkout.root.join("config.toml")).expect("machine config");
+    let defaults = "[defaults.review]\nmax_diff_lines = 1\nsize_exclude = []\n";
+    checkout.write("config.toml", &format!("{machine}{defaults}")).expect("defaults");
+
+    let output = checkout.dry_run(&[]).expect("run dry run");
+
+    assert_eq!(output.status.code(), Some(0), "{}", report(&output));
+}

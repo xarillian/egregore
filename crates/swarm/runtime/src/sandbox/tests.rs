@@ -171,3 +171,20 @@ fn resolve_memory_dir_prefers_db_parent_then_xdg_state_then_home_default() {
     assert_eq!(from_empty_xdg, PathBuf::from("/home/tester/.local/state/oneironautics"));
     assert!(!live.as_os_str().is_empty());
 }
+
+#[test]
+fn a_servitor_reads_the_handed_over_defaults_from_the_mounted_environments() {
+    // Setup
+    let dir = scratch("defaults");
+    let sandbox = Sandbox::new(host(&dir));
+    let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
+
+    // Execute
+    let args = sandbox.wrap(&room).expect("args");
+
+    // Assert
+    let environments = sandbox.host().state_dir.join("environments");
+    let handed_over = environments.join("manifest_defaults.toml").display().to_string();
+    assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_MANIFEST_DEFAULTS", handed_over.as_str()]));
+    assert!(mount(&args, "--ro-bind-try", &environments).is_some());
+}

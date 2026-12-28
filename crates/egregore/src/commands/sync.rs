@@ -14,7 +14,7 @@ use egregore_factory_rules::ports::RepoId;
 use egregore_factory_workflows::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
 use egregore_factory_workflows::sync::{sync_labels, write_workflow_stubs};
 
-use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config};
+use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config, manifest_defaults};
 
 #[derive(Args)]
 struct WorkflowsOnlyFlag {
@@ -61,7 +61,8 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
         (false, false) => SyncScope::All,
     };
     let mut out = io::stdout().lock();
-    let config = ProjectConfig::load_or_default(&args.repo_path)?;
+    let defaults = manifest_defaults(args.config.as_deref())?;
+    let config = ProjectConfig::load_layered_or_default(&args.repo_path, &defaults)?;
     let machine_cfg = load_optional_daemon_config(args.config.as_deref())?;
     if scope != SyncScope::WorkflowsOnly {
         let slug = args.repo.as_deref().ok_or_else(|| {

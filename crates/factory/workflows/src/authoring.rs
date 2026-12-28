@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::hooks::HookVerdict;
@@ -40,6 +41,7 @@ pub struct OpenedPullRequest {
 pub fn create_pr(
     forge: &dyn CodeForge,
     repo_path: &Path,
+    config: &ProjectConfig,
     draft: &PullRequestDraft,
     lints: &LintDeps<'_>,
     fingerprint: Option<&Fingerprint>,
@@ -47,7 +49,8 @@ pub fn create_pr(
     if draft.title.trim().is_empty() {
         return Err(Error::Validation("pull request title must not be empty".to_owned()));
     }
-    let notice = match run_preflight(repo_path, &draft.body, &draft.head_branch, Some(&draft.base_branch), lints)? {
+    let preflight = run_preflight(repo_path, config, &draft.body, &draft.head_branch, Some(&draft.base_branch), lints)?;
+    let notice = match preflight {
         HookVerdict::Refuse(reason) => return Err(Error::Validation(reason)),
         HookVerdict::AllowWithNotice(notice) => Some(notice),
         HookVerdict::Allow => None,

@@ -11,8 +11,8 @@ use egregore_factory_rules::BETTERLEAKS_MISSING;
 use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
-    TrackerConfig, TrackerKind,
+    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig, ReviewConfig,
+    SpecConfig, TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
@@ -94,24 +94,27 @@ impl DoctorFinding {
 /// secrets, and the merge rule.
 ///
 /// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
-/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's.
+/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's,
+/// and `defaults` its `[defaults]`, which the manifest runs over. The review size limit and the triage secrets come from
+/// the manifest alone, since review triage in CI reads nothing else.
 #[must_use]
 pub fn run_doctor(
     repo_path: &Path,
     forge: std::result::Result<&dyn CodeForge, &str>,
     machine_agents: &AgentsConfig,
+    defaults: &ManifestDefaults,
 ) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
-    let config = ProjectConfig::load_from_repo(repo_path);
-
-    match &config {
-        Ok(cfg) => {
+    let config = ProjectConfig::load_layered(repo_path, defaults);
+    match (&config, ProjectConfig::load_from_repo(repo_path)) {
+        (Ok(cfg), Ok(in_repository)) => {
             findings.push(DoctorFinding::pass(
                 "manifest",
                 format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
             ));
-            findings.push(check_size_limit(&cfg.review));
-            findings.push(check_triage_secrets(cfg, forge));
+            findings.push(check_size_limit(&in_repository.review));
+            let backend = in_repository.classifier.backend;
+            findings.push(check_triage_secrets(&cfg.triage.environment, backend, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
             findings.push(check_pickup(cfg));
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
@@ -119,7 +122,8 @@ pub fn run_doctor(
             findings.extend(check_tracker_maintainer(&cfg.tracker));
             findings.extend(check_agent_environments(repo_path, machine_agents, &cfg.agents));
         }
-        Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
+        (Err(err), _) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
+        (Ok(_), Err(err)) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
 
     let forge_kind = config.as_ref().ok().map(|cfg| cfg.forge.kind);
@@ -804,9 +808,12 @@ pub fn check_aeon_config(machine: std::result::Result<Option<&DaemonConfig>, &st
 }
 
 /// Checks that the triage environment named in the manifest holds every secret the classifier backend needs.
-fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn CodeForge, &str>) -> DoctorFinding {
-    let environment = &config.triage.environment;
-    let required = config.classifier.backend.required_triage_secrets();
+fn check_triage_secrets(
+    environment: &str,
+    backend: ClassifierBackendKind,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+) -> DoctorFinding {
+    let required = backend.required_triage_secrets();
     if required.is_empty() {
         return DoctorFinding::pass("triage-secrets", "classifier backend needs no triage secrets");
     }
