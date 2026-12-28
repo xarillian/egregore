@@ -1,11 +1,12 @@
 //! The systemd slice that holds every agent the daemon starts: the CPU and memory limits of the slice and of an
-//! archon's own scope, the command that starts an agent in a scope, and the file that makes the kernel stop an agent's
-//! build before the agent.
+//! archon's own scope, the command that starts an agent in a scope, the file that makes the kernel stop an agent's
+//! build before the agent, and the processes of each scope that the kernel stopped at a memory limit.
 
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +18,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::files::write_if_changed;
 
 use crate::sandbox::on_path;
+use crate::strata::meminfo::mem_total_mib;
 
 /// The slice that every agent the daemon starts runs in.
 pub const AGENTS_SLICE: &str = "egregore-agents.slice";
@@ -33,6 +35,14 @@ const COMMAND_OOM_SCORE: u16 = 500;
 
 /// The variable that names the file Bash reads before it runs a command.
 pub const BASH_ENV: &str = "BASH_ENV";
+
+/// The variable that sets how many jobs one cargo command runs at once, unless the command names `--jobs`.
+pub const CARGO_BUILD_JOBS: &str = "CARGO_BUILD_JOBS";
+
+const MIB_PER_GIB: f64 = 1024.0;
+
+/// Where Linux mounts the control groups.
+const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 
 /// The parts of the machine that a slice or a scope is limited to. A part that is not set has no limit of its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -54,6 +64,13 @@ impl Shares {
         Self { cpu: config.cpu_share, memory: config.memory_share }
     }
 
+    /// Returns the tighter share of each part. A part that is not set takes that of `slice`, because a scope never
+    /// gets more than its slice.
+    #[must_use]
+    pub fn within(self, slice: Self) -> Self {
+        Self { cpu: tighter(self.cpu, slice.cpu), memory: tighter(self.memory, slice.memory) }
+    }
+
     /// Returns the systemd properties of the shares that are set.
     fn properties(self) -> Result<Vec<String>> {
         let cpu = self.cpu.map(|share| online_cores().map(|cores| cpu_quota(share, cores))).transpose()?;
@@ -70,6 +87,39 @@ impl Shares {
     }
 }
 
+fn tighter<T: Copy + Into<f64>>(own: Option<T>, slice: Option<T>) -> Option<T> {
+    match (own, slice) {
+        (Some(own), Some(slice)) => Some(if own.into() <= slice.into() { own } else { slice }),
+        (own, slice) => own.or(slice),
+    }
+}
+
+/// The CPU cores and memory that shares of this machine come to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScopeLimits {
+    pub cores: f64,
+    pub memory_gib: f64,
+}
+
+impl ScopeLimits {
+    /// Returns what `shares` come to on this machine.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if a share is not set, or if the cores or the installed memory cannot be read.
+    pub fn of(shares: Shares) -> Result<Self> {
+        let unset = |key: &str| Error::Config(format!("no {key} is set for the agents"));
+        let cpu = shares.cpu.ok_or_else(|| unset("cpu_share"))?;
+        let memory = shares.memory.ok_or_else(|| unset("memory_share"))?;
+        let installed = u32::try_from(mem_total_mib()?)
+            .map_err(|err| Error::Config(format!("the installed memory is out of range: {err}")))?;
+        Ok(Self {
+            cores: cpu.get() * f64::from(online_cores()?),
+            memory_gib: memory.get() * f64::from(installed) / MIB_PER_GIB,
+        })
+    }
+}
+
 /// systemd takes each percentage of the installed memory.
 fn memory_properties(share: MemoryShare) -> [String; 3] {
     let percent = share.get() * 100.0;
@@ -82,12 +132,32 @@ fn memory_properties(share: MemoryShare) -> [String; 3] {
 
 /// systemd counts 100% of `CPUQuota` as one core.
 fn cpu_quota(share: CpuShare, cores: u32) -> String {
-    format!("CPUQuota={:.2}%", share.get() * f64::from(cores) * 100.0)
+    format!("CPUQuota={:.2}%", quota_percent(share, cores))
+}
+
+fn quota_percent(share: CpuShare, cores: u32) -> f64 {
+    share.get() * f64::from(cores) * 100.0
+}
+
+/// Returns how many whole cores `share` of `cores` holds, and at least 1.
+fn jobs_within(share: CpuShare, cores: u32) -> u32 {
+    // Compare in hundredths of a percent, as `cpu_quota` writes them, so that 0.29 of 100 cores is 29 and not 28.
+    let quota = (quota_percent(share, cores) * 100.0).round();
+    (1..=cores).rev().find(|jobs| f64::from(*jobs) * 10_000.0 <= quota).unwrap_or(1)
+}
+
+/// Returns the number of build jobs for an agent that may use `share` of this machine's cores.
+///
+/// # Errors
+///
+/// Returns an error if the cores cannot be counted.
+pub fn build_jobs(share: CpuShare) -> Result<u32> {
+    Ok(jobs_within(share, online_cores()?))
 }
 
 /// Counts every online core. `available_parallelism` would instead follow the calling process's own quota and
 /// affinity.
-fn online_cores() -> Result<u32> {
+pub(crate) fn online_cores() -> Result<u32> {
     cores_in(&fs::read_to_string("/proc/stat")?)
 }
 
@@ -112,17 +182,23 @@ pub enum Agent<'a> {
 }
 
 impl Agent<'_> {
-    /// Returns a unit name for a new scope. A scope that has not ended blocks its name, so `started` tells two scopes
-    /// of one agent apart.
-    fn unit(self, started: u128) -> String {
+    /// Returns what the unit name of each of this agent's scopes starts with.
+    #[must_use]
+    pub fn unit_prefix(self) -> String {
         match self {
             Self::Terminal(name) => {
                 let safe = name.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'), "-");
-                format!("egregore-agent.{safe}.{started:x}.scope")
+                format!("egregore-agent.{safe}.")
             }
             // An archon name holds no `.`, so `archon_scopes` matches one archon only.
-            Self::Archon(name) => format!("egregore-archon.{name}.{started:x}.scope"),
+            Self::Archon(name) => format!("egregore-archon.{name}."),
         }
+    }
+
+    /// Returns a unit name for a new scope. A scope that has not ended blocks its name, so `started` tells two scopes
+    /// of one agent apart.
+    fn unit(self, started: u128) -> String {
+        format!("{}{started:x}.scope", self.unit_prefix())
     }
 
     /// systemd would otherwise describe a scope with its whole command line, which holds the prompt.
@@ -227,6 +303,68 @@ pub fn limit_unit(unit: &str, shares: Shares) -> Result<()> {
     let mut args = vec!["set-property", "--runtime", unit];
     args.extend(properties.iter().map(String::as_str));
     systemctl(&args).map(drop)
+}
+
+/// A scope of a slice and how many of its processes the kernel stopped because memory ran out, whether the scope, the
+/// slice, or the machine ran out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedProcesses {
+    pub unit: String,
+    pub count: u64,
+}
+
+/// Returns each running scope of `slice` that has had a process stopped. A slice that does not run has none.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if `systemctl` fails or a `memory.events` file has no readable `oom_kill` line, and
+/// [`Error::Io`] if the slice's control group cannot be read.
+pub fn stopped_processes(slice: &str) -> Result<Vec<StoppedProcesses>> {
+    let group = systemctl(&["show", "--property=ControlGroup", "--value", slice])?;
+    match group.trim() {
+        "" => Ok(Vec::new()),
+        group => stopped_in(Path::new(&format!("{CGROUP_ROOT}{group}"))),
+    }
+}
+
+/// Returns each scope under the control group `slice` whose `memory.events` counts a stopped process.
+fn stopped_in(slice: &Path) -> Result<Vec<StoppedProcesses>> {
+    let entries = match fs::read_dir(slice) {
+        Ok(entries) => entries,
+        Err(err) if ended(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut stopped = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let unit = entry.file_name().to_string_lossy().into_owned();
+        if !unit.ends_with(".scope") {
+            continue;
+        }
+        let events = match fs::read_to_string(entry.path().join("memory.events")) {
+            Ok(events) => events,
+            Err(err) if ended(&err) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        let count = oom_kills(&events)?;
+        if count > 0 {
+            stopped.push(StoppedProcesses { unit, count });
+        }
+    }
+    Ok(stopped)
+}
+
+/// Returns whether `err` says that a control group ended after it was listed.
+fn ended(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(rustix::io::Errno::NODEV.raw_os_error())
+}
+
+fn oom_kills(events: &str) -> Result<u64> {
+    events
+        .lines()
+        .find_map(|line| line.strip_prefix("oom_kill "))
+        .and_then(|count| count.trim().parse().ok())
+        .ok_or_else(|| Error::Config("memory.events has no readable oom_kill line".to_owned()))
 }
 
 fn systemctl(args: &[&str]) -> Result<String> {

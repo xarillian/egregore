@@ -35,6 +35,14 @@ A line names its subject, the field that changed, the old and new values, the re
 - **Issues** that the tracker no longer lists.
 - **Actions:** everything else the daemon does to agent work, such as a claim, a merge, a triage verdict, a spec review, a stall nudge, an agent or the aeon paused at its usage limit, a removed worktree, or a message to an agent.
 
+When the system stops a process of an agent because memory ran out, the daemon logs one warning line after it tells the agent:
+
+```text
+2026-12-28T14:02:11-06:00 Told ldthmrgp that the system stopped 1 of its processes because memory ran out.
+```
+
+`egregore.db` records the count for each scope in `daemon_actions`, so a restart repeats no line. See [[Usage optimization#What an agent hears about its limits]].
+
 A pull request that opened or changed while the daemon was down gets its lines on the first pass after it starts, because the daemon compares what it sees with the stored state. Label changes made while it was down get no line.
 
 Some lines are about the daemon itself, and `egregore.db` does not hold them: startup steps and warnings, a machine config or manifest that was reloaded or refused (see [[run#Machine config changes]] and [[run#Manifest changes]]), a role without a context table, an unknown Herdr state, pausing or resuming, and [[Daemon pass#When no agent can start|stopping while no agent can start]] and starting again.

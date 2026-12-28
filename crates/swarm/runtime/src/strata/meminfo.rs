@@ -1,9 +1,10 @@
-//! Reads how much RAM the host can still hand out.
+//! Reads the host's RAM from `/proc/meminfo`: how much is installed and how much it can still hand out.
 
 use std::fs;
 
 use egregore_contracts::error::{Error, Result};
 
+const KIB_PER_MIB: u64 = 1024;
 const KIB_PER_GIB: u64 = 1024 * 1024;
 
 /// Returns `MemAvailable` from `/proc/meminfo` in whole GiB, rounded down.
@@ -13,41 +14,50 @@ const KIB_PER_GIB: u64 = 1024 * 1024;
 /// Returns [`Error::Io`] when `/proc/meminfo` cannot be read, or [`Error::Config`] when it has no readable
 /// `MemAvailable` line.
 pub fn mem_available_gib() -> Result<u64> {
-    parse_mem_available_gib(&fs::read_to_string("/proc/meminfo")?)
+    Ok(field_kib(&fs::read_to_string("/proc/meminfo")?, "MemAvailable")? / KIB_PER_GIB)
 }
 
-fn parse_mem_available_gib(meminfo: &str) -> Result<u64> {
+/// Returns `MemTotal` from `/proc/meminfo` in whole MiB, rounded down.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] when `/proc/meminfo` cannot be read, or [`Error::Config`] when it has no readable `MemTotal`
+/// line.
+pub(crate) fn mem_total_mib() -> Result<u64> {
+    Ok(field_kib(&fs::read_to_string("/proc/meminfo")?, "MemTotal")? / KIB_PER_MIB)
+}
+
+fn field_kib(meminfo: &str, field: &str) -> Result<u64> {
     meminfo
         .lines()
-        .find_map(|line| line.strip_prefix("MemAvailable:"))
+        .find_map(|line| line.strip_prefix(field)?.strip_prefix(':'))
         .and_then(|rest| rest.trim().strip_suffix("kB"))
-        .and_then(|kib| kib.trim().parse::<u64>().ok())
-        .map(|kib| kib / KIB_PER_GIB)
-        .ok_or_else(|| Error::Config("/proc/meminfo has no readable MemAvailable line".to_owned()))
+        .and_then(|kib| kib.trim().parse().ok())
+        .ok_or_else(|| Error::Config(format!("/proc/meminfo has no readable {field} line")))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_mem_available_gib;
+    use super::field_kib;
 
     #[test]
-    fn mem_available_rounds_down_to_whole_gib() {
+    fn each_field_of_meminfo_is_read_from_its_own_line() {
         // Setup
         let meminfo = "MemTotal:       32542512 kB\nMemFree:         3000000 kB\nMemAvailable:   12582911 kB\n";
 
         // Execute
-        let gib = parse_mem_available_gib(meminfo).expect("parsed");
+        let read = ["MemTotal", "MemAvailable"].map(|field| field_kib(meminfo, field).ok());
 
         // Assert
-        assert_eq!(gib, 11);
+        assert_eq!(read, [Some(32_542_512), Some(12_582_911)]);
     }
 
     #[test]
-    fn meminfo_without_mem_available_is_an_error() {
+    fn meminfo_without_the_field_is_an_error() {
         // Execute
-        let parsed = parse_mem_available_gib("MemTotal: 1 kB\n");
+        let read = field_kib("MemTotal: 1 kB\n", "MemAvailable");
 
         // Assert
-        assert!(parsed.is_err());
+        assert!(read.is_err());
     }
 }

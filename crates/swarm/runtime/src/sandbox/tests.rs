@@ -22,6 +22,7 @@ fn host(home: &Path) -> SandboxHost {
     SandboxHost {
         bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
         systemd_run: None,
+        slice_shares: crate::agent_slice::Shares::default(),
         home: home.to_path_buf(),
         runtime_dir: Some(PathBuf::from("/run/user/1000")),
         state_dir: home.join(".local/state/egregore"),
