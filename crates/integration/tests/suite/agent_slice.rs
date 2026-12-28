@@ -5,6 +5,8 @@ use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_swarm_runtime::agent_slice::{
@@ -15,6 +17,9 @@ use crate::support::TestResult;
 
 /// Prints the cgroup v2 path of its shell. A machine that also mounts v1 controllers lists them too.
 const OWN_CGROUP: &str = "sed -n 's/^0:://p' /proc/self/cgroup";
+
+/// Allocates without end by doubling a string, which does not depend on the machine's coreutils.
+const RUNAWAY: &str = "bash -c 'x=a; while :; do x+=$x; done'";
 
 /// A slice for one test. Dropping it stops everything in it and removes its limits.
 struct Slice {
@@ -96,9 +101,8 @@ fn a_command_that_allocates_without_end_is_stopped_at_the_limit_and_its_agent_ke
     let bash_env = install_bash_env(&state)?;
 
     // Execute
-    let script = "bash -c 'tail /dev/zero'; echo \"the agent saw $?\"";
-    let agent =
-        slice.run(Agent::Terminal("runaway"), &["MemoryHigh=115M"], script)?.env(BASH_ENV, bash_env).output()?;
+    let script = format!("{RUNAWAY}; echo \"the agent saw $?\"");
+    let agent = slice.run(Agent::Terminal("runaway"), &[], &script)?.env(BASH_ENV, bash_env).output()?;
 
     // Assert
     assert_eq!(stdout(&agent), "the agent saw 137\n");
@@ -114,7 +118,7 @@ fn a_scope_with_a_lower_limit_than_its_slice_is_stopped_at_its_own_limit() -> Te
 
     // Execute: count how often the scope's limit and then the slice's own limit were reached.
     let script = format!(
-        "tail /dev/zero; cg=/sys/fs/cgroup$({OWN_CGROUP}); \
+        "{RUNAWAY}; cg=/sys/fs/cgroup$({OWN_CGROUP}); \
          grep -h '^max ' \"$cg/memory.events.local\" \"${{cg%/*}}/memory.events.local\""
     );
     let agent = slice.run(Agent::Archon("lower"), &["MemoryMax=64M", "MemorySwapMax=0"], &script)?.output()?;
@@ -149,19 +153,38 @@ fn a_changed_share_applies_to_the_running_scope_of_an_archon() -> TestResult {
         Ok([read("memory.max")?, read("memory.swap.max")?, cpu])
     };
 
+    let is_limited =
+        |[memory, swap, cpu]: &[String; 3]| memory.parse::<u64>().is_ok() && swap == "0" && !cpu.starts_with("max ");
+    let is_lifted = |[memory, swap, cpu]: &[String; 3]| memory == "max" && swap == "max" && cpu.starts_with("max ");
+
     // Execute
     let shares = Shares { cpu: Some(CpuShare::new(0.05)?), memory: Some(MemoryShare::new(0.1)?) };
     limit_archon_scopes(&archon, shares)?;
-    let limited = limits();
+    let limited = once_applied(limits, is_limited);
     limit_archon_scopes(&archon, Shares::default())?;
-    let lifted = limits();
+    let lifted = once_applied(limits, is_lifted);
     running.kill()?;
     running.wait()?;
 
     // Assert
-    let [memory, swap, cpu] = limited?;
-    assert!(memory.parse::<u64>().is_ok() && swap == "0" && !cpu.starts_with("max "), "{memory} {swap} {cpu}");
-    let [memory, swap, cpu] = lifted?;
-    assert!(memory == "max" && swap == "max" && cpu.starts_with("max "), "{memory} {swap} {cpu}");
+    let (limited, lifted) = (limited?, lifted?);
+    assert!(is_limited(&limited), "{limited:?}");
+    assert!(is_lifted(&lifted), "{lifted:?}");
     Ok(())
+}
+
+/// Returns the first reading of a cgroup that `applied` accepts, or the last one after ten seconds. systemd may write
+/// a limit to the cgroup after `systemctl` has returned.
+fn once_applied(
+    read: impl Fn() -> io::Result<[String; 3]>,
+    applied: impl Fn(&[String; 3]) -> bool,
+) -> io::Result<[String; 3]> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let limits = read()?;
+        if applied(&limits) || Instant::now() >= deadline {
+            return Ok(limits);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
