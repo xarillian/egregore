@@ -25,8 +25,6 @@ pub(super) type Wanted = watch::Sender<BTreeSet<String>>;
 
 const READ_EVERY: Duration = Duration::from_secs(2);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
-/// How long a failed call waits to learn whether its connection closed.
-const CLOSE_WITHIN: Duration = Duration::from_millis(100);
 
 /// Starts the thread, which runs until the returned sender is dropped.
 pub(super) fn start() -> std::result::Result<Wanted, String> {
@@ -156,10 +154,7 @@ impl<C: FromClientHook + Clone> Socket<C> {
     async fn read<T>(&mut self, call: impl AsyncFnOnce(C) -> Result<T>) -> std::result::Result<T, Failure> {
         let answered = tokio::time::timeout(ANSWER_WITHIN, async {
             let client = self.client().await?;
-            match call(client).await {
-                Ok(value) => Ok(value),
-                Err(error) => Err(self.failure(error).await),
-            }
+            call(client).await.map_err(|error| self.failure(error))
         })
         .await;
         answered.unwrap_or_else(|_elapsed| {
@@ -189,15 +184,11 @@ impl<C: FromClientHook + Clone> Socket<C> {
     }
 
     /// Tells an error the daemon answered with from a connection that closed under the call.
-    async fn failure(&mut self, error: Error) -> Failure {
-        let closed = match &mut self.connection {
-            Some((_, task)) => tokio::time::timeout(CLOSE_WITHIN, task).await.is_ok(),
-            None => true,
-        };
-        if !closed {
+    fn failure(&mut self, error: Error) -> Failure {
+        if !matches!(error, Error::Disconnected(_)) {
             return Failure::Refused(error.to_string());
         }
-        self.connection = None;
+        self.disconnect();
         Failure::Unanswered(NOT_RUNNING.to_owned())
     }
 }
