@@ -106,3 +106,17 @@ fn diagnose_reports_worktree_dir_and_fails_the_manifest_for_removed_destination(
     assert!(reported.contains("spec") && reported.contains("enabled, with specs stored in egregore.db"), "{reported}");
     assert!(refused.contains("spec.destination") && refused.contains("egregore config migrate"), "{refused}");
 }
+
+#[test]
+fn spec_show_fails_when_no_spec_is_stored_for_the_issue() {
+    // Setup
+    let project = Project::new("show-none", "").expect("project");
+
+    // Execute
+    let output = project.egregore(&["spec", "show", "21"]).expect("run egregore");
+
+    // Assert
+    assert!(!output.status.success(), "{output:?}");
+    let out = text(&output);
+    assert!(out.contains("no stored spec found for acme/app"), "{out}");
+}
