@@ -76,7 +76,7 @@ fn shares(children: &[&Node], available: f32, zoom: f32) -> Vec<f32> {
     for (i, n) in children.iter().enumerate() {
         match n.size {
             Some(Span::Px { px }) => {
-                sizes[i] = (px * zoom).max(n.min.unwrap_or(0.0) * zoom).min(n.max.unwrap_or(f32::INFINITY) * zoom);
+                sizes[i] = (px * zoom).min(n.max.unwrap_or(f32::INFINITY) * zoom).max(n.min.unwrap_or(0.0) * zoom);
                 left -= sizes[i];
             }
             _ => pending.push(i),
