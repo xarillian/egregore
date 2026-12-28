@@ -235,6 +235,15 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
     until(cx, "side.daemon", "/polling", json!("polling"));
     until(cx, "side.inbox", "/threads/0/title", json!("Here"));
     until(cx, "side.thr-1", "/thread/title", json!("Here"));
+
+    view.update_in(cx, |this, window, cx| {
+        let link = "import { daemon, setShared } from 'herdr';\n\
+                    export function handleLink() { setShared('link.daemon', daemon()); return true; }";
+        std::fs::write(this.folders["daemon-probe"].dir.join("link.js"), link).unwrap();
+        let click = crate::links::Click { handlers: vec![("daemon-probe".into(), json!("thr-1"))], native: None };
+        this.handle_link("pane", "far/t1", &click, window, cx);
+    });
+    until(cx, "link.daemon", "/error", json!(away));
 }
 
 #[test]

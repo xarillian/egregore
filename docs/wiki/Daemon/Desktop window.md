@@ -64,7 +64,7 @@ Mods read egregore's daemon with three read-only functions of the `herdr` module
 
 A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all three while it is paused. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
-A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
+A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
 
 ## Installing
 

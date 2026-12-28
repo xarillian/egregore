@@ -2696,6 +2696,9 @@ impl AppWindow {
         let pane = block.strip_suffix(SWAP).unwrap_or(block);
         let tab = self.model.tab_of(pane);
         let space = self.model.space_of(pane).or_else(|| self.model.active_space());
+        // As for a mod drawn there: a handler reads for the space of the clicked pane, and outside every space reads
+        // this computer's daemon.
+        let machine = self.model.space_of(pane).and_then(|space| space.machine.clone());
         let source = json!({
             "terminal": address,
             "machine": address.split_once('/').map(|(machine, _)| machine),
@@ -2718,7 +2721,7 @@ impl AppWindow {
                     this.link_errors.remove(name);
                     let dir = dir.ok_or_else(|| anyhow::anyhow!("no mod folder {name:?}"))?;
                     let payload = json!({ "link": link, "source": source });
-                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, window, cx))
+                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, machine.clone(), window, cx))
                 });
                 async move {
                     let call = call.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
@@ -10961,7 +10964,7 @@ export default class Fixture extends View {
         let completed = Rc::new(RefCell::new(Vec::new()));
         let start = |key, delay, cx: &mut gpui::VisualTestContext| {
             let call = view.update_in(cx, |_, window, cx| {
-                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), window, cx)
+                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), None, window, cx)
             });
             let completed = completed.clone();
             cx.spawn(move |_| async move {
