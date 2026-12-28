@@ -1,7 +1,9 @@
 //! Runs the binary under test with its home, every XDG base directory, and `GH_CONFIG_DIR` inside a test's scratch
 //! directory, and with servitor tool wrappers stripped from `PATH`, so a test never reads the machine's egregore
 //! config, secrets file, GitHub App key, token caches, running daemon's credential socket, or real `gh` login, nor
-//! writes its ledger or logs. The board socket of a servitor running the tests is unset too, and so is the window a terminal belongs to. The session bus points nowhere, so `secret-tool` cannot read the machine's keyring.
+//! writes its ledger or logs. The board socket of a servitor running the tests is unset too, and so are the window a
+//! terminal belongs to, the git configuration an agent's terminal carries, and its model attribution setting. The
+//! session bus points nowhere, so `secret-tool` cannot read the machine's keyring.
 //! Credential variables such as `GH_TOKEN` pass through untouched: each test sets or removes the ones it relies on.
 
 use std::env;
@@ -9,6 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
+use egregore_contracts::model_attribution::MODEL_ATTRIBUTION_ENV;
 use egregore_contracts::window::WINDOW_ENV;
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_harness_env::identity::default_tool_dir;
@@ -33,7 +36,9 @@ pub(crate) fn binary(program: impl AsRef<OsStr>, home: &Path) -> Command {
         .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", home.join(".run/no-session-bus").display()))
         .env_remove(BOARD_SOCKET_ENV)
         .env_remove(WINDOW_ENV)
-        .env_remove(WRAPPER_GUARD_ENV);
+        .env_remove(WRAPPER_GUARD_ENV)
+        .env_remove(MODEL_ATTRIBUTION_ENV)
+        .env_remove("GIT_CONFIG_COUNT");
     if let Some(path) = path_without_wrappers() {
         command.env("PATH", path);
     }
