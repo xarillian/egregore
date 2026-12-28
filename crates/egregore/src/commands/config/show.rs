@@ -11,9 +11,9 @@ use clap::Args;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::migration::ConfigFile;
-use egregore_factory_rules::schema::{Field, Setting, Source, effective, fields, layered_fields, pools};
+use egregore_factory_rules::schema::{Setting, Source, effective, layered_fields, pools};
 
-use super::migrate::checkout_manifest;
+use super::migrate::named_or_checkout_manifest;
 use crate::wiring::daemon_config_path;
 
 #[derive(Args)]
@@ -27,14 +27,6 @@ pub(crate) struct ShowArgs {
     /// Path to the project manifest (`.agents/egregore.toml` in the checkout that holds the current directory).
     #[arg(long)]
     manifest: Option<PathBuf>,
-}
-
-/// Returns the manifest `text`'s settings over the `[defaults]` of the machine config `machine`, when there is one.
-pub(super) fn manifest_fields(text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
-    match machine {
-        Some(machine) => layered_fields(text, machine),
-        None => fields(ConfigFile::Manifest, text),
-    }
 }
 
 /// One namespace of printed keys and the file its values come from.
@@ -96,11 +88,7 @@ fn sections(args: &ShowArgs, machine: &Path, out: &mut impl Write) -> Result<Vec
         }
         None => writeln!(out, "# machine config: none at {}", machine.display())?,
     }
-    let manifest = match &args.manifest {
-        Some(path) => Some(path.clone()),
-        None => checkout_manifest()?,
-    };
-    match manifest {
+    match named_or_checkout_manifest(args.manifest.as_deref())? {
         Some(path) => match read(&path)? {
             Some(text) => {
                 writeln!(out, "# project manifest: {}", path.display())?;
@@ -117,11 +105,11 @@ fn sections(args: &ShowArgs, machine: &Path, out: &mut impl Write) -> Result<Vec
 /// Returns the manifest's settings, noting on `out` why they show no `[defaults]` when the machine config does not
 /// load.
 fn manifest_settings(text: &str, machine: Option<&str>, out: &mut impl Write) -> Result<Vec<Setting>> {
-    let fields = match manifest_fields(text, machine) {
+    let fields = match layered_fields(text, machine) {
         Ok(fields) => fields,
         Err(err) => {
             writeln!(out, "# [defaults]: not shown, because the machine config does not load: {err}")?;
-            manifest_fields(text, None)?
+            layered_fields(text, None)?
         }
     };
     Ok(fields.into_iter().map(|field| field.setting).collect())

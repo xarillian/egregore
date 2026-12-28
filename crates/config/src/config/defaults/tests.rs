@@ -240,8 +240,7 @@ fn tables() -> impl Strategy<Value = toml::Table> {
             let Some(value) = choice.and_then(|choice| values.get(choice.index(values.len()))) else {
                 continue;
             };
-            let parsed = toml::from_str::<toml::Table>(&format!("v = {value}"));
-            let value = parsed.ok().and_then(|mut parsed| parsed.remove("v")).unwrap_or_else(|| (*value).into());
+            let value = value.parse::<toml::Value>().ok().unwrap_or_else(|| (*value).into());
             let entry = tables.entry(*table).or_insert_with(|| toml::Table::new().into());
             entry.as_table_mut().expect("table").insert((*key).to_owned(), value);
         }
@@ -281,7 +280,7 @@ proptest! {
         let run_by = defaults(&machine).under(written);
 
         // Execute
-        let fields = layered_fields(&manifest, &machine).expect("fields");
+        let fields = layered_fields(&manifest, Some(&machine)).expect("fields");
 
         // Assert
         for field in fields {
@@ -289,8 +288,7 @@ proptest! {
                 continue;
             };
             let run = run_by.get(table).and_then(|table| table.get(key));
-            let reported = toml::from_str::<toml::Table>(&format!("v = {}", field.setting.value));
-            let reported = reported.ok().and_then(|mut reported| reported.remove("v"));
+            let reported = field.setting.value.parse::<toml::Value>().ok();
             match field.setting.source {
                 Source::Default => prop_assert_eq!(run, None, "{}", field.setting.key),
                 Source::Line(_) | Source::Defaults(_) => {

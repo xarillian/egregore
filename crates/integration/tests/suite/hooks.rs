@@ -48,22 +48,15 @@ Revert the merge commit.
 ";
     let git = LocalGit::default();
     let lints = lint_deps_without_model(&git);
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
     assert_eq!(
-        run_preflight(
-            &repo.path,
-            &ProjectConfig::load_or_default(&repo.path).expect("manifest"),
-            valid_pr,
-            "egregore/19-commit-hook",
-            None,
-            &lints
-        )
-        .expect("preflight"),
+        run_preflight(&repo.path, &config, valid_pr, "egregore/19-commit-hook", None, &lints),
         HookVerdict::Allow
     );
 
     let ai_slop_pr = valid_pr.replace("Add", "Delve into and leverage");
     assert!(matches!(
-        run_preflight(&repo.path, &ProjectConfig::load_or_default(&repo.path).expect("manifest"), &ai_slop_pr, "egregore/19-commit-hook", None, &lints).expect("preflight"),
+        run_preflight(&repo.path, &config, &ai_slop_pr, "egregore/19-commit-hook", None, &lints),
         HookVerdict::Refuse(msg) if msg.contains("delve") && msg.contains("leverage")
     ));
 }
@@ -76,7 +69,8 @@ fn preflight_judged_by(repo: &TempRepo, model: &FixedModel, body: &str) -> Resul
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
     let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback };
-    run_preflight(&repo.path, &ProjectConfig::load_or_default(&repo.path)?, body, "egregore/9-feature", None, &lints)
+    let config = ProjectConfig::load_or_default(&repo.path)?;
+    Ok(run_preflight(&repo.path, &config, body, "egregore/9-feature", None, &lints))
 }
 
 #[test]
@@ -127,35 +121,35 @@ fn preflight_allows_a_change_every_lint_passes() {
 fn preflight_without_lints_never_reaches_a_decision_model() {
     let repo = linted_repo_with_change("preflight-no-lints").expect("repo");
     std::fs::remove_dir_all(repo.path.join(".agents/lints")).expect("remove lints");
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
 
     let verdict = run_preflight(
         &repo.path,
-        &ProjectConfig::load_or_default(&repo.path).expect("manifest"),
+        &config,
         VALID_PR,
         "egregore/9-feature",
         None,
         &lint_deps_without_model(&LocalGit::default()),
     );
 
-    assert_eq!(verdict.expect("preflight"), HookVerdict::Allow);
+    assert_eq!(verdict, HookVerdict::Allow);
 }
 
 #[test]
 fn preflight_allows_when_its_lints_cannot_run_saying_why() {
     let repo = linted_repo_with_change("preflight-lint-error").expect("linted repo");
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
 
     let verdict = run_preflight(
         &repo.path,
-        &ProjectConfig::load_or_default(&repo.path).expect("manifest"),
+        &config,
         VALID_PR,
         "egregore/9-feature",
         None,
         &lint_deps_without_model(&LocalGit::default()),
     );
 
-    let HookVerdict::AllowWithNotice(notice) = verdict.expect("preflight") else {
-        panic!("lints that cannot run must only advise")
-    };
+    let HookVerdict::AllowWithNotice(notice) = verdict else { panic!("lints that cannot run must only advise") };
     assert!(
         notice.starts_with("Lints could not run: Configuration error: this test has no decision model"),
         "{notice}"

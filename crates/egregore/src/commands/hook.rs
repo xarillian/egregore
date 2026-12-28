@@ -376,7 +376,7 @@ fn hook_verdict(
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
             let config = ProjectConfig::load_layered_or_default(&directory, &manifest_defaults(None)?)?;
-            run_preflight(&directory, &config, &body, branch, None, &lints)?
+            run_preflight(&directory, &config, &body, branch, None, &lints)
         }
         HookEvent::Stop => match root {
             Some(root) if !extract_already_sent_back(harness, &payload) => {

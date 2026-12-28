@@ -41,10 +41,8 @@ impl SettingsFile {
 
     /// Reads the manifest at `path` over the `[defaults]` of the machine config at `machine`.
     fn read_manifest(path: &Path, machine: Option<&Path>) -> Result<Self> {
-        let Some(machine) = machine else {
-            return Self::read(ConfigFile::Manifest, path);
-        };
-        let fields = layered_fields(&fs::read_to_string(path)?, &fs::read_to_string(machine)?)?;
+        let machine = machine.map(fs::read_to_string).transpose()?;
+        let fields = layered_fields(&fs::read_to_string(path)?, machine.as_deref())?;
         Ok(Self { file: ConfigFile::Manifest, path: path.to_path_buf(), fields })
     }
 

@@ -76,13 +76,17 @@ pub fn fields(file: ConfigFile, text: &str) -> Result<Vec<Field>> {
     walk_fields(file, text, None)
 }
 
-/// Returns the settings of the manifest `text` as it runs over the `[defaults]` of the machine config `machine`. An
-/// inherited setting names its line in `machine`, and its steps still lead to the key in the manifest.
+/// Returns the settings of the manifest `text` as it runs over the `[defaults]` of `machine`, the text of a machine
+/// config, when there is one. An inherited setting names its line in `machine`, and its steps still lead to the key in
+/// the manifest.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] if `text` is not TOML or `machine` does not load as a machine config.
-pub fn layered_fields(text: &str, machine: &str) -> Result<Vec<Field>> {
+pub fn layered_fields(text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
+    let Some(machine) = machine else {
+        return fields(ConfigFile::Manifest, text);
+    };
     let inherited = Inherited {
         defaults: DaemonConfig::parse(machine)?.defaults,
         manifest: toml::from_str(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))?,
@@ -95,7 +99,7 @@ fn walk_fields(file: ConfigFile, text: &str, inherited: Option<&Inherited<'_>>) 
     let document = parse_document(text)?;
     let docs = keys(file);
     let mut found = Vec::new();
-    for doc in docs.iter().filter(|doc| is_leaf(doc, &docs)) {
+    for doc in docs.iter().filter(|doc| doc.is_leaf(&docs)) {
         let pattern: Vec<&str> = doc.key.split('.').collect();
         let walk = Walk { file, text, doc, docs: &docs, pattern: &pattern, inherited };
         walk.expand(Some(document.as_table()), &pattern, &[], Presence::Present, &mut found);
@@ -116,7 +120,9 @@ impl Inherited<'_> {
         let [Step::Key(table), Step::Key(key)] = steps else {
             return None;
         };
-        self.defaults.inherited_by(&self.manifest).get(table)?.get(key)?;
+        if !self.defaults.supplies(table, key, &self.manifest) {
+            return None;
+        }
         let written = self.machine.get("defaults")?.as_table_like()?.get(table)?.as_table_like()?;
         let (name, item) = written.get_key_value(key)?;
         let line = line_number(self.machine.raw(), name.span().or_else(|| item.span()))?;
@@ -125,16 +131,11 @@ impl Inherited<'_> {
 
     /// Returns what the key that `steps` leads to holds once the manifest leaves it out.
     fn fallback(&self, steps: &[Step]) -> Fallback {
-        let [Step::Key(table), Step::Key(key)] = steps else {
-            return Fallback::Egregore;
-        };
-        let mut without = self.manifest.clone();
-        if let Some(own) = without.get_mut(table).and_then(toml::Value::as_table_mut) {
-            own.remove(key);
-        }
-        match self.defaults.inherited_by(&without).get(table).and_then(|inherited| inherited.get(key)) {
-            Some(_) => Fallback::Defaults,
-            None => Fallback::Egregore,
+        match steps {
+            [Step::Key(table), Step::Key(key)] if self.defaults.supplies(table, key, &self.manifest) => {
+                Fallback::Defaults
+            }
+            _ => Fallback::Egregore,
         }
     }
 }
@@ -345,13 +346,6 @@ impl Walk<'_> {
             ConfigFile::Machine => !self.docs.iter().any(|doc| Some(&doc.key) == table.as_ref() && doc.nullable),
         }
     }
-}
-
-/// Returns whether no other key sits under `doc`, so the file gives it a value rather than a table of keys.
-fn is_leaf(doc: &KeyDoc, docs: &[KeyDoc]) -> bool {
-    let table = format!("{}.", doc.key);
-    let list = format!("{}[].", doc.key);
-    !docs.iter().any(|other| other.key.starts_with(&table) || other.key.starts_with(&list))
 }
 
 /// Returns the dotted key `steps` spells, such as `role_slots[0].harness`.

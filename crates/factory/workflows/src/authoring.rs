@@ -49,7 +49,7 @@ pub fn create_pr(
     if draft.title.trim().is_empty() {
         return Err(Error::Validation("pull request title must not be empty".to_owned()));
     }
-    let preflight = run_preflight(repo_path, config, &draft.body, &draft.head_branch, Some(&draft.base_branch), lints)?;
+    let preflight = run_preflight(repo_path, config, &draft.body, &draft.head_branch, Some(&draft.base_branch), lints);
     let notice = match preflight {
         HookVerdict::Refuse(reason) => return Err(Error::Validation(reason)),
         HookVerdict::AllowWithNotice(notice) => Some(notice),

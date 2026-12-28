@@ -245,7 +245,8 @@ backend = "none"
     assert_eq!(outcome, IssueTriageOutcome::Ready);
 
     let git = LocalGit::default();
-    let mr = create_pr(&adapter, &repo.path, &ProjectConfig::load_or_default(&repo.path).expect("manifest"), &PullRequestDraft {
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
+    let mr = create_pr(&adapter, &repo.path, &config, &PullRequestDraft {
             title: "Add GitLab sync".into(),
             body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/issue-5".into(),
