@@ -202,6 +202,20 @@ mod tests {
     }
 
     #[test]
+    fn an_error_that_arrives_after_pi_closes_its_output_is_still_quoted() {
+        // Setup: a background process holds stderr, as a wrapper's logger does.
+        let pi = fake_pi("late", "#!/bin/sh\n(sleep 0.3; echo 'late failure' >&2) >/dev/null &\nexit 1\n");
+
+        // Execute
+        let refusal = require_model_window(pi.to_str().expect("path"), &written(200_000), "gpt-6-sol")
+            .expect_err("refused")
+            .to_string();
+
+        // Assert
+        assert!(refusal.contains("late failure"), "{refusal}");
+    }
+
+    #[test]
     fn a_bare_model_id_takes_the_largest_window_that_any_provider_lists_for_it() {
         // Setup
         let pi = fake_pi(

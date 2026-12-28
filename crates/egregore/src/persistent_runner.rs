@@ -1420,6 +1420,71 @@ sandbox = "read_only"
     }
 
     #[test]
+    fn a_wake_that_the_runner_sends_shows_the_context_limit_of_its_candidate() {
+        // Setup
+        use egregore_harness_env::environment::Machine;
+        use egregore_swarm_core::InMemorySwarmState;
+        use egregore_swarm_runtime::sandbox::SandboxHost;
+        use egregore_swarm_runtime::shutdown::ShutdownSignal;
+        use egregore_swarm_runtime::strata::StrataServer;
+        use egregore_test_support::write_executable;
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-limit-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        // Stands in for `systemd-run`, which starts the harness, and keeps the prompt that the harness would get.
+        let launcher = dir.join("fake-systemd-run.sh");
+        let received = dir.join("received");
+        write_executable(
+            &launcher,
+            &format!(
+                "#!/bin/sh\nIFS= read -r line\nprintf '%s' \"$line\" > '{}'\n\
+                 printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s\",\"result\":\"ok\"}}'\n",
+                received.display()
+            ),
+        )
+        .expect("write fake launcher");
+        let host = SandboxHost {
+            home: dir.join("home"),
+            bwrap: None,
+            systemd_run: Some(launcher),
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        let cfg = DaemonConfig::parse(
+            "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ncontext_limit = 250000\n\
+             [archons.herald]\nsandbox = \"unsandboxed\"\n",
+        )
+        .expect("cfg");
+        let manual = super::ManualWakeQueue::default();
+        manual.hook(ShutdownSignal::detached())("herald", "check").expect("queue a wake");
+        let strata = StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0));
+        let pool = super::PersistentPoolHandle::new().expect("pool handle");
+        let mut runner =
+            super::PersistentRunner::new(pool, host, manual, strata, ShutdownSignal::detached()).expect("runner");
+        runner.machine_env = Machine::new(&dir.join("home"), &dir.join("state"));
+        let store = SwarmStore::open_in_memory().expect("store");
+        let divining = DiviningSpecStore::in_memory();
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let state = InMemorySwarmState::new();
+
+        // Execute
+        runner.tick(&cfg, &store, &divining, &ledger, &state, 1_000).expect("tick");
+        runner.drain_in_flight(&cfg, &store, &divining, &state, || 1_100).expect("drain");
+        runner.shutdown();
+
+        // Assert
+        let prompt = std::fs::read_to_string(&received).expect("the harness got a prompt");
+        assert!(prompt.contains("context_tokens: 0 / 250000"), "{prompt}");
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn execute_background_turn_and_drain_in_flight_settle_outcomes_and_shutdown_clears_pool() {
         // Setup
         use std::collections::BTreeMap;

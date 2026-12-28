@@ -50,3 +50,29 @@ impl ContextLimit {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ContextLimit, DEFAULT_CONTEXT_LIMIT};
+
+    #[test]
+    fn only_a_written_limit_outside_the_accepted_range_is_refused() {
+        // Setup: the limit, its tokens, and whether 100,000 to 200,000 refuses it.
+        let written = |tokens| ContextLimit::Set { tokens, key: "harnesses.claude.context_limit".to_owned() };
+        let cases = [
+            (ContextLimit::Default, DEFAULT_CONTEXT_LIMIT, None),
+            (written(150_000), 150_000, None),
+            (written(200_001), 200_001, Some("harnesses.claude.context_limit is 200001, but opus on claude")),
+        ];
+
+        for (limit, tokens, expected) in cases {
+            // Execute
+            let refusal = limit.require_within("opus on claude", 100_000..=200_000).err().map(|err| err.to_string());
+
+            // Assert
+            assert_eq!(limit.tokens(), tokens);
+            assert_eq!(refusal.is_some(), expected.is_some(), "{limit:?}: {refusal:?}");
+            assert!(refusal.zip(expected).is_none_or(|(refusal, start)| refusal.contains(start)), "{limit:?}");
+        }
+    }
+}

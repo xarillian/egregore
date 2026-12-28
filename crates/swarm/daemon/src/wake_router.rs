@@ -1181,6 +1181,39 @@ nighttime_slots = 1
     }
 
     #[test]
+    fn a_wake_on_another_harness_than_the_sessions_starts_a_fresh_session() {
+        // Setup: the harness of the wake, and the session it resumes. The archon's session runs on pi.
+        let cases = [("pi", Some("sess-old")), ("claude", None)];
+
+        for (harness, expected) in cases {
+            let store = SwarmStore::open_in_memory().expect("store");
+            let specs = sync_archon_registry(&store, &herald_config(), 1_000, &TimeZone::UTC).expect("sync");
+            let binding = SessionBinding {
+                terminal_address: None,
+                session_id: Some("sess-old".to_owned()),
+                harness: Some("pi".to_owned()),
+                model: Some("qwen".to_owned()),
+                updated_at: 1_000,
+            };
+            store.update_session("herald", &binding).expect("bind session");
+            let mut router = WakeRouter::new("UTC");
+            let manual = ManualWakeRequest { reason: "manual".to_owned() };
+            let availability = (SlotAvailability::Open, CooldownState::Ready);
+
+            // Execute
+            let PrepareOutcome::Ready(prepared) = router
+                .prepare_agent(&store, &specs[0], availability, Some(harness), Some(&manual), 1_100)
+                .expect("prepare")
+            else {
+                panic!("expected a prepared wake");
+            };
+
+            // Assert
+            assert_eq!(prepared.resumed_session_id.as_deref(), expected, "{harness}");
+        }
+    }
+
+    #[test]
     fn a_refused_wake_keeps_the_archons_session_and_a_failed_one_drops_it() {
         // Setup: the outcome of a resumed wake, and the session the archon holds afterwards.
         let cases = [(TurnOutcome::Refused, Some("sess-old")), (TurnOutcome::Error, None)];

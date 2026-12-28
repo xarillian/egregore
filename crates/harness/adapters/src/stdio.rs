@@ -709,13 +709,17 @@ mod tests {
         let subagent = r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[],"usage":{"input_tokens":900000,"output_tokens":5}}}"#;
         let result = r#"{"type":"result","subtype":"success","session_id":"c-1","result":"Done","modelUsage":{"claude-haiku-5-5":{"inputTokens":2,"contextWindow":200000},"claude-sonnet-5-6":{"inputTokens":4,"contextWindow":1000000}}}"#;
 
+        let notice = r#"{"type":"system","subtype":"compact_boundary","session_id":"c-1","model":"claude-sonnet-5-6"}"#;
+
         // Execute
         let init_events = codec.decode_line(init);
+        let notice_events = codec.decode_line(notice);
         let subagent_events = codec.decode_line(subagent);
         let result_events = codec.decode_line(result);
 
         // Assert
         assert_eq!(init_events[1], WorkerEvent::ModelStarted { model: "claude-sonnet-5-6".to_owned() });
+        assert!(notice_events.is_empty(), "only an init frame starts a session: {notice_events:?}");
         assert!(subagent_events.is_empty(), "{subagent_events:?}");
         assert_eq!(
             result_events[..2],
