@@ -58,8 +58,8 @@ pub struct FactoryController<'a, N, D, W> {
     warned_states: BTreeSet<UnknownAgentState>,
     /// When polling starts again, while no harness can start an agent.
     held_until: Option<u64>,
-    /// When the last pass or observation ended. A paused controller observes one interval later.
-    last_read_at: Option<u64>,
+    /// When a paused controller observes again, one interval after the last pass or observation.
+    next_observation_at: u64,
 }
 
 impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
@@ -98,7 +98,7 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
             last_pass_at: 0,
             warned_states: BTreeSet::new(),
             held_until: None,
-            last_read_at: None,
+            next_observation_at: 0,
         }
     }
 }
@@ -249,8 +249,8 @@ where
             }
         };
         let finished_at = (options.now_epoch_secs)();
-        self.last_read_at = Some(finished_at);
         let interval = options.interval(config);
+        self.next_observation_at = finished_at.saturating_add(interval.as_secs());
         self.active_runs = active_runs;
         let stop = self.find_stop(finished_at);
         let next_pass_at = stop.unwrap_or_else(|| finished_at.saturating_add(interval.as_secs()));
@@ -314,14 +314,14 @@ where
     }
 
     fn observe_when_due(&mut self) {
-        let interval = self.options.interval(self.projects.config()).as_secs();
         let now = (self.options.now_epoch_secs)();
-        if self.last_read_at.is_some_and(|read_at| now < read_at.saturating_add(interval)) {
+        if now < self.next_observation_at {
             return;
         }
         self.observe(now);
         // A failed read waits for the next interval too.
-        self.last_read_at = Some((self.options.now_epoch_secs)());
+        let interval = self.options.interval(self.projects.config());
+        self.next_observation_at = (self.options.now_epoch_secs)().saturating_add(interval.as_secs());
     }
 }
 

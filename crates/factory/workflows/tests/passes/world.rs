@@ -245,22 +245,22 @@ impl Project {
 
     /// Merges every open pull request.
     pub(crate) fn merge_all(&self, at: u64) {
-        self.close_all(at, Ending::Merged);
+        self.close_all(at, PullRequestEnding::Merged);
     }
 
     /// Closes every open pull request without merging it.
     pub(crate) fn abandon_all(&self, at: u64) {
-        self.close_all(at, Ending::Unmerged);
+        self.close_all(at, PullRequestEnding::Closed);
     }
 
-    fn close_all(&self, at: u64, ending: Ending) {
+    fn close_all(&self, at: u64, ending: PullRequestEnding) {
         let open = std::mem::take(&mut *lock(&self.forge.open));
         let closed = open.into_iter().map(|pr| ClosedPullRequest {
             number: pr.number,
             head_ref: pr.head_ref,
             base_ref: pr.base_ref,
             labels: pr.labels,
-            merged: ending == Ending::Merged,
+            merged: ending == PullRequestEnding::Merged,
             closed_at_epoch_secs: at,
             body: pr.body,
         });
@@ -268,16 +268,15 @@ impl Project {
     }
 }
 
-/// How a pull request stops being open.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ending {
-    Merged,
-    Unmerged,
-}
-
 /// Records that `call` was asked to change something.
 fn wrote(writes: &Journal, call: &str) {
     lock(writes).push(call.to_owned());
+}
+
+/// Records and fails a write no test lets through.
+fn unused_write<T>(writes: &Journal, call: &str) -> Result<T> {
+    wrote(writes, call);
+    unused()
 }
 
 #[derive(Default)]
@@ -321,32 +320,26 @@ impl IssueTracker for Tracker {
         Ok(Vec::new())
     }
     fn release_issue(&self, _: &IssueId, _: &[String]) -> Result<()> {
-        wrote(&self.writes, "release_issue");
-        unused()
+        unused_write(&self.writes, "release_issue")
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         wrote(&self.writes, "claim_issue");
         self.set_stage(id, Stage::InProgress)
     }
     fn mark_ready(&self, _: &IssueId, _: Option<&str>) -> Result<()> {
-        wrote(&self.writes, "mark_ready");
-        unused()
+        unused_write(&self.writes, "mark_ready")
     }
     fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
-        wrote(&self.writes, "drop_claim");
-        unused()
+        unused_write(&self.writes, "drop_claim")
     }
     fn mark_not_ready(&self, _: &IssueId, _: SentBackBy, _: &[String], _: TriageOnFail) -> Result<()> {
-        wrote(&self.writes, "mark_not_ready");
-        unused()
+        unused_write(&self.writes, "mark_not_ready")
     }
     fn comment_on_issue(&self, _: &IssueId, _: &str) -> Result<()> {
-        wrote(&self.writes, "comment_on_issue");
-        unused()
+        unused_write(&self.writes, "comment_on_issue")
     }
     fn close_as_solved(&self, _: &IssueId, _: &str) -> Result<()> {
-        wrote(&self.writes, "close_as_solved");
-        unused()
+        unused_write(&self.writes, "close_as_solved")
     }
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
         wrote(&self.writes, "set_stage");
@@ -356,12 +349,10 @@ impl IssueTracker for Tracker {
         Ok(IssueTransition::State { to: format!("{stage:?}") })
     }
     fn revert_stage(&self, _: &IssueId, _: Stage, _: &str) -> Result<IssueTransition> {
-        wrote(&self.writes, "revert_stage");
-        unused()
+        unused_write(&self.writes, "revert_stage")
     }
     fn create_issue(&self, _: &IssueDraft) -> Result<IssueId> {
-        wrote(&self.writes, "create_issue");
-        unused()
+        unused_write(&self.writes, "create_issue")
     }
     fn list_blocking_relations(&self, _: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         Ok(lock(&self.issues)
@@ -407,8 +398,7 @@ impl CodeForge for Forge {
         Ok(AuthenticatedActor { login: "egregore-operator".to_owned(), is_bot: false })
     }
     fn comment_on_pull_request(&self, _: u64, _: &str) -> Result<()> {
-        wrote(&self.writes, "comment_on_pull_request");
-        unused()
+        unused_write(&self.writes, "comment_on_pull_request")
     }
     fn get_pull_request(&self, _: u64) -> Result<PullRequest> {
         unused()
@@ -417,8 +407,7 @@ impl CodeForge for Forge {
         unused()
     }
     fn dispatch_review_triage(&self, _: u64, _: &str, _: &str) -> Result<()> {
-        wrote(&self.writes, "dispatch_review_triage");
-        unused()
+        unused_write(&self.writes, "dispatch_review_triage")
     }
     fn list_pr_reviews(&self, _: u64) -> Result<Vec<PrReview>> {
         unused()
@@ -451,16 +440,13 @@ impl CodeForge for Forge {
         Ok(true)
     }
     fn merge_pull_request(&self, _: u64, _: &str, _: MergeMethod) -> Result<HeadGuarded> {
-        wrote(&self.writes, "merge_pull_request");
-        unused()
+        unused_write(&self.writes, "merge_pull_request")
     }
     fn update_pull_request_branch(&self, _: u64, _: &str) -> Result<HeadGuarded> {
-        wrote(&self.writes, "update_pull_request_branch");
-        unused()
+        unused_write(&self.writes, "update_pull_request_branch")
     }
     fn change_pull_request_base(&self, _: u64, _: &str) -> Result<()> {
-        wrote(&self.writes, "change_pull_request_base");
-        unused()
+        unused_write(&self.writes, "change_pull_request_base")
     }
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         match &*lock(&self.down) {
@@ -478,41 +464,34 @@ impl CodeForge for Forge {
         Ok(None)
     }
     fn create_pull_request(&self, _: &PullRequestDraft) -> Result<CreatedPullRequest> {
-        wrote(&self.writes, "create_pull_request");
-        unused()
+        unused_write(&self.writes, "create_pull_request")
     }
     fn create_commit_status(&self, _: &CommitStatusRequest) -> Result<()> {
-        wrote(&self.writes, "create_commit_status");
-        unused()
+        unused_write(&self.writes, "create_commit_status")
     }
     fn branch_rulesets(&self, _: &str) -> Result<Vec<BranchRuleset>> {
         unused()
     }
     fn add_merge_rule(&self, _: u64, _: &RequiredCheck) -> Result<()> {
-        wrote(&self.writes, "add_merge_rule");
-        unused()
+        unused_write(&self.writes, "add_merge_rule")
     }
     fn create_merge_rule(&self, _: &str, _: &str, _: &RequiredCheck) -> Result<String> {
-        wrote(&self.writes, "create_merge_rule");
-        unused()
+        unused_write(&self.writes, "create_merge_rule")
     }
     fn environment_secret_names(&self, _: &str) -> Result<Option<Vec<String>>> {
         unused()
     }
     fn disable_auto_merge(&self, _: &str) -> Result<()> {
-        wrote(&self.writes, "disable_auto_merge");
-        unused()
+        unused_write(&self.writes, "disable_auto_merge")
     }
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         unused()
     }
     fn create_label(&self, _: LabelSpec) -> Result<()> {
-        wrote(&self.writes, "create_label");
-        unused()
+        unused_write(&self.writes, "create_label")
     }
     fn update_label(&self, _: LabelSpec) -> Result<()> {
-        wrote(&self.writes, "update_label");
-        unused()
+        unused_write(&self.writes, "update_label")
     }
 }
 

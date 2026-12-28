@@ -966,8 +966,8 @@ pub(super) fn commit_mirror_state(
     Ok(())
 }
 
-/// Persists the observed PR states and watched labels of each project whose open pull requests were read outside a pass,
-/// so the next read reports only later label changes.
+/// Persists the observed PR states and watched labels of each project read outside a pass, so the next read reports only
+/// later label changes. A project whose open pull requests were not read keeps its observed PR states.
 ///
 /// The comment and closed pull request cursors hold, so the next pass still reads every comment and close since the last
 /// one. A project without a closed pull request cursor gets one at the time of this read, so a later read sees what
@@ -978,14 +978,15 @@ pub(super) fn commit_observed_state(
     previous: &BTreeMap<RepoId, ProjectMirrorState>,
 ) -> Result<()> {
     for project in &snapshot.projects {
-        let Some(open_prs) = project.open_prs.as_ref() else {
-            continue;
-        };
         let prev = previous.get(&project.repo);
+        let observed_prs = match project.open_prs.as_ref() {
+            Some(open_prs) => observed_prs(open_prs),
+            None => prev.map_or_else(Vec::new, |s| s.observed_prs.clone()),
+        };
         let state = ProjectMirrorState {
             comments_cursor: prev.and_then(|s| s.comments_cursor),
             closed_prs_cursor: prev.and_then(|s| s.closed_prs_cursor).or(Some(snapshot.now_epoch_secs)),
-            observed_prs: observed_prs(open_prs),
+            observed_prs,
             watched: watched_state(prev.and_then(|s| s.watched.as_ref()), project),
         };
         save_project_mirror(deps, &project.repo, &state)?;

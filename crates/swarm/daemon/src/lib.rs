@@ -23,9 +23,10 @@ use egregore_swarm_core::InMemorySwarmState;
 /// Runs `controller` until `keep_running` returns `false`: a pass, then a rest, for as long as the swarm polls.
 ///
 /// The polling state lives in `state`, which `DaemonControl` updates. While paused, the loop runs no pass, and every
-/// `standby_step` it lets the controller observe if a read is due and checks the state again. A rest that ends with the state changed or a pass requested reports [`Slept::Interrupted`], so a
-/// `sleep_fn` that wakes on either, as the daemon's does, brings it to the controller at once. A resume while the swarm
-/// already polls interrupts the rest too, so the next pass runs at once.
+/// `standby_step` it lets the controller observe if a read is due and checks the state again. A rest that ends with the
+/// state changed or a pass requested reports [`Slept::Interrupted`], so a `sleep_fn` that wakes on either, as the
+/// daemon's does, brings it to the controller at once. A resume while the swarm already polls interrupts the rest too,
+/// so the next pass runs at once.
 ///
 /// A controller whose rest is [`Rested::Held`] rests again without a pass between.
 ///
