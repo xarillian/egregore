@@ -292,12 +292,9 @@ mod tests {
     fn pi_is_told_where_to_compact_unless_it_compacts_at_the_model_window() {
         // Setup
         let limit_flag = |compaction: Compaction| {
-            let flags = EgregoreHooks::at("/bin/egregore", SECRETS_AND_FILTER).pi_flags(compaction);
-            flags
-                .into_iter()
-                .map(|word| word.resolve(std::path::Path::new("/env")))
-                .skip_while(|word| word != "--egregore-compact-at")
-                .nth(1)
+            let words = EgregoreHooks::at("/bin/egregore", SECRETS_AND_FILTER).pi_flags(compaction);
+            let flags: Vec<String> = words.into_iter().map(|word| word.resolve(std::path::Path::new("/env"))).collect();
+            crate::flag_value(&flags, "--egregore-compact-at").map(str::to_owned)
         };
 
         // Execute

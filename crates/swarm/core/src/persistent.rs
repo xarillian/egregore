@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Error, PromptSection, Result};
+use egregore_contracts::{Error, PromptSection, Result};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -519,8 +519,6 @@ pub struct ArchonSpec {
     pub network: NetworkPolicy,
     pub slot_mode: SlotMode,
     pub idle_ttl_secs: u64,
-    /// Context tokens at which the agent hands off to a new session.
-    pub context_limit: u64,
     pub grants: SwarmGrants,
     pub schedule: Option<ScheduleSpec>,
     pub wake: WakePolicy,
@@ -538,7 +536,6 @@ impl ArchonSpec {
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::Slotless,
             idle_ttl_secs: 0,
-            context_limit: DEFAULT_CONTEXT_LIMIT,
             grants: SwarmGrants::aeon(),
             schedule: if watch_minutes > 0 {
                 Some(ScheduleSpec { every_minutes: Some(watch_minutes), daily_hours: Vec::new() })

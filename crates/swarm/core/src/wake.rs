@@ -1007,7 +1007,6 @@ mod tests {
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::HoldsSlot,
             idle_ttl_secs: 3_000,
-            context_limit: 300_000,
             grants: SwarmGrants::empty(),
             schedule: Some(ScheduleSpec { every_minutes: Some(120), daily_hours: Vec::new() }),
             wake: WakePolicy::default(),
