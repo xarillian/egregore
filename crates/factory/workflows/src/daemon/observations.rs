@@ -5,7 +5,7 @@ use std::collections::btree_map::Entry;
 
 use egregore_contracts::board_name;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
-use egregore_factory_rules::daemon::work_state::{Condition, WorkState};
+use egregore_factory_rules::daemon::work_state::{Condition, Step, WorkState};
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, is_busy_status,
 };
@@ -57,7 +57,8 @@ fn finished_terminals(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result
 }
 
 /// Records the step each issue in `states` is at, so the ledger holds each change of step. A project the pass could not
-/// read in full keeps the steps last stored, since a missing read can move an issue back a step and forward again.
+/// read in full keeps the steps last stored, since a missing read can move an issue back a step and forward again. It
+/// still records its merged issues when the pass read its open pull requests, because no later pass reads that merge.
 ///
 /// # Errors
 ///
@@ -67,8 +68,13 @@ pub(super) fn record_steps(
     snapshot: &WorldSnapshot,
     states: &BTreeMap<(RepoId, IssueId), WorkState>,
 ) -> Result<()> {
-    for project in snapshot.projects.iter().filter(|project| is_read_in_full(project)) {
-        let issues = states.iter().filter(|((repo, _), _)| *repo == project.repo);
+    for project in &snapshot.projects {
+        let read_in_full = is_read_in_full(project);
+        // The closed pull request cursor moves past a merge once both lists of pull requests are read.
+        let keeps_merges = project.open_prs.as_ref().is_some();
+        let issues = states.iter().filter(|((repo, _), state)| {
+            *repo == project.repo && (read_in_full || (keeps_merges && state.step == Step::Merged))
+        });
         let steps: Vec<StepObservation> = issues
             .map(|((_, issue), state)| StepObservation {
                 issue: issue.to_string(),

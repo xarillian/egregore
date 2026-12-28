@@ -37,7 +37,7 @@ These hold the factory as the daemon last saw it. [[state]] reads them. Times ar
 | `faults` | Calls that failed, with the error, when it was first and last seen, in how many passes, and when it cleared. |
 | `changes` | Every change to the tables above, and every other daemon action on agent work, with the old and new values and the reason. |
 | `change_reads` | The last change each reader of `egregore state --new` has seen. |
-| `issue_steps` | Each issue's [[Work state\|step]], who it waits on, and since when, as the last pass that read the project in full saw it. |
+| `issue_steps` | Each issue's [[Work state\|step]], who it waits on, and since when, as last recorded. A closed issue keeps its row. |
 | `step_changes` | One row for each change of step: the issue, the old and new step, who the issue waited on in the step it left, and when the pass saw the change. |
 | `usage_limits` | Each usage limit that a harness reported: the harness, the reset time it gave, and when egregore recorded it. |
 
@@ -50,6 +50,7 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 - A row without `old` is the first time egregore saw the issue. Upgrading writes one such row for each issue on the first pass, so leave these rows out of time-in-step figures.
 - `waited_on` is empty when the issue waited on no one, and on a row without `old`.
 - An issue that leaves the queue without a merged pull request gets no last row.
+- An issue that stays open after its pull request merges goes from `merged` back to `implementation`, as `egregore status` shows it.
 
 `usage_limits` holds one row for each harness and reset time, so two agents on one limit add one row. A report without a reset time adds a row each time. The cooldown end that `default_cooldown_minutes` gives is not a reset time, so it is never stored. An agent that does not start in time adds no row.
 

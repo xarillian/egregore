@@ -296,9 +296,15 @@ fn unused_write<T>(writes: &Journal, call: &str) -> Result<T> {
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
     writes: Journal,
+    /// The error every listing of open issues answers with, while set.
+    down: Mutex<Option<String>>,
 }
 
 impl Tracker {
+    pub(crate) fn fail_with(&self, error: Option<&str>) {
+        *lock(&self.down) = error.map(str::to_owned);
+    }
+
     pub(crate) fn change(&self, number: u64, change: impl FnOnce(&mut QueuedIssue)) {
         if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id == IssueId::GitLab(number)) {
             change(issue);
@@ -327,7 +333,10 @@ impl IssueTracker for Tracker {
         })
     }
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-        Ok(lock(&self.issues).clone())
+        match &*lock(&self.down) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => Ok(lock(&self.issues).clone()),
+        }
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         Ok(Vec::new())
