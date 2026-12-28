@@ -2989,6 +2989,9 @@ mod paint_tests;
 #[cfg(test)]
 mod pointer_tests;
 
+#[cfg(test)]
+mod property_tests;
+
 fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
     let (top, rest) = frame.rows.split_first()?;
     if let Some(previous) = previous {

@@ -182,6 +182,9 @@ fn pane_size(
 }
 
 #[cfg(test)]
+mod property_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{TabFrame, block_bounds, pane_size};
     use crate::layout::{Axis, Content, Line, Node, PaneFrame};

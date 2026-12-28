@@ -983,4 +983,39 @@ mod tests {
         }
         assert_eq!(host_path(Path::new(r"C:\Users\alice"), "Ubuntu").unwrap(), PathBuf::from(r"C:\Users\alice"));
     }
+
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
+    proptest! {
+        #[test]
+        fn output_reads_the_same_in_every_encoding_wsl_writes(text in "[^\\x00\\r\u{feff}]{0,40}") {
+            // Setup
+            let windows = text.replace('\n', "\r\n");
+            let utf16: Vec<u8> = "\u{feff}".encode_utf16().chain(windows.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+
+            // Execute
+            let read = [windows.as_bytes(), &utf16].map(decode_output);
+
+            // Assert
+            prop_assert_eq!(read, [text.clone(), text]);
+        }
+
+        #[test]
+        fn a_guest_path_reads_back_from_every_way_windows_spells_it(
+            path in "/([a-zA-Z0-9 é._-]{1,8}/?){0,4}",
+            share in select(vec![r"\\wsl.localhost\", r"\\wsl$\", r"\\?\UNC\wsl.localhost\", "//WSL.LOCALHOST/"]),
+            distro in select(vec!["Ubuntu", "ubuntu"]),
+        ) {
+            // Setup
+            let windows = format!("{share}{distro}{}", if share.starts_with('/') { path.clone() } else { path.replace('/', r"\") });
+
+            // Execute
+            let read = [&path, &windows].map(|spelling| guest_path(Path::new(spelling), "Ubuntu"));
+
+            // Assert
+            prop_assert_eq!(read, [Some(path.clone()), Some(path)]);
+            prop_assert_eq!(guest_path(Path::new(&windows), "Debian"), None);
+        }
+    }
 }

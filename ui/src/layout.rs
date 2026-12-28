@@ -1018,6 +1018,9 @@ pub fn snap(x: f32, y: f32, w: f32, h: f32) -> (Edge, Align) {
 }
 
 #[cfg(test)]
+pub(crate) mod property_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -7225,6 +7225,9 @@ fn changed_asset_paths(home: &std::path::Path, changed: &[std::path::PathBuf]) -
 }
 
 #[cfg(test)]
+mod property_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn wsl_reconnect_wait_shows_status_after_three_failures_and_caps_backoff() {

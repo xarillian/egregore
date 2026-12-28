@@ -1062,6 +1062,9 @@ pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
 
 #[cfg(test)]
+mod property_tests;
+
+#[cfg(test)]
 mod tests {
     const THEME: &str = r##"{"background":"#fdf6e3","foreground":"#586e75","selection":"#eee8d5","cursor":"#586e75",
         "ansi":["#000001","#000002","#000003","#000004","#000005","#000006","#000007","#000008",
