@@ -518,7 +518,7 @@ fn settle_batch(
             let outcome = if untouched > 0 && acted == 0 { BatchOutcome::Silent } else { BatchOutcome::Completed };
             (outcome, untouched)
         }
-        TurnOutcome::Error => {
+        TurnOutcome::Error | TurnOutcome::Refused => {
             let retry_delay = retry_backoff_secs(plan.retry_attempt);
             let untouched = store.release_untouched_batch_items(
                 batch_id,
@@ -618,7 +618,7 @@ fn settle_batch(
             }
             let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
         }
-        TurnOutcome::RateLimited => {
+        TurnOutcome::Refused | TurnOutcome::RateLimited => {
             let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
         }
     }
@@ -681,13 +681,13 @@ mod tests {
     use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
     use egregore_swarm_core::{
         ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure,
-        MailboxPriority, PeerRole, SlotAvailability, TriggerKind,
+        MailboxPriority, ManualWakeRequest, PeerRole, SlotAvailability, TriggerKind,
     };
     use egregore_swarm_runtime::worker_pool::HandoffCapture;
-    use egregore_swarm_store::{NewMailboxItem, SwarmStore};
+    use egregore_swarm_store::{NewMailboxItem, SessionBinding, SwarmStore};
     use jiff::tz::TimeZone;
 
-    use super::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
+    use super::{PrepareOutcome, RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
 
     struct ScriptedExecutor<'a> {
         store: &'a SwarmStore,
@@ -1178,6 +1178,56 @@ nighttime_slots = 1
         assert!(matches!(outcome, RouteOutcome::Dispatched { outcome: BatchOutcome::RateLimited, .. }));
         assert!(state.is_harness_in_cooldown("claude", 4_750).expect("cooling"));
         assert!(!state.is_harness_in_cooldown("claude", 9_001).expect("cleared after reset"));
+    }
+
+    #[test]
+    fn a_refused_wake_keeps_the_archons_session_and_a_failed_one_drops_it() {
+        // Setup: the outcome of a resumed wake, and the session the archon holds afterwards.
+        let cases = [(TurnOutcome::Refused, Some("sess-old")), (TurnOutcome::Error, None)];
+
+        for (outcome, expected) in cases {
+            let store = SwarmStore::open_in_memory().expect("store");
+            let specs = sync_archon_registry(&store, &herald_config(), 1_000, &TimeZone::UTC).expect("sync");
+            let binding = SessionBinding {
+                terminal_address: None,
+                session_id: Some("sess-old".to_owned()),
+                harness: Some("pi".to_owned()),
+                model: Some("qwen".to_owned()),
+                updated_at: 1_000,
+            };
+            store.update_session("herald", &binding).expect("bind session");
+            let mut router = WakeRouter::new("UTC");
+            let manual = ManualWakeRequest { reason: "manual".to_owned() };
+            let availability = (SlotAvailability::Open, CooldownState::Ready);
+            let PrepareOutcome::Ready(prepared) = router
+                .prepare_agent(&store, &specs[0], availability, Some("pi"), Some(&manual), 1_100)
+                .expect("prepare")
+            else {
+                panic!("expected a prepared wake");
+            };
+            let delivery = WakeTurnDelivery {
+                session_id: Some("sess-old".to_owned()),
+                terminal_address: None,
+                harness: Some("pi".to_owned()),
+                model: Some("qwen".to_owned()),
+                usage: TurnUsage::default(),
+                context_tokens: 0,
+                cost_microusd: 0,
+                outcome,
+                error_text: Some("no turn".to_owned()),
+                rate_limit_resets_at: None,
+                handoff_captured: None,
+            };
+            let timing = super::SettleTiming { now_secs: 1_200, default_cooldown_end: 3_000 };
+
+            // Execute
+            let state = InMemorySwarmState::new();
+            router.settle_prepared(&store, &specs[0], &prepared, &delivery, &state, timing).expect("settle");
+
+            // Assert
+            let agent = store.get_agent("herald").expect("get").expect("present");
+            assert_eq!(agent.active_session_id.as_deref(), expected, "{outcome:?}");
+        }
     }
 
     #[test]
