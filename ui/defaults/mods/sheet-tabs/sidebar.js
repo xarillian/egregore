@@ -10,6 +10,8 @@ export const sidebarMode = () => layoutOptions().sidebar_button === "hide" ? "hi
 export const sidebarWidthKey = (name = shared("layout")) => JSON.stringify(["sidebar.width", name]);
 // Whether the person folded the sidebar, once they chose.
 export const sidebarChoiceKey = (name = shared("layout")) => JSON.stringify(["sidebar.folded", name]);
+// Whether the window's width folded the sidebar, so that a wider one unfolds it.
+export const windowFoldKey = (name = shared("layout")) => JSON.stringify(["sidebar.folded_by_window", name]);
 export const resizeSidebar = px => run("layout.resize", { ...SIDEBAR, px });
 // A layout may give the sheet a margin to take a hidden sidebar's place.
 // Both changes go out together: one resize for the terminals, not two.

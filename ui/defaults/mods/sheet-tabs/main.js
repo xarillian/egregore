@@ -1,7 +1,7 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, pages, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
-import { SIDEBAR, FOLD_UNDER, defaultWidth, expanded, findNode, foldSidebar, pagesLook, railWidth, sidebarChoiceKey, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar, unfoldSidebar } from "./sidebar.js";
+import { spaces, pages, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
+import { SIDEBAR, FOLD_UNDER, defaultWidth, expanded, findNode, foldSidebar, pagesLook, railWidth, sidebarChoiceKey, sidebarMode, sidebarWidthKey, windowFoldKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar, unfoldSidebar } from "./sidebar.js";
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -151,6 +151,9 @@ export default class Tabs extends View {
     if (narrow === this.narrowWindow) return;
     this.narrowWindow = narrow;
     if (typeof shared(sidebarChoiceKey()) === "boolean" || narrow !== expanded(width)) return;
+    // A rail saved without a choice, such as one from before the update, stays.
+    if (!narrow && shared(windowFoldKey()) !== true) return;
+    setShared(windowFoldKey(), narrow);
     (narrow ? foldSidebar : unfoldSidebar)(root, sidebar);
   }
 
