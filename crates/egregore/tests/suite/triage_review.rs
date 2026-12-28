@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use egregore_contracts::model_attribution::{MODEL_ATTRIBUTION_ENV, ModelAttribution};
+use egregore_factory_rules::triage::summary::ALLOWED_BY_SETTING;
 use egregore_test_support::write_executable;
 
 /// A git checkout with a change for issue 12 on a feature branch, plus a machine config whose default model is a
@@ -70,6 +72,8 @@ impl Checkout {
             .args(args)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            // An agent running these tests carries a git hook that refuses the attributed commits they make.
+            .env_remove("GIT_CONFIG_COUNT")
             .current_dir(self.root.join("repo"))
             .status()?;
         if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {} failed", args.join(" ")))) }
@@ -149,6 +153,32 @@ fn change_passing_fixed_rules_exits_zero_when_no_classifier_runs() {
         "{}",
         report(&output)
     );
+}
+
+#[test]
+fn a_session_allowed_model_attribution_is_told_which_lines_the_dry_run_let_through() {
+    // Setup
+    let checkout = Checkout::new("attribution-allowed", NO_CLASSIFIER).expect("checkout");
+    checkout
+        .git(&["commit", "--quiet", "-am", "feat: return 2\n\nCo-Authored-By: Claude <noreply@anthropic.com>"])
+        .expect("attributed commit");
+
+    // Execute
+    let output = checkout
+        .triage_review()
+        .expect("command")
+        .arg("--dry-run")
+        .env("GH_TOKEN", "unused")
+        .env(MODEL_ATTRIBUTION_ENV, ModelAttribution::Allowed.env_value())
+        .output()
+        .expect("run dry run");
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0), "{}", report(&output));
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let mut lines = printed.lines().skip_while(|line| *line != ALLOWED_BY_SETTING).skip(1);
+    let named = lines.next().expect("an allowed line");
+    assert!(named.ends_with(": Co-Authored-By: Claude <noreply@anthropic.com>"), "{named}");
 }
 
 #[test]

@@ -13,6 +13,7 @@ use egregore_factory_rules::diff::{ChangeDiff, ChangeSize};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::guardrails::{covered_paths, listed_patterns};
 use egregore_factory_rules::labels::EgregoreLabel;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
     CiRun, ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueEvent, IssueId,
     IssueTracker, LedgerStore, OverrideRecord, PullRequest, PullRequestOrigin, RepoId, RuleRunner, TriageVerdict,
@@ -23,7 +24,7 @@ use egregore_factory_rules::triage::classifiers::{
 };
 use egregore_factory_rules::triage::review_rules::{
     CheckConclusion, HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off,
-    model_attribution_hold,
+    marked_attribution, model_attribution_hold,
 };
 use egregore_factory_rules::triage::summary::{ReviewClassifierSummary, ReviewJudgement, render_summary};
 
@@ -83,10 +84,11 @@ pub enum ReviewDecision {
     /// A `workflow_run` names a commit that is no longer the head of an open pull request, because the pull request
     /// merged, closed, or moved on to a newer head while CI ran.
     Stale { head_sha: String },
-    /// The pull request has a verdict.
-    Decided { pr: Box<PullRequest>, verdict: ReviewVerdict },
+    /// The pull request has a verdict. `allowed_attribution` names each line of model attribution its marker let
+    /// through.
+    Decided { pr: Box<PullRequest>, verdict: ReviewVerdict, allowed_attribution: Vec<String> },
     /// The pull request passed the fixed rules, but its classifiers or lints could not run.
-    Unclassified { pr: Box<PullRequest>, failure: Error },
+    Unclassified { pr: Box<PullRequest>, failure: Error, allowed_attribution: Vec<String> },
 }
 
 /// What a published review triage run did.
@@ -234,11 +236,13 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
     match decide_review(deps, input, &config)? {
         ReviewDecision::Stale { head_sha } => Ok(ReviewOutcome::Stale { head_sha }),
-        ReviewDecision::Decided { pr, verdict } => {
-            publish_verdict(deps, input, &pr, &verdict, config.review.max_diff_lines).map(ReviewOutcome::Concluded)
+        ReviewDecision::Decided { pr, verdict, allowed_attribution } => {
+            let notes = SummaryNotes { size_limit: config.review.max_diff_lines, allowed_attribution };
+            publish_verdict(deps, input, &pr, &verdict, &notes).map(ReviewOutcome::Concluded)
         }
-        ReviewDecision::Unclassified { pr, failure } => {
-            Err(publish_classifier_failure(deps, &pr, input, failure, config.review.max_diff_lines))
+        ReviewDecision::Unclassified { pr, failure, allowed_attribution } => {
+            let notes = SummaryNotes { size_limit: config.review.max_diff_lines, allowed_attribution };
+            Err(publish_classifier_failure(deps, &pr, input, failure, &notes))
         }
     }
 }
@@ -286,7 +290,8 @@ fn decide_pull_request(
     let events = deps.forge.list_issue_events(pr.number)?;
 
     if let Some(sign_off) = maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews) {
-        return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::SignedOff(sign_off) });
+        let verdict = ReviewVerdict::SignedOff(sign_off);
+        return Ok(ReviewDecision::Decided { pr, verdict, allowed_attribution: Vec::new() });
     }
 
     if input.commit_source == CommitSource::FetchOrigin {
@@ -300,29 +305,41 @@ fn decide_pull_request(
         head: &pr.head_sha,
         diff: &diff,
         description: &pr.body,
+        attribution: marked_attribution(&pr),
     };
     let mut reasons = pull_request_rules(&input.maintainer, &pr, ci_run.as_ref(), &events);
-    reasons.extend(change_rules(config, deps.git, deps.rules, &change)?);
-    let issue_id = match FixedRules::judge(reasons, extract_issue_id(&pr.body, &pr.head_ref, &config.tracker)) {
-        FixedRules::Held(reasons) => return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::Held(reasons) }),
-        FixedRules::Passed(issue_id) => issue_id,
+    let ChangeFindings { holds, allowed_attribution } = change_rules(config, deps.git, deps.rules, &change)?;
+    reasons.extend(holds);
+    let judged = match FixedRules::judge(reasons, extract_issue_id(&pr.body, &pr.head_ref, &config.tracker)) {
+        FixedRules::Held(reasons) => Ok(ReviewVerdict::Held(reasons)),
+        FixedRules::Passed(issue_id) => judge_pull_request(deps, input, config, &pr, &issue_id, &diff),
     };
+    Ok(match judged {
+        Ok(verdict) => ReviewDecision::Decided { pr, verdict, allowed_attribution },
+        Err(failure) => ReviewDecision::Unclassified { pr, failure, allowed_attribution },
+    })
+}
 
-    let model = match deps.classifier {
-        Ok(model) => model,
-        Err(err) => return Ok(ReviewDecision::Unclassified { pr, failure: Error::Classifier(err.to_string()) }),
-    };
-    let judges = match ModelJudges::load(model, &input.repo_path) {
-        Ok(Some(judges)) => judges,
-        Ok(None) => return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::FixedRulesOnly }),
-        Err(failure) => return Ok(ReviewDecision::Unclassified { pr, failure }),
+/// Asks the classifiers and lints about a pull request that passed the fixed rules.
+///
+/// # Errors
+///
+/// Returns the reason they could not judge it.
+fn judge_pull_request(
+    deps: &ReviewDeps<'_>,
+    input: &ReviewTriageInput,
+    config: &ProjectConfig,
+    pr: &PullRequest,
+    issue_id: &IssueId,
+    diff: &ChangeDiff,
+) -> Result<ReviewVerdict> {
+    let model = deps.classifier.map_err(|err| Error::Classifier(err.to_string()))?;
+    let Some(judges) = ModelJudges::load(model, &input.repo_path)? else {
+        return Ok(ReviewVerdict::FixedRulesOnly);
     };
     let model_diff = diff.for_model();
-    let proposal = Proposal { issue_id: &issue_id, title: &pr.title, description: &pr.body, diff: &model_diff };
-    Ok(match judges.verdict(deps.tracker, &input.repo_path, config, &proposal, &diff) {
-        Ok(verdict) => ReviewDecision::Decided { pr, verdict },
-        Err(failure) => ReviewDecision::Unclassified { pr, failure },
-    })
+    let proposal = Proposal { issue_id, title: &pr.title, description: &pr.body, diff: &model_diff };
+    judges.verdict(deps.tracker, &input.repo_path, config, &proposal, diff)
 }
 
 /// A working tree to review as if a pull request carried its change.
@@ -336,6 +353,8 @@ pub struct WorkingTreeReview<'a> {
     pub head_ref: &'a str,
     /// Stands in for the pull request description.
     pub description: &'a str,
+    /// Whether the change may carry model attribution, which review triage reads from a pull request's marker.
+    pub attribution: ModelAttribution,
 }
 
 /// Connects to the issue tracker, so a review that reads no issue needs no tracker credentials.
@@ -356,6 +375,14 @@ impl fmt::Debug for WorkingTreeDeps<'_> {
     }
 }
 
+/// What a dry run on a working tree found.
+#[derive(Debug)]
+pub struct WorkingTreeDecision {
+    pub verdict: ReviewVerdict,
+    /// The model attribution lines that would have held the change, had its attribution not been allowed.
+    pub allowed_attribution: Vec<String>,
+}
+
 /// Decides the verdict review triage would give a pull request carrying the working tree's change.
 ///
 /// Judges everything since the merge base of the base ref and `HEAD`, uncommitted edits to tracked files included,
@@ -369,7 +396,7 @@ pub fn review_working_tree(
     deps: &WorkingTreeDeps<'_>,
     config: &ProjectConfig,
     review: &WorkingTreeReview<'_>,
-) -> Result<ReviewVerdict> {
+) -> Result<WorkingTreeDecision> {
     let base = review.base.unwrap_or(&config.default_branch);
     let WorkingChange { merge_base, diff } = working_change(deps.git, review.repo_path, base)?;
     let head = deps.git.snapshot_working_tree(review.repo_path)?;
@@ -379,11 +406,28 @@ pub fn review_working_tree(
         head: &head,
         diff: &diff,
         description: review.description,
+        attribution: review.attribution,
     };
-    let reasons = change_rules(config, deps.git, deps.rules, &change)?;
+    let ChangeFindings { holds, allowed_attribution } = change_rules(config, deps.git, deps.rules, &change)?;
+    let verdict = judge_working_tree(deps, config, review, holds, &diff)?;
+    Ok(WorkingTreeDecision { verdict, allowed_attribution })
+}
+
+/// Judges a working-tree change in which the fixed rules any change can break found `holds`.
+///
+/// # Errors
+///
+/// Returns the reason the classifiers or lints could not judge it.
+fn judge_working_tree(
+    deps: &WorkingTreeDeps<'_>,
+    config: &ProjectConfig,
+    review: &WorkingTreeReview<'_>,
+    holds: Vec<HoldReason>,
+    diff: &ChangeDiff,
+) -> Result<ReviewVerdict> {
     let named_issue =
         review.issue.clone().or_else(|| extract_issue_id(review.description, review.head_ref, &config.tracker));
-    let issue_id = match FixedRules::judge(reasons, named_issue) {
+    let issue_id = match FixedRules::judge(holds, named_issue) {
         FixedRules::Held(reasons) => return Ok(ReviewVerdict::Held(reasons)),
         FixedRules::Passed(issue_id) => issue_id,
     };
@@ -393,7 +437,7 @@ pub fn review_working_tree(
     let tracker = (deps.tracker)()?;
     let model_diff = diff.for_model();
     let proposal = Proposal { issue_id: &issue_id, title: "", description: review.description, diff: &model_diff };
-    judges.verdict(tracker.as_ref(), review.repo_path, config, &proposal, &diff)
+    judges.verdict(tracker.as_ref(), review.repo_path, config, &proposal, diff)
 }
 
 /// The decision model review triage chose, and the lints it judges beside the review classifiers.
@@ -481,6 +525,14 @@ struct Change<'a> {
     diff: &'a ChangeDiff,
     /// The pull request description, or the text standing in for it.
     description: &'a str,
+    attribution: ModelAttribution,
+}
+
+/// What the fixed rules any change can break found in one.
+struct ChangeFindings {
+    holds: Vec<HoldReason>,
+    /// The model attribution lines that would have held the change, had its attribution not been allowed.
+    allowed_attribution: Vec<String>,
 }
 
 /// What a change says about itself to the classifiers: the issue it implements, its pull request text, and its diff.
@@ -537,13 +589,13 @@ fn pull_request_rules(
 }
 
 /// Checks the rules any change can break, covering its size, guardrail and protected paths, model attribution, and
-/// `review_rules_cmd`.
+/// `review_rules_cmd`. Allowed model attribution holds nothing.
 fn change_rules(
     config: &ProjectConfig,
     git: &dyn GitInspector,
     rules: &dyn RuleRunner,
     change: &Change<'_>,
-) -> Result<Vec<HoldReason>> {
+) -> Result<ChangeFindings> {
     let mut reasons = Vec::new();
     reasons.extend(size_hold(&config.review, change.diff));
 
@@ -561,12 +613,19 @@ fn change_rules(
     }
 
     let commits = git.commit_messages(change.repo_path, change.merge_base, change.head)?;
-    reasons.extend(model_attribution_hold(&commits, change.description));
+    let attribution_hold = model_attribution_hold(&commits, change.description);
+    let allowed_attribution = match change.attribution {
+        ModelAttribution::Refused => {
+            reasons.extend(attribution_hold);
+            Vec::new()
+        }
+        ModelAttribution::Allowed => attribution_hold.into_iter().flat_map(|hold| hold.findings).collect(),
+    };
 
     if let Some(cmd) = &config.review_rules_cmd {
         reasons.extend(rules.run_review_rules(change.repo_path, cmd, change.merge_base, change.head)?);
     }
-    Ok(reasons)
+    Ok(ChangeFindings { holds: reasons, allowed_attribution })
 }
 
 /// Holds a change whose code lines exceed `max_diff_lines`. Without a limit, nothing is counted and nothing holds.
@@ -629,7 +688,7 @@ fn publish_verdict(
     input: &ReviewTriageInput,
     pr: &PullRequest,
     verdict: &ReviewVerdict,
-    size_limit: Option<NonZeroUsize>,
+    notes: &SummaryNotes,
 ) -> Result<CheckConclusion> {
     if let ReviewVerdict::SignedOff(sign_off) = verdict {
         record_override(deps.ledger, deps.forge.repo_id(), pr, *sign_off)?;
@@ -646,7 +705,7 @@ fn publish_verdict(
                 verdict: verdict.headline(),
                 reasons: &reasons,
                 judgement: verdict.judgement(),
-                size_limit,
+                notes,
             },
         )
     };
@@ -707,7 +766,7 @@ fn publish_classifier_failure(
     pr: &PullRequest,
     input: &ReviewTriageInput,
     failure: Error,
-    size_limit: Option<NonZeroUsize>,
+    notes: &SummaryNotes,
 ) -> Error {
     let reason = hold(failure.to_string());
     let held = hold_pull_request(deps.forge, pr, || {
@@ -720,7 +779,7 @@ fn publish_classifier_failure(
                 verdict: "Review triage could not classify",
                 reasons: std::slice::from_ref(&reason),
                 judgement: None,
-                size_limit,
+                notes,
             },
         )
     });
@@ -741,8 +800,14 @@ struct Conclusion<'a> {
     verdict: &'a str,
     reasons: &'a [HoldReason],
     judgement: Option<&'a ReviewJudgement>,
-    /// The project's `max_diff_lines`, which only the job summary reports.
+    notes: &'a SummaryNotes,
+}
+
+/// What only the job summary reports about a review.
+struct SummaryNotes {
+    /// The project's `max_diff_lines`.
     size_limit: Option<NonZeroUsize>,
+    allowed_attribution: Vec<String>,
 }
 
 fn conclude_review(
@@ -751,10 +816,11 @@ fn conclude_review(
     head_sha: &str,
     concluded: &Conclusion<'_>,
 ) -> Result<()> {
-    let Conclusion { conclusion, verdict, reasons, judgement, size_limit } = *concluded;
+    let Conclusion { conclusion, verdict, reasons, judgement, notes } = *concluded;
     if let Some(summary_path) = &input.step_summary {
         let mut file = OpenOptions::new().create(true).append(true).open(summary_path)?;
-        file.write_all(render_summary(verdict, reasons, judgement, size_limit).as_bytes())?;
+        let summary = render_summary(verdict, reasons, judgement, notes.size_limit, &notes.allowed_attribution);
+        file.write_all(summary.as_bytes())?;
     }
 
     // GitHub refuses a commit status description longer than 140 characters, so lint feedback goes last, where the cut
