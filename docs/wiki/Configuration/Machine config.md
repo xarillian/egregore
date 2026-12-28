@@ -43,7 +43,7 @@ passes = ["/simplify"]
 
 A looping daemon applies an edit to `[defaults]` before its next pass. A sandboxed agent cannot read the machine config, so the daemon writes the `[defaults]` tables alone to `$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` and names the file in `EGREGORE_MANIFEST_DEFAULTS` (see [[Servitor sandbox]]).
 
-Review triage does not apply the defaults, whether it runs in CI or by hand. See [[triage review]].
+Review triage does not apply the defaults, whether it runs in CI or by hand. A project whose forge is not GitHub must therefore name `[forge]` in its own manifest, and one whose code must not reach Jev must name `backend = "local"` there. See [[triage review]].
 
 ## Keeping the computer awake
 
