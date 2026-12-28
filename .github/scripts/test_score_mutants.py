@@ -61,6 +61,49 @@ class ScoreMutantsTests(unittest.TestCase):
         # Assert
         self.assertEqual(shards, ["", "0/3"])
 
+    def test_the_shards_of_a_pr_run_cover_exactly_the_mutants_of_the_whole_run(self) -> None:
+        # Setup
+        policy = dataclasses.replace(self.policy, pr_max_mutants={"ui": 150})
+
+        def selected(count: int, shard: str) -> list[int]:
+            plan = sm.plan_pr_run(policy, "ui", count, shard)
+            if not plan["run"]:
+                return []
+            index, shards = map(int, str(plan["shard_arg"] or "0/1").split("/"))
+            return [mutant for mutant in range(count) if mutant % shards == index]
+
+        for count in (0, 1, 3, 10, 150, 151, 7223):
+            # Execute
+            whole = selected(count, "0/1")
+            shards = [selected(count, f"{index}/4") for index in range(4)]
+
+            # Assert
+            self.assertEqual(sorted(sum(shards, [])), whole)
+            sizes = [len(shard) for shard in shards]
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+
+    def test_a_pr_shard_without_mutants_does_not_run(self) -> None:
+        # Setup / Execute
+        runs = [sm.plan_pr_run(self.policy, "ui", 2, f"{index}/4")["run"] for index in range(4)]
+
+        # Assert
+        self.assertEqual(runs, [True, True, False, False])
+
+    def test_pr_scores_the_shards_of_a_run_together(self) -> None:
+        # Setup: 5/10 caught in one shard, 10/10 in the other -> 75% of 20 against 80%
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            caught, missed = ("egregore-ui", "CaughtMutant"), ("egregore-ui", "MissedMutant")
+            write_results(root, "pr-mutants-ui-0", [caught] * 5 + [missed] * 5)
+            write_results(root, "pr-mutants-ui-1", [caught] * 10)
+
+            # Execute
+            result = sm.score_pr(self.policy, root)
+
+            # Assert
+            self.assertFalse(result.passed)
+            self.assertIn("scored 75.00% in diff", result.failures[0])
+
     def test_packages_for_subsystem_excludes_non_production_crates(self) -> None:
         # Setup
         metadata = {
