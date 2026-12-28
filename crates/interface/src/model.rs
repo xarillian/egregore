@@ -74,6 +74,8 @@ pub(crate) enum StepState {
 pub struct Agents {
     pub working: usize,
     pub waiting: usize,
+    /// The working agents that were asked to stop.
+    pub stopping: usize,
     /// Archons (long-lived persistent agents) currently working, starting, warm-idle, or attached.
     pub archons_active: usize,
     /// Total registered archons.
@@ -89,6 +91,7 @@ impl Agents {
         Self {
             working: counts.working,
             waiting: counts.waiting,
+            stopping: counts.stopping,
             archons_active: 0,
             archons_total: 0,
             aeon: counts.aeon.clone(),
@@ -183,7 +186,7 @@ pub enum Command {
     },
     /// Records engagement events via `FeedViewer::record_engagement`.
     RecordEngagement(Vec<BoardEngagement>),
-    Stop,
+    Quit,
 }
 
 /// What the operator did, read from a key or click.
@@ -209,8 +212,8 @@ pub(crate) enum Action {
     GraphNextProject,
     GraphPrevProject,
     GraphResetView,
-    AskStop,
-    Stop,
+    AskQuit,
+    Quit,
     Type(char),
     Erase,
     /// Removes the character under the cursor of the reply being written.
@@ -229,7 +232,7 @@ pub(crate) enum Prompt {
     Writing(Draft),
     /// The operator writes why they deny the open thread's spec.
     Denying(Draft),
-    ConfirmStop,
+    ConfirmQuit,
 }
 
 impl Prompt {
@@ -237,7 +240,7 @@ impl Prompt {
     pub(crate) const fn draft(&self) -> Option<&Draft> {
         match self {
             Self::Writing(draft) | Self::Denying(draft) => Some(draft),
-            Self::None | Self::ConfirmStop => None,
+            Self::None | Self::ConfirmQuit => None,
         }
     }
 }
@@ -529,11 +532,11 @@ impl Model {
                 self.reset_graph_view();
                 None
             }
-            Action::AskStop => {
-                self.prompt = Prompt::ConfirmStop;
+            Action::AskQuit => {
+                self.prompt = Prompt::ConfirmQuit;
                 None
             }
-            Action::Stop => Some(Command::Stop),
+            Action::Quit => Some(Command::Quit),
             Action::Cancel => {
                 self.prompt = Prompt::None;
                 None
@@ -727,7 +730,7 @@ impl Model {
         match std::mem::replace(&mut self.prompt, Prompt::None) {
             Prompt::Writing(draft) => self.submit_reply(draft.text()),
             Prompt::Denying(draft) => self.deny_spec(draft.text()),
-            Prompt::None | Prompt::ConfirmStop => None,
+            Prompt::None | Prompt::ConfirmQuit => None,
         }
     }
 

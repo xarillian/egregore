@@ -8,7 +8,9 @@ use crate::error::Result;
 use crate::fingerprint::Fingerprint;
 use crate::triage::review_rules::CheckConclusion;
 
-use super::{BranchUpdate, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore, StatusVerdict};
+use super::{
+    BranchUpdate, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore, StatusVerdict, StopRequest,
+};
 
 /// Triage verdict persisted for analytics and override tracking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,19 +342,56 @@ pub trait LedgerStore: StateStore {
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot>;
 
-    /// Returns whether the daemon is currently set to poll trackers or stay paused in standby.
+    /// Returns whether the daemon is set to poll trackers, to stand by paused, or to stand by stopped.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn daemon_polling_state(&self) -> Result<DaemonPollingState>;
 
-    /// Sets whether the daemon polls trackers or stays paused in standby, recording `updated_at` (Unix epoch seconds).
+    /// Sets the daemon's polling state, recording `updated_at` (Unix epoch seconds), and drops the stop requests the
+    /// operator resumed, so a later stop asks those agents again.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn set_daemon_polling_state(&self, state: DaemonPollingState, updated_at: u64) -> Result<()>;
+
+    /// Returns every stop request, resumed ones included, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn stop_requests(&self) -> Result<Vec<StopRequest>>;
+
+    /// Records `request`, unless its terminal already has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn record_stop_request(&self, request: &StopRequest) -> Result<()>;
+
+    /// Removes the stop request of `terminal`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn clear_stop_request(&self, terminal: &str) -> Result<()>;
+
+    /// Closes the stop request of `terminal` as resumed at `resumed_at` (Unix epoch seconds), keeping it until the
+    /// polling state is next set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn mark_stop_request_resumed(&self, terminal: &str, resumed_at: u64) -> Result<()>;
+
+    /// Removes the stop request of each terminal that is not among `live`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query or write failure.
+    fn drop_closed_stop_requests(&self, live: &[&str]) -> Result<()>;
 }
 
 /// Pure-RAM store holding per-repository mirror cursors and observed pull requests.

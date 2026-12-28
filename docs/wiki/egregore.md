@@ -100,7 +100,7 @@ One note per `egregore` command.
 
 - [[triage issue]]: Scores an issue against fixed rules and classifiers when the daemon picks it up, then claims it or sends it back to the maintainer.
 - [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
-- [[run]]: Starts, pauses, and stops the dispatch and cleanup daemon and prints its log (`egregore daemon run`, `pause`, `stop`, and `log`), and decides which projects it polls.
+- [[run]]: Plays, pauses, stops, and quits the dispatch and cleanup daemon (`egregore daemon run`, `pause`, `stop`, `resume`, and `quit`), prints its log, and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
 - [[graph]]: Writes each project's dependency graph JSON for `Panel::Graph` in the daemon interface.
 - [[config]]: Rewrites machine configs and manifests (`egregore config migrate`), prints effective keys (`show`), schemas (`schema`), and docs (`explain`).
@@ -178,5 +178,5 @@ The standalone memory binary that gives agents recall across sessions.
 What Egregore stores durably in `egregore.db`, and how it reports it.
 
 - [[Self-repair loops]]: How agents record snags, how a snag becomes an issue, and how `/mend` reviews them.
-- [[SQLite ledger]]: The 14 durable factory tables in `egregore.db`, the 7 retired RAM tables, and tuning metrics.
+- [[SQLite ledger]]: The 15 durable factory tables in `egregore.db`, the 7 retired RAM tables, and tuning metrics.
 - [[Morning digest]]: The daily email of activity, factory tuning, and recent snags.

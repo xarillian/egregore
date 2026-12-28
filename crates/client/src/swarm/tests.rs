@@ -61,7 +61,7 @@ fn terminal() -> TerminalInfo {
 }
 
 fn agent_counts() -> AgentCounts {
-    AgentCounts { working: 2, waiting: 3, aeon: "w1:p1".to_owned() }
+    AgentCounts { working: 2, waiting: 3, aeon: "w1:p1".to_owned(), stopping: 1, stopped: 2 }
 }
 
 fn cooldown() -> Cooldown {

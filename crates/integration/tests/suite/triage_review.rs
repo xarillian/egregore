@@ -18,8 +18,8 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
     DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation, RepoId,
-    Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict, TriageVerdict, TriageVerdictRecord,
-    WaitObservation,
+    Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict, StopRequest, TriageVerdict,
+    TriageVerdictRecord, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1217,6 +1217,26 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn set_daemon_polling_state(&self, _state: DaemonPollingState, _updated_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn stop_requests(&self) -> Result<Vec<StopRequest>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_stop_request(&self, _request: &StopRequest) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn clear_stop_request(&self, _terminal: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn mark_stop_request_resumed(&self, _terminal: &str, _resumed_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn drop_closed_stop_requests(&self, _live: &[&str]) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

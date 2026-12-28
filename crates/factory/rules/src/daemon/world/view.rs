@@ -11,7 +11,7 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, Letter,
-    OpenPullRequest, OpenRequest, RepoId, SpecReview, StatusVerdict, TerminalActivity, TerminalInfo,
+    OpenPullRequest, OpenRequest, RepoId, SpecReview, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -68,6 +68,8 @@ pub struct LedgerSnapshot {
 
     /// Approvals and questions no one has answered, oldest first.
     pub open_requests: Vec<OpenRequest>,
+    /// Open stop requests of live terminals.
+    pub stop_requests: Vec<StopRequest>,
     /// News from the board each live agent has not heard, by its board name.
     pub letters: BTreeMap<String, Vec<Letter>>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
@@ -256,10 +258,22 @@ impl<'a> WorldView<'a> {
         })
     }
 
-    /// Returns whether `terminal` is actively working or was messaged earlier in this pass.
+    /// Returns whether `terminal` is taken: its agent is mid-turn, was messaged earlier in this pass, or was asked to
+    /// stop and has not been told to continue. No reconciler messages or closes a busy agent for new work, or launches
+    /// another on its branch.
     #[must_use]
     pub fn is_terminal_busy(&self, terminal: &TerminalInfo) -> bool {
+        self.is_terminal_mid_turn(terminal) || self.has_stop_request(terminal)
+    }
+
+    fn is_terminal_mid_turn(&self, terminal: &TerminalInfo) -> bool {
         is_busy_status(&terminal.status_state) || self.overlay.messaged_terminals.contains(&terminal.address)
+    }
+
+    /// Returns whether the agent in `terminal` had an open stop request when the pass began.
+    #[must_use]
+    pub fn has_stop_request(&self, terminal: &TerminalInfo) -> bool {
+        self.ledger.stop_requests.iter().any(|request| request.terminal == terminal.address)
     }
 
     /// Returns whether `terminal` holds a slot on its harness: a daemon agent holds one while it works or once the
@@ -267,7 +281,7 @@ impl<'a> WorldView<'a> {
     /// claim stay.
     #[must_use]
     pub fn holds_slot(&self, terminal: &TerminalInfo) -> bool {
-        terminal.labels.contains_key(HARNESS_LABEL) && self.is_terminal_busy(terminal)
+        terminal.labels.contains_key(HARNESS_LABEL) && self.is_terminal_mid_turn(terminal)
     }
 
     /// Counts the agents holding a slot per repository.
@@ -541,6 +555,13 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn awaits_answer(&self, terminal: &TerminalInfo) -> bool {
         self.open_request(terminal).is_some() || !self.letters_for(terminal).is_empty()
+    }
+
+    /// Returns whether the agent in `terminal` rests until someone else acts: it waits for an answer, for a slot to
+    /// hear one in, or to be told to continue.
+    #[must_use]
+    pub fn is_waiting(&self, terminal: &TerminalInfo) -> bool {
+        self.awaits_answer(terminal) || self.has_stop_request(terminal)
     }
 
     /// Returns the live aeon terminal, if one is running.

@@ -15,7 +15,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog as _, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
+use egregore_factory_rules::ports::LedgerStore as _;
 use egregore_swarm_core::{MailboxPriority, PeerRole};
 use egregore_swarm_runtime::agent_limits::memory_stop_message;
 use egregore_swarm_runtime::agent_slice::{Agent, StoppedProcesses};
@@ -115,15 +115,15 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
         }
     }
 
-    /// Tells each agent in `stopped` about the processes it has not heard of. While polling is paused it tells no one,
-    /// and the agents hear in the first round after a resume.
+    /// Tells each agent in `stopped` about the processes it has not heard of. While polling is paused or stopped it
+    /// tells no one, and the agents hear in the first round after a resume.
     ///
     /// # Errors
     ///
     /// Returns the first error once every agent has had its turn. A message that was not delivered is not recorded, so
     /// the next round sends it again.
     fn round(&self, stopped: &[StoppedProcesses], now: u64) -> Result<()> {
-        if stopped.is_empty() || self.ledger.daemon_polling_state()? == DaemonPollingState::Paused {
+        if stopped.is_empty() || self.ledger.daemon_polling_state()?.stands_by() {
             return Ok(());
         }
         let unheard = self.unheard(stopped)?;

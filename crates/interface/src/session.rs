@@ -189,7 +189,7 @@ impl Interface {
             let Some(command) = command else {
                 continue;
             };
-            if command == Command::Stop {
+            if command == Command::Quit {
                 self.flush_engagement(operator, FlushMode::Force);
                 return Ok(());
             }

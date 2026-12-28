@@ -374,6 +374,8 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
         send_terminal: None,
         kill_terminal: None,
         launch_stop: Arc::new(|_| Ok(None)),
+        stop_requests: Arc::new(|| Ok(Vec::new())),
+        resume_agent: None,
         now_epoch_secs: Arc::new(|| 500),
         persistent: Some(backend),
     };

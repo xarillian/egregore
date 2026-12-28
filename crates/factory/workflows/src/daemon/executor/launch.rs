@@ -300,6 +300,11 @@ impl Executor<'_> {
             }
             MessagePurpose::Verdict(notice) => self.record_handed_over_verdict(notice, terminal)?,
             MessagePurpose::BoardMail(mail) => self.record_letters(mail, terminal)?,
+            // Remove the request rather than mark it resumed, so a stop that lands now asks the agent again.
+            MessagePurpose::Continue(agent) => {
+                attempt("clear stop request", self.deps.ledger.clear_stop_request(terminal))?;
+                self.log(&DaemonEvent::AgentToldToContinue { agent })?;
+            }
         }
         Ok(Applied::Done)
     }

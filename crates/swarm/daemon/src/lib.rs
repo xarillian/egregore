@@ -22,8 +22,8 @@ use egregore_swarm_core::InMemorySwarmState;
 
 /// Runs `controller` until `keep_running` returns `false`: a pass, then a rest, for as long as the swarm polls.
 ///
-/// The polling state lives in `state`, which `DaemonControl` updates. While paused, the loop runs no pass, and every
-/// `standby_step` it lets the controller observe if a read is due and checks the state again. A rest that ends with the
+/// The polling state lives in `state`, which `DaemonControl` updates. While paused or stopped, the loop runs no pass,
+/// and every `standby_step` it lets the controller do what is due on standby and checks the state again. A rest that ends with the
 /// state changed or a pass requested reports [`Slept::Interrupted`], so a `sleep_fn` that wakes on either, as the
 /// daemon's does, brings it to the controller at once. A resume while the swarm already polls interrupts the rest too,
 /// so the next pass runs at once.
@@ -53,8 +53,8 @@ where
             controller.polling_changed(mark.state, inhibitor);
             seen = mark.state;
         }
-        if mark.state == DaemonPollingState::Paused {
-            controller.observe_when_due();
+        if mark.state.stands_by() {
+            controller.stand_by();
             // A resume during the read woke no sleep, so look before sleeping.
             if state.polling_mark()? == mark {
                 sleep_fn(standby_step);
@@ -124,7 +124,7 @@ mod tests {
             drop(inhibitor.release());
         }
 
-        fn observe_when_due(&mut self) {
+        fn stand_by(&mut self) {
             self.calls.push("observe".to_owned());
             if let Some(state) = self.resumed_while_observing {
                 state.set_polling_state(DaemonPollingState::Polling).expect("resume");

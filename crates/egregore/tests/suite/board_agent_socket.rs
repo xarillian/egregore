@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use egregore_contracts::factory_capnp::issue_desk;
 use egregore_divining_domain::{AuthorRole, ThreadFilter};
 use egregore_divining_server::{BoardIdentity, StoreHandle, spawn_agent_uds_server};
 use egregore_divining_store::DiviningStore;
@@ -28,6 +29,17 @@ pub(crate) fn serve_agent(
     socket: &Path,
     agent_id: &str,
 ) -> io::Result<(oneshot::Sender<()>, thread::JoinHandle<()>)> {
+    serve_agent_with_desk(db, socket, agent_id, || None)
+}
+
+/// Serves `agent_id`'s socket with the issue desk `desk` returns. The serving thread calls `desk`, since a desk cannot
+/// cross threads.
+pub(crate) fn serve_agent_with_desk(
+    db: &Path,
+    socket: &Path,
+    agent_id: &str,
+    desk: impl FnOnce() -> Option<issue_desk::Client> + Send + 'static,
+) -> io::Result<(oneshot::Sender<()>, thread::JoinHandle<()>)> {
     let store = DiviningStore::open(db).map_err(io::Error::other)?;
     let (socket, agent_id) = (socket.to_path_buf(), agent_id.to_owned());
     let (stop, stopped) = oneshot::channel::<()>();
@@ -42,7 +54,7 @@ pub(crate) fn serve_agent(
                 &socket,
                 StoreHandle::spawn(store),
                 BoardIdentity::servitor(agent_id),
-                None,
+                desk(),
             ) {
                 Ok(server) => server,
                 Err(err) => return drop(ready.send(Err(err.to_string()))),

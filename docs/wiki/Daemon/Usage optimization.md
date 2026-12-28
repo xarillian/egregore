@@ -60,7 +60,7 @@ When the daemon tells an agent depends on the agent:
 | Aeon | At once, idle or working. |
 | Archon | At its next wake, from a waking item in its mailbox. The wake counts against `max_wakes_per_day`. |
 
-A paused daemon sends nothing, and agents hear after a resume. The daemon cannot see a stop in a scope that ends before the next reading. `egregore daemon run --once` reads no scopes.
+A paused or stopped daemon sends nothing, and agents hear after a resume. The daemon cannot see a stop in a scope that ends before the next reading. `egregore daemon run --once` reads no scopes.
 
 A changed share applies to running scopes at once. The context and `CARGO_BUILD_JOBS` change at the next launch, or at the next turn of a warm archon worker.
 

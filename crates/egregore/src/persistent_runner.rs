@@ -21,7 +21,7 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::persistent::{
     ArchonConfig, FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig,
 };
-use egregore_factory_rules::ports::Change;
+use egregore_factory_rules::ports::{Change, LedgerStore as _};
 use egregore_factory_rules::roles::ArchonModelCandidate;
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::time::regina_hour;
@@ -243,8 +243,8 @@ impl PersistentRunner {
     }
 
     /// Runs one non-blocking supervision pass across every configured `[archons.<name>]`:
-    /// reaps dead attaches and completed turns, hibernates idle workers, ingests board and factory
-    /// events, and spawns newly eligible turns onto background tasks.
+    /// settles the turns in progress, ingests board and factory events, and spawns newly eligible turns onto
+    /// background tasks. While polling is paused or stopped, it only settles, so no archon wakes.
     ///
     /// # Errors
     ///
@@ -258,10 +258,11 @@ impl PersistentRunner {
         runtime_state: &dyn SwarmRuntimeState,
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
-        self.reap_dead_attaches(store, now_secs)?;
-        let mut outcomes = self.reap_completed_turns(config, store, divining, runtime_state, now_secs)?;
+        let mut outcomes = self.settle_turns(config, store, divining, runtime_state, now_secs)?;
+        if ledger.daemon_polling_state()?.stands_by() {
+            return Ok(outcomes);
+        }
         let _expired: usize = self.router.expire_stale(store, now_secs)?;
-        self.hibernate_idle_workers(store, now_secs)?;
 
         if config.archons.is_empty() {
             return Ok(outcomes);
@@ -291,6 +292,25 @@ impl PersistentRunner {
                 }
             }
         }
+        Ok(outcomes)
+    }
+
+    /// Reaps dead attaches and completed turns, and hibernates idle workers. It wakes no archon.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if settling a completed turn or updating an archon's state fails.
+    pub(crate) fn settle_turns(
+        &mut self,
+        config: &DaemonConfig,
+        store: &SwarmStore,
+        divining: &DiviningSpecStore,
+        runtime_state: &dyn SwarmRuntimeState,
+        now_secs: u64,
+    ) -> Result<Vec<(String, RouteOutcome)>> {
+        self.reap_dead_attaches(store, now_secs)?;
+        let outcomes = self.reap_completed_turns(config, store, divining, runtime_state, now_secs)?;
+        self.hibernate_idle_workers(store, now_secs)?;
         Ok(outcomes)
     }
 
@@ -997,9 +1017,13 @@ mod tests {
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::ports::{
-        ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId, StateStore as _,
+        ClosedObservation, DaemonPollingState, LedgerStore as _, PullRequestEnding, PullRequestObservation, RepoId,
+        StateStore as _,
     };
     use egregore_swarm_core::{AgentLifecycle, InMemorySwarmState, MailboxPriority, MailboxStatus, TriggerKind};
+    use egregore_swarm_runtime::sandbox::SandboxHost;
+    use egregore_swarm_runtime::shutdown::ShutdownSignal;
+    use egregore_swarm_runtime::strata::StrataServer;
     use egregore_swarm_store::{NewWakeBatch, SwarmStore};
 
     use super::{
@@ -1438,6 +1462,41 @@ sandbox = "read_only"
     }
 
     #[test]
+    fn a_tick_readies_no_archon_while_polling_is_paused_or_stopped() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-runner-standby-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let strata = StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0));
+        let mut runner = super::PersistentRunner::new(
+            super::PersistentPoolHandle::new().expect("pool"),
+            SandboxHost::for_machine().expect("host"),
+            super::ManualWakeQueue::default(),
+            strata,
+            ShutdownSignal::detached(),
+        )
+        .expect("runner");
+        let config = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let divining = DiviningSpecStore::open(&dir.join("egregore.db")).expect("specs");
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let runtime_state = InMemorySwarmState::new();
+        let states = [DaemonPollingState::Paused, DaemonPollingState::Stopped, DaemonPollingState::Polling];
+
+        // Execute
+        let registered = states.map(|state| {
+            ledger.set_daemon_polling_state(state, 100).expect("state");
+            drop(runner.tick(&config, &store, &divining, &ledger, &runtime_state, 100).expect("tick"));
+            store.list_agents().expect("agents").len()
+        });
+
+        // Assert
+        assert_eq!(registered, [0, 0, 1]);
+        runner.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn execute_background_turn_and_drain_in_flight_settle_outcomes_and_shutdown_clears_pool() {
         // Setup
         use std::collections::BTreeMap;
@@ -1449,9 +1508,6 @@ sandbox = "read_only"
         use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
         use egregore_swarm_core::{CooldownState, ManualWakeRequest, SlotAvailability};
         use egregore_swarm_daemon::{PrepareOutcome, RouteOutcome, WakeRouter, WakeTurnDelivery, sync_archon_registry};
-        use egregore_swarm_runtime::sandbox::SandboxHost;
-        use egregore_swarm_runtime::shutdown::ShutdownSignal;
-        use egregore_swarm_runtime::strata::StrataServer;
         use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
         use egregore_test_support::write_executable;
         use jiff::tz::TimeZone;
