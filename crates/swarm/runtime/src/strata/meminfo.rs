@@ -39,6 +39,31 @@ fn field_kib(meminfo: &str, field: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::field_kib;
+    #[cfg(target_os = "linux")]
+    use super::{KIB_PER_GIB, KIB_PER_MIB, mem_available_gib, mem_total_mib};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_installed_and_the_available_memory_are_those_of_proc_meminfo() {
+        // Setup
+        let read = |field| {
+            let meminfo = std::fs::read_to_string("/proc/meminfo").expect("meminfo");
+            field_kib(&meminfo, field).expect("a field")
+        };
+        let before = read("MemAvailable") / KIB_PER_GIB;
+
+        // Execute
+        let total = mem_total_mib();
+        let available = mem_available_gib();
+
+        // Assert
+        let after = read("MemAvailable") / KIB_PER_GIB;
+        assert_eq!(total.expect("MemTotal"), read("MemTotal") / KIB_PER_MIB);
+        // Other processes change the available memory between the reads.
+        let near = before.min(after).saturating_sub(1)..=before.max(after) + 1;
+        let available = available.expect("MemAvailable");
+        assert!(near.contains(&available), "{available} GiB, not within {near:?}");
+    }
 
     #[test]
     fn each_field_of_meminfo_is_read_from_its_own_line() {
