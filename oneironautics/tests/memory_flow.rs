@@ -442,15 +442,29 @@ fn a_session_launched_for_an_issue_is_logged_with_its_issue_origin_and_start_tim
 
     // Execute
     let started = machine.run(&mut context, &payload).expect("run memory");
+
+    // Assert
+    assert!(started.status.success());
+    let sessions =
+        machine.query("SELECT issue, origin, started_at IS NOT NULL AS stamped FROM sessions").expect("query");
+    assert_eq!(sessions, [json!({ "issue": "#632", "origin": "egregore", "stamped": 1 })]);
+    assert_eq!(machine.hook_errors(), "");
+}
+
+#[test]
+fn a_start_hook_that_runs_after_a_sessions_first_events_leaves_the_time_of_the_first() {
+    // Setup
+    let machine = Machine::new("resumed").expect("machine");
+    let payload = machine.transcript("s1", &[said("user", &json!("hello"))]).expect("transcript");
+    let started = machine.memory(&["context", "claude"], &payload).expect("run memory");
+
+    // Execute
     let ingested = machine.memory(&["ingest", "claude"], &payload).expect("run memory");
 
     // Assert
     assert!(started.status.success() && ingested.status.success());
-    let sessions = machine
-        .query("SELECT issue, origin, started_at > '2026-12-04T10:00:01Z' AS at_start FROM sessions")
-        .expect("query");
-    assert_eq!(sessions, [json!({ "issue": "#632", "origin": "egregore", "at_start": 1 })]);
-    assert_eq!(machine.hook_errors(), "");
+    let sessions = machine.query("SELECT started_at FROM sessions").expect("query");
+    assert_eq!(sessions, [json!({ "started_at": "2026-12-04T10:00:01Z" })]);
 }
 
 #[test]
