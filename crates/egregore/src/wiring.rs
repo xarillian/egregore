@@ -85,19 +85,33 @@ pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<
     DaemonConfig::load_if_present(&DaemonConfig::default_path()?)
 }
 
-/// Returns the `[defaults]` that manifests run over: those of the machine config at `config`, or else of the file the
-/// daemon hands a sandboxed agent, or else of the machine config at its default path.
+/// Returns the file whose `[defaults]` manifests run over: the machine config at `config`, or else the file the daemon
+/// hands a sandboxed agent, or else the machine config at its default path.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when the file that holds them does not load, since a manifest read without them could send
-/// its work elsewhere.
-pub(crate) fn manifest_defaults(config: Option<&Path>) -> Result<ManifestDefaults> {
+/// Returns [`Error::Config`] when the default path cannot be worked out.
+pub(crate) fn defaults_path(config: Option<&Path>) -> Result<PathBuf> {
     let handed_over = env::var_os(MANIFEST_DEFAULTS_ENV).filter(|path| !path.is_empty());
-    if let (None, Some(path)) = (config, handed_over) {
-        return ManifestDefaults::load_if_present(Path::new(&path));
+    match (config, handed_over) {
+        (None, Some(path)) => Ok(path.into()),
+        _ => daemon_config_path(config),
     }
-    Ok(load_optional_daemon_config(config)?.map_or_else(ManifestDefaults::default, |machine| machine.defaults))
+}
+
+/// Returns the `[defaults]` of the file at [`defaults_path`], or none when no file is there and `config` names none.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when the file does not load, since a manifest read without its defaults could send its
+/// work elsewhere.
+pub(crate) fn manifest_defaults(config: Option<&Path>) -> Result<ManifestDefaults> {
+    let path = defaults_path(config)?;
+    let machine = match config {
+        Some(_) => Some(DaemonConfig::load(&path)?),
+        None => DaemonConfig::load_if_present(&path)?,
+    };
+    Ok(machine.map_or_else(ManifestDefaults::default, |machine| machine.defaults))
 }
 
 pub(crate) fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {

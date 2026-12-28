@@ -1,7 +1,5 @@
 //! `[defaults]` of the machine config: the values a project inherits for the manifest keys it leaves out.
 
-use std::fs;
-use std::io;
 use std::path::Path;
 
 use egregore_contracts::files::write_if_changed;
@@ -44,31 +42,16 @@ impl ManifestDefaults {
         self.0.is_empty()
     }
 
-    /// Reads the file that [`Self::write`] wrote at `path`. A missing file holds no defaults.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] when the file cannot be read or holds a value a manifest would refuse.
-    pub fn load_if_present(path: &Path) -> Result<Self> {
-        let unreadable = |err: String| Error::Config(format!("failed to read {}: {err}", path.display()));
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(err) => return Err(unreadable(err.to_string())),
-        };
-        let defaults = Self(toml::from_str(&text).map_err(|err| unreadable(err.to_string()))?);
-        defaults.validate()?;
-        Ok(defaults)
-    }
-
-    /// Writes the tables, and nothing else of the machine config, to `path`, for processes that cannot read that config.
+    /// Writes to `path` a machine config that holds `[defaults]` and nothing else, for processes that cannot read the
+    /// whole one.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] when the tables do not serialize, and [`Error::Io`] when the file cannot be written.
     pub fn write(&self, path: &Path) -> Result<()> {
+        let machine: toml::Table = [("defaults".to_owned(), self.0.clone().into())].into_iter().collect();
         let text =
-            toml::to_string(&self.0).map_err(|err| Error::Config(format!("cannot serialize [defaults]: {err}")))?;
+            toml::to_string(&machine).map_err(|err| Error::Config(format!("cannot serialize [defaults]: {err}")))?;
         write_if_changed(path, &text, None)?;
         Ok(())
     }

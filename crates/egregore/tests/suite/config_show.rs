@@ -1,4 +1,5 @@
 use crate::isolated;
+use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -142,6 +143,34 @@ fn show_and_explain_name_the_machine_configs_line_for_an_inherited_key() {
     let explain = String::from_utf8_lossy(&explain.stdout);
     let in_force = "In force: review.max_diff_lines = 900  # ~/.config/egregore/config.toml:17";
     assert!(explain.contains(in_force), "{explain}");
+}
+
+#[test]
+fn show_and_explain_in_a_sandbox_name_the_line_of_the_defaults_the_daemon_handed_over() {
+    // Setup
+    let home = ScratchHome::new("config-handed-over").expect("scratch home");
+    let handed_over = home.0.join("manifest_defaults.toml");
+    fs::write(&handed_over, "[defaults.review]\nmax_diff_lines = 900\n").expect("handed-over defaults");
+    fs::write(home.0.join("egregore.toml"), "").expect("manifest");
+    let run = |args: &[&str]| {
+        isolated::egregore(&home.0)
+            .args(args)
+            .arg("--manifest")
+            .arg(home.0.join("egregore.toml"))
+            .env(MANIFEST_DEFAULTS_ENV, &handed_over)
+            .output()
+    };
+
+    // Execute
+    let show = run(&["config", "show", "manifest.review.max_diff_lines"]).expect("show");
+    let explain = run(&["config", "explain", "review.max_diff_lines"]).expect("explain");
+
+    // Assert
+    for output in [show, explain] {
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(out.contains("review.max_diff_lines = 900"), "{out}");
+        assert!(out.contains("# ~/manifest_defaults.toml:2"), "{out}");
+    }
 }
 
 #[test]

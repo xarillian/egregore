@@ -14,7 +14,7 @@ use egregore_factory_rules::schema::{Field, KeyDoc, explain, fields, layered_fie
 
 use super::migrate::named_or_checkout_manifest;
 use super::show::{read, source};
-use crate::wiring::daemon_config_path;
+use crate::wiring::{daemon_config_path, defaults_path};
 
 #[derive(Args)]
 pub(crate) struct SchemaArgs {
@@ -87,7 +87,7 @@ type FileValues = std::result::Result<(PathBuf, Vec<Field>), String>;
 
 /// What the machine config and the project manifest hold now.
 struct InForce {
-    machine_path: PathBuf,
+    defaults_path: PathBuf,
     machine: FileValues,
     manifest: FileValues,
 }
@@ -95,19 +95,16 @@ struct InForce {
 impl InForce {
     fn read(args: &ExplainArgs) -> Result<Self> {
         let machine_path = daemon_config_path(args.config.as_deref())?;
-        let text = read(&machine_path)?;
-        let broken = text.as_deref().and_then(|text| DaemonConfig::parse(text).err());
-        let broken = broken.map(|err| format!("the machine config does not load: {err}"));
-        let machine = match (&text, &broken) {
-            (_, Some(reason)) => Err(reason.clone()),
-            (Some(text), None) => Ok((machine_path.clone(), fields(ConfigFile::Machine, text)?)),
-            (None, None) => Err(format!("there is no machine config at {}", machine_path.display())),
+        let machine = match read(&machine_path)? {
+            Some(text) => match DaemonConfig::parse(&text) {
+                Ok(_) => Ok((machine_path, fields(ConfigFile::Machine, &text)?)),
+                Err(err) => Err(format!("the machine config does not load: {err}")),
+            },
+            None => Err(format!("there is no machine config at {}", machine_path.display())),
         };
-        let manifest = match broken {
-            Some(reason) => Err(reason),
-            None => manifest_values(args, text.as_deref())?,
-        };
-        Ok(Self { machine_path, machine, manifest })
+        let defaults_path = defaults_path(args.config.as_deref())?;
+        let manifest = manifest_values(args, read(&defaults_path)?.as_deref())?;
+        Ok(Self { defaults_path, machine, manifest })
     }
 
     /// Prints each value of `file` that `documented`, a key of its schema, holds and `wanted` names.
@@ -126,7 +123,7 @@ impl InForce {
             writeln!(out, "  No value: the file does not set it, and it has no default.")?;
         }
         for Field { setting, .. } in matching {
-            let from = source(path, &self.machine_path, setting.source);
+            let from = source(path, &self.defaults_path, setting.source);
             writeln!(out, "  In force: {} = {}  # {from}", setting.key, setting.value)?;
         }
         Ok(())
