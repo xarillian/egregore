@@ -262,7 +262,7 @@ impl State {
             }
         }
         self.floats.retain(|_, fs| !fs.is_empty());
-        if old.look.theme != new.look.theme {
+        if new.look.theme.is_some() && old.look.theme != new.look.theme {
             self.theme = None;
         }
     }
@@ -405,6 +405,28 @@ mod tests {
         s.apply(&mut shown);
         assert_eq!(shown.find("side").unwrap().size, Some(Size::Px { px: 200.0 }));
         assert_eq!(shown.find("main").unwrap().size, Some(Size::Px { px: 600.0 }));
+    }
+
+    #[test]
+    fn a_theme_picked_in_a_layout_stays_until_the_file_names_another() {
+        // Setup
+        let file = node(json!({ "id": "root", "type": "block", "theme": "graphite", "content": { "tab": "active" } }));
+        let picked = State { theme: Some(ThemeChoice::One("ink".into())), ..Default::default() };
+        let mut unnamed = file.clone();
+        unnamed.look.theme = None;
+        let mut renamed = file.clone();
+        renamed.look.theme = Some(ThemeChoice::One("moss".into()));
+
+        for (edited, shown) in [(unnamed, "ink"), (renamed, "moss")] {
+            // Execute
+            let mut state = picked.clone();
+            state.forget_edited(&file, &edited);
+            let mut opened = edited;
+            state.apply(&mut opened);
+
+            // Assert
+            assert_eq!(opened.look.theme, Some(ThemeChoice::One(shown.into())));
+        }
     }
 
     #[test]

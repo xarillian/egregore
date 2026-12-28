@@ -8,13 +8,21 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
 
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const MARK = { ansi6: "#1f6666", ansi3: "#7a5a08", ansi4: "#1e3878", ansi5: "#7a3b78", ansi2: "#3f6b2a", ansi1: "#b32620" };
+// White or black, whichever reads on the avatar's fill.
+function letterColor(fill) {
+  if (!/^#[0-9a-f]{6}$/i.test(fill)) return "#ffffff";
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(fill.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "#000000" : "#ffffff";
+}
 
 // Space colors, kept by space id in shared "space.colors": a theme
 // color name ("ansi6") or a picked #rrggbb. A space seen without one gets
 // the theme color fewest spaces use, once; every mod does the same in the
 // same order, so they agree, and adding or renaming spaces moves nothing.
-const PROJECT_COLORS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
+// Red and yellow mean something in the window, so a new space gets neither on its own.
+const PROJECT_COLORS = ["ansi6", "ansi4", "ansi5", "ansi2"];
 function spaceColors() {
   const ids = new Set(spaces().map((p) => p.id));
   const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
@@ -127,7 +135,11 @@ export default class Picker extends View {
 
   glyph(t, st) {
     if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
-    return div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·");
+    const slot = h_flex().w(12).flex_none().justify_center();
+    if (st === "blocked") return slot.child(div().size(7).bg(t.red));
+    if (st === "done") return slot.child(div().size(7).rounded_full().bg(t.done));
+    if (st === "idle") return slot.child(div().size(7).rounded_full().border(1.5).border_color(t.idle));
+    return slot.text_color(t.dim).child("·");
   }
 
   render() {
@@ -163,16 +175,17 @@ export default class Picker extends View {
 
     const row = (r) => {
       if (r.kind === "head") {
+        const fill = spaceColor(t, r.w);
         return h_flex()
           .px(10)
           .pt(10)
           .pb(3)
           .gap(8)
           .items_center()
-          .text_size(11)
+          .text_size(13)
           .font_semibold()
           .text_color(t.dim)
-          .child(h_flex().size(18).rounded(5).bg(spaceColor(t, r.w)).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(r.w.name)))
+          .child(h_flex().size(18).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color(letterColor(fill)).child(spaceAvatar(r.w.name)))
           .child(r.w.name);
       }
       if (r.kind === "earlier") {
@@ -183,7 +196,7 @@ export default class Picker extends View {
           .py(6)
           .border_t(1)
           .border_color(t.border)
-          .text_size(12)
+          .text_size(14)
           .text_color(t.dim)
           .cursor_pointer()
           .when(r === sel, (el) => el.bg(t.hover).text_color(t.foreground))
@@ -201,7 +214,6 @@ export default class Picker extends View {
           .px(10)
           .h(32)
           .items_center()
-          .rounded(7)
           .gap(8)
           .text_color(t.muted)
           .cursor_pointer()
@@ -218,7 +230,6 @@ export default class Picker extends View {
         .mx(4)
         .px(10)
 .h(32)
-        .rounded(7)
         .gap(10)
         .items_center()
         .cursor_pointer()
@@ -227,9 +238,9 @@ export default class Picker extends View {
         .on_click(() => this.go(r))
         .child(this.glyph(t, r.ctx.status))
         .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
-        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))
-        .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
-        .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
+        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(13).text_color(t.blocked).child("needs you")))
+        .when(r.ctx.status === "done", (el) => el.child(div().text_size(13).text_color(t.done).child("finished")))
+        .child(div().text_size(13).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
     };
 
     return v_flex()
@@ -240,7 +251,7 @@ export default class Picker extends View {
       .p(18)
       .gap(10)
       .bg(t.popover)
-      .text_size(13)
+      .text_size(15)
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "escape") return this.close();
@@ -255,11 +266,11 @@ export default class Picker extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Go to…")).child(div().id("picker-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(18).font_semibold().text_color(t.foreground).child("Go to…")).child(div().id("picker-esc").px(6).py(2).text_size(13).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(
-        h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
+        h_flex().h(36).flex_none().px(10).gap(8).items_center().border_1().border_color(t.ring).bg(t.background)
           .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
+          .child(Input.new(this.input).flex_1().h_full().text_size(15).text_color(t.foreground)),
       )
       .child(
         v_flex()

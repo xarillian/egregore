@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { contrast } from "./test-support";
 
 // Exercise the shipped view and its event handlers without a window or a core.
 // Size callbacks use physical pixels, while element dimensions use zoomed units.
@@ -23,18 +24,20 @@ const source = await readFile(new URL("../defaults/mods/picker/main.js", import.
 const element = () => new Element();
 const commands: unknown[][] = [];
 let testSpaces: any[] = [];
+let testColors: Record<string, string> = {};
 let closed = 0;
 const values: Record<string, any> = {
   View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
   Input: { new: element }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {} }) },
   agents: () => [], spaces: () => testSpaces, terminals: () => [], theme: () => ({ hover: "hover" }),
-  settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: () => ({}),
-  setShared() {}, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
+  settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: (key: string) => key === "space.colors" ? testColors : {},
+  setShared(_key: string, colors: Record<string, string>) { testColors = colors; }, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
 };
 const Picker = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Picker", "return class Picker"))(...Object.values(values));
 const cx = { notify() {}, stop_propagation() {}, timer: { after() {} }, focus_handle() {}, spawn() {} };
 function picker(machines = 12) {
   testSpaces = [];
+  testColors = {};
   closed = 0;
   const view = new Picker();
   view.init({}, cx);
@@ -215,4 +218,39 @@ test("picker heads use the complete emoji in the colored avatar and keep the spa
   const plain = head("plain")!;
   expect(plain.nodes[0].nodes).toEqual(["P"]);
   expect(plain.nodes[0].calls.bg).toBeDefined();
+});
+
+// The avatar in the head of the space called `name`.
+function avatar(root: Element, name: string): Element | undefined {
+  if (root?.nodes?.includes(name as any)) return root.nodes[0] as Element;
+  for (const child of root?.nodes ?? []) {
+    const found = avatar(child, name);
+    if (found) return found;
+  }
+}
+
+test("the letter on every picker space mark has a contrast of at least 4.5 to 1", () => {
+  const view = picker(0);
+  testSpaces = [{ id: "s", name: "egregore", status: "working", tabs: [{ id: "t", name: "tab" }] }];
+
+  for (const color of ["ansi1", "ansi2", "ansi3", "ansi4", "ansi5", "ansi6", "#000000", "#777777", "#e8c018", "#ffffff"]) {
+    testColors = { s: color };
+
+    const mark = avatar(view.render(), "egregore")!;
+
+    expect(contrast(mark.calls.bg[0], mark.calls.text_color[0]), color).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("the picker never colors a new space red or yellow, and keeps a stored color", () => {
+  const view = picker(0);
+  testSpaces = Array.from({ length: 9 }, (_, i) => ({ id: `s${i}`, name: `space ${i}`, status: "working", tabs: [{ id: `t${i}`, name: "tab" }] }));
+  testColors = { s0: "ansi1", s1: "ansi3" };
+
+  view.render();
+
+  const { s0, s1, ...assigned } = testColors;
+  expect([s0, s1]).toEqual(["ansi1", "ansi3"]);
+  expect(Object.keys(assigned)).toHaveLength(7);
+  expect(Object.values(assigned).filter(color => color === "ansi1" || color === "ansi3")).toEqual([]);
 });

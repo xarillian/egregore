@@ -19,6 +19,17 @@ It looks for `egregore-ui` beside its own executable, then on `PATH`. The window
 
 While a daemon runs in the window, bare `egregore` raises the window on that daemon's interface and exits 0. While one runs anywhere else, it starts nothing and exits non-zero.
 
+## Look
+
+The window ships a light theme, `egregore-light`, and a dark one, `egregore-dark`, in `ui/defaults/themes`. Without a chosen theme, it shows the one that matches the system's appearance, and `appearance` in `settings.json` picks one of the two. A theme chosen in a layout or in `settings.json` stays. The Herdr 98 layout keeps its own look.
+
+- Corners are square and nothing casts a shadow. Status dots stay round.
+- The interface font is Jost and the terminal font is JetBrains Mono. Both ship with the window.
+- `red` marks what needs the operator. `yellow` is for a daemon that runs and for the mark of the aeon. Diffs and programs in terminals keep their own colors.
+- Text in both themes has a contrast of at least 4.5 to 1. A test in `ui/src/settings.rs` checks the pairs of colors.
+
+A `themes/egregore-light.json` or `themes/egregore-dark.json` in the window's home replaces the shipped theme of that name. `colors` in `settings.json` overrides one color.
+
 ## Window link
 
 The window sets `EGREGORE_WINDOW` to the path of its socket in the terminals it starts on this machine. The daemon passes it on to the aeon, because `hc run` does not.

@@ -3446,7 +3446,7 @@ fn paint_grid(
             let rail = Bounds::new(point(x + w / 2.0 - px(0.5), origin.y), size(px(1.0), px(track)));
             window.paint_quad(fill(snap_box(rail), color.opacity(0.35)));
             let thumb = Bounds::new(point(x, origin.y + px(top)), size(w, px(len)));
-            window.paint_quad(fill(snap_box(thumb), color).corner_radii(w / 2.0));
+            window.paint_quad(fill(snap_box(thumb), color));
             g.thumb = Some(Bounds::new(point(lane.origin.x, thumb.origin.y), size(lane.size.width, thumb.size.height)));
             g.track = Some(lane);
         }
@@ -3856,14 +3856,12 @@ impl Render for TerminalView {
                                 .min_w_0()
                                 .items_center()
                                 .gap_2()
-                                .rounded_full()
                                 .py_1()
                                 .pl_2()
                                 .pr_1()
                                 .border_1()
                                 .border_color(color("border"))
                                 .bg(color("popover"))
-                                .shadow_md()
                                 .text_xs()
                                 .text_color(color("foreground"))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3873,7 +3871,6 @@ impl Render for TerminalView {
                                     div()
                                         .id("fit-terminal")
                                         .flex_none()
-                                        .rounded_full()
                                         .px_2()
                                         .bg(color("raised"))
                                         .hover(|d| d.bg(color("hover")))
@@ -3905,11 +3902,9 @@ impl Render for TerminalView {
                         .justify_end()
                         .overflow_hidden()
                         .px_1()
-                        .rounded_md()
                         .border_1()
                         .border_color(crate::settings::color("border"))
                         .bg(crate::settings::color("popover"))
-                        .shadow_md()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(&input)))
                         .when(!search_label.is_empty(), |bar| {
@@ -3944,7 +3939,6 @@ impl Render for TerminalView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded_sm()
                                 .hover(|d| d.bg(crate::settings::color("hover")))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3964,7 +3958,6 @@ impl Render for TerminalView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded_sm()
                                 .hover(|d| d.bg(crate::settings::color("hover")))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3983,7 +3976,6 @@ impl Render for TerminalView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded_sm()
                                 .hover(|d| d.bg(crate::settings::color("hover")))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
@@ -3999,7 +3991,6 @@ impl Render for TerminalView {
                         .right_3()
                         .px_2()
                         .py_1()
-                        .rounded_md()
                         .bg(crate::settings::color("raised"))
                         .text_color(hsla(vt::theme().fg))
                         .text_xs()
@@ -4014,7 +4005,6 @@ impl Render for TerminalView {
                         .left_3()
                         .px_2()
                         .py_1()
-                        .rounded_md()
                         .bg(crate::settings::color("raised"))
                         .text_color(hsla(vt::theme().fg))
                         .text_xs()
@@ -4034,6 +4024,25 @@ impl Focusable for TerminalView {
 mod tests {
     use super::{ScrollTarget, pages_to_lines, scroll_state_changed, scroll_target};
     use serde_json::{Value, json};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_bundled_fonts_provide_the_default_families_without_system_fonts() {
+        // Setup
+        let platform = gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT);
+        let system = gpui::TextSystem::new(std::sync::Arc::new(platform));
+
+        // Execute
+        let added =
+            system.add_fonts(crate::settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect());
+
+        // Assert
+        added.unwrap();
+        let families = system.all_font_names();
+        for family in [crate::settings::DEFAULT_UI_FONT, crate::settings::DEFAULT_FONT] {
+            assert!(families.iter().any(|name| name == family), "{family} is not in {families:?}");
+        }
+    }
 
     #[test]
     fn scroll_refreshes_only_when_leaving_or_reaching_end_or_alternate_screen() {

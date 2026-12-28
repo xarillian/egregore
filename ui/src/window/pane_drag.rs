@@ -72,7 +72,6 @@ impl AppWindow {
                 .ml(-settings::z(14.))
                 .w(settings::z(28.))
                 .h(settings::z(18.))
-                .rounded(settings::z(4.))
                 .bg(c("background").opacity(0.85))
                 .hover(|s| s.bg(c("hover")))
                 .flex()
