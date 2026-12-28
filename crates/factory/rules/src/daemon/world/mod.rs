@@ -17,7 +17,7 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFai
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
-    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment,
+    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment, IssueId,
     OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo, WatchedState,
 };
 
@@ -206,6 +206,12 @@ impl ProjectWorld {
     #[must_use]
     pub const fn is_default_branch_green(&self) -> bool {
         matches!(self.default_branch_failure, Observed::Fresh(None))
+    }
+
+    /// Returns the listed issue `issue_id` names.
+    #[must_use]
+    pub fn listed_issue(&self, issue_id: &IssueId) -> Option<&QueuedIssue> {
+        self.issues.as_ref()?.iter().find(|listed| &listed.issue_id == issue_id)
     }
 
     /// Returns the open pull requests whose head branch has a managed worktree.

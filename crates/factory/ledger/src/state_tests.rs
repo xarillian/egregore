@@ -1,3 +1,4 @@
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation,
     RepoId, RunWork, StateStore as _, WaitObservation,
@@ -43,7 +44,13 @@ fn pull_request(head_sha: &str, ci: &str) -> PullRequestObservation {
 }
 
 fn wait(work: &str, reason: &str) -> WaitObservation {
-    WaitObservation { work: work.to_owned(), reason: reason.to_owned() }
+    WaitObservation {
+        work: work.to_owned(),
+        condition: "no_free_slot".to_owned(),
+        waits_on: WaitsOn::Egregore,
+        reason: reason.to_owned(),
+        until: None,
+    }
 }
 
 /// Renders changes as `subject field old>new`, with `-` for a missing value.
@@ -304,6 +311,46 @@ fn what_waits_in_a_repository_is_listed_as_the_daemon_last_saw_it() {
     // Assert
     assert_eq!(ledger.waits(&repo()).expect("listed"), [wait("#43", "no free slot")]);
     assert_eq!(ledger.waits(&other).expect("listed"), [wait("#9", "no free slot")]);
+}
+
+#[test]
+fn work_waits_for_several_conditions_and_only_a_changed_reason_is_a_change() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let question =
+        WaitObservation { condition: "question".to_owned(), waits_on: WaitsOn::Operator, ..wait("#8", "question q-1") };
+    let delayed = WaitObservation { until: Some(T0 + 600), ..wait("#8", "the delay before a CI repair") };
+    ledger.observe_waits(&repo(), &[question.clone(), delayed.clone()], T0).expect("first pass");
+    let later = WaitObservation { until: Some(T0 + 900), ..delayed };
+
+    // Execute
+    let changes = ledger.observe_waits(&repo(), std::slice::from_ref(&later), T0 + 60).expect("next pass");
+
+    // Assert
+    assert_eq!(lines(&changes), ["#8 wait question q-1>-"]);
+    assert_eq!(ledger.waits(&repo()).expect("listed"), [later]);
+    assert_eq!(column(&ledger, "SELECT since FROM waits"), [Some("2026-12-22T20:00:00Z".to_owned())]);
+}
+
+#[test]
+fn a_waits_table_that_names_no_condition_is_rebuilt_empty() {
+    // Setup
+    let conn = Connection::open_in_memory().expect("conn");
+    conn.execute_batch(
+        "CREATE TABLE waits (repo TEXT NOT NULL, work TEXT NOT NULL, reason TEXT NOT NULL, since TEXT NOT NULL,
+             PRIMARY KEY (repo, work));
+         INSERT INTO waits VALUES ('acme/app', '#8', 'blocked by #7', '2026-12-22T20:00:00Z');",
+    )
+    .expect("old table");
+
+    // Execute
+    init_schema(&conn).expect("upgrade");
+    let ledger = SqliteLedger { conn };
+    let changes = ledger.observe_waits(&repo(), &[wait("#8", "no free slot")], T0).expect("next pass");
+
+    // Assert
+    assert_eq!(lines(&changes), ["#8 wait ->no free slot"]);
+    assert_eq!(ledger.waits(&repo()).expect("listed"), [wait("#8", "no free slot")]);
 }
 
 #[test]

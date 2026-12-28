@@ -68,6 +68,7 @@ fn cell(value: ValueRef<'_>) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use egregore_factory_rules::daemon::work_state::WaitsOn;
     use egregore_factory_rules::ports::{RepoId, StateStore as _, WaitObservation};
 
     use super::{StateReader, Table};
@@ -84,7 +85,13 @@ mod tests {
         // Setup
         let path = database("read");
         let ledger = SqliteLedger::open(&path).expect("ledger");
-        let wait = WaitObservation { work: "#8".to_owned(), reason: "blocked by #7".to_owned() };
+        let wait = WaitObservation {
+            work: "#8".to_owned(),
+            condition: "open_blockers".to_owned(),
+            waits_on: WaitsOn::Egregore,
+            reason: "blocked by #7".to_owned(),
+            until: None,
+        };
         ledger.observe_waits(&RepoId::parse("acme/app").expect("repo"), &[wait], 0).expect("wait");
 
         // Execute
