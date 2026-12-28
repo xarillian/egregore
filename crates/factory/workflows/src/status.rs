@@ -748,6 +748,23 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_line_says_how_long_until_a_wait_of_known_length_ends() {
+        // Setup
+        let mut outlook = outlook();
+        let waiting = WaitingIssue {
+            issue: issue(5, "Use it"),
+            conditions: vec![Condition::CiRepairDelay { starts_at: 1_720 }, Condition::DefaultBranchRed],
+        };
+        outlook.queue = DispatchForecast { dispatched: Vec::new(), waiting: vec![waiting] };
+
+        // Execute
+        let lines = outlook.queue_lines();
+
+        // Assert
+        assert_eq!(lines, ["#5 Use it: the delay before a CI repair, in 12m; default branch CI is red"]);
+    }
+
+    #[test]
     fn the_summary_lists_the_queue_in_dispatch_order_agents_by_stage_and_pull_requests() {
         let mut full = outlook();
         full.queue = DispatchForecast {

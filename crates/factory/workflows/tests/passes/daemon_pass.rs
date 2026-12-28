@@ -1,6 +1,7 @@
 //! What one pass launches, records, and tells the agents.
 
-use egregore_factory_rules::ports::Letter;
+use egregore_factory_rules::daemon::work_state::WaitsOn;
+use egregore_factory_rules::ports::{Letter, StateStore as _, WaitObservation};
 use egregore_factory_workflows::daemon::PassContext;
 use egregore_factory_workflows::dependency_graph::drawing_path;
 
@@ -80,6 +81,48 @@ fn work_that_waits_is_kept_under_its_own_project_until_it_starts() -> TestResult
 
     // Assert
     assert_eq!(blocked, (vec!["#42".to_owned()], Vec::new()));
+    assert!(factory.waits(&factory.app)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_row_of_a_waiting_issue_follows_what_the_next_pass_sees() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.open_blockers = vec!["#41".to_owned()]);
+    factory.pass(1_000)?;
+
+    // Execute
+    factory.app.tracker.change(42, |issue| issue.open_blockers = vec!["#40".to_owned()]);
+    factory.pass(1_060)?;
+
+    // Assert
+    let waits = factory.ledger.waits(&factory.app.repo)?;
+    let reasons: Vec<&str> = waits.iter().map(|wait| wait.reason.as_str()).collect();
+    assert_eq!(reasons, ["blocked by #40"]);
+    Ok(())
+}
+
+#[test]
+fn a_false_row_in_waits_holds_no_launch_and_the_pass_replaces_it() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    let false_row = WaitObservation {
+        work: "#42".to_owned(),
+        condition: "open_blockers".to_owned(),
+        waits_on: WaitsOn::Egregore,
+        reason: "blocked by #41".to_owned(),
+        until: None,
+    };
+    factory.ledger.observe_waits(&factory.app.repo, &[false_row], 900)?;
+
+    // Execute
+    let summary = factory.pass(1_000)?;
+
+    // Assert
+    assert_eq!(summary.launched.len(), 1);
     assert!(factory.waits(&factory.app)?.is_empty());
     Ok(())
 }
