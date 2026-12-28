@@ -38,7 +38,7 @@ use egregore_swarm_daemon::{
     AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, RouteOutcome, ensure_aeon_running, prompt_aeon_watch,
     run_supervision_loop,
 };
-use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, stopped_processes};
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, SliceScopes};
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -486,9 +486,10 @@ fn run_foreground(
             });
             let watched_stops = memory_stops.map(|watcher| {
                 let shutdown = &shutdown;
+                let agents = SliceScopes::new(AGENTS_SLICE);
                 scope.spawn(move || {
                     watcher.watch(
-                        || stopped_processes(AGENTS_SLICE),
+                        || agents.stopped_processes(),
                         |duration| shutdown.sleep(duration),
                         || !shutdown.requested(),
                         now_epoch_secs,

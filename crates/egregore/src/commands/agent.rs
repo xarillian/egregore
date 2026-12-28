@@ -887,8 +887,7 @@ fn build_attach_command(
     let (mut argv, scope_env) = match agent_cfg {
         Some(cfg) => {
             let scope = sandbox_host.agent_scope(Agent::Archon(agent_name), Shares::of_archon(cfg))?;
-            let scope_env = scope.env();
-            (scope.command, scope_env)
+            (scope.command, scope.env)
         }
         None => (Vec::new(), BTreeMap::new()),
     };
