@@ -30,6 +30,7 @@ Review triage holds a pull request for the maintainer when an external author's 
 
 Review triage runs on the default branch with no machine config, so it cannot read an agent's [[Agent environments#Model attribution|`model_attribution`]]. When the setting is on, [[file and open|`egregore pr open`]] writes `<!-- egregore:model-attribution allowed -->` on a line of its own in the pull request body.
 
+- A marker line quoted in a fenced code block does not count.
 - The marker lifts only the model attribution hold. Every other fixed rule, classifier, and lint runs unchanged.
 - The marker counts only on an internal pull request. On a pull request from a fork or a deleted fork, it lifts nothing.
 - When the marker lifts a hold, the job summary and `--dry-run --pr` name each attribution line under `Model attribution allowed by the marker in the pull request body:`. The commit status description does not change. A maintainer approval reads no diff, so it shows no note.

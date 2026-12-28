@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::body_marker::replace_marker_lines;
+use crate::body_marker::end_with_marker;
 
 /// The environment variable that tells the checks run in a launched agent's terminal what its setting is.
 pub const MODEL_ATTRIBUTION_ENV: &str = "EGREGORE_MODEL_ATTRIBUTION";
@@ -49,25 +49,41 @@ impl ModelAttribution {
         }
     }
 
-    /// Returns [`Self::Allowed`] when a line of `body` is the marker.
+    /// Returns [`Self::Allowed`] when a line of `body` is the marker. A line that a fenced code block quotes is not.
     #[must_use]
     pub fn in_body(body: &str) -> Self {
-        Self::from(body.lines().any(is_marker))
+        Self::from(!marker_line_numbers(body).is_empty())
     }
 
     /// Returns `body` marked with this setting. [`Self::Allowed`] ends it with exactly one marker line, and
-    /// [`Self::Refused`] removes every marker line, leaving a body without one as it is.
+    /// [`Self::Refused`] removes every marker line, leaving a body without one as it is. Quoted lines stay.
     #[must_use]
     pub fn mark_body(self, body: &str) -> String {
         if self == Self::Refused && Self::in_body(body) == Self::Refused {
             return body.to_owned();
         }
-        replace_marker_lines(body, is_marker, (self == Self::Allowed).then_some(MARKER))
+        let markers = marker_line_numbers(body);
+        let kept = body.split('\n').enumerate().filter(|(number, _)| !markers.contains(number)).map(|(_, line)| line);
+        end_with_marker(kept, (self == Self::Allowed).then_some(MARKER))
     }
 }
 
-fn is_marker(line: &str) -> bool {
-    line.trim() == MARKER
+/// Returns which lines of `body`, counted from zero, are the marker. A fence that never closes quotes nothing, so that
+/// a marker added at the end of any body is read.
+fn marker_line_numbers(body: &str) -> Vec<usize> {
+    let mut markers = Vec::new();
+    // The marker lines since the open fence, which count unless that fence closes.
+    let mut fenced: Option<Vec<usize>> = None;
+    for (number, line) in body.split('\n').enumerate() {
+        if line.trim_start().starts_with("```") {
+            // Open a fence, or close one and drop the marker lines it quoted.
+            fenced = fenced.xor(Some(Vec::new()));
+        } else if line.trim() == MARKER {
+            fenced.as_mut().unwrap_or(&mut markers).push(number);
+        }
+    }
+    markers.extend(fenced.into_iter().flatten());
+    markers
 }
 
 #[cfg(test)]
@@ -78,7 +94,12 @@ mod tests {
 
     /// Bodies that hold marker lines among their text often enough to matter.
     fn bodies() -> impl Strategy<Value = String> {
-        let line = prop_oneof![any::<String>(), Just(MARKER.to_owned()), Just(format!("  {MARKER}\r"))];
+        let line = prop_oneof![
+            any::<String>(),
+            Just(MARKER.to_owned()),
+            Just(format!("  {MARKER}\r")),
+            Just("```".to_owned()),
+        ];
         prop::collection::vec(line, 0..6).prop_map(|lines| lines.join("\n"))
     }
 
@@ -118,5 +139,18 @@ mod tests {
 
         // Assert
         assert_eq!(setting, ModelAttribution::Refused);
+    }
+
+    #[test]
+    fn a_marker_quoted_in_a_code_block_allows_nothing_and_stays_in_the_body() {
+        // Setup
+        let body = format!("The body carries:\n\n```\n{MARKER}\n```");
+
+        // Execute
+        let setting = ModelAttribution::in_body(&body);
+        let refused = ModelAttribution::Refused.mark_body(&body);
+
+        // Assert
+        assert_eq!((setting, refused), (ModelAttribution::Refused, body));
     }
 }
