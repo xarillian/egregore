@@ -222,3 +222,64 @@ fn focusable_block_props(cx: &mut gpui::TestAppContext) {
     script(&view, cx, "pane.go", json!({ "direction": "left" }));
     assert_eq!(focused_block(cx).as_deref(), Some("list"));
 }
+
+#[test]
+fn a_page_alone_in_its_tab_has_no_pane_header() {
+    in_own_process("page_pane_header");
+}
+
+#[gpui::test]
+fn page_pane_header(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("page_pane_header") {
+        return;
+    }
+    // Setup
+    let header = r#"
+import { View, div } from "gpui-kit";
+import { props, setShared } from "herdr";
+export default class Header extends View {
+  render() {
+    setShared("probe." + props().pane, true);
+    return div().size_full();
+  }
+}
+"#;
+    add_inbox_page();
+    let layout = json!({ "id": "main", "type": "block", "content": { "tab": "active", "pane": {
+        "lone": true, "header": { "content": { "mod": "probe" }, "height": 32 }
+    } } });
+    let (view, cx) = open_window(cx, "probe", header, layout);
+    view.update_in(cx, |this, window, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.sync(window, cx);
+    });
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+    };
+
+    // Execute
+    let opened = script(&view, cx, "page.open", json!({ "name": "Inbox" }));
+    settle(cx);
+    let pane = opened["pane"].as_str().unwrap().to_owned();
+    let alone = crate::mods::shared(&format!("probe.{pane}"));
+    view.update_in(cx, |this, window, cx| {
+        let space = this.model.space_mut(opened["space"].as_str().unwrap()).unwrap();
+        let tab = space.tabs.iter_mut().find(|tab| tab.id == opened["tab"].as_str().unwrap()).unwrap();
+        let panes = vec![tab.root.clone(), crate::model::pane("pb", "t1")];
+        tab.root = crate::layout::Node::container("split", crate::layout::Axis::Row, panes);
+        this.live.insert("t1".into(), json!({ "address": "t1" }));
+        this.sync(window, cx);
+    });
+    settle(cx);
+    let split = crate::mods::shared(&format!("probe.{pane}"));
+
+    // Assert
+    assert_eq!((alone, split), (None, Some(json!(true))));
+}

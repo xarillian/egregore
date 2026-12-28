@@ -618,6 +618,7 @@ The tab block says how each pane of the shown tab is wrapped:
   The first entry whose `label` (`key=value`) is on the pane's terminal, and
   whose `wider_than` the window's width in logical pixels exceeds, replaces
   `header` for that pane. Leave out `wider_than` for any width.
+- A page (`page` in mod.json) alone in its tab has no header.
 - Each layout has its own, so one can stay bare while another makes
   every pane a card.
 
@@ -1421,6 +1422,8 @@ All of it is in `herdr.d.ts`. In short:
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops egregore's border, corners and shadow so the mod draws its own.
+  `at: "top"` with `offset` centers a dialog or popup that many pixels below
+  the window's top.
   `notify({ title, body, level, icon, timeout })` posts a notification, drawn
   by the layout-chosen mod (default: `toast`).
 - Windows (`kind: "window"`): stay open until closed, over the layout and

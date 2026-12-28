@@ -271,7 +271,7 @@ export class PagesSidebar {
   lists(t, folded) {
     const children = this.children(t, folded);
     this.reveal();
-    return v_flex().size_full().min_h(0).text_size(15).text_color(t.foreground).track_focus(this.handle)
+    return v_flex().size_full().min_h(0).text_size(15).line_height(1.4).text_color(t.foreground).track_focus(this.handle)
       .on_key_down((e, cx) => this.onKey(e, cx))
       .on_window_mouse_move((e, cx) => {
         if (e.pressed_button === "left" || this.spaces.pressed === null) return;
