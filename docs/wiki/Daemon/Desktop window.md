@@ -42,13 +42,13 @@ A daemon in a terminal without `EGREGORE_WINDOW`, or in one that outlived its wi
 
 ## Config of a space
 
-**Config** in a space's menu lists each setting in force for that space, the project's manifest above the machine config. **Config** in the machines menu lists the machine config alone, and `egregore-ui do app.config` opens either. Defaults are grey. Clicking a setting shows its description and a control that writes that one key, so comments and the other lines stay as they are. A refused value shows its reason and leaves the file alone. An edit from an editor shows in the open list.
+**Config** in a space's menu lists each setting in force for that space, the project's manifest above the machine config. **Config** in the machines menu lists the machine config alone, and `egregore-ui do app.config` opens either. Defaults are grey. A project setting that comes from the machine config's `[defaults]` reads **From Global**. Only a setting the project sets has a reset control, labeled **Use Global's** when `[defaults]` holds the key and **Use the default** otherwise. Clicking a setting shows its description and a control that writes that one key, so comments and the other lines stay as they are. A refused value shows its reason and leaves the file alone. An edit from an editor shows in the open list.
 
 - The space's folder decides the project. A worktree's settings come from its main checkout ([[Project boundary]]).
 - A space on another machine has no config here, and its list says so.
 - The list is generated from the schemas in `crates/config`. An optional key without a default appears once the file sets it, as do the keys of an absent table such as `[aeon]`.
 
-A space made in a project's folder has the kind `egregore-project`, which mods read as `spaces()[n].kind`. It is stored in the space document that Herdr shares, as `egregore.kind`, and Herdr keeps it unread. Mods read the settings with `resolvedConfig(spaceId)`, which is read-only.
+A space made in a project's folder has the kind `egregore-project`, which mods read as `spaces()[n].kind`. It is stored in the space document that Herdr shares, as `egregore.kind`, and Herdr keeps it unread. Mods read the settings with `resolvedConfig(spaceId)`, which is read-only. Its `sources` name where each setting comes from: `file`, `defaults`, or `egregore`.
 
 The list is a GPUI view that layouts name `egregore:config`, as they name a mod. `ui/src/panels.rs` holds these names and looks them up before mods. Herdr reports that name as a missing mod.
 

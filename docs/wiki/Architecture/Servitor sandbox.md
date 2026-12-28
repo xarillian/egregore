@@ -25,6 +25,8 @@ The sandbox mounts these paths:
 
 Git reads `.git/config`, hooks, and each worktree's pointers on the host too, and they can name programs to run, such as `core.fsmonitor` or a hook. `[sandbox] read_only` in the [[Machine config]] keeps them read-only in every repository. It defaults to `.git/config`, `.git/hooks/`, each worktree's `commondir`, `gitdir`, and `config.worktree`, and the `.git` pointer files under `.agents/worktrees`. A project's `.agents/guardrails` cannot list them, since it covers only files inside the worktree, where `.git` is a one-line pointer. A servitor cannot run `git config`, and `git push -u` pushes but leaves the upstream unrecorded. The daemon sets `core.hooksPath` before launch, since the `start` hook cannot write it inside the sandbox.
 
+`$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` holds the machine config's `[defaults]` tables and nothing else of that config. The daemon writes the file at start and after each reload, and each sandbox sets `EGREGORE_MANIFEST_DEFAULTS` to its path, so `egregore` inside the sandbox reads a manifest as the daemon does. The mount is read-only.
+
 A listed guardrail directory that does not exist yet is created before launch, so the servitor cannot create it either.
 
 ## No Herdr
@@ -90,7 +92,7 @@ Configured `[archons.<name>]` (long-lived persistent agents tending a domain) se
 | `read_only` | `/tmp` tmpfs and the `memory.db` directory (plus optional `--overlay-src` and `--tmp-overlay` scratch) | `host` by default, or `none` (`--unshare-net`) | Ephemeral tmpfs home, host auth and Pi `models.json`/`settings.json` mounted read-only |
 | `unsandboxed` | Host user permissions | Host | Host |
 
-All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, a read-only mount of the directory that holds the archon's `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), and optional read-only directory mounts from `read_only_paths` (such as local repository checkouts).
+All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, a read-only mount of the directory that holds the archon's `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), `EGREGORE_MANIFEST_DEFAULTS` set to the handed-over `[defaults]`, and optional read-only directory mounts from `read_only_paths` (such as local repository checkouts).
 
 ## Scopes and limits
 

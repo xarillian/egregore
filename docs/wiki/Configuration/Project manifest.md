@@ -6,6 +6,8 @@ tags: [egregore/configuration]
 
 Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`, and optionally `.agents/lints/*.yml`.
 
+A key the manifest leaves out comes from [[Machine config#Defaults for every project|the machine config's `[defaults]`]], and then from Egregore. Review triage reads the manifest alone.
+
 ```toml
 default_branch = "master"
 verify_cmd = ["cargo", "xtask"]
@@ -47,7 +49,8 @@ assignee = ["@daemon", "@maintainer", "@none"] # the default
 # unfiltered = true            # every issue the tracker lists, apart from assignee
 
 [classifier]
-# Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose.
+# Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose: its
+# [defaults.classifier] backend, then its [decision].default.
 backend = "jev" # "jev" | "harness" | "local" | "none"
 model = "jev-1.14.0"
 # When backend = "harness":

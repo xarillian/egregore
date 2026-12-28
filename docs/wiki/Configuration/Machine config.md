@@ -4,7 +4,7 @@ tags: [egregore/configuration]
 ---
 # Machine config
 
-`~/.config/egregore/config.toml` configures one machine: the repositories it manages, its harnesses and slot pools, the local models it serves, and what each agent role receives from paths on this machine. Settings that belong to a repository live in its [[Project manifest]].
+`~/.config/egregore/config.toml` configures one machine: the repositories it manages, its harnesses and slot pools, the local models it serves, and what each agent role receives from paths on this machine. Settings that belong to a repository live in its [[Project manifest]], and `[defaults]` gives every project a value for a setting its manifest leaves out.
 
 The first line of the file names its JSON Schema, which editors with Taplo or Tombi read for completion and validation:
 
@@ -15,6 +15,35 @@ The first line of the file names its JSON Schema, which editors with Taplo or To
 `egregore config migrate --write` adds the line when it is missing. `egregore config explain <key>` prints one key's row below, and `egregore config schema machine` prints the schema.
 
 A key written `<name>` is one the file chooses, such as a repository under `[projects]`. A key written `[]` is a field of each entry in a list of tables.
+
+## Defaults for every project
+
+`[defaults.<table>]` takes the keys of the manifest's `[<table>]`. A setting then comes from the project's manifest, then from `[defaults]`, then from Egregore.
+
+```toml
+[defaults.spec]
+enabled = true
+
+[defaults.review]
+max_diff_lines = 800
+passes = ["/simplify"]
+```
+
+| Manifest table or key | In `[defaults]` |
+|---|---|
+| `[forge]`, `[classifier]`, `[review]`, `[lint]`, `[worktree]`, `[triage]`, `[snags]`, `[spec]`, `[ci]`, `[graph]` | Accepted |
+| `[pickup]`, `[tracker]`, `[labels]` | Refused, since each belongs to one project |
+| `default_branch`, `verify_cmd`, `guard_cmd`, `review_rules_cmd` | Refused, since each belongs to one project |
+| `[agents]` | Refused. `[agents.<role>]` of the machine config already adds to every project's. See [[Agent environments]]. |
+
+- Each value is checked as the manifest checks it. A refused value makes the whole machine config fail to load.
+- A project inherits key by key. A list in the manifest replaces the default list.
+- `forge.kind`, `classifier.backend`, and `snags.target` decide what the other keys of their tables mean. A manifest that names another value than the default has (or than Egregore's, when the defaults name none) inherits nothing of that table.
+- The manifest must load without the defaults, so a default never completes an invalid table.
+
+A looping daemon applies an edit to `[defaults]` before its next pass. A sandboxed agent cannot read the machine config, so the daemon writes the `[defaults]` tables alone to `$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` and names the file in `EGREGORE_MANIFEST_DEFAULTS` (see [[Servitor sandbox]]).
+
+Review triage does not apply the defaults, whether it runs in CI or by hand. See [[triage review]].
 
 ## Keys
 
@@ -86,6 +115,44 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `decision.models.<name>.command` | list of strings | `["chorus-decide"]` | Command that runs the model, with the model path appended as its last argument. |
 | `decision.models.<name>.path` | string |  | Absolute path to the model file, passed to `command` as its last argument. |
 | `default_cooldown_minutes` | integer | `30` | Minutes the daemon avoids a harness after a rate limit that names no reset time. |
+| `defaults` | table |  | Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage never reads them. |
+| `defaults.ci` | table |  | When and how often the daemon repairs failed CI. |
+| `defaults.ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
+| `defaults.ci.repair_delay_minutes` | integer | `10` | Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair. |
+| `defaults.classifier` | table |  | The classifier that triages issues and pull requests. |
+| `defaults.classifier.backend` | string |  | Which classifier runs. Naming one beats the machine's `[decision] default`. Allowed: `jev`, `harness`, `none`, `local`. |
+| `defaults.classifier.command` | list of strings |  | Harness command the `harness` backend runs. |
+| `defaults.classifier.model` | string |  | Model the backend runs, such as a Jev version. |
+| `defaults.classifier.samples` | integer | `3` | Votes the `harness` backend takes per question. |
+| `defaults.forge` | table |  | Where the repository and its pull requests live. |
+| `defaults.forge.host` | string |  | GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`. |
+| `defaults.forge.kind` | string | `"github"` | The forge. Allowed: `github`, `gitlab`, `forgejo`. |
+| `defaults.graph` | table |  | What the dependency graph from `egregore graph` shows. |
+| `defaults.graph.finished` | boolean | `false` | Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come. |
+| `defaults.lint` | table |  | How the decision model judges `.agents/lints/`. |
+| `defaults.lint.fallback` | string | `"none"` | Model that judges the lints when the project's own cannot be built or fails a call. Allowed: `none`, `local`. |
+| `defaults.lint.min_probability` | float | `0.8` | Lowest decision model probability a lint verdict needs. |
+| `defaults.review` | table |  | Review triage, merging, and the review passes agents run. |
+| `defaults.review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
+| `defaults.review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
+| `defaults.review.min_probability` | float | `0.8` | Lowest classifier probability review triage accepts. |
+| `defaults.review.passes` | list of strings | `["/simplify","/code-review medium"]` | Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon. |
+| `defaults.review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
+| `defaults.review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names. |
+| `defaults.snags` | table |  | Where `egregore snag` files issues met in a repository. |
+| `defaults.snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
+| `defaults.snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
+| `defaults.snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
+| `defaults.snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
+| `defaults.spec` | table |  | The spec stage that runs before an implementing agent starts. |
+| `defaults.spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
+| `defaults.spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
+| `defaults.triage` | table |  | The triage workflow and what a failed issue verdict does. |
+| `defaults.triage.environment` | string | `"Triage"` | GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow. |
+| `defaults.triage.on_fail` | string | `"move_and_comment"` | What a failing issue verdict does to the issue. Allowed: `move_and_comment`, `move`, `comment`, `none`. |
+| `defaults.worktree` | table |  | How agent worktrees share build output, and what the daemon runs before it removes one. |
+| `defaults.worktree.shared_target_dir` | boolean | `true` | Shares one Cargo target directory between agent worktrees. |
+| `defaults.worktree.teardown_cmd` | list of strings |  | Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the worktree's Docker Compose stack. A failure is logged and the worktree is still removed. |
 | `digest` | table |  | The morning digest email. |
 | `digest.enabled` | boolean | `true` | Sends the morning digest email. |
 | `digest.from` | string |  | Address the digest comes from. |
