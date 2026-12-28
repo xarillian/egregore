@@ -12,26 +12,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use capnp::capability::Rc;
+use egregore_client::{
+    decode_log_record, rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_is_harness_in_cooldown,
+    rpc_list_graph_projects, rpc_polling_state, rpc_recent_logs, rpc_request_shutdown, rpc_set_polling_state,
+    rpc_subscribe_logs, rpc_swarm_snapshot,
+};
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{
     DaemonPollingState, HARNESS_LABEL, LogBlock, LogRecord, LogTone, SwarmRuntimeState as _, TerminalActivity,
     TerminalInfo,
 };
-use egregore_factory_graph::{
-    DependencyGraph, GraphRegistry, rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects,
-    spawn_factory_uds_server,
-};
+use egregore_factory_graph::{DependencyGraph, GraphRegistry, spawn_factory_uds_server};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_server::{
-    SwarmHandle, decode_log_record, rpc_is_harness_in_cooldown, rpc_polling_state, rpc_recent_logs,
-    rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_swarm_uds_server,
-};
+use egregore_swarm_server::{SwarmHandle, spawn_swarm_uds_server};
 use rusqlite::Connection;
 use tokio::task::LocalSet;
 

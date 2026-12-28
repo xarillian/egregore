@@ -6,6 +6,9 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use egregore_client::{
+    rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown, rpc_list_archons,
+};
 use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{ActivityMark, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
@@ -16,10 +19,7 @@ use egregore_factory_workflows::time::regina_hour;
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use egregore_swarm_server::{
-    ArchonSwarmBackend as _, SwarmStoreBackend, rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown,
-    rpc_is_model_in_cooldown, rpc_list_archons,
-};
+use egregore_swarm_server::{ArchonSwarmBackend as _, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 
 use crate::credentials::daemon_build;
@@ -175,7 +175,7 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn write_archons(out: &mut impl io::Write, persistent: &[egregore_swarm_server::ArchonSummary]) -> io::Result<()> {
+fn write_archons(out: &mut impl io::Write, persistent: &[egregore_swarm_core::ArchonSummary]) -> io::Result<()> {
     if persistent.is_empty() {
         return Ok(());
     }
@@ -201,7 +201,7 @@ fn write_archons(out: &mut impl io::Write, persistent: &[egregore_swarm_server::
 
 #[cfg(test)]
 mod tests {
-    use egregore_swarm_server::ArchonSummary;
+    use egregore_swarm_core::ArchonSummary;
 
     use super::write_archons;
 

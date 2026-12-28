@@ -3,19 +3,11 @@
 //! Cap'n Proto RPC server implementing attenuated capabilities for `divining`.
 
 mod capabilities;
-mod client;
-mod wire;
 mod worker;
 
 pub use capabilities::{
     BoardIdentity, ThreadScope, VerdictPermission, board_poster_client, board_reader_client, feed_viewer_client,
     service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
-};
-pub use client::{
-    rpc_ack_events, rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals,
-    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_reply,
-    rpc_resolve_proposal, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags,
-    rpc_submit_verdict, rpc_subscribe_since,
 };
 pub use worker::{StoreHandle, compute_ranked_feed};
 
@@ -27,10 +19,17 @@ mod tests {
     use std::rc::Rc as StdRc;
 
     use capnp::capability::Rc;
+    use egregore_client::{
+        rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals,
+        rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_reply,
+        rpc_resolve_proposal, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags,
+        rpc_submit_verdict,
+    };
     use egregore_contracts::divining_capnp as dc;
     use egregore_contracts::factory_capnp::issue_desk;
     use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
     use egregore_contracts::wire::write_cursor;
+    use egregore_divining_domain::wire::{read_event, write_new_thread_request};
     use egregore_divining_domain::{
         Answer, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewQuestion,
         NewReply, NewSpec, NewThread, NewVerdict, ProposalDecision, ProposalStatus, RankWeights, RequestedFile,
@@ -42,12 +41,9 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{
-        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, board_poster_client, rpc_answer_question, rpc_ask,
-        rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_reply, rpc_set_tags,
-        rpc_submit_verdict, service_client, spawn_agent_uds_server, spawn_divining_uds_server,
-        thread_subscription_client,
+        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, board_poster_client, service_client,
+        spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
     };
-    use crate::wire::{read_event, write_new_thread_request};
 
     /// Answers every block with a fixed issue.
     struct FixedDesk;
@@ -128,8 +124,8 @@ mod tests {
                 let servitor = BoardIdentity::servitor("ldthmrgp".to_owned());
                 let server = spawn_agent_uds_server(&sock, handle.clone(), servitor, None).expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
-                let refused = super::rpc_save_spec(&service, &new_spec()).await;
-                let saved = super::rpc_save_spec(&service_client(handle.clone()), &new_spec()).await;
+                let refused = rpc_save_spec(&service, &new_spec()).await;
+                let saved = rpc_save_spec(&service_client(handle.clone()), &new_spec()).await;
                 task.abort();
                 server.shutdown().await;
                 (refused, saved)
@@ -608,10 +604,10 @@ mod tests {
         let (proposals, resolved) = LocalSet::new()
             .run_until(async {
                 let service = service_client(handle.clone());
-                super::rpc_record_engagement(&service, &vec![opened; 5]).await.expect("record");
+                rpc_record_engagement(&service, &vec![opened; 5]).await.expect("record");
                 let learned = handle.learn_from_attention(600).await.expect("learn").expect("a proposal");
-                let proposals = super::rpc_list_proposals(&service).await.expect("list");
-                let resolved = super::rpc_resolve_proposal(&service, &learned.id, ProposalDecision::Approve, 650).await;
+                let proposals = rpc_list_proposals(&service).await.expect("list");
+                let resolved = rpc_resolve_proposal(&service, &learned.id, ProposalDecision::Approve, 650).await;
                 (proposals, resolved.expect("approve"))
             })
             .await;
@@ -649,7 +645,7 @@ mod tests {
 
                 let posted =
                     rpc_post_thread(&service, &sample_new_thread("acme", "Alpha search target")).await.expect("post");
-                let reply = super::rpc_reply(
+                let reply = rpc_reply(
                     &service,
                     &NewReply {
                         id: None,
@@ -663,7 +659,7 @@ mod tests {
                 )
                 .await
                 .expect("reply");
-                super::rpc_set_reaction(
+                rpc_set_reaction(
                     &service,
                     &egregore_divining_domain::ReactionTarget::Thread(posted.summary.id.clone()),
                     "operator",
@@ -672,7 +668,7 @@ mod tests {
                 )
                 .await
                 .expect("react");
-                super::rpc_record_engagement(
+                rpc_record_engagement(
                     &service,
                     &[egregore_divining_domain::NewEngagementEvent {
                         kind: egregore_divining_domain::EngagementKind::ThreadOpened,
@@ -685,8 +681,8 @@ mod tests {
                 )
                 .await
                 .expect("engagement");
-                let hits = super::rpc_search_threads(&service, "Alpha", 10).await.expect("search");
-                let saved = super::rpc_save_spec(
+                let hits = rpc_search_threads(&service, "Alpha", 10).await.expect("search");
+                let saved = rpc_save_spec(
                     &service,
                     &egregore_divining_domain::NewSpec {
                         repo: "acme/app".to_owned(),
@@ -700,9 +696,8 @@ mod tests {
                 )
                 .await
                 .expect("save spec");
-                let fetched_spec = super::rpc_get_spec(&service, &saved.id).await.expect("get spec");
-                let latest =
-                    super::rpc_latest_spec(&service, "acme/app", "#7", Some(1)).await.expect("latest").expect("some");
+                let fetched_spec = rpc_get_spec(&service, &saved.id).await.expect("get spec");
+                let latest = rpc_latest_spec(&service, "acme/app", "#7", Some(1)).await.expect("latest").expect("some");
                 let spec_thread = rpc_post_thread(
                     &service,
                     &NewThread {
@@ -732,7 +727,7 @@ mod tests {
                 )
                 .await
                 .expect("spec thread");
-                let (revised, _rev_verdict) = super::rpc_revise_spec(
+                let (revised, _rev_verdict) = rpc_revise_spec(
                     &service,
                     &spec_thread.attachments[0].id,
                     "operator",
@@ -744,8 +739,8 @@ mod tests {
                 .await
                 .expect("revise");
 
-                let proposals_before = super::rpc_list_proposals(&service).await.expect("list prop");
-                let _resolved = super::rpc_resolve_proposal(
+                let proposals_before = rpc_list_proposals(&service).await.expect("list prop");
+                let _resolved = rpc_resolve_proposal(
                     &service,
                     &proposals_before[0].id,
                     egregore_divining_domain::ProposalDecision::Reject,
@@ -753,7 +748,7 @@ mod tests {
                 )
                 .await
                 .expect("reject");
-                let proposals_after = super::rpc_list_proposals(&service).await.expect("list after");
+                let proposals_after = rpc_list_proposals(&service).await.expect("list after");
 
                 let verdict = rpc_submit_verdict(
                     &service,

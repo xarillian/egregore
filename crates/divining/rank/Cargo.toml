@@ -9,6 +9,7 @@ egregore-contracts = { workspace = true }
 egregore-divining-domain = { workspace = true }
 
 [dev-dependencies]
+capnp = { workspace = true }
 proptest = { workspace = true }
 
 [lints]

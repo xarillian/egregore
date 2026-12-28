@@ -7,19 +7,20 @@ use capnp::capability::Rc;
 use egregore_contracts::SwarmRuntimeState as _;
 use egregore_contracts::error::Result;
 use egregore_contracts::swarm_capnp as sc;
+use egregore_contracts::wire::list_len;
 use egregore_contracts::{AgentCounts, LogRecord, RepoId};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
-use egregore_swarm_core::{SwarmCapability, SwarmGrants};
+use egregore_swarm_core::wire::{
+    from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
+    write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary, write_cooldown,
+    write_held_message, write_log_record, write_terminal,
+};
+use egregore_swarm_core::{MuteAction, SwarmCapability, SwarmGrants};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
-use crate::persistent::{ArchonSwarmBackend, MuteAction};
-use crate::wire::{
-    from_capnp_closure, from_capnp_polling, list_len, read_mailbox_item_request, to_capnp_enqueue_outcome,
-    to_capnp_polling, write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary,
-    write_cooldown, write_held_message, write_log_record, write_terminal,
-};
+use crate::persistent::ArchonSwarmBackend;
 
 /// Identity and attenuated capability grant bound to a per-agent `swarm` socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
