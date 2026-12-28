@@ -1,32 +1,7 @@
 import { expect, test } from "bun:test";
-import { load } from "./test-support";
+import { Element, element, find, load, texts } from "./test-support";
 
 // The sidebar of a layout with pages, without a window or a core.
-class Element {
-  nodes: any[] = [];
-  calls: Record<string, any[]> = {};
-  constructor() {
-    const proxy: Element = new Proxy(this, {
-      get: (target, key: string) => key in target ? (target as any)[key] : (...args: any[]) => {
-        if (key === "child") target.nodes.push(args[0]);
-        else if (key === "children") target.nodes.push(...args[0]);
-        else if (key === "when") { if (args[0]) args[1](proxy); }
-        else target.calls[key] = args;
-        return proxy;
-      },
-    });
-    return proxy;
-  }
-}
-const element = () => new Element();
-const find = (root: any, id: string): any => {
-  if (root?.calls?.id?.[0] === id) return root;
-  for (const child of root?.nodes ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-};
-const texts = (node: any): string[] => typeof node === "string" ? [node] : (node?.nodes ?? []).flatMap(texts);
 
 function store() {
   const values: Record<string, unknown> = {};
