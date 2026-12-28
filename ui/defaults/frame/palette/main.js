@@ -163,7 +163,6 @@ function labelsFor(list, panes, spaces) {
   const counts = new Map();
   for (const a of list) counts.set(a.tab, (counts.get(a.tab) ?? 0) + 1);
   const labels = new Map();
-  const seen = new Map();
   for (const a of list) {
     const tab = tabs.get(a.tab);
     const many = counts.get(a.tab) > 1;
@@ -173,13 +172,7 @@ function labelsFor(list, panes, spaces) {
     const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
     const telling = live && live !== (lead?.terminal ?? lead?.address) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
     const label = tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "";
-    const detail = /^\d+$/.test(label) ? null : label;
-    const key = JSON.stringify([a.space_name, detail]);
-    seen.set(key, (seen.get(key) ?? 0) + 1);
-    labels.set(a.address, { label, detail, key });
-  }
-  for (const entry of labels.values()) {
-    if (entry.detail === null && seen.get(entry.key) > 1) entry.detail = entry.label;
+    labels.set(a.address, label);
   }
   return labels;
 }
@@ -209,7 +202,7 @@ function workRows(terminals, agents, panes, spaces) {
   const titles = labelsFor(agents, panes, spaces);
   // An agent egregore did not label goes by its tab's title, not its number.
   const nameOf = agent => {
-    const label = titles.get(agent.address)?.label ?? "";
+    const label = titles.get(agent.address) ?? "";
     return label && !/^\d+$/.test(label) ? label : agent.program?.name || label;
   };
   const byAddress = new Map(terminals.map(terminal => [terminal.address, terminal]));
@@ -232,14 +225,16 @@ function workRows(terminals, agents, panes, spaces) {
 
 // The places to go: every page, space and running agent.
 function places() {
-  const shown = new Set(panes().map((p) => p.terminal));
+  const listedPanes = panes();
+  const listedSpaces = spaces();
+  const shown = new Set(listedPanes.map((p) => p.terminal));
   const open = (terminal) => shown.has(terminal)
     ? { name: "pane.focus", args: { terminal } }
     : { name: "terminal.keep", args: { terminal, place: "tab" } };
   return [
     ...pages().map((p) => ({ name: "page.open", args: { name: p.name, mod: p.mod }, group: "Page", title: p.name, words: "page" })),
-    ...spaces().map((s) => ({ name: "space.select", args: { id: s.id }, group: "Space", title: s.name, words: "space" })),
-    ...workRows(terminals(), agents(), panes(), spaces())
+    ...listedSpaces.map((s) => ({ name: "space.select", args: { id: s.id }, group: "Space", title: s.name, words: "space" })),
+    ...workRows(terminals(), agents(), listedPanes, listedSpaces)
       .map((a) => ({ ...open(a.address), group: "Agent", title: a.name, words: `agent ${a.title ?? ""}` })),
   ];
 }

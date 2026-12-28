@@ -1,7 +1,7 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, pages, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
-import { SIDEBAR, FOLD_UNDER, defaultWidth, expanded, findNode, foldSidebar, pagesLook, railWidth, sidebarChoiceKey, sidebarMode, sidebarWidthKey, windowFoldKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar, unfoldSidebar } from "./sidebar.js";
+import { SIDEBAR, defaultWidth, expanded, findNode, foldSidebar, pagesLook, railWidth, sidebarChoiceKey, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar, unfoldSidebar } from "./sidebar.js";
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -52,6 +52,12 @@ function savedPanels() {
   } catch {}
   return {};
 }
+
+// A window narrower than this folds the sidebar of a layout with pages.
+const FOLD_UNDER = 1100;
+// Whether the window's width folded the sidebar, so that a wider one unfolds it.
+const windowFoldKey = () => JSON.stringify(["sidebar.folded_by_window", shared("layout")]);
+const PAGES_TAB_MAX_WIDTH = 230;
 
 export default class Tabs extends View {
   init(_props, cx) {
@@ -322,9 +328,10 @@ export default class Tabs extends View {
       const room = Math.max(0, tabWidth);
       const tab = h_flex().id(`tab-${c.id}`).h(height).px(squeeze ? 4 : paged ? 14 : 13).gap(squeeze ? 4 : paged ? 8 : 7)
         .items_center().flex_none().text_size(15)
-        .when(paged, el => el.max_w(230).tooltip(name))
+        .when(paged, el => el.max_w(PAGES_TAB_MAX_WIDTH))
+        .when(paged || (c.active && Number.isFinite(tabWidth)), el => el.tooltip(name))
         .when(c.active, el => el.bg(sheetColor ?? t.background).when(!paged, el => el.font_medium())
-          .when(Number.isFinite(tabWidth), tab => tab.max_w(paged ? Math.min(230, room) : room).tooltip(name)))
+          .when(Number.isFinite(tabWidth), tab => tab.max_w(paged ? Math.min(PAGES_TAB_MAX_WIDTH, room) : room)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
@@ -335,7 +342,7 @@ export default class Tabs extends View {
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(icon), el => el.child(div().flex_none().opacity(c.active || paged ? 1 : 0.6).child(icon)))
-        .child(div().min_w(0).max_w(paged ? 230 : 170).truncate().child(name))
+        .child(div().min_w(0).max_w(paged ? PAGES_TAB_MAX_WIDTH : 170).truncate().child(name))
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
         .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(statusDot(t, c.status)))

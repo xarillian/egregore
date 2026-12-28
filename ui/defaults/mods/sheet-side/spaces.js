@@ -508,6 +508,12 @@ export class SpaceList {
     });
   }
 
+  cancelDrag(cx) {
+    if (this.pressed === null) return;
+    this.pressed = this.over = null;
+    cx.notify();
+  }
+
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
@@ -515,8 +521,7 @@ export class SpaceList {
   gitTail(g, tree, name, t) {
     const raw = g.branch ?? "detached";
     const fullName = name.toLowerCase();
-    const emoji = EMOJI.exec(name)?.[0];
-    const label = emoji ? name.slice(emoji.length).trim().toLowerCase() : fullName;
+    const label = shownName(name).trim().toLowerCase();
     const same = (a) => {
       const text = a.toLowerCase();
       return text === fullName || text === label;
@@ -592,8 +597,10 @@ export class SpaceList {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(rt.dim)))
-          .when(!tree, el => el.child(lettersOn() ? spaceMark(w.name, fill, 9)
-            : h_flex().w(15).flex_none().items_center().justify_center().child(spaceMark(w.name, fill, 9))))
+          .when(!tree, el => {
+            const mark = spaceMark(w.name, fill, 9);
+            return el.child(lettersOn() ? mark : h_flex().w(15).flex_none().items_center().justify_center().child(mark));
+          })
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? rt.foreground : rt.muted).child(tree ? w.name : shownName(w.name)))
           .child(g ? this.gitTail(g, tree, w.name, rt) : div().flex_1()),
       );
