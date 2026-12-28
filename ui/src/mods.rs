@@ -104,6 +104,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
     write_if_changed(&dir.join("herdr.d.ts"), DECLARATIONS)?;
+    write_if_changed(&dir.join("egregore.d.ts"), EGREGORE_DECLARATIONS)?;
     let types = herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default());
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
@@ -1236,6 +1237,7 @@ pub fn from_host(v: &HostValue) -> Value {
 }
 
 pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
+pub const EGREGORE_DECLARATIONS: &str = include_str!("../defaults/egregore.d.ts");
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array)
@@ -1577,12 +1579,43 @@ fn settings_frame_declarations() -> String {
     format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
 }
 
-fn module(inst: Instance, copy: u64, machine: Option<String>) -> HostModule {
+/// Adds to `policy` the modules a mod imports from: `herdr`, which mods written for Herdr use, and `egregore`, for
+/// what egregore adds.
+fn with_mod_modules(
+    policy: herdr_shell::policy::Policy,
+    inst: Instance,
+    copy: u64,
+    machine: Option<String>,
+) -> Result<herdr_shell::policy::Policy, HostError> {
+    let (herdr, egregore) = mod_modules(inst, copy, machine);
+    policy.with_host_module(herdr)?.with_host_module(egregore)
+}
+
+/// Returns the `herdr` and `egregore` modules of one copy, which record in one place what the copy reads.
+fn mod_modules(inst: Instance, copy: u64, machine: Option<String>) -> (HostModule, HostModule) {
     let reads = Rc::new(RefCell::new(LiveReads::default()));
     LIVE_READS.with_borrow_mut(|copies| {
         copies.retain(|_, reads| reads.strong_count() > 0);
         copies.insert(copy, Rc::downgrade(&reads));
     });
+    (herdr_module(inst, copy, reads.clone()), egregore_module(reads, machine))
+}
+
+fn egregore_module(reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
+    HostModule::new("egregore")
+        .function("resolvedConfig", {
+            let reads = reads.clone();
+            move |a| Ok(resolved_config(&reads, a.string(0)?))
+        })
+        .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
+        .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
+        .function("thread", move |a| {
+            Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Thread(a.string(0)?.to_owned())))
+        })
+        .declarations(EGREGORE_DECLARATIONS)
+}
+
+fn herdr_module(inst: Instance, copy: u64, reads: Rc<RefCell<LiveReads>>) -> HostModule {
     let props = inst.props.clone();
     let settings_frame = inst.name == "frame-settings";
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
@@ -1688,16 +1721,6 @@ fn module(inst: Instance, copy: u64, machine: Option<String>) -> HostModule {
             Ok(HostValue::Null)
         })
         .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
-        .function("resolvedConfig", {
-            let reads = reads.clone();
-            move |a| Ok(resolved_config(&reads, a.string(0)?))
-        })
-        .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
-        .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
-        .function("thread", {
-            let reads = reads.clone();
-            move |a| Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Thread(a.string(0)?.to_owned())))
-        })
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
@@ -1901,9 +1924,8 @@ pub fn install_check_policy() {
 /// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
     herdr_shell::policy::update_default(|p| {
-        p.with_capabilities(capabilities())
-            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0, None))
-            .expect("herdr module is valid")
+        let inst = Instance { name: String::new(), props: Value::Null };
+        with_mod_modules(p.with_capabilities(capabilities()), inst, 0, None).expect("mod modules are valid")
     });
     let (tx, rx) = async_channel::unbounded();
     let _ = REQUESTS.set(tx);
@@ -1933,9 +1955,8 @@ fn mod_policy(inst: &Instance, machine: Option<String>) -> (u64, herdr_shell::po
         .with_application(inst.key())
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
-        .with_shared_storage_path(path)
-        .with_host_module(module(inst.clone(), copy, machine))
-        .expect("herdr module is valid");
+        .with_shared_storage_path(path);
+    let policy = with_mod_modules(policy, inst.clone(), copy, machine).expect("mod modules are valid");
     (copy, policy)
 }
 
@@ -2668,13 +2689,13 @@ mod tests {
     fn loading_copies_reclaims_closed_command_channels_without_dispatch() {
         std::thread::spawn(|| {
             let inst = Instance { name: "test".into(), props: Value::Null };
-            let live = module(inst.clone(), 1, None);
+            let live = mod_modules(inst.clone(), 1, None);
             for copy in 2..102 {
-                drop(module(inst.clone(), copy, None));
+                drop(mod_modules(inst.clone(), copy, None));
                 COMMANDS.with_borrow(|commands| assert!(commands.len() <= 2));
             }
             drop(live);
-            let last = module(inst, 102, None);
+            let last = mod_modules(inst, 102, None);
             COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
             drop(last);
         })

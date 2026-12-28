@@ -111,10 +111,6 @@ import {
   panes,
   setAgentOrder,
   terminals,
-  resolvedConfig,
-  daemon,
-  inbox,
-  thread,
   terminalRows,
   focused,
   layout,
@@ -140,6 +136,7 @@ import {
   nextCommand,
   watchFolder,
 } from "herdr";
+import { resolvedConfig, daemon, inbox, thread } from "egregore";
 
 class ChildCard extends View {
   /** @param {import("gpui-shell").Props} props */

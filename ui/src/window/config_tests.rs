@@ -30,7 +30,8 @@ fn mod_reads_config(cx: &mut gpui::TestAppContext) {
     }
     let main = r#"
         import { View, div } from "gpui-kit";
-        import { resolvedConfig, setShared, spaces } from "herdr";
+        import { resolvedConfig } from "egregore";
+        import { setShared, spaces } from "herdr";
         export default class Probe extends View {
           render() {
             const space = spaces()[0];

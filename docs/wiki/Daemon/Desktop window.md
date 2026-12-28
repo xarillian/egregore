@@ -54,7 +54,7 @@ The list is a GPUI view that layouts name `egregore:config`, as they name a mod.
 
 ## The daemon and the Inbox
 
-Mods read egregore's daemon with three read-only functions of the `herdr` module:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig` and three read-only functions that read egregore's daemon:
 
 | Function | Value |
 |---|---|
