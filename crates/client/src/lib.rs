@@ -1,0 +1,45 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! The client side of the daemon's `divining.sock`, `swarm.sock`, and `factory.sock`.
+//!
+//! This crate reaches no store and no server crate, so a program can call the daemon without linking SQLite. It
+//! re-exports the types its functions name, so a caller needs no `divining` or `swarm` crate.
+
+mod divining;
+mod factory;
+mod swarm;
+
+pub use divining::{
+    rpc_ack_events, rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals,
+    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_reply,
+    rpc_resolve_proposal, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_set_tags,
+    rpc_submit_verdict, rpc_subscribe_since,
+};
+pub use factory::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects};
+pub use swarm::{
+    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item,
+    rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages, rpc_is_harness_in_cooldown,
+    rpc_is_model_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state, rpc_prepare_attach,
+    rpc_recent_logs, rpc_request_shutdown, rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute, rpc_set_polling_state,
+    rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
+};
+
+pub use egregore_contracts::graph::{
+    EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
+};
+pub use egregore_contracts::{
+    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone, Result,
+    TerminalActivity, TerminalInfo, UsageLimit, divining_capnp, factory_capnp, swarm_capnp,
+};
+pub use egregore_divining_domain::{
+    Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId,
+    Cursor, EngagementKind, FileChange, Message, MessageId, NewAttachment, NewEngagementEvent, NewQuestion, NewReply,
+    NewSpec, NewThread, NewVerdict, ProposalDecision, ProposalStatus, Question, RankWeights, ReactionKind,
+    ReactionTarget, RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadId,
+    ThreadStatus, ThreadSummary, Urgency, VerdictKind, WeightProposal,
+};
+pub use egregore_divining_rank::RankedThread;
+pub use egregore_swarm_core::{
+    AgentAlarm, AlarmStatus, ArchonSummary, AttachPreparation, ItemClosure, MailboxPriority, MuteAction, PeerRole,
+    RpcEnqueueOutcome, RpcMailboxItemRequest,
+};

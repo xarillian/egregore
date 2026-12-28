@@ -4,27 +4,15 @@
 //! `MailboxIngress`, `ArchonControl`, and per-agent grant attenuation.
 
 mod capabilities;
-mod client;
 mod handle;
 mod persistent;
-mod wire;
 
 pub use capabilities::{
     AgentSwarmIdentity, agent_service_client, daemon_control_client, log_stream_client, service_client,
     spawn_agent_swarm_uds_server, spawn_swarm_uds_server, swarm_control_client, swarm_observer_client,
 };
-pub use client::{
-    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item,
-    rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages, rpc_is_harness_in_cooldown,
-    rpc_is_model_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state, rpc_prepare_attach,
-    rpc_recent_logs, rpc_request_shutdown, rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute, rpc_set_polling_state,
-    rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
-};
 pub use handle::{Clock, KillHook, LaunchStopHook, PollingHook, SendHook, SwarmHandle, TerminalLister};
-pub use persistent::{
-    ArchonSummary, ArchonSwarmBackend, AttachPreparation, CompleteAttachHook, MuteAction, PrepareAttachHook,
-    RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend, WakeTriggerHook,
-};
+pub use persistent::{ArchonSwarmBackend, CompleteAttachHook, PrepareAttachHook, SwarmStoreBackend, WakeTriggerHook};
 
 #[cfg(test)]
 mod tests {
@@ -37,21 +25,24 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use capnp::capability::Rc;
+    use egregore_client::{
+        decode_log_record, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach,
+        rpc_enqueue_mailbox_item, rpc_is_harness_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state,
+        rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute,
+        rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
+    };
     use egregore_contracts::swarm_capnp as sc;
     use egregore_contracts::{
         AEON_TERMINAL_NAME, Cooldown, DaemonPollingState, HARNESS_LABEL, LogBlock, LogRecord, LogTone,
         SwarmRuntimeState as _, TerminalActivity, TerminalInfo,
     };
     use egregore_ipc::rpc::connect_uds;
-    use egregore_swarm_core::InMemorySwarmState;
+    use egregore_swarm_core::{InMemorySwarmState, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest};
     use egregore_swarm_runtime::daemon_log::LogHub;
     use egregore_swarm_runtime::shutdown::ShutdownSignal;
     use tokio::task::LocalSet;
 
-    use super::{
-        SwarmHandle, decode_log_record, rpc_is_harness_in_cooldown, rpc_polling_state, rpc_recent_logs,
-        rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_swarm_uds_server,
-    };
+    use super::{SwarmHandle, spawn_swarm_uds_server};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -296,9 +287,9 @@ mod tests {
                     connect_uds::<sc::swarm_service::Client>(&aeon_sock).await.expect("connect aeon");
 
                 let observer_snap = rpc_swarm_snapshot(&obs_svc).await;
-                let observer_list = super::rpc_list_archons(&obs_svc).await;
+                let observer_list = rpc_list_archons(&obs_svc).await;
                 let observer_daemon_err = rpc_request_shutdown(&obs_svc).await;
-                let req = super::RpcMailboxItemRequest {
+                let req = RpcMailboxItemRequest {
                     agent_name: "delvetown".to_owned(),
                     source: "sensor".to_owned(),
                     dedupe_key: "evt-1".to_owned(),
@@ -312,20 +303,17 @@ mod tests {
                     payload_json: "{}".to_owned(),
                     arrived_at: 100_000,
                 };
-                let observer_enqueue_err = super::rpc_enqueue_mailbox_item(&obs_svc, &req).await;
-                let observer_brief_err =
-                    super::rpc_set_briefing(&obs_svc, "delvetown", "focus", "stay sharp", None).await;
+                let observer_enqueue_err = rpc_enqueue_mailbox_item(&obs_svc, &req).await;
+                let observer_brief_err = rpc_set_briefing(&obs_svc, "delvetown", "focus", "stay sharp", None).await;
                 let observer_self_alarm =
-                    super::rpc_schedule_alarm(&obs_svc, "", 120_000, "recheck build").await.expect("self alarm");
-                let observer_other_alarm_err =
-                    super::rpc_schedule_alarm(&obs_svc, "aeon", 120_000, "forged alarm").await;
-                let observer_alarm_list_len =
-                    super::rpc_list_alarms(&obs_svc, "").await.expect("list own alarms").len();
+                    rpc_schedule_alarm(&obs_svc, "", 120_000, "recheck build").await.expect("self alarm");
+                let observer_other_alarm_err = rpc_schedule_alarm(&obs_svc, "aeon", 120_000, "forged alarm").await;
+                let observer_alarm_list_len = rpc_list_alarms(&obs_svc, "").await.expect("list own alarms").len();
                 let observer_alarm_cancelled =
-                    super::rpc_cancel_alarm(&obs_svc, "", &observer_self_alarm.id).await.expect("cancel own alarm");
+                    rpc_cancel_alarm(&obs_svc, "", &observer_self_alarm.id).await.expect("cancel own alarm");
 
-                let aeon_enqueue = super::rpc_enqueue_mailbox_item(&aeon_svc, &req).await.expect("aeon enqueue");
-                let req2 = super::RpcMailboxItemRequest {
+                let aeon_enqueue = rpc_enqueue_mailbox_item(&aeon_svc, &req).await.expect("aeon enqueue");
+                let req2 = RpcMailboxItemRequest {
                     dedupe_key: "evt-2".to_owned(),
                     peer_id: None,
                     peer_role: None,
@@ -333,8 +321,8 @@ mod tests {
                     ..req
                 };
                 let aeon_enqueue_empty_fields =
-                    super::rpc_enqueue_mailbox_item(&aeon_svc, &req2).await.expect("aeon enqueue 2");
-                let observer_self_close = super::rpc_close_mailbox_item(
+                    rpc_enqueue_mailbox_item(&aeon_svc, &req2).await.expect("aeon enqueue 2");
+                let observer_self_close = rpc_close_mailbox_item(
                     &obs_svc,
                     "",
                     &aeon_enqueue.1,
@@ -342,7 +330,7 @@ mod tests {
                     "not relevant",
                 )
                 .await;
-                let observer_other_close_err = super::rpc_close_mailbox_item(
+                let observer_other_close_err = rpc_close_mailbox_item(
                     &obs_svc,
                     "aeon",
                     &aeon_enqueue.1,
@@ -350,7 +338,7 @@ mod tests {
                     "forged",
                 )
                 .await;
-                let aeon_cross_close = super::rpc_close_mailbox_item(
+                let aeon_cross_close = rpc_close_mailbox_item(
                     &aeon_svc,
                     "delvetown",
                     &aeon_enqueue_empty_fields.1,
@@ -360,29 +348,25 @@ mod tests {
                 .await;
 
                 let inspect = egregore_swarm_store::SwarmStore::open(&db_path).expect("inspect");
-                super::rpc_set_briefing(&aeon_svc, "delvetown", "focus", "stay sharp", None).await.expect("set brief");
+                rpc_set_briefing(&aeon_svc, "delvetown", "focus", "stay sharp", None).await.expect("set brief");
                 assert_eq!(inspect.list_active_briefings("delvetown", 100_000).expect("b1").len(), 1);
-                super::rpc_clear_briefing(&aeon_svc, "delvetown", "focus").await.expect("clear brief");
+                rpc_clear_briefing(&aeon_svc, "delvetown", "focus").await.expect("clear brief");
                 assert!(inspect.list_active_briefings("delvetown", 100_000).expect("b2").is_empty());
 
-                super::rpc_set_mute(&aeon_svc, "delvetown", "noisy", super::MuteAction::Mute, "spam")
-                    .await
-                    .expect("mute");
+                rpc_set_mute(&aeon_svc, "delvetown", "noisy", MuteAction::Mute, "spam").await.expect("mute");
                 assert_eq!(inspect.list_muted_peers("delvetown").expect("q1").len(), 1);
-                super::rpc_set_mute(&aeon_svc, "delvetown", "noisy", super::MuteAction::Unmute, "")
-                    .await
-                    .expect("unmute");
+                rpc_set_mute(&aeon_svc, "delvetown", "noisy", MuteAction::Unmute, "").await.expect("unmute");
                 assert!(inspect.list_muted_peers("delvetown").expect("q2").is_empty());
 
-                drop(super::rpc_prepare_attach(&aeon_svc, "delvetown").await.expect("attach"));
-                let list_attached = super::rpc_list_archons(&aeon_svc).await.expect("list attached");
+                drop(rpc_prepare_attach(&aeon_svc, "delvetown").await.expect("attach"));
+                let list_attached = rpc_list_archons(&aeon_svc).await.expect("list attached");
                 let state_while_attached =
                     list_attached.iter().find(|a| a.name == "delvetown").map(|a| a.state.clone()).unwrap_or_default();
-                super::rpc_complete_attach(&aeon_svc, "delvetown").await.expect("complete attach");
-                let list_detached = super::rpc_list_archons(&aeon_svc).await.expect("list detached");
+                rpc_complete_attach(&aeon_svc, "delvetown").await.expect("complete attach");
+                let list_detached = rpc_list_archons(&aeon_svc).await.expect("list detached");
                 let state_after_detach =
                     list_detached.iter().find(|a| a.name == "delvetown").map(|a| a.state.clone()).unwrap_or_default();
-                let unknown_brief = super::rpc_set_briefing(&aeon_svc, "ghost", "focus", "nope", None).await;
+                let unknown_brief = rpc_set_briefing(&aeon_svc, "ghost", "focus", "nope", None).await;
 
                 drop(obs_svc);
                 drop(aeon_svc);
@@ -428,7 +412,7 @@ mod tests {
         assert!(observer_other_alarm_err.is_err());
         assert_eq!(observer_alarm_list_len, 1);
         assert!(observer_alarm_cancelled);
-        assert_eq!(aeon_enqueue.0, super::RpcEnqueueOutcome::Queued);
+        assert_eq!(aeon_enqueue.0, RpcEnqueueOutcome::Queued);
         assert!(observer_self_close.is_ok());
         assert!(observer_other_close_err.is_err());
         assert!(aeon_cross_close.is_ok());
@@ -498,10 +482,10 @@ mod tests {
                 let (aeon_svc, aeon_task) =
                     connect_uds::<sc::swarm_service::Client>(&aeon_sock).await.expect("connect aeon");
 
-                let empty_list_err = super::rpc_list_archons(&empty_svc).await;
-                let aeon_item = super::rpc_enqueue_mailbox_item(
+                let empty_list_err = rpc_list_archons(&empty_svc).await;
+                let aeon_item = rpc_enqueue_mailbox_item(
                     &aeon_svc,
-                    &super::RpcMailboxItemRequest {
+                    &RpcMailboxItemRequest {
                         agent_name: "aeon".to_owned(),
                         source: "sensor".to_owned(),
                         dedupe_key: "aeon-evt-1".to_owned(),
@@ -518,7 +502,7 @@ mod tests {
                 )
                 .await
                 .expect("enqueue aeon item");
-                let cross_close_err = super::rpc_close_mailbox_item(
+                let cross_close_err = rpc_close_mailbox_item(
                     &empty_svc,
                     "aeon",
                     &aeon_item.1,
@@ -527,8 +511,8 @@ mod tests {
                 )
                 .await;
                 let missing_alarm_cancelled =
-                    super::rpc_cancel_alarm(&empty_svc, "", "alm-nonexistent").await.expect("cancel missing");
-                super::rpc_trigger_wake(&aeon_svc, "delvetown", "manual check").await.expect("trigger wake");
+                    rpc_cancel_alarm(&empty_svc, "", "alm-nonexistent").await.expect("cancel missing");
+                rpc_trigger_wake(&aeon_svc, "delvetown", "manual check").await.expect("trigger wake");
 
                 drop(empty_svc);
                 drop(aeon_svc);
