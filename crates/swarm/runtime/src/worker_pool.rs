@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use egregore_config::context_limit::require_pi_window;
+use egregore_config::context_limit::{require_pi_window, without_window_tag};
 use egregore_contracts::ContextLimit;
 use egregore_contracts::error::{Error, Result};
 use egregore_harness_adapters::stdio::codec_for;
@@ -109,6 +109,23 @@ pub struct WorkerTurnOutput {
     pub handoff_captured: Option<HandoffCapture>,
 }
 
+impl WorkerTurnOutput {
+    /// Returns the output of a turn that the machine config stopped before the harness received its prompt.
+    fn refused(reason: &Error) -> Self {
+        Self {
+            session_id: None,
+            final_text: String::new(),
+            usage: TurnUsage::default(),
+            context_tokens: 0,
+            cost_microusd: 0,
+            outcome: TurnOutcome::Refused,
+            error_text: Some(reason.to_string()),
+            rate_limit_resets_at: None,
+            handoff_captured: None,
+        }
+    }
+}
+
 /// Structured live event broadcast for `egregore archon tail`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerLogEvent {
@@ -168,7 +185,7 @@ impl CheckedOutWorker {
         worker.idle_until = None;
         if let Err(err) = worker.require_window_for(config) {
             drop(worker.shutdown().await);
-            return CompletedWorkerTurn { output: Err(err), worker: None };
+            return CompletedWorkerTurn { output: Ok(WorkerTurnOutput::refused(&err)), worker: None };
         }
         let raw = match worker.execute_prompt(&config.agent_name, prompt, config.max_turn_secs, &self.events_tx).await {
             Ok(raw) => raw,
@@ -473,7 +490,7 @@ impl WarmWorker {
                             final_text: effective_text,
                             usage: total_usage,
                             context_usage,
-                            peak_context_tokens: peak_context_tokens.max(context_usage.context_tokens()),
+                            peak_context_tokens,
                             cost_microusd,
                             outcome: effective_outcome,
                             error_text: effective_error,
@@ -543,11 +560,6 @@ struct RawTurnResult {
 /// Returns the context tokens at which a session hands off: its limit, or an earlier share of a known window.
 fn handoff_point(limit: u64, window: Option<u64>) -> u64 {
     window.map_or(limit, |window| limit.min(window.saturating_mul(HANDOFF_WINDOW_PERCENT) / 100))
-}
-
-/// Returns a Claude model name without the `[1m]` that selects its long context window.
-fn without_window_tag(model: &str) -> &str {
-    model.strip_suffix("[1m]").unwrap_or(model)
 }
 
 /// Pool of warm daemon-owned stdio workers keyed by persistent agent name.
@@ -1112,11 +1124,12 @@ mod tests {
         let mut pool = WarmWorkerPool::new();
 
         // Execute
-        let error = pool.run_turn(&cfg, "wake", 1_000).await.expect_err("limit above the window");
+        let refused = pool.run_turn(&cfg, "wake", 1_000).await.expect("turn");
         pool.shutdown_all().await;
 
         // Assert
-        let error = error.to_string();
+        assert_eq!(refused.outcome, TurnOutcome::Refused);
+        let error = refused.error_text.expect("why the turn was refused");
         assert!(error.contains("archons.herald.context_limit is 300000"), "{error}");
         assert!(error.contains("50000 to 200000"), "{error}");
         assert!(!received.exists(), "pi must not receive a prompt");

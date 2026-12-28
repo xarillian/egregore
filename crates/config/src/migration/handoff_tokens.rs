@@ -3,11 +3,12 @@
 use std::iter;
 use std::ops::RangeInclusive;
 
-use egregore_contracts::ContextLimit;
 use toml_edit::{DocumentMut, InlineTable, Item, Key, Value};
 
+use super::archon_limits::delete_from;
 use super::{ConfigFile, Removal, Rewrite, rename_key_in_place};
-use crate::context_limit::accepted_limits;
+use crate::context_limit::{accepted_limits, launch_label, written_limit};
+use crate::edit::put;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
 
@@ -39,7 +40,9 @@ fn replace_handoff_keys(document: &mut DocumentMut) -> Result<Vec<String>> {
     for (name, archon) in archons.iter_mut() {
         let name = name.get().to_owned();
         changes.extend(replace_max(&config, &name, archon)?);
-        changes.extend(delete_warn(&name, archon));
+        if let Some(table) = archon.as_table_like_mut() {
+            changes.extend(delete_from(&name, table, &[(WARN, None)]));
+        }
     }
     Ok(changes)
 }
@@ -122,10 +125,10 @@ fn rename_inline_key_in_place(table: &mut InlineTable, old_key: &str, new_key: &
 fn fit(config: &DaemonConfig, name: &str, old: u64) -> Option<(u64, String, RangeInclusive<u64>)> {
     let mut config = config.clone();
     config.archons.iter_mut().filter(|archon| archon.name == name).for_each(|archon| archon.context_limit = Some(old));
-    let written = ContextLimit::Set { tokens: old, key: format!("archons.{name}.{LIMIT}") };
+    let written = written_limit(None, config.archons.iter().find(|archon| archon.name == name), None);
     let reached =
         config.archon_chain(name).into_iter().filter(|candidate| candidate.context_limit == written).map(|candidate| {
-            let launch = format!("{} on {}", candidate.model, candidate.harness);
+            let launch = launch_label(&candidate.harness, &candidate.model);
             (launch, accepted_limits(&candidate.harness, &candidate.model))
         });
     let any_harness = ("every harness".to_owned(), accepted_limits("", ""));
@@ -143,15 +146,5 @@ fn fit(config: &DaemonConfig, name: &str, old: u64) -> Option<(u64, String, Rang
 
 fn set_tokens(archon: &mut Item, tokens: u64) -> Result<()> {
     let tokens = i64::try_from(tokens).map_err(|err| Error::Config(format!("{LIMIT} {tokens}: {err}")))?;
-    if let Some(value) = archon.as_table_like_mut().and_then(|table| table.get_mut(LIMIT)?.as_value_mut()) {
-        let decor = value.decor().clone();
-        *value = Value::from(tokens);
-        *value.decor_mut() = decor;
-    }
-    Ok(())
-}
-
-fn delete_warn(name: &str, archon: &mut Item) -> Option<String> {
-    let old = archon.as_table_like_mut()?.remove(WARN)?.into_value().ok()?.decorated("", "");
-    Some(format!("Deleted [archons.{name}] {WARN} = {old}, which has no replacement."))
+    put(archon, LIMIT, Some(Value::from(tokens)))
 }

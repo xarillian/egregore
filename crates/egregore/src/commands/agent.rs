@@ -864,9 +864,19 @@ fn build_attach_command(
     };
     let session_dir = (sandbox_profile == SandboxProfile::Workspace)
         .then(|| sandbox_host.state_dir.join("archons").join(agent_name).join("sessions"));
+    // A configured archon's resumed session compacts only at the model's window, as a woken one does, so that the
+    // user's own setting cannot compact it before its handoff. The pi session loads no extension that compacts it.
+    let compaction = agent_cfg.map(|_| Compaction::AtModelWindow);
     let mut harness_argv = match harness {
-        "claude" | "" => vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()],
-        "antigravity" => vec!["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()],
+        "claude" | "" => {
+            let mut cmd = vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()];
+            cmd.extend(compaction.into_iter().flat_map(|c| ["--autocompact".to_owned(), c.claude_autocompact()]));
+            cmd
+        }
+        "antigravity" => {
+            let env = compaction.into_iter().flat_map(|c| ["env".to_owned(), c.agy_override()]);
+            env.chain(["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()]).collect()
+        }
         "pi" => {
             let mut cmd = vec!["pi".to_owned()];
             if let Some(dir) = &session_dir {
@@ -877,10 +887,6 @@ fn build_attach_command(
         }
         other => return Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
     };
-    if agent_cfg.is_some() {
-        compact_at_model_window(&mut harness_argv);
-    }
-
     let board_socket = agent_socket_path(agent_name)?;
     let swarm_socket = agent_swarm_socket_path(agent_name)?;
     let mut env = BTreeMap::new();
@@ -917,17 +923,6 @@ fn build_attach_command(
     }
     argv.append(&mut harness_argv);
     Ok((argv, cwd, env))
-}
-
-/// Makes a resumed `claude` or `agy` compact only at the model's window, as a woken archon does, so that the user's own
-/// setting cannot compact the session before its handoff. The pi session loads no extension that compacts it.
-fn compact_at_model_window(harness_argv: &mut Vec<String>) {
-    let compaction = Compaction::AtModelWindow;
-    match harness_argv.first().map(String::as_str) {
-        Some("claude") => harness_argv.extend(["--autocompact".to_owned(), compaction.claude_autocompact()]),
-        Some("agy") => drop(harness_argv.splice(0..0, ["env".to_owned(), compaction.agy_override()])),
-        _ => {}
-    }
 }
 
 fn handle_tail(args: &AgentTailArgs) -> Result<ExitCode> {

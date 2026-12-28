@@ -31,13 +31,18 @@ fn delete_limits(document: &mut DocumentMut) -> Result<Vec<String>> {
     let mut changes = Vec::new();
     for (name, archon) in archons.iter_mut() {
         if let Some(archon) = archon.as_table_like_mut() {
-            changes.extend(delete_from(name.get(), archon));
+            changes.extend(delete_from(name.get(), archon, &REMOVED));
         }
     }
     Ok(changes)
 }
 
-fn delete_from(name: &str, archon: &mut dyn TableLike) -> Vec<String> {
+/// Removes each key of `removed` from `[archons.<name>]`, and says which key sets the same limit, if one does.
+pub(super) fn delete_from(
+    name: &str,
+    archon: &mut dyn TableLike,
+    removed: &[(&str, Option<(&str, &str)>)],
+) -> Vec<String> {
     let delete = |(key, replacement): &(&str, Option<(&str, &str)>)| {
         let old = archon.remove(key)?.into_value().ok()?.decorated("", "");
         let deleted = format!("Deleted [archons.{name}] {key} = {old}");
@@ -49,5 +54,5 @@ fn delete_from(name: &str, archon: &mut dyn TableLike) -> Vec<String> {
             None => format!("{deleted}, which has no replacement."),
         })
     };
-    REMOVED.iter().filter_map(delete).collect()
+    removed.iter().filter_map(delete).collect()
 }

@@ -402,13 +402,9 @@ impl PersistentRunner {
             CandidateSelection::Ready(candidate) => ((SlotAvailability::Open, CooldownState::Ready), Some(candidate)),
             CandidateSelection::Blocked(avail) => (avail, None),
         };
-        // The wake envelope shows the limit of the candidate that runs the wake.
-        let context_limit = chosen.as_ref().map_or(spec.context_limit, |c| c.context_limit.tokens());
-        let spec = &ArchonSpec { context_limit, ..spec.clone() };
         let manual = self.manual_wakes.peek(&spec.name)?;
-        let chosen_harness = chosen.as_ref().map(|c| c.harness.as_str());
         let prepared =
-            match self.router.prepare_agent(store, spec, availability, chosen_harness, manual.as_ref(), now_secs)? {
+            match self.router.prepare_agent(store, spec, availability, chosen.as_ref(), manual.as_ref(), now_secs)? {
                 PrepareOutcome::Slept { next_check_at } => {
                     if manual.is_some() {
                         self.manual_wakes.remove(&spec.name)?;
@@ -601,10 +597,6 @@ async fn execute_background_turn(task: BackgroundTurnTask) -> WakeTurnDelivery {
             rate_limit_resets_at: turn.rate_limit_resets_at,
             handoff_captured: turn.handoff_captured,
         },
-        Err(err @ Error::Config(_)) => {
-            let failed = failed_turn_delivery(harness_name, model_name, fallback, err.to_string());
-            WakeTurnDelivery { outcome: TurnOutcome::Refused, ..failed }
-        }
         Err(err) => failed_turn_delivery(harness_name, model_name, fallback, err.to_string()),
     }
 }
@@ -1546,96 +1538,78 @@ done
             handoff_captured: None,
         };
 
-        // Execute: cover all five paths of execute_background_turn on a single tokio runtime.
+        // Execute: cover all four paths of execute_background_turn on a single tokio runtime.
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-        let (ok_delivery, refused_delivery, spawn_err_delivery, strata_err_delivery, attached_err_delivery) = rt
-            .block_on(async {
-                let ok_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                    pool: Arc::clone(&pool),
-                    strata_server: strata_server.clone(),
-                    strata_entry: None,
-                    spawn: spawn_ok.clone(),
-                    envelope: "hello".to_owned(),
-                    harness_name: "claude".to_owned(),
-                    model_name: "sonnet".to_owned(),
-                    fallback: fallback.clone(),
-                    now_secs: 100,
-                })
-                .await;
+        let (ok_delivery, spawn_err_delivery, strata_err_delivery, attached_err_delivery) = rt.block_on(async {
+            let ok_delivery = super::execute_background_turn(super::BackgroundTurnTask {
+                pool: Arc::clone(&pool),
+                strata_server: strata_server.clone(),
+                strata_entry: None,
+                spawn: spawn_ok.clone(),
+                envelope: "hello".to_owned(),
+                harness_name: "claude".to_owned(),
+                model_name: "sonnet".to_owned(),
+                fallback: fallback.clone(),
+                now_secs: 100,
+            })
+            .await;
 
-                let refused_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                    pool: Arc::clone(&pool),
-                    strata_server: strata_server.clone(),
-                    strata_entry: None,
-                    spawn: WorkerSpawnConfig {
-                        agent_name: "unconfigured".to_owned(),
-                        argv: Vec::new(),
-                        ..spawn_ok.clone()
-                    },
-                    envelope: "hello".to_owned(),
-                    harness_name: "claude".to_owned(),
-                    model_name: "sonnet".to_owned(),
-                    fallback: fallback.clone(),
-                    now_secs: 105,
-                })
-                .await;
+            let spawn_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
+                pool: Arc::clone(&pool),
+                strata_server: strata_server.clone(),
+                strata_entry: None,
+                spawn: WorkerSpawnConfig {
+                    agent_name: "broken".to_owned(),
+                    scope: Vec::new(),
+                    argv: vec!["/nonexistent/egregore-missing-worker".to_owned()],
+                    ..spawn_ok.clone()
+                },
+                envelope: "hello".to_owned(),
+                harness_name: "claude".to_owned(),
+                model_name: "sonnet".to_owned(),
+                fallback: fallback.clone(),
+                now_secs: 110,
+            })
+            .await;
 
-                let spawn_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                    pool: Arc::clone(&pool),
-                    strata_server: strata_server.clone(),
-                    strata_entry: None,
-                    spawn: WorkerSpawnConfig {
-                        agent_name: "broken".to_owned(),
-                        scope: Vec::new(),
-                        argv: vec!["/nonexistent/egregore-missing-worker".to_owned()],
-                        ..spawn_ok.clone()
-                    },
-                    envelope: "hello".to_owned(),
-                    harness_name: "claude".to_owned(),
-                    model_name: "sonnet".to_owned(),
-                    fallback: fallback.clone(),
-                    now_secs: 110,
-                })
-                .await;
+            let bad_strata = StrataModel {
+                model: "local-fail".to_owned(),
+                serve: vec!["/nonexistent/egregore-missing-strata".to_owned()],
+                base_url: "http://127.0.0.1:1".to_owned(),
+                ready_timeout_secs: 1,
+                min_free_ram_gib: 0,
+                stop: None,
+                idle_stop_minutes: 0,
+            };
+            let strata_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
+                pool: Arc::clone(&pool),
+                strata_server: strata_server.clone(),
+                strata_entry: Some(bad_strata),
+                spawn: spawn_ok.clone(),
+                envelope: "hello".to_owned(),
+                harness_name: "pi".to_owned(),
+                model_name: "local-fail".to_owned(),
+                fallback: fallback.clone(),
+                now_secs: 120,
+            })
+            .await;
 
-                let bad_strata = StrataModel {
-                    model: "local-fail".to_owned(),
-                    serve: vec!["/nonexistent/egregore-missing-strata".to_owned()],
-                    base_url: "http://127.0.0.1:1".to_owned(),
-                    ready_timeout_secs: 1,
-                    min_free_ram_gib: 0,
-                    stop: None,
-                    idle_stop_minutes: 0,
-                };
-                let strata_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                    pool: Arc::clone(&pool),
-                    strata_server: strata_server.clone(),
-                    strata_entry: Some(bad_strata),
-                    spawn: spawn_ok.clone(),
-                    envelope: "hello".to_owned(),
-                    harness_name: "pi".to_owned(),
-                    model_name: "local-fail".to_owned(),
-                    fallback: fallback.clone(),
-                    now_secs: 120,
-                })
-                .await;
-
-                drop(pool.lock().await.prepare_attach("herald", Some(1)).await.expect("attach"));
-                let attached_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
-                    pool: Arc::clone(&pool),
-                    strata_server: strata_server.clone(),
-                    strata_entry: None,
-                    spawn: spawn_ok.clone(),
-                    envelope: "hello".to_owned(),
-                    harness_name: "claude".to_owned(),
-                    model_name: "sonnet".to_owned(),
-                    fallback: fallback.clone(),
-                    now_secs: 130,
-                })
-                .await;
-                pool.lock().await.shutdown_all().await;
-                (ok_delivery, refused_delivery, spawn_err_delivery, strata_err_delivery, attached_err_delivery)
-            });
+            drop(pool.lock().await.prepare_attach("herald", Some(1)).await.expect("attach"));
+            let attached_err_delivery = super::execute_background_turn(super::BackgroundTurnTask {
+                pool: Arc::clone(&pool),
+                strata_server: strata_server.clone(),
+                strata_entry: None,
+                spawn: spawn_ok.clone(),
+                envelope: "hello".to_owned(),
+                harness_name: "claude".to_owned(),
+                model_name: "sonnet".to_owned(),
+                fallback: fallback.clone(),
+                now_secs: 130,
+            })
+            .await;
+            pool.lock().await.shutdown_all().await;
+            (ok_delivery, spawn_err_delivery, strata_err_delivery, attached_err_delivery)
+        });
 
         // Execute: drain_in_flight settles an active turn and shutdown stops the pool runtime cleanly.
         let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
@@ -1648,7 +1622,7 @@ done
                 &swarm_store,
                 &specs[0],
                 (SlotAvailability::Open, CooldownState::Ready),
-                Some("claude"),
+                None,
                 Some(&manual),
                 1_100,
             )
@@ -1745,7 +1719,6 @@ done
         assert_eq!(ok_delivery.outcome, TurnOutcome::Success);
         assert_eq!(ok_delivery.harness.as_deref(), Some("claude"));
         assert_eq!(ok_delivery.model.as_deref(), Some("sonnet"));
-        assert_eq!(refused_delivery.outcome, TurnOutcome::Refused, "a config error stops the turn before its prompt");
         assert_eq!(spawn_err_delivery.outcome, TurnOutcome::Error);
         assert!(spawn_err_delivery.error_text.is_some());
         assert_eq!(strata_err_delivery.outcome, TurnOutcome::Error);

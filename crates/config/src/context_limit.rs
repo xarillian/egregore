@@ -26,9 +26,15 @@ pub fn accepted_limits(harness: &str, model: &str) -> RangeInclusive<u64> {
     if harness != "claude" {
         return LEAST..=MOST;
     }
-    let model = model.strip_suffix("[1m]").unwrap_or(model);
+    let model = without_window_tag(model);
     let window = CLAUDE_WINDOWS.iter().find(|(prefix, _)| model.starts_with(prefix)).map_or(MOST, |&(_, most)| most);
     CLAUDE_LEAST..=window
+}
+
+/// Returns a Claude model name without the `[1m]` that selects its long context window.
+#[must_use]
+pub fn without_window_tag(model: &str) -> &str {
+    model.strip_suffix("[1m]").unwrap_or(model)
 }
 
 /// Refuses a written limit above `window`, the context window that pi reports for `model`, or under the least that pi
@@ -92,10 +98,6 @@ fn require_harness_limit(harness: &HarnessPoolEntry) -> Result<()> {
 
 /// Returns the harness, model, and limit of every launch of `role`.
 fn launches(config: &DaemonConfig, role: &Role) -> Vec<(String, String, ContextLimit)> {
-    let pool = config.role_pool(role);
-    if !pool.is_empty() {
-        return pool.into_iter().map(|entry| (entry.harness, entry.model, entry.context_limit)).collect();
-    }
     match role {
         Role::Aeon => config
             .aeon_chain()
@@ -107,12 +109,14 @@ fn launches(config: &DaemonConfig, role: &Role) -> Vec<(String, String, ContextL
             .into_iter()
             .map(|candidate| (candidate.harness, candidate.model, candidate.context_limit))
             .collect(),
-        Role::Spec | Role::Implementation => Vec::new(),
+        Role::Spec | Role::Implementation => {
+            config.role_pool(role).into_iter().map(|entry| (entry.harness, entry.model, entry.context_limit)).collect()
+        }
     }
 }
 
 /// Returns `model on harness`, or the harness alone when the model is blank.
-fn launch_label(harness: &str, model: &str) -> String {
+pub(crate) fn launch_label(harness: &str, model: &str) -> String {
     if model.trim().is_empty() { harness.to_owned() } else { format!("{model} on {harness}") }
 }
 
