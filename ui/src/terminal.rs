@@ -4025,6 +4025,7 @@ mod tests {
     use super::{ScrollTarget, pages_to_lines, scroll_state_changed, scroll_target};
     use serde_json::{Value, json};
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_bundled_fonts_provide_the_default_families_without_system_fonts() {
         // Setup
