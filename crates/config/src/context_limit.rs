@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use egregore_contracts::ContextLimit;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::machine::{DaemonConfig, HarnessPoolEntry};
 use crate::persistent::ArchonConfig;
 use crate::roles::{Role, RoleSlotEntry, all_known_roles};
@@ -64,7 +64,7 @@ pub(crate) fn written_limit(
 pub(crate) fn validate_context_limits(config: &DaemonConfig) -> Result<()> {
     // Check a harness's limit even when no launch inherits it.
     for harness in &config.harnesses {
-        written_limit(None, None, Some(harness)).require_within(&harness.name, accepted_limits(&harness.name, ""))?;
+        require_harness_limit(harness)?;
     }
     for role in all_known_roles(config) {
         for (harness, model, limit) in launches(config, &role) {
@@ -72,6 +72,22 @@ pub(crate) fn validate_context_limits(config: &DaemonConfig) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Refuses a `[harnesses.<name>]` limit that the harness accepts on no model. A `[[role_slots]]` override does not make
+/// such a config load.
+fn require_harness_limit(harness: &HarnessPoolEntry) -> Result<()> {
+    let accepted = accepted_limits(&harness.name, "");
+    match harness.context_limit {
+        Some(tokens) if !accepted.contains(&tokens) => Err(Error::Config(format!(
+            "harnesses.{name}.context_limit is {tokens}, but {name} accepts {} to {} context tokens. Change it to a \
+             value in that range",
+            accepted.start(),
+            accepted.end(),
+            name = harness.name
+        ))),
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// Returns the harness, model, and limit of every launch of `role`.

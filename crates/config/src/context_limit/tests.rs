@@ -87,28 +87,32 @@ fn the_aeons_default_chain_takes_each_harness_tables_limit() {
 
 #[test]
 fn a_limit_outside_what_the_harness_or_model_accepts_is_refused_with_its_key_and_range() {
-    // Setup
+    // Setup: the harness, its default model, the limit, the accepted range, and the fix the refusal offers.
+    const KEY_ONLY: &str = "Change it to a value in that range";
+    const OR_ENTRY: &str = "or set context_limit in that range on the [[role_slots]] entry";
+    let haiku = "default_model = \"claude-haiku-4-5-20251001\"";
+    let opus = "default_model = \"claude-opus-4-5[1m]\"";
     let cases = [
-        ("claude", "", 99_999, "100000 to 1000000"),
-        ("claude", "", 1_000_001, "100000 to 1000000"),
-        ("pi", "", 49_999, "50000 to 1000000"),
-        ("pi", "", 1_000_001, "50000 to 1000000"),
-        ("antigravity", "", 49_999, "50000 to 1000000"),
-        ("antigravity", "", 1_000_001, "50000 to 1000000"),
-        ("claude", "default_model = \"claude-haiku-4-5-20251001\"", 300_000, "100000 to 200000"),
-        ("claude", "default_model = \"claude-opus-4-5[1m]\"", 200_001, "100000 to 200000"),
+        ("claude", "", 99_999, "100000 to 1000000", KEY_ONLY),
+        ("claude", "", 1_000_001, "100000 to 1000000", KEY_ONLY),
+        ("pi", "", 49_999, "50000 to 1000000", KEY_ONLY),
+        ("pi", "", 1_000_001, "50000 to 1000000", KEY_ONLY),
+        ("antigravity", "", 49_999, "50000 to 1000000", KEY_ONLY),
+        ("antigravity", "", 1_000_001, "50000 to 1000000", KEY_ONLY),
+        ("claude", haiku, 300_000, "100000 to 200000", OR_ENTRY),
+        ("claude", opus, 200_001, "100000 to 200000", OR_ENTRY),
     ];
 
     // Execute
-    let refusals = cases.map(|(name, model, limit, range)| {
+    let refusals = cases.map(|(name, model, limit, range, fix)| {
         let text = harness(name, &format!("{model}\ncontext_limit = {limit}"));
-        (refusal(&text), format!("harnesses.{name}.context_limit is {limit}"), range)
+        (refusal(&text), format!("harnesses.{name}.context_limit is {limit}"), range, fix)
     });
 
     // Assert
-    for (refusal, key, range) in refusals {
+    for (refusal, key, range, fix) in refusals {
         assert!(refusal.contains(&key) && refusal.contains(range), "{refusal}");
-        assert!(refusal.contains("[[role_slots]] entry"), "{refusal}");
+        assert!(refusal.contains(fix), "{refusal}");
     }
 }
 
