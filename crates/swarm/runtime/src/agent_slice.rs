@@ -3,6 +3,9 @@
 //! build before the agent.
 
 use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,7 +64,7 @@ impl Shares {
     fn lifted(self) -> impl Iterator<Item = &'static str> {
         let memory: &[&str] = match self.memory {
             Some(_) => &[],
-            None => &["MemoryMax=infinity", "MemoryHigh=infinity"],
+            None => &["MemoryMax=infinity", "MemoryHigh=infinity", "MemorySwapMax=infinity"],
         };
         memory.iter().copied().chain(self.cpu.is_none().then_some("CPUQuota="))
     }
@@ -237,17 +240,37 @@ fn output_of(command: &mut Command) -> Result<String> {
     Err(Error::Config(format!("`{program}` failed with {}: {}", output.status, said.trim())))
 }
 
+/// Returns whether this process runs in `slice`.
+#[must_use]
+pub fn runs_inside(slice: &str) -> bool {
+    fs::read_to_string("/proc/self/cgroup").is_ok_and(|cgroups| cgroups.contains(&format!("/{slice}/")))
+}
+
 /// Writes the file that [`BASH_ENV`] names in an agent's environment and returns its path. Bash reads it before each
 /// command the agent runs, which raises the command's `oom_score_adj`. The file sits below `state_dir`'s
 /// `environments`, which every sandbox mounts, and it reads the file that `BASH_ENV` named in this process, if any.
+/// Processes that inherited different values write different files, so none rewrites what another's agents read.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Io`] if the file cannot be written.
 pub fn install_bash_env(state_dir: &Path) -> Result<PathBuf> {
-    let path = state_dir.join("environments/bash_env.sh");
-    let inherited = env::var_os(BASH_ENV).filter(|named| !named.is_empty() && Path::new(named) != path);
-    let inherited = inherited.map(|named| named.to_string_lossy().into_owned());
+    write_bash_env(state_dir, env::var_os(BASH_ENV).filter(|named| !named.is_empty()).as_deref())
+}
+
+fn write_bash_env(state_dir: &Path, inherited: Option<&OsStr>) -> Result<PathBuf> {
+    // A process that inherited a script of its own, such as a daemon restarted from an agent's terminal, gets a new
+    // name, so no script reads itself.
+    let name = inherited.map_or_else(
+        || "bash_env.sh".to_owned(),
+        |named| {
+            let mut hasher = DefaultHasher::new();
+            named.hash(&mut hasher);
+            format!("bash_env.{:016x}.sh", hasher.finish())
+        },
+    );
+    let path = state_dir.join("environments").join(name);
+    let inherited = inherited.map(OsStr::to_string_lossy);
     write_if_changed(&path, &bash_env_script(inherited.as_deref()), None)?;
     Ok(path)
 }
@@ -279,7 +302,7 @@ mod tests {
 
     use egregore_config::share::{CpuShare, MemoryShare};
 
-    use super::{BASH_ENV, bash_env_script, cpu_quota, memory_properties};
+    use super::{BASH_ENV, Shares, bash_env_script, cpu_quota, memory_properties, write_bash_env};
 
     /// Returns the number in a `Name=12.34%` property.
     fn percent(property: &str) -> f64 {
@@ -306,6 +329,37 @@ mod tests {
         // Assert
         assert_eq!(String::from_utf8_lossy(&ran.stdout), "kept 0\n");
         fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_running_scope_loses_every_memory_limit_that_a_removed_share_had_set() {
+        // Setup
+        let name = |property: &str| property.split('=').next().unwrap_or(property).to_owned();
+        let set = memory_properties(MemoryShare::default()).map(|property| name(&property));
+
+        // Execute
+        let lifted: Vec<String> = Shares::default().lifted().map(name).collect();
+
+        // Assert
+        assert!(set.iter().all(|limit| lifted.contains(limit)), "set {set:?}, lifted {lifted:?}");
+    }
+
+    #[test]
+    fn a_process_with_another_bash_env_leaves_the_script_of_the_first_as_it_was() {
+        // Setup
+        let state = std::env::temp_dir().join(format!("egregore-two-envs-{}", std::process::id()));
+        let operators = state.join("operators.sh");
+        let daemons = write_bash_env(&state, Some(operators.as_os_str())).expect("daemon's script");
+        let written = fs::read_to_string(&daemons).expect("script");
+
+        // Execute
+        let attached = write_bash_env(&state, None).expect("attach's script");
+        let restarted = write_bash_env(&state, Some(daemons.as_os_str())).expect("script of a nested daemon");
+
+        // Assert
+        assert!(attached != daemons && restarted != daemons && restarted != attached);
+        assert_eq!(fs::read_to_string(&daemons).expect("script"), written);
+        fs::remove_dir_all(state).expect("cleanup");
     }
 
     proptest! {

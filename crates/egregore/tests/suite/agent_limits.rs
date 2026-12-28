@@ -3,6 +3,7 @@
 
 use crate::isolated;
 use crate::support::{user_session_stand_ins, write_stand_in};
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, runs_inside};
 
 use std::fs;
 use std::io;
@@ -129,7 +130,12 @@ fn without_a_user_session_agents_start_without_limits_and_the_daemon_and_diagnos
     assert!(logged[0].contains(&reason) && logged[0].contains(NO_BUS), "{logged:?}");
     let diagnosed = text(&diagnose.stdout);
     let failed = diagnosed.lines().find(|line| line.contains("agent-limits")).unwrap_or_default();
-    assert!(failed.contains("FAIL") && failed.contains(&reason) && failed.contains(NO_BUS), "{diagnosed}");
-    assert!(!diagnose.status.success());
+    // Diagnose does not fail from inside the slice, where these tests run when an agent runs them.
+    if runs_inside(AGENTS_SLICE) {
+        assert!(failed.contains("SKIP"), "{diagnosed}");
+    } else {
+        assert!(failed.contains("FAIL") && failed.contains(&reason) && failed.contains(NO_BUS), "{diagnosed}");
+        assert!(!diagnose.status.success());
+    }
     Ok(())
 }

@@ -39,13 +39,13 @@ Both keys are at the top level of the [[Machine config]]. An `[archons.<name>]` 
 
 - **At 90% of `MemoryMax`** (`MemoryHigh`), the kernel slows down the processes that allocate, so builds slow down before anything is stopped. Agents that allocate in the same slice slow down too.
 - **At `MemoryMax`**, the kernel stops the process in the slice with the highest score. The slice and its scopes get no swap (`MemorySwapMax=0`), and `OOMPolicy=continue` keeps the rest of the scope running.
-- **Which process stops:** an agent and `bwrap` run at an `oom_score_adj` of 200. The daemon sets `BASH_ENV` to a file below `$XDG_STATE_HOME/egregore/environments` that raises each command an agent's Bash runs to 500, so the kernel stops a build before its agent. The file also reads the file that `BASH_ENV` named for the daemon.
+- **Which process stops:** an agent and `bwrap` run at an `oom_score_adj` of 200. The daemon sets `BASH_ENV` to a file below `$XDG_STATE_HOME/egregore/environments` that raises each command an agent's Bash runs to 500, so the kernel stops a build before its agent. The file also reads the file that `BASH_ENV` named for the daemon. Only Bash reads `BASH_ENV`. A command that a harness runs in another shell, such as zsh, keeps the agent's score, so the kernel may stop the agent instead.
 - **A changed share** applies to running agents on the next config reload, without a restart.
 - **Where `/tmp` is held in memory**, such as a servitor's sandbox, its files count against the limit.
 
 An archon attached with `egregore archon attach` starts in the slice under the same limits.
 
-The limits need a systemd user session and systemd 254 or later. The daemon checks at startup by starting a trial scope. Without one, agents start without limits, the daemon logs one warning that says why, and `egregore diagnose` fails its `agent-limits` check with the same reason. macOS has no limit, and `diagnose` warns that agents have none. An agent that started before the daemon had limits stays outside the slice until it restarts.
+The limits need a systemd user session and systemd 254 or later. The daemon checks at startup by starting a trial scope. Without one, agents start without limits, the daemon logs one warning that says why, and `egregore diagnose` fails its `agent-limits` check with the same reason. Run from inside the slice, where a sandbox hides the session bus, `diagnose` skips the check instead. macOS has no limit, and `diagnose` warns that agents have none. An agent that started before the daemon had limits stays outside the slice until it restarts.
 
 ## See also
 
