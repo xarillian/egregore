@@ -370,13 +370,6 @@ impl PersistentRunner {
         delivery: &WakeTurnDelivery,
         now_secs: u64,
     ) -> Result<RouteOutcome> {
-        if delivery.outcome == TurnOutcome::RateLimited
-            && let Some(harness) = &delivery.harness
-        {
-            // An archon turn reaches the daemon log as plain text, which stores nothing, so record its limit here.
-            let limit = UsageLimitObservation { harness: harness.clone(), resets_at: delivery.rate_limit_resets_at };
-            services.ledger.record_usage_limit(&limit, now_secs)?;
-        }
         reconcile_board_replies(
             services.store,
             services.divining,
@@ -385,14 +378,23 @@ impl PersistentRunner {
             turn.prepared.fired_at,
             now_secs,
         )?;
-        self.router.settle_prepared(
+        let outcome = self.router.settle_prepared(
             services.store,
             &turn.spec,
             &turn.prepared,
             delivery,
             services.runtime_state,
             SettleTiming { now_secs, default_cooldown_end: services.config.default_cooldown_end(now_secs) },
-        )
+        )?;
+        if delivery.outcome == TurnOutcome::RateLimited
+            && let Some(harness) = &delivery.harness
+        {
+            // An archon turn reaches the daemon log as plain text, which stores nothing, so record its limit here, once
+            // the batch is settled and a failed write strands no items.
+            let limit = UsageLimitObservation { harness: harness.clone(), resets_at: delivery.rate_limit_resets_at };
+            services.ledger.record_usage_limit(&limit, now_secs)?;
+        }
+        Ok(outcome)
     }
 
     fn evaluate_and_spawn(&mut self, eval: EvalContext<'_>) -> Result<Option<RouteOutcome>> {
