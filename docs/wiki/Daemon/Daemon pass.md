@@ -38,7 +38,7 @@ It runs no reconciler and no effect, sends no agent a message, wakes no archon, 
 
 - The `waits` table stays as the last pass wrote it.
 - No fault is cleared, and failed triage runs are not logged.
-- Comment hand-overs and returns of issues whose pull requests closed unmerged happen after a resume. The observation holds both mirror cursors, so the pass reads every comment and close since the last one.
+- Comment hand-overs and returns of issues whose pull requests closed unmerged happen after a resume. An observation does not advance the comment or closed pull request cursor, so that pass still reads from where the last pass stopped. As at any start, a daemon that has run no pass yet hands over no earlier comment.
 
 A question, reply, or verdict on the board starts neither a pass nor an early observation. Resuming starts a full pass at once.
 
