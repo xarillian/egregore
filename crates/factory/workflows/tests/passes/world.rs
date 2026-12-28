@@ -38,6 +38,33 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Returns a failed CI run.
+pub(crate) fn red() -> HeadCi {
+    HeadCi::Failed(CiFailure {
+        workflow_name: "CI".to_owned(),
+        run_url: "https://ci.example/runs/7".to_owned(),
+        run_id: Some(7),
+        failed_at_epoch_secs: 900,
+        has_newer_run: false,
+    })
+}
+
+/// Returns the question about #42 that `agent` asked the aeon at `asked_at`.
+pub(crate) fn question(agent: &str, asked_at: u64) -> OpenRequest {
+    OpenRequest {
+        id: "q-1".to_owned(),
+        agent: agent.to_owned(),
+        asked_at,
+        kind: RequestKind::Question(AskedQuestion {
+            repo: "acme/app".to_owned(),
+            issue: "#42".to_owned(),
+            question: "Which store holds it?".to_owned(),
+            why: "Both fit.".to_owned(),
+            with: AnswerFrom::Aeon,
+        }),
+    }
+}
+
 /// The project `acme/app` under test, and an `acme/other` nothing happens in.
 pub(crate) struct Factory {
     pub(crate) config: DaemonConfig,
@@ -50,6 +77,8 @@ pub(crate) struct Factory {
     pub(crate) specs: MemorySpecStore,
     pub(crate) log: Lines,
     mirrors: InMemoryMirrorStore,
+    /// The writes asked of either project's tracker and forge.
+    writes: Journal,
 }
 
 impl Factory {
@@ -62,10 +91,12 @@ impl Factory {
             herdr.seed_aeon();
         }
         let worktrees = Worktrees { journal: Arc::clone(&herdr.journal), ..Worktrees::default() };
+        let writes = Journal::default();
         Ok(Self {
             config,
-            app: Project::new("acme/app", manifest)?,
-            other: Project::new("acme/other", "")?,
+            app: Project::new("acme/app", manifest, &writes)?,
+            other: Project::new("acme/other", "", &writes)?,
+            writes,
             herdr,
             worktrees,
             runtime: Runtime::default(),
@@ -121,6 +152,11 @@ impl Factory {
         Ok(self.ledger.waits(&project.repo)?.into_iter().map(|wait| wait.work).collect())
     }
 
+    /// Returns the writes asked of the trackers and forges, oldest first.
+    pub(crate) fn writes(&self) -> Vec<String> {
+        lock(&self.writes).clone()
+    }
+
     pub(crate) fn other(&self) -> &Project {
         &self.other
     }
@@ -135,12 +171,13 @@ pub(crate) struct Project {
 }
 
 impl Project {
-    fn new(repo: &str, manifest: &str) -> Result<Self> {
+    fn new(repo: &str, manifest: &str, writes: &Journal) -> Result<Self> {
         let repo = RepoId::parse(repo)?;
         Ok(Self {
             config: ProjectConfig::parse(&format!("{TRACKER}{manifest}"))?,
-            tracker: Tracker::default(),
+            tracker: Tracker { writes: Arc::clone(writes), ..Tracker::default() },
             forge: Forge {
+                writes: Arc::clone(writes),
                 repo: repo.clone(),
                 open: Mutex::default(),
                 closed: Mutex::default(),
@@ -208,23 +245,45 @@ impl Project {
 
     /// Merges every open pull request.
     pub(crate) fn merge_all(&self, at: u64) {
+        self.close_all(at, Ending::Merged);
+    }
+
+    /// Closes every open pull request without merging it.
+    pub(crate) fn abandon_all(&self, at: u64) {
+        self.close_all(at, Ending::Unmerged);
+    }
+
+    fn close_all(&self, at: u64, ending: Ending) {
         let open = std::mem::take(&mut *lock(&self.forge.open));
-        let merged = open.into_iter().map(|pr| ClosedPullRequest {
+        let closed = open.into_iter().map(|pr| ClosedPullRequest {
             number: pr.number,
             head_ref: pr.head_ref,
             base_ref: pr.base_ref,
             labels: pr.labels,
-            merged: true,
+            merged: ending == Ending::Merged,
             closed_at_epoch_secs: at,
             body: pr.body,
         });
-        lock(&self.forge.closed).extend(merged);
+        lock(&self.forge.closed).extend(closed);
     }
+}
+
+/// How a pull request stops being open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Merged,
+    Unmerged,
+}
+
+/// Records that `call` was asked to change something.
+fn wrote(writes: &Journal, call: &str) {
+    lock(writes).push(call.to_owned());
 }
 
 #[derive(Default)]
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
+    writes: Journal,
 }
 
 impl Tracker {
@@ -262,36 +321,46 @@ impl IssueTracker for Tracker {
         Ok(Vec::new())
     }
     fn release_issue(&self, _: &IssueId, _: &[String]) -> Result<()> {
+        wrote(&self.writes, "release_issue");
         unused()
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        wrote(&self.writes, "claim_issue");
         self.set_stage(id, Stage::InProgress)
     }
     fn mark_ready(&self, _: &IssueId, _: Option<&str>) -> Result<()> {
+        wrote(&self.writes, "mark_ready");
         unused()
     }
     fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
+        wrote(&self.writes, "drop_claim");
         unused()
     }
     fn mark_not_ready(&self, _: &IssueId, _: SentBackBy, _: &[String], _: TriageOnFail) -> Result<()> {
+        wrote(&self.writes, "mark_not_ready");
         unused()
     }
     fn comment_on_issue(&self, _: &IssueId, _: &str) -> Result<()> {
+        wrote(&self.writes, "comment_on_issue");
         unused()
     }
     fn close_as_solved(&self, _: &IssueId, _: &str) -> Result<()> {
+        wrote(&self.writes, "close_as_solved");
         unused()
     }
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        wrote(&self.writes, "set_stage");
         for issue in lock(&self.issues).iter_mut().filter(|issue| issue.issue_id == *id) {
             issue.stage = stage;
         }
         Ok(IssueTransition::State { to: format!("{stage:?}") })
     }
     fn revert_stage(&self, _: &IssueId, _: Stage, _: &str) -> Result<IssueTransition> {
+        wrote(&self.writes, "revert_stage");
         unused()
     }
     fn create_issue(&self, _: &IssueDraft) -> Result<IssueId> {
+        wrote(&self.writes, "create_issue");
         unused()
     }
     fn list_blocking_relations(&self, _: FinishedIssues) -> Result<Vec<RelatedIssue>> {
@@ -312,6 +381,7 @@ impl IssueTracker for Tracker {
 
 pub(crate) struct Forge {
     repo: RepoId,
+    writes: Journal,
     open: Mutex<Vec<OpenPullRequest>>,
     closed: Mutex<Vec<ClosedPullRequest>>,
     /// The error every listing of pull requests answers with, while set.
@@ -337,6 +407,7 @@ impl CodeForge for Forge {
         Ok(AuthenticatedActor { login: "egregore-operator".to_owned(), is_bot: false })
     }
     fn comment_on_pull_request(&self, _: u64, _: &str) -> Result<()> {
+        wrote(&self.writes, "comment_on_pull_request");
         unused()
     }
     fn get_pull_request(&self, _: u64) -> Result<PullRequest> {
@@ -346,6 +417,7 @@ impl CodeForge for Forge {
         unused()
     }
     fn dispatch_review_triage(&self, _: u64, _: &str, _: &str) -> Result<()> {
+        wrote(&self.writes, "dispatch_review_triage");
         unused()
     }
     fn list_pr_reviews(&self, _: u64) -> Result<Vec<PrReview>> {
@@ -379,12 +451,15 @@ impl CodeForge for Forge {
         Ok(true)
     }
     fn merge_pull_request(&self, _: u64, _: &str, _: MergeMethod) -> Result<HeadGuarded> {
+        wrote(&self.writes, "merge_pull_request");
         unused()
     }
     fn update_pull_request_branch(&self, _: u64, _: &str) -> Result<HeadGuarded> {
+        wrote(&self.writes, "update_pull_request_branch");
         unused()
     }
     fn change_pull_request_base(&self, _: u64, _: &str) -> Result<()> {
+        wrote(&self.writes, "change_pull_request_base");
         unused()
     }
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
@@ -403,33 +478,40 @@ impl CodeForge for Forge {
         Ok(None)
     }
     fn create_pull_request(&self, _: &PullRequestDraft) -> Result<CreatedPullRequest> {
+        wrote(&self.writes, "create_pull_request");
         unused()
     }
     fn create_commit_status(&self, _: &CommitStatusRequest) -> Result<()> {
+        wrote(&self.writes, "create_commit_status");
         unused()
     }
     fn branch_rulesets(&self, _: &str) -> Result<Vec<BranchRuleset>> {
         unused()
     }
     fn add_merge_rule(&self, _: u64, _: &RequiredCheck) -> Result<()> {
+        wrote(&self.writes, "add_merge_rule");
         unused()
     }
     fn create_merge_rule(&self, _: &str, _: &str, _: &RequiredCheck) -> Result<String> {
+        wrote(&self.writes, "create_merge_rule");
         unused()
     }
     fn environment_secret_names(&self, _: &str) -> Result<Option<Vec<String>>> {
         unused()
     }
     fn disable_auto_merge(&self, _: &str) -> Result<()> {
+        wrote(&self.writes, "disable_auto_merge");
         unused()
     }
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         unused()
     }
     fn create_label(&self, _: LabelSpec) -> Result<()> {
+        wrote(&self.writes, "create_label");
         unused()
     }
     fn update_label(&self, _: LabelSpec) -> Result<()> {
+        wrote(&self.writes, "update_label");
         unused()
     }
 }
@@ -539,6 +621,7 @@ impl HarnessLauncher for Herdr {
         Ok(self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect()))
     }
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
+        lock(&self.journal).push("launch aeon".to_owned());
         Ok(self.open(&spec.name, &spec.cwd, &spec.prompt, BTreeMap::new()))
     }
     fn send(&self, address: &str, text: &str) -> Result<()> {

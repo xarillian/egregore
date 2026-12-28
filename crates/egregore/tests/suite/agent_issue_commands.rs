@@ -299,7 +299,7 @@ fn a_worktree_on_a_branch_of_other_work_resolves_nothing() -> TestResult {
         let said = text(&output);
         assert!(!output.status.success() && said.contains(&format!("on `{branch}`, which belongs to")), "{said}");
     }
-    assert_eq!(factory.gitlab.requests(), []);
+    assert_eq!(factory.writes(), []);
     Ok(())
 }
 
@@ -330,7 +330,7 @@ fn another_issue_and_a_chosen_ledger_are_refused_and_change_nothing() -> TestRes
         }
     }
     assert!(!factory.root.join("wt/own.db").exists());
-    assert_eq!(factory.gitlab.requests(), [], "the tracker heard nothing");
+    assert_eq!(factory.writes(), [], "the tracker was told nothing");
     assert!(factory.latest_spec("#7")?.is_none() && factory.latest_spec("#8")?.is_none());
     assert!(factory.resolution()?.is_none());
     Ok(())
