@@ -31,6 +31,7 @@ use egregore_harness_core::environment::{
 
 pub use baseline::{MENDING_NUDGE, herdr_instructions};
 use egregore_hooks::EgregoreHooks;
+pub(crate) use egregore_hooks::running_binary;
 
 /// The words a harness launch gains from its environment.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

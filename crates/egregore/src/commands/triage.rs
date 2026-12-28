@@ -13,13 +13,16 @@ use egregore_factory_rules::config::{ProjectConfig, ReviewConfig};
 use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::decision::DecisionChoice;
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{ClassifierBackend, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
-use egregore_factory_rules::triage::summary::SIZE_LIMIT_OFF;
+use egregore_factory_rules::triage::summary::{
+    ALLOWED_BY_MARKER, ALLOWED_BY_SETTING, SIZE_LIMIT_OFF, attribution_note,
+};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_logged_issue_triage};
 use egregore_factory_workflows::triage::review::{
-    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDeps,
-    WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
+    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDecision,
+    WorkingTreeDeps, WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
 };
 use egregore_swarm_runtime::daemon_log::{self, StructuredLogWriter};
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner, current_branch};
@@ -188,9 +191,12 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
     let ports = ReviewPorts::connect(args, &config, &choice)?;
     match decide_review(&ports.deps(None), &ports.input(args, &config), &config)? {
         ReviewDecision::Stale { head_sha } => skip_stale(&head_sha),
-        ReviewDecision::Decided { verdict, .. } => {
-            print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict, &config.review)
-        }
+        ReviewDecision::Decided { verdict, allowed_attribution, .. } => print_verdict(
+            "Dry run: nothing was published to the pull request or the ledger.",
+            &verdict,
+            &config.review,
+            &attribution_note(ALLOWED_BY_MARKER, &allowed_attribution),
+        ),
         ReviewDecision::Unclassified { failure, .. } => Err(failure),
     }
 }
@@ -223,13 +229,15 @@ fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &Deci
         issue,
         head_ref: &head_ref,
         description: &description,
+        attribution: ModelAttribution::from_env(),
     };
-    let verdict = review_working_tree(&deps, config, &review)?;
+    let WorkingTreeDecision { verdict, allowed_attribution } = review_working_tree(&deps, config, &review)?;
     print_verdict(
         "Dry run on the working tree: maintainer sign-off, CI, and the external-contributor label need a pull request, \
          so they were skipped, and the classifiers saw no pull request title.",
         &verdict,
         &config.review,
+        &attribution_note(ALLOWED_BY_SETTING, &allowed_attribution),
     )
 }
 
@@ -239,9 +247,14 @@ fn load_project(args: &ReviewArgs) -> Result<(ProjectConfig, DecisionChoice)> {
     Ok((config, choice))
 }
 
-fn print_verdict(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Result<ExitCode> {
+fn print_verdict(
+    preamble: &str,
+    verdict: &ReviewVerdict,
+    review: &ReviewConfig,
+    attribution_note: &[String],
+) -> Result<ExitCode> {
     let mut out = io::stdout().lock();
-    for line in report_lines(preamble, verdict, review) {
+    for line in report_lines(preamble, verdict, review, attribution_note) {
         writeln!(out, "{line}")?;
     }
     Ok(match verdict.conclusion() {
@@ -250,9 +263,14 @@ fn print_verdict(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig)
     })
 }
 
-fn report_lines(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Vec<String> {
+fn report_lines(
+    preamble: &str,
+    verdict: &ReviewVerdict,
+    review: &ReviewConfig,
+    attribution_note: &[String],
+) -> Vec<String> {
     let size_note = review.max_diff_lines.is_none().then(|| SIZE_LIMIT_OFF.to_owned());
-    iter::once(preamble.to_owned()).chain(size_note).chain(verdict.lines()).collect()
+    iter::once(preamble.to_owned()).chain(size_note).chain(attribution_note.to_vec()).chain(verdict.lines()).collect()
 }
 
 struct ReviewPorts {
@@ -328,12 +346,24 @@ mod tests {
         let off = ReviewConfig { max_diff_lines: None, ..ReviewConfig::default() };
 
         // Execute
-        let without_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &off);
-        let with_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default());
+        let without_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &off, &[]);
+        let with_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default(), &[]);
 
         // Assert
         assert_eq!(without_limit[..2], ["Dry run.", SIZE_LIMIT_OFF]);
         assert!(!with_limit.iter().any(|line| line == SIZE_LIMIT_OFF), "{with_limit:?}");
+    }
+
+    #[test]
+    fn dry_run_report_names_allowed_model_attribution_above_the_verdict() {
+        // Setup
+        let note = ["Allowed:".to_owned(), "- commit 1111111: Co-Authored-By: Claude".to_owned()];
+
+        // Execute
+        let report = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default(), &note);
+
+        // Assert
+        assert_eq!(report[..3], ["Dry run.", "Allowed:", "- commit 1111111: Co-Authored-By: Claude"]);
     }
 
     #[test]
