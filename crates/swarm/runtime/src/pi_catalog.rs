@@ -1,13 +1,18 @@
 //! Reads the context window that pi reports for a model, which a written `context_limit` must not exceed.
 
-use std::io::{self, Write as _};
-use std::process::{Command, Stdio};
+use std::io::{self, BufRead as _, BufReader, Read, Write as _};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use egregore_config::context_limit::require_pi_window;
 use egregore_contracts::ContextLimit;
 use egregore_contracts::error::{Error, Result};
 use serde_json::Value;
 
+/// Longest that pi may take to list its models, since the launch waits for the list.
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The suffixes that pi reads as a thinking level after a model's name.
 const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -18,19 +23,24 @@ const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] if the limit is outside what the model accepts, or `pi_bin` cannot list its models.
+/// Returns [`Error::Config`] if the limit is outside what the model accepts, or `pi_bin` cannot list its models within
+/// 30 seconds.
 pub fn require_model_window(pi_bin: &str, limit: &ContextLimit, model: &str) -> Result<()> {
+    require_model_window_within(pi_bin, limit, model, LIST_TIMEOUT)
+}
+
+fn require_model_window_within(pi_bin: &str, limit: &ContextLimit, model: &str, timeout: Duration) -> Result<()> {
     if *limit == ContextLimit::Default || model.trim().is_empty() {
         return Ok(());
     }
-    match listed_window(&available_models(pi_bin)?, model.trim()) {
+    match listed_window(&available_models(pi_bin, timeout)?, model.trim()) {
         Some(window) => require_pi_window(limit, model, window),
         None => Ok(()),
     }
 }
 
 /// Returns the models that pi's RPC mode lists. `pi --list-models` rounds their windows, such as 262,144 to `262.1K`.
-fn available_models(pi_bin: &str) -> Result<Vec<Value>> {
+fn available_models(pi_bin: &str, timeout: Duration) -> Result<Vec<Value>> {
     let cannot_run = |err: io::Error| Error::Config(format!("cannot run `{pi_bin}` to list its models: {err}"));
     let mut child = Command::new(pi_bin)
         .args(["--mode", "rpc", "--no-session", "--offline"])
@@ -39,43 +49,90 @@ fn available_models(pi_bin: &str) -> Result<Vec<Value>> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(cannot_run)?;
-    if let Some(mut stdin) = child.stdin.take() {
-        match stdin.write_all(b"{\"id\":\"models\",\"type\":\"get_available_models\"}\n") {
-            // pi exited before it read the request, and its output says why.
-            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {}
-            written => written.map_err(cannot_run)?,
+    request_models(&mut child).map_err(cannot_run)?;
+    let deadline = Instant::now() + timeout;
+    let listed = read_in_background(child.stdout.take(), read_models);
+    let errors = read_in_background(child.stderr.take(), read_errors);
+    let answer = listed.recv_timeout(timeout);
+    // Stop pi whether or not it answered, so that a stalled one does not outlive the launch.
+    child.kill().map_err(cannot_run)?;
+    let status = child.wait().map_err(cannot_run)?;
+    let stalled = || Error::Config(format!("`{pi_bin} --mode rpc` did not list its models within {timeout:?}"));
+    match answer {
+        Ok(Ok(Some(models))) => Ok(models),
+        Ok(Ok(None)) => {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(said) = errors.recv_timeout(left) else {
+                return Err(stalled());
+            };
+            let said = said.map_err(cannot_run)?;
+            Err(Error::Config(format!("`{pi_bin} --mode rpc` listed no models and exited with {status}: {said}")))
+        }
+        Ok(Err(err)) => Err(cannot_run(err)),
+        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => Err(stalled()),
+    }
+}
+
+/// Writes the request for pi's models, and closes pi's stdin.
+fn request_models(child: &mut Child) -> io::Result<()> {
+    let Some(mut stdin) = child.stdin.take() else {
+        return Ok(());
+    };
+    match stdin.write_all(b"{\"id\":\"models\",\"type\":\"get_available_models\"}\n") {
+        // pi exited before it read the request, and its output says why.
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written,
+    }
+}
+
+/// Reads `pipe` on its own thread, so that the caller can stop waiting for it.
+fn read_in_background<P: Send + 'static, T: Send + 'static>(
+    pipe: Option<P>,
+    read: fn(P) -> io::Result<T>,
+) -> Receiver<io::Result<T>> {
+    let (send, answer) = mpsc::channel();
+    if let Some(pipe) = pipe {
+        drop(thread::spawn(move || drop(send.send(read(pipe)))));
+    }
+    answer
+}
+
+/// Returns the models of the first frame that answers the request, or `None` when pi closes `stdout` without one.
+fn read_models(stdout: ChildStdout) -> io::Result<Option<Vec<Value>>> {
+    for line in BufReader::new(stdout).lines() {
+        if let Some(models) = models_in(&line?) {
+            return Ok(Some(models));
         }
     }
-    let output = child.wait_with_output().map_err(cannot_run)?;
-    models_response(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
-        Error::Config(format!(
-            "`{pi_bin} --mode rpc` listed no models and exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    })
+    Ok(None)
 }
 
-fn models_response(frames: &str) -> Option<Vec<Value>> {
-    frames
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|frame| frame["command"] == "get_available_models")?
-        .pointer("/data/models")?
-        .as_array()
-        .cloned()
+fn read_errors(mut stderr: ChildStderr) -> io::Result<String> {
+    let mut said = Vec::new();
+    stderr.read_to_end(&mut said)?;
+    Ok(String::from_utf8_lossy(&said).trim().to_owned())
 }
 
-/// Returns the window of the model that `model` names, as `provider/id` or a bare id.
+fn models_in(line: &str) -> Option<Vec<Value>> {
+    let frame = serde_json::from_str::<Value>(line).ok()?;
+    if frame["command"] != "get_available_models" {
+        return None;
+    }
+    frame.pointer("/data/models")?.as_array().cloned()
+}
+
+/// Returns the window of the model that `model` names, as `provider/id` or a bare id. Several providers can list a bare
+/// id, and pi chooses among them, so the largest window counts.
 fn listed_window(models: &[Value], model: &str) -> Option<u64> {
-    let named = |wanted: &str| {
-        models.iter().find(|listed| {
+    let largest = |wanted: &str| {
+        let named = models.iter().filter(|listed| {
             let id = listed["id"].as_str();
             let qualified = listed["provider"].as_str().zip(id).map(|(provider, id)| format!("{provider}/{id}"));
             id == Some(wanted) || qualified.as_deref() == Some(wanted)
-        })
+        });
+        named.filter_map(|listed| listed["contextWindow"].as_u64()).max()
     };
-    named(model).or_else(|| named(without_thinking_level(model)?))?["contextWindow"].as_u64()
+    largest(model).or_else(|| largest(without_thinking_level(model)?))
 }
 
 fn without_thinking_level(model: &str) -> Option<&str> {
@@ -87,11 +144,12 @@ fn without_thinking_level(model: &str) -> Option<&str> {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use egregore_contracts::ContextLimit;
     use egregore_test_support::write_executable;
 
-    use super::require_model_window;
+    use super::{require_model_window, require_model_window_within};
 
     /// A `pi` that answers every request with one model, of 272,000 tokens.
     const LISTING_PI: &str = "#!/bin/sh\n\
@@ -141,6 +199,41 @@ mod tests {
 
         // Assert
         assert!(unlisted.is_ok(), "{unlisted:?}");
+    }
+
+    #[test]
+    fn a_bare_model_id_takes_the_largest_window_that_any_provider_lists_for_it() {
+        // Setup
+        let pi = fake_pi(
+            "providers",
+            "#!/bin/sh\nread -r request\nprintf '%s\\n' '{\"command\":\"get_available_models\",\"data\":{\"models\":[\
+             {\"provider\":\"openai-codex\",\"id\":\"gpt-6-sol\",\"contextWindow\":272000},\
+             {\"provider\":\"openrouter\",\"id\":\"gpt-6-sol\",\"contextWindow\":1000000}]}}'\n",
+        );
+        let pi = pi.to_str().expect("path");
+
+        // Execute
+        let bare = require_model_window(pi, &written(500_000), "gpt-6-sol");
+        let qualified = require_model_window(pi, &written(500_000), "openai-codex/gpt-6-sol");
+
+        // Assert
+        assert!(bare.is_ok(), "{bare:?}");
+        assert!(qualified.is_err(), "{qualified:?}");
+    }
+
+    #[test]
+    fn a_pi_that_stalls_is_stopped_and_refuses_the_written_limit() {
+        // Setup
+        let pi = fake_pi("stalled", "#!/bin/sh\nexec sleep 30\n");
+        let timeout = Duration::from_millis(200);
+
+        // Execute
+        let refusal = require_model_window_within(pi.to_str().expect("path"), &written(200_000), "gpt-6-sol", timeout)
+            .expect_err("refused")
+            .to_string();
+
+        // Assert
+        assert!(refusal.contains("did not list its models"), "{refusal}");
     }
 
     #[test]
