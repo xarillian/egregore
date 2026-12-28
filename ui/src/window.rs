@@ -180,6 +180,9 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
+/// How far down the window the command palette hangs, as a share of its height.
+const PALETTE_DROP: f32 = 0.1;
+
 /// The shipped layouts (defaults/layouts): `main` is egregore's window (a
 /// sidebar of pages, spaces and agents, and a tab bar), `egregore-classic` the
 /// one before the pages.
@@ -4728,7 +4731,8 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
+                    let offset = f32::from(window.viewport_size().height) * PALETTE_DROP / settings::zoom();
+                    let spec = json!({ "mod": "frame-palette", "kind": "dialog", "at": "top", "offset": offset, "width": 620 });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -5657,9 +5661,20 @@ impl AppWindow {
         })
     }
 
-    /// Returns the header `style` gives a pane: a labelled one when the pane's
-    /// terminal matches it in a window this wide, else the ordinary one.
+    /// Returns whether `pane` shows a page and is its tab's only pane.
+    fn is_lone_page(&self, pane: &Node) -> bool {
+        let Some(Content::Mod { name, .. }) = pane.content() else { return false };
+        self.folders.get(name).is_some_and(|found| found.page.is_some())
+            && self.model.tab_of(&pane.id).is_some_and(|tab| tab.root.panes().len() == 1)
+    }
+
+    /// Returns the header `style` gives a pane: none for a page alone in its tab,
+    /// a labelled one when the pane's terminal matches it in a window this wide,
+    /// else the ordinary one.
     fn pane_header<'a>(&self, style: &'a PaneFrame, pane: &Node) -> Option<&'a Header> {
+        if self.is_lone_page(pane) {
+            return None;
+        }
         let record = pane.terminal().and_then(|address| self.live.get(address));
         let labels = record.map_or(&Value::Null, |record| &record["labels"]);
         style.header_for(labels, self.window_width)
@@ -6466,8 +6481,11 @@ impl AppWindow {
                         .bg(gpui::rgba(0x1a1a_1888))
                         .occlude()
                         .flex()
-                        .items_center()
                         .justify_center()
+                        .map(|d| match o.top {
+                            Some(off) => d.items_start().pt(settings::z(off)),
+                            None => d.items_center(),
+                        })
                         .when(!o.modal, |d| {
                             d.on_mouse_down(
                                 MouseButton::Left,

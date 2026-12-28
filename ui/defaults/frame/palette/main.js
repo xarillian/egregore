@@ -521,8 +521,6 @@ export default class Palette extends View {
       .w_full()
       .min_h(0)
       .bg(t.popover)
-      .border_2()
-      .border_color(t.foreground)
       .text_color(t.foreground)
       .on_key_down((e, cx) => {
         const k = e.key;
