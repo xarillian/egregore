@@ -241,11 +241,15 @@ fn carry_on_layouts(home: &Path, layouts: &[(&str, &str)], before: &Installed) -
             continue;
         }
         copy_layout_state(home, former, name)?;
-        if let Err(error) = crate::settings::copy_layout_options(home, former, name) {
-            tracing::warn!("cannot copy layout options from {former} to {name}: {}", error.error);
-        }
+        copy_layout_options_or_warn(home, former, name);
     }
     Ok(())
+}
+
+fn copy_layout_options_or_warn(home: &Path, from: &str, to: &str) {
+    if let Err(error) = crate::settings::copy_layout_options(home, from, to) {
+        tracing::warn!("cannot copy layout options from {from} to {to}: {}", error.error);
+    }
 }
 
 pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<Vec<Rescued>> {
@@ -292,9 +296,7 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<Ve
                         });
                         copy_layout_state(home, name, &clone)?;
                         std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
-                        if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
-                            tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
-                        }
+                        copy_layout_options_or_warn(home, name, &clone);
                         edited_note(&clone);
                         rescued.push(Rescued { name: (*name).to_owned(), clone });
                     }
