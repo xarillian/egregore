@@ -134,6 +134,7 @@ fn a_space_on_another_machine_says_where_its_config_is(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_setting_inherited_from_global_is_marked_and_a_reset_returns_to_it(cx: &mut TestAppContext) {
+    // Setup
     let dir = scratch("inherited");
     let machine = dir.join("config.toml");
     std::fs::write(&machine, format!("{MACHINE}\n[defaults.spec]\nenabled = true\n")).unwrap();
@@ -146,8 +147,9 @@ fn a_setting_inherited_from_global_is_marked_and_a_reset_returns_to_it(cx: &mut 
         let (_, field) = panel.field(&manifest, "spec.enabled").unwrap();
         (field.text(), field.is_set(), field.is_inherited(), super::reset_label(field))
     };
-    let inherited = panel.read_with(cx, |panel, _| state(panel));
 
+    // Execute
+    let inherited = panel.read_with(cx, |panel, _| state(panel));
     click(&panel, cx, &manifest, "spec.enabled");
     panel.update(cx, |panel, cx| panel.save(Some("false"), cx));
     until(&panel, cx, |panel| shown(panel, &manifest, "spec.enabled").as_deref() == Some("false"));
@@ -157,6 +159,7 @@ fn a_setting_inherited_from_global_is_marked_and_a_reset_returns_to_it(cx: &mut 
     until(&panel, cx, |panel| shown(panel, &manifest, "spec.enabled").as_deref() == Some("true"));
     let reset = panel.read_with(cx, |panel, _| state(panel));
 
+    // Assert
     assert_eq!(inherited, ("true".to_owned(), false, true, "Use Global's"));
     assert_eq!(set, ("false".to_owned(), true, false, "Use Global's"));
     assert_eq!(reset, inherited);
