@@ -1,17 +1,17 @@
-//! Typed async RPC client helpers over [`sc::swarm_service::Client`].
+//! The calls a client makes on `swarm.sock`, through [`sc::swarm_service::Client`].
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogRecord, TerminalInfo,
 };
-use egregore_swarm_core::ItemClosure;
-
-use crate::persistent::{ArchonSummary, AttachPreparation, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest};
-use crate::wire::{
+use egregore_swarm_core::wire::{
     from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_counts, read_archon_alarm,
     read_archon_summary, read_cooldown, read_held_message, read_log_record, read_terminal, to_capnp_closure,
     to_capnp_polling, write_mailbox_item_request,
+};
+use egregore_swarm_core::{
+    AgentAlarm, ArchonSummary, AttachPreparation, ItemClosure, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
 };
 
 /// Decoded snapshot returned by [`rpc_swarm_snapshot`].
@@ -367,7 +367,7 @@ pub async fn rpc_schedule_alarm(
     agent: &str,
     fire_at: u64,
     reason: &str,
-) -> Result<egregore_swarm_core::AgentAlarm> {
+) -> Result<AgentAlarm> {
     let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.schedule_alarm_request();
     req.get().set_agent(agent);
@@ -396,10 +396,7 @@ pub async fn rpc_cancel_alarm(service: &sc::swarm_service::Client, agent: &str, 
 /// # Errors
 ///
 /// Returns [`Error::Ipc`] on RPC failure or permission denial.
-pub async fn rpc_list_alarms(
-    service: &sc::swarm_service::Client,
-    agent: &str,
-) -> Result<Vec<egregore_swarm_core::AgentAlarm>> {
+pub async fn rpc_list_alarms(service: &sc::swarm_service::Client, agent: &str) -> Result<Vec<AgentAlarm>> {
     let ctrl = service.archon_control_request().send().promise.await?.get()?.get_control()?;
     let mut req = ctrl.list_alarms_request();
     req.get().set_agent(agent);
@@ -411,3 +408,6 @@ pub async fn rpc_list_alarms(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

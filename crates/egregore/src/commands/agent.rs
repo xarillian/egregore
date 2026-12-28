@@ -9,6 +9,11 @@ use std::process::{Command as Process, ExitCode};
 use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
+use egregore_client::{
+    rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
+    rpc_list_alarms, rpc_list_archons, rpc_prepare_attach, rpc_recent_logs, rpc_schedule_alarm, rpc_set_briefing,
+    rpc_set_mute, rpc_trigger_wake,
+};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::{
     BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
@@ -16,16 +21,14 @@ use egregore_contracts::xdg::{
 use egregore_contracts::{Error, LogBlock, LogRecord, Result};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
-use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole, SandboxProfile};
+use egregore_swarm_core::{
+    ArchonSummary, ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest,
+    SandboxProfile,
+};
 use egregore_swarm_daemon::spec_from_config;
 use egregore_swarm_runtime::agent_slice::{Agent, BASH_ENV, Shares};
 use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
-use egregore_swarm_server::{
-    ArchonSummary, ArchonSwarmBackend as _, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend,
-    rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
-    rpc_list_alarms, rpc_list_archons, rpc_prepare_attach, rpc_recent_logs, rpc_schedule_alarm, rpc_set_briefing,
-    rpc_set_mute, rpc_trigger_wake,
-};
+use egregore_swarm_server::{ArchonSwarmBackend as _, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -978,7 +981,7 @@ fn parse_until_date(raw: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use egregore_contracts::{LogBlock, LogRecord, LogTone};
-    use egregore_swarm_server::ArchonSummary;
+    use egregore_swarm_core::ArchonSummary;
 
     use super::{build_attach_command, format_summary_line, matches_agent, parse_alarm_time, parse_until_date};
 

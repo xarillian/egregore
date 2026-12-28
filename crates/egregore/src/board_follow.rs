@@ -2,11 +2,10 @@
 
 use std::sync::Arc;
 
+use egregore_client::{rpc_ack_events, rpc_subscribe_since};
 use egregore_contracts::TerminalInfo;
 use egregore_divining_domain::ThreadEvent;
-use egregore_divining_server::{
-    StoreHandle, ThreadScope, rpc_ack_events, rpc_subscribe_since, thread_subscription_client,
-};
+use egregore_divining_server::{StoreHandle, ThreadScope, thread_subscription_client};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_server::TerminalLister;
 use tokio::sync::{mpsc, oneshot};

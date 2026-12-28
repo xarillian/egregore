@@ -8,6 +8,7 @@ license.workspace = true
 capnp = { workspace = true }
 capnp-rpc = { workspace = true }
 clap = { workspace = true }
+egregore-client = { workspace = true }
 egregore-contracts = { workspace = true }
 egregore-divining-bridge = { workspace = true }
 egregore-divining-domain = { workspace = true }

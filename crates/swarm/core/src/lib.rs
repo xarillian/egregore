@@ -8,8 +8,10 @@ pub mod launch;
 pub mod mailbox;
 pub mod pacing;
 pub mod persistent;
+pub mod rpc;
 pub mod state;
 pub mod wake;
+pub mod wire;
 
 pub use egregore_contracts::PromptSection;
 pub use envelope::WakeEnvelope;
@@ -19,6 +21,7 @@ pub use persistent::{
     AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, NetworkPolicy, SandboxProfile, ScheduleSpec,
     SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt, validate_archon_name,
 };
+pub use rpc::{ArchonSummary, AttachPreparation, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest};
 pub use state::{InMemorySwarmState, PollingMark};
 pub use wake::{
     ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AgentWakeContext, AlarmStatus,
