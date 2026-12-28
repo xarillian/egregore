@@ -43,7 +43,7 @@ Only the operator resolves a `file_request`. When the operator approves one, the
 
 1. It finds the servitor's worktree in the `egregore.worktree` label that the daemon set on the servitor's terminal. A servitor has no Herdr, so it cannot change the label.
 2. It checks that every file still holds what the request recorded, or already holds the approved content. If any file changed in the meantime, it writes none of them.
-3. It writes each file in place, so the read-only mount in the running sandbox shows the new content. It opens each path with `openat2` beneath the worktree and refuses any symlink and any path in `.git`, so a servitor cannot redirect the write to the operator's files.
+3. It writes each file in place, so the read-only mount in the running sandbox shows the new content. It opens each path beneath the worktree (with `openat2` on Linux, and one component at a time with `openat` and `O_NOFOLLOW` elsewhere) and refuses any symlink and any path in `.git`, so a servitor cannot redirect the write to the operator's files.
 4. It replies on the thread with what it wrote, or why it wrote nothing. The reply reaches the servitor once it has a [[Harness slots|slot]]. A refusal reaches it too, with the operator's note.
 
 An approval writes its content once. A later change, even to the same file, needs a new request. The servitor's terminal stays open throughout, and the [[Stall watch]] leaves it alone while it waits.

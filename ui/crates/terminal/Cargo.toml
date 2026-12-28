@@ -1,0 +1,18 @@
+[package]
+name = "terminal"
+version = "0.0.0"
+description = "The terminal behind egregore's window: its state, what it draws, and how it encodes input"
+edition = "2024"
+license = "Apache-2.0 AND MIT"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+bitflags = "2"
+serde = { version = "1", features = ["derive"] }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+vte = { version = "0.15", default-features = false, features = ["std", "ansi"] }
+
+[dev-dependencies]
+proptest = "1"

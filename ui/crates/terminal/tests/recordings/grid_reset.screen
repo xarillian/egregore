@@ -1,0 +1,36 @@
+105 29 100
+|%
+  0-0 Named(Foreground) Named(Background) None 0003 -
+  104-104 Named(Foreground) Named(Background) None 0010 -
+|
+  104-104 Named(Foreground) Named(Background) None 0010 -
+| UL  ~/…/tests/ref/grid_reset  dynamic-alloc
+  0-3 Named(Black) Named(BrightRed) None 0000 -
+  4-29 Named(White) Named(BrightBlack) None 0000 -
+  30-44 Named(Black) Named(BrightRed) None 0000 -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

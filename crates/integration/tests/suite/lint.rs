@@ -79,6 +79,22 @@ fn changes_to_generated_files_alone_leave_nothing_to_judge() {
     assert!(model.diffs_seen().is_empty());
 }
 
+/// Git reads an index of about 1,000 files or more on several threads.
+#[test]
+fn a_checkout_of_thousands_of_files_is_judged() {
+    let repo = linted_repo_with_change("lint-many-files").expect("linted repo");
+    let files: Vec<_> = (0..2400).map(|n| format!("vendor/{}/{n}.txt", n / 10)).collect();
+    files.iter().try_for_each(|file| repo.write(file, "vendored\n")).expect("vendored files");
+    repo.git(&["add", "vendor"]).expect("stage");
+    repo.git(&["commit", "--quiet", "-m", "vendor a library"]).expect("commit");
+    files.iter().try_for_each(|file| repo.write(file, "patched!\n")).expect("patched files");
+    let model = FixedModel::answering("comments", "clean", 0.9, "restates");
+
+    let outcome = lint(&repo, &model, Some("HEAD"));
+
+    assert!(outcome.is_ok(), "{outcome:?}");
+}
+
 #[test]
 fn unknown_base_is_an_error() {
     let repo = linted_repo_with_change("lint-bad-base").expect("linted repo");

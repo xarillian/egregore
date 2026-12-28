@@ -4,9 +4,10 @@ use std::path::Path;
 
 use egregore_config::strata::StrataModel;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::files::write_through_links;
 use serde_json::{Value, json};
 
-use crate::{read_json, write_through_links};
+use crate::read_json;
 
 /// What the server says about a model, in the terms pi's llama.cpp provider uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

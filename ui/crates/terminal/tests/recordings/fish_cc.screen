@@ -1,0 +1,65 @@
+105 29 0
+|Welcome to fish, the friendly interactive shell
+|Type help for instructions on how to use fish
+  5-8 Named(Green) Named(Background) None 0000 -
+|[I] ➜  alacritty git:(master) ✗ a^C
+  0-2 Named(White) Named(Green) None 0002 -
+  4-6 Named(Green) Named(Background) None 0002 -
+  7-15 Named(Cyan) Named(Background) None 0002 -
+  16-21 Named(Blue) Named(Background) None 0002 -
+  22-27 Named(Red) Named(Background) None 0002 -
+  28-28 Named(Blue) Named(Background) None 0002 -
+  29-30 Named(Yellow) Named(Background) None 0002 -
+  32-32 Named(Red) Named(Background) None 0002 -
+  33-34 Named(Foreground) Named(Background) None 0001 -
+|[I] ➜  alacritty git:(master) ✗ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa^C
+  0-2 Named(White) Named(Green) None 0002 -
+  4-6 Named(Green) Named(Background) None 0002 -
+  7-15 Named(Cyan) Named(Background) None 0002 -
+  16-21 Named(Blue) Named(Background) None 0002 -
+  22-27 Named(Red) Named(Background) None 0002 -
+  28-28 Named(Blue) Named(Background) None 0002 -
+  29-30 Named(Yellow) Named(Background) None 0002 -
+  32-73 Named(Red) Named(Background) None 0002 -
+  74-75 Named(Foreground) Named(Background) None 0001 -
+|[I] ➜  alacritty git:(master) ✗ aaaaaaaaaaaaaaaaaaaaaaaaaaa^C
+  0-2 Named(White) Named(Green) None 0002 -
+  4-6 Named(Green) Named(Background) None 0002 -
+  7-15 Named(Cyan) Named(Background) None 0002 -
+  16-21 Named(Blue) Named(Background) None 0002 -
+  22-27 Named(Red) Named(Background) None 0002 -
+  28-28 Named(Blue) Named(Background) None 0002 -
+  29-30 Named(Yellow) Named(Background) None 0002 -
+  32-58 Named(Red) Named(Background) None 0002 -
+  59-60 Named(Foreground) Named(Background) None 0001 -
+|[I] ➜  alacritty git:(master) ✗
+  0-2 Named(White) Named(Green) None 0002 -
+  4-6 Named(Green) Named(Background) None 0002 -
+  7-15 Named(Cyan) Named(Background) None 0002 -
+  16-21 Named(Blue) Named(Background) None 0002 -
+  22-27 Named(Red) Named(Background) None 0002 -
+  28-28 Named(Blue) Named(Background) None 0002 -
+  29-30 Named(Yellow) Named(Background) None 0002 -
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum as _};
 
 mod checks;
 mod crate_boundaries;
@@ -17,8 +17,10 @@ mod mutants;
 mod run_cap;
 mod runner;
 mod setup;
+mod ui;
 
 use checks::Check;
+use mutants::Workspace;
 use run_cap::{Machine, Turn};
 use runner::{Invocation, Result, Runner, SystemRunner, read, run};
 
@@ -36,6 +38,11 @@ enum Command {
     Check,
     #[command(flatten)]
     Single(Check),
+    /// Check, test, and regenerate parts of the window in `ui/`
+    ///
+    /// `check` leaves the window out, because its first build takes minutes.
+    #[command(subcommand)]
+    Ui(ui::Task),
     /// Regenerate the committed config schemas and the config reference in the wiki
     Schemas,
     /// Run and score the mutation tests for this branch's diff
@@ -47,11 +54,17 @@ enum Command {
         /// Ref the branch is compared with
         #[arg(long, default_value = "origin/main")]
         base: String,
+        /// Workspace whose mutants run [default: each one in turn]
+        #[arg(long)]
+        workspace: Option<Workspace>,
     },
     /// Run the mutation tests of one subsystem's packages, for the weekly workflow
     MutantsSubsystem {
         /// Name of the subsystem in `.cargo/mutants-policy.toml`, such as `foundation`
         subsystem: String,
+        /// Part of the mutants to run, such as `0/8`
+        #[arg(long)]
+        shard: Option<String>,
     },
     /// Name the capped commands to run in place of `cargo mutants`, which is an alias for this one
     #[command(hide = true, disable_help_flag = true)]
@@ -76,7 +89,7 @@ enum Command {
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
         seconds: u32,
     },
-    /// Install `egregore` from this checkout, and `oneironautics` when it is already installed
+    /// Install `egregore` from this checkout, and `oneironautics` and `egregore-ui` when they are already installed
     Install {
         /// Directory whose `bin/` receives the binary [default: cargo's install root]
         #[arg(long, value_parser = absolute_path())]
@@ -108,17 +121,21 @@ fn dispatch(
     match command {
         Command::Check => checks::run_checks(runner, stderr),
         Command::Single(check) => check.run(runner),
+        Command::Ui(task) => task.run(runner),
         Command::Schemas => run(runner, &schemas_invocation()),
-        Command::Mutants { base } => {
+        Command::Mutants { base, workspace } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
             let _turn = mutation_turn(machine, stderr)?;
             let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
-            mutants::run_diff(runner, machine, &base, summary.as_deref(), stdout)
+            let workspaces = workspace.map_or_else(|| Workspace::value_variants().to_vec(), |one| vec![one]);
+            workspaces
+                .into_iter()
+                .try_for_each(|one| mutants::run_diff(runner, machine, one, &base, summary.as_deref(), stdout))
         }
-        Command::MutantsSubsystem { subsystem } => {
+        Command::MutantsSubsystem { subsystem, shard } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
             let _turn = mutation_turn(machine, stderr)?;
-            mutants::run_subsystem(runner, machine, &subsystem)
+            mutants::run_subsystem(runner, machine, &subsystem, shard.as_deref())
         }
         Command::PlainMutants { .. } => mutants::refuse_plain_mutants(),
         Command::MutantsScore { results_dir } => {
@@ -178,14 +195,19 @@ fn fuzz_invocation(target: &str, seconds: u32) -> Invocation {
         .arg(format!("-max_total_time={seconds}"))
 }
 
-/// Installs `egregore`, and `oneironautics` when cargo records it as installed in the same root.
+/// The packages `install` updates but never adds, and the path of each.
+const COMPANIONS: [(&str, &str); 2] = [("oneironautics", "oneironautics"), ("egregore-ui", "ui")];
+
+/// Installs `egregore`, and each of [`COMPANIONS`] that cargo records as installed in the same root.
 fn install(runner: &dyn Runner, root: Option<&Path>) -> Result<()> {
     // Cargo resolves its default root here the way `cargo install` does, from its environment and config.
     let installed = read(runner, &with_root(Invocation::new("cargo", ["install", "--list"]), root))?;
     run(runner, &install_invocation("crates/egregore", root))?;
     // A package line starts at the margin, and the binary names under it are indented.
-    if installed.lines().any(|line| line.starts_with("oneironautics v")) {
-        run(runner, &install_invocation("oneironautics", root))?;
+    for (package, path) in COMPANIONS {
+        if installed.lines().any(|line| line.starts_with(&format!("{package} v"))) {
+            run(runner, &install_invocation(path, root))?;
+        }
     }
     Ok(())
 }
@@ -248,6 +270,15 @@ mod tests {
         let expected = [
             ("schemas", "cargo run --locked --package egregore-config --example generate_schemas -- ."),
             ("clippy", "cargo clippy --workspace --all-targets --locked -- -D warnings"),
+            (
+                "ui api",
+                "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock update_api_baseline -- --ignored",
+            ),
+            (
+                "ui api --bless",
+                "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored",
+            ),
+            ("ui notices", "bun run --cwd=ui scripts/notices.ts"),
         ];
 
         for (line, command) in expected {
@@ -261,7 +292,30 @@ mod tests {
     }
 
     #[test]
-    fn install_builds_oneironautics_only_when_cargo_lists_it_in_the_root() {
+    fn ui_check_tests_the_window_only_when_it_is_formatted() {
+        // Setup
+        let formatted = FakeRunner::default();
+        let unformatted = FakeRunner::default().answer("cargo fmt", 1, "");
+
+        // Execute
+        let passed = xtask(&["ui", "check"], &formatted);
+        let failed = xtask(&["ui", "check"], &unformatted);
+
+        // Assert
+        assert_eq!(passed, Ok(()));
+        assert!(failed.expect_err("fmt fails").contains("exited with 1"));
+        assert_eq!(unformatted.lines().len(), 1);
+        assert_eq!(
+            formatted.lines(),
+            [
+                "cargo fmt --manifest-path ui/Cargo.toml -p egregore-ui -p herdr-shell -p terminal -- --check",
+                "cargo test --manifest-path ui/Cargo.toml --workspace --locked",
+            ]
+        );
+    }
+
+    #[test]
+    fn install_builds_a_companion_only_when_cargo_lists_it_in_the_root() {
         // Setup
         let egregore_only = "egregore v0.1.0 (/src/crates/egregore):\n    egregore\n";
         let both = "egregore v0.1.0 (/src/crates/egregore):\n    egregore\noneironautics v0.1.0 (/src/oneironautics):\n    \
@@ -275,6 +329,15 @@ mod tests {
                     "cargo install --list",
                     "cargo install --locked --path crates/egregore",
                     "cargo install --locked --path oneironautics",
+                ],
+            ),
+            (
+                "install",
+                "egregore v0.1.0:\n    egregore\negregore-ui v0.1.21 (/src/ui):\n    egregore-ui\n",
+                vec![
+                    "cargo install --list",
+                    "cargo install --locked --path crates/egregore",
+                    "cargo install --locked --path ui",
                 ],
             ),
             (

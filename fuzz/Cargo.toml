@@ -9,7 +9,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-egregore-config = { path = "../crates/foundation/config" }
+egregore-config = { path = "../crates/config" }
 egregore-contracts = { path = "../crates/foundation/contracts" }
 egregore-factory-rules = { path = "../crates/factory/rules" }
 egregore-fulltext = { path = "../crates/foundation/fulltext" }
@@ -18,6 +18,8 @@ egregore-harness-env = { path = "../crates/harness/env" }
 jiff = "1"
 libfuzzer-sys = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"] }
+terminal = { path = "../ui/crates/terminal" }
+toml = { version = "1", features = ["preserve_order"] }
 
 # Keep this crate out of the root workspace, whose checks run on stable. `cargo fuzz` needs nightly.
 [workspace]
@@ -102,6 +104,27 @@ bench = false
 [[bin]]
 name = "config_migration"
 path = "fuzz_targets/config_migration.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_write"
+path = "fuzz_targets/config_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal_output"
+path = "fuzz_targets/terminal_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal_links"
+path = "fuzz_targets/terminal_links.rs"
 test = false
 doc = false
 bench = false

@@ -927,9 +927,11 @@ mod tests {
             .expect("write script");
         let cfg = spawn_config("auditor", &script, &dir, 60, 300_000);
         let mut pool = WarmWorkerPool::new();
+        // A prompt larger than a pipe holds cannot be written whole to a worker that never reads it.
+        let prompt = "hello ".repeat(200_000);
 
         // Execute
-        let out = pool.run_turn(&cfg, "hello", 500).await.expect("turn outcome");
+        let out = pool.run_turn(&cfg, &prompt, 500).await.expect("turn outcome");
 
         // Assert
         assert_eq!(out.outcome, TurnOutcome::Error);

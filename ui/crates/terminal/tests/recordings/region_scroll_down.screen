@@ -1,0 +1,55 @@
+116 31 10
+|-rw-r--r--  1 undeadleech undeadleech 1.3K Jun 24 23:58 alacritty.recording
+  56-74 Named(Green) Named(Background) None 0000 -
+| UL  ~/…/tests/ref/region_scroll_…  scroll_down  ls -lah
+  0-3 Indexed(0) Indexed(9) None 0000 -
+  4-34 Indexed(7) Indexed(8) None 0000 -
+  35-47 Indexed(0) Indexed(9) None 0000 -
+|total 12K
+|drwxr-xr-x  2 undeadleech undeadleech 4.0K Jun 24 23:58 .
+  56-56 Named(Blue) Named(Background) None 0000 -
+|drwxr-xr-x 37 undeadleech undeadleech 4.0K Jun 24 23:57 ..
+  56-57 Named(Blue) Named(Background) None 0000 -
+|-rw-r--r--  1 undeadleech undeadleech 1.9K Jun 24 23:58 alacritty.recording
+  56-74 Named(Green) Named(Background) None 0000 -
+| UL  ~/…/tests/ref/region_scroll_…  scroll_down  ls -lah ../../../..
+  0-3 Indexed(0) Indexed(9) None 0000 -
+  4-34 Indexed(7) Indexed(8) None 0000 -
+  35-47 Indexed(0) Indexed(9) None 0000 -
+|total 300K
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|^C
+| UL  ~/…/tests/ref/region_scroll_…  scroll_down  exit
+  0-3 Indexed(0) Indexed(9) None 0000 -
+  4-34 Indexed(7) Indexed(8) None 0000 -
+  35-47 Indexed(0) Indexed(9) None 0000 -
+|

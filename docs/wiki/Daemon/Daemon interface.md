@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Daemon interface
 
-Bare `egregore` runs the paused daemon in the terminal it starts in and labels that terminal `egregore.role=daemon` until it stops. The `aeon` startup step launches `egregore-aeon` beside the interface in the same tab (right of a pane at least twice as many columns wide as it is rows tall, and below any other). An aeon restarted later takes the same place. The `egregore-interface` crate draws the interface with ratatui using the palette and Kitty graphics helpers from `crates/foundation/style`.
+Bare `egregore` runs the paused daemon in a terminal of the [[Desktop window]], or in a Herdr terminal without one, and labels that terminal `egregore.role=daemon` until it stops. The `aeon` startup step launches `egregore-aeon` beside the interface in the same tab (right of a pane at least twice as many columns wide as it is rows tall, and below any other). An aeon restarted later takes the same place. The `egregore-interface` crate draws the interface with ratatui using the palette and Kitty graphics helpers from `crates/foundation/style`.
 
 ## Startup
 
@@ -72,7 +72,7 @@ Actions in `Panel::Board` emit engagement events into `divining`'s `attention_lo
 
 ## Image and modes
 
-In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, the interface paints the bands in cell backgrounds. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`, and the interface redraws when a running daemon applies a change to it. `[aeon] show = "aeon"` focuses the aeon pane instead of the interface as bare `egregore` starts, so a change to it waits for the next start.
+In egregore's own window, which `EGREGORE_WINDOW` names, the interface paints the bands in cell backgrounds. In any other terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, it paints cell backgrounds too. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`, and the interface redraws when a running daemon applies a change to it. `[aeon] show = "aeon"` focuses the aeon pane instead of the interface as bare `egregore` starts, so a change to it waits for the next start.
 
 ## Log
 

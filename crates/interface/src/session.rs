@@ -1,11 +1,13 @@
 //! Owns the terminal while the interface runs: enters it, draws each change, reads keys and mouse clicks, flushes
 //! batched engagement events, and hands the terminal back.
 
+use std::env;
 use std::io::{self, Write as _};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use egregore_contracts::DaemonPollingState;
+use egregore_contracts::window::window_socket;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseButton, MouseEventKind,
@@ -22,7 +24,7 @@ use crate::model::{Action, Command, Model, Notice, Phase, StepState, Update};
 use crate::view::{self, Drawn, Look};
 use egregore_style::kitty;
 use egregore_style::palette::{ModeChoice, Rgb};
-use egregore_style::probe::{self, Images};
+use egregore_style::probe::{self, Host, Images};
 
 /// How often the interface looks for keys, mouse events, and updates.
 const TICK: Duration = Duration::from_millis(200);
@@ -74,7 +76,12 @@ impl Interface {
     /// Returns an I/O error when the terminal cannot be set up.
     pub fn enter(settings: &Settings) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        let probe = probe::ask()?;
+        let program = env::var("TERM_PROGRAM").ok();
+        let host = match window_socket() {
+            Some(_) => Host::Window,
+            None => Host::Program(program.as_deref()),
+        };
+        let probe = probe::ask(host)?;
         let mode = settings.mode.resolve(probe.background);
         take()?;
         let terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;

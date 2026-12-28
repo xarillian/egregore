@@ -1,0 +1,48 @@
+139 35 0
+|[undeadleech@archhq sgr]$ echo -e "\e[9;38:2:255:0:255;4mTEST\e[0m"
+|TEST
+  0-3 Spec(Rgb { r: 255, g: 0, b: 255 }) Named(Background) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;38:2:0:255:0:255;4mTEST\e[0m"
+|TEST
+  0-3 Spec(Rgb { r: 255, g: 0, b: 255 }) Named(Background) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;38:5:1;4mTEST\e[0m"
+|TEST
+  0-3 Indexed(1) Named(Background) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;48:2:255:0:255;4mTEST\e[0m"
+|TEST
+  0-3 Named(Foreground) Spec(Rgb { r: 255, g: 0, b: 255 }) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;48:2:0:255:0:255;4mTEST\e[0m"
+|TEST
+  0-3 Named(Foreground) Spec(Rgb { r: 255, g: 0, b: 255 }) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;48:5:1;4mTEST\e[0m"
+|TEST
+  0-3 Named(Foreground) Indexed(1) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;38;2;255;0;255;4mTEST\e[0m"
+|TEST
+  0-3 Spec(Rgb { r: 255, g: 0, b: 255 }) Named(Background) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;38;2;0;255;0;255;4mTEST\e[0m"
+|TEST
+  0-3 Spec(Rgb { r: 0, g: 255, b: 0 }) Named(Background) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;38;5;1;4mTEST\e[0m"
+|TEST
+  0-3 Indexed(1) Named(Background) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;48;2;255;0;255;4mTEST\e[0m"
+|TEST
+  0-3 Named(Foreground) Spec(Rgb { r: 255, g: 0, b: 255 }) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;48;2;0;255;0;255;4mTEST\e[0m"
+|TEST
+  0-3 Named(Foreground) Spec(Rgb { r: 0, g: 255, b: 0 }) None 0208 -
+|[undeadleech@archhq sgr]$ echo -e "\e[9;48;5;1;4mTEST\e[0m"
+|TEST
+  0-3 Named(Foreground) Indexed(1) None 0208 -
+|[undeadleech@archhq sgr]$ exit
+|exit
+|
+|
+|
+|
+|
+|
+|
+|
+|

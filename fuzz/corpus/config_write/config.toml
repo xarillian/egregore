@@ -1,0 +1,10 @@
+digest_hour = 6
+
+[[projects]]
+repo = "owner/name"
+path = "/srv/name"
+
+[[harnesses]]
+name = "claude"
+daytime_slots = 2
+nighttime_slots = 3

@@ -1,0 +1,35 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! Composed machine and project configuration, migrations, and JSON schema generation for Egregore.
+
+pub mod aeon;
+pub mod compose;
+pub mod config;
+pub mod decision;
+pub mod edit;
+pub mod environment;
+pub(crate) mod keyed;
+pub mod labels;
+pub mod machine;
+pub mod migration;
+pub mod notify;
+pub mod persistent;
+pub mod pickup;
+pub mod prompts;
+pub mod resolved;
+pub mod roles;
+pub mod sandbox;
+pub mod schema;
+pub mod secrets;
+pub mod settings;
+pub mod stage;
+pub mod strata;
+pub mod subscription;
+
+pub use aeon::InterfaceConfig;
+pub use egregore_contracts::error::{self, Error, Result};
+pub use machine::{
+    DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
+    ScheduleConfig,
+};
+pub use persistent::ArchonConfig;

@@ -10,7 +10,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Component, Path};
 
 use egregore_contracts::error::{Error, Result};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 /// One file to change.
@@ -193,7 +193,8 @@ fn parts(path: &str) -> Result<Vec<&str>> {
     Path::new(path)
         .components()
         .map(|part| match part {
-            Component::Normal(name) if name != ".git" => name.to_str(),
+            // The default macOS filesystem ignores case, so `.GIT` also opens `.git`.
+            Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => name.to_str(),
             Component::Normal(_)
             | Component::Prefix(_)
             | Component::RootDir
@@ -238,10 +239,23 @@ fn open_file(root: &OwnedFd, parts: &[&str], flags: OFlags) -> std::result::Resu
     Ok(Some(File::from(file)))
 }
 
-/// Opens `name` in `dir` without leaving `dir` or following any symlink.
+/// Opens `name` in `dir` without leaving `dir` or following any symlink. `name` is one component from [`parts`].
+#[cfg(target_os = "linux")]
 fn beneath(dir: &OwnedFd, name: &str, flags: OFlags, mode: Mode) -> std::result::Result<OwnedFd, Errno> {
+    use rustix::fs::ResolveFlags;
+
     let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
     rustix::fs::openat2(dir, name, flags | OFlags::CLOEXEC | OFlags::NOFOLLOW, mode, resolve)
+}
+
+#[cfg(not(target_os = "linux"))]
+use open_component as beneath;
+
+/// Does what `beneath` does without `openat2`, which only Linux has. `name` is one component from [`parts`], so
+/// `NOFOLLOW` covers the whole path.
+#[cfg(any(test, not(target_os = "linux")))]
+fn open_component(dir: &OwnedFd, name: &str, flags: OFlags, mode: Mode) -> std::result::Result<OwnedFd, Errno> {
+    rustix::fs::openat(dir, name, flags.union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW), mode)
 }
 
 fn open_dir(path: &Path) -> Result<OwnedFd> {

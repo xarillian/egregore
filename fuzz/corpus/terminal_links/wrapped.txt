@@ -1,0 +1,2 @@
+see https://example.com/a/long/path ok
+  ]8;;https://example.com\docs]8;;\

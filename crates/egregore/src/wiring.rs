@@ -81,11 +81,7 @@ pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<
     if let Some(p) = path {
         return Ok(Some(DaemonConfig::load(p)?));
     }
-    let default_path = DaemonConfig::default_path()?;
-    if default_path.is_file() {
-        return Ok(Some(DaemonConfig::load(&default_path)?));
-    }
-    Ok(None)
+    DaemonConfig::load_if_present(&DaemonConfig::default_path()?)
 }
 
 pub(crate) fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {

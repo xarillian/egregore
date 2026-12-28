@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::available_parallelism;
 
+use clap::ValueEnum;
 use serde_json::Value;
 
 use crate::run_cap::{Machine, inside_slice, limit_slice};
@@ -21,39 +22,101 @@ Instead use:
   - `cargo xtask mutants`
   - `cargo xtask mutants-subsystem <subsystem>`";
 
+/// A Cargo workspace of this repository. cargo-mutants reads one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Workspace {
+    /// The crates of the root `Cargo.toml`
+    Egregore,
+    /// The window, in `ui/`
+    Ui,
+}
+
+impl Workspace {
+    const fn holding(subsystem: &str) -> Self {
+        if subsystem.eq_ignore_ascii_case("ui") { Self::Ui } else { Self::Egregore }
+    }
+
+    /// Returns the workspace's key in the policy's `[pr_max_mutants]`.
+    const fn policy_key(self) -> &'static str {
+        match self {
+            Self::Egregore => "egregore",
+            Self::Ui => "ui",
+        }
+    }
+
+    const fn manifest(self) -> &'static str {
+        match self {
+            Self::Egregore => "Cargo.toml",
+            Self::Ui => "ui/Cargo.toml",
+        }
+    }
+
+    const fn results_dir(self) -> &'static str {
+        match self {
+            Self::Egregore => "mutants.out",
+            Self::Ui => "ui/mutants.out",
+        }
+    }
+
+    /// Returns the `git diff` arguments that keep to this workspace, with paths relative to it.
+    const fn diff_scope(self) -> &'static [&'static str] {
+        match self {
+            Self::Egregore => &["--", ".", ":(exclude)ui"],
+            Self::Ui => &["--relative=ui"],
+        }
+    }
+
+    /// Names the `cargo-mutants` binary, since `cargo mutants` is an alias that refuses.
+    fn cargo_mutants(self) -> Invocation {
+        let mutants = Invocation::new("cargo-mutants", ["mutants"]);
+        match self {
+            Self::Egregore => mutants,
+            Self::Ui => mutants.args(["--dir", "ui", "--output", "ui"]),
+        }
+    }
+}
+
 /// Fails with the commands to run in place of `cargo mutants`.
 pub(crate) fn refuse_plain_mutants() -> Result<()> {
     Err(PLAIN_MUTANTS_REFUSAL.to_owned())
 }
 
-/// Runs the mutants in the diff between the merge base with `base` and the working tree, and scores them as the pull
-/// request job does. The score goes to the `summary` file, or to stdout without one.
+/// Runs the mutants of `workspace` in the diff between the merge base with `base` and the working tree, and scores them
+/// as the pull request job does. The score goes to the `summary` file, or to stdout without one.
 pub(crate) fn run_diff(
     runner: &dyn Runner,
     machine: Machine,
+    workspace: Workspace,
     base: &str,
     summary: Option<&Path>,
     stdout: &mut dyn Write,
 ) -> Result<()> {
-    let diff = DiffFile::write(&diff_against(runner, base)?)?;
-    let count = count_mutants(runner, &diff)?;
-    let planned = scorer("plan-pr").args(["--mutant-count", &count.to_string()]);
+    let diff = DiffFile::write(&diff_against(runner, workspace, base)?)?;
+    let count = count_mutants(runner, workspace, &diff)?;
+    let planned = scorer("plan-pr").args(["--workspace", workspace.policy_key(), "--mutant-count", &count.to_string()]);
     let Some(plan) = Plan::parse(&read(runner, &planned)?)? else {
         return record(NOTHING_TO_MUTATE, summary, stdout);
     };
-    let mut mutants = cargo_mutants().arg("--in-diff").arg(&diff.0);
+    let mut mutants = run_options(workspace).arg("--in-diff").arg(&diff.0);
     if !plan.shard.is_empty() {
-        mutants = mutants.args(["--sharding", "round-robin", "--shard", &plan.shard]);
+        mutants = mutants.args(shard_options(&plan.shard));
     }
     run_mutants(runner, machine, &mutants)?;
-    let score = scorer("score").args(["--mode", "pr", "--results-dir", "mutants.out", "--warning", &plan.warning]);
+    let score =
+        scorer("score").args(["--mode", "pr", "--results-dir", workspace.results_dir(), "--warning", &plan.warning]);
     run(runner, &with_summary(score, summary))
 }
 
-/// Runs the mutants of every tracked package in `subsystem`.
-pub(crate) fn run_subsystem(runner: &dyn Runner, machine: Machine, subsystem: &str) -> Result<()> {
-    let packages = read(runner, &scorer("subsystem-packages").args(["--subsystem", subsystem]))?;
-    run_mutants(runner, machine, &cargo_mutants().args(packages.split_whitespace()))
+/// Runs the mutants of every tracked package in `subsystem`, or one `shard` of them, such as `0/8`.
+pub(crate) fn run_subsystem(runner: &dyn Runner, machine: Machine, subsystem: &str, shard: Option<&str>) -> Result<()> {
+    let workspace = Workspace::holding(subsystem);
+    let tracked = ["--subsystem", subsystem, "--manifest-path", workspace.manifest()];
+    let packages = read(runner, &scorer("subsystem-packages").args(tracked))?;
+    let mut mutants = run_options(workspace).args(packages.split_whitespace());
+    if let Some(shard) = shard {
+        mutants = mutants.args(shard_options(shard));
+    }
+    run_mutants(runner, machine, &mutants)
 }
 
 /// Scores the weekly results under `results_dir`, which holds one directory for each subsystem.
@@ -104,15 +167,14 @@ impl Drop for DiffFile {
 }
 
 /// Diffs the merge base against the working tree, since cargo-mutants refuses a diff that differs from the source.
-fn diff_against(runner: &dyn Runner, base: &str) -> Result<String> {
+fn diff_against(runner: &dyn Runner, workspace: Workspace, base: &str) -> Result<String> {
     let merge_base = read(runner, &Invocation::new("git", ["merge-base", base, "HEAD"]))?;
     let diff = ["diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", merge_base.trim()];
-    read(runner, &Invocation::new("git", diff))
+    read(runner, &Invocation::new("git", diff).args(workspace.diff_scope()))
 }
 
-fn count_mutants(runner: &dyn Runner, diff: &DiffFile) -> Result<usize> {
-    let listed =
-        read(runner, &Invocation::new("cargo-mutants", ["mutants", "--list", "--json", "--in-diff"]).arg(&diff.0))?;
+fn count_mutants(runner: &dyn Runner, workspace: Workspace, diff: &DiffFile) -> Result<usize> {
+    let listed = read(runner, &workspace.cargo_mutants().args(["--list", "--json", "--in-diff"]).arg(&diff.0))?;
     // cargo-mutants prints nothing, not `[]`, for a diff without Rust changes.
     if listed.trim().is_empty() {
         return Ok(0);
@@ -122,9 +184,13 @@ fn count_mutants(runner: &dyn Runner, diff: &DiffFile) -> Result<usize> {
         .map_err(|err| format!("cannot read the mutants cargo-mutants listed: {err}"))
 }
 
-/// Names the `cargo-mutants` binary, since `cargo mutants` is an alias that refuses.
-fn cargo_mutants() -> Invocation {
-    Invocation::new("cargo-mutants", ["mutants", "--jobs", "2", "--cargo-arg=--locked"])
+fn run_options(workspace: Workspace) -> Invocation {
+    workspace.cargo_mutants().args(["--jobs", "2", "--cargo-arg=--locked"])
+}
+
+/// Spreads the mutants of each file over the shards, so that every shard samples the whole diff or subsystem.
+const fn shard_options(shard: &str) -> [&str; 4] {
+    ["--sharding", "round-robin", "--shard", shard]
 }
 
 /// Runs cargo-mutants and accepts the exit codes that leave results to score: 0 when every mutant was caught, 2 when
@@ -170,7 +236,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{DiffFile, NOTHING_TO_MUTATE, run_diff, run_subsystem, score_weekly};
+    use super::{DiffFile, NOTHING_TO_MUTATE, Workspace, run_diff, run_subsystem, score_weekly};
     use crate::run_cap::Machine;
     use crate::runner::Result;
     use crate::runner::fake::FakeRunner;
@@ -192,7 +258,7 @@ mod tests {
 
     fn mutate(runner: &FakeRunner, summary: Option<&Path>) -> (Result<()>, String) {
         let mut stdout = Vec::new();
-        let outcome = run_diff(runner, Machine::CiRunner, "origin/main", summary, &mut stdout);
+        let outcome = run_diff(runner, Machine::CiRunner, Workspace::Egregore, "origin/main", summary, &mut stdout);
         (outcome, String::from_utf8(stdout).expect("utf-8"))
     }
 
@@ -242,8 +308,8 @@ mod tests {
         let lines = runner.lines();
         let [merge_base, diff, _, plan, run, score] = lines.as_slice() else { panic!("six commands, got {lines:?}") };
         assert_eq!(merge_base, "git merge-base origin/main HEAD");
-        assert_eq!(diff, "git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ abc123");
-        assert_eq!(plan, &format!("{PLAN} --policy .cargo/mutants-policy.toml --mutant-count 2"));
+        assert_eq!(diff, "git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ abc123 -- . :(exclude)ui");
+        assert_eq!(plan, &format!("{PLAN} --policy .cargo/mutants-policy.toml --workspace egregore --mutant-count 2"));
         assert!(run.starts_with(&format!("{RUN} --in-diff ")) && !run.contains("--shard"), "{run}");
         assert_eq!(
             score,
@@ -328,7 +394,7 @@ mod tests {
             .answer(RUN, 2, "");
 
         // Execute
-        let outcome = run_subsystem(&runner, Machine::CiRunner, "Egregore");
+        let outcome = run_subsystem(&runner, Machine::CiRunner, "Egregore", None);
 
         // Assert
         assert_eq!(outcome, Ok(()));
@@ -336,10 +402,51 @@ mod tests {
             runner.lines(),
             [
                 "python3 .github/scripts/score_mutants.py subsystem-packages --policy .cargo/mutants-policy.toml \
-                 --subsystem Egregore"
+                 --subsystem Egregore --manifest-path Cargo.toml"
                     .to_owned(),
                 format!("{RUN} -p one -p two"),
             ]
+        );
+    }
+
+    #[test]
+    fn the_window_is_diffed_mutated_and_scored_inside_its_own_workspace() {
+        // Setup
+        let runner = planned(WHOLE).answer("cargo-mutants mutants --dir ui --output ui --list", 0, "[{}, {}]");
+
+        // Execute
+        let outcome = run_diff(&runner, Machine::CiRunner, Workspace::Ui, "origin/main", None, &mut Vec::new());
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        let lines = runner.lines();
+        let [_, diff, _, plan, run, score] = lines.as_slice() else { panic!("six commands, got {lines:?}") };
+        assert!(diff.ends_with(" abc123 --relative=ui"), "{diff}");
+        assert!(plan.ends_with(" --workspace ui --mutant-count 2"), "{plan}");
+        assert!(run.starts_with("cargo-mutants mutants --dir ui --output ui --jobs 2 "), "{run}");
+        assert!(score.contains(" --results-dir ui/mutants.out "), "{score}");
+    }
+
+    #[test]
+    fn one_shard_of_the_window_runs_the_packages_of_its_workspace() {
+        // Setup
+        let runner = FakeRunner::default().answer(
+            "python3 .github/scripts/score_mutants.py subsystem-packages",
+            0,
+            "-p terminal\n",
+        );
+
+        // Execute
+        let outcome = run_subsystem(&runner, Machine::CiRunner, "Ui", Some("3/8"));
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        let lines = runner.lines();
+        assert!(lines[0].ends_with(" --subsystem Ui --manifest-path ui/Cargo.toml"), "{lines:?}");
+        assert!(
+            lines[1].starts_with("cargo-mutants mutants --dir ui ")
+                && lines[1].ends_with(" -p terminal --sharding round-robin --shard 3/8"),
+            "{lines:?}"
         );
     }
 
@@ -350,7 +457,7 @@ mod tests {
         let half_the_cpus = std::thread::available_parallelism().expect("CPU count").get() * 50;
 
         // Execute
-        let outcome = run_subsystem(&runner, Machine::Shared, "Egregore");
+        let outcome = run_subsystem(&runner, Machine::Shared, "Egregore", None);
 
         // Assert
         assert_eq!(outcome, Ok(()));
@@ -375,7 +482,7 @@ mod tests {
         let runner = FakeRunner::default().missing("systemctl");
 
         // Execute
-        let outcome = run_subsystem(&runner, Machine::Shared, "Egregore");
+        let outcome = run_subsystem(&runner, Machine::Shared, "Egregore", None);
 
         // Assert
         assert!(outcome.is_err());
