@@ -1,5 +1,5 @@
 ---
-summary: Circuit breakers, schedule windows, role pools, dispatch gating, stall windows, and the shared build cache.
+summary: Circuit breakers, schedule windows, role pools, dispatch gating, stall windows, the shared build cache, and the CPU and memory limits of agents.
 tags: [egregore/daemon]
 ---
 # Usage optimization
@@ -26,8 +26,47 @@ tags: [egregore/daemon]
 - **Stall windows:** Each harness has `stall_minutes` (default `30`, never `0`), the time its agents may go without the step their stage expects before the [[Stall watch|stall watch]] nudges them, and again after the nudge before it stops them. A stopped agent frees its slot and no longer holds the sleep inhibitor.
 - **Shared build cache:** When `[worktree].shared_target_dir` is enabled, `egregore` sets `CARGO_TARGET_DIR` to a per-repository shared directory so new worktrees reuse compiled artifacts.
 
+## CPU and memory limits
+
+On Linux, the daemon starts every servitor, archon, and aeon in a systemd scope of its own inside `egregore-agents.slice` of the user manager. The slice holds the limits that all agents and everything they start share, with no fixed part for each agent.
+
+| Key | Meaning | Default | Range |
+|---|---|---|---|
+| `cpu_share` | Part of all cores, as `CPUQuota` | 0.75 | 0.05 to 1 |
+| `memory_share` | Part of the physical memory, as `MemoryMax` | 0.5 | 0.1 to 1 |
+
+Both keys are at the top level of the [[Machine config]]. An `[archons.<name>]` table takes the same two keys, which limit the scope of that archon. An archon's share is also a part of the whole machine, so a value above the slice's has no effect.
+
+- **At 90% of `MemoryMax`** (`MemoryHigh`), the kernel slows down the processes that allocate, so builds slow down before anything is stopped. Agents that allocate in the same slice slow down too.
+  The time until a runaway process is stopped depends on the load of the machine. See [[#Measurements]].
+- **At `MemoryMax`**, the kernel stops the process in the slice with the highest score. The slice and its scopes get no swap (`MemorySwapMax=0`), and `OOMPolicy=continue` keeps the rest of the scope running.
+- **Which process stops:** an agent and `bwrap` run at an `oom_score_adj` of 200. The daemon sets `BASH_ENV` to a file below `$XDG_STATE_HOME/egregore/environments` that raises each command an agent's Bash runs to 500, so the kernel stops a build before its agent. The file also reads the file that `BASH_ENV` named for the daemon. Only Bash reads `BASH_ENV`. A command that a harness runs in another shell, such as zsh, keeps the agent's score, so the kernel may stop the agent instead.
+- **A changed share** applies to running agents on the next config reload, without a restart.
+- **Where `/tmp` is held in memory**, such as a servitor's sandbox, its files count against the limit.
+
+An archon attached with `egregore archon attach` starts in the slice under the same limits.
+
+The limits need a systemd user session and systemd 254 or later. The daemon checks at startup by starting a trial scope. Without one, agents start without limits, the daemon logs one warning that says why, and `egregore diagnose` fails its `agent-limits` check with the same reason. Run from inside the slice, where a sandbox hides the session bus, `diagnose` skips the check instead. macOS has no limit, and `diagnose` warns that agents have none. An agent that started before the daemon had limits stays outside the slice until it restarts.
+
+### Measurements
+
+The machine had 16 cores, 31.1 GiB of memory, and systemd 262. `cpu_share = 0.75` and `memory_share = 0.5` gave `MemoryHigh` 14.0 GiB and `MemoryMax` 15.5 GiB.
+
+Eight cold `cargo build --locked --workspace --all-targets` runs started at once, each in a scope of its own in one slice with those limits. They stand in for eight agents and leave out the memory of the agents themselves. `RUSTC_WRAPPER` was unset and `CARGO_INCREMENTAL` was `0`.
+
+| Target directory | Builds passed | Duration | `MemoryPeak` | `high` | `max` | `oom_kill` |
+|---|---|---|---|---|---|---|
+| Shared by all eight | 8 of 8 | 28 s | 3.3 GiB | 0 | 0 | 0 |
+| One for each build | 8 of 8 | 342 s | 14.0 GiB | 48140 | 0 | 0 |
+
+With a shared target directory, cargo's lock on the build directory lets one build compile at a time, so the peak is that of one build. With a directory for each, the builds reached `MemoryHigh`, where the kernel slowed them down and stopped no process. Other agents and the real-limit tests ran at the same time, outside the slice, so the durations are not those of an idle machine. The lowest `MemAvailable` sampled was 3.0 GiB.
+
+A runaway `tail /dev/zero` in a slice with `MemoryMax=128M` and `MemoryHigh=115M` was stopped after 27 seconds. The load of the machine changes that time: with the eight builds running, a test run that stopped the same runaway took 346 seconds instead of 20. The time for a slice of the default size is not measured.
+
 ## See also
 
+- [[Machine config]]
+- [[Servitor sandbox]]
 - [[Harness slots]]
 - [[Daemon pass]]
 - [[Stall watch]]

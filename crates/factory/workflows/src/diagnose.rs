@@ -23,6 +23,7 @@ use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::pickup::MISSING_PICKUP;
 use egregore_factory_rules::ports::{CodeForge, ScanFailure};
 use egregore_factory_rules::secrets::SecretsFile;
+use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_rules::strata::{Readiness, ServerAnswer, StrataModel};
 use egregore_factory_rules::triage::classifiers::{
     LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
@@ -339,6 +340,45 @@ pub fn check_secret_scanner(probe: std::result::Result<(), ScanFailure>) -> Doct
         Err(ScanFailure::Failed(reason)) => {
             DoctorFinding::fail("secret-scanner", format!("betterleaks fails: {reason}"))
         }
+    }
+}
+
+/// Whether this machine limits the CPU and memory of agents, for [`check_agent_limits`].
+#[derive(Debug, Clone, Copy)]
+pub enum AgentLimits<'a> {
+    /// All agents together have these parts of the machine.
+    Shared {
+        cpu: CpuShare,
+        memory: MemoryShare,
+    },
+    /// Linux whose systemd user session cannot limit agents, and why.
+    Unavailable(&'a str),
+    /// This process already runs in the slice of this name, where a sandbox hides the session bus.
+    Inside(&'a str),
+    MacOs,
+}
+
+/// Checks that agents run under CPU and memory limits, failing on Linux when they cannot and warning on macOS.
+#[must_use]
+pub fn check_agent_limits(limits: AgentLimits<'_>) -> DoctorFinding {
+    const CHECK: &str = "agent-limits";
+    match limits {
+        AgentLimits::Shared { cpu, memory } => DoctorFinding::pass(
+            CHECK,
+            format!(
+                "all agents together may use {:.0}% of all cores and {:.0}% of the memory",
+                cpu.get() * 100.0,
+                memory.get() * 100.0
+            ),
+        ),
+        AgentLimits::Unavailable(reason) => {
+            DoctorFinding::fail(CHECK, format!("agents run without CPU and memory limits, because {reason}"))
+        }
+        AgentLimits::Inside(slice) => DoctorFinding::skip(
+            CHECK,
+            format!("cannot check from inside {slice}, where a sandbox hides the session bus"),
+        ),
+        AgentLimits::MacOs => DoctorFinding::warn(CHECK, "agents have no CPU or memory limit on macOS"),
     }
 }
 

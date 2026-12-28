@@ -1,0 +1,355 @@
+use std::num::NonZero;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs, io, thread};
+
+use proptest::prelude::*;
+
+use egregore_config::share::{CpuShare, MemoryShare};
+use egregore_test_support::write_executable;
+
+use super::{
+    AGENTS_SLICE, Agent, BASH_ENV, Shares, bash_env_script, cores_in, cpu_quota, install_bash_env, limit_archon_scopes,
+    memory_properties, probe, runs_inside, scope_prefix, write_bash_env,
+};
+use crate::sandbox::SandboxHost;
+
+/// The first of two archon scopes that the stand-in `systemctl` lists.
+const FIRST_SCOPE: &str = "egregore-archon.smith.1.scope";
+const SECOND_SCOPE: &str = "egregore-archon.smith.2.scope";
+
+/// What the stand-ins for `systemctl` and `systemd-run` play.
+#[derive(Default)]
+struct Manager {
+    /// The controllers of the user manager.
+    controllers: &'static str,
+    /// The unit whose `set-property` fails.
+    refused: &'static str,
+    /// The unit that `is-active` reports as running.
+    running: &'static str,
+}
+
+/// What a process that asked a [`Manager`] printed, and what `systemctl` was called with.
+struct Asked {
+    stand_ins: PathBuf,
+    printed: String,
+    calls: Vec<String>,
+}
+
+/// Returns what the test `name` prints as a child of this one, with `envs` added to its environment.
+fn child(name: &str, envs: &[(&str, &Path)]) -> io::Result<String> {
+    let output =
+        Command::new(env::current_exe()?).args([name, "--exact", "--nocapture"]).envs(envs.iter().copied()).output()?;
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.success() { Ok(printed) } else { Err(io::Error::other(printed)) }
+}
+
+/// Returns what a process whose `PATH` holds only the stand-ins of `manager` gets from it.
+fn asked(label: &str, manager: &Manager) -> io::Result<Asked> {
+    let dir = env::temp_dir().join(format!("egregore-manager-{label}-{}", std::process::id()));
+    let calls = dir.join("calls");
+    let systemctl = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n\
+         show) echo /fake ;;\n\
+         list-units) printf '{FIRST_SCOPE} loaded active\\n{SECOND_SCOPE} loaded active\\n' ;;\n\
+         set-property) if [ \"$4\" = '{}' ]; then echo 'Access denied' >&2; exit 1; fi ;;\n\
+         is-active) [ \"$4\" = '{}' ] || exit 3 ;;\n\
+         esac\n",
+        calls.display(),
+        manager.refused,
+        manager.running
+    );
+    write_executable(&dir.join("systemctl"), &systemctl)?;
+    write_executable(&dir.join("systemd-run"), &format!("#!/bin/sh\necho '{}'\n", manager.controllers))?;
+    let printed = child(ASK, &[("EGREGORE_TEST_MANAGER", &dir), ("PATH", &dir)])?;
+    let calls = fs::read_to_string(calls)?.lines().map(str::to_owned).collect();
+    fs::remove_dir_all(&dir)?;
+    Ok(Asked { stand_ins: dir, printed, calls })
+}
+
+const ASK: &str = "agent_slice::tests::ask_the_user_manager_on_the_path";
+
+/// Runs only as the child that [`asked`] starts, since a test cannot change its own environment.
+#[test]
+fn ask_the_user_manager_on_the_path() {
+    if env::var_os("EGREGORE_TEST_MANAGER").is_none() {
+        return;
+    }
+    let shares = Shares { cpu: Some(CpuShare::default()), memory: Some(MemoryShare::default()) };
+    let mut host = SandboxHost {
+        bwrap: None,
+        systemd_run: None,
+        home: PathBuf::new(),
+        runtime_dir: None,
+        state_dir: PathBuf::new(),
+        memory_dir: PathBuf::new(),
+        broker_socket: PathBuf::new(),
+        read_only: Vec::new(),
+        writable: Vec::new(),
+        locked: Vec::new(),
+        masked: Vec::new(),
+    };
+    println!("probe: {:?}", probe(AGENTS_SLICE));
+    let refusal = host.limit_agents(shares);
+    println!("limit_agents: {refusal:?}");
+    println!("starts agents through: {:?}", host.systemd_run);
+    let archon = Shares { cpu: None, ..shares };
+    println!("archons: {:?}", limit_archon_scopes("smith", archon).map_err(|err| err.to_string()));
+}
+
+/// Returns what follows `label` on the line of `printed` that starts with it.
+fn line<'a>(printed: &'a str, label: &str) -> &'a str {
+    printed.lines().find_map(|line| line.split_once(label)).map_or("", |(_, rest)| rest)
+}
+
+/// Returns the number in a `Name=12.34%` property.
+fn percent(property: &str) -> f64 {
+    property.split(['=', '%']).nth(1).expect("a value").parse().expect("a percentage")
+}
+
+#[test]
+fn the_command_shell_still_reads_the_file_that_bash_env_named_for_the_daemon() {
+    // Setup
+    let dir = std::env::temp_dir().join(format!("egregore-inherited-env-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("scratch");
+    let operators = dir.join("a \"quoted\" env.sh");
+    fs::write(&operators, "export FROM_OPERATOR=kept\n").expect("operator's file");
+    let written = dir.join("bash_env.sh");
+    fs::write(&written, bash_env_script(operators.to_str())).expect("script");
+
+    // Execute
+    let ran =
+        Command::new("bash").args(["-c", "echo \"$FROM_OPERATOR $?\""]).env(BASH_ENV, &written).output().expect("bash");
+
+    // Assert
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "kept 0\n");
+    fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
+fn a_running_scope_loses_every_memory_limit_that_a_removed_share_had_set() {
+    // Setup
+    let name = |property: &str| property.split('=').next().unwrap_or(property).to_owned();
+    let set = memory_properties(MemoryShare::default()).map(|property| name(&property));
+
+    // Execute
+    let lifted: Vec<String> = Shares::default().lifted().map(name).collect();
+
+    // Assert
+    assert!(set.iter().all(|limit| lifted.contains(limit)), "set {set:?}, lifted {lifted:?}");
+}
+
+#[test]
+fn a_process_with_another_bash_env_leaves_the_script_of_the_first_as_it_was() {
+    // Setup
+    let state = std::env::temp_dir().join(format!("egregore-two-envs-{}", std::process::id()));
+    let operators = state.join("operators.sh");
+    let daemons = write_bash_env(&state, Some(operators.as_os_str())).expect("daemon's script");
+    let written = fs::read_to_string(&daemons).expect("script");
+
+    // Execute
+    let attached = write_bash_env(&state, None).expect("attach's script");
+    let restarted = write_bash_env(&state, Some(daemons.as_os_str())).expect("script of a nested daemon");
+
+    // Assert
+    assert!(attached != daemons && restarted != daemons && restarted != attached);
+    assert_eq!(fs::read_to_string(&daemons).expect("script"), written);
+    fs::remove_dir_all(state).expect("cleanup");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_manager_with_both_controllers_limits_the_slice_and_each_running_archon_scope() {
+    // Setup
+    let manager = Manager { controllers: "cpu memory pids", ..Manager::default() };
+
+    // Execute
+    let asked = asked("limits", &manager).expect("asked");
+
+    // Assert
+    let systemd_run = asked.stand_ins.join("systemd-run");
+    assert_eq!(line(&asked.printed, "probe: "), format!("Available({systemd_run:?})"));
+    assert_eq!(line(&asked.printed, "limit_agents: "), "None");
+    assert_eq!(line(&asked.printed, "starts agents through: "), format!("Some({systemd_run:?})"));
+    assert_eq!(line(&asked.printed, "archons: "), "Ok(())");
+    let set: Vec<&str> = asked.calls.iter().filter_map(|call| call.strip_prefix("--user set-property ")).collect();
+    let memory = "MemoryMax=50.00% MemoryHigh=45.00% MemorySwapMax=0";
+    assert!(set[0].starts_with(&format!("--runtime {AGENTS_SLICE} {memory} CPUQuota=")), "{set:?}");
+    assert_eq!(set[1..], [FIRST_SCOPE, SECOND_SCOPE].map(|scope| format!("--runtime {scope} {memory} CPUQuota=")));
+    let listed = "--user list-units --plain --no-legend egregore-archon.smith.*.scope";
+    assert!(asked.calls.iter().any(|call| call == listed), "{:?}", asked.calls);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_manager_without_the_cpu_controller_cannot_limit_agents() {
+    // Setup
+    let manager = Manager { controllers: "memory pids", ..Manager::default() };
+
+    // Execute
+    let asked = asked("controllers", &manager).expect("asked");
+
+    // Assert
+    let reason = "the systemd user manager has no `cpu` controller";
+    assert_eq!(line(&asked.printed, "probe: "), format!("Unavailable({reason:?})"));
+    assert_eq!(line(&asked.printed, "limit_agents: "), format!("Some({reason:?})"));
+    assert_eq!(line(&asked.printed, "starts agents through: "), "None");
+    let slice = format!("--user set-property --runtime {AGENTS_SLICE}");
+    assert!(!asked.calls.iter().any(|call| call.starts_with(&slice)), "{:?}", asked.calls);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slice_that_systemctl_refuses_to_limit_is_reported_with_what_it_said() {
+    // Setup
+    let manager = Manager { controllers: "cpu memory", refused: AGENTS_SLICE, ..Manager::default() };
+
+    // Execute
+    let asked = asked("refused", &manager).expect("asked");
+
+    // Assert
+    assert!(line(&asked.printed, "limit_agents: ").contains("Access denied"), "{}", asked.printed);
+    assert_eq!(line(&asked.printed, "starts agents through: "), "None");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_limit_is_an_error_only_for_a_scope_that_still_runs() {
+    // Setup
+    let ended = Manager { controllers: "cpu memory", refused: SECOND_SCOPE, ..Manager::default() };
+    let running = Manager { running: SECOND_SCOPE, ..ended };
+
+    // Execute
+    let after_end = asked("ended", &ended).expect("asked");
+    let still_running = asked("running", &running).expect("asked");
+
+    // Assert
+    assert_eq!(line(&after_end.printed, "archons: "), "Ok(())");
+    assert!(line(&still_running.printed, "archons: ").contains("Access denied"), "{}", still_running.printed);
+}
+
+const INSTALL: &str = "agent_slice::tests::install_the_script_of_this_environment";
+
+/// Runs only as a child, since a test cannot change its own environment.
+#[test]
+fn install_the_script_of_this_environment() {
+    let Some(state) = env::var_os("EGREGORE_TEST_STATE") else { return };
+    println!("installed: {}", install_bash_env(Path::new(&state)).expect("script").display());
+}
+
+#[test]
+fn the_installed_script_reads_what_bash_env_named_and_an_empty_value_names_nothing() {
+    // Setup
+    let state = env::temp_dir().join(format!("egregore-installed-env-{}", std::process::id()));
+    let operators = state.join("operators.sh");
+    let install = |named: &Path| {
+        let printed = child(INSTALL, &[("EGREGORE_TEST_STATE", &state), (BASH_ENV, named)]).expect("child");
+        PathBuf::from(line(&printed, "installed: "))
+    };
+
+    // Execute
+    let reading = install(&operators);
+    let alone = install(Path::new(""));
+
+    // Assert
+    let script = fs::read_to_string(&reading).expect("script");
+    assert!(script.contains(&format!(". \"{}\"", operators.display())), "{script}");
+    assert_eq!(alone, state.join("environments/bash_env.sh"));
+    assert!(!fs::read_to_string(&alone).expect("script").contains(". \""));
+    fs::remove_dir_all(state).expect("cleanup");
+}
+
+/// Returns the values of each `--property` of a scope command.
+fn properties(command: &[String]) -> Vec<&str> {
+    command.windows(2).filter(|pair| pair[0] == "--property").map(|pair| pair[1].as_str()).collect()
+}
+
+/// Returns the value that follows `flag` in a scope command.
+fn value_of<'a>(command: &'a [String], flag: &str) -> &'a str {
+    command.windows(2).find(|pair| pair[0] == flag).map_or("", |pair| pair[1].as_str())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scope_command_names_the_scope_after_its_agent_and_puts_the_set_shares_on_it() {
+    // Setup
+    let systemd_run = Path::new("/usr/bin/systemd-run");
+    let shares = Shares { cpu: Some(CpuShare::new(1.0).expect("a share")), memory: Some(MemoryShare::default()) };
+
+    // Execute
+    let terminal = scope_prefix(systemd_run, AGENTS_SLICE, Agent::Terminal("a-b_c.d/e"), shares).expect("command");
+    let archon = scope_prefix(systemd_run, AGENTS_SLICE, Agent::Archon("smith"), Shares::default()).expect("command");
+
+    // Assert
+    assert_eq!(
+        terminal[..7],
+        ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice", AGENTS_SLICE]
+    );
+    assert!(terminal.iter().any(|arg| arg == "--expand-environment=no"), "{terminal:?}");
+    assert_eq!(terminal.last().map(String::as_str), Some("--"));
+    let unit = value_of(&terminal, "--unit");
+    assert!(unit.starts_with("egregore-agent.a-b_c-d-e.") && unit.ends_with(".scope"), "{unit}");
+    assert_eq!(value_of(&terminal, "--description"), "egregore agent a-b_c.d/e");
+    let [policy, max, high, swap, cpu] = properties(&terminal)[..] else { panic!("{terminal:?}") };
+    assert_eq!(
+        [policy, max, high, swap],
+        ["OOMPolicy=continue", "MemoryMax=50.00%", "MemoryHigh=45.00%", "MemorySwapMax=0"]
+    );
+    let usable = thread::available_parallelism().map(NonZero::get).expect("cores");
+    assert!(percent(cpu) >= f64::from(u32::try_from(usable).expect("cores")) * 100.0, "{cpu}");
+    assert!(value_of(&archon, "--unit").starts_with("egregore-archon.smith."), "{archon:?}");
+    assert_eq!(value_of(&archon, "--description"), "egregore archon smith");
+    assert_eq!(properties(&archon), ["OOMPolicy=continue"]);
+}
+
+#[test]
+fn every_numbered_cpu_line_of_proc_stat_is_one_core() {
+    // Setup
+    let two = "cpu  9 9\ncpu0 4 4\ncpu1 5 5\nintr 1\nctxt 2\n";
+
+    // Execute
+    let counted = cores_in(two);
+    let none = cores_in("cpu  9 9\nintr 1\n");
+
+    // Assert
+    assert_eq!(counted.expect("cores"), 2);
+    assert!(none.is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_runs_inside_the_slices_of_its_cgroup_and_no_other() {
+    // Setup: a container may show no slice at all.
+    let cgroups = fs::read_to_string("/proc/self/cgroup").expect("own cgroups");
+    let own = cgroups.split(['/', '\n']).find(|part| part.ends_with(".slice"));
+
+    // Execute
+    let other = runs_inside("egregore-no-such.slice");
+
+    // Assert
+    assert!(!other);
+    assert!(own.is_none_or(runs_inside), "{cgroups}");
+}
+
+proptest! {
+    #[test]
+    fn memory_high_is_nine_tenths_of_memory_max_with_no_swap(share in MemoryShare::LEAST..=1.0) {
+        // Execute
+        let [max, high, swap] = memory_properties(MemoryShare::new(share).expect("in range"));
+
+        // Assert
+        prop_assert!((percent(&max) - share * 100.0).abs() <= 0.005, "{}", max);
+        prop_assert!((percent(&high) - percent(&max) * 0.9).abs() <= 0.01, "{} {}", high, max);
+        prop_assert_eq!(swap, "MemorySwapMax=0");
+    }
+
+    #[test]
+    fn a_cpu_quota_never_exceeds_all_cores(share in CpuShare::LEAST..=1.0, cores in 1_u32..1024) {
+        // Execute
+        let quota = cpu_quota(CpuShare::new(share).expect("in range"), cores);
+
+        // Assert
+        prop_assert!(percent(&quota) <= f64::from(cores) * 100.0, "{}", quota);
+        prop_assert!(percent(&quota) > 0.0, "{}", quota);
+    }
+}
