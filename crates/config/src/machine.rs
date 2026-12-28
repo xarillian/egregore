@@ -20,6 +20,7 @@ use crate::migration::{ConfigFile, reject_removed};
 use crate::notify::NotifyConfig;
 use crate::persistent::ArchonConfig;
 use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
+use crate::share::{CpuShare, MemoryShare};
 use crate::strata::{StrataModel, validate_entries};
 
 /// Stall window for a harness whose `[harnesses.<name>]` table sets no `stall_minutes`.
@@ -242,6 +243,14 @@ pub struct DaemonConfig {
     /// The daytime window, in which harnesses use their daytime slots.
     #[serde(default)]
     pub schedule: ScheduleConfig,
+    /// CPU rate limit: the part of all cores that every agent and everything it starts may use together. It applies on
+    /// Linux, where agents run in the systemd slice `egregore-agents.slice`.
+    #[serde(default)]
+    pub cpu_share: CpuShare,
+    /// Memory rate limit: the part of the physical memory that every agent and everything it starts may use together.
+    /// At 90% of it, builds slow down, and at all of it, the kernel stops a process. It applies on Linux.
+    #[serde(default)]
+    pub memory_share: MemoryShare,
     /// Seconds between daemon passes.
     #[serde(default = "default_poll_interval_secs")]
     pub poll_interval_secs: u64,

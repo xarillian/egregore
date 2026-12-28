@@ -90,7 +90,11 @@ Configured `[archons.<name>]` (long-lived persistent agents tending a domain) se
 | `read_only` | `/tmp` tmpfs and the `memory.db` directory (plus optional `--overlay-src` and `--tmp-overlay` scratch) | `host` by default, or `none` (`--unshare-net`) | Ephemeral tmpfs home, host auth and Pi `models.json`/`settings.json` mounted read-only |
 | `unsandboxed` | Host user permissions | Host | Host |
 
-All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, a read-only mount of the directory that holds the archon's `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), optional read-only directory mounts from `read_only_paths` (such as local repository checkouts), and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
+All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, a read-only mount of the directory that holds the archon's `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), and optional read-only directory mounts from `read_only_paths` (such as local repository checkouts).
+
+## Scopes and limits
+
+On a host with a systemd user session, `systemd-run` starts each servitor, archon, and aeon in a scope of its own in `egregore-agents.slice`. The scope is outside `bwrap`, which hides the session bus. See [[Usage optimization#CPU and memory limits]].
 
 ## Without bubblewrap
 

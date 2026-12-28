@@ -147,6 +147,10 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "[demiurge]\nreview_passes = [\"/simplify\"]\n",
         "[demiurge]\nthorough_priorities = []\n",
         "[demiurge]\nspec_review_minutes = 30\n",
+        "[archons.smith]\nmemory_max = \"2G\"\n",
+        "[archons.smith]\ncpu_quota = \"200%\"\n",
+        "[archons.smith]\ntasks_max = 128\n",
+        "archons = { smith = { memory_max = \"2G\" } }\n",
     ];
 
     // Execute
@@ -175,6 +179,8 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         format!("{harness}[demiurge.models]\nclaude = [\"opus\"]\n"),
         "max_ci_repair_attempts = 2\n".to_owned(),
         "[demiurge]\nspec_review_minutes = 15\n".to_owned(),
+        "[archons.smith]\nmemory_max = \"2G\"\ncpu_quota = \"200%\"\ntasks_max = 128\n".to_owned(),
+        "archons = { smith = { memory_max = \"2G\", sandbox = \"workspace\" } }\n".to_owned(),
     ];
 
     // Execute
@@ -185,6 +191,29 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
     for text in &migrated {
         assert!(DaemonConfig::parse(text).is_ok(), "{text}");
     }
+}
+
+#[test]
+fn each_removed_archon_limit_is_deleted_with_a_sentence_naming_the_archon_and_its_old_value() {
+    // Setup
+    let old =
+        "[archons.smith]\nmemory_max = \"2G\" # a build\ncpu_quota = \"200%\"\ntasks_max = 128\neffort = \"low\"\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    assert!(migration.text.ends_with("[archons.smith]\neffort = \"low\"\n"), "{}", migration.text);
+    assert_eq!(
+        migration.changes[..3],
+        [
+            "Deleted [archons.smith] memory_max = \"2G\". Set memory_share to give smith a memory limit of its own, \
+             because until then only the shared limit applies to it.",
+            "Deleted [archons.smith] cpu_quota = \"200%\". Set cpu_share to give smith a CPU limit of its own, because \
+             until then only the shared limit applies to it.",
+            "Deleted [archons.smith] tasks_max = 128, which has no replacement.",
+        ]
+    );
 }
 
 #[test]
@@ -930,8 +959,10 @@ mod properties {
                 "[[routing]]\nharness = \"claude\"\n",
                 "[notify.discord]\nuser_id = \"1\"\n",
                 "[demiurge]\nharness = \"claude\"\n",
+                "[archons.smith]\nmemory_max = \"2G\"\ntasks_max = 8\n",
+                "[archons.scribe]\ncpu_quota = \"50%\"\n",
             ],
-            0..=6,
+            0..=8,
         );
         let harness = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
         (keys, tables).prop_map(move |(keys, tables)| format!("{}{harness}{}", keys.concat(), tables.concat()))

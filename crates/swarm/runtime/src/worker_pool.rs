@@ -39,7 +39,10 @@ pub struct WorkerSpawnConfig {
     pub agent_name: String,
     pub harness: HarnessKind,
     pub model: String,
-    /// Full command line (optional sandbox wrapper followed by harness stdio command).
+    /// The command that starts the worker in its scope, which goes before `argv`, or nothing on a host without limits.
+    /// Each spawn names a new scope, so a change here leaves a warm worker running.
+    pub scope: Vec<String>,
+    /// Command line (optional sandbox wrapper followed by harness stdio command).
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
@@ -232,12 +235,13 @@ struct WarmWorker {
 
 impl WarmWorker {
     async fn spawn(config: &WorkerSpawnConfig, events_tx: &broadcast::Sender<WorkerLogEvent>) -> Result<Self> {
-        let (program, args) = config.argv.split_first().ok_or_else(|| {
+        let mut line = config.scope.iter().chain(&config.argv);
+        let program = line.next().filter(|_| !config.argv.is_empty()).ok_or_else(|| {
             Error::Config(format!("persistent agent `{}` has an empty worker command", config.agent_name))
         })?;
         let mut command = Command::new(program);
         command
-            .args(args)
+            .args(line)
             .current_dir(&config.cwd)
             .envs(&config.env)
             .stdin(Stdio::piped())
@@ -747,6 +751,7 @@ mod tests {
             agent_name: agent.to_owned(),
             harness: HarnessKind::Claude,
             model: "sonnet".to_owned(),
+            scope: Vec::new(),
             argv: vec![script.display().to_string()],
             cwd: cwd.to_path_buf(),
             env: BTreeMap::new(),
@@ -812,6 +817,28 @@ mod tests {
         assert_ne!(pid1, pid2, "changing model/config must respawn the warm worker");
 
         drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_new_scope_leaves_a_warm_worker_running() {
+        // Setup
+        let dir = scratch("scope");
+        let script = fake_claude_worker(&dir, 1_000);
+        let scoped = |unit: &str| WorkerSpawnConfig {
+            scope: vec!["/usr/bin/env".to_owned(), format!("SCOPE={unit}")],
+            ..spawn_config("herald", &script, &dir, 600, 300_000)
+        };
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let turn1 = pool.run_turn(&scoped("one"), "first wake", 100).await.expect("turn 1");
+        let turn2 = pool.run_turn(&scoped("two"), "second wake", 110).await.expect("turn 2");
+        pool.shutdown_all().await;
+
+        // Assert
+        let pid1 = turn1.final_text.split("pid-").nth(1).expect("pid1");
+        let pid2 = turn2.final_text.split("pid-").nth(1).expect("pid2");
+        assert_eq!(pid1, pid2);
     }
 
     #[tokio::test]

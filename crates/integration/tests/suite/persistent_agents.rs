@@ -241,6 +241,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             agent_name: spec.name.clone(),
             harness: HarnessKind::Claude,
             model: "sonnet".to_owned(),
+            scope: Vec::new(),
             argv: vec![self.script.display().to_string()],
             cwd: self.cwd.clone(),
             env: BTreeMap::new(),
@@ -509,7 +510,6 @@ fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_pat
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
-            limits: egregore_swarm_runtime::sandbox::ResourceLimits::default(),
         };
         let mut argv = sandbox.wrap_archon(&room).expect("wrap");
         let probe = format!(
