@@ -29,7 +29,7 @@ A line names its subject, the field that changed, the old and new values, the re
 
 - **Runs:** an agent that launches, changes state, or ends. An agent that waits for an answer or an approval reads `blocked`, with what it waits on as the reason.
 - **Pull requests:** opening, a new head, a changed CI result, a changed `Review triage` verdict, and merging or closing.
-- **Waits:** work that starts waiting, waits for another reason, or stops waiting. This covers ready issues, spec hand-overs, and messages held for a [[Harness slots|slot]].
+- **Waits:** work that starts waiting, waits for another reason, or stops waiting. This covers the conditions of each issue that [[Work state#Where states appear|the `waits` table keeps]], and messages held for a [[Harness slots|slot]].
 - **Faults:** a failed call, once when it starts, again when its error changes, and once when it works again.
 - **Labels:** each label added to or removed from an issue or pull request, naming who changed it when the forge reports it. GitHub does. GitLab and Linear do not.
 - **Issues** that the tracker no longer lists.
