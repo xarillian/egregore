@@ -8,6 +8,7 @@ use std::slice;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use egregore_contracts::ContextLimit;
 use egregore_factory_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
 use egregore_factory_classify::jev::JevAdapter;
@@ -30,6 +31,7 @@ use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::daemon::OwnedProject;
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_harness_adapters::launch::build_command;
+use egregore_harness_core::HarnessKind;
 use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::{
     AgentIdentityConfig, IdentityPreflight, ServitorLaunch, default_gh_config_dir, default_tool_dir,
@@ -39,6 +41,7 @@ use egregore_harness_env::usage_limit::{looks_rate_limited, usage_limit_on_scree
 use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_runtime::git::LocalGit;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
+use egregore_swarm_runtime::pi_catalog::require_model_window;
 use jiff::tz::TimeZone;
 
 use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret, secret};
@@ -240,10 +243,12 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
     fn build_agent_command(&self, spec: &egregore_factory_rules::ports::AgentLaunchSpec) -> Result<Vec<String>> {
         // Point git at the repository's hooks from here, since the agent's sandbox sees `.git/config` read-only.
         egregore_harness_env::guardrails::run_start(&spec.worktree)?;
+        require_pi_window(&spec.harness, &spec.model, &spec.context_limit)?;
         build_command(&egregore_swarm_core::launch::agent_to_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
     }
 
     fn build_aeon_command(&self, spec: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<Vec<String>> {
+        require_pi_window(&spec.harness, &spec.model, &spec.context_limit)?;
         build_command(&egregore_swarm_core::launch::aeon_to_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
     }
 
@@ -253,6 +258,15 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
 
     fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit> {
         usage_limit_on_screen(screen, rested_at, &self.zone)
+    }
+}
+
+/// Refuses a pi launch whose written limit is above its model's window. The Strata launcher runs first, so pi already
+/// lists a Strata model here.
+fn require_pi_window(harness: &str, model: &str, limit: &ContextLimit) -> Result<()> {
+    match HarnessKind::named(harness) {
+        Some(HarnessKind::Pi) => require_model_window("pi", limit, model),
+        Some(HarnessKind::Claude | HarnessKind::Antigravity) | None => Ok(()),
     }
 }
 

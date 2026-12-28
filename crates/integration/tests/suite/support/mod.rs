@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use egregore_contracts::ContextLimit;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
@@ -630,6 +631,7 @@ pub(crate) fn aeon_spec(cwd: &Path) -> AeonLaunchSpec {
         model: String::new(),
         mode: None,
         effort: String::new(),
+        context_limit: ContextLimit::Default,
         cwd: cwd.to_path_buf(),
         prompt: "Watch".to_owned(),
         environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),

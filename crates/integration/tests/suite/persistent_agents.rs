@@ -11,6 +11,7 @@ use egregore_client::{
     rpc_set_briefing, rpc_set_mute,
 };
 use egregore_config::DaemonConfig;
+use egregore_contracts::ContextLimit;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{Result, SwarmRuntimeState};
 use egregore_harness_core::HarnessKind;
@@ -247,7 +248,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             env: BTreeMap::new(),
             idle_ttl_secs: spec.idle_ttl_secs,
             max_turn_secs: 10,
-            handoff_max_tokens: spec.handoff_max_tokens,
+            context_limit: ContextLimit::Default,
         };
         let out = self.rt.block_on(self.pool.run_turn(&spawn, envelope, now_secs))?;
         if let Some(batch) = self.store.recent_batches(&spec.name, 1)?.first() {
@@ -281,7 +282,7 @@ fn write_handoff_fake_worker(dir: &Path) -> Result<PathBuf> {
               printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"State: watching PR 476; discarded: old lint logs.\",\"total_cost_usd\":0.002,\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}'\n\
               ;;\n\
             *)\n\
-              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"Processed wake\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":300000,\"output_tokens\":50}}'\n\
+              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"Processed wake\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":400000,\"output_tokens\":50}}'\n\
               ;;\n\
           esac\n\
         done\n";

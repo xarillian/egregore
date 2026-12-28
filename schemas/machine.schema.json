@@ -227,6 +227,15 @@
             },
             "type": "object"
           },
+          "context_limit": {
+            "description": "Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness.\nA `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a\nsmaller context window hands off at 80% of it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cpu_share": {
             "description": "Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the\nshared `cpu_share` limits the archon, and a value above the shared one has no effect.",
             "format": "double",
@@ -241,20 +250,6 @@
             "default": "",
             "description": "Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.",
             "type": "string"
-          },
-          "handoff_max_tokens": {
-            "default": 300000,
-            "description": "Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "handoff_warn_tokens": {
-            "default": 250000,
-            "description": "Context token threshold at which the wake envelope asks the archon to prepare a handoff note.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
           },
           "idle_ttl_secs": {
             "default": 3000,
@@ -672,6 +667,15 @@
         "additionalProperties": false,
         "description": "Fields under a `[harnesses.<name>]` table.",
         "properties": {
+          "context_limit": {
+            "description": "Context tokens at which an agent on this harness compacts, or an archon on it hands off to a new session.\nWithout it, 400,000. `claude` takes 100,000 or more and the other harnesses 50,000 or more, up to 1,000,000\nand the model's context window.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "daytime_slots": {
             "description": "Agents of this harness that may run at once during the daytime window.",
             "format": "uint",
@@ -844,6 +848,15 @@
         "additionalProperties": false,
         "description": "One `[[role_slots]]` entry as written in `~/.config/egregore/config.toml`.",
         "properties": {
+          "context_limit": {
+            "description": "Context tokens the role is limited to on this entry. Without it, the archon's `context_limit`, then the\nharness's, then 400,000.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "daytime_slots": {
             "description": "Agents of the role this entry may run at once during the daytime window.",
             "format": "uint",

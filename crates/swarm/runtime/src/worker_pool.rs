@@ -10,6 +10,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use egregore_config::context_limit::require_pi_window;
+use egregore_contracts::ContextLimit;
 use egregore_contracts::error::{Error, Result};
 use egregore_harness_adapters::stdio::codec_for;
 use egregore_harness_core::HarnessKind;
@@ -20,7 +22,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio::time::{self, timeout};
 
-/// Dedicated prompt sent before rotating a session that reached `handoff_max_tokens`.
+/// Dedicated prompt sent before rotating a session that reached its handoff point.
 pub const HANDOFF_TURN_PROMPT: &str = "\
 Context budget reached. Write a compact, state-only handoff note for your next fresh session:\n\
 1. Active goals, open threads, and pending commitments.\n\
@@ -31,6 +33,9 @@ Output only the handoff note text.";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(500);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+/// Share of a model's context window at which a session hands off when that comes before its limit, so that the harness
+/// does not compact it first.
+const HANDOFF_WINDOW_PERCENT: u64 = 80;
 const STDERR_TAIL_LINES: usize = 16;
 
 /// Spawn command and lifecycle limits for one persistent-agent stdio worker.
@@ -48,7 +53,7 @@ pub struct WorkerSpawnConfig {
     pub env: BTreeMap<String, String>,
     pub idle_ttl_secs: u64,
     pub max_turn_secs: u64,
-    pub handoff_max_tokens: u64,
+    pub context_limit: ContextLimit,
 }
 
 /// Normalized spawn signature used to detect live config reloads (sandbox, model, prompt, sockets,
@@ -83,7 +88,7 @@ impl WorkerFingerprint {
     }
 }
 
-/// Captured handoff note produced right before retiring a session at `handoff_max_tokens`.
+/// Captured handoff note produced right before retiring a session at its handoff point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffCapture {
     pub note: String,
@@ -147,7 +152,8 @@ impl fmt::Debug for CompletedWorkerTurn {
 }
 
 impl CheckedOutWorker {
-    /// Executes one prompt (and an optional handoff turn at `handoff_max_tokens`) without holding the pool lock.
+    /// Executes one prompt, and a handoff turn when the context reached `config.context_limit` or 80% of the model's
+    /// window during it, without holding the pool lock.
     pub async fn run_turn(mut self, config: &WorkerSpawnConfig, prompt: &str, now_secs: u64) -> CompletedWorkerTurn {
         if let Some(stale) = self.stale_to_shutdown.take() {
             drop(stale.shutdown().await);
@@ -160,6 +166,10 @@ impl CheckedOutWorker {
             },
         };
         worker.idle_until = None;
+        if let Err(err) = worker.require_window_for(config) {
+            drop(worker.shutdown().await);
+            return CompletedWorkerTurn { output: Err(err), worker: None };
+        }
         let raw = match worker.execute_prompt(&config.agent_name, prompt, config.max_turn_secs, &self.events_tx).await {
             Ok(raw) => raw,
             Err(err) => {
@@ -176,10 +186,12 @@ impl CheckedOutWorker {
         let mut handoff_captured = None;
         let mut must_hibernate = raw.stream_closed || raw.outcome != TurnOutcome::Success || config.idle_ttl_secs == 0;
 
+        // A harness that compacted during the turn ends it below the peak that the session reached.
+        let reached_tokens = raw.peak_context_tokens.max(observed_tokens);
+
         if !raw.stream_closed
             && raw.outcome == TurnOutcome::Success
-            && config.handoff_max_tokens > 0
-            && observed_tokens >= config.handoff_max_tokens
+            && reached_tokens >= handoff_point(config.context_limit.tokens(), worker.context_window)
         {
             if let Ok(handoff) = worker
                 .execute_prompt(&config.agent_name, HANDOFF_TURN_PROMPT, config.max_turn_secs, &self.events_tx)
@@ -229,6 +241,9 @@ struct WarmWorker {
     codec: Box<dyn StdioCodec>,
     fingerprint: WorkerFingerprint,
     session_id: Option<String>,
+    /// Model that the harness said the session runs.
+    model: Option<String>,
+    context_window: Option<u64>,
     last_context_tokens: u64,
     idle_until: Option<u64>,
 }
@@ -284,6 +299,8 @@ impl WarmWorker {
             codec,
             fingerprint: WorkerFingerprint::from_config(config),
             session_id: None,
+            model: None,
+            context_window: None,
             last_context_tokens: 0,
             idle_until: None,
         };
@@ -308,15 +325,50 @@ impl WarmWorker {
 
     async fn read_handshake(&mut self, agent_name: &str, events_tx: &broadcast::Sender<WorkerLogEvent>) {
         while let Ok(Some(line)) = self.stdout.next_line().await {
-            let events = self.codec.decode_line(&line);
-            for event in events {
+            let mut started = false;
+            for event in self.codec.decode_line(&line) {
                 if let WorkerEvent::SessionStarted { ref session_id } = event {
                     self.session_id = Some(session_id.clone());
-                    drop(events_tx.send(WorkerLogEvent { agent_name: agent_name.to_owned(), event }));
-                    return;
+                    started = true;
                 }
+                self.record_model(&event);
                 drop(events_tx.send(WorkerLogEvent { agent_name: agent_name.to_owned(), event }));
             }
+            if started {
+                return;
+            }
+        }
+    }
+
+    /// Keeps the session's model and that model's context window as the harness reports them.
+    fn record_model(&mut self, event: &WorkerEvent) {
+        match event {
+            WorkerEvent::ModelStarted { model } if self.model.as_ref() != Some(model) => {
+                self.model = Some(model.clone());
+                self.context_window = None;
+            }
+            WorkerEvent::ContextWindow { model, tokens }
+                if self.model.as_deref().is_some_and(|own| without_window_tag(own) == without_window_tag(model)) =>
+            {
+                self.context_window = Some(*tokens);
+            }
+            WorkerEvent::ModelStarted { .. }
+            | WorkerEvent::ContextWindow { .. }
+            | WorkerEvent::SessionStarted { .. }
+            | WorkerEvent::TurnStarted
+            | WorkerEvent::TextDelta { .. }
+            | WorkerEvent::ToolCall { .. }
+            | WorkerEvent::Usage { .. }
+            | WorkerEvent::RateLimited { .. }
+            | WorkerEvent::TurnCompleted { .. } => {}
+        }
+    }
+
+    /// Refuses a written limit above the window that pi reported in the handshake, before pi receives a prompt.
+    fn require_window_for(&self, config: &WorkerSpawnConfig) -> Result<()> {
+        match (config.harness, self.context_window) {
+            (HarnessKind::Pi, Some(window)) => require_pi_window(&config.context_limit, &config.model, window),
+            _ => Ok(()),
         }
     }
 
@@ -346,6 +398,7 @@ impl WarmWorker {
                     final_text: String::new(),
                     usage: TurnUsage::default(),
                     context_usage: TurnUsage::default(),
+                    peak_context_tokens: 0,
                     cost_microusd: 0,
                     outcome: TurnOutcome::Error,
                     error_text: Some(format!("turn exceeded max_turn_secs ({max_turn_secs}s)")),
@@ -363,6 +416,7 @@ impl WarmWorker {
     ) -> Result<RawTurnResult> {
         let mut streamed_text = String::new();
         let mut latest_usage = TurnUsage::default();
+        let mut peak_context_tokens = 0_u64;
         let mut saw_rate_limit = None::<String>;
         let mut rate_limit_resets_at = None::<u64>;
 
@@ -370,6 +424,7 @@ impl WarmWorker {
             let events = self.codec.decode_line(&line);
             for event in events {
                 drop(events_tx.send(WorkerLogEvent { agent_name: agent_name.to_owned(), event: event.clone() }));
+                self.record_model(&event);
                 match event {
                     WorkerEvent::SessionStarted { session_id } => {
                         self.session_id = Some(session_id);
@@ -379,6 +434,7 @@ impl WarmWorker {
                     }
                     WorkerEvent::Usage { usage } => {
                         latest_usage = usage;
+                        peak_context_tokens = peak_context_tokens.max(usage.context_tokens());
                     }
                     WorkerEvent::RateLimited { resets_at, detail } => {
                         saw_rate_limit = Some(detail);
@@ -386,7 +442,10 @@ impl WarmWorker {
                             rate_limit_resets_at = resets_at;
                         }
                     }
-                    WorkerEvent::TurnStarted | WorkerEvent::ToolCall { .. } => {}
+                    WorkerEvent::TurnStarted
+                    | WorkerEvent::ToolCall { .. }
+                    | WorkerEvent::ModelStarted { .. }
+                    | WorkerEvent::ContextWindow { .. } => {}
                     WorkerEvent::TurnCompleted {
                         session_id,
                         final_text,
@@ -414,6 +473,7 @@ impl WarmWorker {
                             final_text: effective_text,
                             usage: total_usage,
                             context_usage,
+                            peak_context_tokens: peak_context_tokens.max(context_usage.context_tokens()),
                             cost_microusd,
                             outcome: effective_outcome,
                             error_text: effective_error,
@@ -443,6 +503,7 @@ impl WarmWorker {
             final_text: streamed_text,
             usage: latest_usage,
             context_usage: latest_usage,
+            peak_context_tokens,
             cost_microusd: 0,
             outcome: TurnOutcome::Error,
             error_text: Some(error_text),
@@ -470,11 +531,23 @@ struct RawTurnResult {
     final_text: String,
     usage: TurnUsage,
     context_usage: TurnUsage,
+    /// Most context tokens any message of the turn reported.
+    peak_context_tokens: u64,
     cost_microusd: u64,
     outcome: TurnOutcome,
     error_text: Option<String>,
     rate_limit_resets_at: Option<u64>,
     stream_closed: bool,
+}
+
+/// Returns the context tokens at which a session hands off: its limit, or an earlier share of a known window.
+fn handoff_point(limit: u64, window: Option<u64>) -> u64 {
+    window.map_or(limit, |window| limit.min(window.saturating_mul(HANDOFF_WINDOW_PERCENT) / 100))
+}
+
+/// Returns a Claude model name without the `[1m]` that selects its long context window.
+fn without_window_tag(model: &str) -> &str {
+    model.strip_suffix("[1m]").unwrap_or(model)
 }
 
 /// Pool of warm daemon-owned stdio workers keyed by persistent agent name.
@@ -602,7 +675,7 @@ impl WarmWorkerPool {
     }
 
     /// Executes one wake turn for `config.agent_name`, reusing a warm worker when alive and
-    /// performing proactive context rotation when `context_tokens >= config.handoff_max_tokens`.
+    /// performing proactive context rotation as [`CheckedOutWorker::run_turn`] does.
     ///
     /// # Errors
     ///
@@ -710,6 +783,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use egregore_contracts::ContextLimit;
     use egregore_harness_core::HarnessKind;
     use egregore_harness_core::stdio::{TurnOutcome, WorkerEvent};
     use egregore_test_support::write_executable;
@@ -746,7 +820,7 @@ mod tests {
         script
     }
 
-    fn spawn_config(agent: &str, script: &Path, cwd: &Path, idle_ttl_secs: u64, handoff_max: u64) -> WorkerSpawnConfig {
+    fn spawn_config(agent: &str, script: &Path, cwd: &Path, idle_ttl_secs: u64, limit: u64) -> WorkerSpawnConfig {
         WorkerSpawnConfig {
             agent_name: agent.to_owned(),
             harness: HarnessKind::Claude,
@@ -757,7 +831,7 @@ mod tests {
             env: BTreeMap::new(),
             idle_ttl_secs,
             max_turn_secs: 10,
-            handoff_max_tokens: handoff_max,
+            context_limit: ContextLimit::Set { tokens: limit, key: "archons.herald.context_limit".to_owned() },
         }
     }
 
@@ -843,7 +917,7 @@ mod tests {
 
     #[tokio::test]
     async fn multi_tool_claude_turn_uses_last_assistant_usage_for_context_and_result_for_totals() {
-        // Setup: 5 assistant calls of 40k context each, result sums to 200k (> handoff_max 150k).
+        // Setup: 5 assistant calls of 40k context each, result sums to 200k (> limit 150k).
         let dir = scratch("multi-tool");
         let script = dir.join("fake-multitool.sh");
         let body = "#!/bin/sh\n\
@@ -872,7 +946,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn triggers_proactive_handoff_turn_and_retires_worker_at_max_tokens() {
+    async fn triggers_proactive_handoff_turn_and_retires_worker_at_the_context_limit() {
         // Setup
         let dir = scratch("handoff");
         let script = fake_claude_worker(&dir, 300_000);
@@ -891,6 +965,106 @@ mod tests {
         assert_eq!(handoff.session_id.as_deref(), Some("sess-fake-1"));
         assert!(pool.snapshot("herald").is_none(), "worker must retire after handoff rotation");
 
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    /// Writes a fake Claude that runs one wake of an assistant message per entry of `usages` on a model with
+    /// `window`, and answers the handoff prompt with a note.
+    fn fake_claude_wake(dir: &Path, window: u64, usages: &[u64]) -> PathBuf {
+        let messages: String = usages
+            .iter()
+            .map(|tokens| {
+                format!(
+                    "printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"content\":[],\"usage\":{{\"input_tokens\":{tokens}}}}}}}'\n"
+                )
+            })
+            .collect();
+        let result = |text: &str| {
+            format!(
+                "printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"sess-w\",\"result\":\"{text}\",\"modelUsage\":{{\"claude-sonnet-5-6\":{{\"contextWindow\":{window}}}}}}}'\n"
+            )
+        };
+        let script = dir.join("fake-claude-wake.sh");
+        let body = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-w\",\"model\":\"claude-sonnet-5-6\"}}'\n\
+             while IFS= read -r line; do\n\
+             case \"$line\" in\n\
+             *\"Context budget reached\"*)\n{}  ;;\n\
+             *)\n{messages}{}  ;;\n\
+             esac\n\
+             done\n",
+            result("note"),
+            result("done"),
+        );
+        write_executable(&script, &body).expect("write fake script");
+        script
+    }
+
+    #[tokio::test]
+    async fn a_session_hands_off_at_the_lower_of_its_limit_and_80_percent_of_the_models_window() {
+        // Setup: the window, the usage of each message of the wake, and whether the session hands off.
+        let cases: [(u64, &[u64], Handoff); 5] = [
+            (1_000_000, &[299_999], Handoff::NotAsked),
+            (1_000_000, &[300_000], Handoff::Captured),
+            (200_000, &[159_999], Handoff::NotAsked),
+            (200_000, &[160_000], Handoff::Captured),
+            (1_000_000, &[310_000, 40_000], Handoff::Captured),
+        ];
+
+        for (index, (window, usages, expected)) in cases.into_iter().enumerate() {
+            let dir = scratch(&format!("handoff-point-{index}"));
+            let script = fake_claude_wake(&dir, window, usages);
+            let cfg = spawn_config("herald", &script, &dir, 600, 300_000);
+            let mut pool = WarmWorkerPool::new();
+
+            // Execute
+            let result = pool.run_turn(&cfg, "wake", 1_000).await.expect("turn");
+            let handoff = if result.handoff_captured.is_some() { Handoff::Captured } else { Handoff::NotAsked };
+            pool.shutdown_all().await;
+
+            // Assert
+            assert_eq!(handoff, expected, "window {window}, usages {usages:?}");
+            drop(fs::remove_dir_all(&dir));
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Handoff {
+        Captured,
+        NotAsked,
+    }
+
+    #[tokio::test]
+    async fn a_pi_archon_with_a_limit_above_its_models_window_fails_before_it_receives_a_prompt() {
+        // Setup
+        let dir = scratch("pi-window");
+        let received = dir.join("received");
+        let script = dir.join("fake-pi.sh");
+        let body = format!(
+            "#!/bin/sh\n\
+             IFS= read -r _state\n\
+             printf '%s\\n' '{{\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"p\",\"model\":{{\"id\":\"claude-haiku-4-5\",\"contextWindow\":200000}}}}}}'\n\
+             IFS= read -r line && printf '%s\\n' \"$line\" > '{}'\n",
+            received.display()
+        );
+        write_executable(&script, &body).expect("write fake script");
+        let cfg = WorkerSpawnConfig {
+            harness: HarnessKind::Pi,
+            model: "claude-haiku-4-5".to_owned(),
+            ..spawn_config("herald", &script, &dir, 600, 300_000)
+        };
+        let mut pool = WarmWorkerPool::new();
+
+        // Execute
+        let error = pool.run_turn(&cfg, "wake", 1_000).await.expect_err("limit above the window");
+        pool.shutdown_all().await;
+
+        // Assert
+        let error = error.to_string();
+        assert!(error.contains("archons.herald.context_limit is 300000"), "{error}");
+        assert!(error.contains("50000 to 200000"), "{error}");
+        assert!(!received.exists(), "pi must not receive a prompt");
         drop(fs::remove_dir_all(&dir));
     }
 
@@ -990,7 +1164,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zero_context_turn_preserves_prior_tokens_zero_cap_skips_handoff_and_rate_limit_guard_checks_text() {
+    async fn zero_context_turn_preserves_prior_tokens_and_rate_limit_guard_checks_text() {
         // Setup: worker emits 12_000 tokens on turn 1, then 0 tokens + rate_limit_event with non-empty text on turn 2,
         // then rate_limit_event with empty text on turn 3.
         let dir = scratch("guard-and-tokens");
@@ -1016,7 +1190,7 @@ done
 "#,
         )
         .expect("write script");
-        let cfg = spawn_config("herald", &script, &dir, 600, 0);
+        let cfg = spawn_config("herald", &script, &dir, 600, 400_000);
         let mut pool = WarmWorkerPool::new();
 
         // Execute
@@ -1027,7 +1201,7 @@ done
         // Assert
         assert_eq!(turn1.outcome, TurnOutcome::Success);
         assert_eq!(turn1.context_tokens, 12_005);
-        assert!(turn1.handoff_captured.is_none(), "handoff_max_tokens = 0 disables proactive handoff");
+        assert!(turn1.handoff_captured.is_none(), "no handoff under the limit");
         assert_eq!(turn2.outcome, TurnOutcome::Success, "rate_limit_event with non-empty text remains Success");
         assert_eq!(turn2.context_tokens, 12_005, "zero-token turn preserves previous context_tokens");
         assert_eq!(turn3.outcome, TurnOutcome::RateLimited, "rate_limit_event with empty text becomes RateLimited");
