@@ -315,7 +315,17 @@ impl HerdrAdapter {
     }
 
     fn get_terminal_detail(&self, id: &str) -> Option<HcTerminalDetail> {
-        self.hc_json(&["get", "--json", id])
+        self.read_terminal_detail(id).ok()
+    }
+
+    /// Reads what `hc get` reports of terminal `id`, failing with [`Error::TerminalGone`] when `hc` does not know it.
+    fn read_terminal_detail(&self, id: &str) -> Result<HcTerminalDetail> {
+        let output = Command::new(&self.hc_bin).args(["get", "--json", id]).output()?;
+        if !output.status.success() {
+            return Err(classify_failure("get", id, output.status.code(), &output.stderr));
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|err| Error::Config(format!("invalid `hc get --json` output: {err}")))
     }
 
     /// Runs `hc` with `args` and reads its JSON answer, or returns `None` when `hc` fails or prints something
@@ -505,14 +515,11 @@ impl HarnessLauncher for HerdrAdapter {
     }
 
     fn finished_at(&self, address: &str) -> Result<Option<u64>> {
-        let output = Command::new(&self.hc_bin).args(["get", "--json", address]).output()?;
-        if !output.status.success() {
-            let failure = classify_get_failure(address, output.status.code(), &output.stderr);
-            return if matches!(failure, Error::TerminalGone(_)) { Ok(None) } else { Err(failure) };
+        match self.read_terminal_detail(address) {
+            Ok(detail) => Ok(detail.finished_ms.map(|ms| ms / 1000)),
+            Err(Error::TerminalGone(_)) => Ok(None),
+            Err(failure) => Err(failure),
         }
-        let detail: HcTerminalDetail = serde_json::from_slice(&output.stdout)
-            .map_err(|err| Error::Config(format!("invalid `hc get --json` output: {err}")))?;
-        Ok(detail.finished_ms.map(|ms| ms / 1000))
     }
 
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
@@ -582,11 +589,6 @@ fn hc_run_failed(name: &str, combined: &str) -> Error {
 /// Maps an `hc send` failure to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
 fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
     classify_failure("send", address, exit_code, stderr_bytes)
-}
-
-/// Maps an `hc get` failure to [`Error::TerminalGone`] when `hc` no longer knows the terminal.
-fn classify_get_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
-    classify_failure("get", address, exit_code, stderr_bytes)
 }
 
 fn classify_failure(verb: &str, address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {

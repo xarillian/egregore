@@ -183,8 +183,7 @@ fn ingest_hook(harness: HarnessKind, db: &Path, out: &mut impl Write) -> Result<
     let environment = SessionEnvironment::read(|name| env::var_os(name));
     let logged = open_log(db).and_then(|mut conn| {
         let masker = BetterleaksMasker::new();
-        let (transcript, session_id, cwd) = (&session.transcript, &session.session_id, &session.cwd);
-        ingest(&mut conn, &masker, harness, transcript, session_id, cwd, &environment)
+        ingest(&mut conn, &masker, harness, &session.transcript, &session.session_id, &session.cwd, &environment)
     });
     if let Err(err) = logged {
         record_hook_error(db, "ingest", harness, &session, &err);

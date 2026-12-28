@@ -373,7 +373,7 @@ impl PersistentRunner {
         if delivery.outcome == TurnOutcome::RateLimited
             && let Some(harness) = &delivery.harness
         {
-            // The daemon log carries no archon turn, so record its limit here.
+            // An archon turn reaches the daemon log as plain text, which stores nothing, so record its limit here.
             let limit = UsageLimitObservation { harness: harness.clone(), resets_at: delivery.rate_limit_resets_at };
             services.ledger.record_usage_limit(&limit, now_secs)?;
         }
@@ -1295,20 +1295,7 @@ sandbox = "read_only"
 "#,
         )
         .expect("cfg");
-        let host = SandboxHost {
-            home: dir.join("home"),
-            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
-            systemd_run: None,
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
+        let host = SandboxHost { bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")), ..sandbox_host(&dir) };
         let candidate = ArchonModelCandidate {
             harness: "pi".to_owned(),
             model: "local-qwen".to_owned(),
@@ -1370,18 +1357,9 @@ sandbox = "read_only"
         )
         .expect("cfg");
         let limited = SandboxHost {
-            home: dir.join("home"),
             bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: Some(std::path::PathBuf::from("/usr/bin/systemd-run")),
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
+            ..sandbox_host(&dir)
         };
         let unlimited = SandboxHost { systemd_run: None, ..limited.clone() };
         let candidate = ArchonModelCandidate {

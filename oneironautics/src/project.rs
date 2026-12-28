@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use egregore_contracts::ids::ISSUE_SLUG_PREFIX;
+
 /// Returns the issue, such as `#632`, of a directory in an `issue-<number>` worktree, at any depth below it.
 #[must_use]
 pub fn issue_of_worktree(cwd: &Path) -> Option<String> {
@@ -11,7 +13,7 @@ pub fn issue_of_worktree(cwd: &Path) -> Option<String> {
         let [parent, worktree] = pair else {
             return None;
         };
-        let number = worktree.strip_prefix("issue-").filter(|_| *parent == "worktrees")?;
+        let number = worktree.strip_prefix(ISSUE_SLUG_PREFIX).filter(|_| *parent == "worktrees")?;
         let digits = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
         digits.then(|| format!("#{number}"))
     })
