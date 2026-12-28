@@ -1,6 +1,8 @@
 //! The last value of each read, on the window's thread.
-use super::{Key, reader, unavailable};
-use serde_json::{Value, json};
+use super::{Key, answer, reader, unavailable};
+use crate::mods::to_host;
+use herdr_shell::HostValue;
+use serde_json::Value;
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
@@ -39,7 +41,7 @@ thread_local! {
 }
 
 /// Returns the last read of `key` as mods get it. Later changes arrive as [`crate::mods::Request::DaemonRead`].
-pub(crate) fn last(key: &Key) -> Value {
+pub(crate) fn last(key: &Key) -> HostValue {
     WATCHED.with_borrow_mut(|watched| {
         // The first read starts the reader.
         let reader =
@@ -49,10 +51,8 @@ pub(crate) fn last(key: &Key) -> Value {
         }
         let Some(read) = watched.reads.get(key) else { return unavailable(key, None) };
         let error = read.failure.as_ref().map(|(Failure::Refused(error) | Failure::Unanswered(error))| error.as_str());
-        let mut answer = unavailable(key, error);
-        answer["running"] = json!(!matches!(read.failure, Some(Failure::Unanswered(_))));
-        answer[key.field()] = read.value.clone();
-        answer
+        let running = HostValue::Bool(!matches!(read.failure, Some(Failure::Unanswered(_))));
+        answer(key, running, error, to_host(&read.value))
     })
 }
 

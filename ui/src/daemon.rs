@@ -1,4 +1,6 @@
 //! What mods read of the daemon: `daemon()`, `inbox()`, and `thread(id)`.
+use crate::mods::to_host;
+use herdr_shell::HostValue;
 use serde_json::{Value, json};
 
 #[cfg(all(test, unix))]
@@ -51,8 +53,12 @@ impl Key {
 }
 
 /// Returns the answer for `key` without a value from the daemon: before the first read, or with why there is none.
-pub(crate) fn unavailable(key: &Key, error: Option<&str>) -> Value {
-    let mut answer = json!({ "running": false, "error": error });
-    answer[key.field()] = key.empty();
-    answer
+pub(crate) fn unavailable(key: &Key, error: Option<&str>) -> HostValue {
+    answer(key, HostValue::Bool(false), error, to_host(&key.empty()))
+}
+
+/// Returns what `key`'s function gives a mod.
+fn answer(key: &Key, running: HostValue, error: Option<&str>, value: HostValue) -> HostValue {
+    let error = error.map_or(HostValue::Null, |error| HostValue::Str(error.to_owned()));
+    HostValue::Object(vec![("running".into(), running), ("error".into(), error), (key.field().into(), value)])
 }

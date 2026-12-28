@@ -1033,7 +1033,7 @@ fn resolved_config(reads: &RefCell<LiveReads>, space: &str) -> HostValue {
 /// Returns what `daemon()`, `inbox()`, or `thread(id)` gives a copy in a space on `machine`, or outside every space.
 fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::Key) -> HostValue {
     REVISIONS.with_borrow(|r| reads.borrow_mut().record(key.function(), r));
-    to_host(&match machine {
+    match machine {
         Some(machine) => {
             let error = format!("This space is on {machine}, and the daemon can only be read there.");
             daemon::unavailable(&key, Some(&error))
@@ -1050,7 +1050,7 @@ fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::K
             }
             last
         }
-    })
+    }
 }
 
 /// Has the daemon read for the threads of the loaded copies, and no others.
