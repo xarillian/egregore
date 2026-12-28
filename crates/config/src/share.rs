@@ -14,97 +14,72 @@ fn checked(key: &str, value: f64, least: f64) -> Result<f64> {
     }
 }
 
-/// A part of all CPU cores, from [`Self::LEAST`] to 1.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(try_from = "f64", into = "f64")]
-#[schemars(extend("minimum" = CpuShare::LEAST, "maximum" = 1))]
-pub struct CpuShare(f64);
+/// Declares a part of the machine, from `$least` to 1, that the key `$key` sets.
+macro_rules! share {
+    ($(#[$doc:meta])* $name:ident, $key:literal, $least:literal, $default:literal) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
+        #[serde(try_from = "f64", into = "f64")]
+        #[schemars(extend("minimum" = $name::LEAST, "maximum" = 1))]
+        pub struct $name(f64);
 
-impl CpuShare {
-    pub const LEAST: f64 = 0.05;
+        impl $name {
+            pub const LEAST: f64 = $least;
 
-    /// Returns `value` as a share of all cores.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] when `value` is below [`Self::LEAST`], above 1, or not a number.
-    pub fn new(value: f64) -> Result<Self> {
-        checked("cpu_share", value, Self::LEAST).map(Self)
-    }
+            /// Returns `value` as a share.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Config`] when `value` is below [`Self::LEAST`], above 1, or not a number.
+            pub fn new(value: f64) -> Result<Self> {
+                checked($key, value, Self::LEAST).map(Self)
+            }
 
-    #[must_use]
-    pub const fn get(self) -> f64 {
-        self.0
-    }
+            #[must_use]
+            pub const fn get(self) -> f64 {
+                self.0
+            }
+        }
+
+        // A share is always finite, so equality is total.
+        impl Eq for $name {}
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self($default)
+            }
+        }
+
+        impl TryFrom<f64> for $name {
+            type Error = Error;
+
+            fn try_from(value: f64) -> Result<Self> {
+                Self::new(value)
+            }
+        }
+
+        impl From<$name> for f64 {
+            fn from(share: $name) -> Self {
+                share.0
+            }
+        }
+    };
 }
 
-/// A part of the physical memory, from [`Self::LEAST`] to 1.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(try_from = "f64", into = "f64")]
-#[schemars(extend("minimum" = MemoryShare::LEAST, "maximum" = 1))]
-pub struct MemoryShare(f64);
-
-impl MemoryShare {
-    pub const LEAST: f64 = 0.1;
-
-    /// Returns `value` as a share of the physical memory.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] when `value` is below [`Self::LEAST`], above 1, or not a number.
-    pub fn new(value: f64) -> Result<Self> {
-        checked("memory_share", value, Self::LEAST).map(Self)
-    }
-
-    #[must_use]
-    pub const fn get(self) -> f64 {
-        self.0
-    }
-}
-
-// Both types hold only finite values, so equality is total.
-impl Eq for CpuShare {}
-impl Eq for MemoryShare {}
-
-impl Default for CpuShare {
-    fn default() -> Self {
-        Self(0.75)
-    }
-}
-
-impl Default for MemoryShare {
-    fn default() -> Self {
-        Self(0.5)
-    }
-}
-
-impl TryFrom<f64> for CpuShare {
-    type Error = Error;
-
-    fn try_from(value: f64) -> Result<Self> {
-        Self::new(value)
-    }
-}
-
-impl TryFrom<f64> for MemoryShare {
-    type Error = Error;
-
-    fn try_from(value: f64) -> Result<Self> {
-        Self::new(value)
-    }
-}
-
-impl From<CpuShare> for f64 {
-    fn from(share: CpuShare) -> Self {
-        share.0
-    }
-}
-
-impl From<MemoryShare> for f64 {
-    fn from(share: MemoryShare) -> Self {
-        share.0
-    }
-}
+share!(
+    /// A part of all CPU cores.
+    CpuShare,
+    "cpu_share",
+    0.05,
+    0.75
+);
+share!(
+    /// A part of the physical memory.
+    MemoryShare,
+    "memory_share",
+    0.1,
+    0.5
+);
 
 #[cfg(test)]
 mod properties {

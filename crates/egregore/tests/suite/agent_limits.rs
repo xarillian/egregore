@@ -2,6 +2,7 @@
 //! user session.
 
 use crate::isolated;
+use crate::support::{user_session_stand_ins, write_stand_in};
 
 use std::fs;
 use std::io;
@@ -40,13 +41,10 @@ impl Machine {
         let home = temp_socket_dir("limits");
         fs::create_dir_all(home.join(".run"))?;
         write_executable(&home.join("bin/hc"), FAKE_HC)?;
-        write_executable(&home.join("bin/systemctl"), "#!/bin/sh\n[ \"$2\" = show ] && echo /fake\nexit 0\n")?;
-        let systemd_run = match session {
-            // The probe's trial scope prints the controllers of the user manager.
-            UserSession::Present => "#!/bin/sh\necho cpu memory pids\n".to_owned(),
-            UserSession::Missing => format!("#!/bin/sh\necho '{NO_BUS}' >&2\nexit 1\n"),
-        };
-        write_executable(&home.join("bin/systemd-run"), &systemd_run)?;
+        user_session_stand_ins(&home.join("bin"), "")?;
+        if matches!(session, UserSession::Missing) {
+            write_stand_in(&home.join("bin/systemd-run"), &format!("echo '{NO_BUS}' >&2\nexit 1"))?;
+        }
         fs::write(home.join("config.toml"), CLAUDE_AEON)?;
         Ok(Self(home))
     }

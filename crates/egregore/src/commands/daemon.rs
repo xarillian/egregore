@@ -37,7 +37,7 @@ use egregore_swarm_daemon::{
     AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, RouteOutcome, ensure_aeon_running, prompt_aeon_watch,
     run_supervision_loop,
 };
-use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, Shares, limit_slice, probe};
+use egregore_swarm_runtime::agent_slice::Shares;
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -726,18 +726,10 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path, daemon_cfg: &Daemo
     Ok(host)
 }
 
-/// Limits the slice that agents run in and has `host` start them there, or warns why agents run without limits.
+/// Has `host` start agents in the limited slice, or warns why they run without limits.
 fn limit_agents(startup: &mut Steps<'_>, host: &mut SandboxHost, daemon_cfg: &DaemonConfig) -> Result<()> {
-    let reason = match probe(AGENTS_SLICE) {
-        Limits::Available(systemd_run) => match limit_slice(AGENTS_SLICE, Shares::of_machine(daemon_cfg)) {
-            Ok(()) => {
-                host.systemd_run = Some(systemd_run);
-                return Ok(());
-            }
-            Err(err) => err.to_string(),
-        },
-        Limits::Unavailable(reason) => reason,
-        Limits::Unsupported => return Ok(()),
+    let Some(reason) = host.limit_agents(Shares::of_machine(daemon_cfg)) else {
+        return Ok(());
     };
     startup.alarm_on_record("limits", &format!("agents run without CPU and memory limits, because {reason}"))
 }

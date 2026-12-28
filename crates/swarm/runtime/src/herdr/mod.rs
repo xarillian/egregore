@@ -25,7 +25,7 @@ use egregore_contracts::{
 
 use app::{AppTab, HerdrApp};
 
-use crate::agent_slice::{Agent, BASH_ENV, Shares, install_bash_env};
+use crate::agent_slice::{Agent, BASH_ENV, Shares};
 use crate::git::main_checkout_root;
 use crate::sandbox::{AgentRoom, Sandbox};
 
@@ -246,11 +246,9 @@ impl HerdrAdapter {
         let socket = self.board_sockets.as_ref().map(|BoardSockets(mint)| mint(name)).transpose()?;
         let mut shell_env = None;
         if let Some(sandbox) = &self.sandbox {
-            let host = sandbox.host();
-            cmd.args(host.agent_scope(Agent::Terminal(name), Shares::default())?);
-            let mut assignment = OsString::from(format!("{BASH_ENV}="));
-            assignment.push(install_bash_env(&host.state_dir)?);
-            shell_env = Some(assignment);
+            let scope = sandbox.host().agent_scope(Agent::Terminal(name), Shares::default())?;
+            cmd.args(scope.command);
+            shell_env = Some(OsString::from(format!("{BASH_ENV}={}", scope.bash_env)));
             if let Some(room) = room {
                 cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
             }

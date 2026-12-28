@@ -235,11 +235,10 @@ struct WarmWorker {
 
 impl WarmWorker {
     async fn spawn(config: &WorkerSpawnConfig, events_tx: &broadcast::Sender<WorkerLogEvent>) -> Result<Self> {
-        if config.argv.is_empty() {
-            return Err(Error::Config(format!("persistent agent `{}` has an empty worker command", config.agent_name)));
-        }
         let mut line = config.scope.iter().chain(&config.argv);
-        let program = line.next().ok_or_else(|| Error::Config("the worker command is empty".to_owned()))?;
+        let program = line.next().filter(|_| !config.argv.is_empty()).ok_or_else(|| {
+            Error::Config(format!("persistent agent `{}` has an empty worker command", config.agent_name))
+        })?;
         let mut command = Command::new(program);
         command
             .args(line)
