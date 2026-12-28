@@ -1,7 +1,6 @@
 {
   "place": "none",
   "palette": [
-    { "title": "Fold or unfold the sidebar", "command": "sheet-side.fold", "group": "Window" },
     { "title": "Machines", "command": "app.settings", "args": { "section": "machines" }, "group": "App" }
   ]
 }

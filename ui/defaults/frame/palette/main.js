@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { agents, appHome, commands, layouts, keys, pages, panes, run, spaces, terminals, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
+import { agents, appHome, commands, layout, layouts, keys, pages, panes, run, spaces, terminals, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -244,6 +244,8 @@ function places() {
   ];
 }
 
+const shows = (node, mod) => Boolean(node) && (node.content?.mod === mod || (node.children ?? []).some((child) => shows(child, mod)));
+
 // Every entry for the state we're in now.
 function entries(mods = []) {
   const known = new Map(commands().map((c) => [c.name, c]));
@@ -251,6 +253,9 @@ function entries(mods = []) {
   const list = [...places(), ...NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }))];
+  // The tab row folds the sidebar, and stays shown while the sidebar is hidden.
+  if (shows(layout(), "sheet-tabs"))
+    list.push({ name: "sheet-tabs.fold", args: {}, group: "Window", title: "Fold or unfold the sidebar", words: "sidebar" });
   const shown = layouts();
   for (const l of shown) {
     const t = { main: "egregore", "egregore-classic": "Classic", terminals: "Terminals", win98: "Herdr 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
