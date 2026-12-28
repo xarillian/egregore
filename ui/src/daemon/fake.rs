@@ -25,8 +25,17 @@ impl FakeThread {
     }
 }
 
+/// Whether the fake answers a read of a thread.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum ThreadReads {
+    #[default]
+    Answered,
+    Hung,
+}
+
 #[derive(Default)]
 pub(crate) struct Answers {
+    pub(crate) thread_reads: ThreadReads,
     pub(crate) polling: DaemonPollingState,
     pub(crate) threads: Vec<FakeThread>,
     pub(crate) score: f64,
@@ -192,11 +201,14 @@ impl dc::board_reader::Server for Server {
         mut results: dc::board_reader::GetThreadResults,
     ) -> capnp::Result<()> {
         let id = params.get()?.get_thread_id()?.get_value()?.to_string()?;
-        let found = {
+        let (found, reads) = {
             let mut answers = self.0.lock().unwrap();
             answers.asked.push(format!("get_thread {id}"));
-            answers.threads.iter().find(|thread| thread.id == id).cloned()
+            (answers.threads.iter().find(|thread| thread.id == id).cloned(), answers.thread_reads)
         };
+        if reads == ThreadReads::Hung {
+            std::future::pending::<()>().await;
+        }
         let thread = found.ok_or_else(|| capnp::Error::failed(format!("no thread {id}")))?;
         write_detail(results.get().init_thread(), &thread);
         Ok(())
