@@ -4,15 +4,14 @@ use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::wire::{
-    list_len, read_board_id, read_message_id, read_rank_weights, read_seq, read_texts, read_thread_id, text_str,
-    write_board_id, write_list, write_message_id, write_rank_weights, write_seq, write_texts, write_thread_id,
+    list_len, read_board_id, read_message_id, read_seq, read_texts, read_thread_id, text_str, write_board_id,
+    write_list, write_message_id, write_seq, write_texts, write_thread_id,
 };
 
 use crate::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board,
-    EngagementKind, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread, ProposalStatus, Question,
-    ReactionKind, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency,
-    VerdictKind, WeightProposal,
+    EngagementKind, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread, Question, ReactionKind, SpecRecord,
+    ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
 };
 
 /// Reads an optional board ID, where blank text means every board.
@@ -49,7 +48,6 @@ capnp_enum!(to_capnp_attachment_kind, from_capnp_attachment_kind: AttachmentKind
 capnp_enum!(to_capnp_verdict_kind, from_capnp_verdict_kind: VerdictKind <-> dc::VerdictKind { Approve, Refuse, Revise, Choice, Ack });
 capnp_enum!(to_capnp_reaction_kind, from_capnp_reaction_kind: ReactionKind <-> dc::ReactionKind { Upvote, Downvote, Pin, Bookmark, Dismiss, Snooze });
 capnp_enum!(to_capnp_engagement_kind, from_capnp_engagement_kind: EngagementKind <-> dc::EngagementKind { FeedImpression, ScrollSkip, DwellSample, ThreadOpened, ReplySent, ReactionSet, ThreadDismissed, ThreadSnoozed });
-capnp_enum!(to_capnp_proposal_status, from_capnp_proposal_status: ProposalStatus <-> dc::ProposalStatus { Pending, Approved, Rejected });
 
 pub fn write_board(mut b: dc::board::Builder<'_>, board: &Board) {
     if let Ok(id) = BoardId::parse(&board.id) {
@@ -244,36 +242,6 @@ pub fn read_event(r: dc::thread_event::Reader<'_>) -> Result<ThreadEvent> {
         dc::thread_event::body::AttachmentResolved(v) => ThreadEventBody::AttachmentResolved(read_verdict(v?)?),
     };
     Ok(ThreadEvent { seq, thread_id, created_at, body })
-}
-
-pub fn write_proposal(mut b: dc::weight_proposal::Builder<'_>, p: &WeightProposal) {
-    b.set_id(&p.id);
-    b.set_proposer_id(&p.proposer_id);
-    write_rank_weights(b.reborrow().init_weights(), &p.weights);
-    b.set_rationale(&p.rationale);
-    write_seq(b.reborrow().init_based_on_seq(), p.based_on_seq);
-    b.set_status(to_capnp_proposal_status(p.status));
-    b.set_created_at(p.created_at);
-    b.set_has_resolved_at(p.resolved_at.is_some());
-    b.set_resolved_at(p.resolved_at.unwrap_or(0));
-}
-
-/// Reads a [`WeightProposal`] from the wire.
-///
-/// # Errors
-///
-/// Returns [`Error::Ipc`] if a field is unreadable.
-pub fn read_proposal(r: dc::weight_proposal::Reader<'_>) -> Result<WeightProposal> {
-    Ok(WeightProposal {
-        id: text_str(r.get_id()?)?.to_owned(),
-        proposer_id: text_str(r.get_proposer_id()?)?.to_owned(),
-        weights: read_rank_weights(r.get_weights()?),
-        rationale: text_str(r.get_rationale()?)?.to_owned(),
-        based_on_seq: read_seq(r.get_based_on_seq()?),
-        status: from_capnp_proposal_status(r.get_status().map_err(|e| Error::Ipc(e.to_string()))?),
-        created_at: r.get_created_at(),
-        resolved_at: r.get_has_resolved_at().then_some(r.get_resolved_at()),
-    })
 }
 
 /// Reads a [`NewEngagementEvent`] from the wire.
@@ -477,7 +445,7 @@ mod properties {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{FileChange, RankWeights, RequestedFile, Seq};
+    use crate::{FileChange, RequestedFile, Seq};
 
     /// Writes `$sent` with `$write` into a new message and returns what `$read` reads back.
     macro_rules! over_the_wire {
@@ -646,66 +614,6 @@ mod properties {
             created_at,
             body,
         })
-    }
-
-    fn weights() -> impl Strategy<Value = RankWeights> {
-        prop::array::uniform14(-1.0e9..1.0e9).prop_map(
-            |[
-                urgency_blocking,
-                urgency_urgent,
-                unresolved_attachment,
-                author_affinity,
-                board_affinity,
-                reply_velocity,
-                unresolved_mention,
-                recency_weight,
-                recency_half_life_secs,
-                open_boost,
-                skip_penalty,
-                pin_boost,
-                dismiss_penalty,
-                snooze_penalty,
-            ]| RankWeights {
-                urgency_blocking,
-                urgency_urgent,
-                unresolved_attachment,
-                author_affinity,
-                board_affinity,
-                reply_velocity,
-                unresolved_mention,
-                recency_weight,
-                recency_half_life_secs,
-                open_boost,
-                skip_penalty,
-                pin_boost,
-                dismiss_penalty,
-                snooze_penalty,
-            },
-        )
-    }
-
-    fn proposal() -> impl Strategy<Value = WeightProposal> {
-        let statuses = vec![ProposalStatus::Pending, ProposalStatus::Approved, ProposalStatus::Rejected];
-        (
-            any::<[String; 3]>(),
-            weights(),
-            any::<u64>(),
-            prop::sample::select(statuses),
-            any::<u64>(),
-            any::<Option<u64>>(),
-        )
-            .prop_map(|([id, proposer_id, rationale], weights, seq, status, created_at, resolved_at)| {
-                WeightProposal {
-                    id,
-                    proposer_id,
-                    weights,
-                    rationale,
-                    based_on_seq: Seq::new(seq),
-                    status,
-                    created_at,
-                    resolved_at,
-                }
-            })
     }
 
     fn question() -> impl Strategy<Value = Question> {
@@ -879,15 +787,6 @@ mod properties {
         fn a_question_survives_the_wire(sent in question()) {
             // Setup / Execute
             let received = over_the_wire!(sent, write_question, read_question);
-
-            // Assert
-            prop_assert_eq!(received, sent);
-        }
-
-        #[test]
-        fn a_weight_proposal_survives_the_wire(sent in proposal()) {
-            // Setup / Execute
-            let received = over_the_wire!(sent, write_proposal, read_proposal);
 
             // Assert
             prop_assert_eq!(received, sent);

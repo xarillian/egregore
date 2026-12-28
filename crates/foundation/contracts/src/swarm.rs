@@ -590,6 +590,10 @@ pub trait Controller {
 
     /// Reacts to the maintainer pausing or resuming polling. A paused controller should let the machine sleep.
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor);
+
+    /// Reads and records what the work sees when a read is due, and changes nothing outside egregore's own records.
+    /// The loop calls it at each standby step while polling is paused.
+    fn observe_when_due(&mut self);
 }
 
 /// Pure-RAM swarm runtime state served by the daemon over Cap'n Proto RPC (never stored in SQLite).

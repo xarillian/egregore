@@ -1,37 +1,12 @@
 //! What one pass launches, records, and tells the agents.
 
-use egregore_factory_rules::ports::{AnswerFrom, AskedQuestion, CiFailure, HeadCi, Letter, OpenRequest, RequestKind};
+use egregore_factory_rules::ports::Letter;
 use egregore_factory_workflows::daemon::PassContext;
 use egregore_factory_workflows::dependency_graph::drawing_path;
 
-use crate::world::{Factory, TestResult};
+use crate::world::{Factory, TestResult, question, red};
 
 const MANIFEST: &str = "";
-
-fn red() -> HeadCi {
-    HeadCi::Failed(CiFailure {
-        workflow_name: "CI".to_owned(),
-        run_url: "https://ci.example/runs/7".to_owned(),
-        run_id: Some(7),
-        failed_at_epoch_secs: 900,
-        has_newer_run: false,
-    })
-}
-
-fn question(agent: &str, asked_at: u64) -> OpenRequest {
-    OpenRequest {
-        id: "q-1".to_owned(),
-        agent: agent.to_owned(),
-        asked_at,
-        kind: RequestKind::Question(AskedQuestion {
-            repo: "acme/app".to_owned(),
-            issue: "#42".to_owned(),
-            question: "Which store holds it?".to_owned(),
-            why: "Both fit.".to_owned(),
-            with: AnswerFrom::Aeon,
-        }),
-    }
-}
 
 /// Opens a factory where an agent implements #42 since a pass at 1000, and returns the agent's name.
 fn implementing(machine: &str) -> TestResult<(Factory, String)> {

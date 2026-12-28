@@ -6,9 +6,9 @@ use std::thread;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, AuthorRole, Board, Message, NewEngagementEvent, NewQuestion, NewReply, NewSpec,
-    NewThread, NewVerdict, ProposalDecision, Question, ReactionKind, ReactionTarget, SpecRecord, ThreadDetail,
-    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
+    ActiveRankWeights, AttachmentId, AttachmentVerdict, AuthorRole, Board, Message, NewEngagementEvent, NewQuestion,
+    NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget, SpecRecord, ThreadDetail,
+    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::{RankedThread, rank};
 use egregore_divining_store::DiviningStore;
@@ -331,36 +331,13 @@ impl StoreHandle {
         self.run(move |store| store.record_engagement(&events)).await
     }
 
-    /// Proposes weights learned from the recent attention log, if there is anything new to learn.
+    /// Runs a learning pass if one is due, and returns the weights it made active.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn learn_from_attention(&self, now_epoch_secs: u64) -> Result<Option<WeightProposal>> {
+    pub async fn learn_from_attention(&self, now_epoch_secs: u64) -> Result<Option<ActiveRankWeights>> {
         self.run(move |store| store.learn_from_attention(now_epoch_secs)).await
-    }
-
-    /// Lists all weight proposals.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn list_proposals(&self) -> Result<Vec<WeightProposal>> {
-        self.run(DiviningStore::list_weight_proposals).await
-    }
-
-    /// Resolves a pending weight proposal.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid state or SQLite failure.
-    pub async fn resolve_proposal(
-        &self,
-        proposal_id: String,
-        decision: ProposalDecision,
-        resolved_at: u64,
-    ) -> Result<WeightProposal> {
-        self.run(move |store| store.resolve_weight_proposal(&proposal_id, decision, resolved_at)).await
     }
 
     /// Saves a new factory issue spec revision.

@@ -21,7 +21,6 @@ tags: [egregore/commands]
 | `egregore divine verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Operator, aeon | Records a typed verdict on an attachment. |
 | `egregore divine record --question <text> --answer <text> [--context <text>] [--parent-ref <ref>]` | Aeon, operator | Records an outcome settled in conversation as a resolved `note` thread. |
 | `egregore divine migrate [--from <path>] [--db <path>]` | Operator | Copies `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews` from older databases into the `divining` tables. |
-| `egregore divine proposals list [--pending]`, `approve <id>`, `reject <id>` | Operator | Lists `RankWeights` proposals that the daemon learned from the operator's attention, and activates or rejects one. |
 
 ## Who may do what
 

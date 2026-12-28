@@ -2,7 +2,6 @@
 
 mod approval;
 mod posts;
-mod proposals;
 mod questions;
 mod threads;
 mod views;
@@ -45,11 +44,6 @@ pub(crate) enum DivineAction {
     Record(posts::RecordArgs),
     /// Migrate legacy `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews`.
     Migrate(MigrateArgs),
-    /// List, approve, or reject pending rank weight proposals that the daemon learned from your attention.
-    Proposals {
-        #[command(subcommand)]
-        action: proposals::ProposalAction,
-    },
 }
 
 #[derive(Args)]
@@ -134,7 +128,6 @@ pub(crate) fn handle_divine(action: DivineAction) -> Result<ExitCode> {
         DivineAction::Verdict(args) => threads::handle_verdict(&args),
         DivineAction::Record(args) => posts::handle_record(&args),
         DivineAction::Migrate(args) => handle_migrate(&args),
-        DivineAction::Proposals { action } => proposals::handle_proposals(action),
     }
 }
 
