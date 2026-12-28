@@ -9,16 +9,22 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   diff:
-    name: Diff (${{ matrix.workspace }})
+    name: Diff (${{ matrix.workspace }} ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        workspace: [egregore, ui]
+        include:
+          - { workspace: egregore, shard: 0, shards: 1 }
+          - { workspace: ui, shard: 0, shards: 4 }
+          - { workspace: ui, shard: 1, shards: 4 }
+          - { workspace: ui, shard: 2, shards: 4 }
+          - { workspace: ui, shard: 3, shards: 4 }
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,11 +37,15 @@ jobs:
           workspaces: |
             .
             ui
+          key: ${{ matrix.workspace }}
+          # cargo-mutants builds in temporary copies, which reuse compiled crates only through sccache.
+          cache-targets: false
+          cache-directories: ~/.cache/sccache
 
       - name: Install mutation tools
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
-          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151,sccache@0.19.0
 
       - name: Install Cap'n Proto and bubblewrap
         run: |
@@ -47,18 +57,48 @@ jobs:
         if: matrix.workspace == 'ui'
         run: ui/scripts/ci-apt
 
-      - name: Run and score the diff's mutants
+      - name: Run one shard of the diff's mutants
         env:
           BASE_REF: ${{ github.base_ref }}
           WORKSPACE: ${{ matrix.workspace }}
-        run: cargo xtask mutants --base "origin/$BASE_REF" --workspace "$WORKSPACE"
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          RUSTC_WRAPPER: sccache
+          SCCACHE_CACHE_SIZE: 2G
+        # rust-cache turns incremental compilation off, and then every mutant recompiles its whole crate.
+        run: env -u CARGO_INCREMENTAL cargo xtask mutants --base "origin/$BASE_REF" --workspace "$WORKSPACE" --shard "$SHARD"
+
+      - name: Show how much sccache reused
+        if: always()
+        run: sccache --show-stats
 
       - name: Upload mutation results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pr-mutants-${{ matrix.workspace }}
+          name: pr-mutants-${{ matrix.workspace }}-${{ matrix.shard }}
           path: |
             mutants.out
             ui/mutants.out
           if-no-files-found: ignore
+
+  score:
+    name: Score (${{ matrix.workspace }})
+    needs: diff
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace: [egregore, ui]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the results of every shard
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pr-mutants-${{ matrix.workspace }}-*
+          path: shards
+
+      - name: Score the diff against policy
+        run: cargo xtask mutants-score --floors pr shards
