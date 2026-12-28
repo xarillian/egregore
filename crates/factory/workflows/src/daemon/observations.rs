@@ -83,11 +83,12 @@ fn one_per_condition(waits: impl Iterator<Item = WaitObservation>) -> Vec<WaitOb
             Entry::Vacant(row) => {
                 row.insert(wait);
             }
-            Entry::Occupied(mut row) if row.get().reason != wait.reason => {
-                let reason = &mut row.get_mut().reason;
-                *reason = format!("{reason}; {}", wait.reason);
+            Entry::Occupied(row) => {
+                let row = row.into_mut();
+                if row.reason != wait.reason {
+                    row.reason = format!("{}; {}", row.reason, wait.reason);
+                }
             }
-            Entry::Occupied(_) => {}
         }
     }
     rows.into_values().collect()

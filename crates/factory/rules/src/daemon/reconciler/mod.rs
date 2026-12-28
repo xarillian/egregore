@@ -23,11 +23,11 @@ pub(crate) use dispatch::pickup_hold;
 pub use dispatch::{Dispatch, forecast_dispatch};
 pub use issue_return::IssueReturn;
 pub use spec_handover::SpecHandover;
-pub(crate) use spec_handover::{DenialRoute, denial_route, handover_fingerprint, review_hold};
+pub(crate) use spec_handover::{DenialRoute, denial, denial_route, handover_fingerprint, review_hold};
 pub use stacked_prs::StackedPullRequests;
 pub use stage_guard::StageGuard;
 pub use triage_dispatch::TriageDispatch;
-pub(crate) use verdict_handover::is_news;
+pub(crate) use verdict_handover::unheard_verdict;
 pub use verdict_handover::{VerdictHandover, VerdictNotice, format_verdict_message};
 pub use worktree_cleanup::WorktreeCleanup;
 

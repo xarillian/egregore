@@ -23,11 +23,11 @@ impl Reconciler for VerdictHandover {
         let mut slots = Slots::from_world(world);
         let mut intents = Vec::new();
         for project in &world.snapshot.projects {
-            let (Some(open_prs), Some(statuses)) = (project.open_prs.as_ref(), project.triage_statuses.as_ref()) else {
+            let Some(open_prs) = project.open_prs.as_ref() else {
                 continue;
             };
             for pr in open_prs {
-                let Some(status) = statuses.get(&pr.number).filter(|status| is_news(world, project, pr, status)) else {
+                let Some(status) = unheard_verdict(world, project, pr) else {
                     continue;
                 };
                 if let ImplementingAgent::Ready(terminal) = world.pr_agent(&project.repo, pr) {
@@ -40,14 +40,19 @@ impl Reconciler for VerdictHandover {
     }
 }
 
+/// Returns the verdict on `pr` that its agent has yet to hear, as [`is_news`] judges it.
+pub(crate) fn unheard_verdict<'a>(
+    world: &WorldView<'_>,
+    project: &'a ProjectWorld,
+    pr: &OpenPullRequest,
+) -> Option<&'a CommitStatus> {
+    let status = project.triage_statuses.as_ref()?.get(&pr.number)?;
+    is_news(world, project, pr, status).then_some(status)
+}
+
 /// Returns whether `status` on `pr` is a trusted verdict its agent has not heard and can act on. A hold on a head that
 /// came from updating an approved branch waits for the maintainer's fresh approval, not for the agent.
-pub(crate) fn is_news(
-    world: &WorldView<'_>,
-    project: &ProjectWorld,
-    pr: &OpenPullRequest,
-    status: &CommitStatus,
-) -> bool {
+fn is_news(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitStatus) -> bool {
     let verdict = &status.verdict;
     verdict.is_trusted_review_triage(project.forge, &project.maintainer)
         && world.handed_over_verdict(&project.repo, pr) != Some(verdict)
