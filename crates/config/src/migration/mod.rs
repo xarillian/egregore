@@ -59,8 +59,9 @@ struct Carried {
 }
 
 /// Every removal, in the order `migrate` applies them. The keyed tables come first, because the aeon rewrite reads
-/// `[harnesses.<name>]`, and the handoff keys come last, because their rewrite loads the whole file. Legacy `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and
-/// `[agents.demiurge]` renames before machine-path extraction so moved paths carry role `aeon`.
+/// `[harnesses.<name>]`, and the handoff keys come last, because their rewrite loads the whole file. Legacy
+/// `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and `[agents.demiurge]` renames before
+/// machine-path extraction so moved paths carry role `aeon`.
 const REMOVALS: [Removal; 25] = [
     machine::PROJECTS,
     machine::HARNESSES,
