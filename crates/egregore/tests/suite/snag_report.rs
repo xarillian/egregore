@@ -351,7 +351,7 @@ fn report_follows_the_machine_configs_default_snag_target() {
 fn report_in_a_sandbox_follows_the_defaults_the_daemon_handed_over() {
     let project = ScratchProject::new("snag-handed-over", Some("")).expect("project");
     let handed_over = project.path.join("manifest_defaults.toml");
-    fs::write(&handed_over, "[snags]\ntarget = \"ledger\"\n").expect("handed-over defaults");
+    fs::write(&handed_over, "[defaults.snags]\ntarget = \"ledger\"\n").expect("handed-over defaults");
     let handed_over = handed_over.display().to_string();
 
     let output = project
