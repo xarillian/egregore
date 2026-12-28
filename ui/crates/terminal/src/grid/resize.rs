@@ -285,12 +285,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 };
 
                 // Insert spacer if a wide char would be wrapped into the last column.
+                let mut kept = columns;
                 if row.len() >= columns && row[Column(columns - 1)].flags().contains(Flags::WIDE_CHAR) {
                     let mut spacer = T::default();
                     spacer.flags_mut().insert(Flags::LEADING_WIDE_CHAR_SPACER);
 
                     let wide_char = mem::replace(&mut row[Column(columns - 1)], spacer);
                     wrapped.insert(0, wide_char);
+                    kept -= 1;
                 }
 
                 // Remove wide char spacer before shrinking.
@@ -328,15 +330,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 } else {
                     // Reflow cursor if a line below it is deleted.
                     let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
-                    if (i == cursor_buffer_line && self.cursor.point.column < columns) || i < cursor_buffer_line {
+                    if (i == cursor_buffer_line && self.cursor.point.column < kept) || i < cursor_buffer_line {
                         self.cursor.point.line = max(self.cursor.point.line - 1, Line(0));
                     }
 
                     // Reflow the cursor if it is on this line beyond the width.
-                    if i == cursor_buffer_line && self.cursor.point.column >= columns {
-                        // Since only a single new line is created, we subtract only `columns`
-                        // from the cursor instead of reflowing it completely.
-                        self.cursor.point.column -= columns;
+                    if i == cursor_buffer_line && self.cursor.point.column >= kept {
+                        // Since only a single new line is created, we subtract only the cells it
+                        // left behind from the cursor instead of reflowing it completely.
+                        self.cursor.point.column -= kept;
                     }
 
                     // Make sure new row is at least as long as new width.

@@ -324,6 +324,9 @@ pub fn text_of(n: &Node) -> String {
 }
 
 #[cfg(test)]
+pub(crate) mod property_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

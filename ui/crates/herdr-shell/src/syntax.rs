@@ -293,6 +293,8 @@ impl HighlightStyleResolver for SyntaxStyles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use proptest::sample::{Index, select};
 
     #[test]
     fn resolved_styles_cover_the_requested_range_without_gaps() {
@@ -365,5 +367,41 @@ mod tests {
 
         let styles = SyntaxStyles(HashMap::from([("keyword".into(), keyword), ("heading".into(), heading)]));
         assert_eq!(styles.style("heading").unwrap().color, Some(heading));
+    }
+
+    fn code() -> impl Strategy<Value = String> {
+        let piece = select(vec![
+            "fn ", "let x = ", "\"", "'", "// ", "/*", "*/", "{", "}", "\n", "\r\n", "# ", "**", "`", "- ", "日本",
+            "é", "\\", "12", "<a>", "\t",
+        ]);
+        prop::collection::vec(piece, 0..40).prop_map(|pieces| pieces.concat())
+    }
+
+    proptest! {
+        #[test]
+        fn highlights_cover_any_part_of_any_text_once_and_split_no_character(
+            language in select(vec!["rust", "js", "json", "markdown", "html", "sh"]),
+            text in code(),
+            (a, b) in any::<(Index, Index)>(),
+        ) {
+            // Setup
+            let mut highlighter = SyntectHighlighter::new(language).expect("a known language");
+            let boundaries: Vec<usize> = (0..=text.len()).filter(|at| text.is_char_boundary(*at)).collect();
+            let [a, b] = [a, b].map(|at| *at.get(&boundaries));
+            let shown = a.min(b)..a.max(b);
+
+            // Execute
+            highlighter.reparse(&text);
+            let runs = resolve_styles(&highlighter.highlights, &shown, &SyntaxStyles::default());
+
+            // Assert
+            let mut end = shown.start;
+            for (run, _) in &runs {
+                prop_assert_eq!(run.start, end, "runs follow each other");
+                prop_assert!(text.get(run.clone()).is_some_and(|text| !text.is_empty()), "{run:?} of {text:?}");
+                end = run.end;
+            }
+            prop_assert_eq!(end, shown.end);
+        }
     }
 }

@@ -50,7 +50,7 @@ pub(super) fn quote_paths(
         if p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%~".contains(c) || (!windows && c == ',')) {
             return p;
         }
-        if windows { format!("'{}'", p.replace('\'', "''")) } else { format!("'{}'", p.replace('\'', "'\\''")) }
+        if windows { crate::programs::powershell_quote(&p) } else { format!("'{}'", p.replace('\'', "'\\''")) }
     };
     let mut out = paths.into_iter().map(quote).collect::<Vec<_>>().join(" ");
     out.push(' ');
@@ -189,6 +189,36 @@ mod tests {
             let link = root.0.join("folder-link");
             std::os::unix::fs::symlink(&root.0, &link).unwrap();
             assert_eq!(upload_refusal(&link), Some(error));
+        }
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[cfg(unix)]
+        #[test]
+        fn a_shell_reads_dropped_paths_back_as_they_were(paths in prop::collection::vec("/[^\\p{Cc}]{0,24}", 1..4)) {
+            // Setup
+            let text = quote_paths(paths.clone(), "t1", false).unwrap();
+
+            // Execute
+            let read = std::process::Command::new("sh").args(["-c", &format!("printf '%s\\0' {text}")]).output().unwrap();
+
+            // Assert
+            let expected: String = paths.iter().map(|path| format!("{path}\0")).collect();
+            prop_assert_eq!(String::from_utf8(read.stdout).unwrap(), expected);
+        }
+
+        #[test]
+        fn powershell_reads_a_dropped_path_back_as_it_was(name in "[a-zA-Z0-9 ,;$'‘’‚‛\"`()日]{1,24}") {
+            // Setup
+            let path = format!(r"C:\Users\{name}");
+
+            // Execute
+            let text = quote_paths(vec![path.clone()], "t1", true).unwrap();
+
+            // Assert
+            prop_assert_eq!(crate::programs::powershell_words(&format!("& {text}")), Some(vec![path]));
         }
     }
 }

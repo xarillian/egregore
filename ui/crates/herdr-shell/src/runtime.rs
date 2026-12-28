@@ -819,6 +819,7 @@ fn token(name: &str, fallback: Hsla) -> Hsla {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn callback(value: u32) -> CallbackEntry<u32> {
         CallbackEntry { value, view: None, application: None, registered_in: None }
@@ -905,5 +906,15 @@ mod identity_tests {
 
         let external = "/opt/runtime/internal.js:3: host error";
         assert_eq!(relative_error_paths(external), external);
+    }
+
+    proptest! {
+        #[test]
+        fn every_directory_name_makes_a_usable_identity(name in "([a-zA-Z._-]|日|İ| ){1,20}") {
+            let id = path_identity(&Path::new("/home/someone").join(&name));
+
+            let directory = app_data_dir(&id);
+            prop_assert_eq!(directory.ok(), Some(data_home().join("gpui-shell/apps").join(&id)), "{}", id);
+        }
     }
 }

@@ -45,6 +45,7 @@ path = "tests/shot_pixels.rs"
 harness = false
 
 [dev-dependencies]
+proptest = "1"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 herdr-shell = { path = "crates/herdr-shell", features = ["render-test-support"] }

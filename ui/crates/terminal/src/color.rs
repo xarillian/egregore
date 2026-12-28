@@ -30,13 +30,14 @@ pub fn contrast(a: Rgb, b: Rgb) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-/// `fg`, or near-white / near-black when it would vanish into `bg`.
+/// `fg`, or near-white / near-black when it would vanish into `bg` and one of them reads better.
 pub fn readable(fg: Rgb, bg: Rgb, minimum: f32) -> Rgb {
     if minimum <= 1.0 || contrast(fg, bg) >= minimum {
         return fg;
     }
     let (light, dark) = (Rgb(0xf2, 0xf2, 0xf4), Rgb(0x1b, 0x1b, 0x1e));
-    if contrast(light, bg) >= contrast(dark, bg) { light } else { dark }
+    let best = if contrast(light, bg) >= contrast(dark, bg) { light } else { dark };
+    if contrast(best, bg) > contrast(fg, bg) { best } else { fg }
 }
 
 /// Whether `text` draws rather than writes: box drawing, blocks, braille, Powerline, legacy
