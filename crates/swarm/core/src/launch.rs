@@ -42,6 +42,8 @@ pub fn to_environment_spec(bundle: &EnvironmentBundle, compaction: Compaction) -
         code_intelligence,
         subagents,
         compaction,
+        // The launch site knows the host, so it fills this in.
+        limits: None,
     }
 }
 

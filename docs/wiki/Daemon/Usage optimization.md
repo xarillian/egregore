@@ -46,6 +46,24 @@ Both keys are at the top level of the [[Machine config]]. An `[archons.<name>]` 
 
 An archon attached with `egregore archon attach` starts in the slice under the same limits.
 
+### What an agent hears about its limits
+
+- **At the start:** the context of every servitor, archon, and aeon has a section headed `# From Egregore's limits`. The section states the CPU cores and the GiB of memory that all agents share. For an archon, the section also lists its own `cpu_share` and `memory_share`, its `[archons.<name>.budget]` keys, and the `context_limit` of the model that runs it (see [[Harnesses#Context limit]]). An archon on a machine without limits gets only that list.
+- **Build jobs:** Egregore sets `CARGO_BUILD_JOBS` to the whole cores within the CPU limit, and at least 1. The limit is `cpu_share` of the slice, or the lower `cpu_share` of an archon. The variable overrides `build.jobs` in a cargo config file, even when the configured value is lower. A `--jobs` flag overrides the variable. The variable limits one cargo process, not all the builds on the machine together.
+- **After a stopped process:** every 5 seconds, the running daemon reads `oom_kill` in the `memory.events` of each agent scope. When the count rises, the daemon tells the agent how many of its processes the system stopped, that memory ran out, and that the code may be correct. The kernel counts a process whether the scope, the slice, or the machine ran out of memory.
+
+When the daemon tells an agent depends on the agent:
+
+| Agent | When it hears |
+|---|---|
+| Servitor | While it is working. An idle servitor hears once it works again. |
+| Aeon | At once, idle or working. |
+| Archon | At its next wake, from a waking item in its mailbox. The wake counts against `max_wakes_per_day`. |
+
+A paused daemon sends nothing, and agents hear after a resume. The daemon cannot see a stop in a scope that ends before the next reading. `egregore daemon run --once` reads no scopes.
+
+A changed share applies to running scopes at once. The context and `CARGO_BUILD_JOBS` change at the next launch, or at the next turn of a warm archon worker.
+
 The limits need a systemd user session and systemd 254 or later. The daemon checks at startup by starting a trial scope. Without one, agents start without limits, the daemon logs one warning that says why, and `egregore diagnose` fails its `agent-limits` check with the same reason. Run from inside the slice, where a sandbox hides the session bus, `diagnose` skips the check instead. macOS has no limit, and `diagnose` warns that agents have none. An agent that started before the daemon had limits stays outside the slice until it restarts.
 
 ### Measurements

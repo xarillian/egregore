@@ -187,6 +187,7 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::Conflict => "conflict",
         EffectKind::Handover => "handover",
         EffectKind::Launch => "launch",
+        EffectKind::MemoryStop => "memory-stop",
         EffectKind::Merge => "merge",
         EffectKind::Nudge => "nudge",
         EffectKind::Pause => "pause",

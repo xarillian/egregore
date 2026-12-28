@@ -483,6 +483,7 @@ fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_pat
     let host = egregore_swarm_runtime::sandbox::SandboxHost {
         bwrap: Some(bwrap),
         systemd_run: None,
+        slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
         home: home.clone(),
         runtime_dir: None,
         state_dir: state_dir.clone(),

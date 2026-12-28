@@ -66,6 +66,7 @@ fn a_sandboxed_agent_reaches_the_sockets_a_restarted_daemon_binds() -> io::Resul
     let sandbox = Sandbox::new(SandboxHost {
         bwrap: Some(bwrap),
         systemd_run: None,
+        slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
         runtime_dir: Some(home.join(".run")),
         state_dir: home.join(".local/state/egregore"),
         memory_dir: home.join(".local/state/oneironautics"),
