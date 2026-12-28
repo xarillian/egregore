@@ -4,6 +4,7 @@ use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_rules::config::ForgeKind;
 use egregore_factory_rules::config::{LinearStates, TrackerKind};
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
     CodeForge, CommitStatus, IssueId, Mergeability, OpenPullRequest, PullRequestDraft, RepoId, StatusVerdict,
 };
@@ -256,6 +257,7 @@ backend = "none"
         },
         &lint_deps_without_model(&git),
         None,
+        ModelAttribution::Refused,
     )
     .expect("create mr");
     assert_eq!(mr.pull_request.number, 9);
