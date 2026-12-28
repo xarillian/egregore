@@ -311,7 +311,8 @@ fn decode_file_url_path(path: &str) -> Option<String> {
     let mut i = 0;
     while i < path.len() {
         if path.as_bytes()[i] == b'%' {
-            bytes.push(u8::from_str_radix(path.get(i + 1..i + 3)?, 16).ok()?);
+            let digits = path.get(i + 1..i + 3).filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            bytes.push(u8::from_str_radix(digits, 16).ok()?);
             i += 3;
         } else {
             bytes.push(path.as_bytes()[i]);
