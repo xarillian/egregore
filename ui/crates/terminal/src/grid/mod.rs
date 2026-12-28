@@ -148,7 +148,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     pub fn scroll_display(&mut self, scroll: Scroll) {
         self.display_offset = match scroll {
-            Scroll::Delta(count) => min(max((self.display_offset as i32) + count, 0) as usize, self.history_size()),
+            Scroll::Delta(count) => {
+                min(max((self.display_offset as i32).saturating_add(count), 0) as usize, self.history_size())
+            }
             Scroll::Top => self.history_size(),
             Scroll::Bottom => 0,
         };
