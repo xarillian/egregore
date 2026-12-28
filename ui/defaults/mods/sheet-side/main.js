@@ -1,10 +1,11 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, settings, spaces, theme, window } from "herdr";
+import { agents, checking, keys, layout, nextCommand, openOverlay, props, run, settings, spaces, theme, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
+import { PagesSidebar } from "./pages.js";
 import { SpaceList } from "./spaces.js";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { SIDEBAR, defaultWidth, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -12,12 +13,26 @@ export default class SheetSide extends View {
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();
-    if (this.part === "spaces") {
+    if (this.part === "top" && persist) this.listenForFold(cx);
+    if (options?.look === "pages") {
+      this.pages = new PagesSidebar(this.part, cx, persist);
+    } else if (this.part === "spaces") {
       this.spaces = new SpaceList(cx, persist);
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
     }
+  }
+
+  // The palette's "Fold or unfold the sidebar".
+  listenForFold(cx) {
+    cx.spawn(async cx => {
+      for (;;) {
+        if (await nextCommand() !== "fold") continue;
+        toggleSidebar();
+        cx.notify();
+      }
+    });
   }
 
   button(t, id, glyph, label, action) {
@@ -149,9 +164,10 @@ export default class SheetSide extends View {
     if (this.menu) return this.menu.render(t);
     const root = layout();
     const node = findNode(root, SIDEBAR.id);
-    const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+    const width = node?.size?.px ?? defaultWidth(root);
     const narrow = !expanded(width);
     if (this.part === "top") rememberWidth(root, node);
+    if (this.pages) return this.pages.render(t, narrow);
     switch (this.part) {
       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
       case "foot": return this.footer(t, narrow);

@@ -110,6 +110,8 @@ import {
   agents,
   panes,
   setAgentOrder,
+  pages,
+  setPageCount,
   terminals,
   resolvedConfig,
   terminalRows,
@@ -431,6 +433,8 @@ export default class KitchenSink extends View {
     void agents();
     void panes();
     setAgentOrder(["t1"]);
+    void pages();
+    setPageCount(1);
     void terminals();
     void resolvedConfig("s1");
     void terminalRows("t1", 0, 5);

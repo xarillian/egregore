@@ -26,7 +26,13 @@ let dark = true;
 const home = "/home/app";
 let disk: Record<string, string> = {};
 const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
+// The pages, spaces and agents the window shows.
+let world = { pages: [] as any[], spaces: [] as any[], panes: [] as any[], agents: [] as any[], terminals: [] as any[] };
+const ran: unknown[][] = [];
 const values = {
+  pages: () => world.pages, spaces: () => world.spaces, panes: () => world.panes, agents: () => world.agents,
+  terminals: () => world.terminals, run: (...args: unknown[]) => ran.push(args), props: () => ({}), closeOverlay() {},
+  localStorage: { getItem: () => null, setItem() {} },
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
   commands: () => [
     { name: "app.theme", args: [{ name: "name", required: true }], about: "Use a theme." },
@@ -101,15 +107,61 @@ test("palette follows small pixel movements and converted wheel deltas", () => {
   }
 });
 
-test("palette input shows the command key only on macos", () => {
-  for (const [os, icon] of [["macos", "frame/palette/command.svg"], ["windows", "mods/workspace-chrome/search.svg"], ["linux", "mods/workspace-chrome/search.svg"]]) {
-    platform = os; icons.length = 0;
+const work = await readFile(new URL("../defaults/mods/sheet-side/work.js", import.meta.url), "utf8");
+const sidebarRows = new Function(`${work.replace(/^export /gm, "")}\nreturn workRows;`)();
+const paletteRows = new Function(...Object.keys(values), `${body}\nreturn workRows;`)(...Object.values(values));
+const running = {
+  pages: [{ mod: "inbox", name: "Inbox" }],
+  spaces: [{ id: "s1", name: "chorus-rust", tabs: [{ id: "t1", name: "1" }, { id: "t2", name: "fix login", named: true }] }],
+  panes: [{ pane: "p1", tab: "t2", terminal: "a2", program: { name: "Claude Code", agent: true } }],
+  agents: [{ address: "a2", tab: "t2", status: "working", program: { name: "Claude Code" } }],
+  terminals: [
+    { address: "a1", state: "live", labels: { "egregore.stage": "implement", "egregore.issue": "#528", "egregore.title": "#528: Merge guarded files" } },
+    { address: "a2", state: "live", labels: {} },
+    { address: "a3", state: "live", parent: "a1", labels: { "egregore.stage": "spec", "egregore.issue": "ENG-12" } },
+    { address: "a4", state: "live", labels: { "egregore.role": "aeon" } },
+    { address: "a5", state: "live", labels: { "egregore.role": "daemon" } },
+  ],
+};
+
+test("search names each running agent as the sidebar does", () => {
+  const args = [running.terminals, running.agents, running.panes, running.spaces] as const;
+  expect(paletteRows(...args)).toEqual(sidebarRows(...args));
+  expect(sidebarRows(...args).map((r: any) => r.name)).toEqual(["aeon", "impl-528", "fix login"]);
+});
+
+test("search finds a page, a space, and an agent by its work or its title, and Enter runs it", () => {
+  world = running;
+  for (const [query, command, args] of [
+    ["inbox", "page.open", { name: "Inbox" }],
+    ["chorus", "space.select", { id: "s1" }],
+    ["impl-528", "terminal.keep", { terminal: "a1", place: "tab" }],
+    ["merge guarded", "terminal.keep", { terminal: "a1", place: "tab" }],
+    ["fix login", "pane.focus", { terminal: "a2" }],
+    ["new tab", "tab.new", {}],
+  ] as const) {
     const view = new Palette();
-    view.query = ""; view.at = 0; view.scroll = 0; view.input = {}; view.handle = {};
-    view.rows = () => [];
-    view.render();
-    expect(icons).toEqual([icon]);
+    view.query = query; view.recent = [];
+    ran.length = 0;
+    view.go(view.rows()[0]?.e);
+    expect(ran, query).toEqual([[command, args]]);
   }
+  world = { pages: [], spaces: [], panes: [], agents: [], terminals: [] };
+});
+
+test("search wraps its arrows at both ends and says when nothing matches", () => {
+  const view = new Palette();
+  view.query = ""; view.at = 0; view.scroll = 0; view.input = {}; view.handle = {};
+  view.rows = () => Array.from({ length: 3 }, (_, i) => ({ e: { name: "test", title: `Command ${i}`, args: {} } }));
+  const press = (key: string) => view.render().calls.on_key_down[0]({ key }, { notify() {}, stop_propagation() {} });
+  press("up");
+  expect(view.at).toBe(2);
+  press("down");
+  expect(view.at).toBe(0);
+  view.rows = () => [];
+  view.query = "zebra";
+  const words = (node: any): string[] => typeof node === "string" ? [node] : (node?.nodes ?? []).flatMap(words);
+  expect(words(view.render())).toContain("No match.");
 });
 
 test("palette scrolls past group titles with small movements", () => {

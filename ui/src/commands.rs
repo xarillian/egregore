@@ -51,6 +51,11 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("space.move", &[req("id"), req("index")], "Move a space to a position (1 = first)."),
     cmd(
+        "page.open",
+        &[req("name")],
+        "Show the page a mod adds (`page` in its mod.json) by its name: the pane of this computer that already shows it, else a new tab in the selected space of this computer. With no space of this computer, make one for the home folder. Answers {space, tab, pane}.",
+    ),
+    cmd(
         "tab.new",
         &[opt("name"), opt("space"), opt("folder"), opt("argv"), opt("task"), opt("mod"), opt("props"), opt("focus")],
         "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).",

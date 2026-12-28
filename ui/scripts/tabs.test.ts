@@ -199,7 +199,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     ScrollHandle: { new: () => scroll },
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: element } },
-    SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+    SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail", pagesLook: () => false,
   };
   const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
   const view = new SheetTabs();

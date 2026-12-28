@@ -75,6 +75,14 @@ export const current = t => {
 // too pale under a letter, so color names map to one strong color per hue, light and dark alike.
 const STRONG = { ansi6: "#1f6666", ansi3: "#7a5a08", ansi4: "#1e3878", ansi5: "#7a3b78", ansi2: "#3f6b2a", ansi1: "#b32620" };
 const lettersOn = () => layoutOptions().space_marks === "letter";
+// A space's mark: its letter, its leading emoji, or a square `size` px wide.
+export function spaceMark(name, fill, size) {
+  if (lettersOn()) return letterMark(name, fill, 18, 10.5);
+  const emoji = EMOJI.exec(name)?.[0];
+  return emoji ? div().text_size(15).child(emoji) : div().size(size).flex_none().bg(fill);
+}
+// The name beside the mark: without the leading emoji the mark already shows.
+export const shownName = name => name.slice(EMOJI.exec(name)?.[0].length ?? 0).trimStart();
 // The color a space shows: the swatches in its menu use the same one.
 export const markFill = (t, color) => lettersOn() && STRONG[color ?? DEFAULT_COLOR] || colorFill(t, color);
 const luminance = hex => {
@@ -529,23 +537,12 @@ export class SpaceList {
       .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t, fill, fromIndex, sp) {
-    const on = w.active;
-    const rt = on ? current(t) : t;
-    const emoji = EMOJI.exec(w.name)?.[0];
-    const letters = lettersOn();
-    return v_flex()
-      .relative()
-      .id(`space-${w.id}`)
-      .px(8)
-      .h(tree ? 28 : 30)
-      .flex_none()
-      .justify_center()
-      .when(on, (el) => el.bg(t.solid).text_color(t.solid_foreground))
-      .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+  // A click shows the space, a drag moves it, and a right click opens its menu.
+  draggable(el, { w, i }, accent, fromIndex, sp) {
+    return el
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
-        div().absolute().left(0).right(0).h(2).bg(rt.accent)
+        div().absolute().left(0).right(0).h(2).bg(accent)
           .when(fromIndex < i, line => line.bottom(0))
           .when(fromIndex > i, line => line.top(0)),
       ))
@@ -573,22 +570,36 @@ export class SpaceList {
         } else if (from === w.id) run("space.select", { id: w.id });
         cx.notify();
       })
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", () => this.menu(w));
+  }
+
+  row(r, t, fill, fromIndex, sp) {
+    const { w, g, tree } = r;
+    const on = w.active;
+    const rt = on ? current(t) : t;
+    const el = v_flex()
+      .relative()
+      .id(`space-${w.id}`)
+      .px(8)
+      .h(tree ? 28 : 30)
+      .flex_none()
+      .justify_center()
+      .when(on, (el) => el.bg(t.solid).text_color(t.solid_foreground))
+      .when(!on, (el) => el.hover((s) => s.bg(t.hover)));
+    return this.draggable(el, r, rt.accent, fromIndex, sp)
       .child(
         h_flex()
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(rt.dim)))
-          .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
-          .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
-            .child(emoji ? div().text_size(15).child(emoji) : div().size(9).bg(fill))))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? rt.foreground : rt.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
+          .when(!tree, el => el.child(lettersOn() ? spaceMark(w.name, fill, 9)
+            : h_flex().w(15).flex_none().items_center().justify_center().child(spaceMark(w.name, fill, 9))))
+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? rt.foreground : rt.muted).child(tree ? w.name : shownName(w.name)))
           .child(g ? this.gitTail(g, tree, w.name, rt) : div().flex_1()),
       );
   }
 
   compact({ w }, t, fill) {
-    const emoji = EMOJI.exec(w.name)?.[0];
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
@@ -602,8 +613,7 @@ export class SpaceList {
       .on_mouse_down("right", () => this.menu(w))
       .tooltip(w.name)
       // The same mark as the open list (the color dot a size up), so a folded space is still recognised.
-      .child(lettersOn() ? letterMark(w.name, fill, 18, 10.5)
-        : emoji ? div().text_size(15).child(emoji)
+      .child(lettersOn() || EMOJI.test(w.name) ? spaceMark(w.name, fill, 12)
         : div().size(12).bg(fill).opacity(w.active ? 1 : 0.75))
       .child(div().absolute().right(2).child(statusMark(w.active ? current(t) : t, w.status))));
   }
