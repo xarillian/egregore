@@ -269,6 +269,26 @@ fn a_label_changed_while_paused_is_logged_once() -> TestResult {
 }
 
 #[test]
+fn a_label_changed_while_the_forge_fails_is_logged_once() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.observe_when_due();
+        factory.app.forge.fail_with(Some("HTTP 502"));
+        factory.app.tracker.change(42, |issue| issue.labels.push("needs-design".to_owned()));
+        controller.observe_when_due();
+        controller.observe_when_due();
+    })?;
+
+    // Assert
+    assert_eq!(factory.log.with("needs-design").len(), 1, "{:?}", factory.log.with(""));
+    Ok(())
+}
+
+#[test]
 fn a_forge_that_fails_while_paused_is_one_fault_and_the_next_observation_still_runs() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;

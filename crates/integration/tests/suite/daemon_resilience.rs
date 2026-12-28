@@ -1323,6 +1323,7 @@ fn stopped_until(until: u64) -> String {
 }
 
 const RESTARTED: &str = "Polling started again after a usage limit.";
+const PAUSED: &str = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
 
 #[test]
 fn polling_stops_while_every_harness_cools_down_and_starts_again_by_itself() {
@@ -1435,8 +1436,7 @@ fn an_operators_pause_during_a_stop_outlasts_the_usage_limit() {
 
     // Assert
     let next = format!("Next pass by <{until}>.");
-    let paused = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
-    assert_eq!(daemon.polling_lines(), ["Pass started", &next, &stopped_until(until), paused]);
+    assert_eq!(daemon.polling_lines(), ["Pass started", &next, &stopped_until(until), PAUSED]);
     assert_eq!(daemon.ledger.daemon_polling_state().expect("polling"), DaemonPollingState::Paused);
 }
 
@@ -1457,8 +1457,6 @@ fn a_pause_during_the_pass_records_the_stop_for_the_interface_without_logging_on
 
 /// A harness cooldown that has ended before any loop starts.
 const NO_COOLDOWN: u64 = 0;
-
-const PAUSED: &str = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
 
 /// Builds a loop whose swarm the operator paused before it starts.
 fn paused_loop() -> Result<ClockedLoop> {
