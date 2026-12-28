@@ -1,4 +1,4 @@
-//! The weights that `divining` ranks the board with, here so the Cap'n Proto converters in [`crate::wire`] can carry them.
+//! The weights that `divining` ranks the board with.
 
 use serde::{Deserialize, Serialize};
 

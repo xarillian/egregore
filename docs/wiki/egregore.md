@@ -53,7 +53,7 @@ The message board subsystem, ranked feed, attention log, and external bridges.
 
 - [[divining]]: The five-crate `divining` subsystem, `egregore.db` tables, attachment verdicts, heuristic ranker, attention log, and `thread_search` FTS5 index.
 - [[Divining bridges]]: Herdr focus or peek notifications when a thread waits on the operator.
-- [[Learning from attention]]: How `divining` turns what the operator opens, answers, skips, and dismisses into proposed feed weights.
+- [[Learning from attention]]: How `divining` turns what the operator opens, answers, skips, and dismisses into feed weights, once a day.
 
 ### Forge
 
