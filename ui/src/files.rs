@@ -1170,30 +1170,37 @@ mod tests {
         ) else {
             return;
         };
-        for name in ["edited", "other"] {
+        for name in ["first", "edited", "other"] {
             std::fs::create_dir_all(home.join("mods").join(name)).unwrap();
         }
         let home = home.canonicalize().unwrap();
         let events = watch(&home, cx.background_executor.clone()).unwrap();
         let revision = events.revision_provider();
-        let before = ["edited", "other"].map(|name| revision(&home.join("mods").join(name)).unwrap());
+        let revisions = || ["edited", "other"].map(|name| revision(&home.join("mods").join(name)).unwrap());
+        let edit = |file: &str| {
+            std::fs::write(home.join(file), "export default 1").unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                cx.executor().advance_clock(std::time::Duration::from_millis(10));
+                cx.run_until_parked();
+                while let Ok(changed) = events.changes.try_recv() {
+                    if changed.contains(&PathBuf::from(file)) {
+                        return;
+                    }
+                }
+                assert!(std::time::Instant::now() < deadline, "no change of {file} arrived");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        // macOS also reports the folders made just before the watch, ahead of this edit.
+        edit("mods/first/main.js");
+        let before = revisions();
 
         // Execute
-        std::fs::write(home.join("mods/edited/main.js"), "export default 1").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let changed = loop {
-            cx.executor().advance_clock(std::time::Duration::from_millis(10));
-            cx.run_until_parked();
-            if let Ok(changed) = events.changes.try_recv() {
-                break changed;
-            }
-            assert!(std::time::Instant::now() < deadline, "no change arrived");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
+        edit("mods/edited/main.js");
 
         // Assert
-        let after = ["edited", "other"].map(|name| revision(&home.join("mods").join(name)).unwrap());
-        assert!(changed.contains(&PathBuf::from("mods/edited/main.js")), "{changed:?}");
+        let after = revisions();
         assert!(after[0] > before[0]);
         assert_eq!(after[1], before[1]);
     }
