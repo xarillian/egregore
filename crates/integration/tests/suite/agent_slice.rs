@@ -13,6 +13,9 @@ use egregore_swarm_runtime::agent_slice::{
 
 use crate::support::TestResult;
 
+/// Prints the cgroup v2 path of its shell. A machine that also mounts v1 controllers lists them too.
+const OWN_CGROUP: &str = "sed -n 's/^0:://p' /proc/self/cgroup";
+
 /// A slice for one test. Dropping it stops everything in it and removes its limits.
 struct Slice {
     name: String,
@@ -110,9 +113,11 @@ fn a_scope_with_a_lower_limit_than_its_slice_is_stopped_at_its_own_limit() -> Te
     let Some(slice) = Slice::limited_to("lower", "256M")? else { return Ok(()) };
 
     // Execute: count how often the scope's limit and then the slice's own limit were reached.
-    let script = "tail /dev/zero; cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); \
-                  grep -h '^max ' \"$cg/memory.events.local\" \"${cg%/*}/memory.events.local\"";
-    let agent = slice.run(Agent::Archon("lower"), &["MemoryMax=64M", "MemorySwapMax=0"], script)?.output()?;
+    let script = format!(
+        "tail /dev/zero; cg=/sys/fs/cgroup$({OWN_CGROUP}); \
+         grep -h '^max ' \"$cg/memory.events.local\" \"${{cg%/*}}/memory.events.local\""
+    );
+    let agent = slice.run(Agent::Archon("lower"), &["MemoryMax=64M", "MemorySwapMax=0"], &script)?.output()?;
 
     // Assert
     let reached: Vec<u64> = stdout(&agent)
@@ -129,14 +134,19 @@ fn a_changed_share_applies_to_the_running_scope_of_an_archon() -> TestResult {
     // Setup
     let Some(slice) = Slice::limited_to("changed", "256M")? else { return Ok(()) };
     let archon = format!("changed{}", std::process::id());
-    let script = "cut -d: -f3 /proc/self/cgroup; exec sleep 60";
-    let mut running = slice.run(Agent::Archon(&archon), &[], script)?.stdout(Stdio::piped()).spawn()?;
+    let script = format!("{OWN_CGROUP}; exec sleep 60");
+    let mut running = slice.run(Agent::Archon(&archon), &[], &script)?.stdout(Stdio::piped()).spawn()?;
     let mut cgroup = String::new();
     BufReader::new(running.stdout.take().ok_or("no stdout")?).read_line(&mut cgroup)?;
     let cgroup = Path::new("/sys/fs/cgroup").join(cgroup.trim().trim_start_matches('/'));
     let limits = || -> io::Result<[String; 3]> {
         let read = |file: &str| fs::read_to_string(cgroup.join(file)).map(|text| text.trim().to_owned());
-        Ok([read("memory.max")?, read("memory.swap.max")?, read("cpu.max")?])
+        // systemd turns the cpu controller off while no unit in the slice sets a CPU property, which removes `cpu.max`.
+        let cpu = match read("cpu.max") {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => "max 100000".to_owned(),
+            cpu => cpu?,
+        };
+        Ok([read("memory.max")?, read("memory.swap.max")?, cpu])
     };
 
     // Execute
