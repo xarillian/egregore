@@ -378,6 +378,17 @@ fn a_slot_wait_whose_every_entry_cools_down_ends_with_the_earliest_cooldown() {
 }
 
 #[test]
+fn an_entry_under_two_cooldowns_waits_for_the_later_one() {
+    let mut scene = Scene::queued();
+    scene.ledger.cooling_harnesses.insert("claude".to_owned(), NOW + 300);
+    scene.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()), NOW + 3_600);
+
+    let ends: Vec<Option<u64>> = scene.state().conditions.iter().map(Condition::until).collect();
+
+    assert_eq!(ends, [Some(NOW + 3_600)]);
+}
+
+#[test]
 fn a_queued_issue_waits_while_an_agent_carrying_its_fingerprint_is_live() {
     let mut scene = Scene::queued().agent("implement", "idle");
     scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), fingerprint());
@@ -608,7 +619,7 @@ fn a_held_head_from_an_updated_approved_branch_waits_for_a_fresh_approval() {
 
 #[test]
 fn an_unresolved_thread_is_answered_by_an_agent() {
-    let scene = Scene::with_pull_request(|pr| pr.unresolved_threads = true);
+    let scene = Scene::with_pull_request(|pr| pr.unresolved_threads = true).agent("implement", "idle");
 
     assert_eq!(scene.state(), at(Step::PullRequest, [Condition::AnsweringReview]));
 }
@@ -774,8 +785,39 @@ fn dispatch_launches_nothing_while_the_open_pull_requests_are_unread() {
     assert!(scene.launches(), "the issue is dispatched while the pull requests are read");
     let failure = SourceFailure { call: "list pull requests", message: "HTTP 502".to_owned() };
     scene.project.open_prs = Observed::Failed(failure);
+    let unblocked = scene.launches();
+    scene.project.default_branch_failure = Observed::Fresh(Some("https://ci.example/9".to_owned()));
+
+    assert!(!unblocked);
+    assert_eq!(scene.state(), at(Step::Queued, [Condition::DefaultBranchRed]));
+}
+
+#[test]
+fn an_unclaimed_issue_with_a_pull_request_gets_no_agent_while_the_worktrees_are_unread() {
+    let mut scene = Scene::unclaimed_with_pull_request();
+    scene.project.worktrees =
+        Observed::Failed(SourceFailure { call: "list worktrees", message: "exit 128".to_owned() });
 
     assert!(!scene.launches());
+}
+
+#[test]
+fn a_reopened_issue_whose_new_spec_waits_is_in_review_although_its_old_pull_request_merged() {
+    let mut scene = Scene::specced(SpecReview::WithOperator);
+    scene.project.worktrees = Observed::Fresh(vec![worktree(PullRequestBranchState::Merged)]);
+
+    assert_eq!(scene.state(), at(Step::SpecReview, [Condition::SpecWithOperator]));
+}
+
+#[test]
+fn an_unresolved_thread_no_agent_can_answer_waits_on_whoever_starts_one() {
+    let without = Scene::with_pull_request(|pr| pr.unresolved_threads = true);
+    let errored = Scene::with_pull_request(|pr| pr.unresolved_threads = true).agent("implement", "error");
+
+    let no_agent = Condition::NoAgent { with: AnswerFrom::Operator };
+    let stopped = Condition::AgentErrored { terminal: "t5".to_owned(), with: AnswerFrom::Operator };
+    assert_eq!(without.state(), at(Step::PullRequest, [no_agent]));
+    assert_eq!(errored.state(), at(Step::PullRequest, [stopped]));
 }
 
 #[test]

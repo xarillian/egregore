@@ -16,14 +16,14 @@ The first rule that matches an issue gives its step.
 |---|---|---|
 | 1 | The tracker lists the issue, no one has claimed it, and it has no open factory pull request | `queued` |
 | 2 | An open pull request belongs to the issue | `pull request` |
-| 3 | The issue's pull request merged, and no agent with its fingerprint is busy | `merged` |
+| 3 | The issue's pull request merged, no agent with its fingerprint is busy, and its claim waits for no spec | `merged` |
 | 4 | A submitted spec has no implementing agent yet | `spec` when the spec is denied, otherwise `spec review` |
 | 5 | A claimed issue has no spec yet in a project with the [[Spec stage]] | `spec` |
 | 6 | The issue is claimed | `implementation` |
 
 An issue that matches no rule has no state. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows a factory pull request before any other, and then the lowest number.
 
-A factory pull request carries a stored fingerprint, or its branch has a managed worktree. While one is open, dispatch launches no agent for its issue. Dispatch also launches nothing in a project whose open pull requests it cannot read, since one of them may already carry an issue.
+A factory pull request carries a stored fingerprint, or its branch has a managed worktree. While one is open, dispatch launches no agent for its issue. Dispatch also launches nothing in a project whose open pull requests it cannot read, since one of them may already carry an issue. While it cannot read the worktrees, it counts every open pull request as a factory one.
 
 A queued issue with no conditions is one that dispatch launches next. A merged issue has no conditions.
 
@@ -48,7 +48,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `merge_blocked` | Operator | The forge blocks the merge |
 | `ci_inconclusive` | Operator | CI ended with a result that is neither a pass nor a failure |
 | `agent_errored` | Aeon or operator | Its agent stopped on an error |
-| `no_agent` | Aeon or operator | It is claimed, and no agent runs it |
+| `no_agent` | Aeon or operator | No agent runs it, and it has a claim with no pull request, or an unresolved thread no hand-over takes to an agent |
 | `spec_with_aeon` | Aeon | The live aeon must rule on its spec |
 | `no_live_aeon` | Aeon | Its spec waits for an aeon to start |
 | `writing_spec` | Agent | An agent writes its spec |

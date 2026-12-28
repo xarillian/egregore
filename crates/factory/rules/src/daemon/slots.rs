@@ -166,13 +166,11 @@ impl Slots {
         if let Some(limit) = repo.as_ref().and_then(|repo| full_project_limit(world.config, &self.repo_counts, repo)) {
             return Err(HoldReason::ProjectFull { limit });
         }
-        if let Some(reason) = harness_hold(world.config, &self.harnesses, pool, world.snapshot.current_hour) {
-            return Err(reason);
-        }
+        let hour = world.snapshot.current_hour;
         let entry = self.entries.iter().position(|used| used.entry.runs(terminal));
-        if let Some(reason) =
-            entry.and_then(|index| self.entries[index].hold(world.config, world.snapshot.current_hour))
-        {
+        let harness = harness_hold(world.config, &self.harnesses, pool, hour);
+        let entry_hold = entry.and_then(|index| self.entries[index].hold(world.config, hour));
+        if let Some(reason) = later_hold(harness, entry_hold) {
             return Err(reason);
         }
         Ok(Some(MessageSlot { harness: pool.name.clone(), entry, repo }))
@@ -274,10 +272,9 @@ impl Slots {
     }
 
     fn entry_hold(&self, config: &DaemonConfig, used: &EntryUse, hour: u8) -> Option<HoldReason> {
-        config
-            .harness(&used.entry.harness)
-            .and_then(|pool| harness_hold(config, &self.harnesses, pool, hour))
-            .or_else(|| used.hold(config, hour))
+        let pool = config.harness(&used.entry.harness);
+        let harness = pool.and_then(|pool| harness_hold(config, &self.harnesses, pool, hour));
+        later_hold(harness, used.hold(config, hour))
     }
 
     /// Counts one more slot under `claim` on `harness` and on the entry at `entry`, and one more run in `repo`.
@@ -291,6 +288,17 @@ impl Slots {
         if let Some(repo) = repo {
             *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
         }
+    }
+}
+
+/// Returns the harness's hold before the entry's, except that of two cooldowns the one that ends later holds the work.
+fn later_hold(harness: Option<HoldReason>, entry: Option<HoldReason>) -> Option<HoldReason> {
+    match (harness, entry) {
+        (
+            Some(HoldReason::HarnessCooling { until: harness_until, .. }),
+            Some(model @ HoldReason::ModelCooling { until, .. }),
+        ) if until > harness_until => Some(model),
+        (harness, entry) => harness.or(entry),
     }
 }
 

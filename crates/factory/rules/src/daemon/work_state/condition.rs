@@ -139,7 +139,7 @@ pub enum Condition {
     UntrustedReady {
         actor: String,
     },
-    /// The issue is claimed, and no agent runs it.
+    /// The issue has work for an agent, and no agent runs it.
     NoAgent {
         with: AnswerFrom,
     },
