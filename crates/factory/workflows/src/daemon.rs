@@ -11,6 +11,7 @@ use egregore_contracts::{Slept, is_aeon_terminal, is_known_status};
 use egregore_factory_rules::aeon_pause::aeon_harness;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
+use egregore_factory_rules::daemon::work_state::work_states;
 use egregore_factory_rules::daemon::world::{
     HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
 };
@@ -290,14 +291,17 @@ fn run_recorded_pass(
     mirror::commit_activity(deps, &view)?;
     log_untrusted_ready_markers(deps.log, &view)?;
     let forecast = forecast_dispatch(&view);
+    let states = work_states(&view, &forecast);
     summary.outlook = observed
         .snapshot
         .projects
         .iter()
-        .flat_map(|project| ProjectOutlook::new(project, view.active_terminals(), &view, &forecast).summary())
+        .flat_map(|project| {
+            ProjectOutlook::new(project, view.active_terminals(), &view, (&forecast, &states)).summary()
+        })
         .collect();
     summary.waiting = forecast.waiting;
-    observations::record_waits(deps, &observed.snapshot, &summary)?;
+    observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     if let Some(dir) = context.graph_dir {
         dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;

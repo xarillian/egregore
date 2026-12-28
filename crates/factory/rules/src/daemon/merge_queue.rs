@@ -10,24 +10,59 @@ use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose, pr_su
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
-use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
+use crate::daemon::work_state::Condition;
+use crate::daemon::world::{MergeState, ProjectWorld, WorldView};
 use crate::ports::{Approval, BranchUpdate, HeadCi, MergeBasis, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 use crate::template::fill;
 
-/// Returns whether `pr` may merge into `default_branch` once its head is built on the tip: it targets the default
-/// branch, `Review triage` (created by a trusted CI actor) and CI both passed on its head, no review thread waits for
-/// an answer, and the forge reports that it merges cleanly.
+/// A requirement a pull request does not meet yet before it can merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeHold {
+    /// It targets another branch than the default one.
+    Base,
+    /// Neither a trusted passing `Review triage` status nor the maintainer's approval covers its head.
+    ReviewTriage,
+    /// CI has not passed on its head.
+    Ci,
+    /// A review thread waits for an answer.
+    UnresolvedThreads,
+    /// The forge does not report that it merges cleanly.
+    Mergeability,
+}
+
+/// Returns each requirement `pr` still misses before it may merge into `default_branch` once its head is built on the
+/// tip.
 ///
 /// CI is checked apart from review triage because maintainer approval passes review triage without checking CI.
 #[must_use]
-pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> bool {
+pub fn merge_holds(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> Vec<MergeHold> {
     let triaged =
         pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge, maintainer));
-    pr.base_ref == default_branch
-        && (triaged || pr.approval.is_maintainer())
-        && pr.ci == HeadCi::Passed
-        && !pr.unresolved_threads
-        && pr.mergeable == Mergeability::Clean
+    [
+        (MergeHold::Base, pr.base_ref != default_branch),
+        (MergeHold::ReviewTriage, !triaged && !pr.approval.is_maintainer()),
+        (MergeHold::Ci, pr.ci != HeadCi::Passed),
+        (MergeHold::UnresolvedThreads, pr.unresolved_threads),
+        (MergeHold::Mergeability, pr.mergeable != Mergeability::Clean),
+    ]
+    .into_iter()
+    .filter_map(|(hold, missed)| missed.then_some(hold))
+    .collect()
+}
+
+/// Returns whether `pr` misses none of the [`merge_holds`].
+#[must_use]
+pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> bool {
+    merge_holds(pr, default_branch, forge, maintainer).is_empty()
+}
+
+/// Returns what keeps `project`'s merge queue from acting on any pull request: `auto_merge` is off, or the default
+/// branch is not green.
+pub(crate) fn queue_hold(project: &ProjectWorld) -> Option<Condition> {
+    if project.auto_merge.merge_method().is_none() {
+        return Some(Condition::MergeByHand);
+    }
+    (!project.is_default_branch_green()).then_some(Condition::DefaultBranchRed)
 }
 
 /// Returns the key recording that the agent on pull request `pr_number` heard of the update from `old_head_sha`.
@@ -105,9 +140,9 @@ impl Reconciler for MergeQueue {
 /// otherwise brings the tip into it. Neither happens unless default-branch CI reads green: dispatch logs the pause for
 /// a red branch.
 fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
-    let Observed::Fresh(None) = project.default_branch_failure else {
+    if queue_hold(project).is_some() {
         return None;
-    };
+    }
     let method = project.auto_merge.merge_method()?;
     let merge_state = project.merge_state.as_ref()?;
     let in_flight = world.pending_branch_updates(&project.repo);

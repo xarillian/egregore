@@ -10,6 +10,7 @@ use egregore_divining_domain::{NewQuestion, NewSpec};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::TriageOnFail;
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
@@ -70,8 +71,11 @@ impl Factory {
         ledger.observe_pull_requests(&repo, &[], &[merged], NINE + HOUR)?;
 
         let waits = [WaitObservation {
-            work: "spec hand-over for #300".to_owned(),
+            work: "#300".to_owned(),
+            condition: "spec_with_aeon".to_owned(),
+            waits_on: WaitsOn::Aeon,
             reason: "its spec waits for the aeon's review".to_owned(),
+            until: None,
         }];
         ledger.observe_waits(&repo, &waits, NINE + HOUR)?;
         ledger.record_fault(Some(&repo), "list open issues", "HTTP 401", NINE)?;
