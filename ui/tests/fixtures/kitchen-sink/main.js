@@ -112,6 +112,9 @@ import {
   setAgentOrder,
   terminals,
   resolvedConfig,
+  daemon,
+  inbox,
+  thread,
   terminalRows,
   focused,
   layout,
@@ -433,6 +436,9 @@ export default class KitchenSink extends View {
     setAgentOrder(["t1"]);
     void terminals();
     void resolvedConfig("s1");
+    void daemon();
+    void inbox();
+    void thread("thr-1");
     void terminalRows("t1", 0, 5);
     void focused();
     void layout();

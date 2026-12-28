@@ -223,6 +223,9 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }]),
         ),
         ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
+        ("daemon", json!({ "running": true, "error": null, "polling": "polling" })),
+        ("inbox", json!({ "running": true, "error": null, "threads": [] })),
+        ("thread", json!({ "running": true, "error": null, "thread": null })),
         ("terminalRows", json!({ "total": 1, "from": 0, "rows": ["ready"] })),
         (
             "focused",

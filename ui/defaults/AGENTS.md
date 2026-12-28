@@ -1354,6 +1354,12 @@ All of it is in `herdr.d.ts`. In short:
 - Live data: `spaces()` (each with its tabs, status, name, named, folder,
   machine, kind, branch), `resolvedConfig(spaceId)` (the egregore config that applies to a space: every
   setting in force by its dotted key, from the project's manifest and this computer's config; read-only),
+  `daemon()` (`polling`: "polling" or "paused"), `inbox()` (`threads`: the open threads of egregore's Inbox in
+  ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
+  text). All three are read-only, read every 2 seconds, and carry `running` (the daemon answered) and `error`
+  (why the value is not current, else null). Without a daemon they keep their last value and say "The daemon is
+  not running." A copy in a pane of a space on another machine gets an error instead; a copy outside every tab (a
+  sidebar, header, popup or floating block) reads this computer's daemon,
   `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),

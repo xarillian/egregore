@@ -1,13 +1,13 @@
 //! Mods: folders of JavaScript under ~/.config/egregore-ui/mods that agents write and
 //! egregore runs live (gpui-shell), plus the `herdr` module they import.
 
-use crate::{layout::Node, links};
+use crate::{daemon, layout::Node, links};
 use gpui::App;
 use herdr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::{Rc, Weak};
@@ -566,6 +566,9 @@ pub enum Request {
         folder: PathBuf,
         files: crate::configs::Files,
     },
+    /// What a read of the daemon found, when it differs from the one before.
+    #[cfg(unix)]
+    DaemonRead(daemon::Update),
     /// From `egregore-ui do` / `egregore-ui status` (control.rs); answer on `reply`.
     Control {
         cmd: Value,
@@ -829,6 +832,13 @@ pub fn config_changed() {
     REVISIONS.with_borrow_mut(|r| *r.entry("resolvedConfig").or_default() += 1);
 }
 
+/// Keeps what a read of the daemon found, which differs from the read before.
+#[cfg(unix)]
+pub(crate) fn store_daemon_read(update: daemon::Update) {
+    let function = daemon::store(update);
+    REVISIONS.with_borrow_mut(|r| *r.entry(function).or_default() += 1);
+}
+
 pub fn panes_scrolled() {
     REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
 }
@@ -946,16 +956,21 @@ pub fn publish_focused(mut v: Value) -> bool {
 }
 
 #[derive(Default)]
-struct LiveReads(HashMap<&'static str, u64>);
+struct LiveReads {
+    /// The revision of each value a copy read, as of its last refresh.
+    seen: HashMap<&'static str, u64>,
+    /// The ids `thread(id)` was called with.
+    threads: BTreeSet<String>,
+}
 
 impl LiveReads {
     fn record(&mut self, key: &'static str, revisions: &HashMap<&'static str, u64>) {
-        self.0.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
+        self.seen.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
     }
 
     fn changed(&mut self, revisions: &HashMap<&'static str, u64>) -> bool {
         let mut changed = false;
-        for (key, seen) in &mut self.0 {
+        for (key, seen) in &mut self.seen {
             let revision = revisions.get(key).copied().unwrap_or(0);
             changed |= *seen != revision;
             *seen = revision;
@@ -1012,6 +1027,53 @@ fn resolved_config(reads: &RefCell<LiveReads>, space: &str) -> HostValue {
         Ok(folder) => crate::configs::resolved(&folder),
         Err(error) => crate::configs::unavailable(&error),
     })
+}
+
+/// Returns what `daemon()`, `inbox()`, or `thread(id)` gives a copy in a space on `machine`, or outside every space.
+fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::Key) -> HostValue {
+    REVISIONS.with_borrow(|r| reads.borrow_mut().record(key.function(), r));
+    to_host(&match machine {
+        Some(machine) => {
+            let error = format!("This space is on {machine}, and the daemon can only be read there.");
+            daemon::unavailable(&key, Some(&error))
+        }
+        // A check needs no daemon.
+        None if checking() => daemon::unavailable(&key, None),
+        None => {
+            let last = daemon::last(&key);
+            // Ask after the read, which starts the reader.
+            if let daemon::Key::Thread(id) = key
+                && reads.borrow_mut().threads.insert(id)
+            {
+                want_read_threads();
+            }
+            last
+        }
+    })
+}
+
+/// Has the daemon read for the threads of the loaded copies, and no others.
+fn want_read_threads() {
+    let ids = LIVE_READS.with_borrow(|copies| {
+        copies.values().filter_map(Weak::upgrade).flat_map(|reads| reads.borrow().threads.clone()).collect()
+    });
+    daemon::want(ids);
+}
+
+/// Drops what an unloaded copy read.
+pub(crate) fn forget_reads(copy: u64) {
+    if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
+        want_read_threads();
+    }
+}
+
+/// The host function of `daemon()` or `inbox()`, which take no argument.
+fn daemon_reader(
+    reads: Rc<RefCell<LiveReads>>,
+    machine: Option<String>,
+    key: daemon::Key,
+) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    move |_| Ok(read_daemon(&reads, machine.as_deref(), key.clone()))
 }
 
 fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
@@ -1515,7 +1577,7 @@ fn settings_frame_declarations() -> String {
     format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
 }
 
-fn module(inst: Instance, copy: u64) -> HostModule {
+fn module(inst: Instance, copy: u64, machine: Option<String>) -> HostModule {
     let reads = Rc::new(RefCell::new(LiveReads::default()));
     LIVE_READS.with_borrow_mut(|copies| {
         copies.retain(|_, reads| reads.strong_count() > 0);
@@ -1629,6 +1691,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("resolvedConfig", {
             let reads = reads.clone();
             move |a| Ok(resolved_config(&reads, a.string(0)?))
+        })
+        .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
+        .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
+        .function("thread", {
+            let reads = reads.clone();
+            move |a| Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Thread(a.string(0)?.to_owned())))
         })
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
@@ -1834,7 +1902,7 @@ pub fn install_check_policy() {
 pub fn install_policy() -> async_channel::Receiver<Request> {
     herdr_shell::policy::update_default(|p| {
         p.with_capabilities(capabilities())
-            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
+            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0, None))
             .expect("herdr module is valid")
     });
     let (tx, rx) = async_channel::unbounded();
@@ -1846,14 +1914,15 @@ pub fn install_policy() -> async_channel::Receiver<Request> {
 /// (its props, its identity) and its localStorage file. The shell hands every
 /// view a copy of the default, so each copy needs a fresh policy for its host
 /// module. Persistent storage is shared by path.
-/// Readies the next load of `inst`; returns the copy's number (for commands).
-pub fn prepare_load(inst: &Instance) -> u64 {
-    let (copy, policy) = mod_policy(inst);
+/// Readies the next load of `inst`, in a space on `machine` or on this computer; returns the copy's number (for
+/// commands).
+pub fn prepare_load(inst: &Instance, machine: Option<String>) -> u64 {
+    let (copy, policy) = mod_policy(inst, machine);
     herdr_shell::policy::set_default(policy);
     copy
 }
 
-fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
+fn mod_policy(inst: &Instance, machine: Option<String>) -> (u64, herdr_shell::policy::Policy) {
     let copy = COPY_SEQ.with(|s| {
         s.set(s.get() + 1);
         s.get()
@@ -1865,7 +1934,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
         .with_shared_storage_path(path)
-        .with_host_module(module(inst.clone(), copy))
+        .with_host_module(module(inst.clone(), copy, machine))
         .expect("herdr module is valid");
     (copy, policy)
 }
@@ -1894,7 +1963,8 @@ pub fn handle_link(
         pin::pin,
         task::Poll,
     };
-    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
+    // A link handler sits in no pane, so it is in no space.
+    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, None);
     let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
@@ -2598,13 +2668,13 @@ mod tests {
     fn loading_copies_reclaims_closed_command_channels_without_dispatch() {
         std::thread::spawn(|| {
             let inst = Instance { name: "test".into(), props: Value::Null };
-            let live = module(inst.clone(), 1);
+            let live = module(inst.clone(), 1, None);
             for copy in 2..102 {
-                drop(module(inst.clone(), copy));
+                drop(module(inst.clone(), copy, None));
                 COMMANDS.with_borrow(|commands| assert!(commands.len() <= 2));
             }
             drop(live);
-            let last = module(inst, 102);
+            let last = module(inst, 102, None);
             COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
             drop(last);
         })

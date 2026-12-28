@@ -179,6 +179,100 @@ export function resolvedConfig(spaceId: string): {
   error: string | null;
 };
 
+/** What the last read of the daemon found. `running`: whether the daemon answered. `error`: why the value is not
+ *  current, or null. A value that is not current is the last one the daemon gave. Before the first answer
+ *  `running` is false and `error` is null. In a space on another machine, `error` says that the daemon can only be
+ *  read there, and the value is empty. */
+export interface DaemonRead {
+  running: boolean;
+  error: string | null;
+}
+
+/** Whether egregore's daemon runs, and whether it polls or is paused. Read every 2 seconds, and mods re-render when
+ *  it changes. A copy in a pane reads it for its space, and a copy outside every tab for this computer. */
+export function daemon(): DaemonRead & { polling: "polling" | "paused" | null };
+
+export type AuthorRole =
+  | "servitor" | "aeon" | "archon" | "operator" | "swarm" | "factory" | "bridge" | "system";
+
+/** What every thread of the Inbox has. Times are milliseconds since the epoch. */
+export interface ThreadHeader {
+  id: string;
+  board: string;
+  author: string;
+  author_role: AuthorRole;
+  title: string;
+  body: string;
+  status: "open" | "resolved" | "archived";
+  urgency: "normal" | "blocking" | "urgent";
+  /** The issue or pull request the thread is about. */
+  parent_ref: string | null;
+  tags: string[];
+  created_at: number;
+  updated_at: number;
+  last_activity_at: number;
+  /** Attachments that still wait for a verdict. */
+  unresolved_attachments: number;
+}
+
+export interface InboxThread extends ThreadHeader {
+  /** How many replies it has. */
+  replies: number;
+  /** When the operator last opened, answered, or posted on it, or null if never. */
+  read_at: number | null;
+}
+
+/** The open threads of egregore's Inbox, the one that matters most first. Mods re-render when the list changes. */
+export function inbox(): DaemonRead & { threads: InboxThread[] };
+
+export interface ThreadMessage {
+  id: string;
+  /** The message it replies to, or null for a reply to the thread. */
+  parent: string | null;
+  author: string;
+  author_role: AuthorRole;
+  body: string;
+  created_at: number;
+}
+
+export interface AttachmentVerdict {
+  by: string;
+  by_role: AuthorRole;
+  verdict: "approve" | "refuse" | "revise" | "choice" | "ack";
+  /** The option a `choice` verdict picked. */
+  choice: string | null;
+  note: string;
+  at: number;
+}
+
+export type ThreadAttachment = {
+  id: string;
+  /** The message it came with, or null for the thread's own. */
+  message: string | null;
+  /** null while it waits for one. */
+  verdict: AttachmentVerdict | null;
+} & (
+  | {
+      kind: "file_request";
+      /** `diff`: a `@@ line N` heading, then removed lines after `-` and added lines after `+`, or null when the
+       *  request carries no content. */
+      files: { path: string; reason: string; diff: string[] | null }[];
+    }
+  /** `text`: the spec's Markdown, or null when no spec is stored for it. */
+  | { kind: "spec_draft"; repo: string; issue: string; revision: number; text: string | null }
+  | { kind: "poll"; question: string; why_now: string; options: string[]; recommendation: string }
+  | { kind: "note"; text: string; context: string }
+);
+
+export interface ThreadInfo extends ThreadHeader {
+  messages: ThreadMessage[];
+  attachments: ThreadAttachment[];
+}
+
+/** One thread of the Inbox, open or not, with its replies, attachments, and spec text. null until the daemon has
+ *  answered. Mods re-render when it changes. */
+export function thread(id: string): DaemonRead & { thread: ThreadInfo | null };
+
 /** How a terminal shows, from the app's program table (programs.json): the agent's own
  *  report, else the program it runs. Draw `icon` with `svg(icon)` in a color when `tint`
  *  (a one-color glyph), else `image(icon)`. `tile` / `color`: a colored tile with the glyph
