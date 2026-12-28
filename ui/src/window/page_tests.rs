@@ -79,7 +79,9 @@ fn page_open_reuses_its_tab(cx: &mut gpui::TestAppContext) {
     script(&view, cx, "space.select", json!({ "id": "far" }));
     let again = script(&view, cx, "page.open", json!({ "name": "Inbox" }));
     assert_eq!(again, opened);
+    assert_eq!(script(&view, cx, "page.open", json!({ "name": "Inbox", "mod": "inbox" })), opened);
     assert_eq!(refusal(&view, cx, "page.open", json!({ "name": "x" })), r#"no page "x""#);
+    assert_eq!(refusal(&view, cx, "page.open", json!({ "name": "Inbox", "mod": "other" })), r#"no page "Inbox""#);
 
     view.update(cx, |this, _| {
         let space = this.model.space("here").unwrap();

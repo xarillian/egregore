@@ -3428,12 +3428,13 @@ impl AppWindow {
         (Tab::with_pane(&ctx, name.trim(), block), pane)
     }
 
-    /// Shows the page called `name`: the pane of this computer that already
-    /// shows it, else a new tab in a space of this computer.
-    fn open_page(&mut self, name: &str) -> Result<Value, String> {
+    /// Shows the page called `name`, of mod `owner` when two pages share the
+    /// name: the pane of this computer that already shows it, else a new tab in
+    /// a space of this computer.
+    fn open_page(&mut self, name: &str, owner: Option<&str>) -> Result<Value, String> {
         let id = mods::pages(&self.folders)
             .into_iter()
-            .find(|(_, page)| page.name == name)
+            .find(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
             .map(|(id, _)| id.to_owned())
             .ok_or_else(|| format!("no page {name:?}"))?;
         if let Some((space, tab, pane)) = self.pane_showing_page(&id) {
@@ -4237,7 +4238,7 @@ impl AppWindow {
             }
             // ---- pages
             "page.open" => {
-                let r = self.open_page(Self::arg(a, "name").unwrap_or_default());
+                let r = self.open_page(Self::arg(a, "name").unwrap_or_default(), Self::arg(a, "mod"));
                 self.answer(r);
             }
             // ---- panes

@@ -802,7 +802,8 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": egregore's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
-- Pages: `page.open {name}` shows the page a mod adds (`page` in its mod.json):
+- Pages: `page.open {name, mod?}` shows the page a mod adds (`page` in its mod.json),
+  the one of `mod` when two share a name:
   the pane of this computer that already shows it, else a new tab in the
   selected space of this computer, or in a new space for the home folder.
   Answers `{space, tab, pane}`.

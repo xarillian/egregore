@@ -194,7 +194,7 @@ export class PagesSidebar {
     return row(`page-${page.mod}`, folded).tooltip(page.name)
       .when(on, el => el.bg(t.solid).text_color(t.solid_foreground))
       .when(!on, el => el.hover(s => s.bg(t.hover)))
-      .on_click(() => run("page.open", { name: page.name }))
+      .on_click(() => run("page.open", { name: page.name, mod: page.mod }))
       .child(svg(page.icon).size(18).flex_none())
       .when(!folded, el => el.child(div().flex_1().min_w(0).truncate().child(page.name)))
       .when(Boolean(count), el => el.child(count))
@@ -244,7 +244,7 @@ export class PagesSidebar {
     const children = [];
     if (!folded && underLights()) children.push(h_flex().flex_none().px(10).pb(8).child(this.search(t, false)));
     for (const page of pages()) {
-      this.stop(children, `page:${page.mod}`, this.pageRow(t, page, folded), () => run("page.open", { name: page.name }));
+      this.stop(children, `page:${page.mod}`, this.pageRow(t, page, folded), () => run("page.open", { name: page.name, mod: page.mod }));
     }
     if (!folded) {
       const add = () => run("space.new");

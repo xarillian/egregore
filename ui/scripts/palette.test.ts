@@ -133,7 +133,7 @@ test("search names each running agent as the sidebar does", () => {
 test("search finds a page, a space, and an agent by its work or its title, and Enter runs it", () => {
   world = running;
   for (const [query, command, args] of [
-    ["inbox", "page.open", { name: "Inbox" }],
+    ["inbox", "page.open", { name: "Inbox", mod: "inbox" }],
     ["chorus", "space.select", { id: "s1" }],
     ["impl-528", "terminal.keep", { terminal: "a1", place: "tab" }],
     ["merge guarded", "terminal.keep", { terminal: "a1", place: "tab" }],

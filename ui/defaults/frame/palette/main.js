@@ -239,7 +239,7 @@ function places() {
     ? { name: "pane.focus", args: { terminal } }
     : { name: "terminal.keep", args: { terminal, place: "tab" } };
   return [
-    ...pages().map((p) => ({ name: "page.open", args: { name: p.name }, group: "Page", title: p.name, words: "page" })),
+    ...pages().map((p) => ({ name: "page.open", args: { name: p.name, mod: p.mod }, group: "Page", title: p.name, words: "page" })),
     ...spaces().map((s) => ({ name: "space.select", args: { id: s.id }, group: "Space", title: s.name, words: "space" })),
     ...workRows(terminals(), agents(), panes(), spaces())
       .map((a) => ({ ...open(a.address), group: "Agent", title: a.name, words: `agent ${a.title ?? ""}` })),
