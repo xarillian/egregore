@@ -82,9 +82,7 @@ impl DaemonLog for LedgerLog<'_> {
         let name = |terminal: &str| {
             self.ledger.agent_in(terminal).ok().flatten().unwrap_or_else(|| format!("terminal {terminal}"))
         };
-        if let Some(limit) = event.usage_limit() {
-            self.ledger.record_usage_limit(&limit, self.at)?;
-        }
+        event.store_usage_limit(self.ledger, self.at)?;
         let change = match event.recorded(&Wording { agent_in: &name, local_time: &|secs| self.log.local_time(secs) }) {
             Recorded::LogOnly(_) => return self.log.record(event),
             Recorded::Change(entry) => Some(self.ledger.record_change(&entry, self.at)?),
@@ -129,10 +127,18 @@ impl DaemonEvent<'_> {
         self.recorded(&Wording { agent_in: &|terminal| format!("terminal {terminal}"), local_time }).into_notice()
     }
 
+    /// Stores the usage limit this event reports, if it reports one, in `ledger` as of `at` (Unix epoch seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ledger cannot be written.
+    pub fn store_usage_limit(&self, ledger: &dyn StateStore, at: u64) -> Result<()> {
+        self.usage_limit().map_or(Ok(()), |limit| ledger.record_usage_limit(&limit, at))
+    }
+
     /// Returns the usage limit this event reports. The reset time is the one the harness said, never the end of the
     /// cooldown egregore picks without one.
-    #[must_use]
-    pub fn usage_limit(&self) -> Option<UsageLimitObservation> {
+    fn usage_limit(&self) -> Option<UsageLimitObservation> {
         let (harness, resets_at) = if let Self::AgentPausedAtUsageLimit { pause, .. } = self {
             (pause.agent.harness.as_str(), pause.limit.resets_at)
         } else if let Self::AeonPausedAtUsageLimit { pause, .. } = self {

@@ -719,7 +719,7 @@ fn supervise_aeon(
     let environment = aeon_environment(daemon_cfg, cwd)?;
     let sections = [factory_aeon_section(daemon_cfg, aeon_cfg)];
     let services = AeonServices { store, runtime_state: deps.runtime_state, launcher: deps.launcher };
-    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.log, event);
+    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.ledger, deps.log, event, now);
     let launched = ensure_aeon_running(
         daemon_cfg,
         &services,
