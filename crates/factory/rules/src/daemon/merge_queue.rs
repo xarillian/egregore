@@ -17,7 +17,7 @@ use crate::template::fill;
 
 /// A requirement a pull request does not meet yet before it can merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MergeHold {
+pub(crate) enum MergeHold {
     /// It targets another branch than the default one.
     Base,
     /// Neither a trusted passing `Review triage` status nor the maintainer's approval covers its head.
@@ -35,7 +35,12 @@ pub enum MergeHold {
 ///
 /// CI is checked apart from review triage because maintainer approval passes review triage without checking CI.
 #[must_use]
-pub fn merge_holds(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> Vec<MergeHold> {
+pub(crate) fn merge_holds(
+    pr: &OpenPullRequest,
+    default_branch: &str,
+    forge: ForgeKind,
+    maintainer: &str,
+) -> Vec<MergeHold> {
     let triaged =
         pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge, maintainer));
     [
@@ -206,8 +211,7 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
     };
     let mut intents = Vec::new();
     for update in world.pending_branch_updates(&project.repo) {
-        let Some(pr) = open_prs.iter().find(|pr| pr.number == update.pr_number && pr.head_sha != update.old_head_sha)
-        else {
+        let Some(pr) = open_prs.iter().find(|pr| update.has_landed_on(pr)) else {
             continue;
         };
         if update.prior_approval.is_maintainer() {

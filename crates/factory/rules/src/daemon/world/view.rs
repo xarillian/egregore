@@ -251,13 +251,24 @@ impl<'a> WorldView<'a> {
         issue_id: &IssueId,
         stage: AgentStage,
     ) -> impl Iterator<Item = &'a TerminalInfo> {
-        let (repo, issue, stage) = (repo.to_string(), issue_id.to_string(), stage.as_str());
+        let stage = stage.as_str();
+        let at_stage = move |t: &&TerminalInfo| t.labels.get(STAGE_LABEL).map(String::as_str) == Some(stage);
+        self.agents_labelled(repo, issue_id).filter(at_stage)
+    }
+
+    /// Returns the live agents labelled with `issue_id` in `repo`, at any stage.
+    pub(crate) fn agents_labelled(&self, repo: &RepoId, issue_id: &IssueId) -> impl Iterator<Item = &'a TerminalInfo> {
+        let (repo, issue) = (repo.to_string(), issue_id.to_string());
         self.active_terminals().filter(move |t| {
             let label = |key: &str| t.labels.get(key).map(String::as_str);
-            label(REPO_LABEL) == Some(repo.as_str())
-                && label(ISSUE_LABEL) == Some(issue.as_str())
-                && label(STAGE_LABEL) == Some(stage)
+            label(REPO_LABEL) == Some(repo.as_str()) && label(ISSUE_LABEL) == Some(issue.as_str())
         })
+    }
+
+    /// Returns whether the agent at `address` was launched earlier in this pass.
+    #[must_use]
+    pub(crate) fn was_launched_this_pass(&self, address: &str) -> bool {
+        self.overlay.launched_agents.iter().any(|agent| agent.address == address)
     }
 
     /// Returns whether `terminal` is actively working or was messaged earlier in this pass.
@@ -311,15 +322,24 @@ impl<'a> WorldView<'a> {
         self.ledger.fingerprints.get(&key).or_else(|| self.overlay.minted.get(&key))
     }
 
+    /// Returns the issue in `repo` that `fingerprint` is stored or was minted for, with the stored fingerprint.
+    pub(crate) fn fingerprint_owner(
+        &self,
+        repo: &RepoId,
+        fingerprint: &Fingerprint,
+    ) -> Option<(&'a IssueId, &'a Fingerprint)> {
+        let mut known = self.ledger.fingerprints.iter().chain(&self.overlay.minted);
+        let ((_, issue), stored) = known.find(|((owner, _), stored)| owner == repo && *stored == fingerprint)?;
+        Some((issue, stored))
+    }
+
     /// Returns the fingerprint `pr`'s body carries when it names work the daemon launched in `repo` and no other open
     /// pull request there carries it. A marker copied into a hand-made pull request names no such work, or names work
     /// two pull requests now claim, and either way counts as none, so the copy never draws an agent to the wrong branch.
     #[must_use]
     pub fn pr_fingerprint(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a Fingerprint> {
         let fingerprint = Fingerprint::in_body(&pr.body)?;
-        let mut known = self.ledger.fingerprints.iter().chain(&self.overlay.minted);
-        let stored =
-            known.find(|((owner, _), stored)| owner == repo && **stored == fingerprint).map(|(_, stored)| stored)?;
+        let (_, stored) = self.fingerprint_owner(repo, &fingerprint)?;
         let open_prs = self.project(repo)?.open_prs.as_ref()?;
         let shared = open_prs
             .iter()

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::aeon::is_aeon_terminal;
 use crate::daemon::effect::{Intent, MessagePurpose};
@@ -154,7 +154,7 @@ impl Slots {
 
     /// Returns why a message to the resting agent in `terminal` waits, taking nothing: the project already runs its
     /// `max_concurrent`, the harness is full or cooling down, or the agent's entry is full or its model is cooling down.
-    pub(crate) fn message_hold(&self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<HoldReason> {
+    fn message_hold(&self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<HoldReason> {
         self.message_slot(world, terminal).err()
     }
 
@@ -189,20 +189,19 @@ impl Slots {
         fingerprint: &Fingerprint,
         branch: &str,
     ) -> Option<BranchHandover<'a>> {
-        match world.fingerprinted_agent(fingerprint) {
-            ImplementingAgent::Ready(terminal) => Some(BranchHandover::Deliver(terminal)),
-            ImplementingAgent::Absent => {
-                let checkout = world.launch_checkout(repo, fingerprint, branch).ok()??.path.clone();
+        match reach(world, repo, fingerprint, branch).ok()?? {
+            Reach::Deliver(terminal) => Some(BranchHandover::Deliver(terminal)),
+            Reach::Launch(checkout) => {
+                let checkout = checkout?.to_path_buf();
                 let entry = self.take(world, Role::Implementation, repo).ok()?;
                 Some(BranchHandover::Launch(checkout, entry))
             }
-            ImplementingAgent::Errored(_) | ImplementingAgent::Busy => None,
         }
     }
 
-    /// Returns what keeps work carrying `fingerprint` on `branch` from reaching an agent now, taking nothing: no slot
-    /// for the resting agent, or for a new one, an agent stopped on an error, or a checkout without the fingerprint.
-    /// Returns `None` while an agent works on it, and when it can be delivered or launched.
+    /// Returns what keeps work carrying `fingerprint` on `branch` from reaching an agent now, taking nothing: what keeps
+    /// [`reach`] from finding one, or no slot for the resting agent or for a new one. Returns `None` while an agent
+    /// works on it, and when it can be delivered or launched.
     pub(crate) fn hand_over_hold(
         &self,
         world: &WorldView<'_>,
@@ -210,17 +209,18 @@ impl Slots {
         fingerprint: &Fingerprint,
         branch: &str,
     ) -> Option<Condition> {
-        match world.fingerprinted_agent(fingerprint) {
-            ImplementingAgent::Ready(terminal) => self
-                .message_hold(world, terminal)
-                .map(|reason| Condition::AgentWithoutSlot { terminal: terminal.address.clone(), reason }),
-            ImplementingAgent::Absent => world
-                .launch_checkout(repo, fingerprint, branch)
-                .err()
-                .or_else(|| self.launch_hold(world, Role::Implementation, repo)),
-            ImplementingAgent::Errored(terminal) => Some(Condition::agent_errored(world, terminal)),
-            ImplementingAgent::Busy => None,
+        match reach(world, repo, fingerprint, branch) {
+            Err(hold) => Some(hold),
+            Ok(None) => None,
+            Ok(Some(Reach::Deliver(terminal))) => self.delivery_hold(world, terminal),
+            Ok(Some(Reach::Launch(_))) => self.launch_hold(world, Role::Implementation, repo),
         }
+    }
+
+    /// Returns [`Condition::AgentWithoutSlot`] while a message to the resting agent in `terminal` has to wait.
+    pub(crate) fn delivery_hold(&self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Condition> {
+        let reason = self.message_hold(world, terminal)?;
+        Some(Condition::AgentWithoutSlot { terminal: terminal.address.clone(), reason })
     }
 
     /// Picks the first entry in `role`'s pool that can take work in `repo` now, and holds its slot.
@@ -309,6 +309,37 @@ impl EntryUse {
             })
         }
     }
+}
+
+/// The agent work on a branch can reach now.
+pub(crate) enum Reach<'a> {
+    /// The ready agent in this terminal.
+    Deliver(&'a TerminalInfo),
+    /// A new agent, in the checkout of the branch carrying the fingerprint, or `None` while it is checked out nowhere.
+    Launch(Option<&'a Path>),
+}
+
+/// Returns the agent that work carrying `fingerprint` on `branch` can reach, slots aside. Returns `None` while an agent
+/// works on it.
+///
+/// # Errors
+///
+/// Returns why no agent can take it: one stopped on an error, or the branch is checked out without the fingerprint.
+pub(crate) fn reach<'a>(
+    world: &WorldView<'a>,
+    repo: &RepoId,
+    fingerprint: &Fingerprint,
+    branch: &str,
+) -> Result<Option<Reach<'a>>, Condition> {
+    Ok(match world.fingerprinted_agent(fingerprint) {
+        ImplementingAgent::Ready(terminal) => Some(Reach::Deliver(terminal)),
+        ImplementingAgent::Absent => {
+            let checkout = world.launch_checkout(repo, fingerprint, branch)?;
+            Some(Reach::Launch(checkout.map(|checkout| checkout.path.as_path())))
+        }
+        ImplementingAgent::Errored(terminal) => return Err(Condition::agent_errored(world, terminal)),
+        ImplementingAgent::Busy => None,
+    })
 }
 
 /// How work on a branch reaches its implementing agent.

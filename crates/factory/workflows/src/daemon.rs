@@ -301,7 +301,6 @@ fn run_recorded_pass(
             ProjectOutlook::new(project, view.active_terminals(), &view, (&forecast, &states)).summary()
         })
         .collect();
-    summary.waiting = forecast.waiting;
     observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     if let Some(dir) = context.graph_dir {

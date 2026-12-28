@@ -80,13 +80,17 @@ pub(crate) struct ConflictAttempt<'a> {
 }
 
 /// Returns the hand-over `pr`'s conflict with the default branch is due, or what holds it. `None` when `pr` has no such
-/// conflict.
+/// conflict, or its branch has no managed worktree. Worktrees that were not read rule nothing out.
 pub(crate) fn conflict_repair<'a>(
     world: &WorldView<'a>,
     project: &ProjectWorld,
     pr: &OpenPullRequest,
 ) -> Option<Result<ConflictAttempt<'a>, Condition>> {
-    if !conflicts_with_default_branch(pr, &project.default_branch) {
+    let unmanaged = project
+        .worktrees
+        .as_ref()
+        .is_some_and(|worktrees| !worktrees.iter().any(|state| state.worktree.branch == pr.head_ref));
+    if unmanaged || !conflicts_with_default_branch(pr, &project.default_branch) {
         return None;
     }
     let Some(fingerprint) = world.pr_fingerprint(&project.repo, pr) else {

@@ -34,9 +34,7 @@ impl Reconciler for SpecHandover {
                 continue;
             }
             // A held spec plans nothing. `state_of` reports what holds it.
-            if let Ok(moves) = (Submission { issue, spec, spec_agents }).advance(world, &mut slots) {
-                intents.extend(moves);
-            }
+            intents.extend((Submission { issue, spec, spec_agents }).advance(world, &mut slots).into_iter().flatten());
         }
         intents
     }
@@ -50,27 +48,20 @@ struct Submission<'a> {
 }
 
 impl Submission<'_> {
-    /// Returns what moves the spec on in this pass.
-    ///
-    /// # Errors
-    ///
-    /// Returns why it waits.
-    fn advance(&self, world: &WorldView<'_>, slots: &mut Slots) -> Result<Vec<Intent>, Condition> {
+    /// Returns what moves the spec on in this pass, or `None` while it waits.
+    fn advance(&self, world: &WorldView<'_>, slots: &mut Slots) -> Option<Vec<Intent>> {
         let QueuedIssue { repo, issue_id, .. } = self.issue;
-        let fingerprint = handover_fingerprint(world, repo, issue_id, &self.spec_agents)?;
+        let fingerprint = handover_fingerprint(world, repo, issue_id, &self.spec_agents).ok()?;
         match &self.spec.review {
             SpecReview::Ruled(ruling) => match ruling.verdict {
                 SpecVerdict::Approved => self.hand_over(world, slots, fingerprint),
                 SpecVerdict::Denied => self.send_back(world, slots, fingerprint, ruling),
             },
             SpecReview::WithAeon if world.config.aeon.is_none() => {
-                Ok(vec![Intent::send_spec_to_operator(repo.clone(), issue_id.clone())])
+                Some(vec![Intent::send_spec_to_operator(repo.clone(), issue_id.clone())])
             }
-            SpecReview::WithAeon | SpecReview::WithOperator => match review_hold(world, self.spec) {
-                Some(Condition::SpecWithAeon) => self.ask_for_review(world, slots),
-                Some(hold) => Err(hold),
-                None => Ok(Vec::new()),
-            },
+            SpecReview::WithAeon => self.ask_for_review(world, slots),
+            SpecReview::WithOperator => None,
         }
     }
 
@@ -80,15 +71,15 @@ impl Submission<'_> {
         slots: &mut Slots,
         role: Role,
         fingerprint: &Fingerprint,
-    ) -> Result<DispatchPlan, Condition> {
-        let entry = slots.take(world, role, &self.issue.repo)?;
-        Ok(DispatchPlan { issue: self.issue.clone(), entry, fingerprint: fingerprint.clone() })
+    ) -> Option<DispatchPlan> {
+        let entry = slots.take(world, role, &self.issue.repo).ok()?;
+        Some(DispatchPlan { issue: self.issue.clone(), entry, fingerprint: fingerprint.clone() })
     }
 
     /// Asks the live aeon for a verdict, once per aeon.
-    fn ask_for_review(&self, world: &WorldView<'_>, slots: &mut Slots) -> Result<Vec<Intent>, Condition> {
+    fn ask_for_review(&self, world: &WorldView<'_>, slots: &mut Slots) -> Option<Vec<Intent>> {
         let QueuedIssue { repo, issue_id, title, .. } = self.issue;
-        let aeon = world.active_aeon().ok_or(Condition::NoLiveAeon)?;
+        let aeon = world.active_aeon()?;
         let request = SpecReviewRequest {
             repo: repo.clone(),
             issue_id: issue_id.clone(),
@@ -97,21 +88,14 @@ impl Submission<'_> {
             revision: self.spec.revision,
             aeon: aeon.address.clone(),
         };
-        if self.spec.delivered.contains(&request.key()) {
-            return Err(Condition::SpecWithAeon);
-        }
-        Ok(vec![slots.deliver(world, aeon, MessagePurpose::SpecReview(Box::new(request)))])
+        let asked = self.spec.delivered.contains(&request.key());
+        (!asked).then(|| vec![slots.deliver(world, aeon, MessagePurpose::SpecReview(Box::new(request)))])
     }
 
-    fn hand_over(
-        &self,
-        world: &WorldView<'_>,
-        slots: &mut Slots,
-        fingerprint: &Fingerprint,
-    ) -> Result<Vec<Intent>, Condition> {
+    fn hand_over(&self, world: &WorldView<'_>, slots: &mut Slots, fingerprint: &Fingerprint) -> Option<Vec<Intent>> {
         let plan = self.plan(world, slots, Role::Implementation, fingerprint)?;
         let addresses = self.spec_agents.iter().map(|t| t.address.clone()).collect();
-        Ok(vec![Intent::hand_over_spec(plan, addresses, self.spec.episode)])
+        Some(vec![Intent::hand_over_spec(plan, addresses, self.spec.episode)])
     }
 
     /// Takes a denial to the agent that wrote the spec, or to a new one when that agent is gone.
@@ -121,16 +105,17 @@ impl Submission<'_> {
         slots: &mut Slots,
         fingerprint: &Fingerprint,
         ruling: &SpecRuling,
-    ) -> Result<Vec<Intent>, Condition> {
+    ) -> Option<Vec<Intent>> {
         let QueuedIssue { repo, issue_id, .. } = self.issue;
         let denial = denial(repo, issue_id, self.spec, ruling);
-        match denial_route(world, repo, issue_id, self.spec, fingerprint) {
+        match denial_route(world, self.spec, &denial, fingerprint) {
             DenialRoute::Message(agent) => {
-                Ok(vec![slots.deliver(world, agent, MessagePurpose::SpecDenied(Box::new(denial)))])
+                Some(vec![slots.deliver(world, agent, MessagePurpose::SpecDenied(Box::new(denial)))])
             }
-            DenialRoute::Launch => Ok(vec![Intent::respec(self.plan(world, slots, Role::Spec, fingerprint)?, denial)]),
-            DenialRoute::Errored(agent) => Err(Condition::agent_errored(world, agent)),
-            DenialRoute::Told(_) | DenialRoute::Gone | DenialRoute::Busy => Ok(Vec::new()),
+            DenialRoute::Launch => {
+                Some(vec![Intent::respec(self.plan(world, slots, Role::Spec, fingerprint)?, denial)])
+            }
+            DenialRoute::Told(_) | DenialRoute::Gone | DenialRoute::Busy | DenialRoute::Errored(_) => None,
         }
     }
 }
@@ -152,7 +137,7 @@ pub(crate) enum DenialRoute<'a> {
     /// The resting agent that wrote it has yet to hear.
     Message(&'a TerminalInfo),
     /// The resting agent heard already, or a new one was started on it.
-    Told(Option<&'a TerminalInfo>),
+    Told(&'a TerminalInfo),
     /// No agent is alive, and none was started on the denial yet.
     Launch,
     /// The agent started on the denial is gone.
@@ -161,22 +146,17 @@ pub(crate) enum DenialRoute<'a> {
     Errored(&'a TerminalInfo),
 }
 
-/// Returns how the denial of `spec` reaches the agent carrying `fingerprint`, once by each route.
+/// Returns how `denial` of `spec` reaches the agent carrying `fingerprint`, once by each route.
 pub(crate) fn denial_route<'a>(
     world: &WorldView<'a>,
-    repo: &RepoId,
-    issue_id: &IssueId,
     spec: &SubmittedSpec,
+    denial: &SpecDenial,
     fingerprint: &Fingerprint,
 ) -> DenialRoute<'a> {
-    let SpecReview::Ruled(ruling) = &spec.review else {
-        return DenialRoute::Told(None);
-    };
-    let denial = denial(repo, issue_id, spec, ruling);
     let sent = |by| spec.delivered.contains(&denial.key(by));
     match world.fingerprinted_agent(fingerprint) {
         ImplementingAgent::Ready(agent) if sent(SpecReturn::Message) || sent(SpecReturn::Launch) => {
-            DenialRoute::Told(Some(agent))
+            DenialRoute::Told(agent)
         }
         ImplementingAgent::Ready(agent) => DenialRoute::Message(agent),
         ImplementingAgent::Absent if sent(SpecReturn::Launch) => DenialRoute::Gone,
@@ -186,7 +166,8 @@ pub(crate) fn denial_route<'a>(
     }
 }
 
-fn denial(repo: &RepoId, issue_id: &IssueId, spec: &SubmittedSpec, ruling: &SpecRuling) -> SpecDenial {
+/// Returns the denial `ruling` makes of `spec`, submitted for `issue_id`.
+pub(crate) fn denial(repo: &RepoId, issue_id: &IssueId, spec: &SubmittedSpec, ruling: &SpecRuling) -> SpecDenial {
     SpecDenial {
         repo: repo.clone(),
         issue_id: issue_id.clone(),

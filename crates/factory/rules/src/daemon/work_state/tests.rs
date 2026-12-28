@@ -594,20 +594,24 @@ fn an_unresolved_thread_is_answered_by_an_agent() {
     assert_eq!(scene.state(), at(Step::PullRequest, [Condition::AnsweringReview]));
 }
 
-#[test]
-fn an_unhandled_comment_is_answered_by_an_agent() {
-    let mut scene = Scene::with_pull_request(|_| {}).agent("implement", "idle");
-    scene.project.comments = Observed::Fresh(vec![ForgeComment {
+fn comment(target: CommentTarget) -> ForgeComment {
+    ForgeComment {
         id: 1,
         kind: CommentKind::Comment,
-        target: CommentTarget::PullRequest(50),
+        target,
         author: "acme".to_owned(),
         author_can_write: true,
         body: "Please rename this.".to_owned(),
         url: String::new(),
         location: None,
         created_at_epoch_secs: 500,
-    }]);
+    }
+}
+
+#[test]
+fn an_unhandled_comment_is_answered_by_an_agent() {
+    let mut scene = Scene::with_pull_request(|_| {}).agent("implement", "idle");
+    scene.project.comments = Observed::Fresh(vec![comment(CommentTarget::PullRequest(50))]);
 
     let expected = [Condition::AnsweringReview, Condition::Merge];
     assert_eq!(scene.state(), at(Step::PullRequest, expected));
@@ -656,6 +660,32 @@ fn a_conflicting_head_is_resolved_by_an_agent_until_its_attempts_run_out() {
     let used_up = Condition::RepairAttemptsUsedUp { repair: Repair::Conflict, attempts };
     assert_eq!(resolving, at(Step::PullRequest, [Condition::ResolvingConflict]));
     assert_eq!(scene.state(), at(Step::PullRequest, [used_up]));
+}
+
+#[test]
+fn a_conflict_on_a_branch_without_a_managed_worktree_waits_on_the_operator() {
+    let mut scene = Scene::with_pull_request(|pr| pr.mergeable = Mergeability::Conflicting);
+    scene.project.worktrees = Observed::Fresh(Vec::new());
+
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::MergeBlocked]));
+}
+
+#[test]
+fn a_comment_on_a_claimed_issue_no_agent_runs_is_taken_by_a_new_agent_once_a_slot_is_free() {
+    // Setup
+    let mut scene = Scene::claimed();
+    scene.project.comments = Observed::Fresh(vec![comment(CommentTarget::Issue(5))]);
+
+    // Execute
+    let free = scene.state();
+    scene.config = config(ONE_SLOT);
+    scene.terminals.push(other_agent());
+    let full = scene.state();
+
+    // Assert
+    assert_eq!(free, at(Step::Implementation, [Condition::Implementing]));
+    let names: Vec<&str> = full.conditions.iter().map(Condition::name).collect();
+    assert_eq!(names, ["no_free_slot"]);
 }
 
 #[test]
