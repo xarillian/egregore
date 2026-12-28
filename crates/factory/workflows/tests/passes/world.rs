@@ -634,9 +634,15 @@ impl WorktreeManager for Worktrees {
 pub(crate) struct Runtime {
     marks: Mutex<Vec<ActivityMark>>,
     cooldowns: Mutex<Vec<u64>>,
+    down: Mutex<Option<String>>,
 }
 
 impl Runtime {
+    /// Fails every pass with `error` once it has listed the terminals, until given `None`.
+    pub(crate) fn fail_with(&self, error: Option<&str>) {
+        *lock(&self.down) = error.map(str::to_owned);
+    }
+
     /// Returns the end of each harness cooldown a pass set, oldest first.
     pub(crate) fn cooldowns(&self) -> Vec<u64> {
         lock(&self.cooldowns).clone()
@@ -658,7 +664,7 @@ impl SwarmRuntimeState for Runtime {
         Ok(())
     }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
-        Ok(())
+        lock(&self.down).clone().map_or(Ok(()), |error| Err(Error::Config(error)))
     }
     fn held_messages(&self, _: &RepoId) -> Result<Vec<(HeldMessage, u64)>> {
         Ok(Vec::new())

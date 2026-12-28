@@ -140,6 +140,56 @@ fn a_rest_with_nothing_at_work_sleeps_the_whole_interval_at_once() -> TestResult
 
     // Assert
     assert_eq!(naps, [60]);
+    assert!(!inhibitor.is_active(), "nothing works");
+    Ok(())
+}
+
+#[test]
+fn a_failed_pass_holds_the_inhibitor_and_keeps_looking_while_an_agent_works() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let mut inhibitor = Inhibitor::default();
+    let mut naps = Vec::new();
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.tick(&mut Inhibitor::default());
+        factory.runtime.fail_with(Some("runtime down"));
+        controller.tick(&mut inhibitor);
+        controller.rest(&mut inhibitor, &mut |nap| {
+            naps.push(nap.as_secs());
+            if naps.len() == 3 { Slept::Interrupted } else { Slept::Through }
+        });
+    })?;
+
+    // Assert
+    assert_eq!(factory.log.with("Pass failed").len(), 1, "{:?}", factory.log.with(""));
+    assert!(inhibitor.is_active());
+    assert_eq!(naps, [5, 5, 5]);
+    Ok(())
+}
+
+#[test]
+fn a_failed_pass_with_nothing_at_work_sleeps_the_whole_interval_at_once() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.runtime.fail_with(Some("runtime down"));
+    let mut inhibitor = Inhibitor::default();
+    let mut naps = Vec::new();
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.tick(&mut inhibitor);
+        controller.rest(&mut inhibitor, &mut |nap| {
+            naps.push(nap.as_secs());
+            Slept::Through
+        });
+    })?;
+
+    // Assert
+    assert_eq!(factory.log.with("Pass failed").len(), 1, "{:?}", factory.log.with(""));
+    assert_eq!(naps, [60]);
     Ok(())
 }
 
