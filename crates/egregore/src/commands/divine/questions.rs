@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
+use egregore_client::{rpc_answer_question, rpc_ask, rpc_questions};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{Answer, NewQuestion, QUESTION_ID_PREFIX, Question};
-use egregore_divining_server::{rpc_answer_question, rpc_ask, rpc_questions};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::ports::IssueId;
 use egregore_swarm_runtime::git::current_branch;

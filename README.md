@@ -95,6 +95,7 @@ Run `egregore <command> --help` for flags.
 - `crates/swarm/`: Agents, slots, worktrees, sandboxes, and secrets.
 - `crates/factory/`: Trackers, forges, classifiers, triage, and the issue and pull request workflows.
 - `crates/interface/`: The daemon's terminal interface.
+- `crates/client/`: Calls to the daemon's sockets, without SQLite.
 - `crates/egregore/`: The `egregore` binary.
 - `crates/integration/`: Integration tests that run the subsystems together.
 - `oneironautics/`: The standalone memory log and its `memory.db`.
