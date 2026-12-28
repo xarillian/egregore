@@ -375,7 +375,7 @@ pub(crate) fn mode_choice(daemon_cfg: &DaemonConfig) -> ModeChoice {
 /// Reports each startup step: in the interface and `daemon.log`, or only its warnings on the console.
 #[derive(Debug)]
 pub(crate) enum Steps<'a> {
-    Console,
+    Console(&'a FaceLog),
     Interface(Box<Interface>, &'a FaceLog),
 }
 
@@ -387,7 +387,7 @@ impl<'a> Steps<'a> {
     /// Returns an I/O error when the interface cannot take the terminal.
     pub(crate) fn open(log: &'a FaceLog, daemon_cfg: &DaemonConfig) -> Result<Self> {
         let FaceLog::Interface(_) = log else {
-            return Ok(Self::Console);
+            return Ok(Self::Console(log));
         };
         let settings = Settings { mode: mode_choice(daemon_cfg) };
         Ok(Self::Interface(Box::new(Interface::enter(&settings)?), log))
@@ -395,7 +395,7 @@ impl<'a> Steps<'a> {
 
     pub(crate) fn begin(&mut self, label: &str, doing: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(()),
+            Self::Console(_) => Ok(()),
             Self::Interface(ui, _) => Ok(ui.begin_step(label, doing)?),
         }
     }
@@ -403,7 +403,7 @@ impl<'a> Steps<'a> {
     /// Shows startup step `label` as finished, and records it in `daemon.log`.
     pub(crate) fn finish(&mut self, label: &str, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(()),
+            Self::Console(_) => Ok(()),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupStep { step: label, outcome: text })?;
                 Ok(ui.finish_step(label, text)?)
@@ -414,7 +414,7 @@ impl<'a> Steps<'a> {
     /// Shows a startup warning: on its own line in the interface and in `daemon.log`, or on stderr.
     pub(crate) fn warn(&mut self, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(writeln!(io::stderr().lock(), "warning: {text}")?),
+            Self::Console(_) => Ok(writeln!(io::stderr().lock(), "warning: {text}")?),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupWarning { warning: text })?;
                 Ok(ui.warn("warning", text)?)
@@ -426,11 +426,20 @@ impl<'a> Steps<'a> {
     /// `daemon.log`, or on stderr.
     pub(crate) fn alarm(&mut self, label: &str, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(writeln!(io::stderr().lock(), "{label}: {text}")?),
+            Self::Console(_) => Ok(writeln!(io::stderr().lock(), "{label}: {text}")?),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupWarning { warning: &format!("{label}: {text}") })?;
                 Ok(ui.warn(label, text)?)
             }
+        }
+    }
+
+    /// Shows a problem as [`Self::alarm`] does, and records it in `daemon.log` from the console too, where a daemon
+    /// without a terminal keeps it.
+    pub(crate) fn alarm_on_record(&mut self, label: &str, text: &str) -> Result<()> {
+        match self {
+            Self::Console(log) => log.record(&DaemonEvent::StartupWarning { warning: &format!("{label}: {text}") }),
+            Self::Interface(..) => self.alarm(label, text),
         }
     }
 
@@ -455,7 +464,7 @@ impl<'a> Steps<'a> {
     /// Returns the interface once startup is over, for the thread that runs it.
     pub(crate) fn into_interface(self) -> Option<Box<Interface>> {
         match self {
-            Self::Console => None,
+            Self::Console(_) => None,
             Self::Interface(ui, _) => Some(ui),
         }
     }

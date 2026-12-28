@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
 
+use crate::agent_slice::{self, AGENTS_SLICE, Agent, Shares};
 use crate::xdg_path;
 
 mod approved;
@@ -22,7 +23,7 @@ mod persistent;
 
 pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 pub(crate) use approved::{Held, read_beneath};
-pub use persistent::{ArchonRoom, ResourceLimits};
+pub use persistent::ArchonRoom;
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -66,7 +67,8 @@ const LINKED_CONFIG: [&str; 4] = [".claude", ".pi/agent", ".gemini", ".config/an
 pub struct SandboxHost {
     /// `bwrap` on `PATH`, absent when bubblewrap is not installed.
     pub bwrap: Option<PathBuf>,
-    /// `systemd-run` on `PATH`, used when cgroup v2 resource limits are configured.
+    /// The `systemd-run` that starts each agent in its scope in [`AGENTS_SLICE`], or `None` when agents run without
+    /// CPU and memory limits. [`agent_slice::probe`] finds it.
     pub systemd_run: Option<PathBuf>,
     pub home: PathBuf,
     /// `$XDG_RUNTIME_DIR`, hidden behind an empty directory when set.
@@ -89,7 +91,8 @@ pub struct SandboxHost {
 }
 
 impl SandboxHost {
-    /// Reads this machine's paths from `HOME` and the XDG variables, and finds `bwrap` on `PATH`.
+    /// Reads this machine's paths from `HOME` and the XDG variables, and finds `bwrap` on `PATH`. The host limits no
+    /// agent until [`Self::systemd_run`] is set.
     ///
     /// # Errors
     ///
@@ -103,7 +106,7 @@ impl SandboxHost {
         let memory_dir = resolve_memory_dir(&home);
         Ok(Self {
             bwrap: on_path("bwrap"),
-            systemd_run: on_path("systemd-run"),
+            systemd_run: None,
             runtime_dir: env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
             state_dir: state_dir.components().collect(),
             memory_dir,
@@ -115,6 +118,19 @@ impl SandboxHost {
             masked: on_path("hc").and_then(|hc| fs::canonicalize(hc).ok()).into_iter().collect(),
             home,
         })
+    }
+
+    /// Returns the command, up to `--`, that starts `agent` in a scope of its own limited to `shares`, or nothing on a
+    /// host that cannot limit agents. It goes before `bwrap`, which hides the session bus `systemd-run` needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`agent_slice::scope_prefix`].
+    pub fn agent_scope(&self, agent: Agent<'_>, shares: Shares) -> Result<Vec<String>> {
+        self.systemd_run.as_deref().map_or_else(
+            || Ok(Vec::new()),
+            |systemd_run| agent_slice::scope_prefix(systemd_run, AGENTS_SLICE, agent, shares),
+        )
     }
 }
 
@@ -143,7 +159,7 @@ fn resolve_memory_dir_from(
 }
 
 /// Returns where `program` is on `PATH`.
-fn on_path(program: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(program: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
@@ -189,6 +205,12 @@ impl Sandbox {
         Self { host }
     }
 
+    /// Returns the host the sandbox runs servitors on.
+    #[must_use]
+    pub const fn host(&self) -> &SandboxHost {
+        &self.host
+    }
+
     /// Returns the command, from `bwrap` to `--`, that runs an agent in `room`.
     ///
     /// # Errors
@@ -208,10 +230,9 @@ impl Sandbox {
         Ok(command)
     }
 
-    /// Returns the wrapper argv (optional `systemd-run` plus `bwrap` through `--`) for an archon (long-lived persistent agent).
+    /// Returns the wrapper argv (`bwrap` through `--`) for an archon (long-lived persistent agent).
     ///
-    /// Returns an empty vector when `room.profile` is [`egregore_swarm_core::SandboxProfile::Unsandboxed`] and no
-    /// resource limits are configured.
+    /// Returns an empty vector when `room.profile` is [`egregore_swarm_core::SandboxProfile::Unsandboxed`].
     ///
     /// # Errors
     ///

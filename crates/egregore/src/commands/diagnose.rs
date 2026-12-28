@@ -15,13 +15,16 @@ use egregore_factory_rules::environment::AgentsConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
+use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
-    AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config, check_agent_identity,
-    check_app_permissions, check_compose_networks, check_decision_models, check_github_token, check_issue_statuses,
-    check_secret_scanner, check_secrets, check_strata, check_worktree_stacks, run_doctor,
+    AgentIdentityCheck, AgentLimits, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
+    check_agent_identity, check_agent_limits, check_app_permissions, check_compose_networks, check_decision_models,
+    check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata, check_worktree_stacks,
+    run_doctor,
 };
 use egregore_harness_env::secret_guard::BetterleaksScanner;
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe};
 use egregore_swarm_runtime::docker::compose_projects;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
@@ -76,6 +79,7 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     let app_grant = diagnose_app_grant(&machine_cfg_res);
     findings.push(check_app_permissions(app_grant.as_ref().map(Option::as_ref).map_err(String::as_str)));
     findings.push(check_secret_scanner(BetterleaksScanner.probe()));
+    findings.push(diagnose_agent_limits(machine_cfg));
     findings.extend(diagnose_compose(&args.repo_path));
     if let Some(cfg) = project_config.as_ref() {
         let check =
@@ -163,6 +167,18 @@ fn diagnose_decision_models(
             findings
         }
         Err(err) => check_decision_models(Err(&err.to_string()), backend, search_path.as_deref()),
+    }
+}
+
+/// Probes whether agents can be limited, without changing any limit.
+fn diagnose_agent_limits(machine: Option<&DaemonConfig>) -> DoctorFinding {
+    match probe(AGENTS_SLICE) {
+        Limits::Available(_) => check_agent_limits(AgentLimits::Shared {
+            cpu: machine.map_or_else(CpuShare::default, |cfg| cfg.cpu_share),
+            memory: machine.map_or_else(MemoryShare::default, |cfg| cfg.memory_share),
+        }),
+        Limits::Unavailable(reason) => check_agent_limits(AgentLimits::Unavailable(&reason)),
+        Limits::Unsupported => check_agent_limits(AgentLimits::MacOs),
     }
 }
 

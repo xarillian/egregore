@@ -38,7 +38,8 @@ use egregore_swarm_core::{
 use egregore_swarm_daemon::{
     PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
 };
-use egregore_swarm_runtime::sandbox::{ArchonRoom, ResourceLimits, Sandbox, SandboxHost};
+use egregore_swarm_runtime::agent_slice::{Agent, BASH_ENV, Shares, install_bash_env};
+use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::strata::StrataServer;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
@@ -723,6 +724,7 @@ fn build_worker_spawn_config(
     // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
     // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
     let swarm_socket = agent_swarm_socket_path(&spec.name)?;
+    let bash_env = install_bash_env(&sandbox_host.state_dir)?.display().to_string();
     let room = ArchonRoom {
         agent_name: &spec.name,
         profile: spec.sandbox,
@@ -732,12 +734,7 @@ fn build_worker_spawn_config(
         read_only_paths: &read_only_paths,
         board_socket: Some(&board_socket),
         swarm_socket: Some(&swarm_socket),
-        env_allowlist: BTreeMap::new(),
-        limits: ResourceLimits {
-            memory_max: agent_cfg.memory_max.clone(),
-            tasks_max: agent_cfg.tasks_max,
-            cpu_quota: agent_cfg.cpu_quota.clone(),
-        },
+        env_allowlist: BTreeMap::from([(BASH_ENV.to_owned(), bash_env.clone())]),
     };
     let mut argv = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
     argv.extend(harness_argv);
@@ -746,11 +743,13 @@ fn build_worker_spawn_config(
     if spec.sandbox == SandboxProfile::Unsandboxed {
         env.insert(egregore_contracts::xdg::BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
+        env.insert(BASH_ENV.to_owned(), bash_env);
     }
     Ok(WorkerSpawnConfig {
         agent_name: spec.name.clone(),
         harness,
         model: candidate.model.clone(),
+        scope: sandbox_host.agent_scope(Agent::Archon(&spec.name), Shares::of_archon(agent_cfg))?,
         argv,
         cwd,
         env,
@@ -1347,6 +1346,66 @@ sandbox = "read_only"
     }
 
     #[test]
+    fn sandboxed_and_unsandboxed_archons_start_in_scopes_with_their_own_shares_only_on_a_host_that_can_limit() {
+        // Setup
+        use egregore_factory_rules::roles::ArchonModelCandidate;
+        use egregore_harness_env::environment::Machine;
+        use egregore_swarm_runtime::sandbox::SandboxHost;
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-scope-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let cfg = DaemonConfig::parse(
+            "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.boxed]\nmemory_share = 0.25\n\
+             [archons.free]\nsandbox = \"unsandboxed\"\n",
+        )
+        .expect("cfg");
+        let limited = SandboxHost {
+            home: dir.join("home"),
+            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
+            systemd_run: Some(std::path::PathBuf::from("/usr/bin/systemd-run")),
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        let unlimited = SandboxHost { systemd_run: None, ..limited.clone() };
+        let candidate = ArchonModelCandidate {
+            harness: "pi".to_owned(),
+            model: "local-qwen".to_owned(),
+            effort: String::new(),
+            mode: None,
+        };
+        let machine = Machine::new(&dir.join("home"), &dir.join("state"));
+        let spawn = |name: &str, host: &SandboxHost| {
+            let agent = cfg.archons.iter().find(|agent| agent.name == name).expect("archon");
+            let spec = egregore_swarm_daemon::spec_from_config(agent);
+            super::build_worker_spawn_config(&cfg, agent, &spec, &candidate, None, host, &machine).expect("spawn")
+        };
+
+        // Execute
+        let boxed = spawn("boxed", &limited);
+        let free = spawn("free", &limited);
+        let without = [spawn("boxed", &unlimited), spawn("free", &unlimited)];
+
+        // Assert
+        let slice = "--slice egregore-agents.slice --unit egregore-archon.";
+        let (boxed_scope, free_scope) = (boxed.scope.join(" "), free.scope.join(" "));
+        assert!(boxed_scope.contains(&format!("{slice}boxed.")), "{boxed_scope}");
+        assert!(boxed_scope.contains("--property MemoryMax=25.00% --property MemoryHigh=22.50%"), "{boxed_scope}");
+        assert!(free_scope.contains(&format!("{slice}free.")), "{free_scope}");
+        assert!(!free_scope.contains("Memory") && !free_scope.contains("CPU"), "{free_scope}");
+        assert!(without.iter().all(|spawn| spawn.scope.is_empty()), "{without:?}");
+        let bash_env = dir.join("state/environments/bash_env.sh").display().to_string();
+        assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "BASH_ENV", &bash_env]), "{:?}", boxed.argv);
+        assert_eq!(free.env.get("BASH_ENV"), Some(&bash_env));
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn execute_background_turn_and_drain_in_flight_settle_outcomes_and_shutdown_clears_pool() {
         // Setup
         use std::collections::BTreeMap;
@@ -1386,6 +1445,7 @@ done
             agent_name: "herald".to_owned(),
             harness: HarnessKind::Claude,
             model: "sonnet".to_owned(),
+            scope: Vec::new(),
             argv: vec![script.display().to_string()],
             cwd: dir.clone(),
             env: BTreeMap::new(),
@@ -1429,6 +1489,7 @@ done
                 strata_entry: None,
                 spawn: WorkerSpawnConfig {
                     agent_name: "broken".to_owned(),
+                    scope: Vec::new(),
                     argv: vec!["/nonexistent/egregore-missing-worker".to_owned()],
                     ..spawn_ok.clone()
                 },

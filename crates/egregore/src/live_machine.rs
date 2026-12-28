@@ -16,6 +16,7 @@ use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, OwnedProject};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_slice};
 use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
@@ -234,11 +235,13 @@ impl LiveMachine {
     /// Returns why the config cannot be applied, having changed nothing.
     pub(crate) fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
         let loaded = reload_projects(config, &self.scope, running)?;
-        let warnings = unset_optional_secrets(config, &loaded, secret);
+        let mut warnings = unset_optional_secrets(config, &loaded, secret);
         let projects = connect_projects(loaded, config, self.ledger_path.as_deref())?;
         let credentials = LocalCredentials::for_machine(Some(config))?;
         let machine = self.builder.build(config)?;
         let outgoing = self.strata.left_out_by(&config.strata)?;
+
+        let last = self.strata.machine.current();
 
         // Replace only from here on, where nothing can fail. Set the outgoing servers before the config that drops
         // them, so the keeper never misses one.
@@ -251,6 +254,9 @@ impl LiveMachine {
         if let Some(interface) = &self.interface {
             // An interface that already closed has nothing left to redraw.
             drop(interface.send(Update::Mode(mode_choice(config))));
+        }
+        if self.builder.sandbox.systemd_run.is_some() {
+            warnings.extend(relimit(&last.config, config));
         }
         Ok(Applied { projects, warnings })
     }
@@ -277,6 +283,28 @@ impl LiveMachine {
         }
         Some(delivery)
     }
+}
+
+/// Puts each CPU or memory limit that `next` changes from `last` on the agents that already run, returning a warning
+/// for each that could not be.
+fn relimit(last: &DaemonConfig, next: &DaemonConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let shared = Shares::of_machine(next);
+    if shared != Shares::of_machine(last)
+        && let Err(err) = limit_slice(AGENTS_SLICE, shared)
+    {
+        warnings.push(format!("the limits of {AGENTS_SLICE} did not change: {err}"));
+    }
+    for archon in &next.archons {
+        let shares = Shares::of_archon(archon);
+        let was = last.archons.iter().find(|old| old.name == archon.name).map(Shares::of_archon);
+        if was != Some(shares)
+            && let Err(err) = limit_archon_scopes(&archon.name, shares)
+        {
+            warnings.push(format!("the limits of archon {} did not change: {err}", archon.name));
+        }
+    }
+    warnings
 }
 
 #[cfg(test)]

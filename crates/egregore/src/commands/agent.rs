@@ -17,7 +17,8 @@ use egregore_contracts::{Error, LogBlock, LogRecord, Result};
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole, SandboxProfile};
 use egregore_swarm_daemon::spec_from_config;
-use egregore_swarm_runtime::sandbox::{ArchonRoom, ResourceLimits, Sandbox, SandboxHost};
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Agent, BASH_ENV, Limits, Shares, install_bash_env, probe};
+use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
 use egregore_swarm_server::{
     ArchonSummary, ArchonSwarmBackend as _, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend,
     rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
@@ -820,7 +821,16 @@ fn run_interactive_resume(
     session_id: &str,
     agent_cfg: Option<&ArchonConfig>,
 ) -> Result<()> {
-    let sandbox_host = SandboxHost::for_machine()?;
+    let mut sandbox_host = SandboxHost::for_machine()?;
+    if agent_cfg.is_some() {
+        match probe(AGENTS_SLICE) {
+            Limits::Available(systemd_run) => sandbox_host.systemd_run = Some(systemd_run),
+            Limits::Unavailable(reason) => {
+                writeln!(io::stderr().lock(), "{agent_name} runs without CPU and memory limits, because {reason}")?;
+            }
+            Limits::Unsupported => {}
+        }
+    }
     let (argv, cwd, env) = build_attach_command(agent_name, harness, session_id, agent_cfg, &sandbox_host)?;
     let (program, rest) =
         argv.split_first().ok_or_else(|| Error::Config("interactive attach command is empty".to_owned()))?;
@@ -870,7 +880,15 @@ fn build_attach_command(
     let read_only_paths: Vec<PathBuf> = agent_cfg
         .map(|cfg| cfg.read_only_paths.iter().map(|p| expand_tilde_path(p, &sandbox_host.home)).collect())
         .unwrap_or_default();
-    let argv = if let (Some(cfg), Some(spec)) = (agent_cfg, spec.as_ref())
+    let bash_env = agent_cfg
+        .map(|_| install_bash_env(&sandbox_host.state_dir).map(|path| path.display().to_string()))
+        .transpose()?;
+    // An attached archon keeps the limits that a woken one has.
+    let mut argv = match agent_cfg {
+        Some(cfg) => sandbox_host.agent_scope(Agent::Archon(agent_name), Shares::of_archon(cfg))?,
+        None => Vec::new(),
+    };
+    if let Some(spec) = spec.as_ref()
         && spec.sandbox != SandboxProfile::Unsandboxed
     {
         let room = ArchonRoom {
@@ -882,21 +900,15 @@ fn build_attach_command(
             read_only_paths: &read_only_paths,
             board_socket: Some(&board_socket),
             swarm_socket: Some(&swarm_socket),
-            env_allowlist: BTreeMap::new(),
-            limits: ResourceLimits {
-                memory_max: cfg.memory_max.clone(),
-                tasks_max: cfg.tasks_max,
-                cpu_quota: cfg.cpu_quota.clone(),
-            },
+            env_allowlist: bash_env.into_iter().map(|path| (BASH_ENV.to_owned(), path)).collect(),
         };
-        let mut wrapped = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
-        wrapped.append(&mut harness_argv);
-        wrapped
+        argv.extend(Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?);
     } else {
         env.insert(BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        harness_argv
-    };
+        env.extend(bash_env.into_iter().map(|path| (BASH_ENV.to_owned(), path)));
+    }
+    argv.append(&mut harness_argv);
     Ok((argv, cwd, env))
 }
 
@@ -1048,12 +1060,20 @@ mod tests {
         let bad_harness = build_attach_command("herald", "unknown", "sess-1", None, &host);
         let (pi_argv, pi_cwd, _) =
             build_attach_command("herald", "pi", "sess-1", Some(&cfg.archons[0]), &host).expect("pi attach");
+        let limited = egregore_swarm_runtime::sandbox::SandboxHost {
+            systemd_run: Some(std::path::PathBuf::from("/usr/bin/systemd-run")),
+            ..host.clone()
+        };
+        let (scoped_argv, _, _) =
+            build_attach_command("herald", "pi", "sess-1", Some(&cfg.archons[0]), &limited).expect("scoped attach");
 
         // Assert
         assert!(line.contains("herald") && line.contains("queue=2/1") && line.contains("last=completed"), "{line}");
         assert!(matches_agent(&matching_text, "herald"));
         assert!(matches_agent(&matching_sentence, "herald"));
         assert!(!matches_agent(&non_matching, "herald"));
+        assert_eq!(scoped_argv[0], "/usr/bin/systemd-run");
+        assert!(scoped_argv.join(" ").contains(" -- /usr/bin/bwrap "), "{scoped_argv:?}");
         assert!(!matches_agent(&block_record, "herald"));
         assert!(empty_resume.is_err());
         assert!(bad_harness.is_err());

@@ -25,6 +25,7 @@ use egregore_contracts::{
 
 use app::{AppTab, HerdrApp};
 
+use crate::agent_slice::{Agent, BASH_ENV, Shares, install_bash_env};
 use crate::git::main_checkout_root;
 use crate::sandbox::{AgentRoom, Sandbox};
 
@@ -230,9 +231,10 @@ impl HerdrAdapter {
         })
     }
 
-    /// Appends the agent's command after `--`. A servitor with a `room` runs inside the sandbox. The command runs
-    /// through `env` with `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, and with `PATH` set when it
-    /// knows the daemon's own `egregore`, because `hc run` has no environment flag.
+    /// Appends the agent's command after `--`. On a host that can limit agents, the command starts in a scope of its
+    /// own. A servitor with a `room` runs inside the sandbox. The command runs through `env` with
+    /// `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, with `PATH` set when it knows the daemon's own
+    /// `egregore`, and with `BASH_ENV` set when it has a sandbox host, because `hc run` has no environment flag.
     fn push_agent_command(
         &self,
         cmd: &mut Command,
@@ -242,13 +244,21 @@ impl HerdrAdapter {
     ) -> Result<()> {
         cmd.arg("--");
         let socket = self.board_sockets.as_ref().map(|BoardSockets(mint)| mint(name)).transpose()?;
-        if let (Some(sandbox), Some(room)) = (&self.sandbox, room) {
-            cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
+        let mut shell_env = None;
+        if let Some(sandbox) = &self.sandbox {
+            let host = sandbox.host();
+            cmd.args(host.agent_scope(Agent::Terminal(name), Shares::default())?);
+            let mut assignment = OsString::from(format!("{BASH_ENV}="));
+            assignment.push(install_bash_env(&host.state_dir)?);
+            shell_env = Some(assignment);
+            if let Some(room) = room {
+                cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
+            }
         }
         let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
         // Incremental caches grow without bound in each agent's target directory and filled the operator's disk.
         let not_incremental = OsString::from("CARGO_INCREMENTAL=0");
-        cmd.arg("env").args(board.iter().chain(self.agent_path.iter()).chain([&not_incremental]));
+        cmd.arg("env").args(board.iter().chain(&self.agent_path).chain(&shell_env).chain([&not_incremental]));
         cmd.args(agent_cmd);
         Ok(())
     }

@@ -1,6 +1,7 @@
 //! Runs the subsystems together, in one program so that an edit links once.
 
 mod aeon;
+mod agent_slice;
 mod agent_socket_launch;
 mod chorus_decide;
 mod ci_repair_handover;
