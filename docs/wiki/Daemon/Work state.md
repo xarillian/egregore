@@ -46,6 +46,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `awaits_reapproval` | Operator | Updating an approved branch produced a head that review triage holds |
 | `merge_by_hand` | Operator | Its pull request passed, and `auto_merge` is off |
 | `merge_blocked` | Operator | The forge blocks the merge |
+| `conflict_without_worktree` | Operator | Its pull request conflicts, and its branch has no managed worktree |
 | `ci_inconclusive` | Operator | CI ended with a result that is neither a pass nor a failure |
 | `agent_errored` | Aeon or operator | Its agent stopped on an error |
 | `no_agent` | Aeon or operator | No agent runs it, and it has a claim with no pull request, or an unresolved thread no hand-over takes to an agent |
