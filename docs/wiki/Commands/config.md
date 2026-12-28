@@ -50,7 +50,7 @@ The daemon reads keyed tables in file order. The order of the `[harnesses.<name>
 
 ## Show
 
-`egregore config show` prints every effective key of the machine config and the project manifest, one per line. Each line ends with the file and line that set the value, or `default` when no file sets it. A manifest key that the project inherits names its line in the machine config, under `[defaults]`. When the machine config does not load, the manifest keys are shown without defaults and a note says why. Machine keys start with `machine.` and manifest keys with `manifest.`. The first lines name the files the command read.
+`egregore config show` prints every effective key of the machine config and the project manifest, one per line. Each line ends with the file and line that set the value, or `default` when no file sets it. A manifest key that the project inherits names its line in the machine config, under `[defaults]`. In a sandbox, `show` and `explain` read the `[defaults]` from the file that `EGREGORE_MANIFEST_DEFAULTS` names (see [[Servitor sandbox]]), and name its line. When the machine config does not load, the manifest keys are shown without defaults and a note says why. Machine keys start with `machine.` and manifest keys with `manifest.`. The first lines name the files the command read.
 
 ```text
 $ egregore config show aeon

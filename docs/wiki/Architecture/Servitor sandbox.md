@@ -25,7 +25,7 @@ The sandbox mounts these paths:
 
 Git reads `.git/config`, hooks, and each worktree's pointers on the host too, and they can name programs to run, such as `core.fsmonitor` or a hook. `[sandbox] read_only` in the [[Machine config]] keeps them read-only in every repository. It defaults to `.git/config`, `.git/hooks/`, each worktree's `commondir`, `gitdir`, and `config.worktree`, and the `.git` pointer files under `.agents/worktrees`. A project's `.agents/guardrails` cannot list them, since it covers only files inside the worktree, where `.git` is a one-line pointer. A servitor cannot run `git config`, and `git push -u` pushes but leaves the upstream unrecorded. The daemon sets `core.hooksPath` before launch, since the `start` hook cannot write it inside the sandbox.
 
-`$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` holds the machine config's `[defaults]` tables and nothing else of that config. The daemon writes the file at start and after each reload, and each sandbox sets `EGREGORE_MANIFEST_DEFAULTS` to its path, so `egregore` inside the sandbox reads a manifest as the daemon does. The mount is read-only.
+`$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` is a machine config that holds the `[defaults]` tables and nothing else. The daemon writes the file at start and after each reload, and each sandbox sets `EGREGORE_MANIFEST_DEFAULTS` to its path, so `egregore` inside the sandbox reads a manifest as the daemon does. The mount is read-only.
 
 A listed guardrail directory that does not exist yet is created before launch, so the servitor cannot create it either.
 
