@@ -1425,7 +1425,7 @@ All of it is in `herdr.d.ts`. In short:
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops egregore's border, corners and shadow so the mod draws its own.
   `at: "top"` with `offset` centers a dialog or popup that many pixels below
-  the window's top.
+  the window's top. An `offset` up to 1 is a share of the window's height.
   `notify({ title, body, level, icon, timeout })` posts a notification, drawn
   by the layout-chosen mod (default: `toast`).
 - Windows (`kind: "window"`): stay open until closed, over the layout and
