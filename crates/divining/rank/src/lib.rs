@@ -3,6 +3,7 @@
 //! Pure heuristic feed ranker for `divining`, and how it learns its weights from the operator's attention.
 
 mod learning;
+pub mod wire;
 
 use std::collections::BTreeMap;
 

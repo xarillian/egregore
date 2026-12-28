@@ -154,7 +154,7 @@ What an agent does for an issue: `spec`, `implement`, or `repair`. See [[Agent t
 
 ## Subsystem
 
-One of the eight groups of crates whose dependencies `cargo xtask crate-boundaries` checks. See [[Workspace and distribution]].
+One of the nine groups of crates whose dependencies `cargo xtask crate-boundaries` checks. See [[Workspace and distribution]].
 
 ## Swarm
 

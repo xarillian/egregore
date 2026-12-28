@@ -14,6 +14,11 @@ use std::thread;
 use std::time::Duration;
 
 use capnp::capability::Rc;
+use egregore_client::{
+    SwarmSnapshot, decode_log_record, rpc_all_graph_snapshots, rpc_get_spec, rpc_get_thread, rpc_list_archons,
+    rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_request_shutdown, rpc_revise_spec, rpc_set_polling_state,
+    rpc_set_reaction, rpc_submit_verdict, rpc_subscribe_logs, rpc_swarm_snapshot,
+};
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::xdg::{agent_swarm_socket_path, runtime_socket_path};
@@ -23,12 +28,9 @@ use egregore_divining_domain::{
     ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
-use egregore_divining_server::{
-    StoreHandle, rpc_get_spec, rpc_get_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_revise_spec,
-    rpc_set_reaction, rpc_submit_verdict, spawn_divining_uds_server,
-};
+use egregore_divining_server::{StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::DiviningStore;
-use egregore_factory_graph::{GraphRegistry, rpc_all_graph_snapshots, spawn_factory_uds_server};
+use egregore_factory_graph::{GraphRegistry, spawn_factory_uds_server};
 use egregore_factory_rules::aeon::InterfaceMode;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
@@ -43,11 +45,7 @@ use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_server::{
-    AgentSwarmIdentity, SwarmHandle, SwarmSnapshot, decode_log_record, rpc_list_archons, rpc_request_shutdown,
-    rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_agent_swarm_uds_server,
-    spawn_swarm_uds_server,
-};
+use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, LocalSet};
@@ -954,9 +952,9 @@ fn to_new_engagement(ev: &BoardEngagement) -> NewEngagementEvent {
 
 #[cfg(test)]
 mod tests {
+    use egregore_client::SwarmSnapshot;
     use egregore_contracts::{AgentCounts, Cooldown, DaemonPollingState};
     use egregore_interface::{UsageLimit, UsageLimits};
-    use egregore_swarm_server::SwarmSnapshot;
 
     use super::{DAY_SECS, usage_limits};
 

@@ -6,7 +6,7 @@ tags: [egregore/home]
 
 egregore is a software factory for agent-driven development across multiple repositories on GitHub, GitLab, or Linear. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
-The repository is a monorepo of eight subsystems and the `xtask` development crate (31 crates in all). Seven subsystems live under `crates/`, and `oneironautics` sits at the top level. Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
+The repository is a monorepo of nine subsystems and the `xtask` development crate (34 crates in all). Eight subsystems live under `crates/`, and `oneironautics` sits at the top level. Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
 
 This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbors. Read the note for the area you are changing, then follow its links. When behavior changes, edit the note that describes it in the same pull request.
 
@@ -40,7 +40,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 How Egregore is built and where its boundaries sit.
 
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
-- [[Workspace and distribution]]: The eight-subsystem, 31-crate workspace, development commands, DAG enforcement, and reusable workflows.
+- [[Workspace and distribution]]: The nine-subsystem, 34-crate workspace, development commands, DAG enforcement, and reusable workflows.
 - [[Capabilities and IPC]]: Cap'n Proto schemas, attenuated object capabilities, Unix domain sockets, and the same-UID boundary.
 - [[Servitor sandbox]]: The bubblewrap sandbox each servitor runs in, the files it may write, and how an approved change reaches a guardrailed file.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
