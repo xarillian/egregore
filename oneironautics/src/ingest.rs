@@ -217,8 +217,10 @@ fn append_events(conn: &Connection, session_id: &str, events: &[NormalizedEvent]
         }
     }
 
+    // The start hook can stamp a session it first sees after the session's first events.
     conn.execute(
-        "UPDATE sessions SET started_at = COALESCE(started_at, ?1), ended_at = ?2 WHERE id = ?3",
+        "UPDATE sessions SET started_at = COALESCE(MIN(started_at, NULLIF(?1, '')), started_at, ?1), ended_at = ?2
+         WHERE id = ?3",
         params![&first.at, &last.at, session_id],
     )?;
     Ok(())
