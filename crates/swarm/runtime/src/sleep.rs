@@ -236,4 +236,44 @@ mod tests {
         assert!(inhibitor.is_active());
         assert!(is_alive(&first[0]));
     }
+
+    #[test]
+    fn releasing_stops_the_subprocess_and_leaves_the_inhibitor_inactive() {
+        // Setup
+        let pids = scratch_dir("release").join("pids");
+        drop(fs::remove_file(&pids));
+        let mut inhibitor = recording_inhibitor("sh", &pids);
+        let idle = inhibitor.is_active();
+        inhibitor.acquire(KeepAwake::Computer, "busy").expect("acquire");
+        let held = inhibitor.is_active();
+        let first = started(&pids, 1);
+
+        // Execute
+        inhibitor.release().expect("release");
+
+        // Assert
+        assert_eq!((idle, held, inhibitor.is_active()), (false, true, false));
+        assert!(!is_alive(&first[0]));
+    }
+
+    #[test]
+    fn a_subprocess_that_exited_is_started_again_for_the_same_value() {
+        // Setup
+        let pids = scratch_dir("exited").join("pids");
+        drop(fs::remove_file(&pids));
+        let path = pids.display().to_string();
+        let mut inhibitor = SystemSleepInhibitor::with_command(owned(&["sh", "-c", "echo $$ >> \"$0\"", &path]));
+        inhibitor.acquire(KeepAwake::Computer, "busy").expect("acquire");
+        started(&pids, 1);
+
+        // Execute
+        let restarted = (0..500).any(|_attempt| {
+            thread::sleep(Duration::from_millis(10));
+            inhibitor.acquire(KeepAwake::Computer, "busy").expect("acquire again");
+            fs::read_to_string(&pids).expect("read pids").lines().count() > 1
+        });
+
+        // Assert
+        assert!(restarted);
+    }
 }
