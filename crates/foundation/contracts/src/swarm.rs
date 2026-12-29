@@ -808,9 +808,20 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        AgentCounts, HARNESS_LABEL, StopRequest, TerminalActivity, TerminalInfo, board_name, is_busy_status,
-        is_known_status,
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AgentCounts, DaemonPollingState, HARNESS_LABEL, StopProgress, StopRequest,
+        TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status,
     };
+
+    fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
+        TerminalInfo {
+            address: address.to_owned(),
+            name: name.map(str::to_owned),
+            cwd: PathBuf::from("/work"),
+            status_state: status.to_owned(),
+            labels: BTreeMap::new(),
+            activity: TerminalActivity::default(),
+        }
+    }
 
     #[test]
     fn only_a_terminal_that_runs_an_agent_has_a_board_name() {
@@ -885,5 +896,72 @@ mod tests {
             prop_assert!(counts.stopped <= counts.waiting);
             prop_assert_eq!(counts.stopping + counts.stopped, requests.iter().filter(|r| r.is_open()).count());
         }
+    }
+
+    #[test]
+    fn only_a_paused_or_stopped_daemon_stands_by() {
+        // Setup
+        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
+
+        // Execute
+        let standing_by = states.map(DaemonPollingState::stands_by);
+
+        // Assert
+        assert_eq!(standing_by, [false, true, true]);
+    }
+
+    #[test]
+    fn a_stop_request_is_for_the_agent_it_asked_at_its_address_and_is_named_by_either() {
+        // Setup
+        let asked = terminal("t1", Some("herald"), "working");
+        let unnamed = terminal("t1", None, "working");
+
+        // Execute
+        let request = StopRequest::of(&asked, 100);
+        let resumed = StopRequest { resumed_at: Some(120), ..request.clone() };
+
+        // Assert
+        let others =
+            [terminal("t1", Some("scout"), "working"), terminal("t2", Some("herald"), "working"), unnamed.clone()];
+        assert!(request.is_for(&asked));
+        assert_eq!(others.map(|other| request.is_for(&other)), [false; 3]);
+        assert_eq!(["t1", "herald", "scout"].map(|agent| request.names(agent)), [true, true, false]);
+        assert_eq!([request.is_open(), resumed.is_open()], [true, false]);
+        assert_eq!([asked.name_or_address(), unnamed.name_or_address()], ["herald", "t1"]);
+    }
+
+    #[test]
+    fn an_asked_agent_shows_as_stopping_while_mid_turn_and_as_stopped_once_it_rests() {
+        // Setup
+        let asked = [StopRequest::of(&terminal("t1", None, "idle"), 100)];
+        let resumed = [StopRequest { resumed_at: Some(120), ..asked[0].clone() }];
+        let shown = |requests: &[StopRequest], address: &str, status: &str| {
+            StopProgress::of(requests, &terminal(address, None, status)).map(StopProgress::as_str)
+        };
+
+        // Execute
+        let states = [
+            shown(&asked, "t1", "working"),
+            shown(&asked, "t1", "idle"),
+            shown(&asked, "t2", "working"),
+            shown(&resumed, "t1", "working"),
+        ];
+
+        // Assert
+        assert_eq!(states, [Some("stopping"), Some("stopped"), None, None]);
+    }
+
+    #[test]
+    fn agent_counts_name_the_aeon_by_its_terminal_and_no_other() {
+        // Setup
+        let mut aeon = terminal("t2", None, "idle");
+        aeon.labels.insert(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned());
+        let terminals = [terminal("t1", None, "working"), aeon, terminal("t3", None, "working")];
+
+        // Execute
+        let counts = AgentCounts::from_terminals(&terminals, &[]);
+
+        // Assert
+        assert_eq!(counts.aeon, "t2");
     }
 }

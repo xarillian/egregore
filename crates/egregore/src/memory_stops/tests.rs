@@ -8,6 +8,7 @@ use egregore_contracts::{
     AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, LogRecord, NamedTab, StructuredLog,
     TerminalActivity, TerminalInfo,
 };
+use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
@@ -276,4 +277,23 @@ fn a_round_that_keeps_failing_is_logged_once() {
         *daemon.log.0.borrow(),
         ["fault tell agents about stopped processes fault: Configuration error: systemctl failed"]
     );
+}
+
+#[test]
+fn no_servitor_hears_of_stopped_processes_while_polling_is_paused_or_stopped() {
+    // Setup
+    let daemon = Daemon::new();
+    let launcher = FakeTerminals::holding(&[("ldthmrgp", "working")]);
+    let ledger = SqliteLedger::open(&daemon.dir.join("egregore.db")).expect("ledger");
+    let watcher = daemon.watcher(&launcher);
+
+    // Execute
+    let heard = [DaemonPollingState::Paused, DaemonPollingState::Stopped].map(|state| {
+        ledger.set_daemon_polling_state(state, 1).expect("state");
+        watcher.round(&[stopped(Agent::Terminal("ldthmrgp"), 2)], 2).expect("round");
+        told(&launcher)
+    });
+
+    // Assert
+    assert_eq!(heard, [Vec::new(), Vec::new()]);
 }

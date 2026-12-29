@@ -784,3 +784,84 @@ fn a_pass_already_under_way_at_pause_holds_the_aeons_mail() -> TestResult {
     assert_eq!(factory.worktrees.take_journal(), ["send t-aeon"]);
     Ok(())
 }
+
+/// Runs `drive` as [`stepped`] does, on a controller whose clock reads `now`.
+fn stepped_at(factory: &Factory, now: &Cell<u64>, drive: impl FnOnce(&mut dyn Controller) -> Result<()>) -> TestResult {
+    let mut outcome = Ok(());
+    driven_by(factory, || now.get(), |controller| outcome = drive(controller))?;
+    Ok(outcome?)
+}
+
+#[test]
+fn a_stopped_daemon_looks_for_agents_to_ask_only_once_in_each_poll_step() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.herdr.turn(&agent, "done");
+    let now = Cell::new(1_000);
+    let mut sent = Vec::new();
+
+    // Execute
+    stepped_at(&factory, &now, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.turn(&agent, "working");
+        for later in [1_004, 1_005] {
+            now.set(later);
+            controller.stand_by();
+            sent.push(factory.herdr.take_sent(&agent));
+        }
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(sent, [Vec::new(), vec![STOP_REQUEST_MESSAGE.to_owned()]]);
+    Ok(())
+}
+
+#[test]
+fn stop_pressed_again_asks_at_once_without_waiting_for_the_poll_step() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.herdr.turn(&agent, "done");
+    let now = Cell::new(1_000);
+
+    // Execute
+    stepped_at(&factory, &now, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.turn(&agent, "working");
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    Ok(())
+}
+
+#[test]
+fn resuming_an_agent_that_was_not_asked_to_stop_sends_nothing_and_fails() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agents = implementing(&factory, &[42, 43])?;
+    factory.herdr.turn(&agents[1], "done");
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        Ok(())
+    })?;
+    let asked = factory.herdr.take_sent(&agents[0]);
+
+    // Execute
+    let resumed = resume_agent(&factory.herdr, &factory.ledger, &factory.log, &agents[1], 1_050);
+
+    // Assert
+    assert_eq!(asked, [STOP_REQUEST_MESSAGE]);
+    assert!(resumed.is_err());
+    let sent: Vec<Vec<String>> = agents.iter().map(|agent| factory.herdr.take_sent(agent)).collect();
+    assert_eq!(sent, [Vec::<String>::new(), Vec::new()]);
+    Ok(())
+}

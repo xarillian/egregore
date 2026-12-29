@@ -1066,6 +1066,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_daemon_counts_the_agents_still_ending_their_turns() {
+        // Setup
+        let mut model = running_model(2);
+        model.polling = DaemonPollingState::Stopped;
+
+        // Execute
+        let lines = [2, 0].map(|stopping| {
+            model.agents.stopping = stopping;
+            drawn(&model, 143, 76).lines().nth(2).map(|line| line.trim().to_owned())
+        });
+
+        // Assert
+        assert_eq!(lines, ["stopping · 2 left", "stopped"].map(|line| Some(line.to_owned())));
+    }
+
+    #[test]
     fn a_look_takes_the_chosen_mode_and_auto_follows_the_background() {
         // Setup
         let look = Look { mode: Mode::Day, images: Images::Kitty, cell: Cell::ASSUMED };
