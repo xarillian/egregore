@@ -177,7 +177,19 @@ pub(super) fn receive(document: &mut DocumentMut, settings: &[MovedSetting]) -> 
             .or_insert_with(|| Item::Table(implicit_table()))
             .as_table_like_mut()
             .ok_or_else(|| Error::Config(format!("{} is not a table", setting.new_table)))?;
-        if holder.contains_key(setting.new_key) {
+        if let Some(held) = holder.get_mut(setting.new_key) {
+            // Only `[review.passes]` is a table, and each harness it leaves out still needs the moved list.
+            let added = held.as_table_like_mut().map(|passes| review_passes::add_left_out(passes, &setting.value));
+            if let Some(harnesses) = added.filter(|harnesses| !harnesses.is_empty()) {
+                changes.push(format!(
+                    "Added {} to [review.passes] for {}, from {} in {}.",
+                    setting.shown(),
+                    harnesses.join(", "),
+                    setting.old,
+                    setting.source
+                ));
+                continue;
+            }
             changes.push(format!(
                 "Kept [{}] {}, which already overrides {} from {}.",
                 setting.new_table, setting.new_key, setting.old, setting.source

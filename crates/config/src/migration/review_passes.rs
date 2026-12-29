@@ -60,6 +60,20 @@ fn rewrite_list(document: &mut DocumentMut, review: &[&str]) -> Result<Vec<Strin
     Ok(vec![format!("Rewrote {} as [{}]. {reach}", dotted(review), dotted(review))])
 }
 
+/// Adds `list` to `passes`, a `[review.passes]` table, under each harness that gets it and that the table leaves out.
+/// Returns those harnesses.
+pub(super) fn add_left_out(passes: &mut dyn TableLike, list: &Value) -> Vec<String> {
+    let (moved, _) = by_harness(list.clone());
+    let mut added = Vec::new();
+    for (harness, steps) in moved {
+        if !passes.contains_key(&harness) {
+            passes.insert(&harness, steps);
+            added.push(harness.to_string());
+        }
+    }
+    added
+}
+
 /// Returns `[review.passes]` with `list` under each harness that gets it, and the sentence that names them. Every
 /// harness gets it, unless a step is a slash command. The comment after the list stays with the `claude` key.
 fn by_harness(list: Value) -> (Table, &'static str) {
