@@ -50,7 +50,7 @@ impl Lab {
         let host = SandboxHost {
             bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
             systemd_run,
-            slice_shares: Shares::default(),
+            slice_shares: whole_machine()?,
             runtime_dir: None,
             state_dir: home.join(".local/state/egregore"),
             memory_dir: home.join(".local/state/oneironautics"),
@@ -61,7 +61,6 @@ impl Lab {
             masked: Vec::new(),
             home,
         };
-        let sandbox = Sandbox::new(SandboxHost { slice_shares: whole_machine()?, ..host });
         Ok(HerdrAdapter::with_bin(
             self.dir.path.join("hc").display().to_string(),
             Duration::from_secs(5),
@@ -71,7 +70,7 @@ impl Lab {
         .with_board_sockets(BoardSockets::new(|agent| {
             Ok(PathBuf::from(format!("/run/egregore/agents/{agent}/board.sock")))
         }))
-        .with_sandbox(sandbox))
+        .with_sandbox(Sandbox::new(host)))
     }
 
     fn agent(&self) -> TestResult<AgentLaunchSpec> {
