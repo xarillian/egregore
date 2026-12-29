@@ -175,7 +175,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.<name>.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `ci` | table |  | When and how often the daemon repairs failed CI. |
 | `ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
-| `ci.repair_delay_minutes` | integer | `10` | Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair. |
+| `ci.repair_delay_minutes` | integer | `10` | Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon hands it to an agent to repair. |
 | `classifier` | table |  | The classifier that triages issues and pull requests. |
 | `classifier.backend` | string |  | Which classifier runs. Naming one beats the machine's `[decision] default`. Allowed: `jev`, `harness`, `none`, `local`. |
 | `classifier.command` | list of strings |  | Harness command the `harness` backend runs. |

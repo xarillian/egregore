@@ -199,7 +199,8 @@ struct RawReviewPasses {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawCiConfig {
-    /// Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
+    /// Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon
+    /// hands it to an agent to repair.
     #[schemars(extend("default" = DEFAULT_CI_REPAIR_DELAY_MINUTES))]
     repair_delay_minutes: Option<u64>,
     /// CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.
