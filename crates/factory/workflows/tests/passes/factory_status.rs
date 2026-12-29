@@ -3,12 +3,11 @@
 use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
 use egregore_factory_workflows::status::collect_status;
 
-use crate::world::{Factory, TestResult, red};
+use crate::world::{Factory, TestResult, project_lines, red};
 
 /// Returns the lines of the section that `heading` opens for `repo`.
 fn section(lines: &[String], repo: &str, heading: &str) -> Vec<String> {
-    let project = lines.iter().skip_while(|line| !line.starts_with(&format!("{repo} (")));
-    let mut after = project.skip_while(|line| !line.starts_with(&format!("  {heading}")));
+    let mut after = project_lines(lines, repo).skip_while(|line| !line.starts_with(&format!("  {heading}")));
     let opening = after.next().filter(|line| line.ends_with(": none")).cloned();
     opening.into_iter().chain(after.take_while(|line| line.starts_with("    ")).cloned()).collect()
 }
