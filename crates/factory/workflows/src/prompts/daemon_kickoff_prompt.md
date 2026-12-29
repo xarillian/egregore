@@ -25,7 +25,7 @@ Save the comment to a temporary file outside the repository and run `egregore is
 
 ## After opening
 
-- **Keep the fingerprint marker.** `egregore pr open` appends an `egregore:fingerprint` marker to the pull request body. Preserve it on every edit, or egregore stops routing work on this pull request to you. Keep an `egregore:model-attribution` marker too when the body has one.
+- **Keep the fingerprint marker.** `egregore pr open` appends an `egregore:fingerprint` marker to the pull request body. {{pull_request_markers}}
 - **Do not optimize against review triage holds.** Classifier holds (such as `Requires maintainer review: Classifier held diff`) and size limits (`max_diff_lines` and decision-model context) route the pull request to the maintainer. Never split, trim, compress, restack, or revert in-scope work to clear a hold; doing so can put us in an invalid state so write the code that needs to exist. Fix code only when a verdict names a fixed-rule failure. A failed `Lints` status is yours to fix.
 - **Never merge and never poll.** Leave the pull request open once created and end your turn immediately instead of watching CI or review triage. Egregore messages you when CI fails, review triage changes its verdict, or someone comments. Trust the system.
 - **Sign git forge comments.** End every comment you post on the git forge with `{{agent_marker}}`.
