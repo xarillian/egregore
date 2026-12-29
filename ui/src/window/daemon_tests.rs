@@ -1,8 +1,8 @@
 /// Reads each daemon function, and writes what each one gave under its own `at` prop. It reads the factory only for the
-/// `work`, `items`, and `projects` its props name.
+/// `work`, `usage`, `items`, and `projects` its props name.
 const DAEMON_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
-    import { daemon, graph, inbox, thread, work, workItem } from "egregore";
+    import { daemon, graph, inbox, thread, usage, work, workItem } from "egregore";
     import { props, setShared } from "herdr";
     export default class Probe extends View {
       render() {
@@ -16,6 +16,7 @@ const DAEMON_PROBE: &str = r#"
         setShared(`${at}.inbox`, inbox());
         for (const id of props()?.threads ?? ["thr-1", "thr-2"]) setShared(`${at}.${id}`, thread(id));
         if (props()?.work) setShared(`${at}.work`, work());
+        if (props()?.usage) setShared(`${at}.usage`, usage());
         for (const id of props()?.items ?? []) setShared(`${at}.item.${id}`, workItem(id));
         for (const project of props()?.projects ?? []) setShared(`${at}.graph.${project}`, graph(project));
         return div();
@@ -205,6 +206,7 @@ fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
     let inbox = until(cx, "probe.inbox", "/error", json!(NOT_RUNNING));
     let thread = until(cx, "probe.thr-1", "/error", json!(NOT_RUNNING));
     let work = until(cx, "probe.work", "/error", json!(NOT_RUNNING));
+    let usage = until(cx, "probe.usage", "/error", json!(NOT_RUNNING));
     let item = until(cx, "probe.item.acme/app#4", "/error", json!(NOT_RUNNING));
     let graph = until(cx, "probe.graph.acme/app", "/error", json!(NOT_RUNNING));
 
@@ -212,6 +214,7 @@ fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
     assert_eq!(inbox, json!({ "running": false, "error": NOT_RUNNING, "threads": [] }));
     assert_eq!(thread, json!({ "running": false, "error": NOT_RUNNING, "thread": null }));
     assert_eq!(work, json!({ "running": false, "error": NOT_RUNNING, "issues": [] }));
+    assert_eq!(usage, json!({ "running": false, "error": NOT_RUNNING, "harnesses": [] }));
     assert_eq!(item, json!({ "running": false, "error": NOT_RUNNING, "item": null }));
     assert_eq!(graph, json!({ "running": false, "error": NOT_RUNNING, "graph": null }));
 }
@@ -474,7 +477,7 @@ fn spec_fetched_once(cx: &mut gpui::TestAppContext) {
 /// Returns the props that have the probe at `at` read every factory function, beside one thread.
 fn factory_probe(at: &str) -> serde_json::Value {
     serde_json::json!({
-        "at": at, "threads": ["thr-1"], "work": true, "items": ["acme/app#4"], "projects": ["acme/app"],
+        "at": at, "threads": ["thr-1"], "work": true, "usage": true, "items": ["acme/app#4"], "projects": ["acme/app"],
     })
 }
 
@@ -536,6 +539,49 @@ fn mod_reads_factory(cx: &mut gpui::TestAppContext) {
     assert_eq!(unknown, json!({ "running": true, "error": null, "item": null }));
     assert_eq!(graph["graph"]["issues"], json!([]));
     assert_eq!(unpolled, json!({ "running": true, "error": null, "graph": null }));
+}
+
+#[test]
+fn a_mod_reads_the_usage_of_each_harness_with_its_times_in_milliseconds() {
+    with_a_runtime_dir("mod_reads_usage");
+}
+
+#[gpui::test]
+fn mod_reads_usage(cx: &mut gpui::TestAppContext) {
+    use egregore_client::{AllowanceLimit, Cooldown, HarnessUsage, LimitWindow, RoleTokens};
+    use serde_json::json;
+    if !running_alone("mod_reads_usage") {
+        return;
+    }
+    let daemon = daemon_with(&[]);
+    daemon.answers().usage = vec![HarnessUsage {
+        id: "claude".into(),
+        limits: vec![
+            AllowanceLimit { window: LimitWindow::Week, group: None, used_percent: 62, resets_at: Some(90) },
+            AllowanceLimit {
+                window: LimitWindow::FiveHour,
+                group: Some("Gemini Models".into()),
+                used_percent: 0,
+                resets_at: None,
+            },
+        ],
+        cooldowns: vec![Cooldown { harness: "claude".into(), model: Some("fable".into()), until: 70 }],
+        tokens: vec![RoleTokens { role: "archon".into(), archon: Some("herald".into()), output: 41_000 }],
+    }];
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": [], "usage": true })));
+
+    let usage = until(cx, "probe.usage", "/running", json!(true));
+
+    let claude = json!({
+        "id": "claude",
+        "limits": [
+            { "window": "week", "group": null, "used": 62, "resets_at": 90_000 },
+            { "window": "five_hour", "group": "Gemini Models", "used": 0, "resets_at": null },
+        ],
+        "cooldowns": [{ "model": "fable", "until": 70_000 }],
+        "tokens": [{ "role": "archon", "archon": "herald", "output": 41_000 }],
+    });
+    assert_eq!(usage, json!({ "running": true, "error": null, "harnesses": [claude] }));
 }
 
 #[test]
