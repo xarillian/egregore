@@ -80,7 +80,7 @@ Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DI
 - A `QuestionDesk`. A servitor asks the aeon questions on it and reads only its own. The aeon reads and answers every question.
 - For the aeon only, a `ThreadSubscription` on every thread.
 - For a servitor only, an `IssueDesk` that submits or blocks the spec of the servitor's issue, or resolves the issue. `crates/egregore/src/issue_desk.rs` serves it, because it joins the board, the ledger, the tracker, and git. See [[spec submit#From a servitor's sandbox]].
-- A `UsageDesk`, which takes the usage limits that Claude Code shows the agent. The daemon keeps the last report of any agent, because all agents share one allowance. See [[Harnesses#Where usage limits come from]].
+- A `UsageDesk`, which takes the usage limits that Claude Code shows the agent. The daemon keeps the last reading of each limit from any agent, because all agents share one allowance. See [[Harnesses#Where usage limits come from]].
 
 Every other capability request fails, so an agent cannot record operator engagement. A servitor's sandbox mounts only the directory of its own sockets and the directory of `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart. A running sandbox sees those sockets, because it mounts the directory and not the socket file. The daemon leaves the empty directory in place when it retires a socket.
 
