@@ -17,7 +17,8 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
+    AeonLaunchSpec, ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend,
+    ClassifierUsage, SnagInput, SnagKind,
 };
 use egregore_factory_rules::text::one_line;
 use egregore_factory_workflows::lint::LintDeps;
@@ -562,5 +563,16 @@ pub(crate) fn aeon_spec(cwd: &Path) -> AeonLaunchSpec {
         cwd: cwd.to_path_buf(),
         prompt: "Watch".to_owned(),
         environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
+    }
+}
+
+/// Returns a repair snag seen in `acme/billing`.
+pub(crate) fn path_snag() -> SnagInput {
+    SnagInput {
+        kind: SnagKind::Repair,
+        repo: "acme/billing".into(),
+        model: "claude-sonnet".into(),
+        summary: "node is missing from PATH in daemon-launched shells".into(),
+        hypothesis: None,
     }
 }

@@ -15,7 +15,7 @@ const PROJECT_TABLES: [&str; 3] = ["pickup", "tracker", "labels"];
 /// Manifest keys outside every table. Each names the project's own branch, commands, or rules.
 const PROJECT_KEYS: [&str; 4] = ["default_branch", "verify_cmd", "guard_cmd", "review_rules_cmd"];
 
-/// Manifest keys, by table, that name one project's own priorities.
+/// Manifest keys, by table, that belong to one project although `[defaults]` takes the rest of the table.
 pub(super) const PROJECT_TABLE_KEYS: [(&str, &str); 2] =
     [("snags", "repair_priority"), ("snags", "improvement_priority")];
 
@@ -72,8 +72,8 @@ impl ManifestDefaults {
             .find(|(table, key)| self.0.get(*table).is_some_and(|table| table.get(key).is_some()))
             .map(|(table, key)| {
                 format!(
-                    "[defaults.{table}] {key} is not allowed: priorities belong to one project, so set it in that \
-                     project's .agents/egregore.toml"
+                    "[defaults.{table}] {key} is not allowed: {key} belongs to one project, so set it in that project's \
+                     .agents/egregore.toml"
                 )
             })
     }

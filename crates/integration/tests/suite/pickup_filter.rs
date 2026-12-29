@@ -428,9 +428,8 @@ fn linear_passes_an_in_progress_issue_on_every_setting_but_its_status() -> TestR
     failing.push(FakeIssue { project: "Other", ..assigned("alice") });
     failing.push(FakeIssue { estimate: 5, ..assigned("alice") });
 
-    let pickup = format!(
-        "{EVERY_TRACKER_READS}status = [\"Todo\"]\nproject = \"acme/7\"\nraw = '{{\"estimate\": {{\"eq\": 3}}}}'"
-    );
+    let shared = EVERY_TRACKER_READS.replace("p1", "High");
+    let pickup = format!("{shared}status = [\"Todo\"]\nproject = \"acme/7\"\nraw = '{{\"estimate\": {{\"eq\": 3}}}}'");
     assert_passes_at_any_stage(Tracker::Linear, &pickup, failing)
 }
 

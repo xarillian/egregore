@@ -209,7 +209,7 @@ pub(super) fn receive(document: &mut DocumentMut, settings: &[MovedSetting]) -> 
             setting.source
         ));
         if setting.new_key == THOROUGH_PRIORITIES {
-            changes.extend(priorities::rename_received(document));
+            changes.extend(priorities::rename_thorough_priorities(document));
         }
     }
     if (review_passes::MANIFEST_LIST.found)(&parsed(document)?).is_some() {

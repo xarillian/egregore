@@ -62,16 +62,16 @@ fn rewrite_priorities(document: &mut DocumentMut) -> Result<Vec<String>> {
         delete_old_keys(document);
         return Ok(vec![format!("Deleted {}, because [labels] priority already sets the list.", dotted(&set))]);
     }
-    let names = old_names(labels)?;
-    let list = write_list(document, &names);
+    let list = Array::from_iter(old_names(labels)?);
     let mut changes = vec![format!("Replaced {} with [labels] priority = {list}.", dotted(&set))];
-    changes.extend(rename_entries(document, THOROUGH, |entry| names.get(canonical_position(entry)?).cloned()));
+    write_list(document, list);
+    changes.extend(rename_thorough_priorities(document));
     Ok(changes)
 }
 
-/// Renames the `p0` to `p3` that `[review] thorough_priorities` received from a machine config, which knew no other
-/// names, to the project's own priorities at those positions.
-pub(super) fn rename_received(document: &mut DocumentMut) -> Option<String> {
+/// Gives each `p0` to `p3` in `[review] thorough_priorities` the project's own name for the priority at that position,
+/// from `labels.priority` or from Linear.
+pub(super) fn rename_thorough_priorities(document: &mut DocumentMut) -> Option<String> {
     let names: Vec<String> = if on_linear(document) {
         LINEAR_PRIORITIES.map(str::to_owned).to_vec()
     } else {
@@ -107,9 +107,11 @@ fn use_linear_priorities(document: &mut DocumentMut, set: &[&str], old: &[String
         }
         changes.push(format!("Deleted {}, because a project on Linear uses Linear's own priorities.", dotted(set)));
     }
-    let linear = |position: usize| LINEAR_PRIORITIES.get(position).map(|name| (*name).to_owned());
-    changes.extend(rename_entries(document, PICKUP, |entry| linear(old.iter().position(|name| name == entry.trim())?)));
-    changes.extend(rename_entries(document, THOROUGH, |entry| linear(canonical_position(entry)?)));
+    changes.extend(rename_entries(document, PICKUP, |entry| {
+        let position = old.iter().position(|name| name == entry.trim())?;
+        LINEAR_PRIORITIES.get(position).map(|name| (*name).to_owned())
+    }));
+    changes.extend(rename_thorough_priorities(document));
     changes
 }
 
@@ -121,15 +123,13 @@ fn delete_old_keys(document: &mut DocumentMut) {
     }
 }
 
-/// Puts `labels.priority` in the place of the first old key and deletes the others, keeping the comments of all four
-/// above it. Returns the list as written.
-fn write_list(document: &mut DocumentMut, names: &[String; 4]) -> String {
-    let list = Array::from_iter(names);
-    let written = list.to_string();
-    let Some(labels) = document.get_mut(LABELS) else {
-        return written;
+/// Puts `list` at `labels.priority`, in the place of the first old key, and deletes the others. The comments of all
+/// four stay above it.
+fn write_list(document: &mut DocumentMut, list: Array) {
+    let Some(item) = document.get_mut(LABELS) else {
+        return;
     };
-    let old: Vec<String> = labels
+    let old: Vec<String> = item
         .as_table_like()
         .into_iter()
         .flat_map(TableLike::iter)
@@ -137,17 +137,12 @@ fn write_list(document: &mut DocumentMut, names: &[String; 4]) -> String {
         .filter(|key| OLD_KEYS.contains(&key.as_str()))
         .collect();
     let Some((first, others)) = old.split_first() else {
-        return written;
+        return;
     };
-    let comments: String = labels.as_table_like().map_or_else(String::new, |labels| {
-        let above = |key: &String| comment_lines(labels.key(key).and_then(|key| key.leaf_decor().prefix()));
-        // Leave out the comments above the first key, which stay in its decor.
-        let of_others = others.iter().map(|key| above(key) + &comment_after(labels, key));
-        std::iter::once(comment_after(labels, first)).chain(of_others).collect()
-    });
-    rename_in_place(labels, first, PRIORITY);
-    let Some(labels) = labels.as_table_like_mut() else {
-        return written;
+    let comments = item.as_table_like().map_or_else(String::new, |labels| comments_of(labels, first, others));
+    rename_in_place(item, first, PRIORITY);
+    let Some(labels) = item.as_table_like_mut() else {
+        return;
     };
     for key in others {
         labels.remove(key);
@@ -159,7 +154,13 @@ fn write_list(document: &mut DocumentMut, names: &[String; 4]) -> String {
     if let Some(value) = labels.get_mut(PRIORITY) {
         *value = Item::Value(Value::Array(list));
     }
-    written
+}
+
+/// Returns the comments of the old keys as lines, without those above `first`, which stay in its decor.
+fn comments_of(labels: &dyn TableLike, first: &str, others: &[String]) -> String {
+    let above = |key: &String| comment_lines(labels.key(key).and_then(|key| key.leaf_decor().prefix()));
+    let of_others = others.iter().map(|key| above(key) + &comment_after(labels, key));
+    std::iter::once(comment_after(labels, first)).chain(of_others).collect()
 }
 
 /// Returns the comment after the value of `key` as a line of its own that names the value.
