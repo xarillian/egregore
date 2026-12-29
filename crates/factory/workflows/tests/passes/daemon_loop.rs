@@ -976,6 +976,31 @@ fn a_daemon_paused_before_its_first_pass_publishes_at_each_observation() -> Test
 }
 
 #[test]
+fn a_stopped_daemon_publishes_that_an_agent_still_in_its_turn_is_implementing_and_a_rested_one_waits() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agents = implementing(&factory, &[42, 43])?;
+    let published = Published::new("work-stopped");
+    let mut read = Ok(Vec::new());
+
+    // Execute
+    driven_with(&factory, &published.context(), |controller| {
+        read = set_polling(&factory, controller, DaemonPollingState::Stopped).map_err(Into::into).and_then(|()| {
+            controller.stand_by();
+            factory.herdr.turn(&agents[0], "done");
+            controller.stand_by();
+            published.issues(DaemonPollingState::Stopped)
+        });
+    })?;
+
+    // Assert
+    let conditions: Vec<(String, Vec<String>)> = read?.into_iter().map(|(id, _, names)| (id, names)).collect();
+    let waits = |id: &str, name: &str| (id.to_owned(), vec![name.to_owned()]);
+    assert_eq!(conditions, [waits("acme/app#42", "polling_paused"), waits("acme/app#43", "implementing")]);
+    Ok(())
+}
+
+#[test]
 fn published_work_covers_every_polled_project_and_drops_one_no_longer_polled() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;

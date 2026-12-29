@@ -19,7 +19,7 @@ use crate::ports::{
     AnswerFrom, Approval, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate, Checkout, CiFailure,
     ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId, Letter, Mergeability,
     OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict,
-    StatusVerdict, TerminalActivity, TerminalInfo,
+    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 
 const BRANCH: &str = "egregore/issue-5";
@@ -266,6 +266,12 @@ impl Scene {
     fn terminal(mut self, terminal: TerminalInfo) -> Self {
         self.terminals.push(terminal);
         self
+    }
+
+    /// Adds issue #5's agent, which was asked to stop.
+    fn asked_to_stop(mut self, stage: &str, status: &str) -> Self {
+        self.ledger.stop_requests.push(StopRequest::of(&agent(stage, status), 500));
+        self.agent(stage, status)
     }
 
     fn ask(mut self, kind: RequestKind) -> Self {
@@ -1227,6 +1233,90 @@ fn an_issue_that_something_else_holds_or_whose_agent_works_does_not_wait_for_a_r
     for (paused, polling) in states {
         assert_eq!(paused, polling);
     }
+}
+
+/// Returns issue #5 at each kind of agent's work, with that agent asked to stop and in `status`.
+fn asked_at_each_kind_of_work(status: &str) -> [Scene; 5] {
+    let mut writing = Scene::claimed();
+    writing.project.spec_enabled = true;
+    writing.ledger.unspecced.insert((repo(), IssueId::GitHub(5)), 1);
+    let conflicting = Scene::with_pull_request(|pr| pr.mergeable = Mergeability::Conflicting);
+    [
+        Scene::claimed().asked_to_stop("implement", status),
+        writing.asked_to_stop("spec", status),
+        Scene::specced(SpecReview::WithOperator).asked_to_stop("spec", status),
+        Scene::red().asked_to_stop("implement", status),
+        conflicting.asked_to_stop("implement", status),
+    ]
+}
+
+/// Returns what the agent of each [`asked_at_each_kind_of_work`] scene does.
+fn each_kind_of_work() -> [Vec<Condition>; 5] {
+    [
+        vec![Condition::Implementing],
+        vec![Condition::WritingSpec],
+        vec![Condition::WritingSpec],
+        vec![Condition::FixingCi],
+        vec![Condition::ResolvingConflict],
+    ]
+}
+
+#[test]
+fn an_agent_that_rests_after_being_asked_to_stop_waits_for_a_resume_in_place_of_its_work() {
+    // Setup
+    let scenes = asked_at_each_kind_of_work("idle");
+
+    // Execute
+    let states = scenes.map(|scene| (scene.paused(), scene.state().conditions));
+
+    // Assert
+    let (paused, polling): (Vec<_>, Vec<_>) = states.into_iter().unzip();
+    assert_eq!(paused, std::array::from_fn::<_, 5, _>(|_| vec![Condition::PollingPaused]));
+    assert_eq!(polling, each_kind_of_work());
+}
+
+#[test]
+fn an_agent_that_was_asked_to_stop_and_still_works_keeps_its_condition_in_every_polling_state() {
+    // Setup
+    let scenes = asked_at_each_kind_of_work("working");
+
+    // Execute
+    let states = scenes.map(|scene| (scene.paused(), scene.state().conditions));
+
+    // Assert
+    let (paused, polling): (Vec<_>, Vec<_>) = states.into_iter().unzip();
+    assert_eq!(paused, each_kind_of_work());
+    assert_eq!(polling, each_kind_of_work());
+}
+
+#[test]
+fn a_rested_agent_does_not_wait_for_a_resume_while_another_on_its_issue_works_or_once_it_was_told_to_continue() {
+    // Setup
+    let mut second = agent("implement", "working");
+    second.address = "t6".to_owned();
+    let beside_a_working_agent = Scene::claimed().asked_to_stop("implement", "idle").terminal(second);
+    let mut told = Scene::claimed().asked_to_stop("implement", "idle");
+    told.overlay.messaged_terminals.insert("t5".to_owned());
+
+    // Execute
+    let paused = [beside_a_working_agent, told].map(|scene| scene.paused());
+
+    // Assert
+    assert_eq!(paused, std::array::from_fn(|_| vec![Condition::Implementing]));
+}
+
+#[test]
+fn a_rested_agent_that_has_no_slot_to_continue_in_waits_only_for_the_slot() {
+    // Setup
+    let mut scene = Scene::claimed().asked_to_stop("implement", "idle").terminal(other_agent());
+    scene.config = config(ONE_SLOT);
+
+    // Execute
+    let (paused, polling) = (scene.paused(), scene.state().conditions);
+
+    // Assert
+    assert!(matches!(polling.as_slice(), [Condition::AgentWithoutSlot { .. }]), "{polling:?}");
+    assert_eq!(paused, polling);
 }
 
 #[test]

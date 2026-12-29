@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use egregore_contracts::is_busy_status;
 use proptest::prelude::*;
 use proptest::sample::select;
 
@@ -19,9 +20,9 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, ForgeComment, HeadCi,
-    IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview,
-    SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
+    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, DaemonPollingState,
+    ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId,
+    RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -195,6 +196,13 @@ enum Waiting {
     Blocker,
 }
 
+/// Whether the agent of an issue was asked to stop and has not been told to continue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    NotAsked,
+    Asked,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Case {
     stage: Stage,
@@ -205,6 +213,7 @@ struct Case {
     stored: Stored,
     waiting: Waiting,
     pull: Option<Pull>,
+    stop: Stop,
 }
 
 impl Default for Case {
@@ -218,6 +227,7 @@ impl Default for Case {
             stored: Stored::Fingerprint,
             waiting: Waiting::Nothing,
             pull: None,
+            stop: Stop::NotAsked,
         }
     }
 }
@@ -289,6 +299,15 @@ impl Case {
     fn pull_request(&self) -> Option<Pull> {
         let handing_over = !matches!(self.spec, Spec::Absent | Spec::Unwritten);
         self.pull.filter(|_| !handing_over)
+    }
+
+    /// Returns whether the issue has an agent that was asked to stop and has ended its turn.
+    fn has_rested_after_stop_request(&self) -> bool {
+        let resting = match self.agent {
+            Agent::Absent => false,
+            Agent::Spec(status) | Agent::Implement(status) => !is_busy_status(status),
+        };
+        resting && self.stop == Stop::Asked
     }
 
     /// Returns whether the pull request was opened by hand for an issue no one has claimed: no fingerprint is stored for
@@ -487,7 +506,13 @@ impl Setting {
                 }
                 open_prs.push(open_pull_request(pull, number, issue.branch()));
             }
-            terminals.extend(case.terminal(number));
+            // Only a live terminal has a stop request, so an issue with no agent has none.
+            if let Some(terminal) = case.terminal(number) {
+                if case.stop == Stop::Asked {
+                    ledger.stop_requests.push(StopRequest::of(&terminal, 500));
+                }
+                terminals.push(terminal);
+            }
             issues.push(issue);
         }
         if self.aeon == Aeon::Live {
@@ -665,9 +690,12 @@ struct Planned {
 }
 
 impl Planned {
-    /// Returns whether the state allows the action while the daemon polls, and says it waits for a resume while paused.
+    /// Returns whether the state allows the action while the daemon polls, and says it waits for a resume while the
+    /// daemon is paused or stopped.
     fn agrees(&self) -> bool {
-        self.action.is_allowed_by(&self.state) && self.state.standby_conditions.contains(&Condition::PollingPaused)
+        let waits_for_resume = |polling| self.state.conditions_while(polling).contains(&Condition::PollingPaused);
+        self.action.is_allowed_by(&self.state)
+            && [DaemonPollingState::Paused, DaemonPollingState::Stopped].into_iter().all(waits_for_resume)
     }
 }
 
@@ -722,8 +750,9 @@ fn case() -> impl Strategy<Value = Case> {
         select(vec![Stored::Fingerprint, Stored::Nothing]),
         select(vec![Waiting::Nothing, Waiting::Comment, Waiting::Question, Waiting::Blocker]),
         proptest::option::of(pull()),
+        select(vec![Stop::NotAsked, Stop::Asked]),
     )
-        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull)| Case {
+        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop)| Case {
             stage,
             marker,
             spec,
@@ -732,6 +761,7 @@ fn case() -> impl Strategy<Value = Case> {
             stored,
             waiting,
             pull,
+            stop,
         })
 }
 
@@ -770,7 +800,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
     #[test]
-    fn the_state_of_an_issue_allows_every_action_planned_for_it_and_says_it_waits_for_a_resume_while_paused(
+    fn the_state_of_an_issue_allows_every_action_planned_for_it_and_says_it_waits_for_a_resume_on_standby(
         setting in setting()
     ) {
         for planned in planned(&setting) {
@@ -779,13 +809,32 @@ proptest! {
     }
 
     #[test]
-    fn pausing_adds_only_the_wait_for_a_resume(setting in setting()) {
+    fn standing_by_adds_only_the_wait_for_a_resume(
+        setting in setting(),
+        standby in select(vec![DaemonPollingState::Paused, DaemonPollingState::Stopped]),
+    ) {
         for (number, state) in setting.build().states() {
             let Some(state) = state else { continue };
-            for condition in &state.standby_conditions {
-                let kept = *condition == Condition::PollingPaused || state.conditions.contains(condition);
-                prop_assert!(kept, "#{number}: {condition:?} only while paused, beside {:?}", state.conditions);
+            let polling = state.conditions_while(DaemonPollingState::Polling);
+            for condition in state.conditions_while(standby) {
+                let kept = *condition == Condition::PollingPaused || polling.contains(condition);
+                prop_assert!(kept, "#{number}: {condition:?} only while {standby:?}, beside {polling:?}");
             }
+        }
+    }
+
+    #[test]
+    fn no_agent_shows_at_work_on_standby_once_it_has_rested_after_a_stop_request(
+        setting in setting(),
+        standby in select(vec![DaemonPollingState::Paused, DaemonPollingState::Stopped]),
+    ) {
+        for ((number, state), case) in setting.build().states().into_iter().zip(&setting.cases) {
+            let Some(state) = state.filter(|_| case.has_rested_after_stop_request()) else { continue };
+            // A live fingerprint holds a queued issue, which is no work of the agent's.
+            let at_work = state.conditions_while(standby).iter().find(|condition| {
+                condition.waits_on() == WaitsOn::Agent && !matches!(condition, Condition::FingerprintLive { .. })
+            });
+            prop_assert!(at_work.is_none(), "#{number}: {at_work:?} for {case:?}");
         }
     }
 }

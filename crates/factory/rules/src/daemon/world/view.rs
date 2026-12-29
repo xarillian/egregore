@@ -281,8 +281,17 @@ impl<'a> WorldView<'a> {
         self.is_terminal_mid_turn(terminal) || self.has_stop_request(terminal)
     }
 
-    fn is_terminal_mid_turn(&self, terminal: &TerminalInfo) -> bool {
+    /// Returns whether the agent in `terminal` is working or was messaged earlier in this pass.
+    #[must_use]
+    pub(crate) fn is_terminal_mid_turn(&self, terminal: &TerminalInfo) -> bool {
         is_busy_status(&terminal.status_state) || self.overlay.messaged_terminals.contains(&terminal.address)
+    }
+
+    /// Returns whether the agent in `terminal` was asked to stop, has ended its turn, and has yet to be told to
+    /// continue.
+    #[must_use]
+    pub(crate) fn rests_after_stop_request(&self, terminal: &TerminalInfo) -> bool {
+        self.has_stop_request(terminal) && !self.is_terminal_mid_turn(terminal)
     }
 
     /// Returns whether the agent in `terminal` had an open stop request when the pass began.
