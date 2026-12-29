@@ -1,16 +1,17 @@
 //! Machine config keys that say how a repository's work is reviewed or repaired. Each project's manifest holds them
 //! now, so projects on one machine can differ.
 
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use super::{ConfigFile, MissingManifest, Removal, Rewrite, parsed};
+use super::{ConfigFile, MissingManifest, Removal, Rewrite, parsed, review_passes};
 use crate::config::{DEFAULT_CI_REPAIR_DELAY_MINUTES, DEFAULT_MAX_CI_REPAIR_ATTEMPTS, ReviewConfig};
+use crate::edit::implicit_table;
 use crate::error::{Error, Result};
 
 pub(super) const PROJECT_SETTINGS: Removal = Removal {
     file: ConfigFile::Machine,
     found: first_project_setting,
-    replacement: "each project's .agents/egregore.toml sets it, as [review] passes, [review] thorough_priorities, \
+    replacement: "each project's .agents/egregore.toml sets it, as [review.passes], [review] thorough_priorities, \
                                     [ci] repair_delay_minutes, or [ci] max_repair_attempts",
     rewrite: Rewrite::ToManifests(take_project_settings),
 };
@@ -38,7 +39,7 @@ const MOVES: [Move; 4] = [
         old: "review_passes",
         new_table: "review",
         new_key: "passes",
-        default: || toml::Value::try_from(ReviewConfig::default().passes).ok(),
+        default: || toml::Value::try_from(ReviewConfig::default().passes.claude).ok(),
     },
     Move {
         table: Some("demiurge"),
@@ -166,13 +167,14 @@ fn take_project_settings(document: &mut DocumentMut, moved: &mut Vec<MovedSettin
     Ok(changes)
 }
 
-/// Adds each moved setting to the manifest, unless the manifest already sets it.
+/// Adds each moved setting to the manifest, unless the manifest already sets it. Rewrites a moved `passes` list as
+/// `[review.passes]`, since the manifest's own rewrites ran before it arrived.
 pub(super) fn receive(document: &mut DocumentMut, settings: &[MovedSetting]) -> Result<Vec<String>> {
     let mut changes = Vec::new();
     for setting in settings {
         let holder = document
             .entry(setting.new_table)
-            .or_insert(Item::Table(Table::new()))
+            .or_insert_with(|| Item::Table(implicit_table()))
             .as_table_like_mut()
             .ok_or_else(|| Error::Config(format!("{} is not a table", setting.new_table)))?;
         if holder.contains_key(setting.new_key) {
@@ -191,6 +193,9 @@ pub(super) fn receive(document: &mut DocumentMut, settings: &[MovedSetting]) -> 
             setting.old,
             setting.source
         ));
+    }
+    if (review_passes::MANIFEST_LIST.found)(&parsed(document)?).is_some() {
+        changes.extend(review_passes::rewrite_manifest_list(document)?);
     }
     Ok(changes)
 }

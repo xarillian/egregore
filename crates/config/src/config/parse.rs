@@ -50,7 +50,7 @@ struct RawProjectConfig {
     tracker: Option<RawTrackerConfig>,
     /// The classifier that triages issues and pull requests.
     classifier: Option<RawClassifierConfig>,
-    /// Review triage, merging, and the review passes agents run.
+    /// Review triage, merging, and the self-review of implementing agents.
     review: Option<RawReviewConfig>,
     /// How the decision model judges `.agents/lints/`.
     lint: Option<RawLintConfig>,
@@ -171,12 +171,29 @@ struct RawReviewConfig {
     /// How the daemon merges passing pull requests.
     #[schemars(extend("default" = "off"))]
     auto_merge: Option<AutoMergeMode>,
-    /// Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon.
-    #[schemars(extend("default" = super::review_passes::default_passes()))]
-    passes: Option<Vec<String>>,
-    /// Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.
+    /// Whether an implementing agent reviews its own change before it opens a pull request.
+    #[serde(rename = "self")]
+    #[schemars(extend("default" = true))]
+    self_review: Option<bool>,
+    /// Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness.
+    passes: Option<RawReviewPasses>,
+    /// Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names.
     #[schemars(extend("default" = super::review_passes::default_thorough_priorities()))]
     thorough_priorities: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawReviewPasses {
+    /// Self-review steps of an agent on Claude Code.
+    #[schemars(extend("default" = super::review_passes::default_commands()))]
+    claude: Option<Vec<String>>,
+    /// Self-review steps of an agent on Antigravity.
+    #[schemars(extend("default" = super::review_passes::default_instructions()))]
+    antigravity: Option<Vec<String>>,
+    /// Self-review steps of an agent on pi.
+    #[schemars(extend("default" = super::review_passes::default_instructions()))]
+    pi: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -608,9 +625,19 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
         size_exclude: r.size_exclude.unwrap_or_else(default_size_exclude),
         min_probability,
         auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
-        passes: r.passes.unwrap_or_else(super::review_passes::default_passes),
+        self_review: r.self_review.unwrap_or(true),
+        passes: parse_review_passes(r.passes.unwrap_or_default()),
         thorough_priorities: r.thorough_priorities.unwrap_or_else(super::review_passes::default_thorough_priorities),
     })
+}
+
+fn parse_review_passes(raw: RawReviewPasses) -> ReviewPasses {
+    let defaults = ReviewPasses::default();
+    ReviewPasses {
+        claude: raw.claude.unwrap_or(defaults.claude),
+        antigravity: raw.antigravity.unwrap_or(defaults.antigravity),
+        pi: raw.pi.unwrap_or(defaults.pi),
+    }
 }
 
 /// Reads `review.max_diff_lines`, where a missing key means the default and `0` turns the size hold off.

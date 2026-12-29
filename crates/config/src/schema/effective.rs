@@ -117,13 +117,10 @@ struct Inherited<'a> {
 impl Inherited<'_> {
     /// Returns the value and source of the key that `steps` leads to in the manifest, when the manifest inherits it.
     fn setting(&self, steps: &[Step]) -> Option<(String, Source)> {
-        let [Step::Key(table), Step::Key(key)] = steps else {
-            return None;
-        };
-        if !self.defaults.supplies(table, key, &self.manifest) {
-            return None;
-        }
-        let written = self.machine.get("defaults")?.as_table_like()?.get(table)?.as_table_like()?;
+        let path = self.inherited_path(steps)?;
+        let (key, parents) = path.split_last()?;
+        let defaults = self.machine.get("defaults")?.as_table_like()?;
+        let written = parents.iter().try_fold(defaults, |table, name| table.get(name)?.as_table_like())?;
         let (name, item) = written.get_key_value(key)?;
         let line = line_number(self.machine.raw(), name.span().or_else(|| item.span()))?;
         Some((render(item), Source::Defaults(line)))
@@ -131,12 +128,20 @@ impl Inherited<'_> {
 
     /// Returns what the key that `steps` leads to holds once the manifest leaves it out.
     fn fallback(&self, steps: &[Step]) -> Fallback {
-        match steps {
-            [Step::Key(table), Step::Key(key)] if self.defaults.supplies(table, key, &self.manifest) => {
-                Fallback::Defaults
-            }
-            _ => Fallback::Egregore,
-        }
+        if self.inherited_path(steps).is_some() { Fallback::Defaults } else { Fallback::Egregore }
+    }
+
+    /// Returns the keys of `steps` when the manifest inherits what they lead to once it leaves it out. A manifest
+    /// inherits a list whole, so steps into one inherit nothing.
+    fn inherited_path<'s>(&self, steps: &'s [Step]) -> Option<Vec<&'s str>> {
+        let path: Vec<&str> = steps
+            .iter()
+            .map(|step| match step {
+                Step::Key(name) => Some(name.as_str()),
+                Step::Index(_) => None,
+            })
+            .collect::<Option<_>>()?;
+        self.defaults.supplies(&path, &self.manifest).then_some(path)
     }
 }
 

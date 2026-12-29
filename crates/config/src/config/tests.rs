@@ -614,9 +614,9 @@ fn linear_states_accept_nested_table_and_reject_duplicate_flat_and_nested_keys()
 }
 
 #[test]
-fn review_passes_and_ci_repair_take_defaults_and_manifest_values() {
+fn self_review_and_ci_repair_take_defaults_and_manifest_values() {
     // Setup
-    let set = "[review]\npasses = [\"/simplify\"]\nthorough_priorities = [\"p1\"]\n\
+    let set = "[review]\nself = false\npasses.claude = [\"/simplify\"]\nthorough_priorities = [\"p1\"]\n\
                [ci]\nrepair_delay_minutes = 5\nmax_repair_attempts = 4\n";
 
     // Execute
@@ -624,12 +624,28 @@ fn review_passes_and_ci_repair_take_defaults_and_manifest_values() {
     let configured = ProjectConfig::parse(set).expect("manifest");
 
     // Assert
-    assert_eq!(defaults.review.passes, ["/simplify", "/code-review medium"]);
+    let in_words = ["Remove duplicated and unneeded code from the change.", "Review the change for bugs."];
+    assert!(defaults.review.self_review);
+    assert_eq!(defaults.review.passes.claude, ["/simplify", "/code-review medium"]);
+    assert_eq!(defaults.review.passes.antigravity, in_words);
+    assert_eq!(defaults.review.passes.pi, in_words);
     assert_eq!(defaults.review.thorough_priorities, ["p0"]);
     assert_eq!(defaults.ci, CiConfig { repair_delay_minutes: 10, max_repair_attempts: 2 });
-    assert_eq!(configured.review.passes, ["/simplify"]);
+    assert!(!configured.review.self_review);
+    assert_eq!(configured.review.passes.claude, ["/simplify"]);
+    assert_eq!(configured.review.passes.antigravity, in_words);
+    assert_eq!(configured.review.passes.pi, in_words);
     assert_eq!(configured.review.thorough_priorities, ["p1"]);
     assert_eq!(configured.ci, CiConfig { repair_delay_minutes: 5, max_repair_attempts: 4 });
+}
+
+#[test]
+fn self_review_steps_for_an_unknown_harness_are_refused() {
+    // Execute
+    let refused = ProjectConfig::parse("[review.passes]\ncodex = []\n").expect_err("unknown harness").to_string();
+
+    // Assert
+    assert!(refused.contains("codex"), "{refused}");
 }
 
 #[test]
