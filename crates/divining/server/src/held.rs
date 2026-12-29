@@ -86,7 +86,9 @@ impl HeldAnswers {
         match self.store.waiting_ids().await {
             Ok(ids) => {
                 for id in ids {
-                    self.apply(id).await;
+                    if let Err(error) = self.apply(id).await {
+                        (self.report)(HeldFailure::Store(&error));
+                    }
                 }
             }
             Err(error) => (self.report)(HeldFailure::Store(&error)),
@@ -131,16 +133,20 @@ impl HeldAnswers {
         let held = self.clone();
         drop(tokio::task::spawn_local(async move {
             tokio::time::sleep(undo_time).await;
-            held.apply(id).await;
+            // The store writes all of an answer or none of it, so one that failed can be tried again.
+            while let Err(error) = held.apply(id).await {
+                (held.report)(HeldFailure::Store(&error));
+                tokio::time::sleep(undo_time).await;
+            }
         }));
     }
 
-    async fn apply(&self, id: u64) {
-        match self.store.apply_held(id, now_ms()).await {
-            Ok(Application::Refused { thread_id, reason }) => self.report_not_applied(&thread_id, &reason),
-            Ok(Application::Written(_) | Application::Gone) => {}
-            Err(error) => (self.report)(HeldFailure::Store(&error)),
+    async fn apply(&self, id: u64) -> Result<()> {
+        match self.store.apply_held(id, now_ms()).await? {
+            Application::Refused { thread_id, reason } => self.report_not_applied(&thread_id, &reason),
+            Application::Written(_) | Application::Gone => {}
         }
+        Ok(())
     }
 
     fn report_not_applied(&self, thread_id: &ThreadId, reason: &str) {
@@ -193,7 +199,11 @@ mod tests {
     }
 
     async fn board(undo: Duration) -> Board {
-        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        board_on(DiviningStore::open_in_memory().expect("store"), undo).await
+    }
+
+    async fn board_on(store: DiviningStore, undo: Duration) -> Board {
+        let handle = StoreHandle::spawn(store);
         let undo_time = Rc::new(Cell::new(undo));
         let not_applied = Rc::new(RefCell::new(Vec::new()));
         let (read, reasons) = (Rc::clone(&undo_time), Rc::clone(&not_applied));
@@ -360,6 +370,40 @@ mod tests {
                 assert_eq!(messages.len(), 1);
                 assert_eq!((messages[0].body.as_str(), messages[0].author_role), ("Yes", AuthorRole::Operator));
                 assert_eq!(rpc_waiting_answers(&board.service).await.expect("held"), []);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_store_failed_to_apply_is_applied_after_another_undo_time() {
+        LocalSet::new()
+            .run_until(async {
+                // Setup: a trigger that fails the write.
+                let dir = temp_socket_dir("held-retry");
+                std::fs::create_dir_all(&dir).expect("dir");
+                let path = dir.join("egregore.db");
+                let board = board_on(DiviningStore::open(&path).expect("store"), UNDO_TIME).await;
+                let thread = post(&board, poll()).await.summary.id;
+                let database = rusqlite::Connection::open(&path).expect("database");
+                database
+                    .execute_batch(
+                        "CREATE TRIGGER fail_apply BEFORE DELETE ON held_answers
+                         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+                    )
+                    .expect("trigger");
+                rpc_hold(&board.service, &reply(&thread)).await.expect("hold");
+
+                // Execute
+                after(UNDO_TIME).await;
+                let failed = rpc_waiting_answers(&board.service).await.expect("waiting").len();
+                database.execute_batch("DROP TRIGGER fail_apply").expect("drop");
+                after(UNDO_TIME).await;
+
+                // Assert
+                let detail = rpc_get_thread(&board.service, &thread).await.expect("thread");
+                let left = rpc_waiting_answers(&board.service).await.expect("waiting").len();
+                assert_eq!((failed, left, detail.messages.len()), (1, 0, 1));
+                drop(std::fs::remove_dir_all(&dir));
             })
             .await;
     }
