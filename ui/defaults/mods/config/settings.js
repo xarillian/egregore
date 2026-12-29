@@ -311,19 +311,20 @@ const WORKFLOW = [
   page("lints", "Lints", { set: LINTS, rules: "lints" }),
 ];
 const LIBRARY = [page("skills", "Skills"), page("commands", "Commands")];
+const TEMPLATES = page("templates", "Templates");
 const PLACEHOLDERS = page("placeholders", "Placeholders");
 
 const PROJECT_GROUPS = [
   ["Project", [page("project", "General", { set: GENERAL }), page("snags", "Snags", { set: SNAGS }), page("guard", "Protected files", { set: () => GUARD })]],
   ["Workflow", WORKFLOW],
-  ["Library", [...LIBRARY, page("files", "Agent files"), PLACEHOLDERS]],
+  ["Library", [...LIBRARY, page("files", "Agent files"), TEMPLATES, PLACEHOLDERS]],
 ];
 const GLOBAL_GROUPS = [
   ["Agents", [page("agents", "Harnesses")]],
   // Rules are files of a project.
   ["Workflow", WORKFLOW.map(({ rules: _, ...shown }) => shown)],
   ["Projects", [page("project", "General", { set: GENERAL }), page("snags", "Snags", { set: SNAGS })]],
-  ["Library", [...LIBRARY, page("prompts", "Prompts"), PLACEHOLDERS]],
+  ["Library", [...LIBRARY, TEMPLATES, page("prompts", "Prompts"), PLACEHOLDERS]],
   ["Models", [page("decision", "Decision model", { set: DECISION }), page("models", "Local models", { set: LOCAL })]],
   ["System", [
     page("daemon", "Daemon", { set: DAEMON }),

@@ -81,6 +81,8 @@ export class Values {
     for (const place of this.known()) {
       const file = [...place.documents, ...place.lists].find(file => file.path === path);
       if (file) return file.text;
+      const template = place.templates.find(template => template.path === path);
+      if (template) return template.source === "file" ? template.text : null;
     }
     return null;
   }

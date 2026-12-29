@@ -15,6 +15,7 @@ use egregore_config::{
     schema::Source,
     settings::SettingsFile,
     subscription::{CurrentPlaces, Subscription, subscribe, subscribe_to_places},
+    templates::{TEMPLATES, Template},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -236,7 +237,19 @@ pub fn prompts() -> Value {
         }))
     });
     let placeholders: BTreeMap<&str, &str> = PLACEHOLDERS.iter().copied().collect();
-    json!({ "prompts": sent.chain(given).collect::<Vec<_>>(), "placeholders": placeholders })
+    json!({ "prompts": sent.chain(given).collect::<Vec<_>>(), "placeholders": placeholders, "templates": templates() })
+}
+
+/// Returns what each template that a person can edit is filled in with.
+fn templates() -> Vec<Value> {
+    let placeholders = |template: &Template| -> Vec<Value> {
+        let placeholders = template.placeholders().iter();
+        placeholders.map(|placeholder| json!({ "name": placeholder.name, "meaning": placeholder.meaning })).collect()
+    };
+    TEMPLATES
+        .iter()
+        .map(|t| json!({ "name": t.name(), "text": t.shipped(), "placeholders": placeholders(t) }))
+        .collect()
 }
 
 /// Returns the group of prompts that `reader` belongs to.

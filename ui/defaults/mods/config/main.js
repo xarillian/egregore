@@ -14,6 +14,7 @@ import { Prompts } from "./prompts.js";
 import { Rules } from "./rules.js";
 import { SaveBar } from "./savebar.js";
 import { groupOf, groups, pageWarning, pages, rowsOf, search } from "./settings.js";
+import { Templates } from "./templates.js";
 import { Values } from "./values.js";
 
 const NAV = 216;
@@ -27,10 +28,10 @@ export default class Config extends View {
     this.models = new Models(this);
     this.prompts = new Prompts(this);
     this.flow = new Flow(this);
-    this.parts = { library: new Library(this), harnesses: new Harnesses(this), rules: new Rules(this), documents: new Documents(this) };
+    this.parts = { library: new Library(this), harnesses: new Harnesses(this), rules: new Rules(this), documents: new Documents(this), templates: new Templates(this) };
     this.savebar = new SaveBar(this);
     this.place = null;
-    this.ui = { part: HOME.global, heads: {}, node: null, prompt: null, rule: null, doc: null, harness: null, server: null, serverError: null, used: new Set(), q: "" };
+    this.ui = { part: HOME.global, heads: {}, node: null, prompt: null, rule: null, doc: null, template: null, harness: null, server: null, serverError: null, used: new Set(), q: "" };
     this.t = theme();
     this.mainWidth = 1000;
     this.height = 800;
@@ -149,6 +150,7 @@ export default class Config extends View {
       if (page.id === "skills") return isAt(change, "agents") && ["skills", "exclude_skills"].includes(change.key[2]);
       if (page.id === "commands") return isAt(change, "agents") && change.key[2] === "commands";
       if (page.id === "guard") return change.path === `${root}/.agents/guardrails` || change.path === `${root}/.agents/protected`;
+      if (page.id === "templates") return v.livePlace(place)?.templates.some(template => template.path === change.path);
       if (page.id === "files") return /\/(AGENTS|CLAUDE)\.md$/.test(change.path) && change.path.startsWith(`${root}/`);
       if (page.rules) return change.path.startsWith(`${root}/.agents/${page.rules === "lints" ? "lints" : `classifiers/${page.rules}`}/`);
       return false;
@@ -202,7 +204,7 @@ export default class Config extends View {
     const alerts = [own?.error, page.id === "project" ? own?.warning : null, warning].filter(Boolean);
     const drawn = {
       flow: () => this.flow.draw(), agents: () => parts.harnesses.draw(), skills: () => parts.library.draw("skills"), commands: () => parts.library.draw("commands"),
-      files: () => parts.documents.draw(), prompts: () => this.prompts.draw(), placeholders: () => this.prompts.glossary(),
+      files: () => parts.documents.draw(), templates: () => parts.templates.draw(), prompts: () => this.prompts.draw(), placeholders: () => this.prompts.glossary(),
     };
     return [
       h_flex().w_full().mb(14).items_center().justify_between().child(title).when(page.id === "flow", el => el.child(this.flow.legend())),
