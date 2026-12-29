@@ -483,3 +483,120 @@ fn every_forge_lists_a_pull_request_as_a_fork_unless_it_names_this_repository_as
     let expected = [(7, PullRequestOrigin::SameRepository), (8, PullRequestOrigin::Fork), (9, PullRequestOrigin::Fork)];
     assert_eq!(listed, [expected; 3]);
 }
+
+/// Returns a forge whose default branch had one run of each of `outcomes`, newest first. Each outcome is the word that
+/// GitHub and Forgejo use for it, then the word that GitLab uses.
+fn serving_default_branch_runs(outcomes: &[(&str, &str)]) -> MockHttpServer {
+    let (mut github, mut gitlab, mut forgejo) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, (word, gitlab_word)) in (1..=outcomes.len()).rev().zip(outcomes) {
+        let (at, url) = (format!("2026-12-07T{id:02}:00:00Z"), format!("https://ci.example/{id}"));
+        github.push(serde_json::json!({ "name": "CI", "html_url": url, "conclusion": word, "created_at": at }));
+        gitlab.push(serde_json::json!({ "id": id, "status": gitlab_word, "web_url": url, "created_at": at }));
+        forgejo.push(serde_json::json!({ "id": id, "status": word, "html_url": url, "created": at }));
+    }
+    let github = serde_json::json!({ "workflow_runs": github }).to_string();
+    let gitlab = serde_json::Value::from(gitlab).to_string();
+    let forgejo = serde_json::json!({ "workflow_runs": forgejo }).to_string();
+    MockHttpServer::with_handler(move |request| match request.path.as_str() {
+        "/repos/acme/app/actions/runs?branch=main&per_page=100" => MockResponse::json(200, github.clone()),
+        path if path.starts_with("/api/v4/projects/acme%2Fapp/pipelines?ref=main") => {
+            MockResponse::json(200, gitlab.clone())
+        }
+        path if path.starts_with("/api/v1/repos/acme/app/actions/runs?ref=main") => {
+            MockResponse::json(200, forgejo.clone())
+        }
+        path => MockResponse::text(404, format!("unhandled {path}")),
+    })
+    .expect("mock forge")
+}
+
+/// Returns the failed run each forge reports on a default branch that had runs of `outcomes`, newest first.
+fn default_branch_failures(outcomes: &[(&str, &str)]) -> [Option<String>; 3] {
+    let server = serving_default_branch_runs(outcomes);
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{base}/api/v4"), "tok");
+    let forgejo = ForgejoAdapter::new(repo(), format!("{base}/api/v1"), "tok");
+    let forges: [&dyn CodeForge; 3] = [&github, &gitlab, &forgejo];
+    forges.map(|forge| forge.default_branch_failure("main").expect("default branch runs"))
+}
+
+const PASSED: (&str, &str) = ("success", "success");
+const FAILED: (&str, &str) = ("failure", "failed");
+const CANCELLED: (&str, &str) = ("cancelled", "canceled");
+
+#[test]
+fn every_forge_judges_the_default_branch_by_its_newest_run_that_passed_or_failed() {
+    // Setup
+    let cancelled_after_a_pass = [CANCELLED, PASSED, FAILED];
+    let cancelled_after_a_failure = [CANCELLED, CANCELLED, FAILED];
+
+    // Execute
+    let cancelled_after_a_pass = default_branch_failures(&cancelled_after_a_pass);
+    let cancelled_after_a_failure = default_branch_failures(&cancelled_after_a_failure);
+    let only_cancelled = default_branch_failures(&[CANCELLED]);
+
+    // Assert
+    assert_eq!(cancelled_after_a_pass, [None, None, None]);
+    assert_eq!(cancelled_after_a_failure.each_ref().map(Option::as_deref), [Some("https://ci.example/1"); 3]);
+    assert_eq!(only_cancelled, [None, None, None]);
+}
+
+#[test]
+fn github_reports_a_default_branch_run_that_timed_out_or_could_not_start_as_failed() {
+    // Setup
+    let conclusions = ["timed_out", "startup_failure"];
+
+    // Execute
+    let failures = conclusions.map(|conclusion| {
+        let [on_github, ..] = default_branch_failures(&[(conclusion, "failed"), PASSED]);
+        on_github
+    });
+
+    // Assert
+    assert_eq!(failures.each_ref().map(Option::as_deref), [Some("https://ci.example/2"); 2]);
+}
+
+#[test]
+fn github_tells_a_default_branch_run_that_timed_out_from_a_cancelled_one_by_its_jobs_annotation() {
+    // Setup
+    const RUNS: &str = r#"{"workflow_runs":[
+        {"name":"CI","html_url":"u3","conclusion":"cancelled","check_suite_node_id":"S3","created_at":"2026-12-07T12:00:00Z"},
+        {"name":"CI","html_url":"u2","conclusion":"cancelled","check_suite_node_id":"S2","created_at":"2026-12-07T11:00:00Z"},
+        {"name":"CI","html_url":"u1","conclusion":"success","check_suite_node_id":"S1","created_at":"2026-12-07T10:00:00Z"}
+    ]}"#;
+    const TIMED_OUT: &str = "The job running on runner 7 has exceeded the maximum execution time of 15 minutes.";
+    let failure_with = |conclusion: &str, message: &str| {
+        let suite = |id: &str, conclusion: &str, message: &str| {
+            let job =
+                serde_json::json!({ "conclusion": conclusion, "annotations": { "nodes": [{ "message": message }] } });
+            serde_json::json!({ "id": id, "checkRuns": { "nodes": [job] } })
+        };
+        let superseded = suite("S3", "CANCELLED", "The operation was canceled.");
+        let nodes = [superseded, suite("S2", conclusion, message), serde_json::Value::Null];
+        let suites = serde_json::json!({ "data": { "nodes": nodes } }).to_string();
+        let server = MockHttpServer::with_handler(move |request| match request.path.as_str() {
+            "/graphql" => MockResponse::json(200, suites.clone()),
+            _ => MockResponse::json(200, RUNS),
+        })
+        .expect("mock forge");
+        let base = server.base_url();
+        let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+        let failure = github.default_branch_failure("main").expect("default branch runs");
+        let asked: Vec<_> = server.requests().into_iter().filter(|request| request.path == "/graphql").collect();
+        let [asked] = asked.as_slice() else { panic!("one GraphQL request, got {asked:?}") };
+        let asked: serde_json::Value = serde_json::from_str(&asked.body).expect("GraphQL request");
+        (failure, asked["variables"]["suites"].clone())
+    };
+
+    // Execute
+    let timed_out = failure_with("CANCELLED", TIMED_OUT);
+    let superseded = failure_with("CANCELLED", "Canceling since a higher priority waiting request exists");
+    let passed_job_with_the_words = failure_with("SUCCESS", TIMED_OUT);
+
+    // Assert
+    let newer_cancelled_runs = serde_json::json!(["S3", "S2"]);
+    assert_eq!(timed_out, (Some("u2".to_owned()), newer_cancelled_runs.clone()));
+    assert_eq!(superseded, (None, newer_cancelled_runs.clone()));
+    assert_eq!(passed_job_with_the_words, (None, newer_cancelled_runs));
+}

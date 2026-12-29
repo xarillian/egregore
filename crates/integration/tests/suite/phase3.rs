@@ -14,6 +14,7 @@ use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, IssueId, LedgerStore, OverrideRecord, RepoId, RunWork, SnagInput, SnagKind,
     StateStore, TriageVerdict, TriageVerdictRecord,
 };
+use egregore_factory_rules::templates::SNAG;
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_factory_workflows::digest::send_digest;
@@ -68,7 +69,7 @@ esac
     let [body_21, body_22, body_23, body_24] =
         [21, 22, 23, 24].map(|number| factory_body(&ledger, number).expect("factory body"));
     let github_server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -224,6 +225,7 @@ default_effort = "high"
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     // Pass 1 repairs PR #22 and leaves PR #21/#23/#24 alone.
@@ -292,12 +294,26 @@ fn repeated_snag_reports_file_one_issue_and_leave_it_in_backlog() {
     };
 
     // Execute
-    let first =
-        report_snag(&ledger, Some(SnagDestination { tracker: &tracker, priorities: SnagPriorities::default() }), &snag)
-            .expect("first snag");
-    let second =
-        report_snag(&ledger, Some(SnagDestination { tracker: &tracker, priorities: SnagPriorities::default() }), &snag)
-            .expect("repeat snag");
+    let first = report_snag(
+        &ledger,
+        Some(SnagDestination {
+            tracker: &tracker,
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
+        &snag,
+    )
+    .expect("first snag");
+    let second = report_snag(
+        &ledger,
+        Some(SnagDestination {
+            tracker: &tracker,
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
+        &snag,
+    )
+    .expect("repeat snag");
 
     // Assert
     assert_eq!(first.created_issue, Some(IssueId::GitHub(77)));
@@ -347,7 +363,11 @@ fn snag_filed_on_a_linear_project_joins_that_project() {
     // Execute
     let outcome = report_snag(
         &ledger,
-        Some(SnagDestination { tracker: &linear_project_tracker(&linear), priorities: SnagPriorities::default() }),
+        Some(SnagDestination {
+            tracker: &linear_project_tracker(&linear),
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
         &support::path_snag(),
     )
     .expect("snag");
@@ -369,7 +389,11 @@ fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
     // Execute
     let err = report_snag(
         &ledger,
-        Some(SnagDestination { tracker: &linear_project_tracker(&linear), priorities: SnagPriorities::default() }),
+        Some(SnagDestination {
+            tracker: &linear_project_tracker(&linear),
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
         &support::path_snag(),
     )
     .expect_err("unknown project");

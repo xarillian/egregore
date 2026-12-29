@@ -102,7 +102,7 @@ fn clean_up_merged_worktree(
 
     let server = MockServer::github(|req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/xarillian/green/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/xarillian/green/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -150,6 +150,7 @@ fn clean_up_merged_worktree(
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     run_pass(&config, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?;

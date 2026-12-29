@@ -199,6 +199,7 @@ impl Daemon {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         let graph_dir = self.work.path.join("graphs");
         let context =

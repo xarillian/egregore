@@ -155,6 +155,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         Ok(act(&config, &projects, &deps)?)
     }
@@ -240,7 +241,7 @@ esac
 fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),

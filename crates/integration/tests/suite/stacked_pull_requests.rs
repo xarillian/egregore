@@ -141,6 +141,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext { policy, ..PassContext::default() })?;
         Ok(())
@@ -227,7 +228,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
     let served = Arc::clone(stack);
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),

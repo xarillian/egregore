@@ -132,6 +132,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, 1_796_385_600, &PassContext::default())?;
         Ok(())
@@ -177,7 +178,7 @@ esac
 fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),

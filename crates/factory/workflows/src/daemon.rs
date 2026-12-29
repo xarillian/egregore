@@ -99,6 +99,8 @@ pub struct DaemonDeps<'a> {
     pub decision_model: DecisionModel<'a>,
     /// `None` for a caller that applies no effects, such as `egregore status`.
     pub review: Option<ReviewTools<'a>>,
+    /// The directory of this machine's templates. `None` for a caller that writes no prompt, such as `egregore status`.
+    pub machine_templates: Option<&'a Path>,
 }
 
 impl fmt::Debug for DaemonDeps<'_> {

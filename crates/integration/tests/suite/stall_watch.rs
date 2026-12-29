@@ -197,6 +197,7 @@ impl Factory {
             log: &daemon_log_in(&self.work.path)?,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         run_pass(&config, &[], &deps, 14, at, &PassContext::default())
     }
@@ -254,7 +255,7 @@ fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
                 200,
                 serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
             ),
@@ -393,6 +394,7 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass")
     };
@@ -484,6 +486,7 @@ fn with_recording_pass(
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default());
     test(&pass, &swarm, &StateReader::open(&ledger_path)?)
@@ -586,6 +589,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         let summary =
             run_once(&config, &projects, &deps, &mut inhibitor, || at, || None, &PassContext::default()).expect("pass");
@@ -609,6 +613,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         let status = collect_status(&config, &projects, &deps, 14, at).expect("status");
         status.lines().into_iter().find(|line| line.contains("in t-impl")).expect("agent line")
@@ -712,6 +717,7 @@ fn an_agent_waiting_for_an_answer_is_left_alone_until_the_answer_wakes_it() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass");
     factory.show_agent("t-impl", "implement", "idle", "", &["claude"]).expect("agent");
@@ -800,6 +806,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at, &PassContext::default()).expect("pass");
     let pause_lines = || -> usize {

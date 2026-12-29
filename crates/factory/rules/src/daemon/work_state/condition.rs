@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub use egregore_contracts::work::WaitsOn;
 
 use crate::daemon::Stage;
+use crate::daemon::implementing_agent::is_errored;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry};
 use crate::daemon::world::WorldView;
@@ -74,6 +75,8 @@ pub enum Condition {
         role: Role,
         skipped: Vec<SkippedEntry>,
     },
+    /// Agents are at their shared memory limit, so none starts.
+    AtMemoryLimit,
     Ci,
     ReviewTriage,
     Lints,
@@ -146,6 +149,21 @@ impl Condition {
         Self::AgentErrored { terminal: terminal.address.clone(), with: aeon_or_operator(world) }
     }
 
+    /// Returns how `carriers`, the live agents that carry the fingerprint of work for a new agent, hold that work, or
+    /// `None` when there are none. One that stopped on an error comes first, since someone has to close it.
+    #[must_use]
+    pub(crate) fn fingerprint_carried<'a>(
+        world: &WorldView<'_>,
+        carriers: impl IntoIterator<Item = &'a TerminalInfo>,
+    ) -> Option<Self> {
+        let carrier = carriers.into_iter().min_by_key(|terminal| !is_errored(terminal))?;
+        Some(if is_errored(carrier) {
+            Self::agent_errored(world, carrier)
+        } else {
+            Self::FingerprintLive { terminal: carrier.address.clone() }
+        })
+    }
+
     /// Returns the wait of a claimed issue that no agent runs.
     #[must_use]
     pub(crate) fn no_agent(world: &WorldView<'_>) -> Self {
@@ -185,6 +203,7 @@ impl Condition {
             | Self::DefaultBranchRed
             | Self::ProjectFull { .. }
             | Self::NoFreeSlot { .. }
+            | Self::AtMemoryLimit
             | Self::Ci
             | Self::ReviewTriage
             | Self::Lints
@@ -223,6 +242,7 @@ impl Condition {
             | Self::OpenBlockers(_)
             | Self::DefaultBranchRed
             | Self::ProjectFull { .. }
+            | Self::AtMemoryLimit
             | Self::Ci
             | Self::ReviewTriage
             | Self::Lints
@@ -268,6 +288,7 @@ impl Condition {
             Self::DefaultBranchRed => "default_branch_red",
             Self::ProjectFull { .. } => "project_full",
             Self::NoFreeSlot { .. } => "no_free_slot",
+            Self::AtMemoryLimit => "at_memory_limit",
             Self::Ci => "ci",
             Self::ReviewTriage => "review_triage",
             Self::Lints => "lints",
@@ -325,6 +346,7 @@ impl Condition {
             | Self::DefaultBranchRed
             | Self::ProjectFull { .. }
             | Self::NoFreeSlot { .. }
+            | Self::AtMemoryLimit
             | Self::CiRepairDelay { .. }
             | Self::AgentErrored { .. }
             | Self::NoFingerprint
@@ -369,6 +391,7 @@ impl fmt::Display for Condition {
             Self::DefaultBranchRed => f.write_str("default branch CI is red"),
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
             Self::NoFreeSlot { role, skipped } => no_free_slot(f, role, skipped),
+            Self::AtMemoryLimit => HoldReason::AtMemoryLimit.fmt(f),
             Self::Ci => f.write_str("CI"),
             Self::ReviewTriage => f.write_str("review triage"),
             Self::Lints => f.write_str("Lints"),

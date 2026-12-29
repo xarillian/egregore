@@ -23,6 +23,8 @@ The first rule that matches an issue gives its step.
 
 An issue that matches no rule has no state. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows the one that carries the issue's own fingerprint, then one whose branch has a managed worktree, then one that an agent may repair, and then the lowest number.
 
+An issue can have an open pull request and a submitted spec that no implementing agent has taken over, for example when a person opens a pull request for an issue whose spec waits for a ruling. The issue is then at `pull request` and has the conditions of both. The spec hand-over goes on beside the pull request, and `egregore spec pending` still lists a spec that waits for a ruling. An agent at work on the pull request can hold the hand-over, and the issue keeps the condition of the ruling beside what that agent does.
+
 A factory pull request carries a stored fingerprint, its branch has a managed worktree, or it needs a CI or conflict repair that an agent may take (see [[CI repair#Which pull requests are repaired]]). A pull request that a person opened and that needs no repair changes nothing, so its unclaimed issue stays queued. While one is open, dispatch launches no agent for its issue. Dispatch also launches nothing in a project whose open pull requests it cannot read, since one of them may already carry an issue. While it cannot read the worktrees, it counts every open pull request as a factory one.
 
 A paused or stopped daemon stands by and acts on nothing, so each `WorkState` holds a second list of conditions for it, and `conditions_while` returns the list for the daemon's polling state. See [[#While the daemon stands by]].
@@ -53,7 +55,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `merge_blocked` | Operator | The forge blocks the merge |
 | `ci_inconclusive` | Operator | CI ended with a result that is neither a pass nor a failure |
 | `polling_paused` | Operator | The daemon is paused or stopped, and egregore would act on the issue if it polled |
-| `agent_errored` | Aeon or operator | Its agent stopped on an error |
+| `agent_errored` | Aeon or operator | Its agent stopped on an error, or an errored agent carries the fingerprint that a launch or a spec hand-over needs |
 | `no_agent` | Aeon or operator | No agent runs it, and it has a claim with no pull request, or an unresolved thread no hand-over takes to an agent |
 | `spec_with_aeon` | Aeon | The live aeon must rule on its spec |
 | `no_live_aeon` | Aeon | Its spec waits for an aeon to start |
@@ -62,12 +64,13 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `fixing_ci` | Agent | An agent repairs its CI or a failed lint, or a repair is due |
 | `answering_review` | Agent | It has an unresolved thread, a new comment, or a busy agent on a held pull request |
 | `resolving_conflict` | Agent | An agent resolves its pull request's conflict with the default branch, or that repair is due |
-| `fingerprint_live` | Agent | A live agent already carries its fingerprint |
+| `fingerprint_live` | Agent | An agent that has not errored already carries its fingerprint |
 | `open_blockers` | egregore | It has an open blocker |
 | `filter_unread` | egregore | Its pull request needs a repair, and the tracker did not say whether the issue passes the [[Pickup filter]] |
 | `default_branch_red` | egregore | The default branch is red, so nothing launches or merges |
 | `project_full` | egregore | The project runs its `max_concurrent` |
 | `no_free_slot` | egregore | No entry in the role's pool has a free slot |
+| `at_memory_limit` | egregore | A new agent is due, and agents are at their [[Usage optimization#At the shared memory limit\|shared memory limit]] |
 | `agent_without_slot` | egregore | Its resting agent has work to hear about and no [[Harness slots\|slot]] |
 | `ci` | egregore | CI is unfinished, or a newer run of the failed workflow started |
 | `review_triage` | egregore | CI passed, and review triage has no final verdict |
@@ -76,7 +79,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `stacked_on` | egregore | Its pull request targets another branch |
 | `merge` | egregore | Nothing holds the merge, or the forge still computes mergeability |
 
-The aeon takes `agent_errored` and `no_agent` while it is live, and the operator takes them otherwise.
+The aeon takes `agent_errored` and `no_agent` while it is live, and the operator takes them otherwise. When an errored agent and a live one carry the fingerprint that a launch or a spec hand-over needs, the issue has `agent_errored` and not `fingerprint_live`.
 
 Two conditions can carry the time at which the wait ends. `ci_repair_delay` gives the time the repair starts. `no_free_slot` and `agent_without_slot` give the end of a cooldown, when a cooldown is all that holds every slot.
 

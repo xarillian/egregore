@@ -43,9 +43,16 @@ When the system stops a process of an agent because memory ran out, the daemon l
 
 `egregore.db` records the count for each scope in `daemon_actions`, so a restart repeats no line. See [[Usage optimization#What an agent hears about its limits]].
 
+When agents reach their [[Usage optimization#At the shared memory limit|shared memory limit]], the daemon logs one warning line, and one line when they are below it again:
+
+```text
+2026-12-29T14:02:11-06:00 Agents reached their shared memory limit of 15.5 GiB. No agent starts until memory is free.
+2026-12-29T14:05:16-06:00 Agents are below their shared memory limit again after 3m.
+```
+
 A pull request that opened or changed while the daemon was down gets its lines on the first pass after it starts, because the daemon compares what it sees with the stored state. Label changes made while it was down get no line.
 
-Some lines are about the daemon itself, and `egregore.db` does not hold them: startup steps and warnings, a machine config or manifest that was reloaded or refused (see [[run#Machine config changes]] and [[run#Manifest changes]]), a role without a context table, an unknown Herdr state, pausing or resuming, and [[Daemon pass#When no agent can start|stopping while no agent can start]] and starting again.
+Some lines are about the daemon itself, and `egregore.db` does not hold them: startup steps and warnings, a machine config or manifest that was reloaded or refused (see [[run#Machine config changes]] and [[run#Manifest changes]]), a role without a context table, an unknown Herdr state, pausing or resuming, and [[Daemon pass#When no agent can start|stopping while no agent can start]] and starting again, and reaching and leaving the shared memory limit.
 
 The [[Daemon interface]] shows when the last pass ended, when the next one starts, and the queue, so no line repeats them.
 

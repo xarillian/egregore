@@ -136,6 +136,7 @@ impl Factory {
             log: &self.log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         }
     }
 
@@ -392,8 +393,9 @@ impl IssueTracker for Tracker {
     fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
         unused_write(&self.writes, "drop_claim")
     }
-    fn mark_not_ready(&self, _: &IssueId, _: SentBackBy, _: &[String], _: TriageOnFail) -> Result<()> {
-        unused_write(&self.writes, "mark_not_ready")
+    fn mark_not_ready(&self, id: &IssueId, _: SentBackBy, reasons: &[String], _: TriageOnFail) -> Result<()> {
+        wrote(&self.writes, &format!("mark_not_ready {id}: {}", reasons.join("\n")));
+        Ok(())
     }
     fn comment_on_issue(&self, _: &IssueId, _: &str) -> Result<()> {
         unused_write(&self.writes, "comment_on_issue")
@@ -1018,6 +1020,8 @@ pub(crate) struct Runtime {
     cooldowns: Mutex<Vec<u64>>,
     /// The cooldowns already running when a pass starts.
     cooling: Mutex<Vec<Cooldown>>,
+    /// What each coming read of the memory limit answers. The last one stays.
+    memory_limit: Mutex<VecDeque<Option<u64>>>,
     down: Mutex<Option<String>>,
 }
 
@@ -1035,6 +1039,11 @@ impl Runtime {
     /// Cools `harness` down until `until`.
     pub(crate) fn cool(&self, harness: &str, until: u64) {
         lock(&self.cooling).push(Cooldown { harness: harness.to_owned(), model: None, until });
+    }
+
+    /// Answers the coming reads of the memory limit with `readings`, and every read after them with the last one.
+    pub(crate) fn read_memory_limit(&self, readings: impl IntoIterator<Item = Option<u64>>) {
+        *lock(&self.memory_limit) = readings.into_iter().collect();
     }
 
     /// Returns since when the agent named `agent` counts as doing the same thing.
@@ -1082,6 +1091,10 @@ impl SwarmRuntimeState for Runtime {
     }
     fn set_launch_stop(&self, _: Option<u64>) -> Result<()> {
         Ok(())
+    }
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        let mut readings = lock(&self.memory_limit);
+        Ok(if readings.len() > 1 { readings.pop_front() } else { readings.front().copied() }.flatten())
     }
 }
 

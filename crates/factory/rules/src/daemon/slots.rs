@@ -23,6 +23,8 @@ pub struct Slots {
     pub(crate) harnesses: Vec<ActiveHarnessState>,
     entries: Vec<EntryUse>,
     pub(crate) repo_counts: BTreeMap<RepoId, usize>,
+    /// Whether agents are at their shared memory limit, so that no slot is given whatever is free.
+    at_memory_limit: bool,
 }
 
 /// Slots of one harness or role pool entry in use, by what uses them.
@@ -118,7 +120,12 @@ impl Slots {
                 entry,
             })
             .collect();
-        Self { harnesses, entries, repo_counts: world.active_runs_by_repo() }
+        Self {
+            harnesses,
+            entries,
+            repo_counts: world.active_runs_by_repo(),
+            at_memory_limit: world.agents_at_memory_limit(),
+        }
     }
 
     /// Delivers `purpose` to the agent in `terminal`: at once to an agent that already holds its slot, once granted
@@ -152,8 +159,7 @@ impl Slots {
         Ok(())
     }
 
-    /// Returns why a message to the resting agent in `terminal` waits, taking nothing: the project already runs its
-    /// `max_concurrent`, the harness is full or cooling down, or the agent's entry is full or its model is cooling down.
+    /// Returns why a message to the resting agent in `terminal` waits, taking nothing.
     fn message_hold(&self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<HoldReason> {
         self.message_slot(world, terminal).err()
     }
@@ -162,6 +168,9 @@ impl Slots {
         let Some(pool) = terminal.labels.get(HARNESS_LABEL).and_then(|h| world.config.harness(h)) else {
             return Ok(None);
         };
+        if self.at_memory_limit {
+            return Err(HoldReason::AtMemoryLimit);
+        }
         let repo = terminal.labels.get(REPO_LABEL).and_then(|slug| RepoId::parse(slug).ok());
         if let Some(limit) = repo.as_ref().and_then(|repo| full_project_limit(world.config, &self.repo_counts, repo)) {
             return Err(HoldReason::ProjectFull { limit });
@@ -226,7 +235,8 @@ impl Slots {
     ///
     /// # Errors
     ///
-    /// Returns why the work waits: the project already runs its `max_concurrent`, or every entry was skipped.
+    /// Returns why the work waits: agents are at their shared memory limit, the project already runs its
+    /// `max_concurrent`, or every entry was skipped.
     pub(crate) fn take(&mut self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<PoolEntry, Condition> {
         let index = self.launch_entry(world, role, repo)?;
         let entry = self.entries[index].entry.clone();
@@ -240,6 +250,7 @@ impl Slots {
     }
 
     fn launch_entry(&self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<usize, Condition> {
+        self.check_memory_limit()?;
         if let Some(limit) = full_project_limit(world.config, &self.repo_counts, repo) {
             return Err(Condition::ProjectFull { limit });
         }
@@ -250,9 +261,15 @@ impl Slots {
     ///
     /// # Errors
     ///
-    /// Returns [`Condition::NoFreeSlot`] naming every entry, in pool order, and why it was skipped.
+    /// Returns [`Condition::AtMemoryLimit`] while agents are at their shared memory limit, and otherwise
+    /// [`Condition::NoFreeSlot`] naming every entry, in pool order, and why it was skipped.
     pub(crate) fn pick(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<PoolEntry, Condition> {
+        self.check_memory_limit()?;
         self.pick_index(config, role, hour).map(|index| self.entries[index].entry.clone())
+    }
+
+    const fn check_memory_limit(&self) -> Result<(), Condition> {
+        if self.at_memory_limit { Err(Condition::AtMemoryLimit) } else { Ok(()) }
     }
 
     /// Sets aside a slot on `entry`, its harness, and a run in `repo` for an issue the dispatch forecast plans to launch.
@@ -402,15 +419,17 @@ pub enum HoldReason {
     ProjectFull {
         limit: usize,
     },
+    AtMemoryLimit,
 }
 
 impl HoldReason {
-    /// Returns when the hold ends (Unix epoch seconds): a cooldown's end, or `None` for a full pool or project.
+    /// Returns when the hold ends (Unix epoch seconds): a cooldown's end, or `None` for a full pool or project
+    /// and for the memory limit.
     #[must_use]
     pub const fn until(&self) -> Option<u64> {
         match self {
             Self::HarnessCooling { until, .. } | Self::ModelCooling { until, .. } => Some(*until),
-            Self::HarnessFull { .. } | Self::RoleFull { .. } | Self::ProjectFull { .. } => None,
+            Self::HarnessFull { .. } | Self::RoleFull { .. } | Self::ProjectFull { .. } | Self::AtMemoryLimit => None,
         }
     }
 }
@@ -425,6 +444,7 @@ impl fmt::Display for HoldReason {
                 write!(f, "{harness}/{model} is cooling down after a rate limit")
             }
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
+            Self::AtMemoryLimit => f.write_str("agents are at their shared memory limit"),
         }
     }
 }
@@ -444,7 +464,8 @@ impl fmt::Display for SkippedEntry {
             reason @ (HoldReason::HarnessFull { .. }
             | HoldReason::HarnessCooling { .. }
             | HoldReason::ModelCooling { .. }
-            | HoldReason::ProjectFull { .. }) => write!(f, "{} ({reason})", self.entry),
+            | HoldReason::ProjectFull { .. }
+            | HoldReason::AtMemoryLimit) => write!(f, "{} ({reason})", self.entry),
         }
     }
 }
@@ -533,13 +554,15 @@ mod tests {
     use super::{HarnessSlots, HoldReason, RoleSlots, SkippedEntry, SlotUse, Slots, harness_slots, role_slots};
     use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE};
     use crate::config::TrackerKind;
+    use crate::daemon::effect::{Effect, MessagePurpose};
     use crate::daemon::reconciler::forecast_dispatch;
     use crate::daemon::roles::Role;
-    use crate::daemon::work_state::Condition;
+    use crate::daemon::stall::LabelledAgent;
+    use crate::daemon::work_state::{Condition, WaitsOn};
     use crate::daemon::world::testing::empty_project;
     use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
-        WorldDiff, WorldSnapshot, WorldView,
+        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
+        STAGE_LABEL, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, WaitingIssue};
     use crate::labels::Priority;
@@ -698,6 +721,71 @@ mod tests {
         let held = slots.grant(&world.view(), world.terminal("t2"));
 
         assert_eq!(held, Err(HoldReason::ProjectFull { limit: 1 }));
+    }
+
+    #[test]
+    fn at_the_memory_limit_a_resting_agents_message_waits_whatever_else_holds_it() {
+        // Setup
+        let at_limit = |mut world: World| {
+            world.ledger.memory_limit_since = Some(900);
+            world
+        };
+        let resting = || vec![agent("t1", "implement", "working"), agent("t2", "implement", "idle")];
+        let free = at_limit(World::new(config(3), Vec::new(), resting()));
+        let mut cooling = at_limit(World::new(config(3), Vec::new(), resting()));
+        cooling.ledger.cooling_harnesses.insert("claude".to_owned(), 5_000);
+        let mut one_run = config(3);
+        one_run.projects = DaemonConfig::parse("[projects.\"acme/green\"]\npath = \"/repo\"\nmax_concurrent = 1\n")
+            .expect("projects")
+            .projects;
+        let full_project = at_limit(World::new(one_run, Vec::new(), resting()));
+
+        // Execute
+        let held = [free, cooling, full_project].map(|world| {
+            let launch = Slots::from_world(&world.view()).take(&world.view(), Role::Implementation, &green());
+            (world.grant("t2"), launch.map(drop))
+        });
+
+        // Assert
+        let expected = (Err(HoldReason::AtMemoryLimit), Err(Condition::AtMemoryLimit));
+        assert_eq!(held, [expected.clone(), expected.clone(), expected]);
+    }
+
+    #[test]
+    fn at_the_memory_limit_messages_that_take_no_slot_still_go_out() {
+        // Setup
+        let mut working = agent("t1", "implement", "working");
+        working.labels.insert(ISSUE_LABEL.to_owned(), "#5".to_owned());
+        let purpose = MessagePurpose::Continue(Box::new(LabelledAgent::read(&working).expect("labels")));
+        let mut world = World::new(config(1), Vec::new(), vec![on_harness("t-shell", None, "idle"), working]);
+        world.ledger.memory_limit_since = Some(900);
+        let mut slots = Slots::from_world(&world.view());
+
+        // Execute
+        let outside = slots.grant(&world.view(), world.terminal("t-shell"));
+        let delivered = slots.deliver(&world.view(), world.terminal("t1"), purpose);
+
+        // Assert
+        assert_eq!(outside, Ok(()));
+        assert!(matches!(delivered.effect, Effect::MessageAgent { .. }), "{delivered:?}");
+    }
+
+    #[test]
+    fn a_ready_issue_waits_for_memory_with_free_slots_once_the_pass_has_seen_the_limit() {
+        // Setup
+        let mut world = World::new(pools(CLAUDE_POOLS), Vec::new(), Vec::new()).with_ready_issue(8);
+        world.overlay.hold_at_memory_limit(Some(900));
+        world.overlay.hold_at_memory_limit(None);
+
+        // Execute
+        let forecast = world.forecast();
+
+        // Assert
+        let waits = only_wait(&forecast);
+        assert_eq!(waits, &Condition::AtMemoryLimit);
+        assert_eq!((waits.name(), waits.until(), waits.is_recorded()), ("at_memory_limit", None, true));
+        assert_eq!(waits.waits_on(), WaitsOn::Egregore);
+        assert_eq!(waits.to_string(), "agents are at their shared memory limit");
     }
 
     #[test]

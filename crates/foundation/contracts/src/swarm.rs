@@ -838,6 +838,14 @@ pub trait SwarmRuntimeState: Sync {
     ///
     /// Returns an error if the backing store or RPC fails.
     fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()>;
+
+    /// Returns since when agents are at their shared memory limit (Unix epoch seconds), or `None` while they are below
+    /// it. No agent starts at the limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn memory_limit_since(&self) -> Result<Option<u64>>;
 }
 
 #[cfg(test)]

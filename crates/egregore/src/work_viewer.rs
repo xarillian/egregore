@@ -228,6 +228,7 @@ mod tests {
             label_actors: Vec::new(),
         };
         ProjectWorld {
+            comment_signature: String::new(),
             repo: repo.clone(),
             spec_enabled: false,
             ci: Default::default(),

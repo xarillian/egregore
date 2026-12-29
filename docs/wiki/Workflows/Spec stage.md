@@ -21,7 +21,7 @@ The spec agent reads the project's design documents before it designs the change
 - What the spec adds beyond the acceptance criteria, and why the issue's purpose or the project's design needs each addition.
 - Any risks.
 
-Both the spec prompt and the implementing agent's kickoff prompt state that the file tree is a starting point, and that the implementing agent reads beyond it when the work needs it. The issue is done when it meets its acceptance criteria and has the additions that the approved spec names. The implementing agent builds each addition, or lists it under `## Divergences` in the pull request with the reason that it left it out. An issue counts as [[Already-solved issues|already solved]] only when the default branch has the additions too.
+Both the spec prompt and the implementing agent's kickoff prompt state that the file tree is a starting point, and that the implementing agent reads beyond it when the work needs it. The issue is done when it meets its acceptance criteria and has the additions that the approved spec names. The implementing agent builds each addition, or lists it in the pull request description with the reason that it left it out. An issue counts as [[Already-solved issues|already solved]] only when the default branch has the additions too.
 
 ## Reviewing and revising specs
 

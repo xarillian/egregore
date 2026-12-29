@@ -301,8 +301,7 @@ fn checkout_without_lints_exits_zero_saying_so() {
 
 const CI_JUDGES: &str = "The lints run in the `Lints` job, so the pull request need not wait";
 
-const VALID_PR: &str =
-    "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert the merge commit.\n";
+const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert the merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
 
 #[test]
 fn jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built() {

@@ -118,7 +118,7 @@ fn with_no_live_agent_the_repair_launches_in_the_worktree_carrying_its_fingerpri
     assert!(launches[0].contains("--name (PR #30) Fix #30 "), "repair heading: {}", launches[0]);
     assert!(launches[0].contains("--autocompact 230000 "), "the repair role's limit: {}", launches[0]);
     assert!(launches[0].contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{}", launches[0]);
-    assert!(launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", launches[0]);
+    assert!(launches[0].contains(".\n\n<!-- egregore:agent issue-30 -->"), "{}", launches[0]);
     assert!(!factory.main_checkout.join(".agents/worktrees/pr-30").exists());
     Ok(())
 }

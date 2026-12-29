@@ -257,43 +257,52 @@ impl GitLabAdapter {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/pipelines?sha={sha}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let has_newer_run = pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
-        let Some(latest) =
-            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
-        else {
+        let mut newest_first = pipelines.into_iter();
+        let mut has_newer_run = false;
+        // Pass over an active pipeline older than the ended one: a pending `Lints` status keeps its pipeline active after
+        // the maintainer's approval starts a new one.
+        let latest = newest_first.find(|pipeline| {
+            has_newer_run |= pipeline.is_active();
+            pipeline.has_ended()
+        });
+        let Some(latest) = latest else {
             return Ok(HeadCi::Unfinished);
         };
-        if self.pipeline_outcome(sha, &latest)? == Some(RunOutcome::Passed) {
-            return Ok(HeadCi::Passed);
+        let jobs = if latest.outcome().is_some() { self.pipeline_jobs(sha, latest.id)? } else { Vec::new() };
+        if latest.outcome_without_hold(&jobs) != Some(RunOutcome::Passed) {
+            let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
+            return Ok(HeadCi::Failed(CiFailure {
+                workflow_name: "CI".to_owned(),
+                run_url: latest.web_url,
+                run_id: None,
+                failed_at_epoch_secs,
+                has_newer_run,
+            }));
         }
-        let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
-        Ok(HeadCi::Failed(CiFailure {
-            workflow_name: "CI".to_owned(),
-            run_url: latest.web_url,
-            run_id: None,
-            failed_at_epoch_secs,
-            has_newer_run,
-        }))
+        if has_newer_run {
+            return Ok(HeadCi::Unfinished);
+        }
+        // GitLab passes a pipeline whose cancelled job has `allow_failure`.
+        if jobs.iter().any(|job| job.status == "canceled") {
+            return Ok(HeadCi::Other("cancelled".to_owned()));
+        }
+        Ok(HeadCi::Passed)
     }
 
     /// Returns whether `pipeline` on commit `sha` passed or failed, and `None` when it ended another way or still runs.
     /// A pipeline that only a `Review triage` hold failed counts as passed.
     fn pipeline_outcome(&self, sha: &str, pipeline: &GitLabPipeline) -> Result<Option<RunOutcome>> {
-        match pipeline.status.as_str() {
-            "success" => Ok(Some(RunOutcome::Passed)),
-            "failed" if self.failed_only_on_review_triage(sha, pipeline.id)? => Ok(Some(RunOutcome::Passed)),
-            "failed" => Ok(Some(RunOutcome::Failed)),
-            _ => Ok(None),
-        }
+        let failed = pipeline.outcome() == Some(RunOutcome::Failed);
+        let jobs = if failed { self.pipeline_jobs(sha, pipeline.id)? } else { Vec::new() };
+        Ok(pipeline.outcome_without_hold(&jobs))
     }
 
-    /// Returns whether a `Review triage` status is all that failed pipeline `id` on commit `sha`. GitLab lists the
-    /// statuses posted on a pipeline among its jobs, and fails the pipeline on either.
-    fn failed_only_on_review_triage(&self, sha: &str, id: u64) -> Result<bool> {
-        let path = format!("/projects/{}/repository/commits/{sha}/statuses?pipeline_id={id}", self.encoded_project());
-        let jobs: Vec<GitLabCommitStatus> = self.rest_pages(&path)?;
-        let mut failed = jobs.iter().filter(|job| job.fails_its_pipeline()).peekable();
-        Ok(failed.peek().is_some() && failed.all(|job| job.name == REVIEW_TRIAGE))
+    /// Lists the newest attempt of each job of pipeline `id` on commit `sha`, and the statuses posted on the pipeline.
+    fn pipeline_jobs(&self, sha: &str, id: u64) -> Result<Vec<GitLabCommitStatus>> {
+        self.rest_pages(&format!(
+            "/projects/{}/repository/commits/{sha}/statuses?pipeline_id={id}",
+            self.encoded_project()
+        ))
     }
 
     fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
