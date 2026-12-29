@@ -737,6 +737,7 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
         ConfigText { file: ConfigFile::Manifest, name: "green.toml", text: "" },
         ConfigText { file: ConfigFile::Manifest, name: "red.toml", text: overrides },
         ConfigText { file: ConfigFile::Manifest, name: "blue.toml", text: "[review.passes]\npi = [\"Think.\"]\n" },
+        ConfigText { file: ConfigFile::Manifest, name: "grey.toml", text: "[review.passes]\nclaude = []\n" },
     ];
 
     // Execute
@@ -747,6 +748,7 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
     let green = ProjectConfig::parse(&migrations[1].text).expect("green manifest");
     let red = ProjectConfig::parse(&migrations[2].text).expect("red manifest");
     let blue = ProjectConfig::parse(&migrations[3].text).expect("blue manifest");
+    let grey = ProjectConfig::parse(&migrations[4].text).expect("grey manifest");
     let simplify_in_claude = ReviewPasses { claude: vec!["/simplify".to_owned()], ..ReviewPasses::default() };
     assert!(machine.aeon.is_some(), "the emptied [aeon] still turns the aeon on");
     assert_eq!(green.ci.repair_delay_minutes, 20);
@@ -757,8 +759,9 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
         "{}",
         migrations[1].text
     );
-    assert_eq!(blue.review.passes.claude, ReviewPasses::default().claude, "its own table wins whole");
+    assert_eq!(blue.review.passes.claude, ["/simplify"], "a harness the table leaves out gets the moved list");
     assert_eq!(blue.review.passes.pi, ["Think."]);
+    assert_eq!(grey.review.passes, ReviewPasses { claude: Vec::new(), ..ReviewPasses::default() });
     assert_eq!(red.ci.repair_delay_minutes, 5, "a manifest's own value wins");
     assert_eq!(red.review.passes, simplify_in_claude);
     assert!(!migrations[1].text.contains("max_repair_attempts"), "a default needs no manifest entry");
@@ -783,10 +786,18 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
     );
     assert!(
         migrations[3].changes.contains(
-            &"Kept [review] passes, which already overrides demiurge.review_passes from config.toml.".to_owned()
+            &"Added [\"/simplify\"] to [review.passes] for claude, from demiurge.review_passes in config.toml."
+                .to_owned()
         ),
         "{:?}",
         migrations[3].changes
+    );
+    assert!(
+        migrations[4].changes.contains(
+            &"Kept [review] passes, which already overrides demiurge.review_passes from config.toml.".to_owned()
+        ),
+        "{:?}",
+        migrations[4].changes
     );
 }
 
