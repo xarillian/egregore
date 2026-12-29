@@ -9,6 +9,7 @@ use egregore_divining_domain::{
 };
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
+use crate::reads::mark_read_as_of;
 use crate::specs::{Revision, revise_attachment};
 use crate::threads::{attachment_thread_id, insert_reaction, insert_reply, record_verdict, thread_exists};
 use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
@@ -105,7 +106,11 @@ impl DiviningStore {
             tx.commit().db()?;
             return Ok(Application::Gone);
         }
-        match write_action(&tx, &held.action, now_ms) {
+        // The operator read the thread when they answered it, so what came since stays unread. The board keeps its
+        // times in seconds.
+        let answered_at = to_i64(held.undo_until_ms.saturating_sub(held.undo_ms) / 1000, "answered_at")?;
+        let write = || write_action(&tx, &held.action, now_ms);
+        match mark_read_as_of(&tx, held.thread_id.as_str(), answered_at, write) {
             Ok(written) => {
                 delete_row(&tx, id)?;
                 tx.commit().db()?;
@@ -376,8 +381,8 @@ mod tests {
 
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_domain::{
-        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, NewAttachment, NewSpec, NewThread,
-        ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadStatus, Urgency, VerdictKind,
+        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, NewAttachment, NewReply, NewSpec,
+        NewThread, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadStatus, Urgency, VerdictKind,
     };
     use proptest::prelude::*;
     use rusqlite::Connection;
@@ -479,6 +484,27 @@ mod tests {
         assert_eq!(store.held_answers().expect("held"), []);
         assert_eq!((board_of(&store, thread), board_of(&store, &spec.summary.id)), before);
         assert_eq!(store.latest_spec("acme/app", "#7", None).expect("spec").expect("saved").revision, 1);
+    }
+
+    #[test]
+    fn what_an_agent_posts_during_the_undo_time_stays_unread_once_the_answer_is_applied() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        let held = store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
+        let posted_at = PERIOD.now_ms / 1000 + 3;
+        let meanwhile = NewReply {
+            author_id: "servitor-1".to_owned(),
+            author_role: AuthorRole::Servitor,
+            ..NewReply::by_operator(thread.clone(), "Wait.".to_owned(), posted_at)
+        };
+        store.add_reply(&meanwhile).expect("reply");
+
+        // Execute
+        store.apply_held(held, PERIOD.now_ms + PERIOD.undo_ms).expect("apply");
+
+        // Assert
+        assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&(PERIOD.now_ms / 1000)));
     }
 
     #[test]
