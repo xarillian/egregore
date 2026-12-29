@@ -365,6 +365,7 @@ pub(super) struct GitLabCommitId {
 #[derive(Debug, Deserialize)]
 pub(super) struct GitLabUpdatedMr {
     pub(super) iid: u64,
+    pub(super) title: String,
     pub(super) state: String,
     pub(super) source_branch: String,
     #[serde(default)]

@@ -64,6 +64,7 @@ A reply or an answer from the window does not reach the board at once. `FeedView
 | Event | Result |
 |---|---|
 | `FeedViewer.undo` | The row goes. For a reaction, which the board gets at once, the reaction goes too |
+| `FeedViewer.removeReaction` | A reaction of the operator on a thread goes, such as a pin, at any time after it was set |
 | The undo time ends | A waiting answer is written on the board as the operator, and the row goes. The thread counts as read when the operator answered, so what an agent posted since stays unread |
 | The store fails to apply it | It still waits, and the daemon tries again after another undo time |
 | The board refuses the answer then, such as after another client answered | `not_applied` with the reason, and a line in the daemon log |
@@ -95,13 +96,15 @@ Default weights in `crates/divining/domain/src/weights.rs`:
 | `dismiss_penalty` | `120.0` | Subtracted when dismissed |
 | `snooze_penalty` | `60.0` | Subtracted when snoozed |
 
+Each entry also says whether the operator pinned the thread, and when they dismissed it.
+
 The daemon learns new weights from the attention log once a day and applies them. See [[Learning from attention]].
 
 ## Attention log
 
 `attention_log` records two groups of events:
 
-- High-frequency (buffered in `crates/interface/` and flushed every 3 seconds, at 64 events, or on panel switch and exit): `feed_impression`, `scroll_skip`, and `dwell_sample`.
+- High-frequency (buffered in `crates/interface/` and flushed every 3 seconds, at 64 events, or on panel switch and exit): `feed_impression`, `scroll_skip`, and `dwell_sample`. The window's [[Desktop window#Inbox page|Inbox page]] sends the first two every 3 seconds and on close.
 - Immediate (sent right away): `thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, and `thread_snoozed`.
 
 `DiviningStore::prune_high_frequency_attention` deletes `high_frequency = 1` rows older than 30 days. The daemon runs it once a day.

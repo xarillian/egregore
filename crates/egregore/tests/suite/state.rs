@@ -67,7 +67,13 @@ impl Factory {
         ledger.record_run_start(&agent(&repo, 202, AgentStage::Implement, "bcdfghjk"), NINE + 2 * HOUR)?;
 
         ledger.observe_pull_requests(&repo, &[pull_request(206)], &[], NINE)?;
-        let merged = ClosedObservation { number: 206, ending: PullRequestEnding::Merged };
+        let merged = ClosedObservation {
+            number: 206,
+            ending: PullRequestEnding::Merged,
+            title: "Load the manifest".to_owned(),
+            url: "https://github.com/acme/app/pull/206".to_owned(),
+            ended_at: NINE + HOUR,
+        };
         ledger.observe_pull_requests(&repo, &[], &[merged], NINE + HOUR)?;
 
         let waits = [WaitObservation {

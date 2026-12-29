@@ -224,6 +224,9 @@ fn observed_pull_requests(
     let closed = project.closed_prs.as_ref().into_iter().flatten().map(|pr| ClosedObservation {
         number: pr.number,
         ending: if pr.merged { PullRequestEnding::Merged } else { PullRequestEnding::Closed },
+        title: pr.title.clone(),
+        url: pr.url.clone(),
+        ended_at: pr.closed_at_epoch_secs,
     });
     (open.collect(), closed.collect())
 }

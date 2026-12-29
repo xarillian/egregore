@@ -418,6 +418,47 @@ impl DiviningStore {
         insert_reaction(&self.conn, target, actor_id, kind, created_at).map(drop)
     }
 
+    /// Takes every `kind` reaction off the thread, whoever added it, because the ranking reads a reaction of any actor.
+    /// Also forgets what [`Self::undo_held`] could take back of them. Succeeds when the thread has no such reaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn remove_reaction(&self, thread_id: &ThreadId, kind: ReactionKind) -> Result<()> {
+        let tx = write_transaction(&self.conn)?;
+        let removed = params![thread_id.as_str(), kind.as_str()];
+        tx.execute(
+            "DELETE FROM held_answers WHERE reaction_id IN
+             (SELECT id FROM reactions WHERE target_kind = 'thread' AND thread_id = ?1 AND kind = ?2)",
+            removed,
+        )
+        .db()?;
+        tx.execute("DELETE FROM reactions WHERE target_kind = 'thread' AND thread_id = ?1 AND kind = ?2", removed)
+            .db()?;
+        tx.commit().db()
+    }
+
+    /// Returns when each dismissed thread was last dismissed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn dismissal_times(&self) -> Result<BTreeMap<ThreadId, u64>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT thread_id, MAX(created_at) FROM reactions
+                 WHERE target_kind = 'thread' AND kind = ?1 GROUP BY thread_id",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map([ReactionKind::Dismiss.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        rows.into_iter().map(|(thread, at)| Ok((ThreadId::parse(&thread)?, to_u64(at, "created_at")?))).collect()
+    }
+
     /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`.
     ///
     /// # Errors

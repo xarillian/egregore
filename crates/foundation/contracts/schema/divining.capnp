@@ -132,6 +132,8 @@ struct RankedThread {
   score @1 :Float64;
   reasons @2 :List(Text);
   readAt @3 :UInt64; # 0 when the operator never read the thread
+  pinned @4 :Bool;
+  dismissedAt @5 :UInt64; # 0 when no dismissal stands
 }
 
 struct EngagementEvent {
@@ -292,6 +294,7 @@ interface FeedViewer {
   undo @9 (id :UInt64) -> ();
   sendAgain @10 (id :UInt64) -> ();
   waitingAnswers @11 () -> (answers :List(HeldAnswer));
+  removeReaction @12 (threadId :Common.ThreadId, kind :ReactionKind) -> ();
 }
 
 interface DiviningService {

@@ -372,6 +372,8 @@ impl CodeForge for GitHubAdapter {
                 let closed_at = pr.closed_at.as_deref().and_then(crate::http::parse_rfc3339_epoch_secs)?;
                 (closed_at >= since).then(|| ClosedPullRequest {
                     number: pr.number,
+                    title: pr.title,
+                    url: self.pull_request_url(pr.number),
                     head_ref: pr.head.ref_name,
                     base_ref: pr.base.ref_name,
                     labels: pr.labels.into_iter().map(|l| l.name).collect(),

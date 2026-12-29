@@ -302,6 +302,8 @@ impl Project {
         let open = std::mem::take(&mut *lock(&self.forge.open));
         let closed = open.into_iter().map(|pr| ClosedPullRequest {
             number: pr.number,
+            title: format!("Pull request {}", pr.number),
+            url: self.forge.pull_request_url(pr.number),
             head_ref: pr.head_ref,
             base_ref: pr.base_ref,
             labels: pr.labels,
