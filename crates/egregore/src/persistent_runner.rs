@@ -1605,10 +1605,11 @@ sandbox = "read_only"
         let config = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
         let store = SwarmStore::open_in_memory().expect("store");
         let specs = sync_archon_registry(&store, &config, 100, &jiff::tz::TimeZone::UTC).expect("sync");
-        let wake = ManualWakeRequest { reason: "manual".to_owned() };
+        let wake = ManualWakeRequest { reason: "manual".to_owned(), source: egregore_swarm_core::WakeSource::Exempt };
         let open = (SlotAvailability::Open, CooldownState::Ready);
-        let prepared =
-            WakeRouter::new("UTC").prepare_agent(&store, &specs[0], open, None, Some(&wake), 100).expect("prepare");
+        let prepared = WakeRouter::new(jiff::tz::TimeZone::UTC)
+            .prepare_agent(&store, &specs[0], open, None, Some(&wake), 100)
+            .expect("prepare");
         let PrepareOutcome::Ready(prepared) = prepared else {
             panic!("expected a prepared wake");
         };
