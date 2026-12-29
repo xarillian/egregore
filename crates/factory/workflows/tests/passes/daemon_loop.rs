@@ -1,12 +1,16 @@
-//! The daemon's loop around its passes: faults, rests, and pauses.
+//! The daemon's loop around its passes: faults, rests, pauses, and stops.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
-use egregore_factory_rules::ports::Stage;
+use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
+use egregore_factory_rules::error::Result;
+use egregore_factory_rules::ports::{Checkout, HarnessLauncher as _, LedgerStore as _, Stage};
 use egregore_factory_workflows::daemon::{ControllerOptions, FactoryController, FixedRoster, PassContext, run_once};
 use egregore_factory_workflows::digest::DigestDelivery;
+use egregore_factory_workflows::stop::resume_agent;
 
 use crate::world::{Factory, Inhibitor, TestResult, question, red};
 
@@ -41,6 +45,13 @@ fn driven_by(
     };
     drive(&mut FactoryController::new(&mut projects, &deps, &context, options));
     Ok(String::from_utf8(stderr)?)
+}
+
+/// Runs `drive` as [`driven`] does, and returns the first error it meets.
+fn stepped(factory: &Factory, drive: impl FnOnce(&mut dyn Controller) -> Result<()>) -> TestResult {
+    let mut outcome = Ok(());
+    driven(factory, |controller| outcome = drive(controller))?;
+    Ok(outcome?)
 }
 
 #[test]
@@ -233,33 +244,41 @@ fn a_single_pass_keeps_what_it_did_and_says_when_it_is_over() -> TestResult {
 }
 
 #[test]
-fn a_paused_factory_with_work_ready_writes_to_no_forge_tracker_or_agent() -> TestResult {
-    // Setup
-    let factory = Factory::new("[aeon]\n", "")?;
-    factory.app.file(42, "Load the manifest");
-    factory.app.open_pull_request(7, 41);
-    factory.app.forge.finish_ci(&red());
-    factory.specs.set_open_requests(vec![question("implement-41", 1_000)])?;
-    let mut inhibitor = Inhibitor::default();
-    let mut while_paused = None;
+fn a_paused_or_stopped_factory_with_work_ready_writes_to_no_forge_tracker_or_agent() -> TestResult {
+    for standby in [DaemonPollingState::Paused, DaemonPollingState::Stopped] {
+        // Setup
+        let factory = Factory::new("[aeon]\n", "[review]\nauto_merge = \"squash\"\n")?;
+        factory.app.file(42, "Load the manifest");
+        factory.app.open_pull_request(7, 41);
+        factory.app.forge.finish_ci(&red());
+        factory.app.open_pull_request(8, 40);
+        factory.app.forge.approve(8);
+        factory.specs.set_open_requests(vec![question("implement-41", 1_000)])?;
+        factory.ledger.set_daemon_polling_state(standby, 1_000)?;
+        let mut inhibitor = Inhibitor::default();
+        let mut on_standby = None;
 
-    // Execute
-    driven(&factory, |controller| {
-        controller.polling_changed(DaemonPollingState::Paused, &mut inhibitor);
-        controller.observe_when_due();
-        controller.observe_when_due();
-        let asked = (factory.writes(), factory.worktrees.take_journal(), factory.herdr.namings());
-        while_paused = Some((asked, factory.log.with(" fault ")));
-        controller.polling_changed(DaemonPollingState::Polling, &mut inhibitor);
-        controller.tick(&mut inhibitor);
-    })?;
+        // Execute
+        stepped(&factory, |controller| {
+            controller.polling_changed(standby, &mut inhibitor);
+            controller.stand_by();
+            controller.stand_by();
+            let asked = (factory.writes(), factory.worktrees.take_journal(), factory.herdr.namings());
+            on_standby = Some((asked, factory.log.with(" fault ")));
+            set_polling(&factory, controller, DaemonPollingState::Polling)?;
+            controller.tick(&mut inhibitor);
+            Ok(())
+        })?;
 
-    // Assert
-    assert_eq!(while_paused, Some(((Vec::new(), Vec::new(), 0), Vec::new())));
-    let (writes, journal) = (factory.writes(), factory.worktrees.take_journal());
-    assert!(writes.iter().any(|call| call == "claim_issue"), "the issue was ready: {writes:?}");
-    assert!(journal.iter().any(|entry| entry == "launch implement"), "{journal:?}");
-    assert!(journal.iter().any(|entry| entry == "send t-aeon"), "the aeon had news: {journal:?}");
+        // Assert
+        assert_eq!(on_standby, Some(((Vec::new(), Vec::new(), 0), Vec::new())), "{standby:?}");
+        let (writes, journal) = (factory.writes(), factory.worktrees.take_journal());
+        for write in ["claim_issue", "merge_pull_request"] {
+            assert!(writes.iter().any(|call| call == write), "{standby:?}, {write} was ready: {writes:?}");
+        }
+        assert!(journal.iter().any(|entry| entry == "launch implement"), "{standby:?}: {journal:?}");
+        assert!(journal.iter().any(|entry| entry == "send t-aeon"), "{standby:?}, the aeon had news: {journal:?}");
+    }
     Ok(())
 }
 
@@ -275,7 +294,7 @@ fn a_paused_factory_records_the_agents_and_pull_requests_it_sees() -> TestResult
     factory.app.tracker.change(43, |issue| issue.open_blockers = vec!["#41".to_owned()]);
 
     // Execute
-    driven(&factory, |controller| controller.observe_when_due())?;
+    driven(&factory, |controller| controller.stand_by())?;
 
     // Assert
     let changes = factory.changes()?;
@@ -293,10 +312,10 @@ fn a_pull_request_that_merges_while_paused_is_recorded_once() -> TestResult {
 
     // Execute
     driven(&factory, |controller| {
-        controller.observe_when_due();
+        controller.stand_by();
         factory.app.merge_all(1_100);
-        controller.observe_when_due();
-        controller.observe_when_due();
+        controller.stand_by();
+        controller.stand_by();
     })?;
 
     // Assert
@@ -318,10 +337,10 @@ fn a_pull_request_closed_unmerged_while_paused_returns_its_issue_after_a_resume(
 
     // Execute
     driven(&factory, |controller| {
-        controller.observe_when_due();
+        controller.stand_by();
         factory.app.abandon_all(1_100);
-        controller.observe_when_due();
-        controller.observe_when_due();
+        controller.stand_by();
+        controller.stand_by();
         while_paused = Some(factory.writes());
         controller.tick(&mut inhibitor);
     })?;
@@ -343,10 +362,10 @@ fn a_label_changed_while_paused_is_logged_once() -> TestResult {
 
     // Execute
     driven(&factory, |controller| {
-        controller.observe_when_due();
+        controller.stand_by();
         factory.app.tracker.change(42, |issue| issue.labels.push("needs-design".to_owned()));
-        controller.observe_when_due();
-        controller.observe_when_due();
+        controller.stand_by();
+        controller.stand_by();
         controller.tick(&mut inhibitor);
     })?;
 
@@ -363,11 +382,11 @@ fn a_label_changed_while_the_forge_fails_is_logged_once() -> TestResult {
 
     // Execute
     driven(&factory, |controller| {
-        controller.observe_when_due();
+        controller.stand_by();
         factory.app.forge.fail_with(Some("HTTP 502"));
         factory.app.tracker.change(42, |issue| issue.labels.push("needs-design".to_owned()));
-        controller.observe_when_due();
-        controller.observe_when_due();
+        controller.stand_by();
+        controller.stand_by();
     })?;
 
     // Assert
@@ -384,10 +403,10 @@ fn a_forge_that_fails_while_paused_is_one_fault_and_the_next_observation_still_r
     // Execute
     driven(&factory, |controller| {
         factory.app.forge.fail_with(Some("HTTP 502"));
-        controller.observe_when_due();
-        controller.observe_when_due();
+        controller.stand_by();
+        controller.stand_by();
         factory.app.forge.fail_with(None);
-        controller.observe_when_due();
+        controller.stand_by();
     })?;
 
     // Assert
@@ -409,13 +428,13 @@ fn a_paused_factory_observes_again_only_once_a_whole_interval_has_passed() -> Te
         &factory,
         || now.get(),
         |controller| {
-            controller.observe_when_due();
+            controller.stand_by();
             factory.app.open_pull_request(7, 42);
             now.set(1_059);
-            controller.observe_when_due();
+            controller.stand_by();
             early = Some(factory.changes());
             now.set(1_060);
-            controller.observe_when_due();
+            controller.stand_by();
         },
     )?;
 
@@ -436,10 +455,10 @@ fn a_pull_request_observed_while_paused_stays_on_its_branch_when_the_forge_fails
 
     // Execute
     driven(&factory, |controller| {
-        controller.observe_when_due();
+        controller.stand_by();
         factory.app.forge.fail_with(Some("HTTP 502"));
-        controller.observe_when_due();
-        controller.observe_when_due();
+        controller.stand_by();
+        controller.stand_by();
     })?;
 
     // Assert
@@ -454,7 +473,7 @@ fn an_observation_that_cannot_list_terminals_logs_the_failure_once() -> TestResu
     factory.herdr.fail_with("Herdr is down");
 
     // Execute
-    let stderr = driven(&factory, |controller| controller.observe_when_due())?;
+    let stderr = driven(&factory, |controller| controller.stand_by())?;
 
     // Assert
     assert_eq!(factory.log.with("Herdr is down").len(), 1, "{:?}", factory.log.with(""));
@@ -471,10 +490,378 @@ fn an_observation_the_daemon_log_cannot_record_is_reported_on_stderr() -> TestRe
     factory.log.fail_with("the disk is full");
 
     // Execute
-    let stderr = driven(&factory, |controller| controller.observe_when_due())?;
+    let stderr = driven(&factory, |controller| controller.stand_by())?;
 
     // Assert
     assert!(stderr.starts_with("Daemon log write failed: "), "{stderr}");
     assert!(stderr.contains("the disk is full"), "{stderr}");
+    Ok(())
+}
+
+/// Launches an agent for each of `issues` and returns their names, then forgets what the launches did.
+fn implementing(factory: &Factory, issues: &[u64]) -> TestResult<Vec<String>> {
+    let mut agents = Vec::new();
+    for issue in issues {
+        factory.app.file(*issue, "Load the manifest");
+        factory.pass(1_000)?;
+        let launched = factory.herdr.list_terminals()?;
+        let name = launched.iter().filter_map(|t| t.name.clone()).find(|name| !agents.contains(name));
+        agents.push(name.ok_or("no agent launched")?);
+    }
+    factory.worktrees.take_journal();
+    Ok(agents)
+}
+
+/// Sets `state` in the ledger and tells the controller, as `daemon pause`, `stop`, and `run` do.
+fn set_polling(factory: &Factory, controller: &mut dyn Controller, state: DaemonPollingState) -> Result<()> {
+    factory.ledger.set_daemon_polling_state(state, 1_000)?;
+    controller.polling_changed(state, &mut Inhibitor::default());
+    Ok(())
+}
+
+#[test]
+fn stop_asks_a_working_agent_once_and_shows_it_stopping_then_stopped_without_closing_it() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        controller.stand_by();
+        factory.herdr.turn(&agent, "done");
+        controller.stand_by();
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    assert_eq!(factory.worktrees.take_journal(), [format!("send t-{agent}")]);
+    let changes = factory.changes()?;
+    for shown in ["stopping", "stopped"] {
+        let recorded = |change: &String| change.contains(&agent) && change.ends_with(shown);
+        assert!(changes.iter().any(recorded), "{shown}: {changes:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_agent_resting_at_stop_gets_no_message_then_or_after_play() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.herdr.turn(&agent, "done");
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        set_polling(&factory, controller, DaemonPollingState::Polling)?;
+        controller.tick(&mut Inhibitor::default());
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn play_closes_a_stopped_agent_whose_pull_request_merged_instead_of_telling_it_to_continue() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.app.open_pull_request(7, 42);
+    factory.worktrees.hold(Checkout {
+        path: PathBuf::from("/worktrees/issue-42"),
+        branch: "egregore/issue-42".to_owned(),
+        head: "abc1234".to_owned(),
+        fingerprint: None,
+    });
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.turn(&agent, "done");
+        factory.app.merge_all(1_000);
+        set_polling(&factory, controller, DaemonPollingState::Polling)?;
+        controller.tick(&mut Inhibitor::default());
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    assert_eq!(factory.herdr.list_terminals()?, Vec::new());
+    Ok(())
+}
+
+#[test]
+fn a_stop_message_an_agent_refuses_is_sent_again_at_the_next_sweep() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.herdr.refuse_sends_to(Some(&agent));
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.refuse_sends_to(None);
+        controller.stand_by();
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    Ok(())
+}
+
+#[test]
+fn an_agent_that_gets_busy_after_the_first_sweep_is_asked_at_the_next() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.herdr.turn(&agent, "done");
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.turn(&agent, "working");
+        controller.stand_by();
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    Ok(())
+}
+
+#[test]
+fn play_tells_a_stopped_agent_to_continue_in_its_terminal_and_a_later_stop_asks_it_again() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    let mut after_play = None;
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.turn(&agent, "done");
+        set_polling(&factory, controller, DaemonPollingState::Polling)?;
+        controller.tick(&mut Inhibitor::default());
+        after_play = Some((factory.herdr.take_sent(&agent), factory.ledger.stop_requests()));
+        factory.herdr.turn(&agent, "working");
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        Ok(())
+    })?;
+
+    // Assert
+    let (sent, requests) = after_play.ok_or("the loop never ran")?;
+    assert_eq!(sent, [STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE]);
+    assert_eq!(requests?, Vec::new());
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    let journal = factory.worktrees.take_journal();
+    assert!(journal.iter().all(|entry| entry == &format!("send t-{agent}")), "{journal:?}");
+    Ok(())
+}
+
+#[test]
+fn stopped_agents_get_free_slots_before_new_issues_and_the_rest_stay_stopped() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agents = implementing(&factory, &[42, 43])?;
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        agents.iter().for_each(|agent| factory.herdr.turn(agent, "done"));
+        factory.herdr.seed_bystander();
+        factory.app.file(44, "Draw the graph");
+        set_polling(&factory, controller, DaemonPollingState::Polling)?;
+        controller.tick(&mut Inhibitor::default());
+        Ok(())
+    })?;
+
+    // Assert
+    let mut told: Vec<Vec<String>> = agents.iter().map(|agent| factory.herdr.take_sent(agent)).collect();
+    told.sort_by_key(Vec::len);
+    assert_eq!(told, [vec![STOP_REQUEST_MESSAGE], vec![STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE]]);
+    assert_eq!(factory.ledger.stop_requests()?.len(), 1);
+    let journal = factory.worktrees.take_journal();
+    assert!(journal.iter().all(|entry| !entry.starts_with("launch")), "{journal:?}");
+    Ok(())
+}
+
+#[test]
+fn an_agent_resumed_while_stopped_is_left_alone_until_the_next_stop() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    let mut while_stopped = None;
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        resume_agent(&factory.herdr, &factory.ledger, &factory.log, &agent, 1_050)?;
+        controller.stand_by();
+        while_stopped = Some(factory.herdr.take_sent(&agent));
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(while_stopped, Some(vec![STOP_REQUEST_MESSAGE.to_owned(), CONTINUE_MESSAGE.to_owned()]));
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    Ok(())
+}
+
+#[test]
+fn a_stopped_factory_sends_the_aeon_nothing_and_leaves_it_open() -> TestResult {
+    // Setup
+    let factory = Factory::new("[aeon]\n", "")?;
+    factory.specs.set_open_requests(vec![question("implement-41", 1_000)])?;
+
+    // Execute
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        for _ in 0..5 {
+            controller.stand_by();
+        }
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.worktrees.take_journal(), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn an_agent_that_continues_after_a_long_stop_gets_a_whole_stall_window() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    // The pass after a launch is the first to mark what the agent shows.
+    factory.pass(1_100)?;
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        Ok(())
+    })?;
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Polling, 10_000)?;
+
+    // Execute
+    factory.pass(10_000)?;
+    factory.pass(10_300)?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE]);
+    Ok(())
+}
+
+#[test]
+fn a_pass_already_under_way_at_pause_holds_the_aeons_mail() -> TestResult {
+    // Setup
+    let factory = Factory::new("[aeon]\n", "")?;
+    factory.specs.set_open_requests(vec![question("implement-41", 1_000)])?;
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_000)?;
+
+    // Execute
+    factory.pass(1_000)?;
+    let while_paused = factory.worktrees.take_journal();
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_100)?;
+    factory.pass(1_100)?;
+
+    // Assert
+    assert_eq!(while_paused, Vec::<String>::new());
+    assert_eq!(factory.worktrees.take_journal(), ["send t-aeon"]);
+    Ok(())
+}
+
+/// Runs `drive` as [`stepped`] does, on a controller whose clock reads `now`.
+fn stepped_at(factory: &Factory, now: &Cell<u64>, drive: impl FnOnce(&mut dyn Controller) -> Result<()>) -> TestResult {
+    let mut outcome = Ok(());
+    driven_by(factory, || now.get(), |controller| outcome = drive(controller))?;
+    Ok(outcome?)
+}
+
+#[test]
+fn a_stopped_daemon_looks_for_agents_to_ask_only_once_in_each_poll_step() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.herdr.turn(&agent, "done");
+    let now = Cell::new(1_000);
+    let mut sent = Vec::new();
+
+    // Execute
+    stepped_at(&factory, &now, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.turn(&agent, "working");
+        for later in [1_004, 1_005] {
+            now.set(later);
+            controller.stand_by();
+            sent.push(factory.herdr.take_sent(&agent));
+        }
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(sent, [Vec::new(), vec![STOP_REQUEST_MESSAGE.to_owned()]]);
+    Ok(())
+}
+
+#[test]
+fn stop_pressed_again_asks_at_once_without_waiting_for_the_poll_step() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agent = implementing(&factory, &[42])?.remove(0);
+    factory.herdr.turn(&agent, "done");
+    let now = Cell::new(1_000);
+
+    // Execute
+    stepped_at(&factory, &now, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        factory.herdr.turn(&agent, "working");
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        Ok(())
+    })?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    Ok(())
+}
+
+#[test]
+fn resuming_an_agent_that_was_not_asked_to_stop_sends_nothing_and_fails() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agents = implementing(&factory, &[42, 43])?;
+    factory.herdr.turn(&agents[1], "done");
+    stepped(&factory, |controller| {
+        set_polling(&factory, controller, DaemonPollingState::Stopped)?;
+        controller.stand_by();
+        Ok(())
+    })?;
+    let asked = factory.herdr.take_sent(&agents[0]);
+
+    // Execute
+    let resumed = resume_agent(&factory.herdr, &factory.ledger, &factory.log, &agents[1], 1_050);
+
+    // Assert
+    assert_eq!(asked, [STOP_REQUEST_MESSAGE]);
+    assert!(resumed.is_err());
+    let sent: Vec<Vec<String>> = agents.iter().map(|agent| factory.herdr.take_sent(agent)).collect();
+    assert_eq!(sent, [Vec::<String>::new(), Vec::new()]);
     Ok(())
 }

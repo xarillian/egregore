@@ -301,6 +301,8 @@ mod tests {
     use crate::interface::FaceLog;
     use crate::issue_desk::IssueDesks;
     use crate::live_machine::Live;
+    use egregore_factory_ledger::SqliteLedger;
+    use egregore_factory_rules::ports::{LedgerStore as _, StopRequest};
 
     fn agent_terminal(name: &str) -> TerminalInfo {
         TerminalInfo {
@@ -315,16 +317,16 @@ mod tests {
 
     /// Returns services over an empty board, whose desks find no terminal.
     fn services() -> AgentServices {
+        services_on(PathBuf::from("egregore.db"))
+    }
+
+    /// Returns services as [`services`] does, whose desks read the database at `database`.
+    fn services_on(database: PathBuf) -> AgentServices {
         let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
         let machine = Live::new(DaemonConfig::parse("").expect("machine config"));
         AgentServices {
             store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
-            desks: Arc::new(IssueDesks::new(
-                PathBuf::from("egregore.db"),
-                machine.clone(),
-                Arc::new(|| Ok(Vec::new())),
-                Arc::new(log),
-            )),
+            desks: Arc::new(IssueDesks::new(database, machine.clone(), Arc::new(|| Ok(Vec::new())), Arc::new(log))),
             config: machine,
         }
     }
@@ -461,6 +463,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_desk_says_stop_was_asked_only_of_the_agent_its_socket_is_bound_to() {
+        // Setup
+        let dir = temp_socket_dir("stop-asked");
+        let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
+        let database = dir.join("egregore.db");
+        let ledger = SqliteLedger::open(&database).expect("ledger");
+        for (terminal, agent, resumed_at) in
+            [("t1", "stopping", None), ("t2", "resumed", Some(120)), ("t3", "other", None)]
+        {
+            let (terminal, agent) = (terminal.to_owned(), agent.to_owned());
+            let request = StopRequest { terminal, agent, asked_at: 100, resumed_at };
+            ledger.record_stop_request(&request).expect("request");
+        }
+        let services = services_on(database);
+
+        // Execute
+        let answers = LocalSet::new()
+            .run_until(async {
+                let mut served = BTreeMap::new();
+                let mut answers = Vec::new();
+                for agent in ["stopping", "resumed", "unasked"] {
+                    let path = mint(&mut served, &services, agent, &socket_path).expect("mint");
+                    let (service, task) = connect_uds::<dc::divining_service::Client>(&path).await.expect("connect");
+                    let issued = service.issue_desk_request().send().promise.await.expect("desk");
+                    let desk = issued.get().expect("desk").get_desk().expect("desk");
+                    let answered = desk.stop_asked_request().send().promise.await.expect("answer");
+                    answers.push(answered.get().expect("answer").get_asked());
+                    task.abort();
+                }
+                for (_, socket) in served {
+                    socket.server.shutdown().await;
+                }
+                answers
+            })
+            .await;
+
+        // Assert
+        assert_eq!(answers, [true, false, false]);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
     async fn sync_persistent_sockets_mints_board_and_attenuated_swarm_sockets_for_granted_agents() {
         // Setup
         let dir = temp_socket_dir("persistent-sync");
@@ -489,6 +533,8 @@ mod tests {
             send_terminal: None,
             kill_terminal: None,
             launch_stop: Arc::new(|_| Ok(None)),
+            stop_requests: Arc::new(|| Ok(Vec::new())),
+            resume_agent: None,
             now_epoch_secs: Arc::new(|| 100),
             persistent: None,
         };
