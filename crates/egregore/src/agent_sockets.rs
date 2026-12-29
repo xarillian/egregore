@@ -571,22 +571,7 @@ mod tests {
             config: machine,
             state: InMemorySwarmState::new(),
         };
-        let swarm = egregore_swarm_server::SwarmHandle {
-            state: egregore_swarm_core::InMemorySwarmState::new(),
-            log_hub: Arc::new(egregore_swarm_runtime::daemon_log::LogHub::new(4)),
-            shutdown: egregore_swarm_runtime::shutdown::ShutdownSignal::detached(),
-            list_terminals: Arc::new(|| Ok(Vec::new())),
-            on_polling_change: None,
-            send_terminal: None,
-            kill_terminal: None,
-            launch_stop: Arc::new(|_| Ok(None)),
-            stop_requests: Arc::new(|| Ok(Vec::new())),
-            resume_agent: None,
-            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-            log_failure: Arc::new(|_, _| {}),
-            now_epoch_secs: Arc::new(|| 100),
-            persistent: None,
-        };
+        let swarm = egregore_swarm_server::SwarmHandle::idle();
 
         // Execute
         let (herald_board, herald_swarm, silent_board, silent_swarm, unchanged_rebound, changed_rebound) =
