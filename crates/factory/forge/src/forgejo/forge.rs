@@ -123,6 +123,10 @@ impl CodeForge for ForgejoAdapter {
         }))
     }
 
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
+    }
+
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let encoded = crate::http::encode_path_segment(branch);
         let path = format!("{}/actions/runs?ref={encoded}&limit={PAGE_SIZE}", self.encoded_repo());

@@ -617,6 +617,9 @@ impl CodeForge for Forge {
     fn latest_ci_run(&self, _: &str) -> Result<Option<CiRun>> {
         Ok(Some(CiRun { conclusion: Some("success".to_owned()), created_at: "2026-12-07T00:00:00Z".to_owned() }))
     }
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
+    }
     fn default_branch_failure(&self, _: &str) -> Result<Option<String>> {
         Ok(None)
     }

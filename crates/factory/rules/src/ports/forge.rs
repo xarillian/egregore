@@ -725,9 +725,7 @@ pub trait CodeForge: Sync {
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
-    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
-        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
-    }
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>>;
 
     /// Returns the URL of the latest completed CI run on `branch` when it failed, or `None` when it passed or no CI
     /// workflow exists.
@@ -814,16 +812,14 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>>;
 
-    /// Returns whether a review thread of the listed `pr` is unresolved. The listing answers for a forge that reads
-    /// threads with every pull request. GitLab and Forgejo read them there only when the posted `Review triage` status
+    /// Returns whether a review thread of the listed `pr` is unresolved. The listing answers on GitHub, which reads the
+    /// threads of every pull request. GitLab and Forgejo read them there only when the posted `Review triage` status
     /// passed, and ask again here.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
-    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
-        Ok(pr.unresolved_threads)
-    }
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool>;
 
     /// Lists every comment created at or after `since` (Unix epoch seconds) on the `watched` pull requests and issues,
     /// with each author's write access already resolved.

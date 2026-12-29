@@ -134,6 +134,10 @@ impl CodeForge for GitLabAdapter {
             .map(|p| CiRun { conclusion: map_pipeline_conclusion(&p.status), created_at: p.created_at }))
     }
 
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
+    }
+
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let project = self.encoded_project();
         let enc_branch = crate::http::encode_path_segment(branch);
