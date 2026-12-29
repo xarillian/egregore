@@ -76,7 +76,7 @@ What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/
 | `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, and history |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 
-A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves them all while it is paused. The window reads an item or a graph only while a loaded copy asks for it. The last three come from `factory.sock`, which answers with an error until the daemon has read its projects. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
+A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves them all while it is paused. The window reads an item or a graph only while a loaded copy asks for it. The last three come from `factory.sock`. Until the daemon has read its projects, `work()` and `workItem()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
 A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
 
