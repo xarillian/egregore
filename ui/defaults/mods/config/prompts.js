@@ -6,6 +6,7 @@ import { icon, mono } from "./controls.js";
 
 const READERS = [["implementation", "Implementing agent"], ["spec", "Spec agent"], ["both", "Implementing and spec agents"], ["aeon", "Aeon"],
   ["every", "Every agent"], ["hook", "Sessions with egregore's hooks"], ["judge", "Judge"], ["skill", "Skills"]];
+export const TEMPLATE_NAMES = { "pull-request": "Pull request", snag: "Snag", "comment-signature": "Comment signature" };
 const braces = name => `{{${name}}}`;
 const uses = (text, name) => text.includes(braces(name));
 
@@ -46,9 +47,9 @@ export class Prompts {
   }
 
   meaning(name, meaning) {
-    const { t } = this.page;
+    const { t, controls } = this.page;
     return h_flex().w_full().max_w(1000).items_start().gap(18).py(8).border_b_1().border_color(t.border).line_height(1.45)
-      .child(mono(div().w(290).flex_none().text_size(13.5)).child(braces(name))).child(div().flex_1().min_w(0).child(meaning));
+      .child(mono(div().w(290).flex_none().text_size(13.5)).child(braces(name))).child(div().flex_1().min_w(0).child(controls.prose(`meaning-${name}`, meaning, t.foreground)));
   }
 
   draw() {
@@ -62,25 +63,37 @@ export class Prompts {
   // Every placeholder, with the prompts that use it.
   glossary() {
     const { t, ui, controls } = this.page;
-    const { prompts: all, placeholders } = prompts();
-    const used = name => all.filter(prompt => uses(prompt.text, name)).map(prompt => prompt.name);
-    const link = (name, prompt) => mono(controls.press(`used-${name}-${prompt}`, () => { this.page.go(null, "prompts"); ui.prompt = prompt; }, { label: prompt })).text_size(13).underline().child(prompt);
+    const { prompts: all, templates } = prompts();
+    const placeholders = this.placeholders();
+    const used = name => [
+      ...all.filter(prompt => uses(prompt.text, name)).map(prompt => ({ label: prompt.name, open: () => { this.page.go(null, "prompts"); ui.prompt = prompt.name; } })),
+      ...templates.filter(template => template.placeholders.some(placeholder => placeholder.name === name))
+        .map(template => ({ label: `${TEMPLATE_NAMES[template.name]} template`, open: () => { this.page.go(null, "templates"); ui.template = template.name; } })),
+    ];
+    const link = (name, { label, open }) => mono(controls.press(`used-${name}-${label}`, open, { label })).text_size(13).underline().child(label);
     const cell = name => {
       const names = used(name);
       const isShut = names.length > 3 && !ui.used.has(name);
       return v_flex().w(230).flex_none().items_start()
         .when(names.length > 3, el => el.child(controls.press(`used-${name}`, () => { if (!ui.used.delete(name)) ui.used.add(name); }).flex().items_center().gap(4).child(`${names.length} places`).child(icon(isShut ? "down" : "up", 14))))
-        .children(isShut ? [] : names.map(prompt => link(name, prompt)));
+        .children(isShut ? [] : names.map(place => link(name, place)));
     };
     const row = (a, b, c) => h_flex().w_full().items_start().gap(18).border_b_1().border_color(t.border).py(8).line_height(1.45).child(a).child(b).child(c);
     return [v_flex().w_full().max_w(1000)
       .child(row(div().w(270).flex_none().child("Placeholder"), div().flex_1().child("What egregore puts there"), div().w(230).flex_none().child("Used in")).text_size(13).text_color(t.muted))
-      .children(Object.entries(placeholders).map(([name, meaning]) => row(mono(div().w(270).flex_none().text_size(13.5)).child(braces(name)), div().flex_1().min_w(0).child(meaning), cell(name))))];
+      .children(Object.entries(placeholders).map(([name, meaning]) => row(mono(div().w(270).flex_none().text_size(13.5)).child(braces(name)), div().flex_1().min_w(0).child(controls.prose(`means-${name}`, meaning, t.foreground)), cell(name))))];
+  }
+
+  // What each placeholder stands for, in a prompt or else in a template.
+  placeholders() {
+    const { placeholders, templates } = prompts();
+    const ofTemplates = templates.flatMap(template => template.placeholders.map(({ name, meaning }) => [name, meaning]));
+    return Object.fromEntries(Object.entries({ ...Object.fromEntries(ofTemplates), ...placeholders }).sort(([a], [b]) => a < b ? -1 : 1));
   }
 
   // The placeholders that a search finds.
   found(query) {
     if (query.length < 2) return [];
-    return Object.entries(prompts().placeholders).filter(([name]) => braces(name).toLowerCase().includes(query));
+    return Object.entries(this.placeholders()).filter(([name]) => braces(name).toLowerCase().includes(query));
   }
 }

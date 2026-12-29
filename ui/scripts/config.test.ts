@@ -9,7 +9,7 @@ const MANIFEST = "/app/.agents/egregore.toml";
 const file = (value: unknown) => ({ value, source: "file", allowed: [] });
 const fallback = (value: unknown) => ({ value, source: "egregore", allowed: [] });
 const place = (project: string | null, path: string, settings: object) => ({
-  project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], skills: [], commands: [], servers: [],
+  project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], templates: [], skills: [], commands: [], servers: [],
 });
 
 function values(manifest: object = {}, machine: object = {}) {
@@ -147,7 +147,7 @@ test("a search finds settings by name and key, and pages by name and group", () 
   const v = values();
 
   expect(search(v, null, "keep_awake").rows.map(([page, rows]) => [page.id, rows.map(row => row.name)])).toEqual([["daemon", ["Keep awake"]]]);
-  expect(search(v, APP, "library").pages.map(page => page.id)).toEqual(["skills", "commands", "files", "placeholders"]);
+  expect(search(v, APP, "library").pages.map(page => page.id)).toEqual(["skills", "commands", "files", "templates", "placeholders"]);
   expect(search(v, APP, "no such thing")).toEqual({ pages: [], rows: [] });
 });
 

@@ -54,6 +54,22 @@ export interface ConfigRule {
   } | null;
 }
 
+/** A template that a person can edit, as one place has it. */
+export interface ConfigTemplate {
+  name: "pull-request" | "snag" | "comment-signature";
+  /** The place's own file, or where a new one goes. */
+  path: string;
+  /** The text in force, and where it comes from: this place's file, this computer's, or egregore. */
+  text: string;
+  source: "file" | "defaults" | "egregore";
+  /** The text in force when the place has no file of its own. */
+  inherited: string;
+  /** The placeholders in `text` that egregore does not fill in. */
+  unfilled: string[];
+  /** Why egregore cannot use the file, or null. */
+  error: string | null;
+}
+
 /** A place that holds settings: this computer, or one project. */
 export interface ConfigPlace {
   /** The owner/repo, or null for this computer. */
@@ -75,6 +91,7 @@ export interface ConfigPlace {
   documents: { path: string; text: string }[];
   /** `.agents/guardrails` and `.agents/protected`. */
   lists: { path: string; text: string }[];
+  templates: ConfigTemplate[];
   skills: LibraryEntry[];
   commands: LibraryEntry[];
   /** The names of the MCP servers that a harness finds by itself. */
@@ -133,7 +150,12 @@ export interface PromptInfo {
 }
 
 /** Every prompt and skill of this version of egregore, and what each `{placeholder}` in them stands for. */
-export function prompts(): { prompts: PromptInfo[]; placeholders: Record<string, string> };
+export function prompts(): {
+  prompts: PromptInfo[];
+  placeholders: Record<string, string>;
+  /** The templates as egregore ships them, with what it fills in to each. `configPlaces` gives the ones in force. */
+  templates: { name: string; text: string; placeholders: { name: string; meaning: string }[] }[];
+};
 
 /** A page a mod adds to the sidebar with `page` in its mod.json. `page.open` shows it. */
 export interface PageInfo {

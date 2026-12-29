@@ -136,7 +136,7 @@ export class SaveBar {
     const bar = h_flex().w_full().items_center().gap(6).children(v.draft.size ? this.draft() : this.done());
     return v_flex().id("savebar").flex_none().w_full().px(16).py(9).gap(8).bg(t.solid).text_color(t.solid_foreground)
       .when(this.isOpen && v.draft.size > 0 && v.preview !== null, el => el.child(this.lines(v.preview?.files ?? [])))
-      .when(reason !== null, el => el.child(div().id("save-error").w_full().px(12).border_l_6(t.red).child(reason ?? "")))
+      .when(reason !== null, el => el.child(div().id("save-error").w_full().px(12).border_l_6().border_color(t.red).child(reason ?? "")))
       .child(bar);
   }
 

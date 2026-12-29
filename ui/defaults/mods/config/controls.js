@@ -389,13 +389,17 @@ export class Controls {
 
   help(id, text) {
     const { t } = this.page;
-    const el = div().max_w(590).line_height(1.55).text_color(t.muted);
-    return text.includes("`") ? el.child(TextView.markdown(id, text).text_color(t.muted)) : el.child(text);
+    return div().max_w(590).line_height(1.55).text_color(t.muted).child(this.prose(id, text, t.muted));
+  }
+
+  // Text whose backticks hold code.
+  prose(id, text, color) {
+    return text.includes("`") ? TextView.markdown(id, text).text_color(color) : text;
   }
 
   alert(text) {
     const { t } = this.page;
-    return div().w_full().max_w(860).mb(10).py(8).px(14).bg(t.raised).border_l_6(t.red).child(text);
+    return div().w_full().max_w(860).mb(10).py(8).px(14).bg(t.raised).border_l_6().border_color(t.red).child(text);
   }
 
   // A row: the name, the control, the button that puts the default back, and the help below.
