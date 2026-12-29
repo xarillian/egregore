@@ -136,6 +136,12 @@ pub const PROMPTS: &[Prompt] = &[
         "Hands over the comments to address"
     ),
     prompt!(
+        "crates/factory/workflows/src/prompts/pull_request_markers.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the CI repair, conflict repair, and comment handover prompts",
+        "Says which markers in the pull request body the agent keeps"
+    ),
+    prompt!(
         "crates/factory/rules/src/daemon/prompts/ci_repair_message.md",
         Reader::Roles(IMPLEMENTATION),
         "CI fails on a running agent's pull request",
