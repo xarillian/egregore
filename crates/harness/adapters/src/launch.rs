@@ -5,9 +5,9 @@ use std::path::Path;
 use egregore_contracts::error::Result;
 use egregore_contracts::files::write_if_changed;
 use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
-use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind, shell_quote};
+use egregore_harness_core::{HarnessKind, shell_quote};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
-use egregore_harness_env::identity::{AgentIdentityConfig, wrap_with_identity};
+use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
 
 /// Pi extension that sets the terminal title to the `--egregore-heading` flag, since pi has no option for it.
 const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
@@ -19,7 +19,8 @@ const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
 /// Returns an error if writing the harness environment or wrapping the identity fails.
 pub fn build_command(spec: &LaunchSpec, identity: &AgentIdentityConfig, machine: &Machine) -> Result<Vec<String>> {
     let inner = harness_command(spec, machine)?;
-    wrap_with_identity(inner, identity)
+    let attribution = AttributionCheck::for_setting(spec.environment.declared.model_attribution())?;
+    wrap_with_identity(inner, identity, &attribution)
 }
 
 /// Returns the argv that starts `spec.harness` in the prepared environment without identity wrapping.
@@ -51,7 +52,7 @@ fn claude_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<String> 
         "--permission-mode".to_owned(),
         mode.to_owned(),
         "--autocompact".to_owned(),
-        COMPACT_AT_TOKENS.to_string(),
+        spec.environment.compaction.claude_autocompact(),
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
@@ -138,8 +139,9 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use egregore_contracts::model_attribution::ModelAttribution;
     use egregore_harness_core::environment::{
-        CodeIntelligence, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
+        CodeIntelligence, Compaction, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
     use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
     use egregore_harness_core::{HarnessKind, HookEvent, shell_quote};
@@ -165,6 +167,7 @@ mod tests {
             removed_tools: ToolRestrictions::default(),
             code_intelligence: CodeIntelligence::Disabled,
             subagents: Subagents::Herdr,
+            compaction: Compaction::At(400_000),
             limits: None,
         }
     }
@@ -222,6 +225,23 @@ mod tests {
                 "Implement #86"
             ]
         );
+    }
+
+    #[test]
+    fn claude_is_told_to_compact_at_the_agents_limit_or_at_the_models_window() {
+        // Setup
+        let cases = [(Compaction::At(250_000), "250000"), (Compaction::AtModelWindow, "1000000")];
+
+        for (compaction, expected) in cases {
+            let mut agent = agent_spec(HarnessKind::Claude, "opus");
+            agent.environment.compaction = compaction;
+
+            // Execute
+            let cmd = claude_command(&agent, &bare());
+
+            // Assert
+            assert!(cmd.windows(2).any(|w| w == ["--autocompact", expected]), "{cmd:?}");
+        }
     }
 
     #[test]
@@ -611,11 +631,35 @@ mod tests {
         let expected_helper = format!("!'{}' token --git-credential", fake_bin.display());
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            format!("{}|unset|unset|unset|2|{expected_helper}", gh_dir.display())
+            format!("{}|unset|unset|unset|4|{expected_helper}", gh_dir.display())
         );
         assert!(gh_dir.is_dir(), "GH_CONFIG_DIR must be created");
 
         drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn every_harness_checks_commits_for_model_attribution_until_its_role_allows_it() {
+        // Setup
+        let scratch = ScratchMachine::new("attribution-check");
+        let identity = AgentIdentityConfig::operator(["TYPESAFE_API_KEY"]);
+        let script = |harness, model_attribution| {
+            let mut spec = agent_spec(harness, "");
+            spec.environment.declared.model_attribution = model_attribution;
+            build_command(&spec, &identity, &scratch.machine).expect("cmd").swap_remove(2)
+        };
+
+        for harness in HarnessKind::ALL {
+            // Execute
+            let refused = script(harness, None);
+            let allowed = script(harness, Some(ModelAttribution::Allowed));
+
+            // Assert
+            assert!(refused.contains("hook commit-attribution"), "{refused}");
+            assert!(refused.contains("EGREGORE_MODEL_ATTRIBUTION=refused"), "{refused}");
+            assert!(!allowed.contains("hook commit-attribution"), "{allowed}");
+            assert!(allowed.contains("EGREGORE_MODEL_ATTRIBUTION=allowed"), "{allowed}");
+        }
     }
 
     #[test]

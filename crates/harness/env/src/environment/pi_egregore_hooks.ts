@@ -1,7 +1,8 @@
 // Runs egregore's hooks in a pi agent that egregore launched: `start` when the session starts, `guard` before each
 // edit or write, `secrets` before each tool call, `filter` after each bash command, and `stop` when the agent
-// finishes. Compacts the session after any completed turn whose context reaches 400,000 tokens. `--egregore-hooks`
-// names the hooks the agent's role runs. Each payload goes on stdin, so a secret in a tool call never appears in `ps`.
+// finishes. With `--egregore-compact-at`, compacts the session after any completed turn whose context reaches that
+// many tokens. `--egregore-hooks` names the hooks the agent's role runs. Each payload goes on stdin, so a secret in a
+// tool call never appears in `ps`.
 import { spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -15,9 +16,6 @@ const EDIT_TOOLS = new Set(["edit", "write"]);
 
 /** Milliseconds to wait for `stop`, which runs the project's `verify_cmd`, such as a whole test suite. */
 const STOP_TIMEOUT_MS = 1_800_000;
-
-/** Context token limit at which the extension compacts the session. Matches `COMPACT_AT_TOKENS` in Rust. */
-const COMPACT_AT_TOKENS = 400_000;
 
 // Runs a hook without blocking pi's event loop, so the session stays responsive while it runs.
 function runHook(bin: string, event: string, payload: string, timeout = 30_000): Promise<HookResult> {
@@ -53,6 +51,10 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.registerFlag("egregore-hooks", {
 		description: "Comma-separated egregore hooks this agent runs, or every hook when absent",
+		type: "string",
+	});
+	pi.registerFlag("egregore-compact-at", {
+		description: "Context tokens at which this extension compacts the session, or never when absent",
 		type: "string",
 	});
 	const runs = (hook: string): boolean => {
@@ -133,15 +135,17 @@ export default function (pi: ExtensionAPI) {
 		if (compacting || event.outcome !== "completed") {
 			return;
 		}
+		const flag = pi.getFlag("egregore-compact-at");
+		const limit = typeof flag === "string" ? Number(flag) : Number.NaN;
 		const usage = ctx.getContextUsage();
-		if (usage === undefined || usage.tokens === null || usage.tokens < COMPACT_AT_TOKENS) {
+		if (Number.isNaN(limit) || usage === undefined || usage.tokens === null || usage.tokens < limit) {
 			return;
 		}
 		compacting = true;
 		ctx.compact({
 			onComplete: () => {
 				compacting = false;
-				pi.sendUserMessage("Context was compacted at the 400k token limit. Continue your task.");
+				pi.sendUserMessage(`Context was compacted at the ${limit} token limit. Continue your task.`);
 			},
 			onError: (error) => {
 				compacting = false;

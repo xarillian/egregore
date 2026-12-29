@@ -15,7 +15,6 @@ use super::{
     Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, merge_into, read_json_object, write_file,
     write_json, write_owner_only_json,
 };
-use crate::COMPACT_AT_TOKENS;
 
 /// Entries of `~/.gemini` Egregore writes itself instead of linking.
 const CONTEXT_BEARING_ROOT: [&str; 4] = ["AGENTS.md", "GEMINI.md", "config", "context"];
@@ -60,7 +59,7 @@ pub(super) fn write(
         prefix: vec![
             Word::plain("env"),
             Word::dir("ANTIGRAVITY_CONFIG_REL_DIR="),
-            Word::Plain(format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={COMPACT_AT_TOKENS}")),
+            Word::Plain(contents.spec.compaction.agy_override()),
         ],
         flags,
     })

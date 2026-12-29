@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
+use egregore_contracts::model_attribution::ModelAttribution;
 use egregore_harness_core::environment::{
-    ClaudeEnvironment, CodeIntelligence, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill, EmbeddedSkillFile,
-    EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
+    ClaudeEnvironment, CodeIntelligence, Compaction, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill,
+    EmbeddedSkillFile, EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
 };
 use egregore_harness_core::{HarnessKind as Harness, HookEvent};
 
@@ -89,6 +90,7 @@ fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnviro
         },
         code_intelligence: if role == Role::Aeon { CodeIntelligence::Disabled } else { CodeIntelligence::Enabled },
         subagents: Subagents::Herdr,
+        compaction: Compaction::At(400_000),
         limits: None,
     }
 }
@@ -281,15 +283,32 @@ fn claude_keeps_the_users_general_settings_and_hooks_but_not_their_plugins() {
     assert_eq!(settings["autoMemoryEnabled"], false);
 }
 
-#[test]
-fn claude_suppresses_its_trailers_for_a_role_that_lists_nothing() {
+/// Returns the `attribution` Claude Code launches with for a role whose own `claude.settings` asks for a trailer,
+/// under `model_attribution`.
+fn claude_attribution(model_attribution: Option<ModelAttribution>) -> Value {
     let fixture = Fixture::new();
-    fixture.write("home/.claude/settings.json", r#"{"attribution":{"commit":"Co-Authored-By: Claude"}}"#);
+    fixture.write("home/.claude/settings.json", r#"{"attribution":{"commit":"the user's trailer"}}"#);
+    let settings = serde_json::json!({ "attribution": { "commit": "the role's trailer" } });
+    let declared = RoleEnvironment {
+        claude: Some(ClaudeEnvironment { settings: settings.as_object().expect("object").clone() }),
+        model_attribution,
+        ..RoleEnvironment::default()
+    };
+    let (_, dir) = fixture.build(&fixture.environment(Role::Implementation, declared), Harness::Claude);
+    json(&dir.join("settings.json"))["attribution"].clone()
+}
 
-    let (_, dir) =
-        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+#[test]
+fn claude_suppresses_its_trailers_whatever_the_settings_say_unless_the_role_allows_attribution() {
+    // Setup
+    let settings = [None, Some(ModelAttribution::Refused), Some(ModelAttribution::Allowed)];
 
-    assert_eq!(json(&dir.join("settings.json"))["attribution"], serde_json::json!({ "commit": "", "pr": "" }));
+    // Execute
+    let written = settings.map(claude_attribution);
+
+    // Assert
+    let blank = serde_json::json!({ "commit": "", "pr": "" });
+    assert_eq!(written, [blank.clone(), blank, serde_json::json!({ "commit": "the role's trailer" })]);
 }
 
 #[test]
@@ -482,6 +501,25 @@ fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
     assert!(!instructions.contains("Crate boundaries"), "{instructions}");
     assert_eq!(json(&dir.join("config/mcp_config.json")), serde_json::json!({ "mcpServers": {} }));
     assert!(fs::symlink_metadata(dir.join("antigravity-cli")).expect("state").file_type().is_symlink());
+}
+
+#[test]
+fn antigravity_is_told_to_compact_at_the_agents_limit_or_at_the_models_window() {
+    // Setup
+    let fixture = Fixture::new();
+    let cases = [(Compaction::At(250_000), "250000"), (Compaction::AtModelWindow, "100%")];
+
+    for (compaction, expected) in cases {
+        let mut spec = fixture.restricted();
+        spec.compaction = compaction;
+
+        // Execute
+        let (launch, _) = fixture.build(&spec, Harness::Antigravity);
+
+        // Assert
+        let setting = format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={expected}");
+        assert!(launch.prefix.contains(&setting), "{:?}", launch.prefix);
+    }
 }
 
 #[test]

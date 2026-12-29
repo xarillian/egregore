@@ -578,6 +578,15 @@ impl Herdr {
         drop(self.open("aeon", Path::new("/"), "", BTreeMap::new()));
     }
 
+    /// Opens a second terminal, named `name`, on the work of the agent named `agent`.
+    pub(crate) fn double(&self, agent: &str, name: &str) {
+        let mut terminals = lock(&self.terminals);
+        let doubled = terminals.iter().find(|terminal| terminal.name.as_deref() == Some(agent)).map(|terminal| {
+            TerminalInfo { address: format!("t-{name}"), name: Some(name.to_owned()), ..terminal.clone() }
+        });
+        terminals.extend(doubled);
+    }
+
     pub(crate) fn close(&self, agent: &str) {
         lock(&self.terminals).retain(|terminal| terminal.name.as_deref() != Some(agent));
     }
@@ -751,11 +760,13 @@ impl WorktreeManager for Worktrees {
     }
 }
 
-/// The swarm state a pass reads back on the next one. No harness ever counts as cooling down.
+/// The swarm state a pass reads back on the next one.
 #[derive(Default)]
 pub(crate) struct Runtime {
     marks: Mutex<Vec<ActivityMark>>,
     cooldowns: Mutex<Vec<u64>>,
+    /// The cooldowns already running when a pass starts.
+    cooling: Mutex<Vec<Cooldown>>,
     down: Mutex<Option<String>>,
 }
 
@@ -768,6 +779,11 @@ impl Runtime {
     /// Returns the end of each harness cooldown a pass set, oldest first.
     pub(crate) fn cooldowns(&self) -> Vec<u64> {
         lock(&self.cooldowns).clone()
+    }
+
+    /// Cools `harness` down until `until`.
+    pub(crate) fn cool(&self, harness: &str, until: u64) {
+        lock(&self.cooling).push(Cooldown { harness: harness.to_owned(), model: None, until });
     }
 
     /// Returns since when the agent named `agent` counts as doing the same thing.
@@ -805,7 +821,7 @@ impl SwarmRuntimeState for Runtime {
         unused()
     }
     fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
-        Ok(Vec::new())
+        Ok(lock(&self.cooling).clone())
     }
     fn set_aeon_limit(&self, _: &str, _: u64) -> Result<()> {
         unused()

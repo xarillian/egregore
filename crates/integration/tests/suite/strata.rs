@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::support::TestDaemonLog as DaemonLogWriter;
 use crate::support::TestResult;
 use crate::support::{MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+use egregore_contracts::ContextLimit;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::MODEL_LABEL;
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -251,6 +252,7 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         harness: "pi".to_owned(),
         model: model.to_owned(),
         effort: String::new(),
+        context_limit: ContextLimit::Default,
         work: AgentWork::Implement(IssueId::GitHub(200)).to_work_ref(),
         worktree: PathBuf::from("/wt/issue-200"),
         branch: "egregore/issue-200".to_owned(),
