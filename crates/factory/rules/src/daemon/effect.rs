@@ -90,12 +90,23 @@ impl SpecReviewRequest {
     /// Returns the key that keeps one aeon from being asked twice about one revision.
     #[must_use]
     pub fn key(&self) -> EffectKey {
-        let Self { episode, revision, aeon, .. } = self;
-        EffectKey {
-            kind: EffectKind::SpecReviewRequest,
-            subject: issue_subject(&self.repo, &self.issue_id),
-            event: format!("episode {episode} revision {revision} to {aeon}"),
-        }
+        let Self { repo, issue_id, episode, revision, aeon, .. } = self;
+        spec_review_request_key(repo, issue_id, (*episode, *revision), aeon)
+    }
+}
+
+/// Returns the key recording that `aeon` was asked about one revision, named by its episode and revision number.
+#[must_use]
+pub(crate) fn spec_review_request_key(
+    repo: &RepoId,
+    issue_id: &IssueId,
+    (episode, revision): (u64, u32),
+    aeon: &str,
+) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::SpecReviewRequest,
+        subject: issue_subject(repo, issue_id),
+        event: format!("episode {episode} revision {revision} to {aeon}"),
     }
 }
 

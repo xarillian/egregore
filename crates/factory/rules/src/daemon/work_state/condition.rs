@@ -3,53 +3,14 @@
 use std::fmt;
 use std::path::PathBuf;
 
+pub use egregore_contracts::work::WaitsOn;
+
 use crate::daemon::Stage;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry};
 use crate::daemon::world::WorldView;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{AnswerFrom, TerminalInfo};
-
-/// Who has to act before a [`Condition`] ends. The order is the one an issue's conditions are listed in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum WaitsOn {
-    Operator,
-    Aeon,
-    Agent,
-    Egregore,
-}
-
-impl WaitsOn {
-    const ALL: [Self; 4] = [Self::Operator, Self::Aeon, Self::Agent, Self::Egregore];
-
-    /// Returns the word the `waits` table stores.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Operator => "operator",
-            Self::Aeon => "aeon",
-            Self::Agent => "agent",
-            Self::Egregore => "egregore",
-        }
-    }
-
-    /// Returns who the stored word names.
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|who| who.as_str() == raw)
-    }
-}
-
-impl fmt::Display for WaitsOn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Operator => "the operator",
-            Self::Aeon => "the aeon",
-            Self::Agent => "an agent",
-            Self::Egregore => "egregore",
-        })
-    }
-}
 
 impl From<AnswerFrom> for WaitsOn {
     fn from(with: AnswerFrom) -> Self {
@@ -159,6 +120,8 @@ pub enum Condition {
         terminal: String,
         reason: HoldReason,
     },
+    /// Work is due that nothing else holds, and the daemon is not polling.
+    PollingPaused,
 }
 
 /// Returns who handles an agent that stopped or went missing: the aeon while one is live, else the operator.
@@ -196,7 +159,8 @@ impl Condition {
             | Self::MergeByHand
             | Self::MergeBlocked
             | Self::ConflictWithoutWorktree
-            | Self::CiInconclusive { .. } => WaitsOn::Operator,
+            | Self::CiInconclusive { .. }
+            | Self::PollingPaused => WaitsOn::Operator,
             Self::Question { with, .. } | Self::AgentErrored { with, .. } | Self::NoAgent { with } => (*with).into(),
             Self::WritingSpec
             | Self::Implementing
@@ -262,7 +226,8 @@ impl Condition {
             | Self::ConflictWithoutWorktree
             | Self::CiInconclusive { .. }
             | Self::ResolvingConflict
-            | Self::StackedOn { .. } => None,
+            | Self::StackedOn { .. }
+            | Self::PollingPaused => None,
         }
     }
 
@@ -305,17 +270,19 @@ impl Condition {
             Self::ResolvingConflict => "resolving_conflict",
             Self::StackedOn { .. } => "stacked_on",
             Self::AgentWithoutSlot { .. } => "agent_without_slot",
+            Self::PollingPaused => "polling_paused",
         }
     }
 
     /// Returns whether the `waits` table keeps a row for the condition.
     ///
     /// The `runs` table already says what agents do, `pull_requests` holds CI and review triage, which every change
-    /// passes through, and a message that waits for a slot has a row of its own.
+    /// passes through, and a message that waits for a slot has a row of its own. Only reads of a daemon that is not
+    /// polling see [`Condition::PollingPaused`], and they write no rows.
     #[must_use]
     pub fn is_recorded(&self) -> bool {
         match self {
-            Self::Ci | Self::ReviewTriage | Self::Merge | Self::AgentWithoutSlot { .. } => false,
+            Self::Ci | Self::ReviewTriage | Self::Merge | Self::AgentWithoutSlot { .. } | Self::PollingPaused => false,
             Self::SpecWithOperator
             | Self::Question { .. }
             | Self::FileRequest { .. }
@@ -404,6 +371,9 @@ impl fmt::Display for Condition {
             Self::ResolvingConflict => f.write_str("resolving its conflict"),
             Self::StackedOn { base } => write!(f, "it is stacked on {base}"),
             Self::AgentWithoutSlot { terminal, reason } => write!(f, "agent {terminal} has no slot: {reason}"),
+            Self::PollingPaused => {
+                f.write_str("the daemon is not polling, and egregore acts on it once the operator resumes")
+            }
         }
     }
 }
