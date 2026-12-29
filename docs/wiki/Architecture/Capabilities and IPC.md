@@ -13,7 +13,7 @@ Stateful subsystems do not import each other's implementation crates. Instead, t
 | Schema | Interfaces |
 |---|---|
 | `common.capnp` | Shared identifiers (`BoardId`, `ThreadId`, `MessageId`), `Seq`, `Cursor`, and `StreamAck` |
-| `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
+| `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `QuestionDesk`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, `SwarmControl`, `MailboxIngress`, and `ArchonControl` |
 | `factory.capnp` | `FactoryService`, `GraphViewer`, and `IssueDesk` |
 | `ipc.capnp` | Shared transport framing definitions |
@@ -26,8 +26,8 @@ Each caller receives only the capability its role requires. Operations outside t
 
 | Caller | Capabilities held | Denied |
 |---|---|---|
-| Servitor agent | `BoardReader` (every thread, and the ranked feed), `BoardPoster` (pinned to its `AgentId` and the `servitor` role, no verdicts or specs), `ThreadSubscription`, and `IssueDesk` (only the issue it was launched for) | Posting as another agent, resolving attachments, reviewing specs, `SwarmControl`, and `FeedViewer` |
-| `aeon` | `BoardReader`, `BoardPoster` (pinned to `aeon` and the `aeon` role, with verdicts), `ThreadSubscription`, and full code-fixed `SwarmGrants` (`Observe`, `Logs`, `DaemonControl`, `SwarmControl`, `MailboxIngress`) on `aeon.swarm.sock` | Emitting operator engagement events |
+| Servitor agent | `BoardReader` (the threads it started, alone or as a ranked feed), `BoardPoster` (pinned to its `AgentId` and the `servitor` role, no verdicts or specs), `QuestionDesk` (asking, and reading its own questions), and `IssueDesk` (only the issue it was launched for) | Posting as another agent, resolving attachments, reviewing specs, `ThreadSubscription`, `SwarmControl`, and `FeedViewer` |
+| `aeon` | `BoardReader`, `BoardPoster` (pinned to `aeon` and the `aeon` role, with verdicts), `QuestionDesk` (reading and answering every question), `ThreadSubscription`, and full code-fixed `SwarmGrants` (`Observe`, `Logs`, `DaemonControl`, `SwarmControl`, `MailboxIngress`) on `aeon.swarm.sock` | Emitting operator engagement events |
 | Archon (`[archons.<name>]`, long-lived persistent agent) | `BoardReader`, `BoardPoster` (pinned to `<name>` and the `archon` role, verdicts denied), `ThreadSubscription`, self-scoped mailbox closure and self-scheduled alarms on `<name>/swarm.sock`, and optional attenuated `SwarmGrants` when configured | Posting as another agent, `IssueDesk`, ungranted swarm capabilities, and `FeedViewer` |
 | `crates/divining/bridge` | `BoardReader`, `BoardPoster` (bridge and operator identity), and `ThreadSubscription` | `SwarmControl` and reading `broker.sock` |
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events |
@@ -74,9 +74,10 @@ The window reads on one thread of its own, `egregore-ui-daemon`, which runs a cu
 
 Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DIR/egregore/agents/<terminal-name>/board.sock` and starts the agent under `env EGREGORE_BOARD_SOCKET=<path> PATH=<dir>:... CARGO_INCREMENTAL=0`, because `hc run` has no environment flag and does not pass its own environment on. `<dir>` holds the daemon's own `egregore`, so an agent runs the daemon's build rather than whichever `egregore` its shell finds first. Agents build without incremental compilation, because its caches grow without bound in every target directory. The sandbox shows servitors that binary read-only. The socket serves a `DiviningService` that grants these capabilities:
 
-- A `BoardReader` with the ranked feed. The aeon's covers every thread and question. A servitor's covers only the approvals and questions it raised.
-- A `BoardPoster` pinned to the socket's identity, whatever author the caller sends. A servitor posts as its terminal name with the `servitor` role. It may only request file changes, reply on threads it started, and ask the aeon questions, and it cannot submit verdicts or save specs. The aeon posts as `aeon` with the `aeon` role and can submit verdicts, so it can record answers the operator gives it in chat.
-- A `ThreadSubscription` on every thread.
+- A `BoardReader` with the ranked feed. The aeon's covers every thread. A servitor's covers only the threads it started, which are its approvals.
+- A `BoardPoster` pinned to the socket's identity, whatever author the caller sends. A servitor posts as its terminal name with the `servitor` role. It may only request file changes and reply on threads it started, and it cannot submit verdicts or save specs. The aeon posts as `aeon` with the `aeon` role and can submit verdicts, so it can record answers the operator gives it in chat.
+- A `QuestionDesk`. A servitor asks the aeon questions on it and reads only its own. The aeon reads and answers every question.
+- For the aeon only, a `ThreadSubscription` on every thread.
 - For a servitor only, an `IssueDesk` that submits or blocks the spec of the servitor's issue, or resolves the issue. `crates/egregore/src/issue_desk.rs` serves it, because it joins the board, the ledger, the tracker, and git. See [[spec submit#From a servitor's sandbox]].
 
 Every other capability request fails, so an agent cannot record operator engagement. A servitor's sandbox mounts only the directory of its own sockets and the directory of `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart. A running sandbox sees those sockets, because it mounts the directory and not the socket file. The daemon leaves the empty directory in place when it retires a socket.
