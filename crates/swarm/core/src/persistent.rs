@@ -467,51 +467,15 @@ impl WakePolicy {
     }
 }
 
-/// Per-agent wake, write, turn duration, and spend caps.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AgentBudget {
-    pub max_wakes_per_day: u32,
-    pub max_writes_per_hour: u32,
-    pub max_turn_secs: u64,
-    pub max_budget_usd: Option<f64>,
-}
-
-impl Default for AgentBudget {
-    fn default() -> Self {
-        Self { max_wakes_per_day: 48, max_writes_per_hour: 16, max_turn_secs: 600, max_budget_usd: None }
-    }
-}
-
-impl AgentBudget {
-    /// Validates budget limits.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] if `max_turn_secs` is 0 or `max_budget_usd` is non-positive or non-finite.
-    pub fn validate(&self) -> Result<()> {
-        if self.max_turn_secs == 0 {
-            return Err(Error::Validation("budget `max_turn_secs` must be at least 1".to_owned()));
-        }
-        if let Some(usd) = self.max_budget_usd
-            && (!usd.is_finite() || usd <= 0.0)
-        {
-            return Err(Error::Validation("budget `max_budget_usd` must be a finite positive number".to_owned()));
-        }
-        Ok(())
-    }
-}
-
-/// Observed rolling budget consumption supplied to [`crate::wake::WakeEvaluator`].
+/// Observed rolling wake and reoffer consumption supplied to [`crate::wake::WakeEvaluator`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BudgetUsage {
-    pub wakes_today: u32,
-    pub writes_this_hour: u32,
+pub struct WakeUsage {
+    pub agent_wakes_today: u32,
     pub reoffers_today: u32,
-    pub refused_wakes_today: u32,
 }
 
 /// Full runtime specification of one persistent agent.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchonSpec {
     pub name: String,
     pub lifecycle: AgentLifecycle,
@@ -522,7 +486,7 @@ pub struct ArchonSpec {
     pub grants: SwarmGrants,
     pub schedule: Option<ScheduleSpec>,
     pub wake: WakePolicy,
-    pub budget: AgentBudget,
+    pub agent_wakes_per_day: u32,
 }
 
 impl ArchonSpec {
@@ -543,7 +507,7 @@ impl ArchonSpec {
                 None
             },
             wake: WakePolicy { settle_secs: 0, max_wait_secs: 0, ..WakePolicy::default() },
-            budget: AgentBudget { max_wakes_per_day: 240, max_writes_per_hour: 0, ..AgentBudget::default() },
+            agent_wakes_per_day: 0,
         }
     }
 
@@ -551,14 +515,13 @@ impl ArchonSpec {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] on invalid names, schedules, wake windows, or budgets.
+    /// Returns [`Error::Validation`] on invalid names, schedules, or wake windows.
     pub fn validate(&self) -> Result<()> {
         validate_archon_name(&self.name)?;
         if let Some(schedule) = &self.schedule {
             schedule.validate()?;
         }
         self.wake.validate()?;
-        self.budget.validate()?;
         Ok(())
     }
 }
@@ -588,9 +551,8 @@ mod tests {
     use jiff::tz::TimeZone;
 
     use super::{
-        AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, PromptSection, SandboxProfile,
-        ScheduleSpec, SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt,
-        validate_archon_name,
+        AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, PromptSection, SandboxProfile, ScheduleSpec, SlotMode,
+        SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt, validate_archon_name,
     };
 
     #[test]
@@ -733,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_validation_enforces_schedule_wake_and_budget_invariants() {
+    fn spec_validation_enforces_schedule_and_wake_invariants() {
         // Setup
         let base = ArchonSpec::builtin_aeon(15);
 
@@ -765,27 +727,10 @@ mod tests {
         bad_schedule_hour.schedule = Some(ScheduleSpec { every_minutes: None, daily_hours: vec![24] });
         assert!(bad_schedule_hour.validate().is_err());
 
-        let mut bad_budget_turn = base.clone();
-        bad_budget_turn.budget = AgentBudget { max_turn_secs: 0, ..AgentBudget::default() };
-        assert!(bad_budget_turn.validate().is_err());
-
-        let mut valid_budget_usd = base.clone();
-        valid_budget_usd.budget = AgentBudget { max_budget_usd: Some(2.5), ..AgentBudget::default() };
-        assert!(valid_budget_usd.validate().is_ok());
-
-        let mut bad_budget_nan = base.clone();
-        bad_budget_nan.budget = AgentBudget { max_budget_usd: Some(f64::NAN), ..AgentBudget::default() };
-        assert!(bad_budget_nan.validate().is_err());
-
-        let mut bad_budget_usd = base.clone();
-        bad_budget_usd.budget = AgentBudget { max_budget_usd: Some(-1.0), ..AgentBudget::default() };
-        assert!(bad_budget_usd.validate().is_err());
-
         let zero_watch_aeon = ArchonSpec::builtin_aeon(0);
         assert!(zero_watch_aeon.schedule.is_none());
         assert_eq!(zero_watch_aeon.slot_mode, SlotMode::Slotless);
-        assert_eq!(zero_watch_aeon.budget.max_wakes_per_day, 240);
-        assert_eq!(zero_watch_aeon.budget.max_writes_per_hour, 0);
+        assert_eq!(zero_watch_aeon.agent_wakes_per_day, 0);
     }
 
     #[test]

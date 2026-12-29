@@ -464,30 +464,6 @@ impl SwarmStore {
         Ok(entries)
     }
 
-    /// Counts recorded outbound write actions for `agent_name` at or after `since_epoch_secs`.
-    ///
-    /// Declines and abstentions do not count against outbound write caps.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub fn count_writes_since(&self, agent_name: &str, since_epoch_secs: u64) -> Result<u32> {
-        let since = to_i64(since_epoch_secs, "since_epoch_secs")?;
-        let count: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM archon_action_ledger
-                 WHERE agent_name = ?1
-                   AND created_at >= ?2
-                   AND status IN ('recorded', 'verified')
-                   AND action_kind != 'mailbox_dismissed'",
-                params![agent_name, since],
-                |r| r.get(0),
-            )
-            .map_err(|err| db_err(&err))?;
-        to_u32(count, "writes_count")
-    }
-
     /// Maximum pending self-scheduled alarms permitted per persistent agent.
     pub const MAX_PENDING_ALARMS_PER_AGENT: usize = 32;
 

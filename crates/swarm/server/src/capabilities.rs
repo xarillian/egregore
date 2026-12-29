@@ -16,7 +16,7 @@ use egregore_swarm_core::wire::{
     write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary, write_cooldown,
     write_held_message, write_log_record, write_terminal,
 };
-use egregore_swarm_core::{MuteAction, SwarmCapability, SwarmGrants};
+use egregore_swarm_core::{MuteAction, SwarmCapability, SwarmGrants, WakeSource};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
@@ -561,7 +561,11 @@ impl sc::archon_control::Server for ArchonControlServer {
         let backend = self.backend()?;
         let agent = p.get_agent()?.to_string()?;
         let reason = p.get_reason()?.to_string()?;
-        off_thread(move || backend.trigger_wake(&agent, &reason)).await
+        let source = match &self.identity {
+            Some(identity) if identity.name != agent => WakeSource::OtherAgent,
+            Some(_) | None => WakeSource::Exempt,
+        };
+        off_thread(move || backend.trigger_wake(&agent, &reason, source)).await
     }
 
     async fn prepare_attach(

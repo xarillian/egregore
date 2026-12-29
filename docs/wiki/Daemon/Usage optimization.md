@@ -48,7 +48,7 @@ An archon attached with `egregore archon attach` starts in the slice under the s
 
 ### What an agent hears about its limits
 
-- **At the start:** the context of every servitor, archon, and aeon has a section headed `# From Egregore's limits`. The section states the CPU cores and the GiB of memory that all agents share. For an archon, the section also lists its own `cpu_share` and `memory_share`, its `[archons.<name>.budget]` keys, and the `context_limit` of the model that runs it. On claude and pi, it adds that the handoff comes at 80% of the model's context window when that is lower (see [[Harnesses#Context limit]]). An archon on a machine without limits gets only that list.
+- **At the start:** the context of every servitor, archon, and aeon has a section headed `# From Egregore's limits`. The section states the CPU cores and the GiB of memory that all agents share. For an archon, the section also lists its own `cpu_share` and `memory_share`, its `agent_wakes_per_day` limit, and the `context_limit` of the model that runs it. On claude and pi, it adds that the handoff comes at 80% of the model's context window when that is lower (see [[Harnesses#Context limit]]). An archon on a machine without limits gets only that list.
 - **Build jobs:** Egregore sets `CARGO_BUILD_JOBS` to the whole cores within the CPU limit, and at least 1. The limit is `cpu_share` of the slice, or the lower `cpu_share` of an archon. The variable overrides `build.jobs` in a cargo config file, even when the configured value is lower. A `--jobs` flag overrides the variable. The variable limits one cargo process, not all the builds on the machine together.
 - **After a stopped process:** every 5 seconds, the running daemon reads `oom_kill` in the `memory.events` of each agent scope. When the count rises, the daemon tells the agent how many of its processes the system stopped, that memory ran out, and that the code may be correct. The kernel counts a process whether the scope, the slice, or the machine ran out of memory.
 
@@ -58,7 +58,7 @@ When the daemon tells an agent depends on the agent:
 |---|---|
 | Servitor | While it is working. An idle servitor hears once it works again. |
 | Aeon | At once, idle or working. |
-| Archon | At its next wake, from a waking item in its mailbox. The wake counts against `max_wakes_per_day`. |
+| Archon | At its next wake, from a waking item in its mailbox. The wake is an event and does not count against `agent_wakes_per_day`. |
 
 A paused daemon sends nothing, and agents hear after a resume. The daemon cannot see a stop in a scope that ends before the next reading. `egregore daemon run --once` reads no scopes.
 
@@ -80,6 +80,16 @@ Eight cold `cargo build --locked --workspace --all-targets` runs started at once
 With a shared target directory, cargo's lock on the build directory lets one build compile at a time, so the peak is that of one build. With a directory for each, the builds reached `MemoryHigh`, where the kernel slowed them down and stopped no process. Other agents and the real-limit tests ran at the same time, outside the slice, so the durations are not those of an idle machine. The lowest `MemAvailable` sampled was 3.0 GiB.
 
 A runaway `tail /dev/zero` in a slice with `MemoryMax=128M` and `MemoryHigh=115M` was stopped after 27 seconds. The load of the machine changes that time: with the eight builds running, a test run that stopped the same runaway took 346 seconds instead of 20. The time for a slice of the default size is not measured.
+
+## Agent wake limit
+
+`agent_wakes_per_day` in `[archons.<name>]` limits how many times in one calendar day (in the system time zone) other agents can wake an archon. The default is `20`, and `0` means no limit.
+
+- **What counts:** A `mailbox` wake whose waking items all come from a servitor, the aeon, or another archon, or a manual wake that another archon requests with `egregore archon wake` over its own socket. A wake that also carries an operator message or an event does not count. A retry or a reoffer does not count.
+- **At the limit:** Messages from other agents and manual wakes from other archons wait until the next midnight in the system time zone. The operator, events, the schedule, alarms, retries, and reoffers still wake the archon and carry no fresh message held at the limit.
+- **What the archon sees:** The session start section states `agent_wakes_per_day`, and every wake envelope includes a `limits:` line showing wakes by other agents used (before the current wake) and allowed, alongside `context_tokens`.
+
+The former `[archons.<name>.budget]` table (`max_wakes_per_day`, `max_writes_per_hour`, `max_turn_secs`, and `max_budget_usd`) is removed. `egregore config migrate` moves `max_wakes_per_day` to `agent_wakes_per_day` and deletes the other three keys.
 
 ## See also
 

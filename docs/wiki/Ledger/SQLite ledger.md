@@ -17,7 +17,7 @@ Transient swarm working state, such as servitor activity marks, held messages, a
 |---|---|
 | `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID, context token count, latest shift handoff note and session ID, idle deadline, failure counter, and daily refused-wake counter. |
 | `archon_mailbox` | Durable deduplicated mailbox items (`waking` or `passive`), peer identity and role, thread ID, reply channel command, status (`pending`, `in_flight`, `answered`, `dismissed`, `expired`), batch assignment, and reoffer count. |
-| `archon_wake_batches` | Wake batch history, trigger kind, disposition counts, token counts, cost in micro-USD, and error text. |
+| `archon_wake_batches` | Wake batch history, trigger kind, `wake_source` (`other_agent` or `exempt`, added in `swarm` schema v2 with older rows defaulting to `exempt`), disposition counts, token counts, cost in micro-USD, and error text. |
 | `archon_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled archons. |
 | `archon_alarms` | Self-scheduled one-shot alarms (`fire_at`, `reason`, `status`) that wake archons when due. |
 | `archon_pacing` | Pairwise exponential backoff state per `(agent_name, peer_id, thread_id)`. |
