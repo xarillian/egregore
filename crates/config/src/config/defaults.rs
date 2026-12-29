@@ -36,12 +36,6 @@ const SELECTORS: [Selector; 3] = [
 pub struct ManifestDefaults(toml::Table);
 
 impl ManifestDefaults {
-    /// Returns whether no project inherits anything.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// Writes to `path` a machine config that holds `[defaults]` and nothing else, for processes that cannot read the
     /// whole one.
     ///
@@ -110,7 +104,7 @@ impl ManifestDefaults {
 }
 
 /// Returns why `[defaults]` cannot hold `name`, or `None` when the manifest's rules decide.
-fn refusal(name: &str) -> Option<String> {
+pub(super) fn refusal(name: &str) -> Option<String> {
     if name == "agents" {
         return Some(
             "[defaults.agents] is not allowed: [agents.<role>] in the machine config already adds its skills, \

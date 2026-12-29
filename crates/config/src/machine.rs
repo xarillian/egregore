@@ -295,7 +295,7 @@ pub struct DaemonConfig {
     /// Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage
     /// never reads them.
     #[serde(default)]
-    #[schemars(with = "crate::config::DefaultTables")]
+    #[schemars(schema_with = "crate::config::defaults_schema")]
     pub defaults: ManifestDefaults,
     /// What the sandbox every servitor runs in keeps read-only in every repository.
     #[serde(default)]
