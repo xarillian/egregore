@@ -34,6 +34,8 @@ An observation reads the same mirrors as a pass, with `ReadPolicy::BestEffort`. 
 - a `changes` row for each difference, each label change, and each issue that is no longer listed
 - a fault for each read that failed
 
+It also rebuilds the dependency graphs and publishes the [[Work state|work states]] to `WorkViewer`, so that mods see a paused daemon's issues. A daemon that has not run a pass yet publishes both at its first observation.
+
 It runs no reconciler and no effect, sends no agent a message, wakes no archon, and holds no sleep inhibitor. It also leaves these for the next pass:
 
 - The `waits` table stays as the last pass wrote it.
