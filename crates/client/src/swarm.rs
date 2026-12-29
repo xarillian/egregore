@@ -147,16 +147,19 @@ pub async fn rpc_undo_polling(service: &sc::swarm_service::Client, id: u64) -> R
     Ok(())
 }
 
-/// Reads the change of the polling state that can still be undone.
+/// Reads the polling state in force, with the change that can still be undone.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Ipc`] on RPC or decode failure.
-pub async fn rpc_polling_undo(service: &sc::swarm_service::Client) -> Result<Option<PollingUndo>> {
+pub async fn rpc_polling_undo(
+    service: &sc::swarm_service::Client,
+) -> Result<(DaemonPollingState, Option<PollingUndo>)> {
     let ctrl = service.daemon_control_request().send().promise.await?.get()?.get_control()?;
     let resp = ctrl.polling_undo_request().send().promise.await?;
     let answer = resp.get()?;
-    Ok(answer.get_found().then(|| read_polling_undo(answer.get_undo()?)).transpose()?)
+    let undo = answer.get_found().then(|| read_polling_undo(answer.get_undo()?)).transpose()?;
+    Ok((from_capnp_polling(answer.get_state()?), undo))
 }
 
 /// Tells the daemon to have `agent`, a terminal address or name, continue after it was asked to stop.

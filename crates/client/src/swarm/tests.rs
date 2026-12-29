@@ -341,6 +341,7 @@ impl sc::daemon_control::Server for FakeSwarm {
         mut results: sc::daemon_control::PollingUndoResults,
     ) -> capnp::Result<()> {
         let mut out = results.get();
+        out.set_state(sc::PollingState::Stopped);
         out.set_found(matches!(self.limits, Limits::Reached));
         write_polling_undo(out.init_undo(), &polling_undo());
         Ok(())
@@ -645,7 +646,7 @@ async fn an_undoable_change_of_the_polling_state_answers_its_id_only_when_the_st
 }
 
 #[tokio::test]
-async fn the_change_to_undo_reads_as_none_when_the_daemon_has_none() {
+async fn the_state_in_force_reads_with_the_change_to_undo_or_none() {
     // Setup
     let services = [Limits::Reached, Limits::Clear].map(|limits| FakeSwarm::new(limits).client());
 
@@ -658,7 +659,8 @@ async fn the_change_to_undo_reads_as_none_when_the_daemon_has_none() {
         .await;
 
     // Assert
-    assert_eq!(undos, (Some(polling_undo()), None));
+    let stopped = DaemonPollingState::Stopped;
+    assert_eq!(undos, ((stopped, Some(polling_undo())), (stopped, None)));
 }
 
 #[tokio::test]

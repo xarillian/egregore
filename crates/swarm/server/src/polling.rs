@@ -35,9 +35,17 @@ pub(crate) fn undo(handle: &SwarmHandle, id: u64) -> Result<Option<u64>> {
     Ok(stop_from_pause.then(|| changed_at_secs(&undone)))
 }
 
-/// Tells each agent with an open stop request from `asked_since` or later to continue. It logs the agents that do not
-/// take the message, since the undo itself is done.
-pub(crate) fn resume_agents_asked_since(handle: &SwarmHandle, asked_since: u64) -> Result<()> {
+/// Tells each agent with an open stop request from `asked_since` or later to continue, on the blocking pool. It logs
+/// each failure, since the undo is done and its caller does not wait for the messages.
+pub(crate) fn start_resuming(handle: SwarmHandle, asked_since: u64) {
+    drop(tokio::task::spawn_blocking(move || {
+        if let Err(error) = resume_agents_asked_since(&handle, asked_since) {
+            (handle.log_failure)("resume agents", &error);
+        }
+    }));
+}
+
+fn resume_agents_asked_since(handle: &SwarmHandle, asked_since: u64) -> Result<()> {
     let Some(resume) = &handle.resume_agent else {
         return Ok(());
     };
@@ -62,7 +70,7 @@ fn start_timer(handle: SwarmHandle, id: u64, undo_time: Duration) {
 }
 
 fn end_undo_time(handle: &SwarmHandle, id: u64) -> Result<()> {
-    if handle.state.end_polling_undo(id)?.is_some_and(|ended| ended.waits()) {
+    if handle.state.end_polling_undo(id)? {
         handle.report_polling(DaemonPollingState::Polling, (handle.now_epoch_secs)())?;
     }
     Ok(())
@@ -186,10 +194,10 @@ mod tests {
             let (changed, undo, undone, left) = served(handle, async |service| {
                 let id = rpc_change_polling(&service, to).await.expect("change").expect("changed");
                 let changed = rpc_polling_state(&service).await.expect("changed state");
-                let undo = rpc_polling_undo(&service).await.expect("undo").expect("found");
+                let undo = rpc_polling_undo(&service).await.expect("undo").1.expect("found");
                 rpc_undo_polling(&service, id).await.expect("undo");
                 let undone = rpc_polling_state(&service).await.expect("undone state");
-                (changed, undo, undone, rpc_polling_undo(&service).await.expect("left"))
+                (changed, undo, undone, rpc_polling_undo(&service).await.expect("left").1)
             })
             .await;
 
@@ -210,10 +218,10 @@ mod tests {
             let (waiting, undo, played, left) = served(handle, async |service| {
                 rpc_change_polling(&service, POLLING).await.expect("play").expect("changed");
                 let waiting = rpc_polling_state(&service).await.expect("waiting");
-                let undo = rpc_polling_undo(&service).await.expect("undo").expect("found");
+                let undo = rpc_polling_undo(&service).await.expect("undo").1.expect("found");
                 after(UNDO_TIME).await;
                 let played = rpc_polling_state(&service).await.expect("played");
-                (waiting, undo, played, rpc_polling_undo(&service).await.expect("left"))
+                (waiting, undo, played, rpc_polling_undo(&service).await.expect("left").1)
             })
             .await;
 
@@ -300,6 +308,7 @@ mod tests {
 
         // Execute
         served(from_pause, stop_and_undo).await;
+        after(Duration::ZERO).await;
         served(from_play, stop_and_undo).await;
 
         // Assert
@@ -335,7 +344,7 @@ mod tests {
         let (again, left): (Option<u64>, Option<PollingUndo>) = served(handle, async |service| {
             rpc_change_polling(&service, POLLING).await.expect("play");
             let again = rpc_change_polling(&service, PAUSED).await.expect("pause");
-            (again, rpc_polling_undo(&service).await.expect("left"))
+            (again, rpc_polling_undo(&service).await.expect("left").1)
         })
         .await;
 
