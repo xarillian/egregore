@@ -63,11 +63,17 @@ max_diff_lines = 500 # 0 turns the size hold off; generated files and size_exclu
 # size_exclude = ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"]
 min_probability = 0.8
 auto_merge = "squash" # how the daemon merges passing pull requests: "off" | "merge" | "squash" | "rebase"
-# Optional. Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine
-# runs an aeon. The aeon checks that they ran.
-passes = ["/simplify", "/code-review medium"]
-# Optional. Priorities and labels whose issues get /code-review xhigh in place of the level passes names.
+# Optional. Whether an implementing agent reviews its own change before it opens a pull request.
+self = true
+# Optional. Priorities and labels whose issues get /code-review xhigh in Claude Code, in place of the level its steps name.
 thorough_priorities = ["p0"]
+
+# Optional. The self-review steps of each harness, in order: slash commands, or instructions in words. A harness you
+# leave out keeps its default, and an empty list turns self-review off for that harness. An aeon checks the steps.
+[review.passes]
+claude = ["/simplify", "/code-review medium"]
+antigravity = ["Remove duplicated and unneeded code from the change.", "Review the change for bugs."]
+pi = ["Remove duplicated and unneeded code from the change.", "Review the change for bugs."]
 
 [lint]
 # Optional. What a lint does at each confidence, from the highest at_least down to 0. The default is shown.
@@ -209,13 +215,17 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `pickup.raw` | string |  | GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON. |
 | `pickup.status` | list of strings |  | Tracker statuses an issue may be in. |
 | `pickup.unfiltered` | boolean |  | Admits every issue the tracker lists, apart from `assignee`. |
-| `review` | table |  | Review triage, merging, and the review passes agents run. |
+| `review` | table |  | Review triage, merging, and the self-review of implementing agents. |
 | `review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
 | `review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
 | `review.min_probability` | float | `0.8` | Lowest classifier probability review triage accepts. |
-| `review.passes` | list of strings | `["/simplify","/code-review medium"]` | Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon. |
+| `review.passes` | table |  | Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness. |
+| `review.passes.antigravity` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on Antigravity. |
+| `review.passes.claude` | list of strings | `["/simplify","/code-review medium"]` | Self-review steps of an agent on Claude Code. |
+| `review.passes.pi` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on pi. |
+| `review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
-| `review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names. |
+| `review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. |
 | `review_rules_cmd` | list of strings |  | Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`. |
 | `snags` | table |  | Where `egregore snag` files issues met in this repository. |
 | `snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |

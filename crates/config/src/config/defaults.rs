@@ -61,46 +61,50 @@ impl ManifestDefaults {
         })
     }
 
-    /// Returns the keys that `manifest` inherits, by table. A manifest that names another value for a table's selecting
-    /// key inherits nothing of that table, since the other keys were chosen for the default's value.
-    pub(crate) fn inherited_by(&self, manifest: &toml::Table) -> toml::Table {
-        self.0
-            .iter()
-            .filter_map(|(name, defaults)| {
-                let defaults = defaults.as_table()?;
-                let own = manifest.get(name).and_then(toml::Value::as_table);
-                if own.is_some_and(|own| selects_otherwise(name, own, defaults)) {
-                    return None;
-                }
-                let inherited: toml::Table = defaults
-                    .iter()
-                    .filter(|(key, _)| own.is_none_or(|own| !own.contains_key(key.as_str())))
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
-                (!inherited.is_empty()).then(|| (name.clone(), inherited.into()))
-            })
-            .collect()
-    }
-
-    /// Returns whether `manifest` inherits `key` of `table` once it leaves that key out.
-    pub(crate) fn supplies(&self, table: &str, key: &str, manifest: &toml::Table) -> bool {
-        let Some(defaults) = self.0.get(table).and_then(toml::Value::as_table) else {
+    /// Returns whether `manifest` inherits the key that `path` leads to, from its table down, once it leaves that key
+    /// out.
+    pub(crate) fn supplies(&self, path: &[&str], manifest: &toml::Table) -> bool {
+        let [table, key, below @ ..] = path else {
             return false;
         };
-        let mut own = manifest.get(table).and_then(toml::Value::as_table).map_or_else(toml::Table::new, Clone::clone);
-        own.remove(key);
-        defaults.contains_key(key) && !selects_otherwise(table, &own, defaults)
+        let Some(defaults) = self.0.get(*table).and_then(toml::Value::as_table) else {
+            return false;
+        };
+        let default = below.iter().try_fold(defaults.get(*key), |value, name| Some(value?.get(*name)));
+        let mut own = manifest.get(*table).and_then(toml::Value::as_table).map_or_else(toml::Table::new, Clone::clone);
+        own.remove(*key);
+        default.flatten().is_some() && !selects_otherwise(table, &own, defaults)
     }
 
-    /// Returns `manifest` with each inherited key added to it.
+    /// Returns `manifest` with each key it inherits added to it, at every depth. A manifest that names another value
+    /// for a table's selecting key inherits nothing of that table, since the other keys were chosen for the default's
+    /// value.
     pub(super) fn under(&self, mut manifest: toml::Table) -> toml::Table {
-        for (name, inherited) in self.inherited_by(&manifest) {
-            let own = manifest.entry(name).or_insert_with(|| toml::Table::new().into());
-            if let (toml::Value::Table(own), toml::Value::Table(inherited)) = (own, inherited) {
-                own.extend(inherited);
+        for (name, defaults) in &self.0 {
+            let Some(defaults) = defaults.as_table().filter(|defaults| !defaults.is_empty()) else {
+                continue;
+            };
+            let own = manifest.entry(name.clone()).or_insert_with(|| toml::Table::new().into());
+            if let toml::Value::Table(own) = own
+                && !selects_otherwise(name, own, defaults)
+            {
+                add_left_out(own, defaults);
             }
         }
         manifest
+    }
+}
+
+/// Adds to `own` the keys of `defaults` that it leaves out. A table that both hold is merged key by key.
+fn add_left_out(own: &mut toml::Table, defaults: &toml::Table) {
+    for (key, default) in defaults {
+        match (own.get_mut(key), default) {
+            (None, default) => {
+                own.insert(key.clone(), default.clone());
+            }
+            (Some(toml::Value::Table(own)), toml::Value::Table(defaults)) => add_left_out(own, defaults),
+            (Some(_), _) => {}
+        }
     }
 }
 
