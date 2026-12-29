@@ -1,20 +1,26 @@
-//! The egregore config that applies to a space, read again after each change to its files.
+//! The egregore config: what applies to a space, and every place that holds settings, read again after each change.
 use crate::{
     model::SpaceKind,
     mods::{self, Request},
 };
 use egregore_config::{
+    changes::{Change, FileChange, Plan, Refusal, plan},
+    environment::baseline_skills,
     machine::DaemonConfig,
     migration::ConfigFile,
-    resolved::ResolvedConfig,
+    places::{Listing, MachineFiles, Place, Texts, places as read_places},
+    prompts::{PLACEHOLDERS, PROMPTS, Reader, SKILLS},
+    resolved::{ResolvedConfig, main_checkout},
+    roles::Role,
     schema::Source,
     settings::SettingsFile,
-    subscription::{Subscription, subscribe},
+    subscription::{CurrentPlaces, Subscription, subscribe, subscribe_to_places},
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -27,7 +33,15 @@ struct Watched {
     _subscription: Option<Subscription>,
 }
 
+struct WatchedPlaces {
+    /// `None` until the first read ends.
+    current: Option<CurrentPlaces>,
+    _subscription: Option<Subscription>,
+}
+
 thread_local! {
+    /// What `configPlaces()` returns, while a loaded copy calls it.
+    static PLACES: RefCell<Option<WatchedPlaces>> = const { RefCell::new(None) };
     /// What mods read, by folder.
     static WATCHED: RefCell<HashMap<PathBuf, Watched>> = RefCell::new(HashMap::new());
 }
@@ -54,7 +68,7 @@ pub fn kind(folder: &Path) -> SpaceKind {
 
 /// Calls `on_change` on another thread with the config of `folder` over the machine config at `machine`, now and after
 /// each change.
-pub fn watch(
+fn watch(
     folder: &Path,
     machine: &Path,
     mut on_change: impl FnMut(Files) + Send + 'static,
@@ -92,6 +106,152 @@ pub fn unavailable(error: &str) -> Value {
     json!({ "manifest": null, "machine": null, "error": error })
 }
 
+/// Returns every place that holds settings, as mods get them. The first call starts to read them, and they arrive as
+/// [`Request::PlacesChanged`].
+pub fn places() -> Value {
+    PLACES.with_borrow_mut(|places| {
+        let watched = places.get_or_insert_with(start_places);
+        match &watched.current {
+            Some(Ok(places)) => json!({ "places": places, "error": null }),
+            Some(Err(error)) => json!({ "places": [], "error": error }),
+            None => no_places(),
+        }
+    })
+}
+
+/// Returns what [`places`] gives before the first read ends.
+pub fn no_places() -> Value {
+    json!({ "places": [], "error": null })
+}
+
+/// Keeps the places that a changed file now gives, and returns whether they differ for a mod.
+pub fn store_places(places: CurrentPlaces) -> bool {
+    PLACES.with_borrow_mut(|watched| {
+        watched.as_mut().is_some_and(|watched| {
+            let changed = watched.current.as_ref() != Some(&places);
+            watched.current = Some(places);
+            changed
+        })
+    })
+}
+
+/// Stops watching for the places. The next call of [`places`] starts again.
+pub fn stop_places() {
+    PLACES.with_borrow_mut(|places| *places = None);
+}
+
+fn start_places() -> WatchedPlaces {
+    let on_change = |places| mods::request(Request::PlacesChanged(places));
+    let subscribed = machine_files().and_then(|files| subscribe_to_places(files, on_change).map_err(|e| e.to_string()));
+    match subscribed {
+        Ok(subscription) => WatchedPlaces { current: None, _subscription: Some(subscription) },
+        Err(error) => WatchedPlaces { current: Some(Err(error)), _subscription: None },
+    }
+}
+
+fn machine_files() -> Result<MachineFiles, String> {
+    Ok(MachineFiles { config: machine_path()?, home: mods::home() })
+}
+
+/// What `previewConfig` and `saveConfig` return.
+#[derive(Serialize)]
+struct Preview {
+    places: Vec<Place>,
+    files: Vec<FileChange>,
+    refusals: Vec<Refusal>,
+}
+
+/// Returns, once a thread of its own has worked it out, what `changes` would do to the config files. Writes nothing.
+pub fn preview(changes: Value) -> async_channel::Receiver<Result<Value, String>> {
+    on_a_thread(changes, |plan| Ok(plan))
+}
+
+/// Writes `changes` as [`preview`] shows them, to all of their files or to none. `seen` holds the text of each file as
+/// the person saw it.
+pub fn save(changes: Value, seen: Value) -> async_channel::Receiver<Result<Value, String>> {
+    on_a_thread(changes, move |plan| {
+        let seen: BTreeMap<PathBuf, Option<String>> = serde_json::from_value(seen).map_err(|e| e.to_string())?;
+        plan.write(&seen).map_err(|e| e.into_reason())?;
+        Ok(plan)
+    })
+}
+
+fn on_a_thread(
+    changes: Value,
+    finish: impl FnOnce(Plan) -> Result<Plan, String> + Send + 'static,
+) -> async_channel::Receiver<Result<Value, String>> {
+    let known = PLACES.with_borrow(|places| match places.as_ref().and_then(|places| places.current.as_ref()) {
+        Some(Ok(places)) => Some(places.clone()),
+        Some(Err(_)) | None => None,
+    });
+    let (answer, answered) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        // The copy that asked is gone when the send fails.
+        drop(answer.send_blocking(planned(changes, known, finish)));
+    });
+    answered
+}
+
+fn planned(
+    changes: Value,
+    known: Option<Vec<Place>>,
+    finish: impl FnOnce(Plan) -> Result<Plan, String>,
+) -> Result<Value, String> {
+    let machine = machine_files()?;
+    let changes: Vec<Change> =
+        serde_json::from_value(changes).map_err(|_| "a change needs a path, and a key or a text".to_owned())?;
+    let known = match known {
+        Some(known) => known,
+        None => read_places(&machine, &Texts::default(), Listing::Fresh).map_err(|e| e.into_reason())?,
+    };
+    let plan = finish(plan(&machine, &changes).map_err(|e| e.into_reason())?)?;
+    let places = plan.places(&machine, &known).map_err(|e| e.into_reason())?;
+    serde_json::to_value(Preview { places, files: plan.files, refusals: plan.refusals }).map_err(|e| e.to_string())
+}
+
+/// Returns the canonical main checkout that holds `folder`, which is the `root` of its place.
+pub fn checkout(folder: &Path) -> Result<Option<PathBuf>, String> {
+    main_checkout(folder).map_err(|e| e.to_string())
+}
+
+/// Returns every prompt that egregore sends, the skills it gives agents, and what each placeholder stands for.
+pub fn prompts() -> Value {
+    let sent = PROMPTS.iter().map(|prompt| {
+        json!({
+            "name": prompt.name(), "source": prompt.source, "reader": reader(prompt.reader), "text": prompt.text,
+            "about": prompt.about, "part_of": prompt.part_of, "roles": [],
+        })
+    });
+    let given = SKILLS.iter().filter_map(|(name, about)| {
+        let roles: Vec<&str> = Role::ALL
+            .iter()
+            .filter(|role| baseline_skills(role).iter().any(|s| s.name == *name))
+            .map(Role::as_str)
+            .collect();
+        let skill = Role::ALL.iter().flat_map(baseline_skills).find(|skill| skill.name == *name)?;
+        let file = skill.files.iter().find(|file| file.path == "SKILL.md").or(skill.files.first())?;
+        Some(json!({
+            "name": name, "source": format!("skills/{name}/{}", file.path), "reader": "skill", "text": file.content,
+            "about": about, "part_of": null, "roles": roles,
+        }))
+    });
+    let placeholders: BTreeMap<&str, &str> = PLACEHOLDERS.iter().copied().collect();
+    json!({ "prompts": sent.chain(given).collect::<Vec<_>>(), "placeholders": placeholders })
+}
+
+/// Returns the group of prompts that `reader` belongs to.
+fn reader(reader: Reader) -> &'static str {
+    match reader {
+        Reader::Roles(roles) if roles.contains(&Role::Aeon) && roles.len() > 1 => "every",
+        Reader::Roles(roles) if roles.contains(&Role::Aeon) => "aeon",
+        Reader::Roles(roles) if roles.len() > 1 => "both",
+        Reader::Roles(roles) if roles.contains(&Role::Spec) => "spec",
+        Reader::Roles(_) => "implementation",
+        Reader::SessionsWithHook(_) => "hook",
+        Reader::DecisionModel => "judge",
+    }
+}
+
 fn start(folder: &Path) -> Watched {
     let machine = machine_path();
     let files = machine
@@ -107,7 +267,7 @@ fn start(folder: &Path) -> Watched {
     Watched { files, _subscription: subscription }
 }
 
-pub fn machine_path() -> Result<PathBuf, String> {
+fn machine_path() -> Result<PathBuf, String> {
     DaemonConfig::default_path().map_err(|e| e.to_string())
 }
 

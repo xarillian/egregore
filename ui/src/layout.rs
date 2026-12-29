@@ -10,6 +10,14 @@ use std::collections::BTreeSet;
 mod option_sets;
 pub(crate) use option_sets::Projection;
 
+/// The name that tabs saved before Config was a mod have for it.
+const OLD_CONFIG: &str = "egregore:config";
+
+fn mod_name<'de, D: serde::Deserializer<'de>>(name: D) -> Result<String, D::Error> {
+    let name = String::deserialize(name)?;
+    Ok(if name == OLD_CONFIG { "config".into() } else { name })
+}
+
 /// What a block shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -18,7 +26,7 @@ pub enum Content {
         terminal: String,
     },
     Mod {
-        #[serde(rename = "mod")]
+        #[serde(rename = "mod", deserialize_with = "mod_name")]
         name: String,
         #[serde(default, skip_serializing_if = "Value::is_null")]
         props: Value,

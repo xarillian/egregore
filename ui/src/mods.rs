@@ -646,6 +646,8 @@ pub enum Request {
         folder: PathBuf,
         files: crate::configs::Files,
     },
+    /// Every place that holds settings, after a change to one of their files.
+    PlacesChanged(egregore_config::subscription::CurrentPlaces),
     /// What a read of the daemon found, when it differs from the one before.
     #[cfg(unix)]
     DaemonRead(daemon::Update),
@@ -954,6 +956,13 @@ pub fn config_changed() {
     REVISIONS.with_borrow_mut(|r| *r.entry("resolvedConfig").or_default() += 1);
 }
 
+/// The revision key of `configPlaces()`.
+const PLACES: &str = "configPlaces";
+
+pub fn places_changed() {
+    REVISIONS.with_borrow_mut(|r| *r.entry(PLACES).or_default() += 1);
+}
+
 /// Keeps what a read of the daemon found, which differs from the read before.
 #[cfg(unix)]
 pub(crate) fn store_daemon_read(update: daemon::Update) {
@@ -1151,6 +1160,33 @@ fn resolved_config(reads: &RefCell<LiveReads>, space: &str) -> HostValue {
     })
 }
 
+fn config_places(reads: &RefCell<LiveReads>) -> HostValue {
+    // A check reads none of the person's files.
+    if checking() {
+        return to_host(&crate::configs::no_places());
+    }
+    REVISIONS.with_borrow(|r| reads.borrow_mut().record(PLACES, r));
+    to_host(&crate::configs::places())
+}
+
+/// Stops reading the config places once no loaded copy asks for them.
+fn stop_unread_places() {
+    let is_read = LIVE_READS.with_borrow(|copies| {
+        copies.values().filter_map(Weak::upgrade).any(|reads| reads.borrow().seen.contains_key(PLACES))
+    });
+    if !is_read {
+        crate::configs::stop_places();
+    }
+}
+
+/// Resolves to what a thread answers, or rejects with its reason.
+fn answered(answer: async_channel::Receiver<Result<Value, String>>) -> Performed {
+    Box::pin(async move {
+        let done = answer.recv().await.map_err(|_| HostError::new("The config was not read."))?;
+        done.map(|value| to_host(&value)).map_err(HostError::new)
+    })
+}
+
 /// Returns what a daemon function gives a copy in a space on `machine`, or outside every space.
 fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::Key) -> HostValue {
     match machine {
@@ -1184,6 +1220,7 @@ fn want_what_copies_read() {
 /// Drops what an unloaded copy read.
 pub(crate) fn forget_reads(copy: u64) {
     if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
+        stop_unread_places();
         want_what_copies_read();
     }
 }
@@ -1770,6 +1807,18 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
         .function("resolvedConfig", {
             let reads = reads.clone();
             move |a| Ok(resolved_config(&reads, a.string(0)?))
+        })
+        .function("configPlaces", {
+            let reads = reads.clone();
+            move |_| Ok(config_places(&reads))
+        })
+        .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
+        .async_function("previewConfig", |a| Ok(answered(crate::configs::preview(from_host(a.value(0)?)))))
+        .async_function("saveConfig", |a| {
+            if checking() {
+                return Err(HostError::new("A check changes no config."));
+            }
+            Ok(answered(crate::configs::save(from_host(a.value(0)?), from_host(a.value(1)?))))
         })
         .function("pages", reader(reads.clone(), "pages", |s| &s.pages))
         .function("setPageCount", move |a| {

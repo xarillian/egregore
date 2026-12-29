@@ -1,0 +1,86 @@
+// What egregore sends to models: its prompts and skills, to read, and what each placeholder in them stands for.
+import { div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { prompts } from "egregore";
+import { icon, mono } from "./controls.js";
+
+const READERS = [["implementation", "Implementing agent"], ["spec", "Spec agent"], ["both", "Implementing and spec agents"], ["aeon", "Aeon"],
+  ["every", "Every agent"], ["hook", "Sessions with egregore's hooks"], ["judge", "Judge"], ["skill", "Skills"]];
+const braces = name => `{{${name}}}`;
+const uses = (text, name) => text.includes(braces(name));
+
+// The prompts called `names`, each followed by its parts. A part whose prompt is shown is listed under it alone.
+export function withParts(names) {
+  const all = prompts().prompts;
+  const parts = names.flatMap(name => [name, ...all.filter(prompt => prompt.part_of === name).map(prompt => prompt.name)]);
+  const shown = all.filter(prompt => parts.includes(prompt.name));
+  return shown.filter(prompt => !parts.includes(prompt.part_of)).sort((a, b) => parts.indexOf(a.name) - parts.indexOf(b.name))
+    .flatMap(prompt => [prompt, ...shown.filter(part => part.part_of === prompt.name)]);
+}
+
+export class Prompts {
+  constructor(page) {
+    this.page = page;
+  }
+
+  // One prompt, which opens to show its whole text.
+  row(prompt) {
+    const { t, ui, controls } = this.page;
+    const isOpen = ui.prompt === prompt.name;
+    const isPart = prompt.part_of !== null;
+    return v_flex().w_full().max_w(860).border_b_1().border_color(t.border).when(isPart, el => el.pl(24))
+      .child(controls.press(`prompt-${prompt.name}`, () => { ui.prompt = isOpen ? null : prompt.name; }, { label: prompt.name }).w_full().py(11).flex().items_center().gap(12)
+        .child(v_flex().flex_1().min_w(0).child(mono(div().text_size(14).font_semibold()).child(prompt.name))
+          .child(div().max_w(640).mt(2).text_size(14).line_height(1.45).text_color(t.muted).child(prompt.about)))
+        .child(icon(isOpen ? "up" : "down", 14)))
+      .when(isOpen, el => el.child(this.text(prompt)));
+  }
+
+  text(prompt) {
+    const { t } = this.page;
+    const known = Object.entries(prompts().placeholders).filter(([name]) => uses(prompt.text, name));
+    return v_flex().w_full().mb(12)
+      .child(mono(div().id(`text-${prompt.name}`)).tooltip(prompt.source).w_full().px(12).py(10).bg(t.raised).max_h(420).overflow_y_scroll().text_size(13).line_height(1.55)
+        .child(prompt.text.trim()))
+      .children(known.map(([name, meaning]) => this.meaning(name, meaning)));
+  }
+
+  meaning(name, meaning) {
+    const { t } = this.page;
+    return h_flex().w_full().max_w(1000).items_start().gap(18).py(8).border_b_1().border_color(t.border).line_height(1.45)
+      .child(mono(div().w(290).flex_none().text_size(13.5)).child(braces(name))).child(div().flex_1().min_w(0).child(meaning));
+  }
+
+  draw() {
+    const { controls } = this.page;
+    return READERS.flatMap(([reader, name]) => {
+      const names = prompts().prompts.filter(prompt => prompt.reader === reader).map(prompt => prompt.name);
+      return names.length ? [controls.heading(name), ...withParts(names).filter(prompt => prompt.reader === reader).map(prompt => this.row(prompt))] : [];
+    });
+  }
+
+  // Every placeholder, with the prompts that use it.
+  glossary() {
+    const { t, ui, controls } = this.page;
+    const { prompts: all, placeholders } = prompts();
+    const used = name => all.filter(prompt => uses(prompt.text, name)).map(prompt => prompt.name);
+    const link = (name, prompt) => mono(controls.press(`used-${name}-${prompt}`, () => { this.page.go(null, "prompts"); ui.prompt = prompt; }, { label: prompt })).text_size(13).underline().child(prompt);
+    const cell = name => {
+      const names = used(name);
+      const isShut = names.length > 3 && !ui.used.has(name);
+      return v_flex().w(230).flex_none().items_start()
+        .when(names.length > 3, el => el.child(controls.press(`used-${name}`, () => { if (!ui.used.delete(name)) ui.used.add(name); }).flex().items_center().gap(4).child(`${names.length} places`).child(icon(isShut ? "down" : "up", 14))))
+        .children(isShut ? [] : names.map(prompt => link(name, prompt)));
+    };
+    const row = (a, b, c) => h_flex().w_full().items_start().gap(18).border_b_1().border_color(t.border).py(8).line_height(1.45).child(a).child(b).child(c);
+    return [v_flex().w_full().max_w(1000)
+      .child(row(div().w(270).flex_none().child("Placeholder"), div().flex_1().child("What egregore puts there"), div().w(230).flex_none().child("Used in")).text_size(13).text_color(t.muted))
+      .children(Object.entries(placeholders).map(([name, meaning]) => row(mono(div().w(270).flex_none().text_size(13.5)).child(braces(name)), div().flex_1().min_w(0).child(meaning), cell(name))))];
+  }
+
+  // The placeholders that a search finds.
+  found(query) {
+    if (query.length < 2) return [];
+    return Object.entries(prompts().placeholders).filter(([name]) => braces(name).toLowerCase().includes(query));
+  }
+}
