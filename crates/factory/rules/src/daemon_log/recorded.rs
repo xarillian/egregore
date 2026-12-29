@@ -152,6 +152,10 @@ impl DaemonEvent<'_> {
             Self::StartupWarning { warning } => {
                 notice("warning", LogTone::Warning, format!("Startup warning: {warning}"))
             }
+            Self::AnswerNotApplied { thread, reason } => {
+                let line = format!("Did not apply the operator's answer on {thread}: {reason}");
+                notice("warning", LogTone::Warning, line)
+            }
             Self::RoleWithoutContext { repo, role } => {
                 notice("context", LogTone::Warning, describe_role_without_context(*repo, role))
             }

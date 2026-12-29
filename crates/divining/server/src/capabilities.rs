@@ -16,18 +16,19 @@ use egregore_contracts::wire::{
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_divining_domain::wire::{
     from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_board_scope, read_new_engagement,
-    read_new_spec, read_new_thread_request, write_board, write_detail, write_event, write_message, write_question,
-    write_spec, write_summary, write_verdict,
+    read_new_spec, read_new_thread_request, write_board, write_detail, write_event, write_held_answer, write_message,
+    write_question, write_spec, write_summary, write_verdict,
 };
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, NewQuestion, NewReply, NewThread, NewVerdict,
-    ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
+    AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, HeldAction, NewQuestion, NewReply, NewThread,
+    NewVerdict, ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_rank::wire::write_ranked;
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 
+use crate::held::HeldAnswers;
 use crate::worker::StoreHandle;
 
 /// Controls whether a `BoardPoster` capability may submit verdicts.
@@ -61,10 +62,10 @@ impl ThreadScope {
     }
 }
 
-/// Builds an unrestricted `DiviningService` client backed by `handle`.
+/// Builds an unrestricted `DiviningService` client backed by `handle`, which holds in `held` what the operator can undo.
 #[must_use]
-pub fn service_client(handle: StoreHandle) -> dc::divining_service::Client {
-    capnp_rpc::new_client(DiviningServiceServer { handle })
+pub fn service_client(handle: StoreHandle, held: HeldAnswers) -> dc::divining_service::Client {
+    capnp_rpc::new_client(DiviningServiceServer { handle, held })
 }
 
 /// Builds an attenuated `BoardPoster` capability pinned to optional `agent_id` and `board_scope`.
@@ -110,10 +111,10 @@ pub fn thread_subscription_client(handle: StoreHandle, scope: ThreadScope) -> dc
     capnp_rpc::new_client(ThreadSubscriptionServer { handle, scope })
 }
 
-/// Builds a `FeedViewer` capability backed by `handle`.
+/// Builds a `FeedViewer` capability backed by `handle` and `held`.
 #[must_use]
-pub fn feed_viewer_client(handle: StoreHandle) -> dc::feed_viewer::Client {
-    capnp_rpc::new_client(FeedViewerServer { handle })
+pub fn feed_viewer_client(handle: StoreHandle, held: HeldAnswers) -> dc::feed_viewer::Client {
+    capnp_rpc::new_client(FeedViewerServer { handle, held })
 }
 
 /// Binds an owner-only Unix domain socket at `socket_path` serving `DiviningService`.
@@ -121,9 +122,13 @@ pub fn feed_viewer_client(handle: StoreHandle) -> dc::feed_viewer::Client {
 /// # Errors
 ///
 /// Returns [`Error::Config`] or [`Error::Io`] if binding the private listener fails.
-pub fn spawn_divining_uds_server(socket_path: &Path, handle: StoreHandle) -> Result<UdsServerHandle> {
+pub fn spawn_divining_uds_server(
+    socket_path: &Path,
+    handle: StoreHandle,
+    held: HeldAnswers,
+) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
+    Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone(), held.clone()).client))
 }
 
 /// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` that `identity` may use, with
@@ -278,6 +283,7 @@ impl dc::divining_service::Server for AgentServiceServer {
 
 struct DiviningServiceServer {
     handle: StoreHandle,
+    held: HeldAnswers,
 }
 
 impl dc::divining_service::Server for DiviningServiceServer {
@@ -350,7 +356,7 @@ impl dc::divining_service::Server for DiviningServiceServer {
         _params: dc::divining_service::FeedViewerParams,
         mut results: dc::divining_service::FeedViewerResults,
     ) -> capnp::Result<()> {
-        results.get().set_viewer(feed_viewer_client(self.handle.clone()));
+        results.get().set_viewer(feed_viewer_client(self.handle.clone(), self.held.clone()));
         Ok(())
     }
 }
@@ -823,6 +829,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
 
 struct FeedViewerServer {
     handle: StoreHandle,
+    held: HeldAnswers,
 }
 
 impl dc::feed_viewer::Server for FeedViewerServer {
@@ -966,6 +973,47 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let mut res = results.get();
         write_spec(res.reborrow().init_spec(), &spec);
         write_verdict(res.init_resolved(), &resolved);
+        Ok(())
+    }
+
+    async fn hold(
+        self: Rc<Self>,
+        params: dc::feed_viewer::HoldParams,
+        mut results: dc::feed_viewer::HoldResults,
+    ) -> capnp::Result<()> {
+        let action = HeldAction::from_json(text_str(params.get()?.get_action_json()?)?)?;
+        results.get().set_id(self.held.hold(action).await?);
+        Ok(())
+    }
+
+    async fn undo(
+        self: Rc<Self>,
+        params: dc::feed_viewer::UndoParams,
+        _results: dc::feed_viewer::UndoResults,
+    ) -> capnp::Result<()> {
+        self.held.undo(params.get()?.get_id()).await?;
+        Ok(())
+    }
+
+    async fn send_again(
+        self: Rc<Self>,
+        params: dc::feed_viewer::SendAgainParams,
+        _results: dc::feed_viewer::SendAgainResults,
+    ) -> capnp::Result<()> {
+        self.held.send_again(params.get()?.get_id()).await?;
+        Ok(())
+    }
+
+    async fn waiting_answers(
+        self: Rc<Self>,
+        _params: dc::feed_viewer::WaitingAnswersParams,
+        mut results: dc::feed_viewer::WaitingAnswersResults,
+    ) -> capnp::Result<()> {
+        let held = self.held.list().await?;
+        let mut list = results.get().init_answers(list_len(held.len()));
+        for (index, answer) in (0..).zip(&held) {
+            write_held_answer(list.reborrow().get(index), answer)?;
+        }
         Ok(())
     }
 }
