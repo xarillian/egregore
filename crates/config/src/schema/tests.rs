@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{REFERENCE_END, REFERENCE_START, explain, generated_files, reference, undocumented_keys};
+use super::{REFERENCE_END, REFERENCE_START, explain, generated_files, keys, names, reference, undocumented_keys};
 use crate::migration::ConfigFile;
 
 const FILES: [ConfigFile; 2] = [ConfigFile::Machine, ConfigFile::Manifest];
@@ -136,4 +136,31 @@ fn explain_lists_every_key_under_a_table() {
     assert!(review.contains(&"review.passes".to_owned()), "{review:?}");
     assert!(review.iter().skip(1).all(|key| key.starts_with("review.")), "{review:?}");
     assert!(partial_segment.is_empty(), "a prefix matches whole segments only: {partial_segment:?}");
+}
+
+#[test]
+fn a_key_with_keys_under_it_as_a_table_or_a_list_is_not_a_leaf() {
+    // Setup
+    let docs = keys(ConfigFile::Machine);
+    let is_leaf = |key: &str| docs.iter().find(|doc| doc.key == key).map(|doc| doc.is_leaf(&docs));
+
+    // Execute
+    let leaves = ["projects", "role_slots", "poll_interval_secs"].map(is_leaf);
+
+    // Assert
+    assert_eq!(leaves, [Some(false), Some(false), Some(true)]);
+}
+
+#[test]
+fn a_wanted_key_names_only_the_settings_at_or_under_it() {
+    // Setup
+    let settings = [r#"projects."acme/app".path"#, r#"projects."acme/other".path"#, "role_slots[0].harness"];
+
+    // Execute
+    let named = |wanted: &str| settings.map(|setting| names(wanted, setting));
+
+    // Assert
+    assert_eq!(named(r#"projects."acme/app""#), [true, false, false]);
+    assert_eq!(named("projects.<name>.path"), [true, true, false]);
+    assert_eq!(named("role_slots.harness"), [false, false, true]);
 }

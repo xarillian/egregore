@@ -12,11 +12,22 @@ use crate::migration::{ConfigFile, reject_removed};
 use crate::pickup::{PickupFilter, RawPickupConfig};
 use egregore_contracts::RepoId;
 
+use super::defaults::ManifestDefaults;
+
 use super::*;
 
 /// The manifest's schema, generated from the type that parses it.
 pub(crate) fn manifest_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     generator.root_schema_for::<RawProjectConfig>()
+}
+
+/// Returns the schema of the machine config's `[defaults]`: the manifest's, without what belongs to one project.
+pub(crate) fn defaults_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = RawProjectConfig::json_schema(generator);
+    if let Some(properties) = schema.get_mut("properties").and_then(serde_json::Value::as_object_mut) {
+        properties.retain(|name, _| super::defaults::refusal(name).is_none());
+    }
+    schema
 }
 
 /// A repository's project manifest, `.agents/egregore.toml`.
@@ -261,16 +272,53 @@ impl ProjectConfig {
         repo_path.join(".agents").join("egregore.toml")
     }
 
-    /// Loads and validates `.agents/egregore.toml` from `repo_path`.
+    /// Loads and validates `.agents/egregore.toml` from `repo_path`, reading nothing outside the repository. Review
+    /// triage depends on that, so it reaches the verdict CI reaches.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] if the file cannot be read or fails validation.
     pub fn load_from_repo(repo_path: &Path) -> Result<Self> {
-        let path = Self::manifest_path(repo_path);
-        let raw = fs::read_to_string(&path)
-            .map_err(|err| Error::Config(format!("failed to read {}: {err}", path.display())))?;
-        Self::parse(&raw)
+        Self::parse(&read_manifest(repo_path)?)
+    }
+
+    /// Loads `.agents/egregore.toml` from `repo_path` over `defaults`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if the file cannot be read or fails validation on its own.
+    pub fn load_layered(repo_path: &Path, defaults: &ManifestDefaults) -> Result<Self> {
+        Self::layered(&read_manifest(repo_path)?, defaults)
+    }
+
+    /// Loads as [`Self::load_layered`] does, treating an absent manifest as an empty one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if an existing manifest cannot be read or fails validation on its own.
+    pub fn load_layered_or_default(repo_path: &Path, defaults: &ManifestDefaults) -> Result<Self> {
+        if Self::manifest_path(repo_path).is_file() {
+            Self::load_layered(repo_path, defaults)
+        } else {
+            Self::layered("", defaults)
+        }
+    }
+
+    /// Parses the manifest `toml_str`, taking each key it leaves out from `defaults`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when the manifest fails to parse on its own. Defaults never repair an invalid manifest,
+    /// since CI reads it without them.
+    pub fn layered(toml_str: &str, defaults: &ManifestDefaults) -> Result<Self> {
+        Self::parse(toml_str)?;
+        let manifest: toml::Table = toml::from_str(toml_str).map_err(|err| invalid_manifest(&err))?;
+        Self::from_raw(reparsed(&defaults.under(manifest))?)
+    }
+
+    /// Checks `tables`, those of `[defaults]`, by the manifest's own rules.
+    pub(super) fn check_defaults(tables: &toml::Table) -> Result<()> {
+        Self::from_raw(reparsed(tables)?).map(drop)
     }
 
     /// Loads `.agents/egregore.toml` from `repo_path`, or returns default configuration when the manifest is absent.
@@ -279,7 +327,7 @@ impl ProjectConfig {
     ///
     /// Returns [`Error::Config`] if an existing manifest cannot be read or fails validation.
     pub fn load_or_default(repo_path: &Path) -> Result<Self> {
-        if Self::manifest_path(repo_path).is_file() { Self::load_from_repo(repo_path) } else { Self::parse("") }
+        Self::load_layered_or_default(repo_path, &ManifestDefaults::default())
     }
 
     /// Parses and validates TOML contents of `.agents/egregore.toml`.
@@ -292,8 +340,10 @@ impl ProjectConfig {
         if let Ok(table) = toml::from_str::<toml::Table>(toml_str) {
             reject_removed(ConfigFile::Manifest, &table)?;
         }
-        let raw: RawProjectConfig =
-            toml::from_str(toml_str).map_err(|err| Error::Config(format!("invalid egregore.toml: {err}")))?;
+        Self::from_raw(toml::from_str(toml_str).map_err(|err| invalid_manifest(&err))?)
+    }
+
+    fn from_raw(raw: RawProjectConfig) -> Result<Self> {
         for role in raw.agents.keys() {
             if let crate::roles::Role::Archon(name) = role {
                 return Err(Error::Config(format!(
@@ -371,6 +421,21 @@ impl ProjectConfig {
     pub fn pickup_filter(&self) -> PickupFilter {
         self.pickup.clone().unwrap_or_default()
     }
+}
+
+fn read_manifest(repo_path: &Path) -> Result<String> {
+    let path = ProjectConfig::manifest_path(repo_path);
+    fs::read_to_string(&path).map_err(|err| Error::Config(format!("failed to read {}: {err}", path.display())))
+}
+
+fn invalid_manifest(err: &toml::de::Error) -> Error {
+    Error::Config(format!("invalid egregore.toml: {err}"))
+}
+
+/// Parses `table` from its own text, since a `toml::Table` cannot deserialize the `i128` of `review.max_diff_lines`.
+fn reparsed<T: serde::de::DeserializeOwned>(table: &toml::Table) -> Result<T> {
+    let text = toml::to_string(table).map_err(|err| Error::Config(format!("cannot serialize the tables: {err}")))?;
+    toml::from_str(&text).map_err(|err| invalid_manifest(&err))
 }
 
 fn parse_spec(raw: Option<RawSpecConfig>) -> Result<SpecConfig> {

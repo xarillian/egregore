@@ -172,6 +172,30 @@ fn is_split(node: &Node) -> bool {
 
 proptest! {
     #[test]
+    fn a_pane_without_a_matching_label_keeps_its_ordinary_header(
+        mut frame in pane_frame(),
+        labelled in prop::option::of(0.0f32..4000.0),
+        value in "[a-z]{0,6}",
+        width in 0.0f32..4000.0,
+    ) {
+        let label = TerminalLabel::try_from("egregore.role=aeon".to_owned()).map_err(TestCaseError::fail)?;
+        let header = Header {
+            content: HeaderContent::Mod { name: "banner".into(), props: Value::Null },
+            reveal: None,
+            height: Some(118.0),
+            position: None,
+            program_background: false,
+        };
+        frame.labelled_headers = vec![LabelledHeader { label, wider_than: labelled, header }];
+        prop_assume!(value != "aeon");
+        for labels in [Value::Null, json!({}), json!({ "egregore.role": value }), json!({ "other": "aeon" })] {
+            prop_assert_eq!(frame.header_for(&labels, width), frame.header.as_ref());
+        }
+    }
+}
+
+proptest! {
+    #[test]
     fn a_split_puts_the_new_pane_right_after_its_target(tab in split_tab(0..8), target in any::<Index>(), axis in axis()) {
         // Setup
         let mut expected = pane_ids(&tab);

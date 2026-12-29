@@ -45,7 +45,7 @@ use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
 use egregore_swarm_runtime::herdr::{AeonPlace, HerdrAdapter};
-use egregore_swarm_runtime::sandbox::SandboxHost;
+use egregore_swarm_runtime::sandbox::{SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::secrets::broker::Startup;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
@@ -443,6 +443,8 @@ fn run_foreground(
     };
     let own_egregore = env::current_exe()?;
     let sandbox = sandbox_host(&mut startup, &own_egregore, &daemon_cfg)?;
+    // Agents read the defaults from this file, since their sandbox hides the machine config.
+    daemon_cfg.defaults.write(&manifest_defaults_file(&sandbox.state_dir))?;
     let builder = MachineBuilder {
         config_path: config_path.map(Path::to_path_buf),
         sandbox: sandbox.clone(),

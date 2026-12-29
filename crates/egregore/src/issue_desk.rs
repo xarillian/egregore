@@ -62,9 +62,10 @@ impl IssueDesks {
     /// Runs `request` on `asked` for the servitor `assignment` describes, and returns the issue as its tracker writes
     /// it.
     fn run(&self, assignment: &Assignment, asked: &AskedIssue, request: &IssueRequest) -> Result<String> {
-        let checkout = IssueCheckout::read(&assignment.worktree)?;
+        let machine = self.machine.current();
+        let checkout = IssueCheckout::read(&assignment.worktree, &machine.defaults)?;
         let issue = assignment.authorize(&checkout, asked)?;
-        let command = checkout.connect(issue, Some(&self.machine.current()), &self.db_path)?;
+        let command = checkout.connect(issue, Some(&machine), &self.db_path)?;
         match request {
             IssueRequest::SubmitSpec(_) | IssueRequest::BlockSpec(_) => request.run(&command, &*self.log)?,
             IssueRequest::Resolve(comment) => command.resolve(&*self.log, &own_branch(&command)?, comment)?,

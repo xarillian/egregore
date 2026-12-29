@@ -54,6 +54,19 @@ export function icon(name, size) {
   return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 }
 
+export const stopPress = (_e, cx) => cx.stop_propagation();
+
+// A square that runs `action`. The caller sizes it and gives it an icon.
+export const iconButton = (t, id, label, action) => h_flex().id(id).flex_none().items_center().justify_center()
+  .hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
+  .on_mouse_down("left", stopPress).on_click(action);
+
+export const openMachines = () =>
+  openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
+
+export const paletteHint = mac =>
+  formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
+
 export class SidebarMenu {
   constructor(options, cx) {
     this.options = options;

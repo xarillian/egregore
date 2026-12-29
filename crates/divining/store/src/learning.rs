@@ -6,10 +6,10 @@ use egregore_contracts::error::Result;
 use egregore_contracts::ids::{Cursor, Seq};
 use egregore_divining_domain::{ActiveRankWeights, EngagementKind};
 use egregore_divining_rank::{LearnedWeights, learn_weights};
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::params;
 
 use crate::attention::ATTENTION_RETENTION_SECS;
-use crate::{DbResult, DiviningStore, to_u64};
+use crate::{DbResult, DiviningStore, to_u64, write_transaction};
 
 /// How long after one learning pass the next one is due.
 const LEARNING_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -28,7 +28,7 @@ impl DiviningStore {
     /// malformed.
     pub fn learn_from_attention(&self, now_epoch_secs: u64) -> Result<Option<ActiveRankWeights>> {
         // Take the write lock before the due check, so two processes cannot both run the same pass.
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).db()?;
+        let tx = write_transaction(&self.conn)?;
         let active = self.active_weights()?;
         // A `learned_at` more than a day ahead means the clock ran fast and was set right. Do not wait for it.
         if now_epoch_secs.abs_diff(active.learned_at) < LEARNING_INTERVAL_SECS {
@@ -84,14 +84,13 @@ impl DiviningStore {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_domain::{AuthorRole, EngagementKind, NewEngagementEvent, NewThread, RankWeights, Urgency};
 
     use super::LEARNING_INTERVAL_SECS as DAY;
     use crate::DiviningStore;
     use crate::attention::ATTENTION_RETENTION_SECS;
+    use crate::tests::new_database;
 
     const NOW: u64 = 10 * DAY;
 
@@ -135,13 +134,6 @@ mod tests {
 
     fn urgent_weight(store: &DiviningStore) -> f64 {
         store.active_weights().expect("weights").weights.urgency_urgent
-    }
-
-    /// Returns the path of a database that does not exist yet.
-    fn new_database(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("egregore-{name}-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
-        path
     }
 
     #[test]

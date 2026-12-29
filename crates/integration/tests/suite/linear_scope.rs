@@ -9,7 +9,7 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_factory_workflows::snags::{SnagReportOutcome, report_snag};
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use serde_json::{Value, json};
 
 const LINEAR_TEAM: &str = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
@@ -241,7 +241,7 @@ fn triage(manifest: &str, linear: &MockServer) -> std::result::Result<IssueTriag
         Some(&model),
         &RepoId::parse("acme/billing")?,
         &issue,
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
         None,
     )?)
 }

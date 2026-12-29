@@ -9,7 +9,7 @@ use crate::edit::set_value;
 use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
 use crate::resolved::ResolvedConfig;
-use crate::schema::{Field, Source, fields};
+use crate::schema::{Field, Source, fields, layered_fields};
 
 /// A config file and every setting in force in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,17 +27,23 @@ impl ResolvedConfig {
     /// Returns [`Error::Io`] when a file can no longer be read, and [`Error::Config`] when it is no longer TOML.
     pub fn settings_files(&self) -> Result<Vec<SettingsFile>> {
         let manifest = self.project.as_ref().and_then(|project| project.manifest.as_ref()).map(|loaded| &loaded.path);
-        let machine = self.machine.as_ref().map(|loaded| &loaded.path);
-        [(ConfigFile::Manifest, manifest), (ConfigFile::Machine, machine)]
-            .into_iter()
-            .filter_map(|(file, path)| path.map(|path| SettingsFile::read(file, path)))
-            .collect()
+        let machine = self.machine.as_ref().map(|loaded| loaded.path.as_path());
+        let manifest = manifest.map(|path| SettingsFile::read_manifest(path, machine));
+        let machine = machine.map(|path| SettingsFile::read(ConfigFile::Machine, path));
+        manifest.into_iter().chain(machine).collect()
     }
 }
 
 impl SettingsFile {
     fn read(file: ConfigFile, path: &Path) -> Result<Self> {
         Ok(Self { file, path: path.to_path_buf(), fields: fields(file, &fs::read_to_string(path)?)? })
+    }
+
+    /// Reads the manifest at `path` over the `[defaults]` of the machine config at `machine`.
+    fn read_manifest(path: &Path, machine: Option<&Path>) -> Result<Self> {
+        let machine = machine.map(fs::read_to_string).transpose()?;
+        let fields = layered_fields(&fs::read_to_string(path)?, machine.as_deref())?;
+        Ok(Self { file: ConfigFile::Manifest, path: path.to_path_buf(), fields })
     }
 
     /// Sets `field` to `text` as a person types it, or back to its default when `text` is `None`.
@@ -74,7 +80,13 @@ impl Field {
     /// Whether the file sets the value.
     #[must_use]
     pub fn is_set(&self) -> bool {
-        self.setting.source != Source::Default
+        matches!(self.setting.source, Source::Line(_))
+    }
+
+    /// Whether the value comes from the machine config's `[defaults]`.
+    #[must_use]
+    pub fn is_inherited(&self) -> bool {
+        matches!(self.setting.source, Source::Defaults(_))
     }
 
     /// Returns the value as JSON, or its TOML text when JSON has no form for it.

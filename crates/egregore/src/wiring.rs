@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egregore_contracts::ContextLimit;
+use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
 use egregore_factory_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
 use egregore_factory_classify::jev::JevAdapter;
@@ -18,8 +19,8 @@ use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::LinearAdapter;
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, TrackerConfig,
-    TrackerKind,
+    ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
+    TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, Identity, ProjectEntry};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
@@ -88,6 +89,35 @@ pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<
     DaemonConfig::load_if_present(&DaemonConfig::default_path()?)
 }
 
+/// Returns the file whose `[defaults]` manifests run over: the machine config at `config`, or else the file the daemon
+/// hands a sandboxed agent, or else the machine config at its default path.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when the default path cannot be worked out.
+pub(crate) fn defaults_path(config: Option<&Path>) -> Result<PathBuf> {
+    let handed_over = env::var_os(MANIFEST_DEFAULTS_ENV).filter(|path| !path.is_empty());
+    match (config, handed_over) {
+        (None, Some(path)) => Ok(path.into()),
+        _ => daemon_config_path(config),
+    }
+}
+
+/// Returns the `[defaults]` of the file at [`defaults_path`], or none when no file is there and `config` names none.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when the file does not load, since a manifest read without its defaults could send its
+/// work elsewhere.
+pub(crate) fn manifest_defaults(config: Option<&Path>) -> Result<ManifestDefaults> {
+    let path = defaults_path(config)?;
+    let machine = match config {
+        Some(_) => Some(DaemonConfig::load(&path)?),
+        None => DaemonConfig::load_if_present(&path)?,
+    };
+    Ok(machine.map_or_else(ManifestDefaults::default, |machine| machine.defaults))
+}
+
 pub(crate) fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {
     match path {
         Some(path) => Ok(path.to_path_buf()),
@@ -115,18 +145,18 @@ pub(crate) fn open_projects(
     daemon_cfg: &DaemonConfig,
     ledger_path: Option<&Path>,
 ) -> Result<Vec<OwnedProject>> {
-    connect_projects(load_projects(entries)?, daemon_cfg, ledger_path)
+    connect_projects(load_projects(entries, &daemon_cfg.defaults)?, daemon_cfg, ledger_path)
 }
 
-fn load_projects(entries: &[ProjectEntry]) -> Result<Vec<LoadedProject>> {
-    entries.iter().map(load_project).collect()
+fn load_projects(entries: &[ProjectEntry], defaults: &ManifestDefaults) -> Result<Vec<LoadedProject>> {
+    entries.iter().map(|entry| load_project(entry, defaults)).collect()
 }
 
-fn load_project(entry: &ProjectEntry) -> Result<LoadedProject> {
+fn load_project(entry: &ProjectEntry, defaults: &ManifestDefaults) -> Result<LoadedProject> {
     Ok(LoadedProject {
         repo: RepoId::parse(&entry.repo)?,
         path: entry.path.clone(),
-        config: ProjectConfig::load_from_repo(&entry.path)?,
+        config: ProjectConfig::load_layered(&entry.path, defaults)?,
     })
 }
 
@@ -169,7 +199,7 @@ pub(crate) fn reconnect_project(
 /// Loads the projects `egregore daemon run` would poll in `scope`, refusing them all when any manifest is not fit to
 /// run.
 pub(crate) fn load_runnable_projects(daemon_cfg: &DaemonConfig, scope: &ProjectScope) -> Result<Vec<LoadedProject>> {
-    let loaded = load_projects(&chosen_projects(daemon_cfg, scope)?)?;
+    let loaded = load_projects(&chosen_projects(daemon_cfg, scope)?, &daemon_cfg.defaults)?;
     require_runnable(&loaded)?;
     Ok(loaded)
 }
@@ -186,7 +216,7 @@ pub(crate) fn reload_projects(
         if let Some(project) = running.iter().find(|project| project.is_at(&repo, &entry.path)) {
             return Ok(LoadedProject { repo, path: entry.path.clone(), config: project.config.clone() });
         }
-        let added = load_project(entry)?;
+        let added = load_project(entry, &daemon_cfg.defaults)?;
         require_runnable(slice::from_ref(&added))?;
         Ok(added)
     };

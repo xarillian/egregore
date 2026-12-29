@@ -21,10 +21,13 @@ The name `jev` is reserved for Jev, so no local model may take it. A triage run 
 
 1. `--decision-model <name>` on `egregore triage issue` or `egregore triage review`.
 2. The manifest's `[classifier]`, when it names a `backend`.
-3. The machine's `[decision].default`.
-4. The manifest's `[classifier]` defaults, which mean Jev.
+3. The `backend` of the machine's `[defaults.classifier]`, when the run applies [[Machine config#Defaults for every project|defaults]].
+4. The machine's `[decision].default`.
+5. The manifest's `[classifier]` defaults, which mean Jev.
 
 A name that is neither `jev` nor a configured model is a configuration error that lists the known names. CI has no machine config, so it always runs the manifest's classifier.
+
+Review triage applies no defaults, so a project whose code must not reach Jev names `backend = "local"` in its own manifest. A `backend` in `[defaults.classifier]` changes issue triage and lints run on this machine, and leaves `egregore triage review` as it was.
 
 A project whose code must never reach Jev sets `backend = "local"`. Triage then runs `--decision-model <name>` when it names a model under `[decision.models]`, and otherwise the machine's `[decision].default`. A missing `[decision]` table, a missing default, a default of `jev`, `--decision-model jev`, or an unknown name is a configuration error, and triage never falls back to Jev. CI has no machine config, so triage of a local project fails there. A local project needs no `TYPESAFE_API_KEY`, and `egregore diagnose` fails its `local-backend` check unless the machine's default names a local model.
 

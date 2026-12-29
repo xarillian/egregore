@@ -5,7 +5,7 @@ mod effective;
 #[cfg(test)]
 mod tests;
 
-pub use effective::{Field, Setting, Source, effective, fields, pools};
+pub use effective::{Fallback, Field, Setting, Source, effective, fields, layered_fields, pools};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,16 @@ pub struct KeyDoc {
     pub nullable: bool,
 }
 
+impl KeyDoc {
+    /// Returns whether no key of `docs` sits under this one, so a file gives it a value rather than a table of keys.
+    #[must_use]
+    pub fn is_leaf<'a>(&self, docs: impl IntoIterator<Item = &'a Self>) -> bool {
+        let table = format!("{}.", self.key);
+        let list = format!("{}[].", self.key);
+        !docs.into_iter().any(|other| other.key.starts_with(&table) || other.key.starts_with(&list))
+    }
+}
+
 /// Returns every key of `file` in schema order, tables before the keys under them.
 #[must_use]
 pub fn keys(file: ConfigFile) -> Vec<KeyDoc> {
@@ -71,9 +81,20 @@ pub fn explain(file: ConfigFile, dotted: &str) -> Vec<KeyDoc> {
         .collect()
 }
 
-fn matches(listed: &str, wanted: &str) -> bool {
-    let without_list = |segment: &str| segment.strip_suffix("[]").unwrap_or(segment).to_owned();
-    listed == NAME || without_list(listed) == without_list(wanted)
+/// Matches one segment of a dotted key. A `pattern` of `<name>` matches any `segment`.
+fn matches(pattern: &str, segment: &str) -> bool {
+    let without_list = |part: &str| part.strip_suffix("[]").unwrap_or(part).to_owned();
+    pattern == NAME || without_list(pattern) == without_list(segment)
+}
+
+/// Returns whether `concrete`, a setting's key such as `projects."acme/app".path`, is one that `wanted` names, as
+/// [`explain`] reads it.
+#[must_use]
+pub fn names(wanted: &str, concrete: &str) -> bool {
+    let (wanted, concrete) = (segments(wanted), segments(concrete));
+    let unlisted = |segment: &str| segment.split('[').next().unwrap_or(segment).to_owned();
+    concrete.len() >= wanted.len()
+        && concrete.iter().zip(&wanted).all(|(concrete, wanted)| matches(&unlisted(wanted), &unlisted(concrete)))
 }
 
 /// Returns the keys of `file` whose schema carries no description.

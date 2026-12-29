@@ -7,7 +7,7 @@ use serde_json::json;
 use super::SettingsFile;
 use crate::migration::ConfigFile;
 use crate::resolved::ResolvedConfig;
-use crate::schema::Field;
+use crate::schema::{Fallback, Field, Source};
 
 const MACHINE: &str = "\
 poll_interval_secs = 300 # seconds
@@ -132,4 +132,35 @@ proptest! {
         // Assert
         prop_assert_eq!(field(&read(&settings.path), "aeon.effort").text(), typed);
     }
+}
+
+#[test]
+fn an_inherited_setting_is_set_in_the_manifest_and_reset_to_the_default_again() {
+    // Setup
+    let settings = machine("inherited");
+    fs::write(&settings.path, "[defaults.spec]\nenabled = true\n").expect("machine config");
+    let root = settings.path.with_file_name("app");
+    fs::create_dir_all(root.join(".git")).expect("checkout");
+    fs::create_dir_all(root.join(".agents")).expect("manifest directory");
+    fs::write(root.join(".agents/egregore.toml"), "default_branch = \"trunk\"\n").expect("manifest");
+    let manifest = || {
+        let resolved = ResolvedConfig::resolve(&root, &settings.path).expect("resolved");
+        resolved.settings_files().expect("files").remove(0)
+    };
+    let inherited = field(&manifest(), "spec.enabled").clone();
+
+    // Execute
+    manifest().set(&inherited, Some("false")).expect("sets");
+    let set = field(&manifest(), "spec.enabled").clone();
+    manifest().set(&set, None).expect("resets");
+    let reset = field(&manifest(), "spec.enabled").clone();
+
+    // Assert
+    assert_eq!((inherited.text().as_str(), inherited.setting.source), ("true", Source::Defaults(2)));
+    assert_eq!((set.text().as_str(), set.setting.source, set.fallback), ("false", Source::Line(4), Fallback::Defaults));
+    assert_eq!(reset, inherited);
+    assert_eq!((inherited.is_set(), inherited.is_inherited()), (false, true));
+    assert_eq!((set.is_set(), set.is_inherited()), (true, false));
+    let own = field(&manifest(), "spec.dir").clone();
+    assert_eq!((own.is_set(), own.is_inherited(), own.fallback), (false, false, Fallback::Egregore));
 }
