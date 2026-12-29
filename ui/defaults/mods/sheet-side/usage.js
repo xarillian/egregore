@@ -5,6 +5,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { usage } from "egregore";
 import { closeOverlay, openOverlay, props } from "herdr";
 
+const OUTDATED = "Last reading: the daemon gives no new one";
 const HARNESSES = { claude: "Claude Code", antigravity: "Antigravity", pi: "pi" };
 const ROLES = {
   spec: "Spec", implementation: "Implementation", aeon: "Aeon", other: "Bespoke or non-egregore",
@@ -18,7 +19,7 @@ const LIMITS = {
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const NEAR = 20 * 60 * 60 * 1000;
-const WEEK = 7 * 24 * 60 * 60 * 1000;
+const FAR = 6 * 24 * 60 * 60 * 1000;
 
 const harnessName = id => HARNESSES[id] ?? id;
 const roleName = ({ role, archon }) => archon ?? ROLES[role] ?? role;
@@ -29,22 +30,26 @@ const nearest = limits => limits.reduce((most, limit) => !most || limit.used > m
 // When the whole harness runs again. The cooldown of one model leaves it others to run.
 const cooldownEnd = harness => harness.cooldowns.find(cooldown => cooldown.model === null)?.until ?? null;
 
-// The harnesses in use, without what has ended since the daemon last answered.
+// The harnesses in use, without what has ended since the daemon last answered. `outdated`: the daemon did not
+// give this reading on the last read.
 function harnesses() {
   const now = Date.now();
-  return usage().harnesses.map(harness => ({
+  const read = usage();
+  const outdated = !read.running || read.error !== null;
+  return read.harnesses.map(harness => ({
     ...harness,
+    outdated,
     limits: harness.limits.filter(limit => limit.resets_at === null || limit.resets_at > now),
     cooldowns: harness.cooldowns.filter(cooldown => cooldown.until > now),
   }));
 }
 
-// "14:05", "Thu 14:05" when it is more than 20 hours away, or "Jan 28" when it is more than a week away.
+// "14:05", "Thu 14:05" when it is more than 20 hours away, or "Jan 28" from 6 days away.
 function clock(at) {
   const date = new Date(at);
   const time = [date.getHours(), date.getMinutes()].map(part => String(part).padStart(2, "0")).join(":");
   const away = at - Date.now();
-  if (away > WEEK) return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+  if (away >= FAR) return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
   return away > NEAR ? `${WEEKDAYS[date.getDay()]} ${time}` : time;
 }
 
@@ -54,6 +59,10 @@ function amount(tokens) {
 }
 
 function tooltip(harness) {
+  return harness.outdated ? `${inWords(harness)}. ${OUTDATED}` : inWords(harness);
+}
+
+function inWords(harness) {
   const name = harnessName(harness.id);
   const until = cooldownEnd(harness);
   if (until !== null) return `${name}, in cooldown until ${clock(until)}`;
@@ -63,8 +72,8 @@ function tooltip(harness) {
   return `${name}, ${limit.used}% of the ${LIMITS[limit.window].inWords}${models} used`;
 }
 
-const meter = (t, used, track) => div().h(8).bg(track)
-  .child(div().h_full().w(`${Math.min(used, 100)}%`).bg(t.foreground));
+const meter = (t, limit, track, outdated) => div().h(8).bg(track)
+  .child(div().h_full().w(`${Math.min(limit.used, 100)}%`).bg(outdated ? t.dim : t.foreground));
 
 // What a row shows after its name, or null for a harness without a limit or a cooldown.
 function reading(t, harness, folded, hovered) {
@@ -78,7 +87,7 @@ function reading(t, harness, folded, hovered) {
   if (!limit) return null;
   if (folded) return [div().flex_none().text_size(12).child(`${limit.used}%`)];
   return [
-    meter(t, limit.used, hovered ? t.border : t.selected).w(72).flex_none(),
+    meter(t, limit, hovered ? t.border : t.selected, harness.outdated).w(72).flex_none(),
     div().w(34).flex_none().text_right().text_size(13).child(`${limit.used}%`),
   ];
 }
@@ -115,6 +124,7 @@ export class UsageRows {
         })
         .on_mouse_down("left", e => { this.pressed[id] = e.bounds; })
         .on_click(act)
+        .when(harness.outdated, el => el.text_color(t.dim))
         .when(!folded, el => el.child(div().flex_1().min_w(0).truncate().child(harnessName(id))))
         .children(shown ?? []);
       return [{ key: `usage:${id}`, element, act }];
@@ -122,22 +132,22 @@ export class UsageRows {
   }
 }
 
-function limitLines(t, limit) {
+function limitLines(t, limit, outdated) {
   const { name } = LIMITS[limit.window];
   return v_flex().py(3)
     .child(h_flex().gap(10).items_center()
       .child(div().w(62).flex_none().child(name))
-      .child(meter(t, limit.used, t.selected).flex_1())
+      .child(meter(t, limit, t.selected, outdated).flex_1())
       .child(div().w(40).flex_none().text_right().font_medium().child(`${limit.used}%`)))
     .when(limit.resets_at !== null, el => el.child(div().pl(72).text_size(13).text_color(t.dim)
       .child(`Resets ${clock(limit.resets_at)}`)));
 }
 
 // The limits, with the name of each group of models over its own.
-function limitList(t, limits) {
+function limitList(t, { limits, outdated }) {
   return limits.flatMap((limit, i) => {
-    if (!limit.group || limit.group === limits[i - 1]?.group) return [limitLines(t, limit)];
-    return [div().pt(i === 0 ? 0 : 8).text_size(13).text_color(t.dim).child(limit.group), limitLines(t, limit)];
+    if (!limit.group || limit.group === limits[i - 1]?.group) return [limitLines(t, limit, outdated)];
+    return [div().pt(i === 0 ? 0 : 8).text_size(13).text_color(t.dim).child(limit.group), limitLines(t, limit, outdated)];
   });
 }
 
@@ -164,7 +174,7 @@ export class UsageCard {
 
   render(t) {
     const harness = harnesses().find(harness => harness.id === this.id)
-      ?? { limits: [], cooldowns: [], tokens: [] };
+      ?? { outdated: false, limits: [], cooldowns: [], tokens: [] };
     return v_flex().id("usage-card").track_focus(this.focus).w_full().min_h(0).px(14).py(12).bg(t.popover)
       .text_size(15).line_height(1.4).text_color(t.foreground)
       .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
@@ -174,8 +184,9 @@ export class UsageCard {
         cx.stop_propagation();
       })
       .child(div().pb(8).text_size(16).font_bold().child(harnessName(this.id)))
+      .when(harness.outdated, el => el.child(div().pb(8).text_size(13).text_color(t.dim).child(OUTDATED)))
       .children(cooldownList(t, harness.cooldowns))
-      .children(limitList(t, harness.limits))
+      .children(limitList(t, harness))
       .when(harness.tokens.length > 0, el => el.child(tokenTable(t, harness.tokens)));
   }
 }
