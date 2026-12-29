@@ -412,12 +412,9 @@ pub(super) struct RestRepoId {
 }
 
 impl RestPullRequest {
-    /// Treats a head without a known repository as a fork, so a deleted fork still needs the review label.
     pub(super) fn origin(&self) -> PullRequestOrigin {
-        match (&self.head.repo, &self.base.repo) {
-            (Some(head), Some(base)) if head.id == base.id => PullRequestOrigin::SameRepository,
-            _ => PullRequestOrigin::Fork,
-        }
+        let id = |repo: &Option<RestRepoId>| repo.as_ref().map(|repo| repo.id);
+        PullRequestOrigin::of_repositories(id(&self.head.repo), id(&self.base.repo))
     }
 }
 
@@ -645,6 +642,30 @@ pub(super) struct GraphQlOpenIssuesData {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct GraphQlIssueNumbersData {
+    pub(super) search: GraphQlIssueNumbers,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlIssueNumbers {
+    pub(super) page_info: PageInfo,
+    pub(super) nodes: Vec<GraphQlIssueNumber>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlIssueNumber {
+    pub(super) number: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PageInfo {
+    pub(super) has_next_page: bool,
+    pub(super) end_cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GraphQlOpenIssue {
     pub(super) number: u64,
@@ -744,6 +765,19 @@ pub(super) struct GraphQlOpenPr {
     #[serde(default)]
     pub(super) unlabeled: Nodes<GraphQlLabelEvent>,
     pub(super) commits: Nodes<GraphQlCommitNode>,
+    /// Optional so that a response without it reads as a fork, which gets no agent.
+    #[serde(default)]
+    pub(super) is_cross_repository: Option<bool>,
+}
+
+impl GraphQlOpenPr {
+    pub(super) fn origin(&self) -> PullRequestOrigin {
+        if self.is_cross_repository == Some(false) {
+            PullRequestOrigin::SameRepository
+        } else {
+            PullRequestOrigin::Fork
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

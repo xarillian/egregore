@@ -820,6 +820,7 @@ mod tests {
             body: String::new(),
             label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
+            origin: egregore_factory_rules::ports::PullRequestOrigin::SameRepository,
             unresolved_threads: false,
         }];
 

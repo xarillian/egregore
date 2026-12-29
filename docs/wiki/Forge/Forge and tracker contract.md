@@ -68,6 +68,10 @@ On GitLab and Linear, a move to `Ready` stands only when the maintainer made it.
 
 `list_open_issues` lists every claimed issue, and only the unclaimed issues that pass the project's [[Pickup filter]]. Each adapter sends the filter to the tracker rather than filtering locally.
 
+`issues_passing_pickup` takes a set of issues and returns those that are open and pass the filter, whatever their stage and without the filter's `status`. For an empty set, it does not call the tracker.
+
+`list_open_pull_requests` says whether each pull request comes from a fork: `isCrossRepository` on GitHub, and different source and target projects or repositories on GitLab and Forgejo. A pull request whose head repository the forge does not name counts as one from a fork.
+
 GitHub has no ready-move guard, because it has no `Ready` stage. Any issue in Todo can be triaged and picked up, whoever moved it there.
 
 ## See also

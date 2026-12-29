@@ -410,6 +410,8 @@ fn run_foreground(
     );
     let shown_requests = Mutex::new(open_ledger(Some(&db_path))?);
     let (db_for_resume, resume_log) = (db_path.clone(), Arc::clone(&shared_log));
+    let issue_config = Live::new(daemon_cfg.clone());
+    let (undo_config, polling_log) = (issue_config.clone(), Arc::clone(&shared_log));
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub: Arc::clone(&log_hub),
@@ -424,6 +426,11 @@ fn run_foreground(
         send_terminal: Some(Arc::new(|terminal, text| HerdrAdapter::default().send(terminal, text))),
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         launch_stop: Arc::new(move |now| launch_stop(&stop_slots.current(), &stop_state, now)),
+        undo_time: Arc::new(move || undo_config.current().undo_secs.as_duration()),
+        log_failure: Arc::new(move |call, error| {
+            // A log that cannot record has nowhere left to report to.
+            drop(polling_log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
+        }),
         now_epoch_secs: Arc::new(now_epoch_secs),
         persistent: Some(persistent_backend),
         stop_requests: Arc::new(move || {
@@ -432,7 +439,6 @@ fn run_foreground(
         }),
         resume_agent: Some(Arc::new(move |agent| resume_in_terminal(Some(&db_for_resume), &*resume_log, agent))),
     };
-    let issue_config = Live::new(daemon_cfg.clone());
     let rpc_host = DaemonRpcHost::start(
         &db_path,
         issue_config.clone(),

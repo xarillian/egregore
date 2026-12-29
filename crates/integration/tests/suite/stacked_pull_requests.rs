@@ -284,6 +284,7 @@ fn github_open_node(number: u64, head: &str, base: &str, body: &str) -> serde_js
         "title": format!("Pull request {number}"),
         "body": body,
         "headRefOid": format!("sha-{number}"),
+        "isCrossRepository": false,
         "headRefName": head,
         "baseRefName": base,
         "labels": { "nodes": [] },
@@ -328,7 +329,7 @@ fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
 }
 
 fn gitlab_open_merge_requests(stack: &Stack) -> serde_json::Value {
-    let open = |iid: u64, source: &str, target: &str, body: &str| serde_json::json!({ "iid": iid, "title": format!("Merge request {iid}"), "description": body, "sha": format!("sha-{iid}"), "source_branch": source, "target_branch": target, "labels": [] });
+    let open = |iid: u64, source: &str, target: &str, body: &str| serde_json::json!({ "iid": iid, "title": format!("Merge request {iid}"), "description": body, "sha": format!("sha-{iid}"), "source_branch": source, "source_project_id": 1, "target_project_id": 1, "target_branch": target, "labels": [] });
     let mut mrs = vec![open(105, STACKED_BRANCH, &stack.stacked_base, &stack.stacked_body)];
     if !stack.underneath_merged {
         mrs.push(open(87, RECORDED_BASE, "main", ""));

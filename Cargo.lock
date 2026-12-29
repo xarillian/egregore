@@ -879,6 +879,7 @@ dependencies = [
  "egregore-swarm-core",
  "egregore-swarm-runtime",
  "egregore-swarm-store",
+ "egregore-test-support",
  "tokio",
 ]
 

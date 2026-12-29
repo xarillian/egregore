@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    CodeForge, CommitStatus, CommitStatusRequest, IssueId, IssueTracker, RepoId, ReportComment, SentBackBy, StageStore,
-    StatusSource, StatusState, StatusVerdict,
+    CodeForge, CommitStatus, CommitStatusRequest, IssueId, IssueTracker, PullRequestOrigin, RepoId, ReportComment,
+    SentBackBy, StageStore, StatusSource, StatusState, StatusVerdict,
 };
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
@@ -185,8 +185,8 @@ fn gitlab_keeps_only_reports_by_members_who_may_write_and_writes_statuses_in_its
 }
 
 /// Stages kept in memory, standing in for the ledger.
-#[derive(Default)]
-struct Stages(Mutex<BTreeMap<IssueId, Stage>>);
+#[derive(Debug, Default)]
+pub(crate) struct Stages(Mutex<BTreeMap<IssueId, Stage>>);
 
 impl StageStore for Stages {
     fn stages(&self, _: &RepoId, _: TrackerKind) -> Result<BTreeMap<IssueId, Stage>> {
@@ -255,4 +255,67 @@ fn forgejo_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedba
     assert_eq!((posted.1.as_str(), &posted.2["state"]), ("/api/v1/repos/acme/app/statuses/abc", &"pending".into()));
     assert_eq!(feedback.1, "/api/v1/repos/acme/app/issues/comments/13");
     assert!(written(&server)[3].contains("no acceptance criteria"));
+}
+
+/// Returns the number and origin of each pull request `forge` lists, by number.
+fn origins(forge: &dyn CodeForge) -> Vec<(u64, PullRequestOrigin)> {
+    let mut open: Vec<_> = forge
+        .list_open_pull_requests()
+        .expect("open pull requests")
+        .into_iter()
+        .map(|pr| (pr.number, pr.origin))
+        .collect();
+    open.sort_by_key(|(number, _)| *number);
+    open
+}
+
+#[test]
+fn every_forge_lists_a_pull_request_as_a_fork_unless_it_names_this_repository_as_the_heads() {
+    // Setup
+    let server = serving(&[
+        (
+            "/graphql",
+            r#"{"data":{"repository":{"pullRequests":{"nodes":[
+                {"number":7,"title":"Own","headRefOid":"a","headRefName":"own","baseRefName":"main","isCrossRepository":false,
+                 "labels":{"nodes":[]},"commits":{"nodes":[]}},
+                {"number":8,"title":"Fork","headRefOid":"b","headRefName":"fork","baseRefName":"main","isCrossRepository":true,
+                 "labels":{"nodes":[]},"commits":{"nodes":[]}},
+                {"number":9,"title":"Unknown","headRefOid":"c","headRefName":"unknown","baseRefName":"main",
+                 "labels":{"nodes":[]},"commits":{"nodes":[]}}
+            ]}}}}"#,
+        ),
+        (
+            "/api/v4/projects/acme%2Fapp/merge_requests?state=opened",
+            r#"[{"iid":7,"title":"Own","sha":"a","source_branch":"own","target_branch":"main",
+                 "source_project_id":1,"target_project_id":1},
+                {"iid":8,"title":"Fork","sha":"b","source_branch":"fork","target_branch":"main",
+                 "source_project_id":2,"target_project_id":1},
+                {"iid":9,"title":"Deleted fork","sha":"c","source_branch":"gone","target_branch":"main",
+                 "source_project_id":null,"target_project_id":1}]"#,
+        ),
+        ("/api/v4/projects/acme%2Fapp/", "[]"),
+        (
+            "/api/v1/repos/acme/app/pulls?state=open",
+            r#"[{"number":7,"title":"Own","state":"open","head":{"ref":"own","sha":"a","repo_id":1},
+                 "base":{"ref":"main","sha":"m","repo_id":1}},
+                {"number":8,"title":"Fork","state":"open","head":{"ref":"fork","sha":"b","repo_id":2},
+                 "base":{"ref":"main","sha":"m","repo_id":1}},
+                {"number":9,"title":"Deleted fork","state":"open","head":{"ref":"gone","sha":"c"},
+                 "base":{"ref":"main","sha":"m","repo_id":1}}]"#,
+        ),
+        ("/api/v1/repos/acme/app/actions/", r#"{"workflow_runs":[]}"#),
+        ("/api/v1/repos/acme/app/", "[]"),
+    ]);
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{base}/api/v4"), "tok");
+    let forgejo = ForgejoAdapter::new(repo(), format!("{base}/api/v1"), "tok");
+
+    // Execute
+    let forges: [&dyn CodeForge; 3] = [&github, &gitlab, &forgejo];
+    let listed = forges.map(origins);
+
+    // Assert
+    let expected = [(7, PullRequestOrigin::SameRepository), (8, PullRequestOrigin::Fork), (9, PullRequestOrigin::Fork)];
+    assert_eq!(listed, [expected; 3]);
 }

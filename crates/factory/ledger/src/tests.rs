@@ -59,7 +59,7 @@ fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
         .conn
         .execute_batch(
             "DROP TABLE issue_steps; DROP TABLE step_changes; DROP TABLE usage_limits;
-             DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 5;",
+             DELETE FROM schema_migrations WHERE component = 'ledger' AND version >= 5;",
         )
         .expect("version 4");
 
@@ -73,7 +73,50 @@ fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
+}
+
+#[test]
+fn upgrading_a_version_5_ledger_adds_the_pull_request_fingerprint_table() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger
+        .conn
+        .execute_batch(
+            "DROP TABLE pull_request_fingerprints;
+             DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 6;",
+        )
+        .expect("version 5");
+    let repo = RepoId::parse("acme/app").expect("repo");
+
+    // Execute
+    init_schema(&ledger.conn).expect("upgrade");
+
+    // Assert
+    assert_eq!(ledger.pull_request_fingerprints(&repo).expect("list"), []);
+    let version: i64 = ledger
+        .conn
+        .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
+        .expect("version");
+    assert_eq!(version, 6);
+}
+
+#[test]
+fn the_first_fingerprint_recorded_for_a_pull_request_wins_and_lists_by_repository() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+    let (repo, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
+    let first = Fingerprint::parse("gdpn-1a2b3c").expect("fingerprint");
+    let renamed = Fingerprint::parse("rnmd-1a2b3c").expect("fingerprint");
+
+    // Execute
+    let stored = ledger.record_pull_request_fingerprint(&repo, 7, &first).expect("record");
+    let kept = ledger.record_pull_request_fingerprint(&repo, 7, &renamed).expect("record again");
+    ledger.record_pull_request_fingerprint(&other, 7, &renamed).expect("record other");
+
+    // Assert
+    assert_eq!((stored, kept), (first.clone(), first.clone()));
+    assert_eq!(ledger.pull_request_fingerprints(&repo).expect("list"), [(7, first)]);
 }
 
 #[test]

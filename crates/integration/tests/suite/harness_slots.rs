@@ -267,6 +267,7 @@ fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std:
                                 "title": "Fix #22",
                                 "body": body,
                                 "headRefOid": HEAD_SHA,
+                                "isCrossRepository": false,
                                 "headRefName": REPAIR_BRANCH,
                                 "baseRefName": "main",
                                 "labels": { "nodes": [] },

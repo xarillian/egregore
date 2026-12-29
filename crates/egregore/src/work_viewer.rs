@@ -210,6 +210,7 @@ mod tests {
             maintainer: "acme".to_owned(),
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(vec![issue]),
+            pickup_issues: Observed::Skipped,
             closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(Vec::new()),
             closed_prs: Observed::Fresh(Vec::new()),

@@ -66,7 +66,7 @@ The branch pull requests target. Triage reads rules, classifiers, lints, and gua
 
 ## Factory pull request
 
-A pull request whose head branch has a managed worktree, so an agent of the factory owns it. See [[Merge queue]].
+A pull request whose head branch has a managed worktree, so an agent of the factory owns it. Dispatch also counts one with a stored fingerprint, and one that needs a repair an agent may take. See [[Merge queue]] and [[Work state#Steps]].
 
 ## Fingerprint
 

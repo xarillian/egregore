@@ -32,7 +32,7 @@ mod merge_watcher;
 mod persistent_agents;
 mod phase3;
 mod pickup_filter;
-mod pull_request_worktree;
+mod pull_request_repair;
 mod resolve;
 mod review_working_tree;
 mod servitor_sandbox;

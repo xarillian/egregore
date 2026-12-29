@@ -20,7 +20,7 @@ mod tests;
 
 pub use board_mail::{BoardMail, BoardMailDelivery, join_letters, letter_key};
 pub use ci_repair::CiRepair;
-pub(crate) use ci_repair::ci_repair;
+pub(crate) use ci_repair::{ci_repair, has_failed_check};
 pub use claim_release::ClaimRelease;
 pub(crate) use dispatch::pickup_hold;
 pub use dispatch::{Dispatch, forecast_dispatch};

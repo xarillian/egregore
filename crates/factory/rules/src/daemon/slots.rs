@@ -178,21 +178,22 @@ impl Slots {
 
     /// Decides how work carrying `fingerprint` on `branch` reaches its agent: a delivery to a ready agent, or a launch
     /// in the checkout of `branch` carrying the fingerprint on a free `implementation` entry when no agent is alive.
-    /// Returns `None` while the work has to wait, which [`Slots::hand_over_state`] explains, or while `branch` is checked
-    /// out nowhere.
+    /// `missing` says what happens while `branch` is checked out nowhere. Returns `None` while the work has to wait, which
+    /// [`Slots::hand_over_state`] explains, and takes no slot then.
     pub(crate) fn hand_over<'a>(
         &mut self,
         world: &WorldView<'a>,
         repo: &RepoId,
         fingerprint: &Fingerprint,
         branch: &str,
+        missing: MissingCheckout,
     ) -> Option<BranchHandover<'a>> {
         match reach(world, repo, fingerprint, branch).ok()?? {
             Reach::Deliver(terminal) => Some(BranchHandover::Deliver(terminal)),
+            Reach::Launch(None) if missing == MissingCheckout::Waits => None,
             Reach::Launch(checkout) => {
-                let checkout = checkout?.to_path_buf();
                 let entry = self.take(world, Role::Implementation, repo).ok()?;
-                Some(BranchHandover::Launch(checkout, entry))
+                Some(BranchHandover::Launch(checkout.map(Path::to_path_buf), entry))
             }
         }
     }
@@ -363,8 +364,16 @@ pub(crate) enum HandOverState {
 pub(crate) enum BranchHandover<'a> {
     /// Deliver the work to the ready agent in this terminal through [`Slots::deliver`].
     Deliver(&'a TerminalInfo),
-    /// Launch an agent in this checkout on this `implementation` entry.
-    Launch(PathBuf, PoolEntry),
+    /// Launch an agent on this `implementation` entry, in this checkout or, with none, in a worktree the launch opens.
+    Launch(Option<PathBuf>, PoolEntry),
+}
+
+/// What work for an agent does while its branch is checked out nowhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MissingCheckout {
+    Waits,
+    /// The launch opens a worktree for the branch.
+    Opens,
 }
 
 /// Why a message to an idle agent, or a launch on one role pool entry, waits for a later pass.
