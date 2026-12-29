@@ -493,6 +493,7 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
         Resource::FailedRuns,
         Resource::TriageStatuses,
         Resource::LintReports,
+        Resource::PickupIssues,
     ];
 
     // Execute
@@ -502,7 +503,14 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
     assert_eq!(read(ResourceSet::DAEMON_PASS), all);
     assert_eq!(
         read(ResourceSet::STATUS),
-        [Resource::BranchCi, Resource::OpenIssues, Resource::OpenPrs, Resource::Worktrees, Resource::FailedRuns]
+        [
+            Resource::BranchCi,
+            Resource::OpenIssues,
+            Resource::OpenPrs,
+            Resource::Worktrees,
+            Resource::FailedRuns,
+            Resource::PickupIssues
+        ]
     );
 }
 

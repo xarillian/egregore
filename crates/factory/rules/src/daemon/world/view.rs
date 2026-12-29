@@ -12,7 +12,8 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, Letter,
-    OpenPullRequest, OpenRequest, RepoId, SpecReview, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecReview, StatusVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 
 use super::*;
@@ -76,6 +77,8 @@ pub struct LedgerSnapshot {
     pub letters: BTreeMap<String, Vec<Letter>>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
+    /// Fingerprint stored for each pull request that a repair took and no issue's fingerprint covers.
+    pub pull_request_fingerprints: BTreeMap<(RepoId, u64), Fingerprint>,
     /// `Review triage` verdict last handed to the agent on each open pull request's head.
     pub handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
     /// Open pull request heads a re-approval notice named, which came from updating an approved branch.
@@ -356,18 +359,36 @@ impl<'a> WorldView<'a> {
         Some((issue, stored))
     }
 
-    /// Returns the fingerprint `pr`'s body carries when it names work the daemon launched in `repo` and no other open
-    /// pull request there carries it. A marker copied into a hand-made pull request names no such work, or names work
-    /// two pull requests now claim, and either way counts as none, so the copy never draws an agent to the wrong branch.
+    /// Returns the fingerprint stored for pull request `number` in `repo` itself.
+    pub(crate) fn own_fingerprint(&self, repo: &RepoId, number: u64) -> Option<&'a Fingerprint> {
+        self.ledger.pull_request_fingerprints.get(&(repo.clone(), number))
+    }
+
+    /// Returns whether an open pull request in `repo` other than `pr` carries `fingerprint` in its body. Unread pull
+    /// requests may.
+    pub(crate) fn is_marked_elsewhere(&self, repo: &RepoId, pr: &OpenPullRequest, fingerprint: &Fingerprint) -> bool {
+        let open_prs = self.project(repo).and_then(|project| project.open_prs.as_ref());
+        open_prs.is_none_or(|open_prs| {
+            open_prs.iter().any(|other| {
+                other.number != pr.number && Fingerprint::in_body(&other.body).as_ref() == Some(fingerprint)
+            })
+        })
+    }
+
+    /// Returns the fingerprint stored for `pr` itself, else the one its body carries when it names an issue the daemon
+    /// launched for in `repo` and no other open pull request there carries it. A pull request from a fork has none.
+    ///
+    /// A marker copied into a hand-made pull request names no such issue, or names work two pull requests now claim, and
+    /// either way counts as none, so the copy never draws an agent to the wrong branch.
     #[must_use]
     pub fn pr_fingerprint(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a Fingerprint> {
-        let fingerprint = Fingerprint::in_body(&pr.body)?;
-        let (_, stored) = self.fingerprint_owner(repo, &fingerprint)?;
-        let open_prs = self.project(repo)?.open_prs.as_ref()?;
-        let shared = open_prs
-            .iter()
-            .any(|other| other.number != pr.number && Fingerprint::in_body(&other.body).as_ref() == Some(stored));
-        (!shared).then_some(stored)
+        if pr.origin == PullRequestOrigin::Fork {
+            return None;
+        }
+        self.own_fingerprint(repo, pr.number).or_else(|| {
+            let (_, stored) = self.fingerprint_owner(repo, &Fingerprint::in_body(&pr.body)?)?;
+            (!self.is_marked_elsewhere(repo, pr, stored)).then_some(stored)
+        })
     }
 
     /// Resolves the agent carrying `pr`'s fingerprint. A pull request without one has no agent.

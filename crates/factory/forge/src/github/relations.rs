@@ -6,7 +6,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::ports::{FinishedIssues, Membership, Progress, RelatedIssue};
 
-use super::GitHubAdapter;
+use super::{GitHubAdapter, PageInfo};
 
 const QUERY: &str = r"
     query($owner: String!, $name: String!, $states: [IssueState!], $after: String) {
@@ -105,13 +105,6 @@ struct RelationsRepository {
 struct IssuePage {
     page_info: PageInfo,
     nodes: Vec<OpenIssue>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

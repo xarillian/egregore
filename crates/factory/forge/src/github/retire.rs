@@ -8,7 +8,7 @@ use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{CodeForge, Stage};
 
-use super::{GitHubAdapter, NamedNode, Nodes};
+use super::{GitHubAdapter, NamedNode, Nodes, PageInfo};
 
 /// Label that marked a pending decision before the ledger alone held them.
 const AWAITING_DECISION: &str = "egregore:awaiting-decision";
@@ -107,14 +107,6 @@ struct RetiringPage {
     #[serde(rename = "pageInfo")]
     page_info: PageInfo,
     nodes: Vec<RetiringIssue>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PageInfo {
-    #[serde(rename = "hasNextPage")]
-    has_next_page: bool,
-    #[serde(rename = "endCursor")]
-    end_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

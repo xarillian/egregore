@@ -246,6 +246,7 @@ mod tests {
 
     use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentBatch};
     use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
+    use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
@@ -568,7 +569,8 @@ mod tests {
             default_tip: "tip-sha".to_owned(),
             checkout: None,
             attempt: 1,
-            fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
+            fingerprint: RepairFingerprint::Stored(Fingerprint::parse("fx-abc123").expect("fingerprint")),
+            issue: None,
         };
         let marker = AgentMarker::for_issue(&IssueId::GitHub(7));
 

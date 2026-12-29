@@ -11,8 +11,7 @@ use egregore_factory_rules::ports::{
     Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
     FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
-    PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, ReportComment, RequiredCheck, StatusVerdict,
-    WatchedTargets,
+    PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment, RequiredCheck, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
@@ -61,8 +60,7 @@ impl CodeForge for ForgejoAdapter {
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
         let raw: ForgejoPullRequest = self.rest_get(&format!("{}/pulls/{number}", self.encoded_repo()))?;
         let labels = raw.label_names();
-        let head_repo = raw.head.repo_id;
-        let base_repo = raw.base.repo_id;
+        let origin = raw.origin();
         Ok(PullRequest {
             node_id: raw.number.to_string(),
             number: raw.number,
@@ -73,10 +71,7 @@ impl CodeForge for ForgejoAdapter {
             base_ref: raw.base.branch,
             base_sha: raw.base.sha,
             author: raw.user.map(|user| user.login).unwrap_or_default(),
-            origin: match (head_repo, base_repo) {
-                (Some(head), Some(base)) if head == base => PullRequestOrigin::SameRepository,
-                _ => PullRequestOrigin::Fork,
-            },
+            origin,
             labels,
             auto_merge_enabled: false,
         })
@@ -240,6 +235,7 @@ impl CodeForge for ForgejoAdapter {
             let head_sha_for_ci = pull.head.sha.clone();
             let head_ref = pull.head.branch.clone();
             let labels = pull.label_names();
+            let origin = pull.origin();
             open.push(OpenPullRequest {
                 number: pull.number,
                 approval: if self.maintainer_approved(pull.number, &head_sha_for_ci)? {
@@ -258,6 +254,7 @@ impl CodeForge for ForgejoAdapter {
                 body: pull.body.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable: mergeability(pull.mergeable),
+                origin,
                 unresolved_threads: passed && self.has_unresolved_threads(pull.number)?,
             });
         }

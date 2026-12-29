@@ -209,9 +209,13 @@ pub enum LaunchIntent {
     },
     /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
     Comments { batch: CommentBatch, checkout: PathBuf, entry: PoolEntry },
-    /// Agent resolving a pull request's conflicts with the default branch, started in the existing checkout of its
-    /// branch.
-    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry },
+    /// Agent resolving a pull request's conflicts with the default branch.
+    ConflictRepair {
+        conflict: ConflictRepair,
+        /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
+        checkout: Option<PathBuf>,
+        entry: PoolEntry,
+    },
 }
 
 /// What a message to a live agent terminal is about. It carries everything the message text, its key, and its log line
@@ -686,10 +690,10 @@ impl Intent {
         Self { repo: notice.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
     }
 
-    /// Constructs the intent launching an agent for `conflict` in the existing `checkout` of its branch, keyed as its
-    /// message is.
+    /// Constructs the intent launching an agent for `conflict` in the `checkout` of its branch, or in a new worktree
+    /// without one, keyed as its message is.
     #[must_use]
-    pub fn repair_conflict(conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry) -> Self {
+    pub fn repair_conflict(conflict: ConflictRepair, checkout: Option<PathBuf>, entry: PoolEntry) -> Self {
         let (repo, key) = (conflict.repo.clone(), conflict_key(&conflict));
         let launch = LaunchIntent::ConflictRepair { conflict, checkout, entry };
         Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
@@ -965,6 +969,7 @@ mod tests {
     use crate::daemon::comment_handover::{BranchWork, CommentBatch};
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::repair_fingerprint::RepairFingerprint;
     use crate::daemon::roles::Role;
     use crate::daemon::{CiRepairCandidate, DaemonConfig};
     use crate::fingerprint::Fingerprint;
@@ -1019,7 +1024,8 @@ mod tests {
             run_id: None,
             failed_at_epoch_secs: 100,
             attempt: 1,
-            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            fingerprint: RepairFingerprint::Stored(Fingerprint::parse("tst-abc123").expect("fingerprint")),
+            issue: None,
         }
     }
 
@@ -1130,7 +1136,8 @@ mod tests {
             default_tip: "tip".to_owned(),
             checkout: None,
             attempt: 1,
-            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            fingerprint: RepairFingerprint::Stored(Fingerprint::parse("tst-abc123").expect("fingerprint")),
+            issue: None,
         };
         assert_eq!(about(MessagePurpose::Conflict(Box::new(conflict))), "the conflict of pull request #7 with main");
     }

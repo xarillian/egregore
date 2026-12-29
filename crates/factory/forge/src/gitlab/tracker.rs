@@ -103,6 +103,20 @@ impl IssueTracker for GitLabAdapter {
         Ok(out)
     }
 
+    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let iids = issues.iter().map(|id| Ok(format!("&iids[]={}", Self::require_gitlab_iid(id)?)));
+        let iids = iids.collect::<Result<String>>()?;
+        let mut passing = BTreeSet::new();
+        if iids.is_empty() {
+            return Ok(passing);
+        }
+        for query in self.passing_queries(None) {
+            let found: Vec<GitLabIssueIid> = self.issues_matching("opened", &format!("{query}{iids}"))?;
+            passing.extend(found.into_iter().map(|issue| IssueId::GitLab(issue.iid)));
+        }
+        Ok(passing)
+    }
+
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         let iid = Self::require_gitlab_iid(id)?;
         let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());

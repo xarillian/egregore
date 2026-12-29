@@ -240,6 +240,7 @@ mod tests {
 
     use egregore_factory_rules::daemon::CiRepairCandidate;
     use egregore_factory_rules::daemon::comment_handover::AgentMarker;
+    use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 
@@ -257,7 +258,8 @@ mod tests {
             run_id: None,
             failed_at_epoch_secs: 1_700_000_000,
             attempt: 1,
-            fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
+            fingerprint: RepairFingerprint::Stored(Fingerprint::parse("fx-abc123").expect("fingerprint")),
+            issue: None,
             lints: None,
         }
     }

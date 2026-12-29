@@ -1,7 +1,7 @@
 //! Hands each new forge comment to the agent working on the pull request or issue it was left on.
 //!
-//! A comment goes to the agent carrying the fingerprint of the work it was left on: the fingerprint in a pull request's
-//! body, or the fingerprint the ledger stores for an issue. Comments by authors without write access, comments carrying
+//! A comment goes to the agent carrying the fingerprint of the work it was left on: the one the ledger stores for a pull
+//! request or names through the marker in its body, or the one it stores for an issue. Comments by authors without write access, comments carrying
 //! the receiving agent's own [`AgentMarker`], and comments on work without a fingerprint are skipped and logged once.
 //! The rest reach the agent as one message per fingerprint.
 
@@ -12,7 +12,7 @@ use crate::config::TrackerKind;
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
-use crate::daemon::slots::{BranchHandover, Slots};
+use crate::daemon::slots::{BranchHandover, MissingCheckout, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
@@ -278,8 +278,7 @@ fn skip_reason(comment: &ForgeComment, marker: &AgentMarker) -> Option<SkipReaso
     }
 }
 
-/// Returns the fingerprint of the work a comment was left on: the one in its pull request's body, or the one stored for
-/// its issue.
+/// Returns the fingerprint of the work a comment was left on: its pull request's, or the one stored for its issue.
 fn route_fingerprint(
     world: &WorldView<'_>,
     repo: &RepoId,
@@ -304,10 +303,12 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> O
     {
         return None;
     }
-    Some(match slots.hand_over(world, &batch.repo, &batch.fingerprint, &batch.branch)? {
-        BranchHandover::Deliver(terminal) => slots.deliver(world, terminal, MessagePurpose::Comments(Box::new(batch))),
-        BranchHandover::Launch(checkout, entry) => Intent::launch_for_comments(batch, checkout, entry),
-    })
+    match slots.hand_over(world, &batch.repo, &batch.fingerprint, &batch.branch, MissingCheckout::Waits)? {
+        BranchHandover::Deliver(terminal) => {
+            Some(slots.deliver(world, terminal, MessagePurpose::Comments(Box::new(batch))))
+        }
+        BranchHandover::Launch(checkout, entry) => Some(Intent::launch_for_comments(batch, checkout?, entry)),
+    }
 }
 
 /// Branch a comment goes to, what the agent there works for, and the title of that work.
@@ -672,6 +673,31 @@ mod tests {
 
         assert_eq!(world.hand_over(), []);
         assert_eq!(world.view().pending_comment_floor(&repo()), Some(620));
+    }
+
+    #[test]
+    fn a_comment_on_a_branch_checked_out_nowhere_launches_nothing_and_leaves_the_slot_for_the_next_comment() {
+        // Setup
+        let checked_out = checkout(ISSUE_86, ISSUE_86_PATH);
+        let comments =
+            vec![comment(1, CommentTarget::PullRequest(11), 100), comment(2, CommentTarget::PullRequest(12), 200)];
+        let nowhere = branch_fingerprint("hand/fix");
+        let marked = OpenPullRequest { body: nowhere.marker(), ..passing_pr(11, "hand/fix") };
+        let open_prs = vec![marked, passing_pr(12, ISSUE_86)];
+        let mut world = World::new(project(open_prs, vec![checked_out], comments), Vec::new());
+        world.ledger.fingerprints.insert((repo(), IssueId::GitHub(11)), nowhere);
+
+        // Execute
+        let intents = world.hand_over();
+
+        // Assert
+        let [Intent { effect: Effect::LaunchAgent(launch), .. }] = intents.as_slice() else {
+            panic!("expected one launch: {intents:?}");
+        };
+        let LaunchIntent::Comments { batch, .. } = launch.as_ref() else {
+            panic!("expected a comment launch: {launch:?}");
+        };
+        assert_eq!(batch.branch, ISSUE_86);
     }
 
     #[test]

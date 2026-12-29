@@ -28,7 +28,7 @@ const QUERY: &str = r"
 ";
 
 /// Workflow state types Linear gives an issue that is done with, completed or not.
-const FINISHED_TYPES: [&str; 2] = ["completed", "canceled"];
+pub(super) const FINISHED_TYPES: [&str; 2] = ["completed", "canceled"];
 
 /// Where the graphed issues live: the pickup filter's project, or else the whole team.
 #[derive(Debug)]

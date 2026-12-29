@@ -8,6 +8,7 @@ use crate::daemon::effect::{
     CONTINUE_MESSAGE, Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
 };
 use crate::daemon::issue_triage::IssueTriage;
+use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::{Condition, Repair as WaitRepair, WorkState, state_of, work_states};
 use crate::daemon::world::{
@@ -566,7 +567,7 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
         panic!("expected CI repair launch intent, got {:?}", intents[0].effect);
     };
     assert_eq!(candidate.attempt, 2);
-    assert_eq!(candidate.fingerprint, fingerprint("fxbg-aaaaaa"));
+    assert_eq!(candidate.fingerprint, RepairFingerprint::Stored(fingerprint("fxbg-aaaaaa")));
     assert_eq!(entry.harness, "antigravity");
 }
 

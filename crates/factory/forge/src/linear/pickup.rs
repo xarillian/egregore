@@ -6,6 +6,8 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter, linear_raw_filter};
 
+use super::relations::FINISHED_TYPES;
+
 /// Workflow state names the listing reads: the unclaimed states the pickup filter narrows, and the claimed state it
 /// leaves alone.
 pub(super) struct ListedStates<'a> {
@@ -24,31 +26,67 @@ pub(super) fn open_issues_filter(
 ) -> Result<Value> {
     let claimed = json!({ "state": { "name": { "in": [states.claimed] } } });
     let team = json!({ "key": { "eq": team_key } });
+    let Some(passing) = passing_parts(filter, maintainer, project_id)? else {
+        return Ok(json!({ "team": team, "or": [claimed] }));
+    };
+    let mut parts = vec![json!({ "state": { "name": { "in": states.unclaimed } } })];
+    parts.extend(status_part(filter));
+    parts.extend(passing);
+    Ok(json!({ "team": team, "or": [claimed, { "and": parts }] }))
+}
+
+/// Returns the filter for the issues of `team_key` with one of `numbers` that are open and pass `filter`, at any stage.
+/// `None` when the filter names no assignee, so that no issue passes.
+pub(super) fn passing_issues_filter(
+    filter: &PickupFilter,
+    team_key: &str,
+    numbers: &[u64],
+    maintainer: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Option<Value>> {
+    let Some(passing) = passing_parts(filter, maintainer, project_id)? else {
+        return Ok(None);
+    };
+    Ok(Some(json!({
+        "team": { "key": { "eq": team_key } },
+        "number": { "in": numbers },
+        "state": { "type": { "nin": FINISHED_TYPES } },
+        "and": passing
+    })))
+}
+
+/// Returns what every issue passing `filter` matches, apart from its state, with the raw filter last. `None` when the
+/// filter names no assignee.
+fn passing_parts(
+    filter: &PickupFilter,
+    maintainer: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Option<Vec<Value>>> {
     let assignees = filter.assignee_terms(None, maintainer);
     if assignees.is_empty() {
-        return Ok(json!({ "team": team, "or": [claimed] }));
+        return Ok(None);
     }
-    let mut parts = vec![
-        json!({ "state": { "name": { "in": states.unclaimed } } }),
-        json!({ "or": assignees.into_iter().map(assignee).collect::<Vec<_>>() }),
-    ];
+    let mut parts = vec![json!({ "or": assignees.into_iter().map(assignee).collect::<Vec<_>>() })];
     parts.extend(narrowing_parts(filter, project_id));
     if let Some(raw) = filter.raw() {
         parts.push(linear_raw_filter(raw)?);
     }
-    Ok(json!({ "team": team, "or": [claimed, { "and": parts }] }))
+    Ok(Some(parts))
+}
+
+fn status_part(filter: &PickupFilter) -> Option<Value> {
+    (!filter.statuses().is_empty()).then(|| json!({ "state": { "name": { "in": filter.statuses() } } }))
 }
 
 fn narrowing_parts(filter: &PickupFilter, project_id: Option<&str>) -> Vec<Value> {
     let labels = filter.labels().iter().map(|label| json!({ "labels": { "some": { "name": { "eq": label } } } }));
     let excluded = (!filter.excluded_labels().is_empty())
         .then(|| json!({ "labels": { "every": { "name": { "nin": filter.excluded_labels() } } } }));
-    let statuses = (!filter.statuses().is_empty()).then(|| json!({ "state": { "name": { "in": filter.statuses() } } }));
     let project = project_id.map(|id| json!({ "project": { "id": { "eq": id } } }));
     let priorities: Vec<u8> = filter.priorities().iter().filter_map(|priority| linear_priority(*priority)).collect();
     let priority = (!priorities.is_empty()).then(|| json!({ "priority": { "in": priorities } }));
     let creator = filter.creator().map(|user| json!({ "creator": user_match(user) }));
-    labels.chain(excluded).chain(statuses).chain(project).chain(priority).chain(creator).collect()
+    labels.chain(excluded).chain(project).chain(priority).chain(creator).collect()
 }
 
 fn assignee(term: AssigneeTerm<'_>) -> Value {
@@ -140,10 +178,10 @@ mod tests {
             filter["or"][1]["and"],
             json!([
                 { "state": { "name": { "in": ["Queued", "Todo", "Agent Queue"] } } },
+                { "state": { "name": { "in": ["Agent Queue"] } } },
                 { "or": [{ "assignee": user("alice") }] },
                 { "labels": { "some": { "name": { "eq": "agent" } } } },
                 { "labels": { "every": { "name": { "nin": ["blocked"] } } } },
-                { "state": { "name": { "in": ["Agent Queue"] } } },
                 { "project": { "id": { "eq": "proj-factory" } } },
                 { "priority": { "in": [1, 4] } },
                 { "creator": user("bob") },

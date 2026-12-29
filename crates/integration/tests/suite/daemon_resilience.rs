@@ -460,7 +460,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
                 200,
                 serde_json::json!({
                     "data": { "repository": { "pullRequests": { "nodes": [{
-                        "number": 106, "title": "Bad PR", "body": bad_body, "headRefOid": "sha-bad",
+                        "number": 106, "title": "Bad PR", "body": bad_body, "headRefOid": "sha-bad", "isCrossRepository": false,
                         "headRefName": "egregore/106",
                         "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
                     }] } } }
@@ -471,7 +471,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
                 200,
                 serde_json::json!({
                     "data": { "repository": { "pullRequests": { "nodes": [{
-                        "number": 200, "title": "Good PR", "body": good_body, "headRefOid": "sha-good",
+                        "number": 200, "title": "Good PR", "body": good_body, "headRefOid": "sha-good", "isCrossRepository": false,
                         "headRefName": "egregore/200",
                         "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
                     }] } } }

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::support::MockServer;
 use egregore_factory_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
-use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::config::{MergeMethod, ProjectConfig};
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::labels::{LabelNames, Priority};
 use egregore_factory_rules::ports::{
@@ -329,4 +329,36 @@ fn the_head_ci_run_is_found_even_though_forgejo_ignores_the_head_sha_filter() {
 
     // Assert
     assert_eq!(run.and_then(|run| run.conclusion).as_deref(), Some("success"));
+}
+
+#[test]
+fn a_claimed_issue_passes_the_filter_by_its_labels_and_an_unlabelled_one_does_not() {
+    // Setup
+    let labelled = ISSUE.replace(r#""labels":[]"#, r#""labels":[{"id":1,"name":"agent"}]"#);
+    let unlabelled = ISSUE.replace(r#""number":7"#, r#""number":8"#);
+    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/user") => (200, r#"{"login":"servitor"}"#.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues?state=open&type=issues&limit=50&page=1") => {
+            (200, format!("[{labelled},{unlabelled}]"))
+        }
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let pickup = ProjectConfig::parse("[pickup]\nlabels = [\"agent\"]\n").expect("manifest").pickup_filter();
+    let adapter =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
+            .with_pickup(pickup, "xarillian");
+    let stages = SqliteStageStore::open_in_memory().expect("stages");
+    stages
+        .set_stage(&RepoId::parse("acme/app").expect("repo"), &IssueId::Forgejo(7), Stage::InProgress)
+        .expect("stage");
+    let tracker = StagedForgejoTracker::new(adapter, Arc::new(stages));
+
+    // Execute
+    let passing = tracker
+        .issues_passing_pickup(&[7, 8, 9].map(IssueId::Forgejo).into_iter().collect())
+        .expect("issues that pass the filter");
+
+    // Assert
+    assert_eq!(passing.into_iter().collect::<Vec<_>>(), [IssueId::Forgejo(7)]);
 }
