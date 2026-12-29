@@ -95,7 +95,7 @@ esac
     .expect("fake hc");
 
     let github = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/0", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] })
                 .to_string(),
@@ -308,7 +308,7 @@ esac
     )
     .expect("fake hc");
     let gitlab = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/projects/acme%2Fapp/pipelines?ref=main&per_page=20") => {
+        ("GET", "/projects/acme%2Fapp/pipelines?ref=main&per_page=100") => {
             (200, serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gl.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
         }
         ("GET", "/projects/acme%2Fapp/issues?state=opened&labels=egregore%3Ain-progress&per_page=100") => {
@@ -454,7 +454,7 @@ esac
     )
     .expect("fake hc");
     let github = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/0", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] })
                 .to_string(),
@@ -578,7 +578,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         "#!/usr/bin/env sh\nif [ \"$1\" = \"ls\" ]; then echo '{\"terminals\":[]}'; fi\n",
     )?;
     let github = pickup_fakes::github_serving(issues, |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => {
             (200, serde_json::json!({ "workflow_runs": [] }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {

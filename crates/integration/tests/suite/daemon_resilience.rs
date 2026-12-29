@@ -453,8 +453,8 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
-            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=100") => (500, "{}".to_owned()),
+            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=100") => green_ci(),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"bad\"") => (
                 200,
@@ -593,7 +593,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
 fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pass() {
     let (_bare, work) = setup_repo("global-failure").expect("repo");
     let server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
