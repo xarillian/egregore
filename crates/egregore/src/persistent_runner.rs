@@ -396,8 +396,8 @@ impl PersistentRunner {
         delivery: &WakeTurnDelivery,
         now_secs: u64,
     ) -> Result<RouteOutcome> {
-        if let (Some(harness), Some(limits)) = (&delivery.harness, &delivery.allowance) {
-            services.runtime_state.set_allowance(harness, limits.clone())?;
+        if let Some(harness) = &delivery.harness {
+            services.runtime_state.set_allowance(harness, delivery.allowance.clone())?;
         }
         reconcile_board_replies(
             services.store,
@@ -666,7 +666,7 @@ fn error_delivery(prepared: &PreparedWake, error_text: String) -> WakeTurnDelive
         outcome: TurnOutcome::Error,
         error_text: Some(error_text),
         rate_limit_resets_at: None,
-        allowance: None,
+        allowance: Vec::new(),
         handoff_captured: None,
     }
 }
@@ -1530,7 +1530,7 @@ sandbox = "read_only"
             outcome: TurnOutcome::RateLimited,
             error_text: Some("You've hit your limit".to_owned()),
             rate_limit_resets_at: Some(1_797_969_600),
-            allowance: None,
+            allowance: Vec::new(),
             handoff_captured: None,
         })
         .expect("send");
@@ -1635,7 +1635,7 @@ sandbox = "read_only"
                 outcome: egregore_harness_core::stdio::TurnOutcome::Success,
                 error_text: None,
                 rate_limit_resets_at: None,
-                allowance: None,
+                allowance: Vec::new(),
                 handoff_captured: None,
             })
             .expect("send");
@@ -1771,7 +1771,7 @@ done
             outcome: TurnOutcome::Success,
             error_text: None,
             rate_limit_resets_at: None,
-            allowance: None,
+            allowance: Vec::new(),
             handoff_captured: None,
         };
 

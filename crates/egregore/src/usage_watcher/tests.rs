@@ -1,9 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::path::Path;
 
 use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
-use egregore_contracts::{LogRecord, StructuredLog};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_core::InMemorySwarmState;
@@ -13,28 +11,11 @@ use oneironautics::usage::RoleOutput;
 
 use super::{UsageWatcher, logged_output};
 use crate::live_machine::Live;
+use crate::logged_lines::Lines;
 
 const DAY: u64 = 24 * 60 * 60;
 /// 2026-12-29T00:00:00Z.
 const NOW: u64 = 1_798_502_400;
-
-#[derive(Default)]
-struct Lines(RefCell<Vec<String>>);
-
-impl StructuredLog for Lines {
-    fn emit(&self, record: &LogRecord) -> egregore_contracts::Result<()> {
-        self.0.borrow_mut().push(format!("{} {}", record.verb, record.text));
-        Ok(())
-    }
-
-    fn local_time(&self, epoch_secs: u64) -> String {
-        epoch_secs.to_string()
-    }
-
-    fn path(&self) -> Option<&Path> {
-        None
-    }
-}
 
 fn wrote(harness: &str) -> Vec<RoleOutput> {
     vec![RoleOutput { harness: harness.to_owned(), role: "other".to_owned(), output_tokens: 7 }]

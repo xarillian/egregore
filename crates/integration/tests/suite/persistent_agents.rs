@@ -78,7 +78,7 @@ impl WakeTurnExecutor for PeerEchoExecutor<'_> {
             outcome: TurnOutcome::Success,
             error_text: None,
             rate_limit_resets_at: None,
-            allowance: None,
+            allowance: Vec::new(),
             handoff_captured: None,
         })
     }
