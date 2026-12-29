@@ -170,24 +170,24 @@ fn applied_effects_and_counts_round_trip() {
     assert_eq!(ledger.count_effects(EffectKind::Stop, "acme/app 1").expect("other kind"), 0);
     assert_eq!(
         ledger.applied_effects(EffectKind::Nudge, "acme/app 1").expect("list"),
-        [AppliedEffect { event: "e1".to_owned(), applied_at: 100 }]
+        [AppliedEffect { event: "e1".to_owned(), applied_at: 100, detail: None }]
     );
 }
 
 #[test]
-fn a_renewed_effect_keeps_one_record_with_its_latest_time() {
+fn a_renewed_effect_keeps_one_record_with_its_latest_time_and_detail() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let key = EffectKey { kind: EffectKind::ReviewJudgement, subject: "acme/app 1".to_owned(), event: "e1".to_owned() };
 
     // Execute
-    ledger.renew_effect(&key, 100).expect("record");
-    ledger.renew_effect(&key, 200).expect("renew");
+    ledger.renew_effect(&key, 100, "the model is down").expect("record");
+    ledger.renew_effect(&key, 200, "the key is not set").expect("renew");
 
     // Assert
     assert_eq!(
         ledger.applied_effects(EffectKind::ReviewJudgement, "acme/app 1").expect("list"),
-        [AppliedEffect { event: "e1".to_owned(), applied_at: 200 }]
+        [AppliedEffect { event: "e1".to_owned(), applied_at: 200, detail: Some("the key is not set".to_owned()) }]
     );
 }
 

@@ -9,7 +9,7 @@ use egregore_factory_rules::config::{ProjectConfig, ReviewRuns, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    AppliedEffect, EffectKey, EffectKind, conflict_subject, failed_judgement_reason, handover_key, issue_subject,
+    AppliedEffect, EffectKey, EffectKind, conflict_subject, failed_judgement_key, handover_key, issue_subject,
     pr_subject, reapproval_new_head,
 };
 use egregore_factory_rules::daemon::failure_streak::failing_since;
@@ -940,13 +940,12 @@ impl PullRequestLedger {
             self.conflict_repair_attempts.insert(head.clone(), attempts);
         }
         if project.review_runs == ReviewRuns::Daemon {
-            let judged = deps.ledger.applied_effects(EffectKind::ReviewJudgement, &pr_subject(repo, pr.number));
-            let judged = deps.check(Some(repo), "read judgements", judged)?;
-            let last_failure = judged.iter().rev().find_map(|effect| {
-                let reason = failed_judgement_reason(&effect.event, &pr.head_sha)?.to_owned();
-                Some(FailedJudgement { failed_at: effect.applied_at, reason })
-            });
-            self.failed_judgements.extend(last_failure.map(|failure| (head.clone(), failure)));
+            let key = failed_judgement_key(repo, pr.number, &pr.head_sha);
+            let judged =
+                deps.check(Some(repo), "read judgements", deps.ledger.applied_effects(key.kind, &key.subject))?;
+            let failed = judged.into_iter().find(|effect| effect.event == key.event);
+            let failed = failed.map(|effect| FailedJudgement { failed_at: effect.applied_at, reason: effect.detail });
+            self.failed_judgements.extend(failed.map(|failure| (head.clone(), failure)));
         }
         let returns = deps.ledger.count_effects(EffectKind::Return, &pr_subject(repo, pr.number));
         self.returns.insert((repo.clone(), pr.number), deps.check(Some(repo), "count return effects", returns)?);

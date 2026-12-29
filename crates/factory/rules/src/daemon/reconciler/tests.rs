@@ -2625,7 +2625,7 @@ fn a_head_the_daemon_failed_to_judge_goes_behind_the_others_and_the_oldest_failu
         WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
     let judged_after = |failures: &[(usize, u64)]| {
         let failed = |&(index, failed_at): &(usize, u64)| {
-            let failure = FailedJudgement { failed_at, reason: "the model is down".to_owned() };
+            let failure = FailedJudgement { failed_at, reason: None };
             ((app.clone(), prs[index].number, prs[index].head_sha.clone()), failure)
         };
         let ledger =
