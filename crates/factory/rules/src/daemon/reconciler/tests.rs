@@ -19,9 +19,9 @@ use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
-    BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
-    HeldMessage, IssueId, Letter, OpenPullRequest, PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict,
-    TerminalActivity, TerminalInfo,
+    BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, CommitStatus,
+    HeadCi, HeldMessage, IssueId, Letter, OpenPullRequest, PullRequestBranchState, RepoId, SpecReview, SpecRuling,
+    SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 use super::{
@@ -1158,6 +1158,64 @@ fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observe
         comments: Observed::Fresh(Vec::new()),
         checkouts,
     }
+}
+
+/// Returns whether CI repair launches an agent for pull request 12, whose head failed its lints, after `arrange` changes
+/// the project and the ledger.
+fn repairs_failed_lints(arrange: impl FnOnce(&mut ProjectWorld, &mut LedgerSnapshot)) -> bool {
+    let green = repo("acme/green");
+    let failed = CommitStatus {
+        verdict: StatusVerdict {
+            state: "failure".to_owned(),
+            description: "Lints failed: comments".to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        },
+        target_url: "https://ci.example/lints".to_owned(),
+        created_at_epoch_secs: 100,
+    };
+    let checkout =
+        Checkout { path: PathBuf::from("/repo"), branch: "main".to_owned(), head: "h".to_owned(), fingerprint: None };
+    let mut ledger = LedgerSnapshot::default();
+    let open = OpenPullRequest { lints: Some(failed), ci: HeadCi::Passed, ..failed_pr(12, "egregore/12") };
+    let pr = without_worktree(&green, open, &mut ledger);
+    let mut project = project_with(green, vec![pr], Observed::Fresh(vec![checkout]));
+    project.lint_reports = Observed::Fresh(BTreeMap::from([(12, None)]));
+    arrange(&mut project, &mut ledger);
+    let snapshot =
+        WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 10_000 };
+    let (cfg, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+    let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+    !CiRepair.reconcile(&view).is_empty()
+}
+
+#[test]
+fn failed_lints_start_no_repair_on_a_head_awaiting_reapproval() {
+    // Execute
+    let repaired = repairs_failed_lints(|_, _| {});
+    let awaiting = repairs_failed_lints(|project, ledger| {
+        ledger.reapproval_heads.insert((project.repo.clone(), 12, "sha-12".to_owned()));
+    });
+
+    // Assert
+    assert_eq!((repaired, awaiting), (true, false));
+}
+
+#[test]
+fn approved_gitlab_merge_request_whose_lints_fail_its_pipeline_starts_no_repair() {
+    // Execute
+    let repaired = repairs_failed_lints(|project, _| {
+        project.forge = crate::config::ForgeKind::GitLab;
+        if let Observed::Fresh(open) = &mut project.open_prs {
+            open.iter_mut().for_each(|pr| {
+                pr.approval = crate::ports::Approval::Maintainer;
+                pr.ci = failed_pr(12, "egregore/12").ci;
+            });
+        }
+    });
+
+    // Assert
+    assert!(!repaired);
 }
 
 #[test]

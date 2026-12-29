@@ -6,7 +6,6 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::aeon::is_aeon_terminal;
-use crate::config::ForgeKind;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
 use crate::daemon::roles::{PoolEntry, Role};
@@ -371,9 +370,10 @@ fn classify(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest)
     };
     match (&pr.ci, project.uncleared_lints(pr)) {
         (HeadCi::Unfinished, _) => WaitingOn::Ci,
-        (_, Some(status)) if is_lint_failure(&status.verdict) => repair(),
-        // CI repair leaves a failed GitLab pipeline alone while the lints hold the change or could not judge it.
-        (HeadCi::Failed(_), Some(_)) if project.forge == ForgeKind::GitLab => WaitingOn::Maintainer,
+        (_, Some(status)) if is_lint_failure(&status.verdict) && !world.awaits_reapproval(&project.repo, pr) => {
+            repair()
+        }
+        (HeadCi::Failed(_), _) if project.lints_hold_pipeline(pr) => WaitingOn::Maintainer,
         (HeadCi::Failed(_), _) => repair(),
         (_, Some(_)) => WaitingOn::Maintainer,
         (_, None) => after_lints(project, pr),
