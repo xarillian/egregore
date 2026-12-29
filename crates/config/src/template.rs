@@ -82,7 +82,7 @@ impl<'a> Iterator for Pieces<'a> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{fill, placeholders};
+    use super::{fill, name_placeholders, placeholders};
 
     #[test]
     fn each_named_placeholder_takes_its_value_wherever_it_appears() {
@@ -139,5 +139,17 @@ mod tests {
             prop_assert!(all_replaced, "{names:?}");
             prop_assert_eq!(is_replaced(&other), names.contains(&other.as_str()));
         }
+    }
+
+    #[test]
+    fn placeholders_are_listed_as_a_template_writes_them() {
+        // Setup
+        let template = "{{owner}} and {{team}}, then {{owner}}";
+
+        // Execute
+        let listed = name_placeholders(&placeholders(template));
+
+        // Assert
+        assert_eq!(listed, "`{{owner}}`, `{{team}}`");
     }
 }

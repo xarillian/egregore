@@ -2,8 +2,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{COMMENT_SIGNATURE, PULL_REQUEST, SNAG, TEMPLATES, Template, TemplateScope, TemplateSource};
+use super::{
+    COMMENT_SIGNATURE, PULL_REQUEST, SNAG, TEMPLATES, Template, TemplateScope, TemplateSource, machine_templates_dir,
+};
 use crate::config::ForgeKind;
+use crate::machine::DaemonConfig;
 
 /// A project checkout and a machine's template directory, deleted when dropped.
 struct Places {
@@ -212,6 +215,58 @@ fn a_projects_template_may_link_inside_its_checkout_only_and_a_machines_anywhere
         (signature.expect("linked inside"), pull_request.expect("machine's")),
         ("ours".into(), "TOKEN=1".into())
     );
+}
+
+#[test]
+fn a_directory_that_cannot_be_listed_is_an_error_that_names_it() {
+    // Setup
+    let places = Places::new("unlistable");
+    let directory = places.project().join(".github");
+    symlink(&directory, &directory).expect("link to itself");
+    places.write("docs/pull_request_template.md", "the next place");
+
+    // Execute
+    let failure = PULL_REQUEST.find(&places.scope(ForgeKind::GitHub));
+
+    // Assert
+    let message = failure.expect_err("a link to itself").to_string();
+    assert!(message.contains(&directory.display().to_string()), "{message}");
+}
+
+#[test]
+fn a_person_finds_each_template_by_its_name_and_no_other() {
+    // Execute
+    let found = ["pull-request", "snag", "comment-signature", "issue"].map(Template::named);
+
+    // Assert
+    assert_eq!(found, [Some(PULL_REQUEST), Some(SNAG), Some(COMMENT_SIGNATURE), None]);
+}
+
+#[test]
+fn a_source_reads_as_the_path_of_its_file_or_says_that_egregore_ships_it() {
+    // Setup
+    let places = Places::new("source");
+    let shipped = places.find(&SNAG, ForgeKind::GitHub).1;
+    let path = places.write(".agents/templates/snag.md", "ours");
+
+    // Execute
+    let project = places.find(&SNAG, ForgeKind::GitHub).1;
+
+    // Assert
+    assert_eq!(shipped.to_string(), "the template that egregore ships");
+    assert_eq!(project.to_string(), path.display().to_string());
+}
+
+#[test]
+fn the_machines_templates_sit_beside_its_config_file() {
+    // Setup
+    let config = DaemonConfig::default_path().expect("config path");
+
+    // Execute
+    let templates = machine_templates_dir().expect("templates directory");
+
+    // Assert
+    assert_eq!(templates, config.with_file_name("templates"));
 }
 
 #[test]

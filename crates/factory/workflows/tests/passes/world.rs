@@ -391,8 +391,9 @@ impl IssueTracker for Tracker {
     fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
         unused_write(&self.writes, "drop_claim")
     }
-    fn mark_not_ready(&self, _: &IssueId, _: SentBackBy, _: &[String], _: TriageOnFail) -> Result<()> {
-        unused_write(&self.writes, "mark_not_ready")
+    fn mark_not_ready(&self, id: &IssueId, _: SentBackBy, reasons: &[String], _: TriageOnFail) -> Result<()> {
+        wrote(&self.writes, &format!("mark_not_ready {id}: {}", reasons.join("\n")));
+        Ok(())
     }
     fn comment_on_issue(&self, _: &IssueId, _: &str) -> Result<()> {
         unused_write(&self.writes, "comment_on_issue")
