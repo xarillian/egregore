@@ -18,7 +18,7 @@ use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
 use crate::ports::{
     AgentLaunchSpec, AgentWork, Checkout, HeadCi, IssueId, LabelActor, LabelChangeKind, Mergeability, OpenPullRequest,
-    ProjectMirrorState, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo, WatchedState,
+    ProjectMirrorState, PullRequestBranchState, RepoId, StopRequest, TerminalActivity, TerminalInfo, WatchedState,
 };
 
 fn repo(slug: &str) -> RepoId {
@@ -609,4 +609,25 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
         read(ResourceSet::STATUS),
         [Resource::BranchCi, Resource::OpenIssues, Resource::OpenPrs, Resource::Worktrees, Resource::FailedRuns]
     );
+}
+
+#[test]
+fn an_agent_asked_to_stop_is_taken_and_waiting_but_holds_a_slot_only_while_mid_turn() {
+    // Setup
+    let agents = [("asked-working", "working"), ("asked-resting", "idle"), ("working", "working"), ("resting", "idle")]
+        .map(|(address, status)| terminal(address, Path::new("/wt"), status, None));
+    let stop_requests = agents[..2].iter().map(|agent| StopRequest::of(agent, 100)).collect();
+    let ledger = LedgerSnapshot { stop_requests, ..LedgerSnapshot::default() };
+    let config = DaemonConfig::parse("").expect("config");
+    let snapshot =
+        WorldSnapshot { projects: Vec::new(), terminals: agents.to_vec(), current_hour: 14, now_epoch_secs: 200 };
+    let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+    let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+    // Execute
+    let read =
+        agents.each_ref().map(|agent| (view.is_terminal_busy(agent), view.holds_slot(agent), view.is_waiting(agent)));
+
+    // Assert
+    assert_eq!(read, [(true, true, true), (true, false, true), (true, true, false), (false, false, false)]);
 }

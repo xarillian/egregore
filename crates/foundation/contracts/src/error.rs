@@ -27,6 +27,17 @@ pub enum Error {
     Disconnected(String),
 }
 
+const VALIDATION: &str = "Validation error: ";
+
+impl Error {
+    /// Returns the reason of the [`Error::Validation`] that `message` carries, without what an RPC and the kind of error
+    /// put around it. Returns all of `message` when it carries none.
+    #[must_use]
+    pub fn validation_reason(message: &str) -> &str {
+        message.split_once(VALIDATION).map_or(message, |(_, reason)| reason)
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -40,7 +51,7 @@ impl fmt::Display for Error {
             Self::Git(msg) => write!(f, "Git error: {msg}"),
             Self::Database(msg) => write!(f, "SQLite error: {msg}"),
             Self::RuleCommand(msg) => write!(f, "Project rule command error: {msg}"),
-            Self::Validation(msg) => write!(f, "Validation error: {msg}"),
+            Self::Validation(msg) => write!(f, "{VALIDATION}{msg}"),
             Self::TerminalGone(msg) => write!(f, "Terminal gone: {msg}"),
             Self::Ipc(msg) | Self::Disconnected(msg) => write!(f, "IPC error: {msg}"),
         }

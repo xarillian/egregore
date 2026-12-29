@@ -27,7 +27,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment, HeadCi, IssueId,
     Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase,
-    StatusVerdict, TerminalInfo, WorktreeManager,
+    StatusVerdict, StopRequest, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::triage::classifiers::load_lints;
 use egregore_factory_rules::triage::lints::{is_lint_failure, is_lint_hold, report_on_head, trusted_reports};
@@ -631,6 +631,7 @@ fn load_ledger_snapshot(
     let cooldowns = CooldownEnds::load(deps, now_epoch_secs)?;
     Ok(LedgerSnapshot {
         open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
+        stop_requests: load_stop_requests(deps, &snapshot.terminals)?,
         letters: load_letters(deps, &snapshot.terminals)?,
         cooling_harnesses: cooldowns.harnesses,
         cooling_models: cooldowns.models,
@@ -650,6 +651,13 @@ fn load_ledger_snapshot(
         handed_over_verdicts: pull_requests.handed_over_verdicts,
         reapproval_heads: pull_requests.reapproval_heads,
     })
+}
+
+/// Reads the open stop requests of the agents among `terminals`.
+fn load_stop_requests(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<Vec<StopRequest>> {
+    let mut requests = deps.check(None, "read stop requests", deps.ledger.stop_requests())?;
+    requests.retain(|request| request.is_open() && terminals.iter().any(|t| request.is_for(t)));
+    Ok(requests)
 }
 
 /// Reads the news from the board each agent among `terminals` has not heard, by its board name.
@@ -968,13 +976,14 @@ fn agent_effects(
     Ok(effects)
 }
 
-/// Saves the activity marks of the agent terminals still open after a pass. An agent waiting for an answer is marked as
-/// of now, so its stall window starts when it hears the answer.
+/// Saves the activity marks of the agent terminals still open after a pass. An agent waiting for an answer, or asked to
+/// stop, is marked as of now, so its stall window starts when it hears the answer or is told to continue.
 pub(super) fn commit_activity(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Result<()> {
     let mut open = Vec::new();
     for terminal in view.active_terminals() {
         if let Some(mark) = view.ledger.activity.get(&terminal.address) {
-            let since = if view.awaits_answer(terminal) { view.snapshot.now_epoch_secs } else { mark.since };
+            let waits = view.is_waiting(terminal);
+            let since = if waits { view.snapshot.now_epoch_secs } else { mark.since };
             open.push(ActivityMark { since, ..mark.clone() });
         }
     }

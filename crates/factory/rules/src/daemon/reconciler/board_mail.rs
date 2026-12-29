@@ -37,13 +37,14 @@ pub struct BoardMail {
 
 impl BoardMail {
     /// Returns the news waiting for the servitor in `terminal`, or `None` when there is none, the terminal names no
-    /// repository, as the aeon's does not, or this pass already messaged it.
+    /// repository, as the aeon's does not, this pass already messaged it, or it was asked to stop.
     fn waiting_for(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Self> {
         let repo = RepoId::parse(terminal.labels.get(REPO_LABEL)?).ok()?;
         let to = egregore_contracts::board_name(terminal)?.to_owned();
         let letters = world.letters_for(terminal);
         let messaged = world.overlay.messaged_terminals.contains(&terminal.address);
-        (!letters.is_empty() && !messaged).then(|| Self { repo, to, letters: letters.to_vec() })
+        let held = messaged || world.has_stop_request(terminal);
+        (!letters.is_empty() && !held).then(|| Self { repo, to, letters: letters.to_vec() })
     }
 
     pub(crate) fn message(&self) -> String {

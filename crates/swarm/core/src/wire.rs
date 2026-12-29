@@ -19,6 +19,7 @@ pub fn to_capnp_polling(state: DaemonPollingState) -> sc::PollingState {
     match state {
         DaemonPollingState::Polling => sc::PollingState::Polling,
         DaemonPollingState::Paused => sc::PollingState::Paused,
+        DaemonPollingState::Stopped => sc::PollingState::Stopped,
     }
 }
 
@@ -26,6 +27,7 @@ pub fn from_capnp_polling(state: sc::PollingState) -> DaemonPollingState {
     match state {
         sc::PollingState::Polling => DaemonPollingState::Polling,
         sc::PollingState::Paused => DaemonPollingState::Paused,
+        sc::PollingState::Stopped => DaemonPollingState::Stopped,
     }
 }
 
@@ -259,6 +261,8 @@ pub fn write_agent_counts(mut builder: sc::agent_counts::Builder<'_>, counts: &A
     builder.set_working(u32::try_from(counts.working).unwrap_or(u32::MAX));
     builder.set_waiting(u32::try_from(counts.waiting).unwrap_or(u32::MAX));
     builder.set_aeon(&counts.aeon);
+    builder.set_stopping(u32::try_from(counts.stopping).unwrap_or(u32::MAX));
+    builder.set_stopped(u32::try_from(counts.stopped).unwrap_or(u32::MAX));
 }
 
 /// Reads an [`AgentCounts`] from `reader`.
@@ -271,6 +275,8 @@ pub fn read_agent_counts(reader: sc::agent_counts::Reader<'_>) -> capnp::Result<
         working: usize::try_from(reader.get_working()).unwrap_or(usize::MAX),
         waiting: usize::try_from(reader.get_waiting()).unwrap_or(usize::MAX),
         aeon: reader.get_aeon()?.to_string()?,
+        stopping: usize::try_from(reader.get_stopping()).unwrap_or(usize::MAX),
+        stopped: usize::try_from(reader.get_stopped()).unwrap_or(usize::MAX),
     })
 }
 
@@ -655,10 +661,10 @@ mod properties {
         }
 
         #[test]
-        fn agent_counts_survive_the_wire(working in any::<u32>(), waiting in any::<u32>(), aeon in any::<String>()) {
+        fn agent_counts_survive_the_wire(counts in any::<[u32; 4]>(), aeon in any::<String>()) {
             // Setup
-            let count = |raw: u32| usize::try_from(raw).expect("u32 fits usize");
-            let sent = AgentCounts { working: count(working), waiting: count(waiting), aeon };
+            let [working, waiting, stopping, stopped] = counts.map(|raw| usize::try_from(raw).expect("u32 fits usize"));
+            let sent = AgentCounts { working, waiting, aeon, stopping, stopped };
 
             // Execute
             let received = over_the_wire!((&sent), write_agent_counts, read_agent_counts);
@@ -697,7 +703,7 @@ mod properties {
     #[test]
     fn every_polling_state_enqueue_outcome_and_closure_survives_the_wire() {
         // Setup
-        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused];
+        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
         let outcomes = [RpcEnqueueOutcome::Queued, RpcEnqueueOutcome::Deduplicated, RpcEnqueueOutcome::UnknownAgent];
         let closures = [ItemClosure::Answered, ItemClosure::Dismissed];
 

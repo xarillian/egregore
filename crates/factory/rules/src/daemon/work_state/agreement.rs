@@ -628,7 +628,8 @@ impl Built {
                 | MessagePurpose::StackSettled(_)
                 | MessagePurpose::BranchUpdated(_)
                 | MessagePurpose::Verdict(_)
-                | MessagePurpose::BoardMail(_) => None,
+                | MessagePurpose::BoardMail(_)
+                | MessagePurpose::Continue(_) => None,
             },
             Effect::ClaimIssue { issue_id } | Effect::TriageIssue { issue_id } => {
                 Some((number(issue_id), Action::Claim))

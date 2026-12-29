@@ -178,7 +178,7 @@ fn held_change_reaches_the_board_once_and_waits_to_merge_until_approval() -> Tes
     board.pass(&factory, 1_060)?;
     board.pass(&factory, 1_120)?;
     let held = (board.holds()?, asked_to_merge(&factory));
-    factory.app.forge.approve();
+    factory.app.forge.approve_all();
     board.pass(&factory, 1_180)?;
 
     // Assert

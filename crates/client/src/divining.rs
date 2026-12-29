@@ -7,14 +7,14 @@ use egregore_contracts::error::Result;
 use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
 use egregore_contracts::wire::{list_len, read_seq, write_cursor, write_list, write_seq, write_texts, write_thread_id};
 use egregore_divining_domain::wire::{
-    read_detail, read_event, read_message, read_question, read_spec, read_summary, read_verdict,
+    read_detail, read_event, read_held_answer, read_message, read_question, read_spec, read_summary, read_verdict,
     to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_new_engagement, write_new_spec,
     write_new_thread_request,
 };
 use egregore_divining_domain::{
-    Answer, AttachmentId, AttachmentVerdict, AuthorRole, Message, NewEngagementEvent, NewQuestion, NewReply, NewSpec,
-    NewThread, NewVerdict, Question, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail, ThreadEvent,
-    ThreadFilter, ThreadSummary,
+    Answer, AttachmentId, AttachmentVerdict, AuthorRole, HeldAction, HeldAnswer, Message, NewEngagementEvent,
+    NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget, Seq, SpecRecord,
+    ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_rank::wire::read_ranked;
@@ -344,6 +344,58 @@ pub async fn rpc_record_engagement(
     write_list(req.get().init_events(list_len(events.len())), events, write_new_engagement);
     let resp = req.send().promise.await?;
     Ok(read_seq(resp.get()?.get_last_seq()?))
+}
+
+/// Requests a `FeedViewer` capability and has the daemon hold `action` for the undo time, and returns its id. A reply
+/// or an answer reaches the board when that time ends. A reaction is on the board at once.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails, including when the board would refuse the action.
+pub async fn rpc_hold(service: &dc::divining_service::Client, action: &HeldAction) -> Result<u64> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.hold_request();
+    req.get().set_action_json(action.to_json()?);
+    Ok(req.send().promise.await?.get()?.get_id())
+}
+
+/// Requests a `FeedViewer` capability and undoes the held action `id`.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails, including when the undo time has ended.
+pub async fn rpc_undo(service: &dc::divining_service::Client, id: u64) -> Result<()> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.undo_request();
+    req.get().set_id(id);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Requests a `FeedViewer` capability and has the daemon hold the answer `id`, which was not applied, for a new undo
+/// time.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails, including when the board would refuse the answer.
+pub async fn rpc_send_again(service: &dc::divining_service::Client, id: u64) -> Result<()> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.send_again_request();
+    req.get().set_id(id);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Requests a `FeedViewer` capability and lists what the daemon holds, oldest first.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] or [`egregore_contracts::Error::Validation`] if the RPC fails or returns
+/// invalid data.
+pub async fn rpc_waiting_answers(service: &dc::divining_service::Client) -> Result<Vec<HeldAnswer>> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.waiting_answers_request().send().promise.await?;
+    resp.get()?.get_answers()?.iter().map(read_held_answer).collect()
 }
 
 /// Subscribes through `subscription` from `cursor` and forwards every replayed and live event into `events`.

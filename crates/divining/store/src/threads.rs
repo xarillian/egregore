@@ -11,13 +11,13 @@ use egregore_divining_domain::{
     validate_resolver_for_kind, validate_verdict_for_kind,
 };
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
-use rusqlite::{OptionalExtension as _, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, Row, params, params_from_iter};
 
 use crate::questions::{answer_from_verdict, raise_question};
 use crate::reads::mark_read;
 use crate::specs::{check_postable, settle_from_verdict};
 use crate::tags::{SetBy, insert_tags};
-use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64};
+use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64, write_transaction};
 
 impl DiviningStore {
     /// Creates `slug` if absent and returns the resulting [`Board`].
@@ -146,12 +146,7 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn thread_exists(&self, thread_id: &ThreadId) -> Result<bool> {
-        let found: Option<i64> = self
-            .conn
-            .query_row("SELECT 1 FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
-            .optional()
-            .db()?;
-        Ok(found.is_some())
+        thread_exists(&self.conn, thread_id)
     }
 
     /// Returns the board ID of `thread_id`, if the thread exists.
@@ -174,12 +169,7 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn attachment_thread_id(&self, attachment_id: &AttachmentId) -> Result<Option<ThreadId>> {
-        let raw: Option<String> = self
-            .conn
-            .query_row("SELECT thread_id FROM attachments WHERE id = ?1", params![attachment_id.as_str()], |r| r.get(0))
-            .optional()
-            .db()?;
-        raw.map(|s| ThreadId::parse(&s)).transpose()
+        attachment_thread_id(&self.conn, attachment_id)
     }
 
     /// Fetches a single thread's summary metadata.
@@ -238,56 +228,10 @@ impl DiviningStore {
     /// Returns [`Error::Validation`] if `body` is empty or the thread/parent does not exist, or
     /// [`Error::Database`] on SQLite failure.
     pub fn add_reply(&self, request: &NewReply) -> Result<(Message, Seq)> {
-        let body = request.body.trim();
-        if body.is_empty() {
-            return Err(Error::Validation("reply body must not be empty".to_owned()));
-        }
-        let message_id = match &request.id {
-            Some(id) => id.clone(),
-            None => self.next_message_id()?,
-        };
-        let created_at = to_i64(request.created_at, "created_at")?;
-        let tx = self.conn.unchecked_transaction().db()?;
-        tx.execute(
-            "INSERT INTO messages (id, thread_id, parent_message_id, author_id, author_role, body, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                message_id.as_str(),
-                request.thread_id.as_str(),
-                request.parent_message_id.as_ref().map(MessageId::as_str),
-                request.author_id.trim(),
-                request.author_role.as_str(),
-                body,
-                created_at,
-            ],
-        )
-        .db()?;
-        tx.execute(
-            "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
-            params![created_at, request.thread_id.as_str()],
-        )
-        .db()?;
-        if request.author_role == AuthorRole::Operator {
-            mark_read(&tx, request.thread_id.as_str(), created_at)?;
-        }
-        tx.execute(
-            "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
-             VALUES (?1, 'reply_posted', ?2, NULL, ?3)",
-            params![request.thread_id.as_str(), message_id.as_str(), created_at],
-        )
-        .db()?;
-        let seq = Seq::new(to_u64(tx.last_insert_rowid(), "thread_events.seq")?);
+        let tx = write_transaction(&self.conn)?;
+        let posted = insert_reply(&tx, request)?;
         tx.commit().db()?;
-        let message = Message {
-            id: message_id,
-            thread_id: request.thread_id.clone(),
-            parent_message_id: request.parent_message_id.clone(),
-            author_id: request.author_id.trim().to_owned(),
-            author_role: request.author_role,
-            body: body.to_owned(),
-            created_at: request.created_at,
-        };
-        Ok((message, seq))
+        Ok(posted)
     }
 
     /// Records a typed verdict on an attachment, logs an `attachment_resolved` event, and marks
@@ -298,108 +242,8 @@ impl DiviningStore {
     /// Returns [`Error::Validation`] if the attachment does not exist, already has a verdict, or
     /// the verdict violates the attachment kind's contract.
     pub fn submit_verdict(&self, request: &NewVerdict) -> Result<AttachmentVerdict> {
-        let tx = self.conn.unchecked_transaction().db()?;
-        let row: Option<(String, String)> = tx
-            .query_row(
-                "SELECT thread_id, kind FROM attachments WHERE id = ?1",
-                params![request.attachment_id.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .db()?;
-        let Some((raw_thread_id, raw_kind)) = row else {
-            return Err(Error::Validation(format!("attachment `{}` was not found", request.attachment_id)));
-        };
-        let thread_id = ThreadId::parse(&raw_thread_id)?;
-        let kind = AttachmentKind::parse(&raw_kind)?;
-        let choice = request.choice.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        validate_verdict_for_kind(kind, request.verdict, choice.as_deref())?;
-        validate_resolver_for_kind(kind, request.actor_role)?;
-
-        let existing: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM attachment_verdicts WHERE attachment_id = ?1",
-                params![request.attachment_id.as_str()],
-                |r| r.get(0),
-            )
-            .optional()
-            .db()?;
-        if existing.is_some() {
-            return Err(Error::Validation(format!("attachment `{}` already has a verdict", request.attachment_id)));
-        }
-
-        let resolved_at = to_i64(request.resolved_at, "resolved_at")?;
-        tx.execute(
-            "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
-             VALUES (?1, 'attachment_resolved', ?2, ?3, ?4)",
-            params![
-                thread_id.as_str(),
-                request.message_id.as_ref().map(MessageId::as_str),
-                request.attachment_id.as_str(),
-                resolved_at,
-            ],
-        )
-        .db()?;
-        let seq_i64 = tx.last_insert_rowid();
-        let seq = Seq::new(to_u64(seq_i64, "thread_events.seq")?);
-        tx.execute(
-            "INSERT INTO attachment_verdicts
-             (attachment_id, seq, actor_id, actor_role, verdict, choice, note, message_id, resolved_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                request.attachment_id.as_str(),
-                seq_i64,
-                request.actor_id.trim(),
-                request.actor_role.as_str(),
-                request.verdict.as_str(),
-                choice.as_deref(),
-                request.note.trim(),
-                request.message_id.as_ref().map(MessageId::as_str),
-                resolved_at,
-            ],
-        )
-        .db()?;
-        if request.actor_role == AuthorRole::Operator {
-            mark_read(&tx, thread_id.as_str(), resolved_at)?;
-        }
-
-        let remaining: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM attachments a
-                 LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
-                 WHERE a.thread_id = ?1 AND v.attachment_id IS NULL",
-                params![thread_id.as_str()],
-                |r| r.get(0),
-            )
-            .db()?;
-        if remaining == 0 {
-            tx.execute(
-                "UPDATE threads SET status = 'resolved', updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1)
-                 WHERE id = ?2 AND status = 'open'",
-                params![resolved_at, thread_id.as_str()],
-            )
-            .db()?;
-        } else {
-            tx.execute(
-                "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
-                params![resolved_at, thread_id.as_str()],
-            )
-            .db()?;
-        }
-        let verdict = AttachmentVerdict {
-            attachment_id: request.attachment_id.clone(),
-            seq,
-            actor_id: request.actor_id.trim().to_owned(),
-            actor_role: request.actor_role,
-            verdict: request.verdict,
-            choice,
-            note: request.note.trim().to_owned(),
-            message_id: request.message_id.clone(),
-            resolved_at: request.resolved_at,
-        };
-        answer_from_verdict(&tx, thread_id.as_str(), &verdict)?;
-        settle_from_verdict(&tx, &verdict)?;
-
+        let tx = write_transaction(&self.conn)?;
+        let verdict = record_verdict(&tx, request)?;
         tx.commit().db()?;
         Ok(verdict)
     }
@@ -571,25 +415,7 @@ impl DiviningStore {
         kind: ReactionKind,
         created_at: u64,
     ) -> Result<()> {
-        let (thread_id, message_id) = match target {
-            ReactionTarget::Thread(tid) => (Some(tid.as_str()), None),
-            ReactionTarget::Message(mid) => (None, Some(mid.as_str())),
-        };
-        self.conn
-            .execute(
-                "INSERT INTO reactions (target_kind, thread_id, message_id, actor_id, kind, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    target.kind_str(),
-                    thread_id,
-                    message_id,
-                    actor_id.trim(),
-                    kind.as_str(),
-                    to_i64(created_at, "created_at")?,
-                ],
-            )
-            .db()?;
-        Ok(())
+        insert_reaction(&self.conn, target, actor_id, kind, created_at).map(drop)
     }
 
     /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`.
@@ -748,12 +574,217 @@ impl DiviningStore {
             self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM threads", [], |r| r.get(0)).db()?;
         ThreadId::parse(&format!("{prefix}-{next}"))
     }
+}
 
-    fn next_message_id(&self) -> Result<MessageId> {
-        let next: i64 =
-            self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM messages", [], |r| r.get(0)).db()?;
-        MessageId::parse(&format!("msg-{next}"))
+pub(crate) fn thread_exists(conn: &Connection, thread_id: &ThreadId) -> Result<bool> {
+    let found: Option<i64> = conn
+        .query_row("SELECT 1 FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
+        .optional()
+        .db()?;
+    Ok(found.is_some())
+}
+
+/// Returns the thread ID owning `attachment_id`, if the attachment exists.
+pub(crate) fn attachment_thread_id(conn: &Connection, attachment_id: &AttachmentId) -> Result<Option<ThreadId>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT thread_id FROM attachments WHERE id = ?1", params![attachment_id.as_str()], |r| r.get(0))
+        .optional()
+        .db()?;
+    raw.map(|s| ThreadId::parse(&s)).transpose()
+}
+
+/// Writes `request` as [`DiviningStore::add_reply`] does, in the transaction `conn` holds.
+pub(crate) fn insert_reply(conn: &Connection, request: &NewReply) -> Result<(Message, Seq)> {
+    let body = request.body.trim();
+    if body.is_empty() {
+        return Err(Error::Validation("reply body must not be empty".to_owned()));
     }
+    if !thread_exists(conn, &request.thread_id)? {
+        return Err(Error::Validation(format!("no thread {}", request.thread_id)));
+    }
+    let message_id = match &request.id {
+        Some(id) => id.clone(),
+        None => next_message_id(conn)?,
+    };
+    let created_at = to_i64(request.created_at, "created_at")?;
+    conn.execute(
+        "INSERT INTO messages (id, thread_id, parent_message_id, author_id, author_role, body, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            message_id.as_str(),
+            request.thread_id.as_str(),
+            request.parent_message_id.as_ref().map(MessageId::as_str),
+            request.author_id.trim(),
+            request.author_role.as_str(),
+            body,
+            created_at,
+        ],
+    )
+    .db()?;
+    conn.execute(
+        "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
+        params![created_at, request.thread_id.as_str()],
+    )
+    .db()?;
+    if request.author_role == AuthorRole::Operator {
+        mark_read(conn, request.thread_id.as_str(), created_at)?;
+    }
+    conn.execute(
+        "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
+         VALUES (?1, 'reply_posted', ?2, NULL, ?3)",
+        params![request.thread_id.as_str(), message_id.as_str(), created_at],
+    )
+    .db()?;
+    let seq = Seq::new(to_u64(conn.last_insert_rowid(), "thread_events.seq")?);
+    let message = Message {
+        id: message_id,
+        thread_id: request.thread_id.clone(),
+        parent_message_id: request.parent_message_id.clone(),
+        author_id: request.author_id.trim().to_owned(),
+        author_role: request.author_role,
+        body: body.to_owned(),
+        created_at: request.created_at,
+    };
+    Ok((message, seq))
+}
+
+/// Records `request` as [`DiviningStore::submit_verdict`] does, in the transaction `conn` holds.
+pub(crate) fn record_verdict(conn: &Connection, request: &NewVerdict) -> Result<AttachmentVerdict> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT thread_id, kind FROM attachments WHERE id = ?1",
+            params![request.attachment_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .db()?;
+    let Some((raw_thread_id, raw_kind)) = row else {
+        return Err(Error::Validation(format!("attachment `{}` was not found", request.attachment_id)));
+    };
+    let thread_id = ThreadId::parse(&raw_thread_id)?;
+    let kind = AttachmentKind::parse(&raw_kind)?;
+    let choice = request.choice.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    validate_verdict_for_kind(kind, request.verdict, choice.as_deref())?;
+    validate_resolver_for_kind(kind, request.actor_role)?;
+
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM attachment_verdicts WHERE attachment_id = ?1",
+            params![request.attachment_id.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    if existing.is_some() {
+        return Err(Error::Validation(format!("attachment `{}` already has a verdict", request.attachment_id)));
+    }
+
+    let resolved_at = to_i64(request.resolved_at, "resolved_at")?;
+    conn.execute(
+        "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
+         VALUES (?1, 'attachment_resolved', ?2, ?3, ?4)",
+        params![
+            thread_id.as_str(),
+            request.message_id.as_ref().map(MessageId::as_str),
+            request.attachment_id.as_str(),
+            resolved_at,
+        ],
+    )
+    .db()?;
+    let seq_i64 = conn.last_insert_rowid();
+    let seq = Seq::new(to_u64(seq_i64, "thread_events.seq")?);
+    conn.execute(
+        "INSERT INTO attachment_verdicts
+         (attachment_id, seq, actor_id, actor_role, verdict, choice, note, message_id, resolved_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            request.attachment_id.as_str(),
+            seq_i64,
+            request.actor_id.trim(),
+            request.actor_role.as_str(),
+            request.verdict.as_str(),
+            choice.as_deref(),
+            request.note.trim(),
+            request.message_id.as_ref().map(MessageId::as_str),
+            resolved_at,
+        ],
+    )
+    .db()?;
+    if request.actor_role == AuthorRole::Operator {
+        mark_read(conn, thread_id.as_str(), resolved_at)?;
+    }
+
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM attachments a
+             LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
+             WHERE a.thread_id = ?1 AND v.attachment_id IS NULL",
+            params![thread_id.as_str()],
+            |r| r.get(0),
+        )
+        .db()?;
+    if remaining == 0 {
+        conn.execute(
+            "UPDATE threads SET status = 'resolved', updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1)
+             WHERE id = ?2 AND status = 'open'",
+            params![resolved_at, thread_id.as_str()],
+        )
+        .db()?;
+    } else {
+        conn.execute(
+            "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
+            params![resolved_at, thread_id.as_str()],
+        )
+        .db()?;
+    }
+    let verdict = AttachmentVerdict {
+        attachment_id: request.attachment_id.clone(),
+        seq,
+        actor_id: request.actor_id.trim().to_owned(),
+        actor_role: request.actor_role,
+        verdict: request.verdict,
+        choice,
+        note: request.note.trim().to_owned(),
+        message_id: request.message_id.clone(),
+        resolved_at: request.resolved_at,
+    };
+    answer_from_verdict(conn, thread_id.as_str(), &verdict)?;
+    settle_from_verdict(conn, &verdict)?;
+
+    Ok(verdict)
+}
+
+/// Writes a reaction as [`DiviningStore::add_reaction`] does, and returns its row id.
+pub(crate) fn insert_reaction(
+    conn: &Connection,
+    target: &ReactionTarget,
+    actor_id: &str,
+    kind: ReactionKind,
+    created_at: u64,
+) -> Result<i64> {
+    let (thread_id, message_id) = match target {
+        ReactionTarget::Thread(tid) => (Some(tid.as_str()), None),
+        ReactionTarget::Message(mid) => (None, Some(mid.as_str())),
+    };
+    conn.execute(
+        "INSERT INTO reactions (target_kind, thread_id, message_id, actor_id, kind, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            target.kind_str(),
+            thread_id,
+            message_id,
+            actor_id.trim(),
+            kind.as_str(),
+            to_i64(created_at, "created_at")?,
+        ],
+    )
+    .db()?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn next_message_id(conn: &Connection) -> Result<MessageId> {
+    let next: i64 = conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM messages", [], |r| r.get(0)).db()?;
+    MessageId::parse(&format!("msg-{next}"))
 }
 
 pub(crate) fn insert_attachment(

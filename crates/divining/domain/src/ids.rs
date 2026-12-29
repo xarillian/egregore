@@ -4,9 +4,11 @@ use std::fmt;
 
 use egregore_contracts::error::{Error, Result};
 pub use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
+use serde::{Deserialize, Serialize};
 
 /// Identifier for a structured attachment inside a `divining` thread.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct AttachmentId(String);
 
 impl AttachmentId {
@@ -36,6 +38,20 @@ impl AttachmentId {
 impl fmt::Display for AttachmentId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for AttachmentId {
+    type Error = Error;
+
+    fn try_from(raw: String) -> Result<Self> {
+        Self::parse(&raw)
+    }
+}
+
+impl From<AttachmentId> for String {
+    fn from(id: AttachmentId) -> Self {
+        id.0
     }
 }
 

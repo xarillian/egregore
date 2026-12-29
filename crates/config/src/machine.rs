@@ -25,6 +25,7 @@ use crate::persistent::ArchonConfig;
 use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
 use crate::share::{CpuShare, MemoryShare};
 use crate::strata::{StrataModel, validate_entries};
+use crate::undo::UndoTime;
 
 /// Stall window for a harness whose `[harnesses.<name>]` table sets no `stall_minutes`.
 pub const DEFAULT_STALL_MINUTES: u64 = 30;
@@ -264,6 +265,10 @@ pub struct DaemonConfig {
     /// Seconds between daemon passes.
     #[serde(default = "default_poll_interval_secs")]
     pub poll_interval_secs: u64,
+    /// Seconds the daemon holds a reply or an answer from the window before it applies it, so that the operator can
+    /// undo it.
+    #[serde(default)]
+    pub undo_secs: UndoTime,
     /// Minutes the daemon avoids a harness after a rate limit that names no reset time.
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,

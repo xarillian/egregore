@@ -118,6 +118,20 @@ pub async fn rpc_set_polling_state(
     Ok(())
 }
 
+/// Tells the daemon to have `agent`, a terminal address or name, continue after it was asked to stop.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] when no stop request is open for `agent`, its terminal does not take the message, or the RPC
+/// fails.
+pub async fn rpc_resume_agent(service: &sc::swarm_service::Client, agent: &str) -> Result<()> {
+    let ctrl = service.daemon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.resume_agent_request();
+    req.get().set_agent(agent);
+    req.send().promise.await?;
+    Ok(())
+}
+
 /// Requests daemon shutdown via `DaemonControl`.
 ///
 /// # Errors

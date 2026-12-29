@@ -1,16 +1,21 @@
-//! `egregore daemon pause`, `stop`, and `log`, and `egregore status`, against a daemon that serves `swarm.sock`.
+//! `egregore daemon pause`, `stop`, `resume`, `quit`, and `log`, with and without a daemon that serves `swarm.sock`,
+//! and `egregore status` against one.
 
 use crate::isolated;
+use crate::support::write_stand_in;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use egregore_contracts::xdg::SWARM_SOCKET_ENV;
 use egregore_contracts::{DaemonPollingState, LogBlock, LogRecord, LogTone, SwarmRuntimeState as _};
+use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::ports::LedgerStore as _;
 use egregore_swarm_core::{InMemorySwarmState, SwarmCapability, SwarmGrants};
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
@@ -26,12 +31,30 @@ fn scratch_home(label: &str) -> io::Result<PathBuf> {
     Ok(home)
 }
 
-/// What the served daemon holds: its polling state, its log, and its shutdown signal.
+/// One working implementation agent in `t3`. Each message sent to it lands in `bin/sent`.
+const FAKE_HC: &str = r#"dir=$(dirname "$0")
+case "$1" in
+  ls) echo '{"terminals":[{"address":"t3","cwd":"/tmp","status":"working","labels":{"egregore.stage":"implement","egregore.issue":"7","egregore.repo":"acme/widgets","egregore.harness":"claude"}}]}' ;;
+  send) echo "$2 $3" >> "$dir/sent" ;;
+esac
+"#;
+
+/// Returns `egregore` run under `home` with a fake `hc` on its `PATH`, so it never reaches the machine's agents.
+fn egregore_with_fake_hc(home: &Path) -> io::Result<Command> {
+    write_stand_in(&home.join("bin/hc"), FAKE_HC)?;
+    let mut command = isolated::egregore(home);
+    command.env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()));
+    Ok(command)
+}
+
+/// What the served daemon holds: its polling state, its log, its shutdown signal, and the agents it was asked to
+/// resume.
 #[derive(Clone)]
 struct Daemon {
     state: InMemorySwarmState,
     log_hub: Arc<LogHub>,
     shutdown: ShutdownSignal,
+    resumed: Arc<Mutex<Vec<String>>>,
 }
 
 impl Daemon {
@@ -40,6 +63,7 @@ impl Daemon {
             state: InMemorySwarmState::new(),
             log_hub: Arc::new(LogHub::default()),
             shutdown: ShutdownSignal::detached(),
+            resumed: Arc::default(),
         }
     }
 }
@@ -55,6 +79,7 @@ fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, 
             Err(err) => return drop(ready.send(Err(err.to_string()))),
         };
         LocalSet::new().block_on(&runtime, async move {
+            let resumed = daemon.resumed;
             let handle = SwarmHandle {
                 state: daemon.state,
                 log_hub: daemon.log_hub,
@@ -64,6 +89,13 @@ fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, 
                 send_terminal: None,
                 kill_terminal: None,
                 launch_stop: Arc::new(|_| Ok(None)),
+                stop_requests: Arc::new(|| Ok(Vec::new())),
+                resume_agent: Some(Arc::new(move |agent| {
+                    let mut resumed =
+                        resumed.lock().map_err(|err| egregore_contracts::Error::Ipc(format!("poisoned: {err}")))?;
+                    resumed.push(agent.to_owned());
+                    Ok(())
+                })),
                 now_epoch_secs: Arc::new(|| 100),
                 persistent: None,
             };
@@ -160,19 +192,63 @@ fn record(text: &str) -> LogRecord {
 }
 
 #[test]
-fn daemon_stop_asks_the_live_daemon_to_shut_down() -> io::Result<()> {
+fn daemon_stop_sets_the_live_daemon_to_stopped_and_leaves_it_running() -> io::Result<()> {
     // Setup
     let home = scratch_home("stop")?;
+    let daemon = Daemon::new();
+    let (state, shutdown) = (daemon.state.clone(), daemon.shutdown.clone());
+    let (stop, join) = serve_swarm(&home, daemon)?;
+    let ledger = home.join("egregore.db").display().to_string();
+
+    // Execute
+    let stopped = egregore_with_fake_hc(&home)?.args(["daemon", "stop", "--ledger", &ledger]).output()?;
+    let daemon_stopped = wait_for(&state, DaemonPollingState::Stopped);
+
+    // Assert
+    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+    assert!(daemon_stopped, "the daemon's own state is stopped");
+    assert!(!shutdown.requested(), "the daemon process stays up");
+    assert!(!home.join("bin/sent").exists(), "the daemon asks the agents, not the command");
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn daemon_quit_asks_the_live_daemon_to_shut_down() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("quit")?;
     let daemon = Daemon::new();
     let shutdown = daemon.shutdown.clone();
     let (stop, join) = serve_swarm(&home, daemon)?;
 
     // Execute
-    let stopped = isolated::egregore(&home).args(["daemon", "stop"]).output()?;
+    let quit = isolated::egregore(&home).args(["daemon", "quit"]).output()?;
 
     // Assert
-    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
-    assert!(shutdown.requested(), "the daemon was asked to stop");
+    assert!(quit.status.success(), "{}", String::from_utf8_lossy(&quit.stderr));
+    assert!(shutdown.requested(), "the daemon was asked to quit");
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn daemon_resume_asks_the_live_daemon_to_continue_the_named_agent() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("resume")?;
+    let daemon = Daemon::new();
+    let resumed = Arc::clone(&daemon.resumed);
+    let (stop, join) = serve_swarm(&home, daemon)?;
+
+    // Execute
+    let resume = isolated::egregore(&home).args(["daemon", "resume", "t3"]).output()?;
+
+    // Assert
+    assert!(resume.status.success(), "{}", String::from_utf8_lossy(&resume.stderr));
+    assert_eq!(*resumed.lock().map_err(|err| io::Error::other(err.to_string()))?, ["t3"]);
     stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
     drop(fs::remove_dir_all(&home));
@@ -205,19 +281,74 @@ fn daemon_log_prints_the_latest_records_the_daemon_holds() -> io::Result<()> {
 }
 
 #[test]
-fn without_a_daemon_stop_succeeds_and_log_fails() -> io::Result<()> {
+fn without_a_daemon_quit_succeeds_and_log_fails() -> io::Result<()> {
     // Setup
     let home = scratch_home("none")?;
 
     // Execute
-    let stopped = isolated::egregore(&home).args(["daemon", "stop"]).output()?;
+    let quit = isolated::egregore(&home).args(["daemon", "quit"]).output()?;
     let logged = isolated::egregore(&home).args(["daemon", "log"]).output()?;
 
     // Assert
-    assert!(stopped.status.success());
-    assert_eq!(String::from_utf8_lossy(&stopped.stdout), "No daemon is running.\n");
+    assert!(quit.status.success());
+    assert_eq!(String::from_utf8_lossy(&quit.stdout), "No daemon is running.\n");
     assert!(!logged.status.success());
     assert_eq!(String::from_utf8_lossy(&logged.stderr), "No daemon is running.\n");
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn without_a_daemon_stop_asks_the_agents_and_resume_continues_one() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("alone")?;
+    let ledger = home.join("egregore.db");
+    let database = ledger.display().to_string();
+
+    // Execute
+    let stopped = egregore_with_fake_hc(&home)?.args(["daemon", "stop", "--ledger", &database]).output()?;
+    let resumed = egregore_with_fake_hc(&home)?.args(["daemon", "resume", "t3", "--ledger", &database]).output()?;
+    let unknown = egregore_with_fake_hc(&home)?.args(["daemon", "resume", "t9", "--ledger", &database]).output()?;
+
+    // Assert
+    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+    assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
+    let sent = fs::read_to_string(home.join("bin/sent"))?;
+    let [asked, told] = sent.lines().collect::<Vec<_>>()[..] else {
+        return Err(io::Error::other(format!("expected a stop and a continue message, got {sent}")));
+    };
+    assert!(asked.starts_with("t3 The operator pressed Stop."), "{asked}");
+    assert!(told.starts_with("t3 The operator wants you to continue."), "{told}");
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("`t9`"));
+    let state = SqliteLedger::open(&ledger).map_err(io::Error::other)?.daemon_polling_state();
+    assert_eq!(state.map_err(io::Error::other)?, DaemonPollingState::Stopped);
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn a_once_run_of_a_stopped_factory_asks_the_working_agent() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("once")?;
+    let ledger = home.join("egregore.db");
+    let database = ledger.display().to_string();
+    let config = home.join("config.toml");
+    fs::write(&config, "")?;
+    let opened = SqliteLedger::open(&ledger).map_err(io::Error::other)?;
+    opened.set_daemon_polling_state(DaemonPollingState::Stopped, 100).map_err(io::Error::other)?;
+
+    // Execute
+    let ran = egregore_with_fake_hc(&home)?
+        .args(["daemon", "run", "--once", "--ledger", &database, "--config"])
+        .arg(&config)
+        .current_dir(&home)
+        .output()?;
+
+    // Assert
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let sent = fs::read_to_string(home.join("bin/sent"))?;
+    assert!(sent.starts_with("t3 The operator pressed Stop."), "{sent}");
     drop(fs::remove_dir_all(&home));
     Ok(())
 }
@@ -279,6 +410,8 @@ fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()
                 send_terminal: None,
                 kill_terminal: None,
                 launch_stop: Arc::new(|_| Ok(None)),
+                stop_requests: Arc::new(|| Ok(Vec::new())),
+                resume_agent: None,
                 now_epoch_secs: Arc::new(|| 100),
                 persistent: None,
             };
@@ -302,13 +435,16 @@ fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()
         .env(SWARM_SOCKET_ENV, &agent_socket)
         .args(["daemon", "log", "--limit", "1"])
         .output()?;
-    let refused_stop =
-        isolated::egregore(&home).env(SWARM_SOCKET_ENV, &agent_socket).args(["daemon", "stop"]).output()?;
+    let mut refused = Vec::new();
+    for command in [&["daemon", "stop"][..], &["daemon", "quit"], &["daemon", "resume", "t3"]] {
+        let output = egregore_with_fake_hc(&home)?.env(SWARM_SOCKET_ENV, &agent_socket).args(command).output()?;
+        refused.push((command, output.status.success()));
+    }
 
     // Assert
     assert!(logged.status.success(), "{}", String::from_utf8_lossy(&logged.stderr));
     assert!(String::from_utf8_lossy(&logged.stdout).contains("Agent-visible log."));
-    assert!(!refused_stop.status.success(), "missing daemon_control grant must refuse daemon stop");
+    assert!(refused.iter().all(|(_, succeeded)| !succeeded), "no daemon_control grant, yet accepted: {refused:?}");
     assert!(!shutdown.requested());
     stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
@@ -345,6 +481,8 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
                 send_terminal: None,
                 kill_terminal: None,
                 launch_stop: Arc::new(|_| Ok(None)),
+                stop_requests: Arc::new(|| Ok(Vec::new())),
+                resume_agent: None,
                 now_epoch_secs: Arc::new(|| 500),
                 persistent: Some(backend),
             };
@@ -450,6 +588,34 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     let attach_offline = isolated::egregore(&home).args(["archon", "attach", "herald"]).output()?;
     assert!(!attach_offline.status.success());
     assert!(String::from_utf8_lossy(&attach_offline.stderr).contains("No daemon is running."));
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn a_daemon_started_in_standby_asks_the_working_agent_of_a_stopped_factory() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("standby")?;
+    let ledger = home.join("egregore.db");
+    let database = ledger.display().to_string();
+    let config = home.join("config.toml");
+    fs::write(&config, "")?;
+    let opened = SqliteLedger::open(&ledger).map_err(io::Error::other)?;
+    opened.set_daemon_polling_state(DaemonPollingState::Stopped, 100).map_err(io::Error::other)?;
+    let mut run = egregore_with_fake_hc(&home)?;
+    run.args(["daemon", "run", "--paused", "--ledger", &database, "--config"]).arg(&config).current_dir(&home);
+
+    // Execute
+    let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let sent = (0..300).find_map(|_| {
+        thread::sleep(Duration::from_millis(100));
+        fs::read_to_string(home.join("bin/sent")).ok().filter(|sent| sent.contains('\n'))
+    });
+    daemon.kill()?;
+    daemon.wait()?;
+
+    // Assert
+    assert!(sent.as_deref().is_some_and(|sent| sent.starts_with("t3 The operator pressed Stop.")), "{sent:?}");
     drop(fs::remove_dir_all(&home));
     Ok(())
 }

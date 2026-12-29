@@ -5,14 +5,17 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use capnp::capability::Rc;
+use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::{HARNESS_LABEL, REPO_LABEL, STAGE_LABEL, TerminalActivity, TerminalInfo, WORKTREE_LABEL};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::stall::Work;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{ISSUE_LABEL, IssueId, RepoId};
 use egregore_test_support::temp_socket_dir;
+use tokio::task::LocalSet;
 
-use super::{AskedIssue, Assignment, ask_daemon, ask_within};
+use super::{AskedIssue, Assignment, ask_daemon, ask_within, stop_asked};
 use crate::issue_command::{IssueCheckout, IssueRequest};
 
 fn terminal(name: &str, labels: &[(&str, &str)]) -> TerminalInfo {
@@ -178,4 +181,32 @@ fn a_ledger_is_refused_before_anything_else() {
 
     // Assert
     assert!(refused.is_err_and(|err| err.to_string().contains("--ledger")));
+}
+
+/// A board that answers each request for an issue desk with the error this makes.
+struct NoDesk(fn(String) -> capnp::Error);
+
+impl dc::divining_service::Server for NoDesk {
+    async fn issue_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::IssueDeskParams,
+        _results: dc::divining_service::IssueDeskResults,
+    ) -> capnp::Result<()> {
+        Err((self.0)("no desk".to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn a_refused_desk_says_no_stop_was_asked_and_any_other_failure_is_an_error() {
+    // Setup
+    let refusing: dc::divining_service::Client = capnp_rpc::new_client(NoDesk(capnp::Error::failed));
+    let lost: dc::divining_service::Client = capnp_rpc::new_client(NoDesk(capnp::Error::disconnected));
+
+    // Execute
+    let (refused, failed) =
+        LocalSet::new().run_until(async { (stop_asked(&refusing).await, stop_asked(&lost).await) }).await;
+
+    // Assert
+    assert!(matches!(refused, Ok(false)), "{refused:?}");
+    assert!(failed.is_err(), "{failed:?}");
 }
