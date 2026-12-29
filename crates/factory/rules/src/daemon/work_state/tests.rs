@@ -3,11 +3,12 @@ use std::path::PathBuf;
 
 use super::{Condition, Repair, Step, WaitsOn, WorkState, issue_of_agent, state_of, work_states};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, ForgeKind};
 use crate::daemon::effect::{Effect, Intent, spec_review_request_key};
 use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
+use crate::daemon::world::testing::{empty_project, passed_pr};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, Observed, PassOverlay,
     ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
@@ -61,29 +62,10 @@ fn issue(number: u64, stage: Stage) -> QueuedIssue {
 
 fn project(issues: Vec<QueuedIssue>) -> ProjectWorld {
     ProjectWorld {
-        repo: repo(),
-        spec_enabled: false,
-        ci: CiConfig::default(),
         auto_merge: AutoMergeMode::Squash,
-        default_branch: "main".to_owned(),
-        forge: ForgeKind::GitHub,
-        tracker: TrackerKind::GitHub,
-        triage_on_fail: TriageOnFail::default(),
-        maintainer: "acme".to_owned(),
-        default_branch_failure: Observed::Fresh(None),
         issues: Observed::Fresh(issues),
-        closed_issues: Observed::Fresh(Vec::new()),
-        open_prs: Observed::Fresh(Vec::new()),
-        closed_prs: Observed::Fresh(Vec::new()),
-        worktrees: Observed::Fresh(Vec::new()),
-        checkouts: Observed::Fresh(Vec::new()),
-        comments: Observed::Fresh(Vec::new()),
-        stacked_prs: Observed::Skipped,
-        merge_state: Observed::Skipped,
-        failed_runs: Observed::Skipped,
-        triage_statuses: Observed::Skipped,
-        lints: LintRequirement::NotRequired,
         lint_reports: Observed::Skipped,
+        ..empty_project(repo())
     }
 }
 
@@ -160,20 +142,10 @@ fn verdict(state: &str) -> StatusVerdict {
 /// Issue #5's pull request, which passed CI and review triage and merges cleanly.
 fn pull_request() -> OpenPullRequest {
     OpenPullRequest {
-        number: 50,
         title: "Fix 5".to_owned(),
-        head_sha: "sha-50".to_owned(),
-        head_ref: BRANCH.to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: HeadCi::Passed,
         review_triage: Some(verdict("success")),
         body: with_marker("", &fingerprint()),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Clean,
-        approval: Approval::None,
-        unresolved_threads: false,
-        lints: None,
+        ..passed_pr(50, BRANCH)
     }
 }
 

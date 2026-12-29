@@ -9,9 +9,10 @@ use proptest::sample::select;
 
 use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
+use crate::daemon::world::testing::empty_project;
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
     ProjectWorld, REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
@@ -474,29 +475,15 @@ impl Setting {
     fn project(&self) -> ProjectWorld {
         let red = (self.branch == Branch::Red).then(|| "https://ci.example/9".to_owned());
         ProjectWorld {
-            repo: repo(),
             spec_enabled: self.spec_stage == SpecStage::On,
             ci: CiConfig { repair_delay_minutes: self.delay_minutes, ..CiConfig::default() },
             auto_merge: self.auto_merge,
-            default_branch: "main".to_owned(),
             forge: self.forge,
             tracker: self.tracker,
-            triage_on_fail: TriageOnFail::default(),
-            maintainer: "acme".to_owned(),
             default_branch_failure: Observed::Fresh(red),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
-            open_prs: Observed::Fresh(Vec::new()),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
-            checkouts: Observed::Fresh(Vec::new()),
-            comments: Observed::Fresh(Vec::new()),
-            stacked_prs: Observed::Skipped,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
             lints: LintRequirement::Required,
             lint_reports: Observed::Skipped,
+            ..empty_project(repo())
         }
     }
 
