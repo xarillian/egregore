@@ -10,11 +10,11 @@ use egregore_divining_domain::{NewQuestion, NewSpec};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::TriageOnFail;
-use egregore_factory_rules::daemon::work_state::WaitsOn;
+use egregore_factory_rules::daemon::work_state::{Step, WaitsOn};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
-    RunWork, StateStore as _, WaitObservation,
+    RunWork, StateStore as _, StepObservation, UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::IssueTriageOutcome;
 
@@ -79,6 +79,16 @@ impl Factory {
         }];
         ledger.observe_waits(&repo, &waits, NINE + HOUR)?;
         ledger.record_fault(Some(&repo), "list open issues", "HTTP 401", NINE)?;
+        for (step, waits_on, at) in
+            [(Step::Spec, Some(WaitsOn::Aeon), NINE), (Step::Implementation, Some(WaitsOn::Agent), NINE + HOUR)]
+        {
+            let seen = StepObservation { issue: "#300".to_owned(), step, waits_on };
+            ledger.observe_steps(&repo, &[seen], at)?;
+        }
+        ledger.record_usage_limit(
+            &UsageLimitObservation { harness: "claude".to_owned(), resets_at: Some(NINE + 3 * HOUR) },
+            NINE,
+        )?;
 
         let log = LedgerLog::new(&ledger, &NoLog, NINE);
         for (issue, reasons) in
@@ -198,6 +208,23 @@ fn one_statement_answers_each_question_the_aeon_asked_of_the_log() -> TestResult
     assert_eq!(how_often, ["2"]);
     assert_eq!(unanswered, ["bcdfghjk\tWhich store holds it?"]);
     assert_eq!(stuck, ["list open issues\tHTTP 401\t2025-12-22T09:00:00Z"]);
+    Ok(())
+}
+
+#[test]
+fn the_steps_of_each_issue_and_each_usage_limit_answer_through_a_statement() -> TestResult {
+    // Setup
+    let factory = Factory::new("metrics")?;
+
+    // Execute
+    let current = factory.answer("SELECT issue, step, waits_on, since FROM issue_steps")?;
+    let left = factory.answer("SELECT old, new, waited_on, at FROM step_changes WHERE old IS NOT NULL")?;
+    let limits = factory.answer("SELECT harness, resets_at FROM usage_limits")?;
+
+    // Assert
+    assert_eq!(current, ["#300\timplementation\tagent\t2025-12-22T10:00:00Z"]);
+    assert_eq!(left, ["spec\timplementation\taeon\t2025-12-22T10:00:00Z"]);
+    assert_eq!(limits, ["claude\t2025-12-22T12:00:00Z"]);
     Ok(())
 }
 

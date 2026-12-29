@@ -19,8 +19,8 @@ use egregore_contracts::window::{WINDOW_ENV, desktop_program};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL,
-    HarnessCommandBuilder, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming, TerminalActivity,
-    TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
+    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, PaneManager, RefusalCause, TabNaming,
+    TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -205,7 +205,7 @@ impl HerdrAdapter {
             cargo_target: spec.cargo_target_dir.as_deref(),
             board_socket: None,
         });
-        self.push_agent_command(&mut cmd, &spec.name, room, agent_cmd)?;
+        self.push_agent_command(&mut cmd, &spec.name, room, spec.issue.as_deref(), agent_cmd)?;
         if let Some(refused) = start_terminal(&mut cmd, &spec.name, builder)? {
             return Ok(refused);
         }
@@ -220,7 +220,7 @@ impl HerdrAdapter {
                     return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
                 }
                 if state == "error" && builder.looks_rate_limited(msg) {
-                    return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
+                    return Ok(usage_limited(msg));
                 }
             }
             thread::sleep(self.poll_interval);
@@ -228,19 +228,21 @@ impl HerdrAdapter {
 
         Ok(LaunchOutcome::RateLimited {
             reason: format!("terminal {} did not enter `working` within {:?}", spec.name, self.start_timeout),
+            cause: RefusalCause::StartTimeout,
         })
     }
 
     /// Appends the agent's command after `--`. On a host that can limit agents, the command starts in a scope of its
     /// own. A servitor with a `room` runs inside the sandbox. The command runs through `env` with
     /// `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, with `PATH` set when it knows the daemon's own
-    /// `egregore`, with `BASH_ENV` set when it has a sandbox host, and with `CARGO_BUILD_JOBS` set when that host limits
-    /// agents, because `hc run` has no environment flag.
+    /// `egregore`, with `BASH_ENV` set when it has a sandbox host, with `CARGO_BUILD_JOBS` set when that host limits
+    /// agents, and with `EGREGORE_ISSUE` set for an agent with an `issue`, because `hc run` has no environment flag.
     fn push_agent_command(
         &self,
         cmd: &mut Command,
         name: &str,
         room: Option<AgentRoom<'_>>,
+        issue: Option<&str>,
         agent_cmd: &[String],
     ) -> Result<()> {
         cmd.arg("--");
@@ -257,7 +259,9 @@ impl HerdrAdapter {
         let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
         // Incremental caches grow without bound in each agent's target directory and filled the operator's disk.
         let not_incremental = OsString::from("CARGO_INCREMENTAL=0");
-        cmd.arg("env").args(board.iter().chain(&self.agent_path).chain(&scope_env).chain([&not_incremental]));
+        let issue = issue.map(|issue| OsString::from(format!("{ISSUE_ENV}={issue}")));
+        let assignments = board.iter().chain(&self.agent_path).chain(&scope_env).chain([&not_incremental]);
+        cmd.arg("env").args(assignments.chain(&issue));
         cmd.args(agent_cmd);
         Ok(())
     }
@@ -311,7 +315,17 @@ impl HerdrAdapter {
     }
 
     fn get_terminal_detail(&self, id: &str) -> Option<HcTerminalDetail> {
-        self.hc_json(&["get", "--json", id])
+        self.read_terminal_detail(id).ok()
+    }
+
+    /// Reads what `hc get` reports of terminal `id`, failing with [`Error::TerminalGone`] when `hc` does not know it.
+    fn read_terminal_detail(&self, id: &str) -> Result<HcTerminalDetail> {
+        let output = Command::new(&self.hc_bin).args(["get", "--json", id]).output()?;
+        if !output.status.success() {
+            return Err(classify_failure("get", id, output.status.code(), &output.stderr));
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|err| Error::Config(format!("invalid `hc get --json` output: {err}")))
     }
 
     /// Runs `hc` with `args` and reads its JSON answer, or returns `None` when `hc` fails or prints something
@@ -443,7 +457,7 @@ impl HarnessLauncher for HerdrAdapter {
             &format!("egregore.title={}", spec.name),
         ]);
         label_model_and_place(&mut cmd, &spec.model, place.as_ref());
-        self.push_agent_command(&mut cmd, &spec.name, None, &agent_cmd)?;
+        self.push_agent_command(&mut cmd, &spec.name, None, None, &agent_cmd)?;
         if let Some(refused) = start_terminal(&mut cmd, &spec.name, builder)? {
             return Ok(refused);
         }
@@ -470,7 +484,7 @@ impl HarnessLauncher for HerdrAdapter {
                 if state == "error" {
                     drop(self.kill_and_remove(&detail.address));
                     if builder.looks_rate_limited(msg) {
-                        return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
+                        return Ok(usage_limited(msg));
                     }
                     return Err(Error::Config(format!("aeon terminal {} failed to start: {msg}", spec.name)));
                 }
@@ -498,6 +512,14 @@ impl HarnessLauncher for HerdrAdapter {
             return Err(Error::Config(format!("`hc rm {address}` failed: {}", stderr.trim())));
         }
         Ok(())
+    }
+
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        match self.read_terminal_detail(address) {
+            Ok(detail) => Ok(detail.finished_ms.map(|ms| ms / 1000)),
+            Err(Error::TerminalGone(_)) => Ok(None),
+            Err(failure) => Err(failure),
+        }
     }
 
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
@@ -545,9 +567,14 @@ fn start_terminal(cmd: &mut Command, name: &str, builder: &dyn HarnessCommandBui
     }
     let combined = combined_output(&output);
     if builder.looks_rate_limited(&combined) {
-        return Ok(Some(LaunchOutcome::RateLimited { reason: combined.trim().to_owned() }));
+        return Ok(Some(usage_limited(combined.trim())));
     }
     Err(hc_run_failed(name, &combined))
+}
+
+/// Returns the refusal of a launch that the harness answers with its usage or rate limit.
+fn usage_limited(reason: &str) -> LaunchOutcome {
+    LaunchOutcome::RateLimited { reason: reason.to_owned(), cause: RefusalCause::UsageLimit }
 }
 
 /// Returns what a command wrote to stdout and then stderr.
@@ -561,6 +588,10 @@ fn hc_run_failed(name: &str, combined: &str) -> Error {
 
 /// Maps an `hc send` failure to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
 fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
+    classify_failure("send", address, exit_code, stderr_bytes)
+}
+
+fn classify_failure(verb: &str, address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
     let stderr = String::from_utf8_lossy(stderr_bytes);
     let trimmed = stderr.trim();
     let json_gone = serde_json::from_slice::<HcErrorEnvelope>(stderr_bytes)
@@ -569,7 +600,7 @@ fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[
     if matches!(exit_code, Some(3 | 11)) || json_gone {
         return Error::TerminalGone(format!("terminal {address} is gone: {trimmed}"));
     }
-    Error::Config(format!("`hc send {address}` failed: {trimmed}"))
+    Error::Config(format!("`hc {verb} {address}` failed: {trimmed}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -622,6 +653,7 @@ struct HcTerminalDetail {
     parent: Option<String>,
     created_ms: Option<u64>,
     status_ms: Option<u64>,
+    finished_ms: Option<u64>,
     #[serde(default)]
     status: Option<HcStatusField>,
     #[serde(default)]
@@ -685,12 +717,15 @@ struct HcStatus {
 }
 
 #[cfg(test)]
+mod launch_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use egregore_contracts::error::Error;
-    use egregore_contracts::{TerminalActivity, TerminalInfo};
+    use egregore_contracts::{HarnessLauncher as _, TerminalActivity, TerminalInfo};
 
     use super::app::AppTab;
     use super::{
@@ -723,11 +758,25 @@ mod tests {
         let mut cmd = std::process::Command::new("hc");
 
         // Execute
-        adapter.push_agent_command(&mut cmd, "fxbg", None, &["claude".to_owned()]).expect("command");
+        adapter.push_agent_command(&mut cmd, "fxbg", None, None, &["claude".to_owned()]).expect("command");
 
         // Assert
         let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["--", "env", "EGREGORE_BOARD_SOCKET=/run/fxbg.sock", "CARGO_INCREMENTAL=0", "claude"]);
+    }
+
+    #[test]
+    fn an_agent_command_names_its_issue() {
+        // Setup
+        let adapter = super::HerdrAdapter::with_bin("hc", std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut cmd = std::process::Command::new("hc");
+
+        // Execute
+        adapter.push_agent_command(&mut cmd, "fxbg", None, Some("#632"), &["claude".to_owned()]).expect("command");
+
+        // Assert
+        let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["--", "env", "CARGO_INCREMENTAL=0", "EGREGORE_ISSUE=#632", "claude"]);
     }
 
     #[test]
@@ -817,5 +866,36 @@ mod tests {
             Error::TerminalGone(_)
         ));
         assert!(matches!(classify_send_failure("t11", Some(9), b"blocked"), Error::Config(_)));
+    }
+
+    #[test]
+    fn a_terminal_has_a_finish_time_only_once_hc_reports_one() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("eg-herdr-finished-{}", std::process::id()));
+        let hc = dir.join("hc");
+        let script = r#"#!/bin/sh
+case "$3" in
+    done) echo '{"address":"done","finished_ms":1797969600999}' ;;
+    live) echo '{"address":"live"}' ;;
+    gone) echo 'no such terminal' >&2; exit 3 ;;
+    *) echo 'daemon down' >&2; exit 1 ;;
+esac
+"#;
+        egregore_test_support::write_executable(&hc, script).expect("fake hc");
+        let adapter = super::HerdrAdapter::with_bin(
+            hc.to_string_lossy().into_owned(),
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        );
+
+        // Execute
+        let [finished, live, gone, down] = ["done", "live", "gone", "down"].map(|id| adapter.finished_at(id));
+
+        // Assert
+        assert_eq!(finished.expect("finished"), Some(1_797_969_600));
+        assert_eq!(live.expect("live"), None);
+        assert_eq!(gone.expect("gone"), None);
+        assert!(down.expect_err("down").to_string().contains("daemon down"));
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

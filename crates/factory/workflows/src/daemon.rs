@@ -307,6 +307,7 @@ fn run_recorded_pass(
         })
         .collect();
     observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
+    observations::record_steps(deps, &observed.snapshot, &states)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     publish_graphs_and_work(projects, &view, context, deps.log)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();

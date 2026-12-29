@@ -6,8 +6,8 @@ use rusqlite::{Connection, OptionalExtension as _, Params, Statement, Transactio
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId,
-    RunWork, StateStore, WaitObservation,
+    AgentObservation, Change, ChangeEntry, ClosedObservation, FinishedTerminal, PullRequestEnding,
+    PullRequestObservation, RepoId, RunWork, StateStore, StepObservation, UsageLimitObservation, WaitObservation,
 };
 
 use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch};
@@ -16,12 +16,17 @@ use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sq
 const GONE: &str = "gone";
 
 impl StateStore for SqliteLedger {
-    fn observe_agents(&self, agents: &[AgentObservation], at: u64) -> Result<Vec<Change>> {
+    fn observe_agents(
+        &self,
+        agents: &[AgentObservation],
+        finished: &[FinishedTerminal],
+        at: u64,
+    ) -> Result<Vec<Change>> {
         self.in_transaction(at, |writer| {
             for run in writer.open_runs()? {
                 match agents.iter().find(|agent| agent.terminal == run.terminal) {
                     Some(agent) => writer.update_run(&run, agent)?,
-                    None => writer.end_run(&run, GONE)?,
+                    None => writer.end_gone_run(&run, finished)?,
                 }
             }
             let open: Vec<String> = writer.open_runs()?.into_iter().map(|run| run.terminal).collect();
@@ -36,9 +41,29 @@ impl StateStore for SqliteLedger {
     fn end_run(&self, terminal: &str, outcome: &str, at: u64) -> Result<Option<Change>> {
         let changes = self.in_transaction(at, |writer| {
             let ended = writer.open_runs()?.into_iter().find(|run| run.terminal == terminal);
-            ended.map_or(Ok(()), |run| writer.end_run(&run, outcome))
+            ended.map_or(Ok(()), |run| writer.end_run(&run, outcome, None))
         })?;
         Ok(changes.into_iter().next())
+    }
+
+    fn open_run_terminals(&self) -> Result<Vec<String>> {
+        Ok(open_runs(&self.conn)?.into_iter().map(|run| run.terminal).collect())
+    }
+
+    fn observe_steps(&self, repo: &RepoId, steps: &[StepObservation], at: u64) -> Result<()> {
+        self.in_transaction(at, |writer| steps.iter().try_for_each(|step| writer.observe_step(repo, step)))?;
+        Ok(())
+    }
+
+    fn record_usage_limit(&self, limit: &UsageLimitObservation, at: u64) -> Result<()> {
+        let resets_at = limit.resets_at.map(rfc3339_utc).transpose()?;
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO usage_limits (at, harness, resets_at) VALUES (?1, ?2, ?3)",
+                params![rfc3339_utc(at)?, limit.harness, resets_at],
+            )
+            .db()?;
+        Ok(())
     }
 
     fn observe_pull_requests(
@@ -197,6 +222,13 @@ struct OpenRun {
     terminal: String,
     state: Option<String>,
     status_message: Option<String>,
+    started_at: String,
+}
+
+/// An issue's row in `issue_steps`.
+struct StoredStep {
+    step: String,
+    waits_on: Option<String>,
 }
 
 struct OpenFault {
@@ -304,12 +336,23 @@ impl Writer<'_> {
         })
     }
 
-    fn end_run(&mut self, run: &OpenRun, outcome: &str) -> Result<()> {
+    /// Ends a run whose terminal is gone at the time `finished` gives it, or now when that time is missing or outside
+    /// the run, as it is for a terminal address that another process took over.
+    fn end_gone_run(&mut self, run: &OpenRun, finished: &[FinishedTerminal]) -> Result<()> {
+        let finished = finished.iter().find(|finished| finished.terminal == run.terminal);
+        let finished = finished.filter(|finished| finished.finished_at <= self.at);
+        let ended_at = finished.map(|finished| rfc3339_utc(finished.finished_at)).transpose()?;
+        let ended_at = ended_at.filter(|ended_at| *ended_at >= run.started_at);
+        self.end_run(run, GONE, ended_at.as_deref())
+    }
+
+    /// Ends `run` at `ended_at`, or now without one.
+    fn end_run(&mut self, run: &OpenRun, outcome: &str, ended_at: Option<&str>) -> Result<()> {
         self.tx
             .execute(
                 "UPDATE runs SET outcome = ?2, ended_at = ?3
                  WHERE id = ?1",
-                params![run.id, outcome, self.at_text],
+                params![run.id, outcome, ended_at.unwrap_or(&self.at_text)],
             )
             .db()?;
         self.change(ChangeEntry {
@@ -320,6 +363,42 @@ impl Writer<'_> {
             new: Some(outcome.to_owned()),
             reason: None,
         })
+    }
+
+    fn observe_step(&mut self, repo: &RepoId, seen: &StepObservation) -> Result<()> {
+        let repo = repo.to_string();
+        let before = self
+            .tx
+            .query_row(
+                "SELECT step, waits_on FROM issue_steps WHERE repo = ?1 AND issue = ?2",
+                params![repo, seen.issue],
+                |r| Ok(StoredStep { step: r.get(0)?, waits_on: r.get(1)? }),
+            )
+            .optional()
+            .db()?;
+        let (step, waits_on) = (seen.step.as_str(), seen.waits_on.map(WaitsOn::as_str));
+        if before.as_ref().is_some_and(|before| before.step == step && before.waits_on.as_deref() == waits_on) {
+            return Ok(());
+        }
+        if before.as_ref().is_none_or(|before| before.step != step) {
+            let (old, waited_on) = before.map(|before| (before.step, before.waits_on)).unzip();
+            self.tx
+                .execute(
+                    "INSERT INTO step_changes (at, repo, issue, old, new, waited_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![self.at_text, repo, seen.issue, old, step, waited_on.flatten()],
+                )
+                .db()?;
+        }
+        self.tx
+            .execute(
+                "INSERT INTO issue_steps (repo, issue, step, waits_on, since) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(repo, issue) DO UPDATE SET waits_on = excluded.waits_on,
+                     since = CASE WHEN step = excluded.step THEN since ELSE excluded.since END,
+                     step = excluded.step",
+                params![repo, seen.issue, step, waits_on, self.at_text],
+            )
+            .db()?;
+        Ok(())
     }
 
     fn observe_open(&mut self, repo: &RepoId, pr: &PullRequestObservation) -> Result<()> {
@@ -595,7 +674,7 @@ pub(crate) fn read_changes(stmt: &mut Statement<'_>, params: impl Params) -> Res
 fn open_runs(conn: &Connection) -> Result<Vec<OpenRun>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, repo, issue, pull_request, agent, terminal, state, status_message FROM runs
+            "SELECT id, repo, issue, pull_request, agent, terminal, state, status_message, started_at FROM runs
                  WHERE ended_at IS NULL ORDER BY id",
         )
         .db()?;
@@ -605,19 +684,19 @@ fn open_runs(conn: &Connection) -> Result<Vec<OpenRun>> {
                 (r.get::<_, i64>(0)?, r.get::<_, String>(1)?),
                 (r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(3)?),
                 (r.get::<_, String>(4)?, r.get::<_, String>(5)?),
-                (r.get(6)?, r.get(7)?),
+                (r.get(6)?, r.get(7)?, r.get(8)?),
             ))
         })
         .db()?;
     rows.map(|row| {
-        let ((id, repo), (issue, pull_request), (agent, terminal), (state, status_message)) = row.db()?;
+        let ((id, repo), (issue, pull_request), (agent, terminal), (state, status_message, started_at)) = row.db()?;
         let work = match (issue, pull_request) {
             (Some(issue), _) => issue,
             (None, Some(number)) => pull_request_subject(pr_number_from_sql(number)?),
             (None, None) => return Err(Error::Database(format!("run {id} names no issue or pull request"))),
         };
         let subject = format!("{work}/{agent}");
-        Ok(OpenRun { id, repo: RepoId::parse(&repo)?, subject, terminal, state, status_message })
+        Ok(OpenRun { id, repo: RepoId::parse(&repo)?, subject, terminal, state, status_message, started_at })
     })
     .collect()
 }
