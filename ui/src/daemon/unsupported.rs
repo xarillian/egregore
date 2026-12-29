@@ -13,4 +13,4 @@ pub(crate) fn perform(_act: Act) -> Outcome {
     rejected(UNSUPPORTED)
 }
 
-pub(crate) fn want(_ids: BTreeSet<String>) {}
+pub(crate) fn want(_keys: BTreeSet<Key>) {}
