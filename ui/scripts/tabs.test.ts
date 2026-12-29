@@ -35,7 +35,7 @@ const values: Record<string, unknown> = {
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
   panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
-  window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
+  window: () => null, checking: () => false, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
 const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
@@ -43,7 +43,7 @@ const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/
 let now = 1_000_000;
 function wheel() {
   const view = new Tabs();
-  view.init();
+  view.init(undefined, { spawn() {} });
   // The mod is plain JS: its handler's shape is the documented ScrollWheelEvent listener.
   const handler = (view.render() as Element).calls.on_scroll_wheel[0] as Handler;
   return (y: number, touch_phase = "moved", lines?: number, ms = 8) => {
@@ -199,13 +199,13 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     ScrollHandle: { new: () => scroll },
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: element } },
-    SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+    SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail", pagesLook: () => false,
   };
   const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
   const view = new SheetTabs();
   const pending = new Set<() => void>();
   const cx = {
-    focus_handle: () => ({ focus() {} }),
+    spawn() {}, focus_handle: () => ({ focus() {} }),
     notify() {}, stop_propagation() {},
     timer: { after(_ms: number, callback: (context: unknown) => void) {
       const fire = () => { pending.delete(fire); callback(cx); };

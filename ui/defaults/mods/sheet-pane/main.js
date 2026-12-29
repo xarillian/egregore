@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
+import { banner } from "./banner.js";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -49,12 +50,34 @@ export default class Pane extends View {
       .child(svg(`mods/pane/${icon}.svg`).size(14));
   }
 
+  // Split, zoom and close, shown while the pointer is over the header.
+  paneButtons(t, p) {
+    const pane = p.pane;
+    return [
+      this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }),
+      this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }),
+      this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }),
+      this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }),
+    ];
+  }
+
+  // The header of the pane whose layout asks for the banner.
+  bannerHeader(t, p) {
+    return div().id(`pane-head-${p.pane}`).size_full().relative().bg(t.background).accessibility_label("egregore")
+      .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
+      .on_click(() => run("pane.focus", { pane: p.pane }))
+      .child(banner(t))
+      .when(this.hovered, el => el.child(h_flex().absolute().top(6).right(14).gap(8).bg(t.background)
+        .children(this.paneButtons(t, p))));
+  }
+
   render() {
     const pane = props()?.pane;
     const all = panes();
     const p = all.find(p => p.pane === pane);
     if (!p) return div();
     const base = theme();
+    if (props().part === "banner") return this.bannerHeader(base, p);
     const background = p.program_background;
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
@@ -84,10 +107,6 @@ export default class Pane extends View {
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().bg(t.red).text_size(13).font_semibold().text_color(t.red_foreground).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded_full().bg(t.done)))
-      .when(this.hovered, el => el
-        .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
-        .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
-        .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
+      .when(this.hovered, el => el.children(this.paneButtons(t, p)));
   }
 }

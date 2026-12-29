@@ -19,6 +19,17 @@ It looks for `egregore-ui` beside its own executable, then on `PATH`. The window
 
 While a daemon runs in the window, bare `egregore` raises the window on that daemon's interface and exits 0. While one runs anywhere else, it starts nothing and exits non-zero.
 
+## Sidebar
+
+The `egregore` layout's sidebar holds search, the pages, the spaces and the running agents.
+
+- **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in a tab.
+- **Search.** `ctrl-shift-p` finds pages, spaces, agents and commands.
+- **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first. The daemon has no row, and a helper has one only while it is blocked.
+- **Banner.** The pane of the terminal labelled `egregore.role=aeon` carries the name of egregore. It is hidden in a window 860 px wide or narrower. Its yellow band shows while the daemon polls, and its red band while a page has a count.
+
+The layout the window had before is `egregore-classic`, "Classic" in Settings > Look. A layout file the operator edited stays on screen under `<name>-edited`.
+
 ## Look
 
 The window ships a light theme, `egregore-light`, and a dark one, `egregore-dark`, in `ui/defaults/themes`. Without a chosen theme, it shows the one that matches the system's appearance, and `appearance` in `settings.json` picks one of the two. A theme chosen in a layout or in `settings.json` stays. The Herdr 98 layout keeps its own look.
