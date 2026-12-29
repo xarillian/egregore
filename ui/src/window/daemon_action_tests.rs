@@ -1,16 +1,22 @@
 /// Makes the calls its `calls` prop names, one after another, and shares what each one gave as `acted`. Shares what the
-/// daemon holds as `waiting`.
+/// daemon holds as `waiting`, and its state as `daemon`. As the `toast` of a layout, it shares the notice as `notice`.
 const ACTION_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
     import * as egregore from "egregore";
     import { props, setShared } from "herdr";
     export default class Probe extends View {
       render() {
+        // The copy that a layout shows a notice with.
+        if (props().title) {
+          setShared("notice", props());
+          return div();
+        }
         if (!this.asked) {
           this.asked = true;
           this.ask();
         }
         setShared("waiting", egregore.waitingAnswers());
+        setShared("daemon", egregore.daemon());
         return div();
       }
       async ask() {
@@ -39,14 +45,14 @@ fn acted(cx: &mut gpui::VisualTestContext, count: usize) -> Vec<serde_json::Valu
     })
 }
 
-/// Returns the calls that changed the board, each `hold` with its action read back from JSON.
+/// Returns the calls that changed the board or the daemon, each `hold` with its action read back from JSON.
 fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
     let asked = daemon.answers().asked.clone();
     asked
         .iter()
         .filter_map(|asked| match asked.split_once(' ')? {
             ("hold", action) => Some(serde_json::from_str(action).unwrap()),
-            ("undo" | "send_again", _) => Some(serde_json::json!(asked)),
+            ("undo" | "send_again" | "change_polling" | "undo_polling", _) => Some(serde_json::json!(asked)),
             _ => None,
         })
         .collect()
@@ -135,18 +141,22 @@ fn mod_change_refused(cx: &mut gpui::TestAppContext) {
             ["undo", "9"],
             ["react", { "thread": "thr-1", "message": "msg-1" }, "dismiss"],
             ["answer", "att-1", { "verdict": "maybe" }],
+            ["setDaemon", "running"],
+            ["undo", "daemon-9"],
         ]),
     );
 
     let errors: Vec<String> =
-        acted(cx, 4).iter().map(|acted| acted["error"].as_str().unwrap().to_owned()).collect();
+        acted(cx, 6).iter().map(|acted| acted["error"].as_str().unwrap().to_owned()).collect();
 
     assert!(errors[0].ends_with("no thread thr-9") && !errors[0].contains("Validation"), "{errors:?}");
     assert!(errors[1].ends_with("This can no longer be undone."), "{errors:?}");
     assert!(errors[2].contains("target: give one of `thread` and `message`"), "{errors:?}");
     assert!(errors[3].contains("answer: unknown variant `maybe`"), "{errors:?}");
+    assert!(errors[4].contains("give `polling`, `paused`, or `stopped`, not `running`"), "{errors:?}");
+    assert!(errors[5].ends_with("This can no longer be undone."), "{errors:?}");
     // Only what was well formed reached the daemon.
-    assert_eq!(changes(&daemon).len(), 2);
+    assert_eq!(changes(&daemon).len(), 3);
 }
 
 #[test]
@@ -168,10 +178,12 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
             ["react", { "message": "msg-1" }, "upvote"],
             ["undo", "1"],
             ["sendAgain", "1"],
+            ["setDaemon", "paused"],
+            ["undo", "daemon-1"],
         ]),
     );
 
-    let acted = acted(cx, 5);
+    let acted = acted(cx, 7);
     let waiting = until(cx, "waiting", "/error", json!(NOT_RUNNING));
 
     for acted in &acted {
@@ -195,11 +207,11 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
     let layout = json!({ "id": "main", "type": "block", "content": { "tab": "active" } });
     let (view, cx) = open_window(cx, "action-probe", ACTION_PROBE, layout);
 
-    show_a_pane_on_another_machine(&view, cx, "action-probe", json!({ "calls": [["reply", "thr-1", "Yes"]] }));
-    let acted = acted(cx, 1);
+    show_a_pane_on_another_machine(&view, cx, "action-probe", json!({ "calls": [["reply", "thr-1", "Yes"], ["setDaemon", "stopped"]] }));
+    let acted = acted(cx, 2);
 
     let away = "This space is on far, and the daemon can only be reached there.";
-    assert!(acted[0]["error"].as_str().unwrap().ends_with(away), "{acted:?}");
+    assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
     assert_eq!(changes(&daemon), Vec::<serde_json::Value>::new());
 }
 
@@ -302,13 +314,196 @@ fn check_change_rejected(cx: &mut gpui::TestAppContext) {
             ["react", { "thread": "thr-1" }, "dismiss"],
             ["undo", "1"],
             ["sendAgain", "1"],
+            ["setDaemon", "paused"],
+            ["undo", "daemon-1"],
         ]),
     );
-    let acted = acted(cx, 5);
+    let acted = acted(cx, 7);
 
     // Assert
     for acted in &acted {
-        assert!(acted["error"].as_str().unwrap().ends_with("A check does not answer the board."), "{acted}");
+        assert!(acted["error"].as_str().unwrap().ends_with("A check changes nothing in the daemon or on the board."), "{acted}");
     }
     assert_eq!(changes(&daemon), Vec::<serde_json::Value>::new());
+}
+
+#[test]
+fn a_mod_outside_the_source_tree_plays_pauses_stops_and_undoes() {
+    with_a_runtime_dir("mod_sets_daemon");
+}
+
+#[gpui::test]
+fn mod_sets_daemon(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_sets_daemon") {
+        return;
+    }
+    let daemon = daemon_with(&[]);
+    let calls = json!([
+        ["setDaemon", "paused"],
+        ["setDaemon", "paused"],
+        ["setDaemon", "stopped"],
+        ["undo", "daemon-3"],
+        ["setDaemon", "polling"],
+    ]);
+    let (_view, cx) = open_action_probe(cx, calls);
+
+    let acted = acted(cx, 5);
+    let state = until(cx, "daemon", "/change/id", json!("daemon-4"));
+
+    let ids = [json!({ "id": "daemon-1" }), json!({ "id": null }), json!({ "id": "daemon-3" }), json!(null), json!({ "id": "daemon-4" })];
+    assert_eq!(acted, ids.map(|value| json!({ "value": value })));
+    assert_eq!(
+        changes(&daemon),
+        ["change_polling Paused", "change_polling Paused", "change_polling Stopped", "undo_polling 3", "change_polling Polling"]
+    );
+    let undo_until = state["change"]["undo_until"].as_u64().unwrap();
+    let change = json!({ "id": "daemon-4", "from": "paused", "to": "polling", "undo_until": undo_until, "undo_ms": 3_600_000 });
+    assert_eq!(
+        state,
+        json!({ "running": true, "error": null, "polling": "paused", "stopping": 0, "stopped": 0, "change": change })
+    );
+}
+
+#[test]
+fn play_shows_as_the_state_as_soon_as_its_undo_time_ends() {
+    with_a_runtime_dir("mod_sees_play");
+}
+
+#[gpui::test]
+fn mod_sees_play(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_sees_play") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    daemon.answers().polling = egregore_client::DaemonPollingState::Paused;
+    daemon.answers().polling_undo_ms = Some(1_000);
+
+    // Execute
+    let (_view, cx) = open_action_probe(cx, json!([["setDaemon", "polling"]]));
+    let waiting = until(cx, "daemon", "/change/to", json!("polling"));
+    let started = std::time::Instant::now();
+    let played = until(cx, "daemon", "/polling", json!("polling"));
+
+    // Assert: sooner than the 2 seconds between reads.
+    assert!(started.elapsed() < std::time::Duration::from_millis(1_900), "{:?}", started.elapsed());
+    assert_eq!((&waiting["polling"], &played["change"]), (&json!("paused"), &json!(null)));
+}
+
+/// Shows the shipped buttons beside a probe whose reply is on its way, and returns the center of Stop, Play,
+/// and Pause.
+fn open_daemon_buttons(
+    cx: &mut gpui::TestAppContext,
+) -> ([gpui::Point<gpui::Pixels>; 3], &mut gpui::VisualTestContext) {
+    use gpui::{point, px};
+    use serde_json::json;
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none", "toast": "action-probe", "children": [
+        { "id": "main", "type": "block", "content": { "mod": "action-probe", "props": { "calls": [["reply", "thr-1", "Yes"]] } } },
+        { "id": "buttons", "type": "block", "size": { "px": 144 }, "content": { "mod": "daemon-buttons" } },
+    ] });
+    let (view, cx) = open_window(cx, "action-probe", ACTION_PROBE, layout);
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    let drawn = view.update(cx, |this, _| this.bounds.clone());
+    let block = wait_for(cx, "the buttons", || drawn.borrow().get("buttons").copied().filter(|block| block.size.width == px(144.)));
+    let center = |from_right: f32| point(block.right() - px(14. + 36. * from_right - 18.), block.center().y);
+    ([center(3.), center(2.), center(1.)], cx)
+}
+
+#[test]
+fn a_click_on_a_daemon_button_reaches_the_daemon_at_once_while_the_board_hangs_and_one_on_the_filled_button_sends_nothing() {
+    with_a_runtime_dir("daemon_buttons_click");
+}
+
+#[gpui::test]
+fn daemon_buttons_click(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("daemon_buttons_click") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[("thr-1", "Add a dependency?")]);
+    daemon.answers().holds = crate::daemon::fake::Answering::Hung;
+    let ([stop, play, pause], cx) = open_daemon_buttons(cx);
+    until(cx, "daemon", "/polling", json!("polling"));
+    wait_for(cx, "the board to hang", || (!changes(&daemon).is_empty()).then_some(()));
+    let started = std::time::Instant::now();
+
+    // Execute
+    cx.simulate_click(play, gpui::Modifiers::default());
+    cx.simulate_click(pause, gpui::Modifiers::default());
+    until(cx, "daemon", "/polling", json!("paused"));
+    cx.simulate_click(pause, gpui::Modifiers::default());
+    cx.simulate_click(stop, gpui::Modifiers::default());
+    until(cx, "daemon", "/polling", json!("stopped"));
+    let took = started.elapsed();
+    cx.simulate_click(play, gpui::Modifiers::default());
+    until(cx, "daemon", "/change/to", json!("polling"));
+    cx.simulate_click(play, gpui::Modifiers::default());
+    cx.simulate_click(stop, gpui::Modifiers::default());
+    until(cx, "daemon", "/change", json!(null));
+
+    // Assert
+    assert!(took < std::time::Duration::from_secs(4), "Pause and Stop waited for the board: {took:?}");
+    assert_eq!(
+        changes(&daemon)[1..],
+        ["change_polling Paused", "change_polling Stopped", "change_polling Polling", "change_polling Stopped"]
+    );
+}
+
+#[test]
+fn a_daemon_button_says_why_it_changed_nothing_when_no_daemon_runs() {
+    with_a_runtime_dir("daemon_buttons_no_daemon");
+}
+
+#[gpui::test]
+fn daemon_buttons_no_daemon(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("daemon_buttons_no_daemon") {
+        return;
+    }
+    // Setup
+    let ([_, _, pause], cx) = open_daemon_buttons(cx);
+    until(cx, "daemon", "/error", json!(NOT_RUNNING));
+
+    // Execute
+    cx.simulate_click(pause, gpui::Modifiers::default());
+
+    // Assert
+    let notice = until(cx, "notice", "/title", json!("Could not change the daemon"));
+    assert!(notice["body"].as_str().unwrap().ends_with(NOT_RUNNING), "{notice}");
+}
+
+#[test]
+fn the_undo_bar_takes_a_stop_of_the_daemon_back() {
+    with_a_runtime_dir("undo_bar_undoes_stop");
+}
+
+#[gpui::test]
+fn undo_bar_undoes_stop(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    use serde_json::json;
+    if !running_alone("undo_bar_undoes_stop") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none",
+        "children": [ { "id": "main", "type": "block",
+            "content": { "mod": "action-probe", "props": { "calls": [["setDaemon", "stopped"]] } } } ],
+        "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
+    let (view, cx) = open_window(cx, "action-probe", ACTION_PROBE, layout);
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    let drawn = view.update(cx, |this, _| this.bounds.clone());
+    let block = || drawn.borrow().get("float:undo").copied();
+    let bar = wait_for(cx, "the bar", || block().filter(|found| found.size.height == px(62.)));
+
+    // Execute
+    cx.simulate_click(point(bar.right() - px(34.), bar.top() + px(24.)), gpui::Modifiers::default());
+
+    // Assert
+    wait_for(cx, "the bar to go", || block().filter(|found| found.size.height == px(0.)));
+    assert_eq!(changes(&daemon), ["change_polling Stopped", "undo_polling 1"]);
+    until(cx, "daemon", "/polling", json!("polling"));
 }
