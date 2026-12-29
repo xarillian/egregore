@@ -122,3 +122,44 @@ pub struct HeldAnswer {
     /// The full undo time, in milliseconds.
     pub undo_ms: u64,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::HeldAction;
+    use crate::attachment::VerdictKind;
+    use crate::ids::{AttachmentId, ThreadId};
+    use crate::reaction::{ReactionKind, ReactionTarget};
+
+    #[test]
+    fn each_kind_of_action_has_a_name_and_only_a_choice_verdict_has_a_choice() {
+        // Setup
+        let thread_id = ThreadId::parse("thr-1").expect("thread id");
+        let attachment_id = AttachmentId::parse("att-1").expect("attachment id");
+        let verdict = |verdict, choice: Option<&str>| HeldAction::Verdict {
+            attachment_id: attachment_id.clone(),
+            verdict,
+            choice: choice.map(str::to_owned),
+            note: String::new(),
+        };
+        let actions = [
+            HeldAction::Reply { thread_id: thread_id.clone(), parent_message_id: None, body: "Yes".to_owned() },
+            verdict(VerdictKind::Approve, None),
+            verdict(VerdictKind::Choice, Some("forks")),
+            HeldAction::Revision {
+                attachment_id: attachment_id.clone(),
+                body: "# Spec".to_owned(),
+                note: String::new(),
+            },
+            HeldAction::Reaction { target: ReactionTarget::Thread(thread_id), reaction: ReactionKind::Pin },
+        ];
+
+        // Execute
+        let described = actions.each_ref().map(|action| (action.name(), action.choice()));
+
+        // Assert
+        assert_eq!(
+            described,
+            [("reply", None), ("approve", None), ("choice", Some("forks")), ("revise", None), ("pin", None)]
+        );
+    }
+}

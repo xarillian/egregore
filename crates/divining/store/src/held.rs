@@ -381,10 +381,12 @@ mod tests {
 
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_domain::{
-        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, NewAttachment, NewReply, NewSpec,
-        NewThread, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadStatus, Urgency, VerdictKind,
+        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewAttachment, NewReply,
+        NewSpec, NewThread, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadStatus, Urgency,
+        VerdictKind,
     };
     use proptest::prelude::*;
+    use proptest::sample::Index;
     use rusqlite::Connection;
 
     use super::{Application, UndoPeriod};
@@ -635,60 +637,280 @@ mod tests {
         assert_eq!(store.latest_spec("acme/app", "#7", None).expect("spec").expect("saved").revision, 1);
     }
 
-    #[derive(Debug, Clone)]
+    /// The index of each shared thread's attachment in [`Shared`].
+    const FILE_REQUEST: usize = 0;
+    const POLL: usize = 1;
+    const SPEC_DRAFT: usize = 2;
+
+    /// Threads that every generated action is on, one for each kind of attachment, each with one message.
+    struct Shared {
+        threads: Vec<ThreadId>,
+        attachments: Vec<AttachmentId>,
+        messages: Vec<MessageId>,
+    }
+
+    fn shared(store: &DiviningStore) -> Shared {
+        let spec = spec_draft(store);
+        let poll = AttachmentPayload::Poll {
+            question: "Which?".to_owned(),
+            why_now: String::new(),
+            options: vec!["forks".to_owned(), "clones".to_owned()],
+            recommendation: String::new(),
+        };
+        let posted: Vec<ThreadDetail> = [file_request(), poll, spec].map(|payload| post(store, payload)).into();
+        let messages = posted.iter().map(|thread| {
+            let asked = NewReply {
+                author_id: "servitor-1".to_owned(),
+                author_role: AuthorRole::Servitor,
+                ..NewReply::by_operator(thread.summary.id.clone(), "Well?".to_owned(), 1_000)
+            };
+            store.add_reply(&asked).expect("reply").0.id
+        });
+        Shared {
+            messages: messages.collect(),
+            attachments: posted.iter().map(|thread| thread.attachments[0].id.clone()).collect(),
+            threads: posted.into_iter().map(|thread| thread.summary.id).collect(),
+        }
+    }
+
+    /// An action to hold, by the thread or attachment it is on.
+    #[derive(Debug, Clone, Copy)]
+    enum Asked {
+        Reply(usize),
+        MessageReply(usize),
+        Verdict(usize, usize),
+        Revision,
+        ThreadReaction(usize),
+        MessageReaction(usize),
+    }
+
+    impl Asked {
+        /// Returns the action, which carries `mark` wherever it has text.
+        fn action(self, shared: &Shared, mark: &str) -> HeldAction {
+            let reaction = |target| HeldAction::Reaction { target, reaction: ReactionKind::Pin };
+            match self {
+                Self::Reply(thread) => reply(&shared.threads[thread], mark),
+                Self::MessageReply(on) => HeldAction::Reply {
+                    thread_id: shared.threads[on].clone(),
+                    parent_message_id: Some(shared.messages[on].clone()),
+                    body: mark.to_owned(),
+                },
+                Self::Verdict(on, pick) => {
+                    let offered: &[(VerdictKind, Option<&str>)] = if on == POLL {
+                        &[(VerdictKind::Choice, Some("forks")), (VerdictKind::Ack, None)]
+                    } else {
+                        &[(VerdictKind::Approve, None), (VerdictKind::Refuse, None)]
+                    };
+                    let (verdict, choice) = offered[pick % offered.len()];
+                    let attachment_id = shared.attachments[on].clone();
+                    let choice = choice.map(str::to_owned);
+                    HeldAction::Verdict { attachment_id, verdict, choice, note: mark.to_owned() }
+                }
+                Self::Revision => HeldAction::Revision {
+                    attachment_id: shared.attachments[SPEC_DRAFT].clone(),
+                    body: mark.to_owned(),
+                    note: mark.to_owned(),
+                },
+                Self::ThreadReaction(on) => reaction(ReactionTarget::Thread(shared.threads[on].clone())),
+                Self::MessageReaction(on) => reaction(ReactionTarget::Message(shared.messages[on].clone())),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
     enum Step {
-        Hold,
-        Undo(usize),
-        Apply(usize),
+        Hold(Asked),
+        Undo(Index),
+        Apply(Index),
+        SendAgain(Index),
+        Restart,
+    }
+
+    fn asked() -> impl Strategy<Value = Asked> {
+        let on = || prop::sample::select(vec![FILE_REQUEST, POLL, SPEC_DRAFT]);
+        prop_oneof![
+            1 => on().prop_map(Asked::Reply),
+            1 => on().prop_map(Asked::MessageReply),
+            4 => (on(), 0_usize..2).prop_map(|(on, pick)| Asked::Verdict(on, pick)),
+            1 => Just(Asked::Revision),
+            1 => on().prop_map(Asked::ThreadReaction),
+            1 => on().prop_map(Asked::MessageReaction),
+        ]
     }
 
     fn step() -> impl Strategy<Value = Step> {
-        prop_oneof![Just(Step::Hold), (0_usize..6).prop_map(Step::Undo), (0_usize..6).prop_map(Step::Apply)]
+        prop_oneof![
+            4 => asked().prop_map(Step::Hold),
+            2 => any::<Index>().prop_map(Step::Undo),
+            3 => any::<Index>().prop_map(Step::Apply),
+            2 => any::<Index>().prop_map(Step::SendAgain),
+            2 => Just(Step::Restart),
+        ]
+    }
+
+    /// Where an action that was held stands.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Fate {
+        Waiting,
+        NotApplied,
+        Written,
+        Undone,
+        /// A reaction on the board that can still be undone.
+        Reacted,
+        /// A reaction on the board for good.
+        Kept,
+    }
+
+    struct Entry {
+        id: u64,
+        action: HeldAction,
+        fate: Fate,
+    }
+
+    /// Returns whether an entry that answers `attachment` stands at `fate`.
+    fn any_answer(entries: &[Entry], attachment: Option<&AttachmentId>, fate: Fate) -> bool {
+        attachment.is_some()
+            && entries.iter().any(|entry| entry.fate == fate && entry.action.attachment_id() == attachment)
+    }
+
+    /// Returns whether the board and the lack of another waiting answer allow one to `attachment`.
+    fn open_to_an_answer(entries: &[Entry], attachment: Option<&AttachmentId>) -> bool {
+        !any_answer(entries, attachment, Fate::Waiting) && !any_answer(entries, attachment, Fate::Written)
+    }
+
+    fn take(store: &DiviningStore, shared: &Shared, entries: &mut Vec<Entry>, step: Step) {
+        match step {
+            Step::Hold(asked) => {
+                let action = asked.action(shared, &format!("answer {}", entries.len()));
+                let expected = open_to_an_answer(entries, action.attachment_id());
+                let held = store.hold(&action, PERIOD);
+                assert_eq!(held.is_ok(), expected, "hold {:?}: {:?}", action, held);
+                let fate = match action {
+                    HeldAction::Reaction { .. } => Fate::Reacted,
+                    HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => {
+                        Fate::Waiting
+                    }
+                };
+                entries.extend(held.ok().map(|id| Entry { id, action, fate }));
+            }
+            Step::Undo(index) if !entries.is_empty() => {
+                let entry = index.get_mut(entries);
+                let expected = matches!(entry.fate, Fate::Waiting | Fate::NotApplied | Fate::Reacted);
+                assert_eq!(store.undo_held(entry.id).is_ok(), expected);
+                if expected {
+                    entry.fate = Fate::Undone;
+                }
+            }
+            Step::Apply(index) if !entries.is_empty() => {
+                let entry = index.get_mut(entries);
+                let applied = store.apply_held(entry.id, 20_000_000).expect("apply");
+                assert_eq!(matches!(applied, Application::Written(_)), entry.fate == Fate::Waiting);
+                entry.fate = match entry.fate {
+                    Fate::Waiting => Fate::Written,
+                    Fate::Reacted => Fate::Kept,
+                    fate @ (Fate::NotApplied | Fate::Written | Fate::Undone | Fate::Kept) => fate,
+                };
+            }
+            Step::SendAgain(index) if !entries.is_empty() => {
+                // Pick an answer that was not applied when there is one, or else anything, which is refused.
+                let lost: Vec<usize> = (0..entries.len()).filter(|at| entries[*at].fate == Fate::NotApplied).collect();
+                let at = if lost.is_empty() { index.index(entries.len()) } else { *index.get(&lost) };
+                let attachment = entries[at].action.attachment_id();
+                let expected = entries[at].fate == Fate::NotApplied && open_to_an_answer(entries, attachment);
+                assert_eq!(store.send_again(entries[at].id, PERIOD).is_ok(), expected);
+                if expected {
+                    entries[at].fate = Fate::Waiting;
+                }
+            }
+            Step::Restart => {
+                store.mark_not_applied("restarted").expect("mark");
+                for entry in entries {
+                    entry.fate = match entry.fate {
+                        Fate::Waiting => Fate::NotApplied,
+                        Fate::Reacted => Fate::Kept,
+                        fate @ (Fate::NotApplied | Fate::Written | Fate::Undone | Fate::Kept) => fate,
+                    };
+                }
+            }
+            Step::Undo(_) | Step::Apply(_) | Step::SendAgain(_) => {}
+        }
+    }
+
+    /// Checks that the board and `held_answers` hold what `entries` says.
+    fn matches_the_board(store: &DiviningStore, shared: &Shared, entries: &[Entry]) {
+        let written = || entries.iter().filter(|entry| entry.fate == Fate::Written);
+
+        let mut replies = BTreeSet::new();
+        let mut answers = BTreeSet::new();
+        for thread in &shared.threads {
+            let detail = board_of(store, thread).0;
+            let posted = detail.messages.into_iter().filter(|message| message.body != "Well?");
+            replies.extend(posted.map(|message| (message.body, message.parent_message_id)));
+            answers.extend(detail.attachments.into_iter().filter_map(|attachment| attachment.verdict).map(|v| v.note));
+        }
+        let expected_replies: BTreeSet<(String, Option<MessageId>)> = written()
+            .filter_map(|entry| match &entry.action {
+                HeldAction::Reply { body, parent_message_id, .. } => Some((body.clone(), parent_message_id.clone())),
+                HeldAction::Verdict { .. } | HeldAction::Revision { .. } | HeldAction::Reaction { .. } => None,
+            })
+            .collect();
+        let expected_answers: BTreeSet<String> = written()
+            .filter_map(|entry| match &entry.action {
+                HeldAction::Verdict { note, .. } | HeldAction::Revision { note, .. } => Some(note.clone()),
+                HeldAction::Reply { .. } | HeldAction::Reaction { .. } => None,
+            })
+            .collect();
+        assert_eq!(replies, expected_replies);
+        assert_eq!(answers, expected_answers);
+
+        let revisions = written().filter(|entry| matches!(entry.action, HeldAction::Revision { .. })).count();
+        let latest = store.latest_spec("acme/app", "#7", None).expect("spec").expect("saved");
+        assert_eq!(usize::try_from(latest.revision).expect("revision"), 1 + revisions);
+
+        let reactions: i64 = store.conn.query_row("SELECT COUNT(*) FROM reactions", [], |r| r.get(0)).expect("count");
+        let on_board = entries.iter().filter(|entry| matches!(entry.fate, Fate::Reacted | Fate::Kept)).count();
+        assert_eq!(usize::try_from(reactions).expect("count"), on_board);
+
+        let held: Vec<(u64, HeldState)> =
+            store.held_answers().expect("held").into_iter().map(|held| (held.id, held.state)).collect();
+        let expected_held: Vec<(u64, HeldState)> = entries
+            .iter()
+            .filter_map(|entry| match entry.fate {
+                Fate::Waiting => Some((entry.id, HeldState::Waiting)),
+                Fate::NotApplied => Some((entry.id, HeldState::NotApplied)),
+                Fate::Reacted => Some((entry.id, HeldState::Applied)),
+                Fate::Written | Fate::Undone | Fate::Kept => None,
+            })
+            .collect();
+        assert_eq!(held, expected_held);
+
+        for attachment in &shared.attachments {
+            let waiting = entries
+                .iter()
+                .filter(|entry| entry.fate == Fate::Waiting && entry.action.attachment_id() == Some(attachment));
+            assert!(waiting.count() <= 1, "two answers wait on {}", attachment);
+        }
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
+        #![proptest_config(ProptestConfig::with_cases(128))]
 
         #[test]
-        fn a_reply_is_on_the_board_exactly_when_it_was_applied_and_not_undone_first(
-            steps in prop::collection::vec(step(), 1..24),
+        fn the_board_holds_exactly_what_was_applied_and_not_undone_whatever_order_the_steps_take(
+            steps in prop::collection::vec(step(), 1..48),
         ) {
             // Setup
             let store = DiviningStore::open_in_memory().expect("store");
-            let thread = post(&store, file_request()).summary.id;
-            let mut held = Vec::new();
-            let mut waiting = BTreeSet::new();
-            let mut applied = BTreeSet::new();
+            let shared = shared(&store);
+            let mut entries = Vec::new();
 
-            // Execute
             for step in steps {
-                match step {
-                    Step::Hold => {
-                        let body = format!("reply {}", held.len());
-                        let id = store.hold(&reply(&thread, &body), PERIOD).expect("hold");
-                        held.push((id, body.clone()));
-                        waiting.insert(body);
-                    }
-                    Step::Undo(index) => {
-                        let Some((id, body)) = held.get(index) else { continue };
-                        prop_assert_eq!(store.undo_held(*id).is_ok(), waiting.remove(body));
-                    }
-                    Step::Apply(index) => {
-                        let Some((id, body)) = held.get(index) else { continue };
-                        let written = matches!(store.apply_held(*id, 20_000_000).expect("apply"), Application::Written(_));
-                        prop_assert_eq!(written, waiting.remove(body));
-                        if written {
-                            applied.insert(body.clone());
-                        }
-                    }
-                }
-            }
+                // Execute
+                take(&store, &shared, &mut entries, step);
 
-            // Assert
-            let on_board: BTreeSet<String> =
-                board_of(&store, &thread).0.messages.into_iter().map(|message| message.body).collect();
-            prop_assert_eq!(on_board, applied);
-            prop_assert_eq!(store.waiting_ids().expect("waiting").len(), waiting.len());
+                // Assert
+                matches_the_board(&store, &shared, &entries);
+            }
         }
     }
 }
