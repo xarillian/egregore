@@ -92,3 +92,21 @@ fn lints_only_in_ci_fail_where_the_daemon_judges_and_no_workflow_runs_them() -> 
     );
     Ok(())
 }
+
+#[test]
+fn only_a_project_that_ci_judges_needs_its_secrets_read_from_the_forge() -> io::Result<()> {
+    // Setup
+    let secrets_finding = |runs: &str| -> io::Result<Option<CheckStatus>> {
+        let checkout = Checkout::with(&[(".agents/egregore.toml", &format!("[review]\nruns = \"{runs}\"\n"))])?;
+        let defaults = ManifestDefaults::default();
+        let findings = run_doctor(&checkout.0, Err("offline"), &AgentsConfig::new(), &defaults, StatusPoster::Unknown);
+        Ok(findings.into_iter().find(|finding| finding.check == "triage-secrets").map(|finding| finding.status))
+    };
+
+    // Execute
+    let found = [secrets_finding("daemon")?, secrets_finding("ci")?];
+
+    // Assert
+    assert_eq!(found, [Some(CheckStatus::Pass), Some(CheckStatus::Skip)]);
+    Ok(())
+}

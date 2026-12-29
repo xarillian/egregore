@@ -771,3 +771,33 @@ fn the_shown_review_runs_is_the_one_the_checkout_runs_by() {
     assert_eq!(own, ("daemon".to_owned(), Source::Line(2)));
     assert_eq!(inherited, ("daemon".to_owned(), Source::Defaults(2)));
 }
+
+#[test]
+fn a_ci_file_that_cannot_be_read_is_an_error_and_not_a_missing_workflow() {
+    // Setup
+    let checkout = Checkout::holding(&[(".gitlab-ci.yml/a_folder_in_its_place", "")]);
+
+    // Execute
+    let read = ForgeKind::GitLab.has_review_workflow(&checkout.0);
+
+    // Assert
+    assert!(read.is_err(), "{read:?}");
+}
+
+#[test]
+fn the_shown_review_runs_follows_the_ci_file_of_the_forge_the_manifest_names() {
+    // Setup
+    let checkout = Checkout::holding(&[(".github/workflows/egregore.yml", "")]);
+    let manifest = checkout.0.join(".agents/egregore.toml");
+    let shown = |forge: &str| {
+        let text = format!("[forge]\nkind = \"{forge}\"\n");
+        let fields = checkout_fields(&manifest, &text, None).expect("fields");
+        fields.into_iter().find(|field| field.setting.key == "review.runs").expect("review.runs").text()
+    };
+
+    // Execute
+    let runs = [shown("github"), shown("gitlab")];
+
+    // Assert
+    assert_eq!(runs, ["ci", "daemon"]);
+}

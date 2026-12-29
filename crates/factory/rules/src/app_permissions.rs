@@ -103,7 +103,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{AccessLevel, REQUIRED_APP_PERMISSIONS, shortfalls};
+    use super::{AccessLevel, REQUIRED_APP_PERMISSIONS, agent_permissions, shortfalls};
 
     const TABLE_HEADER: &str = "| Permission | Level | Used for |";
 
@@ -125,6 +125,26 @@ mod tests {
                 (cells.next().expect("name cell"), cells.next().expect("level cell"))
             })
             .collect()
+    }
+
+    #[test]
+    fn an_agent_only_reads_commit_statuses_and_gets_every_other_permission_at_the_level_needed_and_granted() {
+        // Setup
+        let mut granted = full_grant();
+        granted.insert("checks".to_owned(), "write".to_owned());
+        granted.insert("issues".to_owned(), "read".to_owned());
+        granted.insert("administration".to_owned(), "write".to_owned());
+        granted.remove("metadata");
+
+        // Execute
+        let asked = agent_permissions(&granted);
+
+        // Assert
+        let read = ["checks", "issues", "statuses"].map(|key| asked.get(key).copied());
+        assert_eq!(read, [Some("read"); 3]);
+        let written = ["contents", "pull_requests"].map(|key| asked.get(key).copied());
+        assert_eq!(written, [Some("write"); 2]);
+        assert_eq!(["administration", "metadata"].map(|key| asked.get(key)), [None; 2]);
     }
 
     #[test]
