@@ -23,6 +23,7 @@ use egregore_factory_workflows::diagnose::{
     check_git_version, check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata,
     check_worktree_stacks, run_doctor,
 };
+use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
 use egregore_swarm_runtime::docker::compose_projects;
@@ -66,7 +67,8 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     };
     let no_machine_agents = AgentsConfig::new();
     let machine_agents = machine_cfg.map_or(&no_machine_agents, |cfg| &cfg.agents);
-    let mut findings = run_doctor(&args.repo_path, forge_ref, machine_agents, &defaults);
+    let mut findings =
+        run_doctor(&args.repo_path, forge_ref, machine_agents, &defaults, StatusPoster::of_machine(machine_cfg));
     findings.extend(unread_defaults);
     let identity = machine_cfg.map_or(Identity::Operator, DaemonConfig::identity);
     let file = secrets_file().map_err(|err| err.to_string());

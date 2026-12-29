@@ -13,7 +13,8 @@ mod tests;
 
 use crate::labels::{LabelNames, Priority};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,8 @@ use crate::pickup::PickupFilter;
 use crate::stage::{FinishedIssues, Stage};
 use egregore_contracts::RepoId;
 
+/// The command a pipeline runs to judge a change.
+const REVIEW_TRIAGE_COMMAND: &str = "egregore triage review";
 pub(super) const DEFAULT_BRANCH: &str = "main";
 pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
 /// `[spec] dir`.
@@ -178,6 +181,22 @@ impl ForgeKind {
             Self::GitHub => ".github/workflows/egregore.yml",
             Self::GitLab => ".gitlab-ci.yml",
             Self::Forgejo => ".forgejo/workflows/egregore.yml",
+        }
+    }
+
+    /// Returns whether the checkout at `repo_path` holds a CI file that runs review triage. On GitLab every project
+    /// shares the one pipeline file, so the file must run the triage command. A job that an `include:` brings in is not
+    /// seen.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when the CI file exists and cannot be read.
+    pub fn has_review_workflow(self, repo_path: &Path) -> Result<bool> {
+        let path = repo_path.join(self.ci_entry_point());
+        match fs::read_to_string(&path) {
+            Ok(pipeline) => Ok(self != Self::GitLab || pipeline.contains(REVIEW_TRIAGE_COMMAND)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(Error::Config(format!("cannot read {}: {err}", path.display()))),
         }
     }
 }
@@ -413,9 +432,33 @@ impl ClassifierConfig {
     }
 }
 
+/// Where review triage runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewRuns {
+    /// The daemon judges each head whose CI passed, and merges by the verdict it stored.
+    #[default]
+    Daemon,
+    /// A workflow in the repository judges, and the daemon merges by the status that workflow posts.
+    Ci,
+}
+
+impl ReviewRuns {
+    /// Returns the setting's value as the manifest spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Daemon => "daemon",
+            Self::Ci => "ci",
+        }
+    }
+}
+
 /// Review triage configuration from `[review]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewConfig {
+    /// Where review triage runs, resolved against the checkout when the configuration was loaded from one.
+    pub runs: ReviewRuns,
     /// Caps the code lines a change may add or remove before review triage holds it. `None`, from
     /// `max_diff_lines = 0`, turns the size hold off.
     pub max_diff_lines: Option<NonZeroUsize>,
@@ -435,6 +478,7 @@ pub struct ReviewConfig {
 impl Default for ReviewConfig {
     fn default() -> Self {
         Self {
+            runs: ReviewRuns::default(),
             max_diff_lines: NonZeroUsize::new(DEFAULT_MAX_DIFF_LINES),
             size_exclude: default_size_exclude(),
             min_probability: ProbabilityFloor::default(),

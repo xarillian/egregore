@@ -134,6 +134,10 @@ impl CodeForge for GitLabAdapter {
             .map(|p| CiRun { conclusion: map_pipeline_conclusion(&p.status), created_at: p.created_at }))
     }
 
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
+    }
+
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let project = self.encoded_project();
         let enc_branch = crate::http::encode_path_segment(branch);
@@ -238,10 +242,14 @@ impl CodeForge for GitLabAdapter {
                 label_actors: Vec::new(),
                 mergeable,
                 origin: PullRequestOrigin::of_repositories(mr.source_project_id, mr.target_project_id),
-                unresolved_threads: passed && self.has_unresolved_threads(mr.iid)?,
+                unresolved_threads: passed && self.reads_unresolved_threads(mr.iid)?,
             });
         }
         Ok(out)
+    }
+
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        self.reads_unresolved_threads(pr.number)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
@@ -313,12 +321,14 @@ impl CodeForge for GitLabAdapter {
             StatusState::Pending => "pending",
         };
         let description: String = request.description.chars().take(255).collect();
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "state": state,
             "name": request.context,
-            "target_url": request.target_url,
             "description": description,
         });
+        if !request.target_url.is_empty() {
+            payload["target_url"] = request.target_url.as_str().into();
+        }
         let _: serde_json::Value = self.rest_post(&path, &payload)?;
         Ok(())
     }

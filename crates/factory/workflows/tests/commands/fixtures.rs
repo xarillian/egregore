@@ -51,6 +51,10 @@ pub(crate) struct Change {
 }
 
 impl GitInspector for Change {
+    fn check_out_tip(&self, _: &Path, _: &Path, _: &str, _: &str) -> Result<()> {
+        Err(Error::Git("these tests judge the checkout itself".to_owned()))
+    }
+
     fn fetch_pr_refs(&self, _: &Path, _: &str, number: u64) -> Result<()> {
         self.fetched.borrow_mut().push(number);
         Ok(())

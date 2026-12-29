@@ -9,7 +9,7 @@ use crate::edit::set_value;
 use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
 use crate::resolved::ResolvedConfig;
-use crate::schema::{Field, Source, fields, layered_fields};
+use crate::schema::{Field, Source, checkout_fields, fields};
 
 /// A config file and every setting in force in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +42,7 @@ impl SettingsFile {
     /// Reads the manifest at `path` over the `[defaults]` of the machine config at `machine`.
     fn read_manifest(path: &Path, machine: Option<&Path>) -> Result<Self> {
         let machine = machine.map(fs::read_to_string).transpose()?;
-        let fields = layered_fields(&fs::read_to_string(path)?, machine.as_deref())?;
+        let fields = checkout_fields(path, &fs::read_to_string(path)?, machine.as_deref())?;
         Ok(Self { file: ConfigFile::Manifest, path: path.to_path_buf(), fields })
     }
 

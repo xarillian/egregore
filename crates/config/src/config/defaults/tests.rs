@@ -244,7 +244,7 @@ fn a_default_backend_beats_the_machines_decision_model_and_the_manifests_beats_b
 type Key = (&'static str, &'static str, &'static [&'static str]);
 
 /// Keys of the accepted tables, each with values that are valid on their own.
-const KEYS: [Key; 23] = [
+const KEYS: [Key; 24] = [
     ("forge", "kind", &["github", "gitlab", "forgejo"]),
     ("forge", "host", &["https://h.example"]),
     ("classifier", "backend", &["jev", "harness", "local", "none"]),
@@ -252,6 +252,7 @@ const KEYS: [Key; 23] = [
     ("classifier", "samples", &["1", "5"]),
     ("review", "max_diff_lines", &["0", "10"]),
     ("review", "min_probability", &["0.5", "1.0"]),
+    ("review", "runs", &["daemon", "ci"]),
     ("review", "self", &["true", "false"]),
     ("review.passes", "claude", &["[]", "[\"/a\"]"]),
     ("review.passes", "antigravity", &["[]", "[\"A.\"]"]),
@@ -344,7 +345,7 @@ proptest! {
             };
             let reported = field.setting.value.parse::<toml::Value>().ok();
             match field.setting.source {
-                Source::Default => prop_assert_eq!(run, None, "{}", field.setting.key),
+                Source::ReviewWorkflow | Source::Default => prop_assert_eq!(run, None, "{}", field.setting.key),
                 Source::Line(_) | Source::Defaults(_) => {
                     prop_assert_eq!(run, reported.as_ref(), "{}", field.setting.key);
                 }

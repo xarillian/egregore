@@ -83,7 +83,7 @@ cargo xtask crate-boundaries
 
 `xarillian/egregore` is public so target repositories can call the centralized reusable review-triage workflow through `workflow_call`:
 
-- GitHub repositories carry `.github/workflows/egregore.yml`, written by `egregore sync` (pinned to `--egregore-ref`, `main` by default), calling `.github/workflows/review-triage.yml`.
+- GitHub repositories whose [[triage review#Where it runs|review triage runs in CI]] carry `.github/workflows/egregore.yml`, written by `egregore sync` (pinned to `--egregore-ref`, `main` by default), calling `.github/workflows/review-triage.yml`.
 - Forgejo projects call `.forgejo/workflows/review-triage.yml`, kept identical to the GitHub workflow by a test.
 - `.github/workflows/egregore-binary.yml` builds Egregore on each push to `main` and saves the binary in the Actions cache under its commit. Review triage in this repository runs that binary, and compiles Egregore when the cache has none for the commit. Other repositories cannot read this cache, so their review triage always compiles.
 - On GitLab, `egregore sync` reconciles labels only.

@@ -51,7 +51,9 @@ The [[Daemon interface]] shows when the last pass ended, when the next one start
 
 ## Failed review triage runs
 
-Review triage runs in GitHub Actions, outside the daemon, so the daemon reports each failed run of the `Egregore` workflow that ran for an open pull request:
+Where [[triage review#Where it runs|review triage runs in the daemon]], a judgement writes one line with its verdict, and a failure to judge or to post writes a fault line.
+
+In CI, review triage runs outside the daemon, so the daemon reports each failed run of the `Egregore` workflow that ran for an open pull request:
 
 - **Line:** it names the pull request, the first `Error:` line of the failed job's log when GitHub has one, and the run URL. When the run's head is still its pull request's head and carries a `Review triage` status, the line adds that status. GitHub does not say which run posted a status.
 - **Subject:** a run belongs to the open pull request GitHub links to it, or else to the open pull request whose head it ran on. A run that matches nothing gets no line and is matched again on later passes.

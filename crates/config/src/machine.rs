@@ -305,8 +305,8 @@ pub struct DaemonConfig {
     /// Paths and servers on this machine that each role receives in every project, under the manifest's tables.
     #[serde(default)]
     pub agents: AgentsConfig,
-    /// Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage
-    /// never reads them.
+    /// Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review
+    /// triage in CI never reads them.
     #[serde(default)]
     #[schemars(schema_with = "crate::config::defaults_schema")]
     pub defaults: ManifestDefaults,

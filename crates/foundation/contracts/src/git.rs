@@ -165,6 +165,15 @@ pub struct CommitMessage {
 
 /// Local git repository inspection port used by review triage and lints.
 pub trait GitInspector {
+    /// Checks out commit `tip` of `branch` in the private clone at `clone`, making the clone when there is none. It
+    /// fetches from the `origin` of the checkout at `repo_path`, removes untracked files, and keeps ignored ones. No git
+    /// hook runs in the clone, now or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if `origin` cannot be fetched or its `branch` does not hold `tip`.
+    fn check_out_tip(&self, clone: &Path, repo_path: &Path, branch: &str, tip: &str) -> Result<()>;
+
     /// Fetches `base_ref` and `refs/pull/<pr_number>/head` from `origin` without storing credentials.
     ///
     /// # Errors

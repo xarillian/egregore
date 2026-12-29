@@ -4,6 +4,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use egregore_contracts::usage::AllowanceLimit;
+
 use crate::HarnessKind;
 use crate::environment::EnvironmentSpec;
 
@@ -111,6 +113,8 @@ pub enum WorkerEvent {
     ToolCall { name: String },
     /// Intermediate or final token usage sample.
     Usage { usage: TurnUsage },
+    /// Harness reported how much of its allowance is used.
+    AllowanceRead { limits: Vec<AllowanceLimit> },
     /// Provider rate limit warning or denial observed on the stream.
     RateLimited { resets_at: Option<u64>, detail: String },
     /// Turn finished with final assistant text, usage, cost, and outcome.

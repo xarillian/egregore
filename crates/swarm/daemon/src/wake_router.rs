@@ -8,6 +8,7 @@ use egregore_config::persistent::{
     ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SandboxProfileConfig, SwarmCapabilityConfig,
 };
 use egregore_config::roles::ArchonModelCandidate;
+use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
@@ -133,6 +134,8 @@ pub struct WakeTurnDelivery {
     pub outcome: TurnOutcome,
     pub error_text: Option<String>,
     pub rate_limit_resets_at: Option<u64>,
+    /// The limits that the harness last reported during the turn. Empty when it reported none.
+    pub allowance: Vec<AllowanceLimit>,
     pub handoff_captured: Option<HandoffCapture>,
 }
 
@@ -387,6 +390,7 @@ impl WakeRouter {
                         outcome: TurnOutcome::Error,
                         error_text: Some(err.to_string()),
                         rate_limit_resets_at: None,
+                        allowance: Vec::new(),
                         handoff_captured: None,
                     },
                 };
@@ -732,6 +736,7 @@ mod tests {
                 outcome: TurnOutcome::Success,
                 error_text: None,
                 rate_limit_resets_at: None,
+                allowance: Vec::new(),
                 handoff_captured: self.handoff.take(),
             })
         }
@@ -1319,6 +1324,7 @@ nighttime_slots = 1
             outcome: TurnOutcome::RateLimited,
             error_text: Some("five_hour limit".to_owned()),
             rate_limit_resets_at: Some(9_000),
+            allowance: Vec::new(),
             handoff_captured: None,
         };
         let outcome = router
@@ -1406,6 +1412,7 @@ nighttime_slots = 1
                 outcome,
                 error_text: Some("no turn".to_owned()),
                 rate_limit_resets_at: None,
+                allowance: Vec::new(),
                 handoff_captured: None,
             };
             let timing = super::SettleTiming { now_secs: 1_200, default_cooldown_end: 3_000 };
@@ -1566,6 +1573,7 @@ nighttime_slots = 1
             outcome: TurnOutcome::RateLimited,
             error_text: Some("limited".to_owned()),
             rate_limit_resets_at: Some(now),
+            allowance: Vec::new(),
             handoff_captured: None,
         };
         let default_end = now + 1_800;

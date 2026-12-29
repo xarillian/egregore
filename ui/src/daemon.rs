@@ -1,5 +1,5 @@
 //! What mods read of the daemon, with `daemon()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
-//! and `graph(project)`, and what they have it do, with `reply`, `answer`, `react`, `undo`, `sendAgain`, and
+//! `graph(project)`, and `usage()`, and what they have it do, with `reply`, `answer`, `react`, `undo`, `sendAgain`, and
 //! `setDaemon`.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
@@ -55,6 +55,7 @@ pub(crate) enum Key {
     WorkItem(String),
     /// The dependency graph of this project.
     Graph(String),
+    Usage,
 }
 
 impl Key {
@@ -68,6 +69,7 @@ impl Key {
             Self::Work => "work",
             Self::WorkItem(_) => "workItem",
             Self::Graph(_) => "graph",
+            Self::Usage => "usage",
         }
     }
 
@@ -82,6 +84,7 @@ impl Key {
             Self::Work => Some("issues"),
             Self::WorkItem(_) => Some("item"),
             Self::Graph(_) => Some("graph"),
+            Self::Usage => Some("harnesses"),
         }
     }
 
@@ -89,7 +92,7 @@ impl Key {
     fn empty(&self) -> Value {
         match self {
             Self::State => json!({ "polling": null, "stopping": 0, "stopped": 0, "change": null }),
-            Self::Inbox | Self::Waiting | Self::Work => json!([]),
+            Self::Inbox | Self::Waiting | Self::Work | Self::Usage => json!([]),
             Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,
         }
     }

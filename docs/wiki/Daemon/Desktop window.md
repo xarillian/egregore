@@ -21,10 +21,11 @@ While a daemon runs in the window, bare `egregore` raises the window on that dae
 
 ## Sidebar
 
-The `egregore` layout's sidebar holds search, the pages, the spaces and the running agents.
+The `egregore` layout's sidebar holds search, the pages, the spaces, the usage of each harness, and the running agents.
 
 - **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in a tab.
 - **Search.** `ctrl-shift-p` finds pages, spaces, agents and commands.
+- **Usage.** Each harness that a role runs on, or that was used in the last 7 days, has a row with the limit that is closest to running out. While the whole harness is in cooldown, the row shows when the cooldown ends instead. A harness without a source shows only its name. A click opens a card with every limit and its reset time, the running cooldowns, and the output tokens that each role and archon wrote in 7 days. The folded sidebar shows the percentage or the end of the cooldown, and leaves out a harness with neither. While the daemon is stopped or gives no answer, the rows show the last reading in the quiet color, without the limits and cooldowns that have ended since. [[Harnesses#Where usage limits come from]] names the source for each harness.
 - **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first. The daemon has no row, and a helper has one only while it is blocked.
 - **Daemon buttons.** Stop, Play, and Pause are at the right end of the tab row, in the `daemon-buttons` mod. The button of the current state is filled, and so is Play while it waits for the undo time. Without a daemon, no button is filled. Stop shows how many agents are still on their step. Another mod can take the place of the `daemon-buttons` block in a layout of the operator's own.
 - **Banner.** The pane of the terminal labelled `egregore.role=aeon` carries the name of egregore. It is hidden in a window 860 px wide or narrower. Its yellow band shows while the daemon polls, and its red band while a page has a count.
@@ -66,7 +67,7 @@ The list is a GPUI view that layouts name `egregore:config`, as they name a mod.
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, `pages` and `setPageCount` for the pages in the sidebar, seven functions that read egregore's daemon, five that change the board, and `setDaemon`, which plays, pauses, or stops the daemon. These seven read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, `pages` and `setPageCount` for the pages in the sidebar, eight functions that read egregore's daemon, five that change the board, and `setDaemon`, which plays, pauses, or stops the daemon. These eight read the daemon:
 
 | Function | Value |
 |---|---|
@@ -76,9 +77,10 @@ What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/
 | `work()` | `issues`: the queue and what is in progress in every polled project, each with its step and [[Work state|conditions]] |
 | `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, and history |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
+| `usage()` | `harnesses`: each harness that a role runs on or that was used in the last 7 days, with its limits, cooldowns, and output tokens by role |
 | `waitingAnswers()` | `answers`: the replies, answers, and reactions that the daemon holds, each with its state and the time left to undo it |
 
-A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all seven while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, and `graph()` come from `factory.sock`. Until the daemon has read its projects, `work()` and `workItem()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
+A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all eight while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, `graph()`, and `usage()` come from `factory.sock`. Until the daemon has read its projects, `work()` and `workItem()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
 A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
 
