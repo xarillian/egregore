@@ -2530,6 +2530,51 @@ fn a_labelled_fork_head_is_judged_despite_failed_ci_only_on_gitlab_where_the_hol
 }
 
 #[test]
+fn a_stored_verdict_is_posted_again_unless_the_forge_shows_its_outcome_and_description() {
+    // Setup
+    let verdict = |state: &str, description: &str| StatusVerdict {
+        state: state.to_owned(),
+        description: description.to_owned(),
+        source: StatusSource::Ledger,
+    };
+    let asked = |stored: StatusVerdict, posted: Option<StatusVerdict>, release: Option<HoldRelease>| {
+        let pr = OpenPullRequest {
+            review_triage: Some(stored),
+            ci: HeadCi::Passed,
+            ..open_pr(12, "egregore/issue-1", "main")
+        };
+        let project = ProjectWorld {
+            review_runs: ReviewRuns::Daemon,
+            head_reviews: Observed::Fresh(BTreeMap::from([(12, HeadReview { posted, release })])),
+            ..project_with(repo("acme/app"), vec![pr], Observed::Skipped)
+        };
+        let snapshot =
+            WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+        let (config, diff, ledger, overlay) =
+            (base_config(), WorldDiff::default(), Default::default(), Default::default());
+        let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        ReviewJudgement.reconcile(&view)
+    };
+    let held = || verdict("failure", "Held");
+    let post = |stored| vec![Intent::post_review_verdict(repo("acme/app"), 12, "sha-12".to_owned(), stored)];
+
+    // Execute
+    let never_posted = asked(held(), None, None);
+    let shown_in_gitlabs_word = asked(held(), Some(verdict("failed", "Held")), None);
+    let another_reason = asked(held(), Some(verdict("failure", "CI has not passed")), None);
+    let another_outcome = asked(held(), Some(verdict("success", "Held")), None);
+    let passed_after_approval =
+        asked(verdict("success", "Approved"), Some(verdict("success", "Approved")), Some(HoldRelease::Approved));
+
+    // Assert
+    assert_eq!(never_posted, post(held()));
+    assert_eq!(shown_in_gitlabs_word, []);
+    assert_eq!(another_reason, post(held()));
+    assert_eq!(another_outcome, post(held()));
+    assert_eq!(passed_after_approval, []);
+}
+
+#[test]
 fn a_head_the_daemon_failed_to_judge_goes_behind_the_others_and_the_oldest_failure_comes_first() {
     // Setup
     let app = repo("acme/app");

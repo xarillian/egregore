@@ -203,6 +203,18 @@ mod tests {
     use super::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
 
     #[test]
+    fn a_nested_slug_gives_one_folder_name() {
+        // Setup
+        let nested = RepoId::parse("acme/platform/payments").expect("slug");
+
+        // Execute
+        let folder = nested.folder_name();
+
+        // Assert
+        assert_eq!(folder, "acme__platform__payments");
+    }
+
+    #[test]
     fn repo_id_parses_valid_slug_and_rejects_malformed_ones() {
         // Setup
         let valid_simple = "xarillian/egregore";

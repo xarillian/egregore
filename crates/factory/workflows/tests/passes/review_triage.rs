@@ -328,6 +328,7 @@ fn a_fork_head_is_judged_after_the_maintainers_label_and_after_nobody_elses() ->
 
     // Execute
     bench.pass(&factory, 1_000)?;
+    let (_, hold) = stored(&factory, HEAD)?.ok_or("no verdict")?;
     factory.app.forge.label_all("egregore:review", "mallory");
     bench.pass(&factory, 1_060)?;
     let after_a_stranger = (bench.asked(), stored(&factory, HEAD)?.map(|(passed, _)| passed));
@@ -336,8 +337,54 @@ fn a_fork_head_is_judged_after_the_maintainers_label_and_after_nobody_elses() ->
 
     // Assert
     assert_eq!(after_a_stranger, (0, Some(false)));
+    assert!(hold.contains("add the `egregore:review` label"), "{hold}");
     assert_eq!(bench.asked(), 1);
     assert_eq!(stored(&factory, HEAD)?, Some((true, PASSED.to_owned())));
+    Ok(())
+}
+
+#[test]
+fn the_fork_label_releases_no_head_that_another_rule_holds() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("label", Answer::Holds)?;
+    bench.pass(&factory, 1_000)?;
+
+    // Execute
+    factory.app.forge.label_all("egregore:review", MAINTAINER);
+    bench.pass(&factory, 1_060)?;
+
+    // Assert
+    assert_eq!(bench.asked(), 1);
+    assert_eq!(stored(&factory, HEAD)?, Some((false, HELD.to_owned())));
+    Ok(())
+}
+
+#[test]
+fn the_waiting_agent_hears_the_stored_verdict_on_its_pull_request_once() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    let bench = Bench::new("handover", Answer::Holds)?;
+    factory.app.file(42, "Load the manifest");
+    bench.pass(&factory, 1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.mark_all(&fingerprint.marker());
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    factory.app.forge.take_statuses(Ok(SERVITOR));
+    factory.herdr.turn(&agent, "idle");
+    bench.pass(&factory, 1_060)?;
+    factory.herdr.take_sent(&agent);
+
+    // Execute
+    bench.pass(&factory, 1_120)?;
+    let heard = factory.herdr.take_sent(&agent);
+    bench.pass(&factory, 1_180)?;
+
+    // Assert
+    assert!(matches!(heard.as_slice(), [verdict] if verdict.contains(HELD)), "{heard:?}");
+    assert_eq!(factory.herdr.take_sent(&agent), Vec::<String>::new());
     Ok(())
 }
 

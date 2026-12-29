@@ -292,10 +292,11 @@ fn no_github_app() -> Error {
 mod tests {
     use std::path::PathBuf;
 
+    use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::secrets::SecretsFile;
     use egregore_swarm_runtime::secrets::{Keyring, SecretTools};
 
-    use super::prompts_for;
+    use super::{LocalCredentials, prompts_for};
 
     fn tools(session: Option<&str>) -> SecretTools {
         SecretTools {
@@ -308,6 +309,21 @@ mod tests {
 
     const FILE: &str = "TYPESAFE_API_KEY=op://Private/Typesafe/credential\nRESEND_API_KEY=bw://resend\n\
                         FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=glpat-x";
+
+    #[test]
+    fn only_the_servitor_needs_the_key_of_the_github_app() {
+        // Setup
+        let app = "[github_app]\napp_id = 1\ninstallation_id = 2\nprivate_key_path = \"/no/such/app.pem\"\n";
+        let machine = |text: &str| DaemonConfig::parse(text).expect("machine config");
+
+        // Execute
+        let servitor = LocalCredentials::for_machine(Some(&machine(app)));
+        let operator = LocalCredentials::for_machine(Some(&machine(&format!("identity = \"operator\"\n{app}"))));
+
+        // Assert
+        assert!(servitor.is_err_and(|err| err.to_string().contains("/no/such/app.pem")));
+        assert!(operator.is_ok());
+    }
 
     #[test]
     fn each_password_manager_that_will_ask_gets_one_line_naming_its_secrets() {
