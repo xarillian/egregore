@@ -1,18 +1,15 @@
 //! The daemon repairs the failed CI and the conflicts of every pull request whose issue passes `[pickup]`, whether a
 //! person or an agent opened it, and starts no agent on any other (#747).
 
-use std::path::Path;
-use std::process::Command;
-
 use egregore_contracts::ISSUE_ENV;
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{IssueId, LedgerStore, PullRequestOrigin, RepoId, WorktreeManager};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use crate::support::TestResult;
 use crate::support::pickup_fakes::FakeIssue;
-use crate::support::repair_factory::{Factory, Fault, FilterQuery, Forge, JobLogs, ServedPullRequest, minted};
+use crate::support::repair_factory::{Factory, Fault, FilterQuery, Forge, ServedPullRequest, minted};
+use crate::support::{TestResult, git_in};
 
 /// Address the fake `hc` gives each agent it launches.
 const LAUNCHED: &str = "t7r";
@@ -32,12 +29,7 @@ fn closes(number: u64, head_ref: &str, issue: u64, fault: Fault) -> ServedPullRe
 }
 
 fn factory(prefix: &str, pull_requests: Vec<ServedPullRequest>, issues: Vec<FakeIssue>) -> TestResult<Factory> {
-    Factory::serving(Forge::GitHub, prefix, pull_requests, issues, JobLogs::Served)
-}
-
-fn git_in(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let out = Command::new("git").args(args).current_dir(dir).output()?;
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    Factory::serving(Forge::GitHub, prefix, pull_requests, issues)
 }
 
 /// Runs passes until the attempts on pull request 50 run out: the first launches one agent in `pr-50` at `pushed`, the

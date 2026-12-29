@@ -87,7 +87,7 @@ impl Executor<'_> {
                 };
                 self.launch_spec(project, servitor, entry, &work, prompt, checkout)
             }
-            LaunchIntent::ConflictRepair { conflict, checkout, entry } => {
+            LaunchIntent::ConflictRepair { conflict, entry } => {
                 let target = RepairTarget {
                     repo: &conflict.repo,
                     pr_number: conflict.pr_number,
@@ -95,7 +95,7 @@ impl Executor<'_> {
                     head_ref: &conflict.head_ref,
                     issue: conflict.issue.as_ref(),
                 };
-                let site = self.open_repair_site(&target, &conflict.fingerprint, checkout.as_deref())?;
+                let site = self.open_repair_site(&target, &conflict.fingerprint, conflict.checkout.as_deref())?;
                 // Before the launch, so the new sandbox mounts what this writes.
                 self.bring_before_launch(conflict, &site.worktree)?;
                 self.repair_spec(&target, site, entry, snapshot, overlay, |worktree, marker| {

@@ -179,12 +179,7 @@ pub(super) struct OpenLinearIssueNode {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct LinearIdentifiersData {
-    pub(super) issues: Nodes<LinearIdentifier>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct LinearIdentifier {
-    pub(super) identifier: String,
+    pub(super) issues: Nodes<IdentifierNode>,
 }
 
 #[derive(Debug, Deserialize)]

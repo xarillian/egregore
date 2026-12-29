@@ -254,7 +254,7 @@ impl IssueTracker for GitLabAdapter {
             "description": draft.body,
             "labels": labels.join(","),
         });
-        let created: GitLabCreatedIssue = self.rest_post(&path, &payload)?;
+        let created: GitLabIssueIid = self.rest_post(&path, &payload)?;
         Ok(IssueId::GitLab(created.iid))
     }
 

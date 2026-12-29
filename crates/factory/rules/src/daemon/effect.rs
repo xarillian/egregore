@@ -210,12 +210,7 @@ pub enum LaunchIntent {
     /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
     Comments { batch: CommentBatch, checkout: PathBuf, entry: PoolEntry },
     /// Agent resolving a pull request's conflicts with the default branch.
-    ConflictRepair {
-        conflict: ConflictRepair,
-        /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
-        checkout: Option<PathBuf>,
-        entry: PoolEntry,
-    },
+    ConflictRepair { conflict: ConflictRepair, entry: PoolEntry },
 }
 
 /// What a message to a live agent terminal is about. It carries everything the message text, its key, and its log line
@@ -690,12 +685,12 @@ impl Intent {
         Self { repo: notice.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
     }
 
-    /// Constructs the intent launching an agent for `conflict` in the `checkout` of its branch, or in a new worktree
-    /// without one, keyed as its message is.
+    /// Constructs the intent launching an agent for `conflict` in the checkout it names, or in a new worktree when
+    /// it names none, keyed as its message is.
     #[must_use]
-    pub fn repair_conflict(conflict: ConflictRepair, checkout: Option<PathBuf>, entry: PoolEntry) -> Self {
+    pub fn repair_conflict(conflict: ConflictRepair, entry: PoolEntry) -> Self {
         let (repo, key) = (conflict.repo.clone(), conflict_key(&conflict));
-        let launch = LaunchIntent::ConflictRepair { conflict, checkout, entry };
+        let launch = LaunchIntent::ConflictRepair { conflict, entry };
         Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
