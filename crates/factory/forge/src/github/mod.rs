@@ -384,6 +384,39 @@ pub(super) fn with_github_headers<B>(builder: ureq::RequestBuilder<B>, token: &s
 }
 
 impl GitHubAdapter {
+    /// Returns the first of `runs` that GitHub cancelled because a job ran past its `timeout-minutes`.
+    ///
+    /// GitHub concludes such a run as `cancelled`, like one that a newer push cancelled. The annotation on the job is
+    /// what tells them apart. Sends no request when no run was cancelled.
+    fn newest_timed_out<'a>(&self, runs: &'a [RestWorkflowRun]) -> Result<Option<&'a RestWorkflowRun>> {
+        let cancelled = runs.iter().filter(|run| run.conclusion.as_deref() == Some(CANCELLED));
+        let suites: Vec<&str> = cancelled.filter_map(|run| run.check_suite_node_id.as_deref()).collect();
+        if suites.is_empty() {
+            return Ok(None);
+        }
+        let query = r"
+            query($suites: [ID!]!) {
+              nodes(ids: $suites) {
+                ... on CheckSuite {
+                  id
+                  checkRuns(first: 100, filterBy: { checkType: LATEST }) {
+                    nodes { conclusion annotations(first: 10) { nodes { message } } }
+                  }
+                }
+              }
+            }
+        ";
+        let data: GraphQlCheckSuitesData = self.graphql(query, &serde_json::json!({ "suites": suites }))?;
+        let timed_out: Vec<String> = data
+            .nodes
+            .into_iter()
+            .flatten()
+            .filter(GraphQlSuiteJobs::has_timed_out_job)
+            .map(|suite| suite.id)
+            .collect();
+        Ok(runs.iter().find(|run| run.check_suite_node_id.as_ref().is_some_and(|suite| timed_out.contains(suite))))
+    }
+
     fn get_ruleset(&self, id: u64) -> Result<RestRuleset> {
         self.rest_get(&format!("{}/rulesets/{id}", self.repo_path()))
     }

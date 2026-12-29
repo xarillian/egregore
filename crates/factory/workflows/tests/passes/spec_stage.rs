@@ -1,6 +1,8 @@
 //! A spec from its submission to the agent that acts on its verdict.
 
-use egregore_factory_rules::ports::{IssueId, SpecReview, SpecStore as _, SpecVerdict};
+use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::ports::{IssueId, SpecReview, SpecStore as _, SpecVerdict, StateStore as _};
+use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 
 use crate::world::{Factory, TestResult};
 
@@ -91,6 +93,29 @@ fn with_no_aeon_the_operator_rules_on_the_spec() -> TestResult {
     // Assert
     let spec = factory.specs.latest_spec(&factory.app.repo, &ISSUE, None)?.ok_or("no spec")?;
     assert_eq!(factory.specs.spec_review(&spec)?, SpecReview::WithOperator);
+    Ok(())
+}
+
+#[test]
+fn a_spec_that_waits_for_the_operator_stays_pending_once_a_person_opens_a_pull_request_for_its_issue() -> TestResult {
+    // Setup
+    let (factory, _) = submitted("")?;
+    factory.pass(1_060)?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("load-the-manifest", "Closes #42");
+
+    // Execute
+    factory.pass(1_120)?;
+
+    // Assert
+    let repo = &factory.app.repo;
+    let waits = factory.ledger.waits(repo)?;
+    let conditions: Vec<&str> = waits.iter().map(|wait| wait.condition.as_str()).collect();
+    assert_eq!(conditions, ["spec_with_operator"]);
+    let projects = [SpecReviewProject { repo: repo.clone(), tracker: TrackerKind::GitLab }];
+    let pending = pending_spec_reviews(&factory.ledger, &factory.specs, &projects)?;
+    let issues: Vec<&IssueId> = pending.iter().map(|pending| &pending.spec.issue).collect();
+    assert_eq!(issues, [&ISSUE]);
     Ok(())
 }
 
