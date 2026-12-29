@@ -1469,6 +1469,14 @@
       },
       "description": "Local Strata servers that egregore starts before a pi agent runs on their model.",
       "type": "object"
+    },
+    "undo_secs": {
+      "default": 8,
+      "description": "Seconds the daemon holds a reply or an answer from the window before it applies it, so that the operator can\nundo it.",
+      "format": "uint64",
+      "maximum": 10,
+      "minimum": 5,
+      "type": "integer"
     }
   },
   "title": "egregore machine config",
