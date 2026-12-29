@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use egregore_contracts::is_busy_status;
 use proptest::prelude::*;
 use proptest::sample::select;
 
@@ -19,9 +20,10 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus, ForgeComment,
-    HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind,
-    SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
+    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
+    DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest,
+    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -232,6 +234,13 @@ enum Waiting {
     Blocker,
 }
 
+/// Whether the agent of an issue was asked to stop and has not been told to continue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    NotAsked,
+    Asked,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Case {
     stage: Stage,
@@ -242,6 +251,7 @@ struct Case {
     stored: Stored,
     waiting: Waiting,
     pull: Option<Pull>,
+    stop: Stop,
 }
 
 impl Default for Case {
@@ -255,6 +265,7 @@ impl Default for Case {
             stored: Stored::Fingerprint,
             waiting: Waiting::Nothing,
             pull: None,
+            stop: Stop::NotAsked,
         }
     }
 }
@@ -326,6 +337,15 @@ impl Case {
     fn pull_request(&self) -> Option<Pull> {
         let handing_over = !matches!(self.spec, Spec::Absent | Spec::Unwritten);
         self.pull.filter(|_| !handing_over)
+    }
+
+    /// Returns whether the issue has an agent that was asked to stop and has ended its turn.
+    fn has_rested_after_stop_request(&self) -> bool {
+        let resting = match self.agent {
+            Agent::Absent => false,
+            Agent::Spec(status) | Agent::Implement(status) => !is_busy_status(status),
+        };
+        resting && self.stop == Stop::Asked
     }
 
     /// Returns whether the pull request was opened by hand for an issue no one has claimed: no fingerprint is stored for
@@ -529,7 +549,13 @@ impl Setting {
                 }
                 open_prs.push(open_pull_request(pull, number, issue.branch()));
             }
-            terminals.extend(case.terminal(number));
+            // Only a live terminal has a stop request, so an issue with no agent has none.
+            if let Some(terminal) = case.terminal(number) {
+                if case.stop == Stop::Asked {
+                    ledger.stop_requests.push(StopRequest::of(&terminal, 500));
+                }
+                terminals.push(terminal);
+            }
             issues.push(issue);
         }
         if self.aeon == Aeon::Live {
@@ -665,8 +691,19 @@ impl Built {
         open.any(|pr| pr.number == pr_number && matches!(&pr.ci, HeadCi::Failed(failure) if failure.has_newer_run))
     }
 
+    fn view<'a>(&'a self, diff: &'a WorldDiff, overlay: &'a PassOverlay) -> WorldView<'a> {
+        WorldView { config: &self.config, snapshot: &self.snapshot, diff, ledger: &self.ledger, overlay }
+    }
+
+    /// Returns the state of each issue the world shows.
+    fn states(&self) -> Vec<(u64, Option<WorkState>)> {
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = self.view(&diff, &overlay);
+        self.numbers.iter().map(|(number, id)| (*number, state_of(&view, &repo(), id))).collect()
+    }
+
     /// Runs `reconciler` and returns each action it plans, with the state of the issue it plans it for.
-    fn planned(&self, reconciler: &dyn Reconciler) -> Vec<(u64, Action, WorkState)> {
+    fn planned(&self, reconciler: &dyn Reconciler) -> Vec<Planned> {
         let mut overlay = PassOverlay::default();
         // Dispatch launches a GitHub issue only after issue triage passed it.
         if reconciler.name() == "dispatch" {
@@ -675,33 +712,48 @@ impl Built {
             }
         }
         let diff = WorldDiff::default();
-        let view = WorldView {
-            config: &self.config,
-            snapshot: &self.snapshot,
-            diff: &diff,
-            ledger: &self.ledger,
-            overlay: &overlay,
-        };
+        let view = self.view(&diff, &overlay);
         reconciler
             .reconcile(&view)
             .iter()
             .filter_map(|intent| self.action(&intent.effect))
             .map(|(number, action)| {
-                let state = state_of(&view, &repo(), &self.numbers[usize::try_from(number - 1).expect("index")].1)
-                    .expect("an issue with an action has a state");
-                (number, action, state)
+                let id = &self.numbers[usize::try_from(number - 1).expect("index")].1;
+                let state = state_of(&view, &repo(), id).expect("an issue with an action has a state");
+                Planned { number, action, state }
             })
             .collect()
     }
 }
 
+/// An action a reconciler plans for an issue, and the state of the issue it plans it for.
+#[derive(Debug)]
+struct Planned {
+    number: u64,
+    action: Action,
+    state: WorkState,
+}
+
+impl Planned {
+    /// Returns whether the state allows the action while the daemon polls, and says it waits for a resume while the
+    /// daemon is paused or stopped. Putting a lint hold on the board only tells the operator of it, so the issue
+    /// waits for no resume.
+    fn agrees(&self) -> bool {
+        let waits_for_resume = |polling| self.state.conditions_while(polling).contains(&Condition::PollingPaused);
+        let only_tells = self.action == Action::PutLintHoldOnBoard;
+        self.action.is_allowed_by(&self.state)
+            && (only_tells
+                || [DaemonPollingState::Paused, DaemonPollingState::Stopped].into_iter().all(waits_for_resume))
+    }
+}
+
 /// Returns every action the reconcilers plan in the world `setting` describes, with the state of its issue.
-fn planned(setting: &Setting) -> Vec<(u64, Action, WorkState)> {
+fn planned(setting: &Setting) -> Vec<Planned> {
     let built = setting.build();
-    let changes_no_step = |(number, action, _): &(u64, Action, WorkState)| {
-        let case = &setting.cases[usize::try_from(number - 1).expect("index")];
+    let changes_no_step = |planned: &Planned| {
+        let case = &setting.cases[usize::try_from(planned.number - 1).expect("index")];
         let about_the_pull_request =
-            matches!(action, Action::Merge | Action::DispatchTriage | Action::PutLintHoldOnBoard);
+            matches!(planned.action, Action::Merge | Action::DispatchTriage | Action::PutLintHoldOnBoard);
         about_the_pull_request && case.has_hand_opened_pull_request()
     };
     let planned = DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| built.planned(reconciler));
@@ -750,8 +802,9 @@ fn case() -> impl Strategy<Value = Case> {
         select(vec![Stored::Fingerprint, Stored::Nothing]),
         select(vec![Waiting::Nothing, Waiting::Comment, Waiting::Question, Waiting::Blocker]),
         proptest::option::of(pull()),
+        select(vec![Stop::NotAsked, Stop::Asked]),
     )
-        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull)| Case {
+        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop)| Case {
             stage,
             marker,
             spec,
@@ -760,6 +813,7 @@ fn case() -> impl Strategy<Value = Case> {
             stored,
             waiting,
             pull,
+            stop,
         })
 }
 
@@ -798,9 +852,41 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
     #[test]
-    fn the_state_of_an_issue_allows_every_action_a_reconciler_plans_for_it(setting in setting()) {
-        for (number, action, state) in planned(&setting) {
-            prop_assert!(action.is_allowed_by(&state), "#{number}: {action:?} planned in {state:?}");
+    fn the_state_of_an_issue_allows_every_action_planned_for_it_and_says_it_waits_for_a_resume_on_standby(
+        setting in setting()
+    ) {
+        for planned in planned(&setting) {
+            prop_assert!(planned.agrees(), "{planned:?}");
+        }
+    }
+
+    #[test]
+    fn standing_by_adds_only_the_wait_for_a_resume(
+        setting in setting(),
+        standby in select(vec![DaemonPollingState::Paused, DaemonPollingState::Stopped]),
+    ) {
+        for (number, state) in setting.build().states() {
+            let Some(state) = state else { continue };
+            let polling = state.conditions_while(DaemonPollingState::Polling);
+            for condition in state.conditions_while(standby) {
+                let kept = *condition == Condition::PollingPaused || polling.contains(condition);
+                prop_assert!(kept, "#{number}: {condition:?} only while {standby:?}, beside {polling:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_agent_shows_at_work_on_standby_once_it_has_rested_after_a_stop_request(
+        setting in setting(),
+        standby in select(vec![DaemonPollingState::Paused, DaemonPollingState::Stopped]),
+    ) {
+        for ((number, state), case) in setting.build().states().into_iter().zip(&setting.cases) {
+            let Some(state) = state.filter(|_| case.has_rested_after_stop_request()) else { continue };
+            // A live fingerprint holds a queued issue, which is no work of the agent's.
+            let at_work = state.conditions_while(standby).iter().find(|condition| {
+                condition.waits_on() == WaitsOn::Agent && !matches!(condition, Condition::FingerprintLive { .. })
+            });
+            prop_assert!(at_work.is_none(), "#{number}: {at_work:?} for {case:?}");
         }
     }
 }
@@ -858,9 +944,9 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
         let planned = planned(&setting);
 
         // Assert
-        assert!(planned.iter().any(|(_, action, _)| *action == expected), "{expected:?} in {setting:?}: {planned:?}");
-        for (number, action, state) in planned {
-            assert!(action.is_allowed_by(&state), "#{number}: {action:?} planned in {state:?} for {setting:?}");
+        assert!(planned.iter().any(|planned| planned.action == expected), "{expected:?} in {setting:?}: {planned:?}");
+        for planned in planned {
+            assert!(planned.agrees(), "{planned:?} for {setting:?}");
         }
     }
 }

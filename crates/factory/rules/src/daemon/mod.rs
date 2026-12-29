@@ -52,6 +52,12 @@ pub struct QueuedIssue {
 }
 
 impl QueuedIssue {
+    /// Returns what queued issues sort by for dispatch: the higher priority first, then the older issue.
+    #[must_use]
+    pub fn dispatch_order(&self) -> (Priority, &str) {
+        (self.priority, &self.created_at)
+    }
+
     /// Returns the branch the daemon opens for the issue: the tracker's suggestion, else `egregore/<slug>`.
     #[must_use]
     pub fn branch(&self) -> String {
@@ -158,7 +164,7 @@ pub fn select_next_dispatch(
         .iter()
         .filter(|issue| project_holds(config, &slots.repo_counts, green_repos, issue).is_empty())
         .collect();
-    eligible.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.created_at.cmp(&b.created_at)));
+    eligible.sort_by(|a, b| a.dispatch_order().cmp(&b.dispatch_order()));
     eligible.into_iter().find_map(|issue| {
         let entry = slots.pick(config, launch_role(spec_repos, &issue.repo), current_hour).ok()?;
         Some(DispatchPlan { issue: issue.clone(), entry, fingerprint: fingerprint(issue) })

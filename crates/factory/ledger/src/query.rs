@@ -3,11 +3,13 @@
 use std::path::Path;
 
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
 
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::ports::{Change, IssueId, RepoId};
 
 use super::DbResult as _;
+use super::state::{PULL_REQUEST_SUBJECT_PREFIX, read_changes, stored_issue};
 
 /// The rows a statement returned, as text. A `NULL` is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +33,39 @@ impl StateReader {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).db()?;
         Ok(Self { conn })
+    }
+
+    /// Returns the `newest` changes to `issue` of `repo`, oldest first: those to the issue, to its pull requests, and to
+    /// the agents on either.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when the changes cannot be read.
+    pub fn changes_about(&self, repo: &RepoId, issue: &IssueId, newest: u32) -> Result<Vec<Change>> {
+        // An agent's subject is the work it is on, a `/`, and its name. `0` is the character after `/`.
+        let mut stmt = self
+            .conn
+            .prepare(
+                "WITH works(work) AS (
+                     VALUES (?2)
+                     UNION ALL
+                     SELECT ?5 || number FROM pull_requests WHERE repo = ?1 AND issue = ?3
+                 )
+                 SELECT id, CAST(strftime('%s', at) AS INTEGER), repo, subject, field, old, new, reason
+                 FROM works CROSS JOIN changes ON changes.repo = ?1 AND subject = work
+                 UNION ALL
+                 SELECT id, CAST(strftime('%s', at) AS INTEGER), repo, subject, field, old, new, reason
+                 FROM works CROSS JOIN changes
+                     ON changes.repo = ?1 AND subject >= work || '/' AND subject < work || '0'
+                 ORDER BY id DESC LIMIT ?4",
+            )
+            .db()?;
+        let mut changes = read_changes(
+            &mut stmt,
+            params![repo.to_string(), issue.to_string(), stored_issue(issue), newest, PULL_REQUEST_SUBJECT_PREFIX],
+        )?;
+        changes.reverse();
+        Ok(changes)
     }
 
     /// Runs `sql` and returns every row.
@@ -69,7 +104,9 @@ mod tests {
     use std::path::PathBuf;
 
     use egregore_factory_rules::daemon::work_state::WaitsOn;
-    use egregore_factory_rules::ports::{RepoId, StateStore as _, WaitObservation};
+    use egregore_factory_rules::ports::{
+        Change, ChangeEntry, IssueId, PullRequestObservation, RepoId, StateStore as _, WaitObservation,
+    };
 
     use super::{StateReader, Table};
     use crate::SqliteLedger;
@@ -78,6 +115,83 @@ mod tests {
         let path = std::env::temp_dir().join(format!("egregore-state-{name}-{}.db", std::process::id()));
         drop(std::fs::remove_file(&path));
         path
+    }
+
+    #[test]
+    fn the_history_of_an_issue_takes_its_pull_requests_and_agents_and_nothing_of_another_issue_or_project() {
+        // Setup
+        let path = database("history");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let repo = |name| RepoId::parse(name).expect("repo");
+        let pull_request = |number, issue| PullRequestObservation {
+            number,
+            issue: Some(issue),
+            head_sha: "abc".to_owned(),
+            ci: "passed".to_owned(),
+            ci_run: None,
+            review: None,
+        };
+        let open = [pull_request(7, IssueId::GitHub(4)), pull_request(70, IssueId::GitHub(42))];
+        ledger.observe_pull_requests(&repo("acme/app"), &open, &[], 10).expect("pull requests");
+        let subjects = [
+            ("acme/app", "#4"),
+            ("acme/app", "#4/scribe"),
+            ("acme/app", "PR 7/reader"),
+            ("acme/app", "#42"),
+            ("acme/app", "#42/scribe"),
+            ("acme/app", "PR 70/reader"),
+            ("acme/other", "#4"),
+            ("acme/other", "PR 7"),
+        ];
+        for (project, subject) in subjects {
+            let entry = ChangeEntry {
+                repo: Some(repo(project)),
+                subject: subject.to_owned(),
+                field: "state".to_owned(),
+                old: None,
+                new: Some("working".to_owned()),
+                reason: None,
+            };
+            ledger.record_change(&entry, 20).expect("change");
+        }
+        let reader = StateReader::open(&path).expect("reader");
+
+        // Execute
+        let read = |newest| reader.changes_about(&repo("acme/app"), &IssueId::GitHub(4), newest).expect("history");
+        let (history, newest) = (read(100), read(2));
+
+        // Assert
+        // The first observation of a pull request records one change of its own.
+        let expected = ["PR 7", "#4", "#4/scribe", "PR 7/reader"];
+        let subjects =
+            |changes: &[Change]| changes.iter().map(|change| change.entry.subject.clone()).collect::<Vec<_>>();
+        assert_eq!(subjects(&history), expected);
+        assert_eq!(subjects(&newest), ["#4/scribe", "PR 7/reader"]);
+    }
+
+    #[test]
+    fn the_history_of_a_linear_issue_takes_its_pull_request() {
+        // Setup
+        let path = database("linear-history");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let issue = IssueId::Linear("OPS-7".to_owned());
+        let pull_request = PullRequestObservation {
+            number: 12,
+            issue: Some(issue.clone()),
+            head_sha: "abc".to_owned(),
+            ci: "passed".to_owned(),
+            ci_run: None,
+            review: None,
+        };
+        ledger.observe_pull_requests(&repo, &[pull_request], &[], 10).expect("pull requests");
+
+        // Execute
+        let history = StateReader::open(&path).expect("reader").changes_about(&repo, &issue, 100).expect("history");
+
+        // Assert
+        let subjects: Vec<_> = history.iter().map(|change| change.entry.subject.as_str()).collect();
+        assert_eq!(subjects, ["PR 12"]);
     }
 
     #[test]

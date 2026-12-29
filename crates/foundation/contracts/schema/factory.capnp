@@ -50,6 +50,114 @@ interface GraphViewer {
   allSnapshots @2 () -> (snapshots :List(GraphSnapshot));
 }
 
+enum WorkStep {
+  queued @0;
+  spec @1;
+  specReview @2;
+  implementation @3;
+  pullRequest @4;
+  merged @5;
+}
+
+enum WorkWaiter {
+  operator @0;
+  aeon @1;
+  agent @2;
+  egregore @3;
+}
+
+struct WorkCondition {
+  name @0 :Text;
+  reason @1 :Text;
+  waitsOn @2 :WorkWaiter;
+  hasUntil @3 :Bool;
+  until @4 :UInt64;
+}
+
+struct WorkIssue {
+  id @0 :Text;
+  project @1 :Text;
+  issue @2 :Text;
+  hasTitle @3 :Bool;
+  title @4 :Text;
+  hasPriority @5 :Bool;
+  priority @6 :Text;
+  step @7 :WorkStep;
+  conditions @8 :List(WorkCondition);
+  hasUrl @9 :Bool;
+  url @10 :Text;
+}
+
+struct WorkPullRequest {
+  number @0 :UInt64;
+  url @1 :Text;
+}
+
+struct WorkAgent {
+  name @0 :Text;
+  terminal @1 :Text;
+  hasStage @2 :Bool;
+  stage @3 :Text;
+  harness @4 :Text;
+  hasModel @5 :Bool;
+  model @6 :Text;
+}
+
+struct WorkSpec {
+  revision @0 :UInt32;
+  author @1 :Text;
+  text @2 :Text;
+  createdAt @3 :UInt64;
+}
+
+struct WorkAnswer {
+  by @0 :Text;
+  text @1 :Text;
+  at @2 :UInt64;
+}
+
+struct WorkQuestion {
+  id @0 :Text;
+  agent @1 :Text;
+  question @2 :Text;
+  why @3 :Text;
+  hasThread @4 :Bool;
+  thread @5 :Text;
+  askedAt @6 :UInt64;
+  hasAnswer @7 :Bool;
+  answer @8 :WorkAnswer;
+}
+
+struct WorkChange {
+  id @0 :UInt64;
+  at @1 :UInt64;
+  subject @2 :Text;
+  field @3 :Text;
+  hasOld @4 :Bool;
+  old @5 :Text;
+  hasNew @6 :Bool;
+  new @7 :Text;
+  hasReason @8 :Bool;
+  reason @9 :Text;
+}
+
+struct WorkItem {
+  issue @0 :WorkIssue;
+  hasPullRequest @1 :Bool;
+  pullRequest @2 :WorkPullRequest;
+  agents @3 :List(WorkAgent);
+  hasSpec @4 :Bool;
+  spec @5 :WorkSpec;
+  questions @6 :List(WorkQuestion);
+  history @7 :List(WorkChange);
+}
+
+# The issues in the queue and in progress, as the daemon last read them. Both calls fail until it has read its projects.
+interface WorkViewer {
+  work @0 () -> (issues :List(WorkIssue));
+  item @1 (id :Text) -> (item :WorkItem, found :Bool);
+}
+
 # Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries
 # it as the tracker writes it.
 interface IssueDesk {
@@ -62,4 +170,5 @@ interface IssueDesk {
 
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
+  workViewer @1 () -> (viewer :WorkViewer);
 }

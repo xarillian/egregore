@@ -188,3 +188,102 @@ export interface WaitingAnswer {
 
 /** What the daemon holds, oldest first. Mods re-render when the list changes. */
 export function waitingAnswers(): DaemonRead & { answers: WaitingAnswer[] };
+
+/** The step of the factory an issue is at. */
+export type WorkStep = "queued" | "spec" | "spec_review" | "implementation" | "pull_request" | "merged";
+
+/** One thing an issue waits for. */
+export interface WorkCondition {
+  /** Stable, such as "open_blockers" or "polling_paused". A later egregore may add names. */
+  name: string;
+  /** The wait in words. */
+  reason: string;
+  waits_on: "operator" | "aeon" | "agent" | "egregore";
+  /** When the wait ends, where that is known. */
+  until: number | null;
+}
+
+/** One issue in the queue or in progress. */
+export interface WorkIssue {
+  /** What `workItem` takes. */
+  id: string;
+  /** The project's owner/repo, such as "acme/app". `graph` takes it. */
+  project: string;
+  /** "#12" or "OPS-7", which is also the key of its node in `graph`. */
+  issue: string;
+  title: string | null;
+  priority: "p0" | "p1" | "p2" | "p3" | null;
+  step: WorkStep;
+  /** Ordered by who they wait on, the operator's first. */
+  conditions: WorkCondition[];
+  /** The issue's web page. */
+  url: string | null;
+}
+
+/** One issue with what is known about its work. */
+export interface WorkItem extends WorkIssue {
+  /** Its open pull request. */
+  pull_request: { number: number; url: string } | null;
+  /** The live agents on it. `terminal` is a terminal's address. */
+  agents: { name: string; terminal: string; stage: string | null; harness: string; model: string | null }[];
+  /** The latest spec submitted for it. */
+  spec: { revision: number; author: string; text: string; created_at: number } | null;
+  /** The questions its agents asked, oldest first. `thread` is what `thread` takes. */
+  questions: {
+    id: string;
+    agent: string;
+    question: string;
+    why: string;
+    thread: string | null;
+    asked_at: number;
+    answer: { by: string; text: string; at: number } | null;
+  }[];
+  /** The newest 500 changes to it, its agents, and its pull request, oldest first. */
+  history: {
+    id: number;
+    at: number;
+    subject: string;
+    field: string;
+    old: string | null;
+    new: string | null;
+    reason: string | null;
+  }[];
+}
+
+/** One issue of a dependency graph. */
+export interface GraphIssue {
+  key: string;
+  title: string;
+  status: string;
+  progress: "not_started" | "started" | "finished";
+  /** Whether it belongs to another project. */
+  outside: boolean;
+  /** What holds it back. `keys` names the issues it waits on, is held by, or is in a cycle with. */
+  hold: { kind: "finished" | "free" | "waits_on" | "held_outside" | "in_cycle"; keys: string[] };
+  /** The unfinished issues of the next stage that it blocks directly. */
+  holds_up: string[];
+  url: string | null;
+  /** Where egregore draws it: on the grid of stages, or on the shelf of issues with no relations when `loose`. */
+  column: number;
+  row: number;
+  loose: boolean;
+}
+
+/** One project's dependency graph. An edge's `from` blocks its `to`, both issue keys. */
+export interface DependencyGraph {
+  project: string;
+  issues: GraphIssue[];
+  edges: { from: string; to: string; cycle: boolean }[];
+}
+
+/** The issues in the queue or in progress of every project egregore polls, in the order egregore takes them. Mods
+ *  re-render when the list changes. */
+export function work(): DaemonRead & { issues: WorkIssue[] };
+
+/** One issue by its `id`. null until the daemon has answered, and for an id that `work` does not list. Mods re-render
+ *  when it changes. */
+export function workItem(id: string): DaemonRead & { item: WorkItem | null };
+
+/** The dependency graph of a project, by its owner/repo. null until the daemon has answered, for a project egregore
+ *  does not poll, and while its tracker has not been read. Mods re-render when it changes. */
+export function graph(project: string): DaemonRead & { graph: DependencyGraph | null };

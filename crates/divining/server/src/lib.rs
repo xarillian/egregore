@@ -354,6 +354,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_store_handle_returns_the_questions_about_an_issue() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let asked = handle
+            .ask(NewQuestion {
+                at: 100,
+                agent: "42-ldthmrgp".to_owned(),
+                repo: "acme/app".to_owned(),
+                issue: "#42".to_owned(),
+                question: "Which pull requests count as external?".to_owned(),
+                why: "The criterion names them without defining them.".to_owned(),
+            })
+            .await
+            .expect("ask");
+
+        // Execute
+        let about = handle.questions_about("acme/app".to_owned(), "#42".to_owned()).await.expect("questions");
+
+        // Assert
+        assert_eq!(about, [asked]);
+    }
+
+    #[tokio::test]
     async fn the_aeon_cannot_approve_a_file_request_by_claiming_the_operator_role() {
         // Setup
         let dir = temp_socket_dir("div-aeon-verdict");
