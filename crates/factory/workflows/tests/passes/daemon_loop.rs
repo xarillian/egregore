@@ -8,13 +8,14 @@ use egregore_contracts::work::{Step, WorkIssue, WorkPullRequest};
 use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{Checkout, HarnessLauncher as _, LedgerStore as _, Stage};
+use egregore_factory_rules::ports::{Checkout, HarnessLauncher as _, LedgerStore, Stage};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
 };
 use egregore_factory_workflows::digest::DigestDelivery;
-use egregore_factory_workflows::stop::resume_agent;
+use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 use egregore_factory_workflows::work_registry::WorkRegistry;
 use egregore_test_support::temp_socket_dir;
 
@@ -632,6 +633,36 @@ fn a_stop_message_an_agent_refuses_is_sent_again_at_the_next_sweep() -> TestResu
 
     // Assert
     assert_eq!(factory.herdr.take_sent(&agent), [STOP_REQUEST_MESSAGE]);
+    Ok(())
+}
+
+/// A log that pauses the daemon at its first line, which a sweep writes once it asked an agent.
+struct PausesAfterAnAsk<'a>(&'a dyn LedgerStore);
+
+impl DaemonLog for PausesAfterAnAsk<'_> {
+    fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
+        self.0.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        epoch_secs.to_string()
+    }
+}
+
+#[test]
+fn a_sweep_whose_stop_is_undone_midway_asks_no_further_agent() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agents = implementing(&factory, &[42, 43])?;
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 1_000)?;
+
+    // Execute
+    ask_agents_to_stop(&factory.herdr, &factory.ledger, &PausesAfterAnAsk(&factory.ledger), 1_000)?;
+
+    // Assert
+    let sent: Vec<String> = agents.iter().flat_map(|agent| factory.herdr.take_sent(agent)).collect();
+    assert_eq!(sent, [STOP_REQUEST_MESSAGE]);
+    assert_eq!(factory.ledger.stop_requests()?.len(), 1);
     Ok(())
 }
 

@@ -39,6 +39,10 @@ pub fn ask_agents_to_stop(
         let Some(agent) = LabelledAgent::read(terminal) else {
             continue;
         };
+        // An undo or Play during the sweep tells only the agents already asked to continue.
+        if ledger.daemon_polling_state()? != DaemonPollingState::Stopped {
+            return Ok(());
+        }
         // Record first, so a crash before the send cannot leave an agent that stopped and that Play never continues.
         ledger.record_stop_request(&StopRequest::of(terminal, now_epoch_secs))?;
         match launcher.send(&terminal.address, STOP_REQUEST_MESSAGE) {
