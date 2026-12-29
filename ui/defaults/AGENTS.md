@@ -47,8 +47,9 @@ elements, a native GPU UI (`div()`, flex, children,
 `.on_click`). There's no DOM: the script describes, Rust draws. Background:
 https://gpui-kit.com. The egregore app carries its own copy with additions
 (`frames`, `loop`), so **the type files here are the truth**:
-`gpui-kit.d.ts` for elements and `herdr.d.ts` for the app's data and
-commands. They're rewritten on every start to match this version.
+`gpui-kit.d.ts` for elements, `herdr.d.ts` for the app's data and
+commands, and `egregore.d.ts` for egregore's config and daemon. They're rewritten on every start to match this
+version.
 
 ## Changing things safely
 
@@ -1144,7 +1145,7 @@ The first time a mod has link rules on a personal layout, egregore adds it to
 that layout. Edit `link_handlers` to reorder or remove it.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
-`{link, source}` and can import the usual functions from `"herdr"`. The source
+`{link, source}` and can import the usual functions from `"herdr"` and `"egregore"`. The source
 names the clicked terminal and its machine, cwd, pane, tab and space.
 `link.raw` keeps the original text or the OSC 8 destination. `link.path` is
 null for remote, unresolved or non-UTF-8 paths. Plain paths can carry a
@@ -1352,8 +1353,7 @@ The full surface is in `gpui-kit.d.ts` next to this file.
 All of it is in `herdr.d.ts`. In short:
 
 - Live data: `spaces()` (each with its tabs, status, name, named, folder,
-  machine, kind, branch), `resolvedConfig(spaceId)` (the egregore config that applies to a space: every
-  setting in force by its dotted key, from the project's manifest and this computer's config; read-only),
+  machine, kind, branch),
   `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),
@@ -1446,6 +1446,20 @@ All of it is in `herdr.d.ts`. In short:
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/egregore-ui`).
+
+### The `egregore` module
+
+What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. All of
+it is read-only, and a mod draws again when a value changes.
+
+- `resolvedConfig(spaceId)`: the egregore config that applies to a space, as every setting in force by its dotted
+  key, from the project's manifest and this computer's config.
+- `daemon()` (`polling`: "polling", "paused" or "stopped"), `inbox()` (`threads`: the open threads of egregore's Inbox in
+  ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
+  text). All three are read every 2 seconds and carry `running` (the daemon answered) and `error` (why the value
+  is not current, else null). Without a daemon they keep their last value and say "The daemon is not running." A
+  copy in a pane of a space on another machine gets an error instead, and so does `handleLink` for a click there.
+  A copy outside every tab (a sidebar, header, popup or floating block) reads this computer's daemon.
 
 ## herdr-core (`hc`)
 

@@ -1,12 +1,14 @@
 use std::collections::BTreeSet;
 
+use crate::config::CiConfig;
+use crate::daemon::CiRepairCandidate;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
+use crate::daemon::work_state::{Condition, Repair};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{CiRepairCandidate, WaitReason};
-use crate::ports::{HeadCi, RepoId};
+use crate::ports::{CiFailure, HeadCi, OpenPullRequest, RepoId};
 
 use super::Reconciler;
 
@@ -25,20 +27,16 @@ impl Reconciler for CiRepair {
             world.snapshot.projects.iter().flat_map(|project| due_repairs(world, project, &busy)).collect();
         let mut ready_messages = Vec::new();
         let mut cold_launches = Vec::new();
-        let mut intents = Vec::new();
         for candidate in repairs {
             match world.fingerprinted_agent(&candidate.fingerprint) {
                 ImplementingAgent::Ready(terminal) => ready_messages.push((candidate, terminal)),
                 ImplementingAgent::Absent => cold_launches.push(candidate),
-                ImplementingAgent::Errored(terminal) => {
-                    let reason = WaitReason::AgentErrored { terminal: terminal.address.clone() };
-                    intents.push(repair_waiting(candidate, reason));
-                }
-                ImplementingAgent::Busy => {}
+                ImplementingAgent::Errored(_) | ImplementingAgent::Busy => {}
             }
         }
 
         let mut slots = Slots::from_world(world);
+        let mut intents = Vec::new();
         let mut messaged_terminals = BTreeSet::new();
         let mut claimed_branches = BTreeSet::new();
 
@@ -61,18 +59,76 @@ impl Reconciler for CiRepair {
                     Ok((checkout.map(|c| c.path.clone()), entry))
                 },
             );
-            intents.push(match planned {
-                Ok((checkout, entry)) => Intent::repair_ci(candidate, checkout, entry),
-                Err(reason) => repair_waiting(candidate, reason),
-            });
+            if let Ok((checkout, entry)) = planned {
+                intents.push(Intent::repair_ci(candidate, checkout, entry));
+            }
         }
         intents
     }
 }
 
-/// Returns the fingerprinted pull requests in `project` whose head CI failed long enough ago to repair: the failure
-/// outlived the project's repair delay with no newer run, no agent works on the branch, and the head has attempts left.
-/// A failed review triage run is never repaired.
+/// Returns when the repair of `failure` starts (Unix epoch seconds): once it has stood for the project's repair delay.
+fn repair_starts_at(ci: &CiConfig, failure: &CiFailure) -> u64 {
+    failure.failed_at_epoch_secs.saturating_add(ci.repair_delay_minutes.saturating_mul(60))
+}
+
+/// Returns the repair `pr`'s failed CI is due, or what holds it. `None` when CI has not failed on its head.
+///
+/// A repair is due once the failure outlived the project's repair delay with no newer run, no agent works on the
+/// branch, and the head has attempts left. A failed review triage run is never repaired.
+pub(crate) fn ci_repair(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    busy: &BTreeSet<(RepoId, String)>,
+) -> Option<Result<CiRepairCandidate, Condition>> {
+    let HeadCi::Failed(failure) = &pr.ci else {
+        return None;
+    };
+    Some(repair_of(world, project, pr, failure, busy))
+}
+
+fn repair_of(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    failure: &CiFailure,
+    busy: &BTreeSet<(RepoId, String)>,
+) -> Result<CiRepairCandidate, Condition> {
+    let fingerprint = world.pr_fingerprint(&project.repo, pr).ok_or(Condition::NoFingerprint)?;
+    let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
+    let starts_at = repair_starts_at(&project.ci, failure);
+    if failure.workflow_name.eq_ignore_ascii_case("review triage") {
+        return Err(Condition::HeldByReviewTriage { reason: failure.run_url.clone() });
+    }
+    if failure.has_newer_run {
+        return Err(Condition::Ci);
+    }
+    if busy.contains(&(project.repo.clone(), pr.head_ref.clone())) {
+        return Err(Condition::FixingCi);
+    }
+    if attempts >= project.ci.max_repair_attempts {
+        return Err(Condition::RepairAttemptsUsedUp { repair: Repair::Ci, attempts: u64::from(attempts) });
+    }
+    if world.snapshot.now_epoch_secs < starts_at {
+        return Err(Condition::CiRepairDelay { starts_at });
+    }
+    Ok(CiRepairCandidate {
+        repo: project.repo.clone(),
+        pr_number: pr.number,
+        title: pr.title.clone(),
+        head_sha: pr.head_sha.clone(),
+        head_ref: pr.head_ref.clone(),
+        workflow_name: failure.workflow_name.clone(),
+        run_url: failure.run_url.clone(),
+        run_id: failure.run_id,
+        failed_at_epoch_secs: failure.failed_at_epoch_secs,
+        attempt: attempts.saturating_add(1),
+        fingerprint: fingerprint.clone(),
+    })
+}
+
+/// Returns the fingerprinted pull requests in `project` whose head CI is due a repair.
 fn due_repairs(
     world: &WorldView<'_>,
     project: &ProjectWorld,
@@ -81,39 +137,5 @@ fn due_repairs(
     let (Some(open_prs), Some(_checkouts)) = (project.open_prs.as_ref(), project.checkouts.as_ref()) else {
         return Vec::new();
     };
-    let min_age_secs = project.ci.repair_delay_minutes.saturating_mul(60);
-    open_prs
-        .iter()
-        .filter_map(|pr| {
-            let HeadCi::Failed(failure) = &pr.ci else {
-                return None;
-            };
-            let fingerprint = world.pr_fingerprint(&project.repo, pr)?;
-            let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-            let due = !failure.workflow_name.eq_ignore_ascii_case("review triage")
-                && !failure.has_newer_run
-                && attempts < project.ci.max_repair_attempts
-                && !busy.contains(&(project.repo.clone(), pr.head_ref.clone()))
-                && world.snapshot.now_epoch_secs >= failure.failed_at_epoch_secs.saturating_add(min_age_secs);
-            due.then(|| CiRepairCandidate {
-                repo: project.repo.clone(),
-                pr_number: pr.number,
-                title: pr.title.clone(),
-                head_sha: pr.head_sha.clone(),
-                head_ref: pr.head_ref.clone(),
-                workflow_name: failure.workflow_name.clone(),
-                run_url: failure.run_url.clone(),
-                run_id: failure.run_id,
-                failed_at_epoch_secs: failure.failed_at_epoch_secs,
-                attempt: attempts.saturating_add(1),
-                fingerprint: fingerprint.clone(),
-            })
-        })
-        .collect()
-}
-
-/// Logs that the repair of `candidate` waits for a later pass because of `reason`.
-fn repair_waiting(candidate: CiRepairCandidate, reason: WaitReason) -> Intent {
-    let repo = candidate.repo.clone();
-    Intent::launch_waiting(repo, MessagePurpose::CiRepair(Box::new(candidate)).describe(), reason)
+    open_prs.iter().filter_map(|pr| ci_repair(world, project, pr, busy)?.ok()).collect()
 }

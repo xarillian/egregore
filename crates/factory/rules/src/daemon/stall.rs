@@ -175,8 +175,8 @@ fn nudge(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo, noti
 #[must_use]
 pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessment> {
     let agent = LabelledAgent::read(terminal)?;
-    let touched = world.overlay.messaged_terminals.contains(&terminal.address)
-        || world.overlay.launched_agents.iter().any(|launched| launched.address == terminal.address);
+    let touched =
+        world.overlay.messaged_terminals.contains(&terminal.address) || world.was_launched_this_pass(&terminal.address);
     if touched {
         return None;
     }
