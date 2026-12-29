@@ -64,6 +64,11 @@ impl sc::log_sink::Server for RecordingLogSink {
     }
 }
 
+/// A `WorkViewer` that answers no call, for a server that only its graphs are asked of.
+struct NoWork;
+
+impl fc::work_viewer::Server for NoWork {}
+
 #[tokio::test]
 async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     // Setup
@@ -132,7 +137,8 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     let (snap, recent, cooling, paused, projects, fetched, all_graphs, shutdown_flag) = local
         .run_until(async {
             let swarm_srv = spawn_swarm_uds_server(&swarm_sock, swarm_handle).expect("swarm srv");
-            let factory_srv = spawn_factory_uds_server(&factory_sock, registry).expect("factory srv");
+            let factory_srv =
+                spawn_factory_uds_server(&factory_sock, registry, capnp_rpc::new_client(NoWork)).expect("factory srv");
             let (swarm_svc, swarm_task) = connect_uds::<sc::swarm_service::Client>(&swarm_sock).await.expect("swarm");
             let (factory_svc, factory_task) =
                 connect_uds::<fc::factory_service::Client>(&factory_sock).await.expect("factory");

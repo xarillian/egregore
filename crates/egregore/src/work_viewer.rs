@@ -1,0 +1,315 @@
+//! The `WorkViewer` capability: the work the daemon last read, with the spec, questions, and history of each issue.
+
+use std::path::PathBuf;
+
+use capnp::capability::Rc;
+use egregore_contracts::factory_capnp as fc;
+use egregore_contracts::wire::work::{write_issue, write_item};
+use egregore_contracts::wire::{list_len, write_list};
+use egregore_contracts::work::{WorkAnswer, WorkChange, WorkItem, WorkQuestion, WorkSpec};
+use egregore_contracts::{DaemonPollingState, Error, Result};
+use egregore_divining_domain::{Question, SpecRecord};
+use egregore_divining_server::StoreHandle;
+use egregore_factory_ledger::StateReader;
+use egregore_factory_rules::ports::{Change, IssueId, RepoId};
+use egregore_factory_workflows::work_registry::{FoundWork, WorkRegistry};
+use egregore_swarm_core::InMemorySwarmState;
+
+/// How many changes [`WorkItem::history`] holds at most.
+const HISTORY_LIMIT: u32 = 500;
+
+/// Where `WorkViewer` reads the work from.
+#[derive(Clone)]
+pub(crate) struct WorkSources {
+    pub(crate) registry: WorkRegistry,
+    /// Whether the daemon is paused, which decides the conditions an issue has.
+    pub(crate) state: InMemorySwarmState,
+    pub(crate) divining: StoreHandle,
+    pub(crate) db_path: PathBuf,
+}
+
+/// Returns a `WorkViewer` that reads `sources`. Both of its calls fail until the daemon has read its projects.
+pub(crate) fn work_viewer_client(sources: WorkSources) -> fc::work_viewer::Client {
+    capnp_rpc::new_client(WorkViewerServer { sources })
+}
+
+struct WorkViewerServer {
+    sources: WorkSources,
+}
+
+impl fc::work_viewer::Server for WorkViewerServer {
+    async fn work(
+        self: Rc<Self>,
+        _params: fc::work_viewer::WorkParams,
+        mut results: fc::work_viewer::WorkResults,
+    ) -> capnp::Result<()> {
+        let polling = self.sources.state.polling_state()?;
+        let issues = self.sources.registry.issues(polling).ok_or_else(not_read)?;
+        write_list(results.get().init_issues(list_len(issues.len())), &issues, write_issue);
+        Ok(())
+    }
+
+    async fn item(
+        self: Rc<Self>,
+        params: fc::work_viewer::ItemParams,
+        mut results: fc::work_viewer::ItemResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id()?.to_str()?;
+        let polling = self.sources.state.polling_state()?;
+        match self.sources.find(id, polling)? {
+            Some(found) => {
+                let item = self.sources.complete(found).await?;
+                let mut result = results.get();
+                result.set_found(true);
+                write_item(result.init_item(), &item);
+            }
+            None => results.get().set_found(false),
+        }
+        Ok(())
+    }
+}
+
+fn not_read() -> Error {
+    Error::Config("the daemon has not read its projects yet".to_owned())
+}
+
+impl WorkSources {
+    fn find(&self, id: &str, polling: DaemonPollingState) -> Result<Option<FoundWork>> {
+        self.registry.find(id, polling).ok_or_else(not_read)
+    }
+
+    /// Returns the item of `found` with what the registry does not hold.
+    async fn complete(&self, found: FoundWork) -> Result<WorkItem> {
+        let FoundWork { repo, issue_id, item } = found;
+        let (project, issue) = (repo.to_string(), issue_id.to_string());
+        let spec = self.divining.latest_spec(project.clone(), issue.clone(), None).await?.map(work_spec);
+        let asked = self.divining.questions().await?.into_iter();
+        let questions =
+            asked.filter(|asked| asked.repo == project && asked.issue == issue).map(work_question).collect();
+        let history = self.history(repo, issue_id).await?;
+        Ok(WorkItem { spec, questions, history, ..item })
+    }
+
+    async fn history(&self, repo: RepoId, issue: IssueId) -> Result<Vec<WorkChange>> {
+        let db_path = self.db_path.clone();
+        let read = move || StateReader::open(&db_path)?.changes_about(&repo, &issue, HISTORY_LIMIT);
+        let changes = tokio::task::spawn_blocking(read).await.map_err(|err| Error::Database(err.to_string()))??;
+        Ok(changes.into_iter().map(work_change).collect())
+    }
+}
+
+fn work_spec(spec: SpecRecord) -> WorkSpec {
+    WorkSpec { revision: spec.revision, author: spec.author_id, text: spec.body, created_at: spec.created_at }
+}
+
+fn work_question(asked: Question) -> WorkQuestion {
+    WorkQuestion {
+        id: asked.id,
+        agent: asked.agent,
+        question: asked.question,
+        why: asked.why,
+        thread: asked.thread_id,
+        asked_at: asked.at,
+        answer: asked.answer.map(|answer| WorkAnswer { by: answer.by, text: answer.text, at: answer.at }),
+    }
+}
+
+fn work_change(Change { id, at, entry }: Change) -> WorkChange {
+    WorkChange {
+        id,
+        at,
+        subject: entry.subject,
+        field: entry.field,
+        old: entry.old,
+        new: entry.new,
+        reason: entry.reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use egregore_client::{rpc_work, rpc_work_item};
+    use egregore_contracts::DaemonPollingState;
+    use egregore_contracts::factory_capnp as fc;
+    use egregore_contracts::work::WorkIssue;
+    use egregore_divining_domain::{NewQuestion, NewSpec};
+    use egregore_divining_server::StoreHandle;
+    use egregore_divining_store::DiviningStore;
+    use egregore_factory_forge::github::GitHubAdapter;
+    use egregore_factory_graph::{GraphRegistry, spawn_factory_uds_server};
+    use egregore_factory_ledger::SqliteLedger;
+    use egregore_factory_rules::config::ProjectConfig;
+    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::daemon::QueuedIssue;
+    use egregore_factory_rules::daemon::world::{
+        LedgerSnapshot, Observed, PassOverlay, ProjectWorld, WorldDiff, WorldSnapshot, WorldView,
+    };
+    use egregore_factory_rules::labels::Priority;
+    use egregore_factory_rules::ports::{ChangeEntry, IssueId, RepoId, Stage, StateStore as _};
+    use egregore_factory_workflows::daemon::ProjectHandle;
+    use egregore_factory_workflows::work_registry::WorkRegistry;
+    use egregore_ipc::rpc::connect_uds;
+    use egregore_swarm_core::InMemorySwarmState;
+    use egregore_test_support::temp_socket_dir;
+    use tokio::task::LocalSet;
+
+    use super::{WorkSources, work_viewer_client};
+
+    /// Publishes `acme/app` with the one queued issue `#4`.
+    fn publish(registry: &WorkRegistry, repo: &RepoId) {
+        let forge = GitHubAdapter::new(repo.clone(), "token");
+        let project = ProjectHandle {
+            repo: repo.clone(),
+            path: PathBuf::from("/app"),
+            config: ProjectConfig::parse("").expect("project config"),
+            tracker: &forge,
+            forge: &forge,
+        };
+        let snapshot = WorldSnapshot {
+            projects: vec![listing(repo)],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 100,
+        };
+        let machine = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
+        let view = WorldView {
+            config: &DaemonConfig::parse(machine).expect("machine config"),
+            snapshot: &snapshot,
+            diff: &WorldDiff::default(),
+            ledger: &LedgerSnapshot::default(),
+            overlay: &PassOverlay::default(),
+        };
+        registry.publish(&view, &[project], None);
+    }
+
+    fn listing(repo: &RepoId) -> ProjectWorld {
+        let issue = QueuedIssue {
+            repo: repo.clone(),
+            issue_id: IssueId::GitHub(4),
+            stage: Stage::Triage,
+            title: "Load the manifest".to_owned(),
+            priority: Priority::P1,
+            issue_type: None,
+            labels: Vec::new(),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+            stage_actor: None,
+            previous_stage: None,
+            label_actors: Vec::new(),
+        };
+        ProjectWorld {
+            repo: repo.clone(),
+            spec_enabled: false,
+            ci: Default::default(),
+            auto_merge: Default::default(),
+            default_branch: "main".to_owned(),
+            forge: Default::default(),
+            tracker: Default::default(),
+            triage_on_fail: Default::default(),
+            maintainer: "acme".to_owned(),
+            default_branch_failure: Observed::Fresh(None),
+            issues: Observed::Fresh(vec![issue]),
+            closed_issues: Observed::Fresh(Vec::new()),
+            open_prs: Observed::Fresh(Vec::new()),
+            closed_prs: Observed::Fresh(Vec::new()),
+            worktrees: Observed::Fresh(Vec::new()),
+            checkouts: Observed::Fresh(Vec::new()),
+            comments: Observed::Fresh(Vec::new()),
+            stacked_prs: Observed::Skipped,
+            merge_state: Observed::Skipped,
+            failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
+        }
+    }
+
+    /// Records a spec, a question, and a change to `#4` in the database at `path`.
+    fn record(path: &Path) {
+        let board = DiviningStore::open(path).expect("board");
+        let spec = NewSpec {
+            repo: "acme/app".to_owned(),
+            issue: "#4".to_owned(),
+            episode: 1,
+            commit_sha: "abc".to_owned(),
+            author_id: "scribe".to_owned(),
+            body: "## Spec".to_owned(),
+            created_at: 40,
+        };
+        board.save_spec(&spec).expect("spec");
+        for issue in ["#4", "#5"] {
+            let asked = NewQuestion {
+                at: 50,
+                agent: "scribe".to_owned(),
+                repo: "acme/app".to_owned(),
+                issue: issue.to_owned(),
+                question: format!("Which store for {issue}?"),
+                why: "Both fit.".to_owned(),
+            };
+            board.ask(&asked).expect("question");
+        }
+        let change = ChangeEntry {
+            repo: Some(RepoId::parse("acme/app").expect("repo")),
+            subject: "#4/scribe".to_owned(),
+            field: "spec".to_owned(),
+            old: None,
+            new: Some("working".to_owned()),
+            reason: None,
+        };
+        SqliteLedger::open(path).expect("ledger").record_change(&change, 60).expect("change");
+    }
+
+    fn condition_names(issues: &[WorkIssue]) -> Vec<Vec<&str>> {
+        issues.iter().map(|issue| issue.conditions.iter().map(|condition| &*condition.name).collect()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_work_calls_follow_the_polling_state_and_complete_an_item_from_the_database() {
+        // Setup
+        let dir = temp_socket_dir("work-viewer");
+        let (socket, db_path) = (dir.join("factory.sock"), dir.join("egregore.db"));
+        record(&db_path);
+        let registry = WorkRegistry::new();
+        let state = InMemorySwarmState::new();
+        let repo = RepoId::parse("acme/app").expect("repo");
+
+        // Execute
+        let (unread, polling, paused, item, unknown) = LocalSet::new()
+            .run_until(async {
+                let sources = WorkSources {
+                    registry: registry.clone(),
+                    state: state.clone(),
+                    divining: StoreHandle::spawn(DiviningStore::open(&db_path).expect("board")),
+                    db_path: db_path.clone(),
+                };
+                let viewer = work_viewer_client(sources);
+                let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewer).expect("server");
+                let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
+                let unread = rpc_work(&service).await;
+                publish(&registry, &repo);
+                let polling = rpc_work(&service).await.expect("work");
+                state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+                let paused = rpc_work(&service).await.expect("work");
+                let item = rpc_work_item(&service, &polling[0].id).await.expect("item").expect("found");
+                let unknown = rpc_work_item(&service, "acme/app#99").await.expect("item");
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (unread, polling, paused, item, unknown)
+            })
+            .await;
+
+        // Assert
+        let unread = unread.expect_err("nothing is published").to_string();
+        assert!(unread.contains("the daemon has not read its projects yet"), "{unread}");
+        assert_eq!(condition_names(&polling), [Vec::<&str>::new()]);
+        assert_eq!(condition_names(&paused), [["polling_paused"]]);
+        assert_eq!(item.spec.map(|spec| (spec.revision, spec.text)), Some((1, "## Spec".to_owned())));
+        let asked: Vec<_> = item.questions.iter().map(|asked| &*asked.question).collect();
+        assert_eq!(asked, ["Which store for #4?"]);
+        assert_eq!(item.history.iter().map(|change| &*change.subject).collect::<Vec<_>>(), ["#4/scribe"]);
+        assert_eq!(unknown, None);
+    }
+}

@@ -28,6 +28,7 @@ mod projects;
 mod rpc;
 mod window;
 mod wiring;
+mod work_viewer;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
 

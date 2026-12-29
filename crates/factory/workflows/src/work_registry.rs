@@ -112,7 +112,7 @@ impl WorkRegistry {
     ///
     /// A project whose issues or open pull requests `view` could not read keeps what it last published. A project not
     /// in `projects` is dropped.
-    pub(crate) fn publish(&self, view: &WorldView<'_>, projects: &[ProjectHandle<'_>], graphs: Option<&GraphRegistry>) {
+    pub fn publish(&self, view: &WorldView<'_>, projects: &[ProjectHandle<'_>], graphs: Option<&GraphRegistry>) {
         let forecast = forecast_dispatch(view);
         let states = |polling| work_states(view, &forecast, polling);
         let (polling, paused) = (states(DaemonPollingState::Polling), states(DaemonPollingState::Paused));
