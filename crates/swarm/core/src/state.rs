@@ -126,7 +126,7 @@ impl InMemorySwarmState {
             inner.polling_undo.take_if(|undo| undo.waits());
             return Ok(None);
         }
-        if inner.polling_undo.is_some_and(|undo| undo.waits() && undo.to == to) {
+        if inner.polling_undo.is_some_and(|undo| undo.to == to) {
             return Ok(None);
         }
         inner.last_polling_undo_id += 1;
@@ -299,7 +299,9 @@ impl SwarmRuntimeState for InMemorySwarmState {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use egregore_contracts::{ActivityMark, Cooldown, DaemonPollingState, HeldMessage, RepoId, SwarmRuntimeState};
+    use egregore_contracts::{
+        ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, SwarmRuntimeState,
+    };
 
     use proptest::prelude::*;
     use proptest::sample::select;
@@ -361,6 +363,36 @@ pub(crate) mod tests {
                 prop_assert_eq!(started, may_start && before != DaemonPollingState::Polling, "{:?}", step);
             }
         }
+    }
+
+    #[test]
+    fn a_stop_replaces_a_waiting_play_and_applies_at_once() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        state.change_polling(DaemonPollingState::Polling, 10, 10).expect("play").expect("changed");
+
+        // Execute
+        let stop = state.change_polling(DaemonPollingState::Stopped, 20, 10).expect("stop");
+
+        // Assert
+        assert!(stop.is_some());
+        assert_eq!(state.polling_undo().expect("stopped"), (DaemonPollingState::Stopped, stop));
+    }
+
+    #[test]
+    fn the_id_of_a_replaced_change_undoes_nothing() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let pause = state.change_polling(DaemonPollingState::Paused, 10, 10).expect("pause").expect("changed");
+        let stop = state.change_polling(DaemonPollingState::Stopped, 10, 10).expect("stop");
+
+        // Execute
+        let undone = state.undo_polling(pause.id);
+
+        // Assert
+        assert!(matches!(undone, Err(Error::Validation(_))), "{undone:?}");
+        assert_eq!(state.polling_undo().expect("stopped"), (DaemonPollingState::Stopped, stop));
     }
 
     #[test]

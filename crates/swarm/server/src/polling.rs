@@ -308,9 +308,10 @@ mod tests {
             asked_at,
             resumed_at,
         };
-        let asked = now_ms() / 1_000 + 60;
+        let now = now_ms() / 1_000;
+        let asked = now + 60;
         let requests = vec![
-            request("t-earlier", 100, None),
+            request("t-earlier", now - 60, None),
             request("t-deaf", asked, None),
             request("t-asked", asked, None),
             request("t-resumed", asked, Some(asked)),
