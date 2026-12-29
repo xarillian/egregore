@@ -9,8 +9,9 @@ use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover, forecast_dis
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
-    STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, Observed, PassOverlay,
+    ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
+    WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
@@ -80,6 +81,8 @@ fn project(issues: Vec<QueuedIssue>) -> ProjectWorld {
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
         triage_statuses: Observed::Skipped,
+        lints: LintRequirement::NotRequired,
+        lint_reports: Observed::Skipped,
     }
 }
 
@@ -169,6 +172,7 @@ fn pull_request() -> OpenPullRequest {
         mergeable: Mergeability::Clean,
         approval: Approval::None,
         unresolved_threads: false,
+        lints: None,
     }
 }
 
@@ -1356,4 +1360,64 @@ fn a_verdict_a_branch_update_and_news_from_the_board_for_a_resting_agent_wait_fo
             vec![Condition::SpecWithOperator, Condition::PollingPaused],
         ]
     );
+}
+
+/// Returns issue #5's pull request on a forge whose review triage the daemon starts, with no verdict yet.
+fn awaiting_triage(edit: impl FnOnce(&mut OpenPullRequest)) -> Scene {
+    let mut scene = Scene::with_pull_request(|pr| {
+        pr.review_triage = None;
+        edit(pr);
+    });
+    scene.project.forge = ForgeKind::Forgejo;
+    scene
+}
+
+#[test]
+fn lints_that_run_with_a_review_triage_the_daemon_has_yet_to_start_wait_for_a_resume() {
+    // Setup
+    let mut scene = awaiting_triage(|_| {});
+    scene.project.lints = LintRequirement::Required;
+
+    // Execute
+    let (paused, polling) = (scene.paused(), scene.state().conditions);
+
+    // Assert
+    assert_eq!(polling, [Condition::ReviewTriage, Condition::Lints]);
+    assert_eq!(paused, [Condition::PollingPaused]);
+}
+
+#[test]
+fn a_review_triage_due_on_a_head_that_failed_ci_waits_for_a_resume_beside_what_holds_the_repair() {
+    // Setup
+    let mut scene = awaiting_triage(|pr| pr.ci = HeadCi::Failed(failure()));
+    scene.ledger.ci_repair_attempts.insert((repo(), 50, "sha-50".to_owned()), 3);
+
+    // Execute
+    let paused = scene.paused();
+
+    // Assert
+    let used_up = Condition::RepairAttemptsUsedUp { repair: Repair::Ci, attempts: 3 };
+    assert_eq!(paused, [used_up, Condition::PollingPaused]);
+}
+
+#[test]
+fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() {
+    // Setup
+    let mut scene = Scene::with_pull_request(|pr| {
+        let held = StatusVerdict {
+            state: "pending".to_owned(),
+            description: "Held for the operator: comments".to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        };
+        pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
+    });
+    scene.project.lints = LintRequirement::Required;
+
+    // Execute
+    let (paused, polling) = (scene.paused(), scene.state().conditions);
+
+    // Assert
+    let held = Condition::HeldByLints { reason: "Held for the operator: comments".to_owned() };
+    assert_eq!(polling, std::slice::from_ref(&held));
+    assert_eq!(paused, [held]);
 }

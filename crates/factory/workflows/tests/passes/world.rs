@@ -170,6 +170,8 @@ impl Factory {
 /// One repository, its manifest, its issues, and its pull requests.
 pub(crate) struct Project {
     pub(crate) repo: RepoId,
+    /// Checkout the daemon reads lints from. No directory is there unless a test makes one.
+    pub(crate) path: PathBuf,
     config: ProjectConfig,
     pub(crate) tracker: Tracker,
     pub(crate) forge: Forge,
@@ -180,6 +182,7 @@ impl Project {
         let repo = RepoId::parse(repo)?;
         Ok(Self {
             config: ProjectConfig::parse(&format!("{TRACKER}{manifest}"))?,
+            path: PathBuf::from("/").join(repo.to_string()),
             tracker: Tracker { writes: Arc::clone(writes), ..Tracker::default() },
             forge: Forge {
                 writes: Arc::clone(writes),
@@ -187,6 +190,7 @@ impl Project {
                 open: Mutex::default(),
                 closed: Mutex::default(),
                 down: Mutex::default(),
+                reports: Mutex::default(),
                 closed_down: Mutex::default(),
             },
             repo,
@@ -196,7 +200,7 @@ impl Project {
     fn handle(&self) -> ProjectHandle<'_> {
         ProjectHandle {
             repo: self.repo.clone(),
-            path: PathBuf::from("/").join(self.repo.to_string()),
+            path: self.path.clone(),
             config: self.config.clone(),
             tracker: &self.tracker,
             forge: &self.forge,
@@ -225,6 +229,7 @@ impl Project {
     /// Opens a pull request for `issue` whose CI still runs.
     pub(crate) fn open_pull_request(&self, number: u64, issue: u64) {
         lock(&self.forge.open).push(OpenPullRequest {
+            lints: None,
             number,
             title: "Load the manifest".to_owned(),
             head_sha: "abc1234".to_owned(),
@@ -251,10 +256,13 @@ impl Project {
 
     /// Makes every open pull request conflict with `main`, its body ending with `marker`.
     pub(crate) fn conflict_all(&self, marker: &str) {
-        for pr in lock(&self.forge.open).iter_mut() {
-            pr.mergeable = Mergeability::Conflicting;
-            pr.body = format!("{}\n\n{marker}", pr.body);
-        }
+        self.mark_all(marker);
+        lock(&self.forge.open).iter_mut().for_each(|pr| pr.mergeable = Mergeability::Conflicting);
+    }
+
+    /// Ends every open pull request's body with `marker`, which routes work on it to the agent that carries it.
+    pub(crate) fn mark_all(&self, marker: &str) {
+        lock(&self.forge.open).iter_mut().for_each(|pr| pr.body = format!("{}\n\n{marker}", pr.body));
     }
 
     /// Merges every open pull request.
@@ -400,11 +408,47 @@ pub(crate) struct Forge {
     closed: Mutex<Vec<ClosedPullRequest>>,
     /// The error every listing of open pull requests answers with, while set.
     down: Mutex<Option<String>>,
+    /// Conversation comments, on every pull request alike.
+    reports: Mutex<Vec<ReportComment>>,
     /// The error every listing of closed pull requests answers with, while set.
     closed_down: Mutex<Option<String>>,
 }
 
 impl Forge {
+    /// Passes review triage, as `creator` posts it, on every open pull request.
+    pub(crate) fn pass_review_triage(&self, creator: &str) {
+        let verdict = StatusVerdict {
+            state: "success".to_owned(),
+            description: "May merge on its own".to_owned(),
+            creator: Some(creator.to_owned()),
+        };
+        lock(&self.open).iter_mut().for_each(|pr| pr.review_triage = Some(verdict.clone()));
+    }
+
+    /// Has the maintainer approve every open pull request's head.
+    pub(crate) fn approve_all(&self) {
+        lock(&self.open).iter_mut().for_each(|pr| pr.approval = Approval::Maintainer);
+    }
+
+    /// Leaves `body` as a comment `author` posted.
+    pub(crate) fn comment(&self, author: &str, body: &str) {
+        let mut comments = lock(&self.reports);
+        let id = u64::try_from(comments.len()).unwrap_or(u64::MAX);
+        comments.push(ReportComment { id, author: author.to_owned(), body: body.to_owned() });
+    }
+
+    /// Posts the `Lints` status as `creator` on every open pull request.
+    pub(crate) fn post_lints(&self, state: &str, description: &str, creator: &str, at: u64) {
+        let verdict = StatusVerdict {
+            state: state.to_owned(),
+            description: description.to_owned(),
+            creator: Some(creator.to_owned()),
+        };
+        let status =
+            CommitStatus { verdict, target_url: "https://ci.example/lints".to_owned(), created_at_epoch_secs: at };
+        lock(&self.open).iter_mut().for_each(|pr| pr.lints = Some(status.clone()));
+    }
+
     /// Ends CI on every open pull request with `ci`.
     pub(crate) fn finish_ci(&self, ci: &HeadCi) {
         lock(&self.open).iter_mut().for_each(|pr| pr.ci = ci.clone());
@@ -435,6 +479,12 @@ impl CodeForge for Forge {
     }
     fn comment_on_pull_request(&self, _: u64, _: &str) -> Result<()> {
         unused_write(&self.writes, "comment_on_pull_request")
+    }
+    fn report_comments(&self, _: u64, opening: &str) -> Result<Vec<ReportComment>> {
+        Ok(lock(&self.reports).iter().filter(|comment| comment.body.starts_with(opening)).cloned().collect())
+    }
+    fn edit_pull_request_comment(&self, _: u64, _: u64, _: &str) -> Result<()> {
+        unused_write(&self.writes, "edit_pull_request_comment")
     }
     fn pull_request_url(&self, number: u64) -> String {
         format!("https://forge.example/{}/pull/{number}", self.repo)

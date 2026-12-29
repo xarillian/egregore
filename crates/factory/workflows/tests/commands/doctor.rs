@@ -1,0 +1,64 @@
+//! What `egregore diagnose` says about a project's lints.
+
+use std::io;
+
+use egregore_factory_rules::config::ManifestDefaults;
+use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::environment::AgentsConfig;
+use egregore_factory_workflows::diagnose::{CheckStatus, run_doctor};
+
+use crate::fixtures::Checkout;
+
+const LINT: &str = "instructions: Restated?\ncriteria:\n  clean: No.\n  restates: Yes.\nmerges_on: [clean]\n";
+
+/// Returns how `diagnose` judges the lints of a project with `files`.
+fn lints_finding(files: &[(&str, &str)], defaults: &ManifestDefaults) -> io::Result<Option<(CheckStatus, String)>> {
+    let checkout = Checkout::with(files)?;
+    let findings = run_doctor(&checkout.0, Err("offline"), &AgentsConfig::new(), defaults);
+    Ok(findings.into_iter().find(|finding| finding.check == "lints").map(|finding| (finding.status, finding.detail)))
+}
+
+fn linted(manifest: &str) -> io::Result<Option<(CheckStatus, String)>> {
+    let files = [(".agents/egregore.toml", manifest), (".agents/lints/comments.yml", LINT)];
+    lints_finding(&files, &ManifestDefaults::default())
+}
+
+#[test]
+fn lints_a_model_can_judge_where_they_run_pass_and_so_does_a_project_without_any() {
+    // Execute
+    let judged = ["", "[classifier]\nbackend = \"local\"\n[lint]\nrun = \"before\"\n"]
+        .map(|manifest| linted(manifest).expect("checkout"));
+    let none = lints_finding(&[(".agents/egregore.toml", "")], &ManifestDefaults::default()).expect("checkout");
+
+    // Assert
+    for finding in judged {
+        assert_eq!(finding, Some((CheckStatus::Pass, "validated 1 lint(s)".to_owned())));
+    }
+    let empty = "no lint in .agents/lints/, so `egregore lint` has nothing to judge".to_owned();
+    assert_eq!(none, Some((CheckStatus::Pass, empty)));
+}
+
+#[test]
+fn lints_no_model_can_judge_where_they_run_fail_saying_why() {
+    // Execute
+    let none = linted("[classifier]\nbackend = \"none\"\n").expect("checkout").expect("a finding");
+    let local_in_ci = linted("[classifier]\nbackend = \"local\"\n").expect("checkout").expect("a finding");
+
+    // Assert
+    assert_eq!((none.0, local_in_ci.0), (CheckStatus::Fail, CheckStatus::Fail));
+    assert!(none.1.contains("[classifier]"), "{}", none.1);
+    assert!(local_in_ci.1.starts_with("lints run in CI"), "{}", local_in_ci.1);
+}
+
+#[test]
+fn local_model_the_machine_defaults_to_judges_lints_here_while_ci_keeps_the_manifests() {
+    // Setup
+    let machine = DaemonConfig::parse("[defaults.lint]\nbackend = \"local\"\n").expect("machine config");
+    let files = [(".agents/egregore.toml", ""), (".agents/lints/comments.yml", LINT)];
+
+    // Execute
+    let finding = lints_finding(&files, &machine.defaults).expect("checkout");
+
+    // Assert
+    assert_eq!(finding, Some((CheckStatus::Pass, "validated 1 lint(s)".to_owned())));
+}

@@ -193,10 +193,24 @@ struct RawCiConfig {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawLintConfig {
-    /// Lowest decision model probability a lint verdict needs.
-    #[schemars(extend("default" = DEFAULT_MIN_PROBABILITY))]
-    min_probability: Option<f64>,
-    /// Model that judges the lints when the project's own cannot be built or fails a call.
+    /// What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them.
+    #[schemars(extend("default" = LintThresholds::default()))]
+    thresholds: Option<LintThresholds>,
+    /// Path patterns, in `.agents/guardrails` syntax, that no lint judges.
+    #[schemars(extend("default" = []))]
+    exclude: Option<Vec<String>>,
+    /// Where lints run: `before` a pull request opens, in `ci`, or `both`.
+    #[schemars(extend("default" = "both"))]
+    run: Option<LintRun>,
+    /// Which classifier judges the lints. Without it, `[classifier]` judges them.
+    backend: Option<ClassifierBackendKind>,
+    /// Model the lints' backend runs.
+    model: Option<String>,
+    /// Harness command the lints' `harness` backend runs.
+    command: Option<Vec<String>>,
+    /// Votes the lints' `harness` backend takes per question.
+    samples: Option<usize>,
+    /// Model that judges the lints when their judge cannot be built or fails a call.
     #[schemars(extend("default" = "none"))]
     fallback: Option<LintFallback>,
 }
@@ -373,7 +387,7 @@ impl ProjectConfig {
                 "host is required when kind = \"forgejo\": set [forge] host or [tracker] host".to_owned(),
             ));
         }
-        let classifier = parse_classifier(raw.classifier)?;
+        let classifier = parse_classifier(raw.classifier, CLASSIFIER_TABLE)?;
         let review = parse_review(raw.review)?;
         let lint = parse_lint(raw.lint)?;
         let worktree = parse_worktree(raw.worktree)?;
@@ -554,16 +568,16 @@ fn merge_linear_state(flat: Option<String>, nested: Option<String>, default: &st
     Ok(state)
 }
 
-fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig> {
+fn parse_classifier(raw: Option<RawClassifierConfig>, table: &'static str) -> Result<ClassifierConfig> {
     let Some(c) = raw else {
         return Ok(ClassifierConfig::default());
     };
     let explicit_backend = c.backend.is_some();
     let backend = c.backend.unwrap_or(ClassifierBackendKind::Jev);
-    validate_optional_cmd("classifier.command", c.command.as_deref())?;
+    validate_optional_cmd(&format!("{table}.command"), c.command.as_deref())?;
     let model = match c.model {
         Some(m) if m.trim().is_empty() => {
-            return Err(Error::Config("classifier.model must not be empty".to_owned()));
+            return Err(Error::Config(format!("{table}.model must not be empty")));
         }
         Some(m) => m,
         None => match backend {
@@ -575,9 +589,9 @@ fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig
     };
     let raw_samples = c.samples.unwrap_or(DEFAULT_HARNESS_SAMPLES);
     let samples = NonZeroUsize::new(raw_samples)
-        .ok_or_else(|| Error::Config("classifier.samples must be greater than zero".to_owned()))?;
+        .ok_or_else(|| Error::Config(format!("{table}.samples must be greater than zero")))?;
 
-    Ok(ClassifierConfig { backend, model, command: c.command, samples, explicit_backend })
+    Ok(ClassifierConfig { backend, model, command: c.command, samples, explicit_backend, table })
 }
 
 fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
@@ -620,11 +634,24 @@ fn parse_lint(raw: Option<RawLintConfig>) -> Result<LintConfig> {
     let Some(l) = raw else {
         return Ok(LintConfig::default());
     };
-    let min_probability = match l.min_probability {
-        Some(value) => ProbabilityFloor::new(value)?,
-        None => ProbabilityFloor::default(),
+    let judge = match l.backend {
+        Some(_) => {
+            let judge =
+                RawClassifierConfig { backend: l.backend, model: l.model, command: l.command, samples: l.samples };
+            Some(parse_classifier(Some(judge), "lint")?)
+        }
+        None if l.model.is_some() || l.command.is_some() || l.samples.is_some() => {
+            return Err(Error::Config("lint.model, lint.command, and lint.samples need lint.backend".to_owned()));
+        }
+        None => None,
     };
-    Ok(LintConfig { min_probability, fallback: l.fallback.unwrap_or_default() })
+    Ok(LintConfig {
+        thresholds: l.thresholds.unwrap_or_default(),
+        exclude: l.exclude.unwrap_or_default(),
+        run: l.run.unwrap_or_default(),
+        judge,
+        fallback: l.fallback.unwrap_or_default(),
+    })
 }
 
 fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {

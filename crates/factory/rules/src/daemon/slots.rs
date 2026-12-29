@@ -518,6 +518,7 @@ fn entry_holders<'w, 'a>(
 
 #[cfg(test)]
 mod tests {
+    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -586,6 +587,8 @@ mod tests {
     impl World {
         fn new(config: DaemonConfig, open_prs: Vec<OpenPullRequest>, terminals: Vec<TerminalInfo>) -> Self {
             let project = ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 repo: green(),
                 spec_enabled: false,
                 ci: crate::config::CiConfig::default(),

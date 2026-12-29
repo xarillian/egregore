@@ -40,6 +40,7 @@ pub enum Resource {
     MergeState,
     FailedRuns,
     TriageStatuses,
+    LintReports,
 }
 
 impl Resource {
@@ -56,6 +57,7 @@ impl Resource {
             Self::MergeState => 1 << 8,
             Self::FailedRuns => 1 << 9,
             Self::TriageStatuses => 1 << 10,
+            Self::LintReports => 1 << 11,
         }
     }
 }
@@ -77,7 +79,8 @@ impl ResourceSet {
             | Resource::StackedPrs.bit()
             | Resource::MergeState.bit()
             | Resource::FailedRuns.bit()
-            | Resource::TriageStatuses.bit(),
+            | Resource::TriageStatuses.bit()
+            | Resource::LintReports.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -156,6 +159,14 @@ pub struct MergeState {
     pub current: BTreeSet<u64>,
 }
 
+/// Whether a project's merges wait for a passing `Lints` status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LintRequirement {
+    /// The project runs lints in CI.
+    Required,
+    NotRequired,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
@@ -190,6 +201,11 @@ pub struct ProjectWorld {
     /// `Review triage` statuses by pull request number, read after the ledger only on heads whose ready agent may not
     /// have heard the verdict, and `Skipped` otherwise.
     pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
+    /// Whether the project's merges wait for `Lints`, from its lints and `[lint] run`.
+    pub lints: LintRequirement,
+    /// The lint report on each open pull request head whose lints failed or hold it, by pull request number. A head
+    /// with no report that can be used reads `None`, and one whose report could not be read has no entry.
+    pub lint_reports: Observed<BTreeMap<u64, Option<String>>>,
 }
 
 impl ProjectWorld {

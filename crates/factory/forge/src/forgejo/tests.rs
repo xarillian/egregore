@@ -196,14 +196,6 @@ fn forgejo_branch_protection_and_action_run_helpers_cover_all_variants() {
     assert!(issue.is_closed());
     assert_eq!(issue.label_names(), ["bug"]);
     assert_eq!(issue.assignee_logins(), ["alice"]);
-    assert_eq!(
-        super::types::status_state(egregore_factory_rules::triage::review_rules::CheckConclusion::Success),
-        "success"
-    );
-    assert_eq!(
-        super::types::status_state(egregore_factory_rules::triage::review_rules::CheckConclusion::ActionRequired),
-        "failure"
-    );
 }
 
 #[test]
@@ -377,7 +369,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         ),
         ("GET", p) if p.starts_with("/api/v1/repos/acme/app/actions/runs?ref=main") => MockResponse::json(
             200,
-            r#"{"workflow_runs":[{"id":5,"status":"failure","commit_sha":"m1","created":"2026-12-13T03:00:00Z","html_url":"http://ci/main-fail"}]}"#,
+            r#"{"workflow_runs":[{"id":5,"status":"failure","commit_sha":"m1","created":"2026-12-13T03:00:00Z","html_url":"http://ci/main-fail"},{"id":7,"workflow_id":"egregore.yml","title":"Egregore","status":"failure","commit_sha":"m1","created":"2026-12-13T04:00:00Z","html_url":"http://ci/main-triage"}]}"#,
         ),
         ("GET", p) if p.starts_with("/api/v1/repos/acme/app/actions/runs?status=failure") => MockResponse::json(
             200,
@@ -477,7 +469,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         .create_commit_status(&CommitStatusRequest {
             sha: "sha-head".to_owned(),
             context: "egregore/review-triage".to_owned(),
-            conclusion: CheckConclusion::Success,
+            state: CheckConclusion::Success.into(),
             description: "ok".to_owned(),
             target_url: "http://ci".to_owned(),
         })

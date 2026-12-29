@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use egregore_factory_rules::ports::{CodeLocation, CommentKind, CommentTarget, CommitStatus, PrReview, StatusVerdict};
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
+use egregore_factory_rules::triage::review_rules::TRIAGE_WORKFLOW_NAME;
 
 use crate::http::forge_epoch_secs;
 
@@ -239,17 +239,18 @@ impl ForgejoCommitStatus {
         self.context.as_deref() == Some(context)
     }
 
-    pub(super) fn into_commit_status(self) -> Result<CommitStatus, egregore_factory_rules::error::Error> {
+    pub(super) fn into_verdict(self) -> StatusVerdict {
+        StatusVerdict {
+            state: self.status,
+            description: self.description.unwrap_or_default(),
+            creator: self.creator.map(|user| user.login),
+        }
+    }
+
+    pub(super) fn into_commit_status(mut self) -> Result<CommitStatus, egregore_factory_rules::error::Error> {
         let created_at_epoch_secs = forge_epoch_secs(&format_args!("status {}", self.id), &self.created_at)?;
-        Ok(CommitStatus {
-            verdict: StatusVerdict {
-                state: self.status,
-                description: self.description.unwrap_or_default(),
-                creator: self.creator.map(|user| user.login),
-            },
-            target_url: self.target_url.unwrap_or_default(),
-            created_at_epoch_secs,
-        })
+        let target_url = self.target_url.take().unwrap_or_default();
+        Ok(CommitStatus { verdict: self.into_verdict(), target_url, created_at_epoch_secs })
     }
 }
 
@@ -311,7 +312,7 @@ impl ForgejoActionRun {
     }
 
     pub(super) fn is_triage_run(&self) -> bool {
-        self.workflow_id.as_deref() == Some("egregore.yml") || self.title.as_deref() == Some("Egregore")
+        self.workflow_id.as_deref() == Some("egregore.yml") || self.title.as_deref() == Some(TRIAGE_WORKFLOW_NAME)
     }
 
     /// Returns the pull request number the run carries, when its payload names one.
@@ -388,12 +389,4 @@ pub(super) struct ForgejoCreatedIssue {
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoContentEntry {
     pub(super) name: String,
-}
-
-/// Returns the state the status API writes for a review triage conclusion.
-pub(super) fn status_state(conclusion: CheckConclusion) -> &'static str {
-    match conclusion {
-        CheckConclusion::Success => "success",
-        CheckConclusion::ActionRequired => "failure",
-    }
 }

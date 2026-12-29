@@ -10,6 +10,9 @@ pub mod http;
 pub mod linear;
 
 #[cfg(test)]
+mod round_trip_tests;
+
+#[cfg(test)]
 mod tests {
     use egregore_factory_rules::ports::{CodeForge, RepoId};
 

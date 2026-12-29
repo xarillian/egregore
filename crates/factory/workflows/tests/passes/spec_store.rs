@@ -5,7 +5,8 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, IssueId, Letter, NewStoredSpec, OpenRequest, RepoId, SpecReview, SpecRuling, SpecStore, StoredSpec,
+    BoardStore, HoldPost, IssueId, Letter, LintHold, NewStoredSpec, OpenRequest, RepoId, SpecReview, SpecRuling,
+    SpecStore, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -47,6 +48,10 @@ impl BoardStore for MemorySpecStore {
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>> {
         let letters = self.letters.lock().map_err(|e| Error::Database(e.to_string()))?;
         Ok(letters.get(agent).cloned().unwrap_or_default())
+    }
+
+    fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
+        Ok(HoldPost::Posted)
     }
 }
 

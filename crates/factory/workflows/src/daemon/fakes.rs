@@ -14,9 +14,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
-    HarnessLauncher, HeldMessage, IssueId, KeepAwake, LaunchOutcome, Letter, MirrorStore, NamedTab, NewStoredSpec,
-    OpenRequest, ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec,
-    SwarmRuntimeState, TerminalInfo, WorktreeManager,
+    HarnessLauncher, HeldMessage, HoldPost, IssueId, KeepAwake, LaunchOutcome, Letter, LintHold, MirrorStore, NamedTab,
+    NewStoredSpec, OpenRequest, ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore,
+    StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -282,5 +282,8 @@ impl BoardStore for TestSpecStore {
     }
     fn letters_to(&self, _: &str) -> Result<Vec<Letter>> {
         Ok(Vec::new())
+    }
+    fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
+        Ok(HoldPost::Posted)
     }
 }

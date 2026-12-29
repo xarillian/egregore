@@ -140,7 +140,7 @@ mod tests {
     use egregore_factory_rules::daemon::reconciler::forecast_dispatch;
     use egregore_factory_rules::daemon::work_state::work_states;
     use egregore_factory_rules::daemon::world::{
-        LedgerSnapshot, Observed, PassOverlay, ProjectWorld, WorldDiff, WorldSnapshot, WorldView,
+        LedgerSnapshot, LintRequirement, Observed, PassOverlay, ProjectWorld, WorldDiff, WorldSnapshot, WorldView,
     };
     use egregore_factory_rules::labels::Priority;
     use egregore_factory_rules::ports::{ChangeEntry, IssueId, RepoId, Stage, StateStore as _};
@@ -219,6 +219,8 @@ mod tests {
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
             triage_statuses: Observed::Skipped,
+            lints: LintRequirement::NotRequired,
+            lint_reports: Observed::Skipped,
         }
     }
 

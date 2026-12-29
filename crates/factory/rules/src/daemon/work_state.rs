@@ -36,6 +36,7 @@ use crate::ports::{
     AgentStage, DaemonPollingState, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId,
     RequestKind, SpecReview, SpecVerdict, TerminalInfo,
 };
+use crate::triage::lints::is_lint_failure;
 use crate::triage::review_rules::linked_issue_number;
 
 use resume::ResumeWork;
@@ -371,17 +372,24 @@ impl<'p, 'w> Pass<'p, 'w> {
             HandOverState::Held(hold) => Wait::Now(hold),
         };
         let mut waits = Vec::new();
+        let repair_due = ci_repair(world, project, pr, &self.busy_branches);
         match &pr.ci {
+            // Failed lints are repaired without waiting for a CI run that goes again.
+            HeadCi::Unfinished if matches!(repair_due, Some(Ok(_))) => {}
             HeadCi::Unfinished => waits.push(Wait::Now(Condition::Ci)),
-            HeadCi::Failed(_) => waits.extend(
-                ci_repair(world, project, pr, &self.busy_branches)
-                    .map(|due| due.map_or_else(Wait::Now, |due| repair(&due.fingerprint, Condition::FixingCi))),
-            ),
+            HeadCi::Failed(_) => {}
             HeadCi::Passed => waits.extend(passed_waits(world, project, pr)),
             HeadCi::Other(conclusion) => {
                 waits.push(Wait::Now(Condition::CiInconclusive { conclusion: conclusion.clone() }));
             }
         }
+        // The lints wait for CI to pass, so CI that did not says nothing of them until they posted a status.
+        if pr.lints.is_some() && matches!(pr.ci, HeadCi::Failed(_) | HeadCi::Other(_)) {
+            waits.extend(lints_condition(world, project, pr).map(Wait::Now));
+        }
+        waits.extend(
+            repair_due.map(|due| due.map_or_else(Wait::Now, |due| repair(&due.fingerprint, Condition::FixingCi))),
+        );
         match conflict_repair(world, project, pr) {
             Some(due) => {
                 waits.push(due.map_or_else(Wait::Now, |due| repair(due.fingerprint, Condition::ResolvingConflict)))
@@ -441,12 +449,18 @@ impl<'p, 'w> Pass<'p, 'w> {
     }
 }
 
-/// Marks the review triage that the daemon has to start as due.
+/// Marks the review triage that the daemon has to start, and the lints that run with it, as due.
 fn start_triage(waits: &mut Vec<Wait>) {
-    match waits.iter_mut().find(|wait| **wait == Wait::Now(Condition::ReviewTriage)) {
-        Some(shown) => *shown = Wait::Due(Some(Condition::ReviewTriage)),
-        // Triage also starts on a head whose CI failed, where the state does not show it.
-        None => waits.push(Wait::Due(None)),
+    let mut shown = false;
+    for wait in waits.iter_mut() {
+        if let Wait::Now(run @ (Condition::ReviewTriage | Condition::Lints)) = wait {
+            *wait = Wait::Due(Some(run.clone()));
+            shown = true;
+        }
+    }
+    // Triage also starts on a head whose CI failed, where the state does not show it.
+    if !shown {
+        waits.push(Wait::Due(None));
     }
 }
 
@@ -550,7 +564,7 @@ fn busy_condition(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId, waits: 
 
 /// Returns what keeps a pull request whose CI passed from merging, and the merge itself once nothing does.
 fn passed_waits(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Vec<Wait> {
-    let holds = merge_holds(pr, &project.default_branch, project.forge, &project.maintainer);
+    let holds = merge_holds(pr, &project.default_branch, project.forge, &project.maintainer, project.lints);
     // Count mergeability the forge still computes as egregore's wait for the merge.
     let mergeable = matches!(pr.mergeable, Mergeability::Clean | Mergeability::Unknown);
     if mergeable && holds.iter().all(|hold| *hold == MergeHold::Mergeability) {
@@ -561,6 +575,7 @@ fn passed_waits(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequ
         .filter_map(|hold| match hold {
             MergeHold::Base => Some(Condition::StackedOn { base: pr.base_ref.clone() }),
             MergeHold::ReviewTriage => Some(review_triage_condition(world, project, pr)),
+            MergeHold::Lints => lints_condition(world, project, pr),
             MergeHold::UnresolvedThreads => Some(Condition::AnsweringReview),
             MergeHold::Mergeability => (pr.mergeable == Mergeability::Blocked).then_some(Condition::MergeBlocked),
             MergeHold::Ci => None,
@@ -569,9 +584,20 @@ fn passed_waits(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequ
         .collect()
 }
 
+/// Returns what `pr`'s lints wait for, or `None` when they hold nothing up or CI repair takes their failure.
+fn lints_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<Condition> {
+    match project.uncleared_lints(pr) {
+        None => (!project.lints_clear(pr) || project.lints_hold_pipeline(pr)).then_some(Condition::Lints),
+        Some(status) if is_lint_failure(&status.verdict) => {
+            world.awaits_reapproval(&project.repo, pr).then_some(Condition::AwaitsReapproval)
+        }
+        Some(status) => Some(Condition::HeldByLints { reason: status.verdict.description.clone() }),
+    }
+}
+
 fn review_triage_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Condition {
     let ruled = pr.review_triage.as_ref().filter(|verdict| {
-        verdict.state != "pending" && verdict.is_trusted_review_triage(project.forge, &project.maintainer)
+        verdict.state != "pending" && verdict.is_trusted_triage_status(project.forge, &project.maintainer)
     });
     match ruled {
         None => Condition::ReviewTriage,

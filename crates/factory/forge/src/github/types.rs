@@ -8,7 +8,8 @@ use egregore_factory_rules::ports::{
     BranchRuleset, Bypasser, CiFailure, CodeLocation, CommentKind, CommentTarget, CommitStatus, FailedTriageRun,
     ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin, RequiredCheck, StatusVerdict,
 };
-use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
+use egregore_factory_rules::triage::lints::LINTS;
+use egregore_factory_rules::triage::review_rules::{REVIEW_TRIAGE, TRIAGE_WORKFLOW_NAME};
 
 /// Comment fields every kind of GitHub comment shares.
 pub(super) struct Posted {
@@ -110,7 +111,9 @@ pub(super) fn workflow_suites(commit: &GraphQlPrHeadCommit) -> Vec<WorkflowSuite
             let workflow_name = run.workflow.as_ref().map_or("CI", |wf| wf.name.as_str());
             let finished_at =
                 crate::http::parse_rfc3339_epoch_secs(suite.updated_at.as_deref().unwrap_or(&suite.created_at));
-            (!workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE)).then_some(WorkflowSuite {
+            let judges_the_pull_request =
+                [REVIEW_TRIAGE, TRIAGE_WORKFLOW_NAME].iter().any(|triage| workflow_name.eq_ignore_ascii_case(triage));
+            (!judges_the_pull_request).then_some(WorkflowSuite {
                 suite,
                 workflow_name,
                 url: run.url.as_str(),
@@ -150,13 +153,36 @@ pub(super) fn parse_mergeable(mergeable: Option<&str>) -> Mergeability {
 }
 
 pub(super) fn parse_graphql_review_triage(commit: &GraphQlPrHeadCommit) -> Option<StatusVerdict> {
-    let contexts = &commit.status.as_ref()?.contexts;
-    contexts.iter().find(|ctx| ctx.context == REVIEW_TRIAGE).map(|ctx| StatusVerdict {
-        state: ctx.state.to_ascii_lowercase(),
-        description: ctx.description.clone().unwrap_or_default(),
-        creator: ctx.creator.clone().map(|actor| rest_login(Some(actor))),
-    })
+    status_context(commit, REVIEW_TRIAGE).map(GraphQlStatusContext::verdict)
 }
+
+pub(super) fn parse_graphql_lints(commit: &GraphQlPrHeadCommit) -> Result<Option<CommitStatus>> {
+    let Some(context) = status_context(commit, LINTS) else {
+        return Ok(None);
+    };
+    let created_at = context.created_at.as_deref().unwrap_or("");
+    let created_at_epoch_secs = crate::http::forge_epoch_secs(&format_args!("status {LINTS}"), created_at)?;
+    Ok(Some(CommitStatus {
+        verdict: context.verdict(),
+        target_url: context.target_url.clone().unwrap_or_default(),
+        created_at_epoch_secs,
+    }))
+}
+
+fn status_context<'a>(commit: &'a GraphQlPrHeadCommit, name: &str) -> Option<&'a GraphQlStatusContext> {
+    commit.status.as_ref()?.contexts.iter().find(|context| context.context == name)
+}
+
+impl GraphQlStatusContext {
+    fn verdict(&self) -> StatusVerdict {
+        StatusVerdict {
+            state: self.state.to_ascii_lowercase(),
+            description: self.description.clone().unwrap_or_default(),
+            creator: self.creator.clone().map(|actor| rest_login(Some(actor))),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlIssueData {
     pub(super) repository: Option<GraphQlRepository>,
@@ -249,6 +275,8 @@ pub(super) struct RestSecretName {
 pub(super) struct RestIssueComment {
     pub(super) id: u64,
     pub(super) body: String,
+    #[serde(default)]
+    pub(super) user: Option<RestLogin>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -761,10 +789,15 @@ pub(super) struct GraphQlCommitStatus {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct GraphQlStatusContext {
     pub(super) context: String,
     pub(super) state: String,
     pub(super) description: Option<String>,
+    #[serde(default)]
+    pub(super) target_url: Option<String>,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     #[serde(default)]
     pub(super) creator: Option<GraphQlActor>,
 }
