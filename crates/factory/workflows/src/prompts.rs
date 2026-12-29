@@ -382,6 +382,25 @@ mod tests {
     }
 
     #[test]
+    fn the_spec_prompt_asks_for_design_fit_full_coverage_and_named_additions() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = assemble_spec_prompt(&issue.kickoff("Add a flag."));
+
+        // Assert
+        for expected in [
+            "read the project's design documents",
+            "Cover everything the issue's purpose needs",
+            "What the spec adds beyond the acceptance criteria, and why",
+        ] {
+            assert!(prompt.contains(expected), "missing {expected:?} in:\n{prompt}");
+        }
+        assert!(!prompt.contains("Stay within the issue's scope"), "{prompt}");
+    }
+
+    #[test]
     fn the_implementing_agent_treats_the_spec_file_tree_as_a_starting_point() {
         // Setup
         let issue = issue();
