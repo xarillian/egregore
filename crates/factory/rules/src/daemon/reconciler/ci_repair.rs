@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use crate::config::ForgeKind;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::roles::Role;
@@ -87,7 +86,7 @@ fn due_repairs(
     open_prs
         .iter()
         .filter_map(|pr| {
-            let failed = failed_check(project, pr)?;
+            let failed = failed_check(world, project, pr)?;
             let fingerprint = world.pr_fingerprint(&project.repo, pr)?;
             let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
             let due = attempts < project.ci.max_repair_attempts
@@ -122,11 +121,11 @@ struct FailedCheck {
 
 /// Returns the check to repair on `pr`'s head: failed lints first, or else a failed CI run with no newer one.
 ///
-/// Failed lints wait a pass when their report could not be read. On GitLab the pipeline that reports CI also runs the
-/// lints, so a failed pipeline is left alone while the lints hold the change or could not judge it.
-fn failed_check(project: &ProjectWorld, pr: &OpenPullRequest) -> Option<FailedCheck> {
+/// Failed lints wait a pass when their report could not be read, and are left to the maintainer on a head that awaits
+/// reapproval, since an earlier approval cleared them. A GitLab pipeline that the lints keep from passing is left alone.
+fn failed_check(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<FailedCheck> {
     match project.uncleared_lints(pr) {
-        Some(status) if is_lint_failure(&status.verdict) => {
+        Some(status) if is_lint_failure(&status.verdict) && !world.awaits_reapproval(&project.repo, pr) => {
             let report = project.lint_reports.as_ref()?.get(&pr.number)?.clone();
             Some(FailedCheck {
                 workflow_name: LINTS.to_owned(),
@@ -136,7 +135,7 @@ fn failed_check(project: &ProjectWorld, pr: &OpenPullRequest) -> Option<FailedCh
                 lints: Some(FailedLints { description: status.verdict.description.clone(), report }),
             })
         }
-        Some(_) if project.forge == ForgeKind::GitLab => None,
+        Some(_) | None if project.lints_hold_pipeline(pr) => None,
         Some(_) | None => failed_run(&pr.ci),
     }
 }

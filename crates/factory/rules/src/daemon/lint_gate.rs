@@ -48,6 +48,14 @@ impl ProjectWorld {
         uncleared_lints(pr, self.forge, &self.maintainer)
     }
 
+    /// Returns whether `pr`'s `Lints` status, approved or not, keeps its pipeline from passing. A GitLab pipeline
+    /// counts the statuses posted on it, so only the run an approval starts clears one.
+    #[must_use]
+    pub fn lints_hold_pipeline(&self, pr: &OpenPullRequest) -> bool {
+        self.forge == ForgeKind::GitLab
+            && trusted_lints(pr, self.forge, &self.maintainer).is_some_and(|status| !status.verdict.passed())
+    }
+
     /// Returns [`lints_clear`] of `pr` in this project.
     #[must_use]
     pub fn lints_clear(&self, pr: &OpenPullRequest) -> bool {
