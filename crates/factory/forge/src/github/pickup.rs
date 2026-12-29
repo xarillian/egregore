@@ -59,7 +59,8 @@ fn open_issues(repo: &RepoId) -> String {
 fn narrowing_terms(filter: &PickupFilter, names: &LabelNames) -> Vec<String> {
     let labels = filter.labels().iter().map(|label| format!("label:{}", qualified(label)));
     let excluded = filter.excluded_labels().iter().map(|label| format!("-label:{}", qualified(label)));
-    let priorities: Vec<&str> = filter.priorities().iter().filter_map(|priority| names.priority(*priority)).collect();
+    let priorities: Vec<String> =
+        filter.priorities().iter().filter_map(|priority| names.priority(*priority)).map(qualified).collect();
     // A comma inside one label qualifier means any of the labels.
     let priority = (!priorities.is_empty()).then(|| format!("label:{}", priorities.join(",")));
     let creator = filter.creator().map(|login| format!("author:{}", qualified(login)));
@@ -154,5 +155,18 @@ mod tests {
                 format!("repo:acme/app is:issue is:open status:\"In progress\" no:assignee {rest}"),
             ]
         );
+    }
+
+    #[test]
+    fn a_priority_name_with_a_space_is_quoted() {
+        // Setup
+        let manifest = "[labels]\npriority = [\"right now\", \"soon\"]\n[pickup]\npriority = [\"right now\", \"soon\"]";
+        let config = ProjectConfig::parse(manifest).expect("manifest");
+
+        // Execute
+        let searches = searches(&config.pickup_filter(), &repo(), &[AssigneeTerm::Nobody], &config.labels);
+
+        // Assert
+        assert!(searches[1].ends_with("label:\"right now\",soon"), "{searches:?}");
     }
 }

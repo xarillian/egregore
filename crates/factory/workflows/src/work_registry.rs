@@ -177,7 +177,7 @@ impl ProjectSource<'_> {
             .or_else(|| node.map(|node| node.title.clone()))
             .or_else(|| kept.and_then(|kept| kept.title.clone()));
         let url = node.and_then(|node| node.url.clone()).or_else(|| kept.and_then(|kept| kept.url.clone()));
-        let priority = listed.and_then(|listed| listed.priority.name()).map(str::to_owned);
+        let priority = listed.and_then(|listed| self.handle.config.labels.priority(listed.priority)).map(str::to_owned);
         WorkIssue {
             id,
             project: repo.to_string(),

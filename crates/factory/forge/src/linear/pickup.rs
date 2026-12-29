@@ -106,14 +106,24 @@ fn user_match(user: &str) -> Value {
     ] })
 }
 
-/// Returns Linear's number for `priority`, where 1 is urgent and 4 is low.
-pub(super) const fn linear_priority(priority: Priority) -> Option<u8> {
+/// Linear's number for its lowest priority.
+const LOWEST_PRIORITY: u8 = 4;
+
+/// Returns Linear's number for `priority`, where 1 is urgent and 4 is low. A position past Linear's list gets 4.
+pub(super) fn linear_priority(priority: Priority) -> Option<u8> {
     match priority {
-        Priority::P0 => Some(1),
-        Priority::P1 => Some(2),
-        Priority::P2 => Some(3),
-        Priority::P3 => Some(4),
+        Priority::Position(position) => {
+            Some(u8::try_from(position.saturating_add(1)).map_or(LOWEST_PRIORITY, |number| number.min(LOWEST_PRIORITY)))
+        }
         Priority::Unset => None,
+    }
+}
+
+/// Returns the priority that Linear's `number` stands for, where 0 means none.
+pub(super) fn priority_from_linear(number: u8) -> Priority {
+    match number {
+        1..=LOWEST_PRIORITY => Priority::Position(usize::from(number - 1)),
+        _ => Priority::Unset,
     }
 }
 
@@ -166,7 +176,7 @@ mod tests {
         // Setup
         let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"alice\"]\n\
                         labels = [\"agent\"]\nexclude_labels = [\"blocked\"]\nstatus = [\"Agent Queue\"]\n\
-                        project = \"Factory\"\npriority = [\"p0\", \"p3\"]\ncreator = \"bob\"\n\
+                        project = \"Factory\"\npriority = [\"Urgent\", \"Low\"]\ncreator = \"bob\"\n\
                         raw = '{\"estimate\": {\"eq\": 3}}'";
         let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
 

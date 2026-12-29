@@ -27,7 +27,7 @@ Every key is optional, but the section must set at least one. An issue must pass
 - `labels` and `exclude_labels` require every listed label, and forbid each excluded one.
 - `status` narrows pickup within the stages the daemon already lists: the GitHub status, or the Linear workflow state. It does not change which status stands for which stage.
 - `project` names a Linear project or a GitHub Projects board. On Linear, issues egregore issue creates, such as snags with `target = "tracker"`, join the same project.
-- `priority` takes `p0` to `p3`.
+- `priority` takes names from the project's [[Labels#Priorities|list of priorities]], which is `p0` to `p3` by default. On Linear, it takes `Urgent`, `High`, `Medium`, and `Low`.
 - `creator` names the user who opened the issue.
 - `raw` is GitHub search qualifiers, GitLab query parameters (`key=value&key=value`), or a Linear `IssueFilter` as a JSON object.
 - `unfiltered = true` says the project takes every issue the tracker lists. Only `assignee` may stand beside it.
@@ -59,7 +59,7 @@ The filter goes to the tracker; the daemon never fetches every issue to filter i
 | `exclude_labels` | `-label:<name>` for each | `not[labels]` | `labels.every.name.nin` |
 | `status` | `status:<name>` in place of `status:Todo`, one search per status | refused | `state.name.in` |
 | `project` | `project:OWNER/NUMBER` | refused | `project.id.eq`, looked up by name |
-| `priority` | `label:p0,p1` (any of) | one query per priority, adding its label to `labels=` | `priority.in`, `p0` as 1 through `p3` as 4 |
+| `priority` | `label:p0,p1` (any of) | one query per priority, adding its label to `labels=` | `priority.in`, `Urgent` as 1 through `Low` as 4 |
 | `creator` | `author:<login>` | `author_username` | a match on `creator` |
 | `raw` | appended last | appended last | joined with `and` |
 

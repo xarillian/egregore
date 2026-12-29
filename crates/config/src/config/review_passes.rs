@@ -1,7 +1,6 @@
 //! The self-review steps an implementing agent does before it opens a pull request, from `[review]`.
 
 use super::ReviewConfig;
-use crate::labels::Priority;
 
 /// The self-review steps of each harness, from `[review.passes]`. A step is a slash command or an instruction in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,10 +41,10 @@ pub fn is_slash_command(step: &str) -> bool {
 
 impl ReviewConfig {
     /// Returns the self-review steps for an implementing prompt on `harness`, or none while self-review is off. For
-    /// Claude Code, swaps the `/code-review` level to `xhigh` when `priority` or any label in `labels` matches
-    /// `thorough_priorities`.
+    /// Claude Code, swaps the `/code-review` level to `xhigh` when `priority`, the name of the issue's priority, or any
+    /// label in `labels` matches `thorough_priorities`.
     #[must_use]
-    pub fn effective_passes(&self, harness: &str, priority: Priority, labels: &[String]) -> Vec<String> {
+    pub fn effective_passes(&self, harness: &str, priority: Option<&str>, labels: &[String]) -> Vec<String> {
         if !self.self_review {
             return Vec::new();
         }
@@ -56,12 +55,11 @@ impl ReviewConfig {
         passes.iter().map(|pass| upgrade_review_pass(pass)).collect()
     }
 
-    fn is_thorough(&self, priority: Priority, labels: &[String]) -> bool {
-        let prio_name = priority.name();
+    fn is_thorough(&self, priority: Option<&str>, labels: &[String]) -> bool {
         self.thorough_priorities.iter().any(|target| {
             let trimmed = target.trim();
             !trimmed.is_empty()
-                && (prio_name.is_some_and(|p| p.eq_ignore_ascii_case(trimmed))
+                && (priority.is_some_and(|p| p.eq_ignore_ascii_case(trimmed))
                     || labels.iter().any(|l| l.eq_ignore_ascii_case(trimmed)))
         })
     }
@@ -92,7 +90,7 @@ pub(super) fn default_instructions() -> Vec<String> {
     vec!["Remove duplicated and unneeded code from the change.".to_owned(), "Review the change for bugs.".to_owned()]
 }
 
-/// Returns the priorities `[review] thorough_priorities` defaults to.
+/// Returns what `[review] thorough_priorities` defaults to in a project that names no priorities of its own.
 pub(super) fn default_thorough_priorities() -> Vec<String> {
     vec!["p0".to_owned()]
 }
@@ -100,7 +98,6 @@ pub(super) fn default_thorough_priorities() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use crate::config::ReviewConfig;
-    use crate::labels::Priority;
 
     #[test]
     fn a_thorough_priority_or_label_upgrades_code_review_to_xhigh() {
@@ -108,9 +105,9 @@ mod tests {
         let review = ReviewConfig::default();
 
         // Execute
-        let ordinary = review.effective_passes("claude", Priority::P1, &[]);
-        let by_priority = review.effective_passes("claude", Priority::P0, &[]);
-        let by_label = review.effective_passes("claude", Priority::Unset, &["p0".to_owned()]);
+        let ordinary = review.effective_passes("claude", Some("p1"), &[]);
+        let by_priority = review.effective_passes("claude", Some("p0"), &[]);
+        let by_label = review.effective_passes("claude", None, &["p0".to_owned()]);
 
         // Assert
         assert_eq!(ordinary, ["/simplify", "/code-review medium"]);
@@ -126,7 +123,7 @@ mod tests {
         review.passes.pi = vec!["Think high".to_owned(), "/code-review medium".to_owned()];
 
         // Execute
-        let [claude, pi] = ["claude", "pi"].map(|harness| review.effective_passes(harness, Priority::P0, &[]));
+        let [claude, pi] = ["claude", "pi"].map(|harness| review.effective_passes(harness, Some("p0"), &[]));
 
         // Assert
         assert_eq!(claude, ["Think high"]);

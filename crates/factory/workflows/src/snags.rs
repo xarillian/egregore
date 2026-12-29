@@ -1,8 +1,8 @@
 //! Agent friction reporting (`egregore report`) feeding self-repair and self-improvement loops.
 
+use egregore_factory_rules::config::SnagPriorities;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::fnv1a_64;
-use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, LedgerStore, SnagInput, SnagKind, SnagRecord};
 use egregore_factory_rules::template::fill;
 use egregore_factory_rules::text::one_line;
@@ -25,7 +25,8 @@ pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
     format!("{:016x}", fnv1a_64(canonical.as_bytes()))
 }
 
-/// Deduplicates `input` in SQLite and opens an issue on `tracker` the first time it appears.
+/// Deduplicates `input` in SQLite and opens an issue on `tracker` the first time it appears, at the priority that
+/// `priorities` gives its kind.
 ///
 /// The issue waits unqueued until someone writes its acceptance criteria and queues it for triage.
 ///
@@ -35,6 +36,7 @@ pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
 pub fn report_snag(
     ledger: &dyn LedgerStore,
     tracker: Option<&dyn IssueTracker>,
+    priorities: SnagPriorities,
     input: &SnagInput,
 ) -> Result<SnagReportOutcome> {
     let fingerprint = snag_fingerprint(input.kind, &input.repo, &input.summary);
@@ -52,8 +54,8 @@ pub fn report_snag(
         let title = format!("{title_prefix} {short_summary}");
         let body = render_snag_issue_body(&record);
         let (priority, issue_type) = match input.kind {
-            SnagKind::Repair => (Priority::P1, IssueType::Bug),
-            SnagKind::Improvement => (Priority::P2, IssueType::Enhancement),
+            SnagKind::Repair => (priorities.repair, IssueType::Bug),
+            SnagKind::Improvement => (priorities.improvement, IssueType::Enhancement),
         };
         let draft = IssueDraft {
             title,

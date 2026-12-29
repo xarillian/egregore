@@ -155,7 +155,11 @@ fn assert_excluded_labels(tracker: Tracker) -> TestResult {
 }
 
 fn assert_priority(tracker: Tracker) -> TestResult {
-    assert_selects(tracker, "priority = [\"p0\", \"p1\"]", passing(), |issue| issue.priority = "p2")
+    let named = match tracker {
+        Tracker::Linear => "priority = [\"Urgent\", \"High\"]",
+        Tracker::GitHub | Tracker::GitLab => "priority = [\"p0\", \"p1\"]",
+    };
+    assert_selects(tracker, named, passing(), |issue| issue.priority = "p2")
 }
 
 fn assert_creator(tracker: Tracker) -> TestResult {
@@ -367,7 +371,7 @@ fn linear_keeps_listing_a_claimed_issue_that_fails_every_setting() -> TestResult
     assert_claimed_stays_listed(
         Tracker::Linear,
         "assignee = [\"alice\"]\nlabels = [\"agent\"]\nexclude_labels = [\"blocked\"]\nstatus = [\"Todo\"]\n\
-         project = \"Factory\"\npriority = [\"p1\"]\ncreator = \"bob\"\nraw = '{\"estimate\": {\"eq\": 3}}'",
+         project = \"Factory\"\npriority = [\"High\"]\ncreator = \"bob\"\nraw = '{\"estimate\": {\"eq\": 3}}'",
     )
 }
 

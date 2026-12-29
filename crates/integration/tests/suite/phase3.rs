@@ -7,7 +7,7 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::LinearStates;
-use egregore_factory_rules::config::{CiConfig, ProjectConfig};
+use egregore_factory_rules::config::{CiConfig, ProjectConfig, SnagPriorities};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{
@@ -285,8 +285,8 @@ fn repeated_snag_reports_file_one_issue_and_leave_it_in_backlog() {
     };
 
     // Execute
-    let first = report_snag(&ledger, Some(&tracker), &snag).expect("first snag");
-    let second = report_snag(&ledger, Some(&tracker), &snag).expect("repeat snag");
+    let first = report_snag(&ledger, Some(&tracker), SnagPriorities::default(), &snag).expect("first snag");
+    let second = report_snag(&ledger, Some(&tracker), SnagPriorities::default(), &snag).expect("repeat snag");
 
     // Assert
     assert_eq!(first.created_issue, Some(IssueId::GitHub(77)));
@@ -344,7 +344,8 @@ fn snag_filed_on_a_linear_project_joins_that_project() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
     // Execute
-    let outcome = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect("snag");
+    let outcome = report_snag(&ledger, Some(&linear_project_tracker(&linear)), SnagPriorities::default(), &path_snag())
+        .expect("snag");
 
     // Assert
     assert_eq!(outcome.created_issue, Some(IssueId::Linear("OPS-12".to_owned())));
@@ -361,7 +362,8 @@ fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
     // Execute
-    let err = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect_err("unknown project");
+    let err = report_snag(&ledger, Some(&linear_project_tracker(&linear)), SnagPriorities::default(), &path_snag())
+        .expect_err("unknown project");
 
     // Assert
     assert!(err.to_string().contains("Linear project `Tech Debt` was not found"), "{err}");
@@ -415,6 +417,7 @@ fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor(
     let _snag = report_snag(
         &ledger,
         None,
+        SnagPriorities::default(),
         &SnagInput {
             kind: SnagKind::Improvement,
             repo: "xarillian/egregore".into(),
