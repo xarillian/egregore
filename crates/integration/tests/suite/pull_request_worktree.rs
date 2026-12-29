@@ -164,3 +164,55 @@ fn a_branch_opens_for_its_pull_request_after_the_directory_of_its_issue_worktree
     assert_eq!(git_in(&opened, &["rev-parse", "HEAD"])?, pushed.head);
     Ok(())
 }
+
+#[test]
+fn removing_the_worktree_of_a_pull_request_keeps_a_local_branch_a_person_made_and_deletes_any_other() -> TestResult {
+    // Setup
+    let by_hand = Pushed::new("prwt-keep")?;
+    let remote_only = Pushed::new("prwt-drop")?;
+    remote_only.repo.git(&["branch", "--quiet", "-D", "feature/x"])?;
+
+    // Execute
+    for pushed in [&by_hand, &remote_only] {
+        LocalWorktreeManager.remove_worktree(&pushed.repo.path, &pushed.open()?, "feature/x")?;
+    }
+
+    // Assert
+    let branches = |pushed: &Pushed| git_in(&pushed.repo.path, &["branch", "--list", "feature/x"]);
+    assert_eq!((branches(&by_hand)?.as_str(), branches(&remote_only)?.as_str()), ("feature/x", ""));
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_worktree_that_left_its_branch_is_refused() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-detached")?;
+    git_in(&pushed.open()?, &["checkout", "--quiet", "--detach"])?;
+
+    // Execute
+    let refusal = pushed.open();
+
+    // Assert
+    let message = refusal.expect_err("refused").to_string();
+    assert!(message.contains("is on `HEAD`, not on `feature/x`"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn a_missing_worktree_outside_the_managed_directory_keeps_its_record_and_its_branch() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-unmounted")?;
+    let disk = TempRepo::new("prwt-disk")?;
+    let (elsewhere, unmounted) = (disk.path.join("mounted"), disk.path.join("unmounted"));
+    pushed.repo.git(&["worktree", "add", "--quiet", &elsewhere.display().to_string(), "feature/x"])?;
+    std::fs::rename(&elsewhere, &unmounted)?;
+
+    // Execute
+    let opened = pushed.open();
+
+    // Assert
+    assert!(opened.is_err(), "{opened:?}");
+    std::fs::rename(&unmounted, &elsewhere)?;
+    assert_eq!(git_in(&elsewhere, &["rev-parse", "HEAD"])?, pushed.head);
+    Ok(())
+}
