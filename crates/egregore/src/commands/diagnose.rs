@@ -9,7 +9,7 @@ use clap::Args;
 
 use egregore_factory_forge::github::GitHubAppTokenProvider;
 use egregore_factory_rules::app_permissions::AppGrant;
-use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
+use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::environment::AgentsConfig;
 use egregore_factory_rules::error::Result;
@@ -32,7 +32,7 @@ use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 use super::hook::checks_ci_must_repeat;
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
-use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config};
+use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config, manifest_defaults};
 
 #[derive(Args)]
 pub(crate) struct DiagnoseArgs {
@@ -48,7 +48,15 @@ pub(crate) struct DiagnoseArgs {
 }
 
 pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
-    let project_config = ProjectConfig::load_from_repo(&args.repo_path).ok();
+    let (defaults, unread_defaults) = match manifest_defaults(args.config.as_deref()) {
+        Ok(defaults) => (defaults, None),
+        Err(err) => {
+            let failed =
+                DoctorFinding { check: "defaults".to_owned(), status: CheckStatus::Fail, detail: err.to_string() };
+            (ManifestDefaults::default(), Some(failed))
+        }
+    };
+    let project_config = ProjectConfig::load_layered(&args.repo_path, &defaults).ok();
     let machine_cfg_res = load_optional_daemon_config(args.config.as_deref());
     let machine_cfg = machine_cfg_res.as_ref().ok().and_then(Option::as_ref);
     let forge = diagnose_forge(args.repo.as_deref(), project_config.as_ref(), machine_cfg);
@@ -58,7 +66,8 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     };
     let no_machine_agents = AgentsConfig::new();
     let machine_agents = machine_cfg.map_or(&no_machine_agents, |cfg| &cfg.agents);
-    let mut findings = run_doctor(&args.repo_path, forge_ref, machine_agents);
+    let mut findings = run_doctor(&args.repo_path, forge_ref, machine_agents, &defaults);
+    findings.extend(unread_defaults);
     let identity = machine_cfg.map_or(Identity::Operator, DaemonConfig::identity);
     let file = secrets_file().map_err(|err| err.to_string());
     let serving = daemon_is_serving().map_err(|err| err.to_string());

@@ -1,8 +1,10 @@
 //! Project manifest (`.agents/egregore.toml`) configuration types and parsing.
 
+mod defaults;
 mod parse;
 
-pub(crate) use parse::manifest_schema;
+pub use defaults::ManifestDefaults;
+pub(crate) use parse::{defaults_schema, manifest_schema};
 mod review_passes;
 
 #[cfg(test)]

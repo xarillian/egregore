@@ -131,8 +131,13 @@ fn listed_manifests(machine_text: &str) -> (Vec<PathBuf>, Vec<MissingManifest>) 
     (found.into_iter().map(|(manifest, _)| manifest).collect(), missing)
 }
 
+/// Returns `named`, whether or not a file is there, or else the current checkout's manifest when it has one.
+pub(super) fn named_or_checkout_manifest(named: Option<&Path>) -> Result<Option<PathBuf>> {
+    named.map_or_else(checkout_manifest, |path| Ok(Some(path.to_path_buf())))
+}
+
 /// Returns the current checkout's `.agents/egregore.toml`, or `None` outside a checkout or when it has none.
-pub(super) fn checkout_manifest() -> Result<Option<PathBuf>> {
+fn checkout_manifest() -> Result<Option<PathBuf>> {
     let Ok(root) = checkout_root(&std::env::current_dir()?) else {
         return Ok(None);
     };

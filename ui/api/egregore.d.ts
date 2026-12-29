@@ -7,6 +7,9 @@
 export interface ConfigSettings {
   path: string;
   settings: Record<string, unknown>;
+  /** Where each value of `settings` comes from, by the same keys: this file, the `[defaults]` of the machine
+   *  config, or egregore's own default. */
+  sources: Record<string, "file" | "defaults" | "egregore">;
 }
 
 /** The egregore config that applies to a space, from its folder. Read-only, and mods re-render when a file

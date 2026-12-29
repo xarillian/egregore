@@ -7,6 +7,7 @@ use egregore_config::{
     machine::DaemonConfig,
     migration::ConfigFile,
     resolved::ResolvedConfig,
+    schema::Source,
     settings::SettingsFile,
     subscription::{Subscription, subscribe},
 };
@@ -114,6 +115,15 @@ fn settings(resolved: &ResolvedConfig) -> Files {
     resolved.settings_files().map_err(|e| e.to_string())
 }
 
+/// Returns the `sources` entry of a setting that comes from `source`.
+fn origin(source: Source) -> Value {
+    json!(match source {
+        Source::Line(_) => "file",
+        Source::Defaults(_) => "defaults",
+        Source::Default => "egregore",
+    })
+}
+
 fn to_json(files: &Files) -> Value {
     let files = match files {
         Ok(files) => files,
@@ -123,7 +133,9 @@ fn to_json(files: &Files) -> Value {
         files.iter().find(|settings| settings.file == file).map(|settings| {
             let values: serde_json::Map<String, Value> =
                 settings.fields.iter().map(|field| (field.setting.key.clone(), field.json())).collect();
-            json!({ "path": settings.path, "settings": values })
+            let sources: serde_json::Map<String, Value> =
+                settings.fields.iter().map(|field| (field.setting.key.clone(), origin(field.setting.source))).collect();
+            json!({ "path": settings.path, "settings": values, "sources": sources })
         })
     };
     json!({ "manifest": of(ConfigFile::Manifest), "machine": of(ConfigFile::Machine), "error": null })
