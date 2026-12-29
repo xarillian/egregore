@@ -1,6 +1,7 @@
-//! Project manifest removals: `[tracker] project`, `[tracker] assignee`, and `[spec] destination`.
+//! Project manifest removals: `[tracker] project`, `[tracker] assignee`, `[spec] destination`, and
+//! `[lint] min_probability`.
 
-use toml_edit::{Array, DocumentMut, Item, Table, Value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
 use super::{ConfigFile, Removal, Rewrite, has_nested};
 use crate::error::{Error, Result};
@@ -26,6 +27,41 @@ pub(super) const SPEC_DESTINATION: Removal = Removal {
                   [spec] dir to override .agents/specs",
     rewrite: Rewrite::InPlace(delete_spec_destination),
 };
+
+pub(super) const LINT_MIN_PROBABILITY: Removal = Removal {
+    file: ConfigFile::Manifest,
+    found: |table| has_nested(table, "lint", "min_probability").then(|| "lint.min_probability".to_owned()),
+    replacement: "set [lint] thresholds instead",
+    rewrite: Rewrite::InPlace(write_lint_thresholds),
+};
+
+/// Rewrites `[lint] min_probability` as thresholds that pass a lint at that floor and fail it below, keeping the
+/// comments on the old key.
+fn write_lint_thresholds(document: &mut DocumentMut) -> Result<Vec<String>> {
+    let Some(lint) = document.get_mut("lint").and_then(Item::as_table_like_mut) else {
+        return Ok(Vec::new());
+    };
+    let comments = lint.key("min_probability").map(|key| key.leaf_decor().clone());
+    let Some(Ok(floor)) = lint.remove("min_probability").map(Item::into_value) else {
+        return Ok(Vec::new());
+    };
+    if lint.contains_key("thresholds") {
+        return Ok(vec!["Deleted lint.min_probability, because [lint] thresholds already sets it.".to_owned()]);
+    }
+    let trailing = floor.decor().clone();
+    let floor = floor.decorated("", "");
+    let mut thresholds = Array::from_iter([threshold(floor, "pass"), threshold(0.into(), "fail")]);
+    *thresholds.decor_mut() = trailing;
+    lint.insert("thresholds", Item::Value(Value::Array(thresholds)));
+    if let (Some(comments), Some(mut key)) = (comments, lint.key_mut("thresholds")) {
+        *key.leaf_decor_mut() = comments;
+    }
+    Ok(vec!["Rewrote lint.min_probability as [lint] thresholds that fail a lint below it.".to_owned()])
+}
+
+fn threshold(at_least: Value, result: &str) -> Value {
+    Value::InlineTable(InlineTable::from_iter([("at_least", at_least), ("result", Value::from(result))]))
+}
 
 fn found_spec_destination(table: &toml::Table) -> Option<String> {
     let value = table.get("spec")?.as_table()?.get("destination")?;

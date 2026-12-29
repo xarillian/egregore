@@ -1,9 +1,11 @@
 //! Repository configuration and guardrail health diagnostics (`egregore diagnose`).
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::declared_env::{existing_manifest_path, profile_skills};
@@ -29,7 +31,7 @@ use egregore_factory_rules::triage::classifiers::{
     LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
 };
 
-use crate::lint::LINTS_NEED_A_MODEL;
+use crate::lint::lints_need_a_model;
 use crate::merge_rule::check_merge_rule;
 
 /// Result of one diagnostic check.
@@ -64,11 +66,16 @@ pub struct DoctorFinding {
     pub detail: String,
 }
 
+/// Returns a line such as `[PASS] check                detail`.
+pub(crate) fn badged_line(badge: &str, check: &str, detail: &str) -> String {
+    format!("[{badge}] {check:<20} {detail}")
+}
+
 /// Writes the doctor line `[PASS] check                detail` that `egregore diagnose`, lints, and review triage
 /// all print, with the check name padded so the details line up.
 impl fmt::Display for DoctorFinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "[{}] {:<20} {}", self.status.badge(), self.check, self.detail)
+        f.write_str(&badged_line(self.status.badge(), &self.check, &self.detail))
     }
 }
 
@@ -115,8 +122,7 @@ pub fn run_doctor(
             ));
             findings.push(check_size_limit(&in_repository.review));
             findings.extend(check_forge(&cfg.forge, &in_repository.forge));
-            let backend = in_repository.classifier.backend;
-            findings.push(check_triage_secrets(&cfg.triage.environment, backend, forge));
+            findings.push(check_triage_secrets(&cfg.triage.environment, in_repository, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
             findings.push(check_pickup(cfg));
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
@@ -132,7 +138,7 @@ pub fn run_doctor(
     findings.push(check_protected(repo_path));
 
     let backend = config.as_ref().ok().map(|cfg| cfg.classifier.backend);
-    findings.push(check_lints(repo_path, backend));
+    findings.push(check_lints(repo_path, config.as_ref().ok().zip(in_repository.as_ref().ok())));
     findings.extend(check_classifiers(repo_path, backend));
 
     findings
@@ -273,16 +279,36 @@ fn check_classifiers(repo_path: &Path, backend: Option<ClassifierBackendKind>) -
 }
 
 /// Validates the lints in `.agents/lints/`. A repository without lints passes because lints are optional and the check
-/// ran, while a project without a decision model fails because `egregore lint` cannot judge its lints.
-fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> DoctorFinding {
+/// ran. `config` is `None` when the manifest failed to load.
+fn check_lints(repo_path: &Path, config: Option<(&ProjectConfig, &ProjectConfig)>) -> DoctorFinding {
     match load_lints(repo_path) {
-        Ok(None) => {
-            DoctorFinding::pass("lints", format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
+        Ok(lints) if lints.is_empty() => {
+            DoctorFinding::pass("lints", format!("no lint in {LINTS_DIR}/, so `egregore lint` has nothing to judge"))
         }
-        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => DoctorFinding::fail("lints", LINTS_NEED_A_MODEL),
-        Ok(Some(lints)) => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
+        Ok(lints) => match config.and_then(|(config, in_repository)| unjudgeable_lints(config, in_repository)) {
+            Some(problem) => DoctorFinding::fail("lints", problem),
+            None => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
+        },
         Err(err) => DoctorFinding::fail("lints", err.to_string()),
     }
+}
+
+/// Returns why a model cannot judge the project's lints where they run, or `None` when each can. `config` judges them on
+/// this machine, and `in_repository`, the manifest without `[defaults]`, judges them in CI.
+fn unjudgeable_lints(config: &ProjectConfig, in_repository: &ProjectConfig) -> Option<String> {
+    let in_ci = in_repository.lint.run.runs_in_ci().then_some(in_repository);
+    let ci_judge = in_ci.map(|manifest| manifest.lint.judge(&manifest.classifier));
+    if let Some(judge) = ci_judge.filter(|judge| judge.backend == ClassifierBackendKind::Local) {
+        return Some(format!(
+            "lints run in CI, but [{}].backend = \"local\" runs only on this machine: name another in [lint] backend, or \
+             set [lint] run = \"before\"",
+            judge.table()
+        ));
+    }
+    iter::once(config)
+        .chain(in_ci)
+        .find(|judged| judged.lint.judge(&judged.classifier).backend == ClassifierBackendKind::None)
+        .map(|judged| lints_need_a_model(judged).to_string())
 }
 
 /// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
@@ -852,13 +878,18 @@ pub fn check_aeon_config(machine: std::result::Result<Option<&DaemonConfig>, &st
     findings
 }
 
-/// Checks that the triage environment named in the manifest holds every secret the classifier backend needs.
+/// Checks that the triage environment named in the manifest holds every secret the classifier backend needs, and the
+/// lints' backend when lints run in CI.
 fn check_triage_secrets(
     environment: &str,
-    backend: ClassifierBackendKind,
+    in_repository: &ProjectConfig,
     forge: std::result::Result<&dyn CodeForge, &str>,
 ) -> DoctorFinding {
-    let required = backend.required_triage_secrets();
+    let lint = &in_repository.lint;
+    let lint_judge = lint.run.runs_in_ci().then(|| lint.judge(&in_repository.classifier));
+    let backends = iter::once(&in_repository.classifier).chain(lint_judge).map(|judge| judge.backend);
+    let required: BTreeSet<&str> =
+        backends.flat_map(|backend| backend.required_triage_secrets().iter().copied()).collect();
     if required.is_empty() {
         return DoctorFinding::pass("triage-secrets", "classifier backend needs no triage secrets");
     }
@@ -873,6 +904,7 @@ fn check_triage_secrets(
             DoctorFinding::fail("triage-secrets", format!("environment `{environment}` does not exist in {repo}"))
         }
         Ok(Some(names)) => {
+            let required: Vec<&str> = required.into_iter().collect();
             let missing: Vec<&str> = required.iter().copied().filter(|name| !names.iter().any(|n| n == name)).collect();
             if missing.is_empty() {
                 DoctorFinding::pass(

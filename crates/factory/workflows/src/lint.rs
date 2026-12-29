@@ -1,23 +1,35 @@
-//! Decision-model lints (`egregore lint`), rubrics in `.agents/lints/` judged against the diff a change makes.
+//! Decision-model lints, rubrics in `.agents/lints/` judged against the diff a change makes, and `egregore lint`, which
+//! judges the working tree with them.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{LintResult, LintRun, LintThresholds, ProjectConfig};
+use egregore_factory_rules::diff::ChangeDiff;
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::guardrails::covers;
 use egregore_factory_rules::hooks::HookVerdict;
-use egregore_factory_rules::ports::{ClassifierBackend, GitInspector};
-use egregore_factory_rules::triage::classifiers::{LINTS_DIR, ReviewClassifier, load_lints};
-use egregore_factory_rules::triage::summary::ReviewClassifierSummary;
+use egregore_factory_rules::ports::{ClassificationRequest, ClassifierBackend, GitInspector};
+use egregore_factory_rules::triage::classifiers::{LINTS_DIR, Lint, choice_questions, load_lints};
+use egregore_factory_rules::triage::lints::{LintVerdict, score_lints, worst_result};
 
 use crate::change::{WorkingChange, working_change};
-use crate::diagnose::DoctorFinding;
-use crate::triage::review::{judge, score_line};
+use crate::diagnose::{DoctorFinding, badged_line};
 
-/// Tells an agent whose lints cannot run locally that the pull request need not wait for them.
-pub const LINTS_JUDGED_IN_CI: &str =
-    "Review triage in CI will judge the lints, so the pull request need not wait for a local result.";
+/// Tells an agent whose lints cannot run locally, in a project whose CI runs them, that the pull request need not wait
+/// for them.
+const LINTS_JUDGED_IN_CI: &str =
+    "The lints run in the `Lints` job, so the pull request need not wait for a local result.";
+
+/// Says what becomes of a pull request whose lints could not run locally, given where the project runs them.
+#[must_use]
+pub const fn unrun_lints_note(run: LintRun) -> &'static str {
+    match run {
+        LintRun::Ci | LintRun::Both => LINTS_JUDGED_IN_CI,
+        LintRun::Before => "No CI job runs these lints, so the pull request need not wait for them.",
+    }
+}
 
 /// Builds a decision model for a project, or returns `None` when there is none to build.
 pub type ModelConnector<'a> = dyn Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a;
@@ -25,10 +37,10 @@ pub type ModelConnector<'a> = dyn Fn(&ProjectConfig) -> Result<Option<Box<dyn Cl
 /// Port dependencies injected into [`run_lints`].
 pub struct LintDeps<'a> {
     pub git: &'a dyn GitInspector,
-    /// Builds the project's decision model, or returns `None` when its `[classifier].backend` is `none`. Runs only when
+    /// Builds the model that judges the project's lints, or returns `None` when its backend is `none`. Runs only when
     /// there are lints and a diff to judge, so nothing to judge needs no model credentials.
     pub connect: &'a ModelConnector<'a>,
-    /// Builds the model that judges when the project's model cannot be built or fails a call, or returns `None` when the
+    /// Builds the model that judges when the lints' own model cannot be built or fails a call, or returns `None` when the
     /// project has no fallback. Runs only then.
     pub fallback: &'a ModelConnector<'a>,
 }
@@ -39,26 +51,87 @@ impl fmt::Debug for LintDeps<'_> {
     }
 }
 
+/// The lints to ask about a change, grouped by the diff each one judges.
+pub(crate) struct LintQuestions<'a> {
+    by_diff: BTreeMap<String, BTreeMap<&'a String, &'a Lint>>,
+}
+
+impl<'a> LintQuestions<'a> {
+    /// Leaves out the files `exclude` names, then gives each lint the files it judges. A lint left with no file is not
+    /// asked. Lints that judge the same diff share one request.
+    pub(crate) fn about(lints: &'a BTreeMap<String, Lint>, change: &ChangeDiff, exclude: &[String]) -> Self {
+        let change = change.keeping(|path| !exclude.iter().any(|pattern| covers(pattern, path)));
+        let mut by_diff: BTreeMap<String, BTreeMap<&String, &Lint>> = BTreeMap::new();
+        for (name, lint) in lints {
+            let judged = change.keeping(|path| lint.judges(path));
+            if !judged.authored.is_empty() {
+                by_diff.entry(judged.for_model()).or_default().insert(name, lint);
+            }
+        }
+        Self { by_diff }
+    }
+
+    /// Returns whether no lint has a file to judge.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_diff.is_empty()
+    }
+
+    /// Asks `model` about each diff, and nothing else about the change, and scores each lint against its thresholds, or
+    /// else `defaults`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a call fails or the model leaves a lint unanswered.
+    pub(crate) fn ask(&self, model: &dyn ClassifierBackend, defaults: &LintThresholds) -> Result<LintJudgement> {
+        let mut judgement = LintJudgement { model: String::new(), verdicts: Vec::new() };
+        for (diff, lints) in &self.by_diff {
+            let request = ClassificationRequest {
+                state: serde_json::json!({ "diff": diff }),
+                questions: choice_questions(lints.iter().map(|(name, lint)| (*name, &lint.rubric))),
+            };
+            let response = model.evaluate(&request)?;
+            judgement.verdicts.extend(score_lints(lints.iter().map(|(n, l)| (*n, *l)), &response.answers, defaults)?);
+            judgement.model = response.model;
+        }
+        judgement.verdicts.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(judgement)
+    }
+}
+
+/// What a model found in a change, one verdict per lint it was asked about, in name order.
+#[derive(Debug)]
+pub struct LintJudgement {
+    pub model: String,
+    pub verdicts: Vec<LintVerdict>,
+}
+
 /// What `egregore lint` found.
 #[derive(Debug)]
 pub enum LintOutcome {
-    /// The repository has no `.agents/lints/` directory.
     NoLints,
     /// The working tree changes nothing but generated files, if any, since its merge base with `base`. `generated` names
     /// how many generated files it changes, when it changes any.
-    EmptyDiff { base: String, generated: Option<String> },
-    /// The decision model judged every lint against the diff. `fallback_cause` says why the fallback model judged
-    /// instead of the project's own, when it did.
-    Judged { summary: ReviewClassifierSummary, fallback_cause: Option<String> },
+    EmptyDiff {
+        base: String,
+        generated: Option<String>,
+    },
+    /// No file the working tree changes is left for any lint to judge.
+    NothingApplies,
+    /// A decision model judged the lints. `fallback_cause` says why the fallback model judged instead of the lints' own,
+    /// when it did.
+    Judged {
+        judgement: LintJudgement,
+        fallback_cause: Option<String>,
+    },
 }
 
 impl LintOutcome {
-    /// Returns whether every lint passed. Nothing to judge counts as a pass.
+    /// Returns whether no lint failed. Nothing to judge counts as a pass.
     #[must_use]
     pub fn passed(&self) -> bool {
         match self {
-            Self::NoLints | Self::EmptyDiff { .. } => true,
-            Self::Judged { summary, .. } => summary.answers.iter().all(|score| score.allowed),
+            Self::NoLints | Self::EmptyDiff { .. } | Self::NothingApplies => true,
+            Self::Judged { judgement, .. } => worst_result(&judgement.verdicts) != Some(LintResult::Fail),
         }
     }
 
@@ -66,25 +139,30 @@ impl LintOutcome {
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         match self {
-            Self::NoLints => vec![nothing_to_judge(&format!("no {LINTS_DIR}/ directory"))],
+            Self::NoLints => vec![nothing_to_judge(&format!("no lint in {LINTS_DIR}/"))],
             Self::EmptyDiff { base, generated } => {
                 let apart = generated.as_ref().map_or_else(String::new, |files| format!(", apart from {files}"));
                 vec![nothing_to_judge(&format!("no changes since the merge base with {base}{apart}"))]
             }
-            Self::Judged { summary, fallback_cause } => {
-                let passing = summary.answers.iter().filter(|score| score.allowed).count();
-                let judge = match fallback_cause {
-                    None => summary.model.clone(),
-                    Some(cause) => format!(
-                        "{} as the [lint] fallback, because the project's decision model failed: {cause}",
-                        summary.model
-                    ),
-                };
-                let tally = format!("{passing} of {} lints pass, judged by {judge}", summary.answers.len());
-                summary.answers.iter().map(|score| score_line(score, summary.floor)).chain([tally]).collect()
-            }
+            Self::NothingApplies => vec![nothing_to_judge("no lint judges a changed file")],
+            Self::Judged { judgement, fallback_cause } => judged_lines(judgement, fallback_cause.as_deref()),
         }
     }
+}
+
+fn judged_lines(judgement: &LintJudgement, fallback_cause: Option<&str>) -> Vec<String> {
+    let LintJudgement { model, verdicts } = judgement;
+    let passing = verdicts.iter().filter(|verdict| verdict.result == LintResult::Pass).count();
+    let judge = match fallback_cause {
+        None => model.clone(),
+        Some(cause) => format!("{model} as the [lint] fallback, because the lints' decision model failed: {cause}"),
+    };
+    let tally = format!("{passing} of {} lints pass, judged by {judge}", verdicts.len());
+    verdicts.iter().map(verdict_line).chain([tally]).collect()
+}
+
+fn verdict_line(verdict: &LintVerdict) -> String {
+    badged_line(&verdict.result.as_str().to_uppercase(), &verdict.name, &verdict.detail())
 }
 
 /// Judges the diff from the merge base of `base` (the manifest's `default_branch` when `None`) and `HEAD` to the
@@ -100,72 +178,79 @@ pub fn run_lints(
     repo_path: &Path,
     base: Option<&str>,
 ) -> Result<LintOutcome> {
-    let Some(lints) = load_lints(repo_path)? else {
+    let lints = load_lints(repo_path)?;
+    if lints.is_empty() {
         return Ok(LintOutcome::NoLints);
-    };
+    }
     let base = base.unwrap_or(&config.default_branch);
     let WorkingChange { diff, .. } = working_change(deps.git, repo_path, base)?;
     if diff.authored.is_empty() {
         return Ok(LintOutcome::EmptyDiff { base: base.to_owned(), generated: diff.generated_files() });
     }
-    let model_diff = diff.for_model();
-    let ask = |model: &dyn ClassifierBackend| judge_lints(model, &lints, &model_diff, config);
-    let (summary, fallback_cause) = judge_with_fallback(deps, config, &ask)?;
-    Ok(LintOutcome::Judged { summary, fallback_cause })
+    let questions = LintQuestions::about(&lints, &diff, &config.lint.exclude);
+    if questions.is_empty() {
+        return Ok(LintOutcome::NothingApplies);
+    }
+    let ask = |model: &dyn ClassifierBackend| questions.ask(model, &config.lint.thresholds);
+    let (judgement, fallback_cause) = judge_with_fallback(deps, config, &ask)?;
+    Ok(LintOutcome::Judged { judgement, fallback_cause })
 }
 
-/// Asks `model` to judge `diff`, and nothing else about the change, against each lint, scoring the answers against
-/// `[lint].min_probability`.
-pub(crate) fn judge_lints(
-    model: &dyn ClassifierBackend,
-    lints: &BTreeMap<String, ReviewClassifier>,
-    diff: &str,
-    config: &ProjectConfig,
-) -> Result<ReviewClassifierSummary> {
-    judge(model, lints, serde_json::json!({ "diff": diff }), config.lint.min_probability)
-}
-
-/// Says why a project whose `[classifier].backend` is `none` cannot judge its lints.
-pub(crate) const LINTS_NEED_A_MODEL: &str = "lints need a decision model, but [classifier].backend is `none`";
-
-/// Returns the error for lints in a project whose `[classifier].backend` is `none`.
-pub(crate) fn lints_need_a_model() -> Error {
-    Error::Config(LINTS_NEED_A_MODEL.to_owned())
+/// Returns the error for lints whose decision model backend is `none`.
+pub(crate) fn lints_need_a_model(config: &ProjectConfig) -> Error {
+    let table = config.lint.judge(&config.classifier).table();
+    Error::Config(format!("lints need a decision model, but [{table}].backend is `none`"))
 }
 
 /// Runs the lints against `base` before a pull request opens and shows the agent what they found, without ever refusing
-/// the pull request, because no lint holds one: review triage names a failing lint in its verdict for the agent to fix.
-/// Lints that cannot run point to review triage rather than to another local run. Nothing to judge allows without a notice.
+/// the pull request. A project whose lints run only in CI, or one with nothing to judge, allows without a notice.
 #[must_use]
 pub fn advise_on_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &Path, base: &str) -> HookVerdict {
-    let advisory = format!(
-        "Lints are advisory here and do not block the pull request. Review triage names a failing lint in its verdict \
-         for you to fix. `egregore lint --base {base}` judges them again."
-    );
-    match run_lints(deps, config, repo_path, Some(base)) {
-        Ok(LintOutcome::NoLints | LintOutcome::EmptyDiff { .. }) => HookVerdict::Allow,
-        Ok(outcome) => {
-            let verdict = if outcome.passed() { "Lints passed." } else { "Lints failed." };
-            HookVerdict::AllowWithNotice(format!("{verdict} {advisory}\n{}", outcome.lines().join("\n")))
-        }
-        Err(err) => HookVerdict::AllowWithNotice(format!("Lints could not run: {err}\n{LINTS_JUDGED_IN_CI}")),
+    if !config.lint.run.runs_before() {
+        return HookVerdict::Allow;
     }
+    let in_ci = if config.lint.run.runs_in_ci() {
+        " A failing lint fails the `Lints` status in CI, and an agent repairs it."
+    } else {
+        ""
+    };
+    let advisory = format!(
+        "Lints are advisory here and do not block the pull request.{in_ci} `egregore lint --base {base}` judges them \
+         again."
+    );
+    let outcome = match run_lints(deps, config, repo_path, Some(base)) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            let note = unrun_lints_note(config.lint.run);
+            return HookVerdict::AllowWithNotice(format!("Lints could not run: {err}\n{note}"));
+        }
+    };
+    let LintOutcome::Judged { judgement, .. } = &outcome else {
+        return HookVerdict::Allow;
+    };
+    let verdict = match worst_result(&judgement.verdicts) {
+        Some(LintResult::Fail) => "Lints failed.",
+        Some(LintResult::Hold) => "Lints hold this change for the operator.",
+        Some(LintResult::Warn) => "Lints passed with warnings.",
+        Some(LintResult::Pass) | None => "Lints passed.",
+    };
+    HookVerdict::AllowWithNotice(format!("{verdict} {advisory}\n{}", outcome.lines().join("\n")))
 }
 
-/// Judges with the project's model, or with the fallback when that model cannot be built or fails a call, returning why
-/// it fell back. A model that answers is final, so a failing lint never reaches the fallback.
+/// Judges with the lints' model, or with the fallback when that model cannot be built or fails a call, returning why it
+/// fell back. A model that answers is final, so a failing lint never reaches the fallback.
 fn judge_with_fallback(
     deps: &LintDeps<'_>,
     config: &ProjectConfig,
-    ask: &dyn Fn(&dyn ClassifierBackend) -> Result<ReviewClassifierSummary>,
-) -> Result<(ReviewClassifierSummary, Option<String>)> {
+    ask: &dyn Fn(&dyn ClassifierBackend) -> Result<LintJudgement>,
+) -> Result<(LintJudgement, Option<String>)> {
     let judged = match (deps.connect)(config) {
         Ok(Some(model)) => ask(model.as_ref()),
-        Ok(None) => return Err(lints_need_a_model()),
+        Ok(None) => return Err(lints_need_a_model(config)),
         Err(err) => Err(err),
     };
     let cause = match judged {
-        Ok(summary) => return Ok((summary, None)),
+        Ok(judgement) => return Ok((judgement, None)),
         Err(cause) => cause,
     };
     let fallback = match (deps.fallback)(config) {
@@ -173,13 +258,13 @@ fn judge_with_fallback(
         Ok(None) => return Err(cause),
         Err(err) => return Err(both_failed(&cause, &err)),
     };
-    let summary = ask(fallback.as_ref()).map_err(|err| both_failed(&cause, &err))?;
-    Ok((summary, Some(cause.to_string())))
+    let judgement = ask(fallback.as_ref()).map_err(|err| both_failed(&cause, &err))?;
+    Ok((judgement, Some(cause.to_string())))
 }
 
 fn both_failed(cause: &Error, fallback: &Error) -> Error {
     Error::Classifier(format!(
-        "the project's decision model failed ({cause}), and so did the [lint] fallback ({fallback})"
+        "the lints' decision model failed ({cause}), and so did the [lint] fallback ({fallback})"
     ))
 }
 
@@ -211,7 +296,7 @@ mod tests {
     const COMMENTS: &str = "instructions: Does a comment restate the code?\ncriteria:\n  clean: No comment restates code.\n  restates: A comment restates code.\nmerges_on: [clean]\n";
     const NAMES: &str =
         "instructions: Do names say what things are?\ncriteria:\n  clear: Yes.\n  vague: No.\nmerges_on: [clear]\n";
-    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n+// adds one to x\n+x += 1;\n";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n+++ b/src/lib.rs\n+// adds one to x\n+x += 1;\n";
 
     static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -389,7 +474,7 @@ mod tests {
         assert!(outcome.passed());
         assert_eq!(
             outcome.lines(),
-            ["[PASS] lints                no .agents/lints/ directory, so there is nothing to judge"]
+            ["[PASS] lints                no lint in .agents/lints/, so there is nothing to judge"]
         );
         assert!(!connected);
         assert!(git.merge_base_asked.borrow().is_empty());
@@ -477,7 +562,7 @@ mod tests {
     #[test]
     fn lint_floor_comes_from_the_lint_table_not_review() {
         let repo = Repo::with_lints(&[("comments", COMMENTS)]);
-        let manifest = "[review]\nmin_probability = 0.5\n[lint]\nmin_probability = 0.9\n";
+        let manifest = "[review]\nmin_probability = 0.5\n[lint]\nthresholds = [{ at_least = 0.9, result = \"pass\" }, { at_least = 0, result = \"fail\" }]\n";
 
         let outcome = lint_with(&clean_at(0.85), &repo, &FakeGit::serving(DIFF), manifest).expect("lint run");
 
@@ -537,7 +622,7 @@ mod tests {
             outcome.lines(),
             [
                 "[PASS] comments             clean; passing choices 0.90",
-                "1 of 1 lints pass, judged by chorus:clef as the [lint] fallback, because the project's decision model \
+                "1 of 1 lints pass, judged by chorus:clef as the [lint] fallback, because the lints' decision model \
                  failed: Configuration error: TYPESAFE_API_KEY must be set",
             ]
         );
@@ -553,7 +638,7 @@ mod tests {
         assert!(!outcome.passed());
         assert_eq!(
             outcome.lines()[1],
-            "0 of 1 lints pass, judged by chorus:clef as the [lint] fallback, because the project's decision model \
+            "0 of 1 lints pass, judged by chorus:clef as the [lint] fallback, because the lints' decision model \
              failed: Classifier error: model unreachable"
         );
         assert_eq!(primary.requests.borrow().len(), 1);
@@ -614,7 +699,7 @@ mod tests {
         let Err(Error::Classifier(message)) = result else { panic!("expected a classifier error, got {result:?}") };
         assert_eq!(
             message,
-            "the project's decision model failed (Configuration error: TYPESAFE_API_KEY must be set), and so did the \
+            "the lints' decision model failed (Configuration error: TYPESAFE_API_KEY must be set), and so did the \
              [lint] fallback (Classifier error: model unreachable)"
         );
     }
@@ -640,8 +725,8 @@ mod tests {
         assert_eq!(
             advise(&clean_at(0.9), &repo),
             HookVerdict::AllowWithNotice(
-                "Lints passed. Lints are advisory here and do not block the pull request. Review triage names a failing \
-                 lint in its verdict for you to fix. `egregore lint --base origin/main` judges them again.\n\
+                "Lints passed. Lints are advisory here and do not block the pull request. A failing lint fails the \
+                 `Lints` status in CI, and an agent repairs it. `egregore lint --base origin/main` judges them again.\n\
                  [PASS] comments             clean; passing choices 0.90\n\
                  1 of 1 lints pass, judged by fake-model"
                     .to_owned()
@@ -656,8 +741,8 @@ mod tests {
         assert_eq!(
             advise(&clean_at(0.3), &repo),
             HookVerdict::AllowWithNotice(
-                "Lints failed. Lints are advisory here and do not block the pull request. Review triage names a failing \
-                 lint in its verdict for you to fix. `egregore lint --base origin/main` judges them again.\n\
+                "Lints failed. Lints are advisory here and do not block the pull request. A failing lint fails the \
+                 `Lints` status in CI, and an agent repairs it. `egregore lint --base origin/main` judges them again.\n\
                  [FAIL] comments             clean; passing choices 0.30, needs 0.80\n\
                  0 of 1 lints pass, judged by fake-model"
                     .to_owned()
@@ -673,10 +758,90 @@ mod tests {
             advise(&FakeModel::failing(), &repo),
             HookVerdict::AllowWithNotice(
                 "Lints could not run: Classifier error: model unreachable\n\
-                 Review triage in CI will judge the lints, so the pull request need not wait for a local result."
+                 The lints run in the `Lints` job, so the pull request need not wait for a local result."
                     .to_owned()
             )
         );
+    }
+
+    #[test]
+    fn lint_that_only_warns_or_holds_passes_locally_showing_its_result() {
+        // Setup
+        let repo = Repo::with_lints(&[("comments", COMMENTS), ("names", NAMES)]);
+        let manifest = "[lint]\nthresholds = [{ at_least = 0.8, result = \"pass\" }, { at_least = 0.5, result = \"warn\" }, \
+                        { at_least = 0, result = \"hold\" }]\n";
+        let model = FakeModel::answering(&[
+            ("comments", "clean", &[("clean", 0.6), ("restates", 0.4)]),
+            ("names", "vague", &[("clear", 0.1), ("vague", 0.9)]),
+        ]);
+
+        // Execute
+        let outcome = lint_with(&model, &repo, &FakeGit::serving(DIFF), manifest).expect("lint run");
+
+        // Assert
+        assert!(outcome.passed());
+        assert_eq!(
+            outcome.lines(),
+            [
+                "[WARN] comments             clean; passing choices 0.60, needs 0.80",
+                "[HOLD] names                vague; passing choices 0.10, needs 0.80",
+                "0 of 2 lints pass, judged by fake-model",
+            ]
+        );
+    }
+
+    #[test]
+    fn lint_is_asked_only_about_the_files_neither_the_exclusions_nor_the_lint_leave_out() {
+        // Setup
+        let scoped = format!("{COMMENTS}files: [\"src/\"]\n");
+        let repo = Repo::with_lints(&[("comments", &scoped)]);
+        let git = FakeGit::serving(
+            "diff --git a/src/lib.rs b/src/lib.rs\n+++ b/src/lib.rs\n+x\n\
+             diff --git a/src/fixtures/a.rs b/src/fixtures/a.rs\n+++ b/src/fixtures/a.rs\n+y\n\
+             diff --git a/build.rs b/build.rs\n+++ b/build.rs\n+z\n",
+        );
+        let model = clean_at(0.9);
+
+        // Execute
+        lint_with(&model, &repo, &git, "[lint]\nexclude = [\"src/fixtures/\"]\n").expect("lint run");
+
+        // Assert
+        assert_eq!(
+            model.requests.borrow()[0].state,
+            serde_json::json!({ "diff": "diff --git a/src/lib.rs b/src/lib.rs\n+++ b/src/lib.rs\n+x\n" })
+        );
+    }
+
+    #[test]
+    fn change_no_lint_judges_passes_without_connecting_a_model() {
+        // Setup
+        let repo = Repo::with_lints(&[("comments", COMMENTS)]);
+
+        // Execute
+        let (outcome, connected) = lint_without_model(&repo, &FakeGit::serving(DIFF), "[lint]\nexclude = [\"src/\"]\n");
+
+        // Assert
+        assert_eq!(
+            outcome.expect("nothing to judge").lines(),
+            ["[PASS] lints                no lint judges a changed file, so there is nothing to judge"]
+        );
+        assert!(!connected);
+    }
+
+    #[test]
+    fn project_whose_lints_run_only_in_ci_asks_no_model_before_the_pull_request() {
+        // Setup
+        let repo = Repo::with_lints(&[("comments", COMMENTS)]);
+        let git = FakeGit::serving(DIFF);
+        let model = clean_at(0.3);
+        let deps = LintDeps { git: &git, connect: &serving(&model), fallback: &no_fallback };
+
+        // Execute
+        let verdict = advise_on_lints(&deps, &manifest("[lint]\nrun = \"ci\"\n"), &repo.0, "origin/main");
+
+        // Assert
+        assert_eq!(verdict, HookVerdict::Allow);
+        assert!(model.requests.borrow().is_empty());
     }
 
     #[test]

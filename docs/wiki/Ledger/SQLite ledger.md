@@ -58,7 +58,7 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 
 | Table | Holds |
 |---|---|
-| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, and fixed-rule hold reasons. Lints hold nothing. |
+| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, and fixed-rule hold reasons. Lint results are not recorded. |
 | `overrides` | Head SHAs where `Review triage` posted `action_required` and the maintainer approved the same SHA without new commits. |
 | `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
 | `verdict_handovers` | Last `Review triage` status handed over to an agent per repository, pull request, and head SHA. |

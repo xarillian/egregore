@@ -723,6 +723,53 @@
           "additionalProperties": false,
           "description": "How the decision model judges `.agents/lints/`.",
           "properties": {
+            "backend": {
+              "anyOf": [
+                {
+                  "description": "Model classifier backend configured for issue and review triage.",
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "jev",
+                        "harness",
+                        "none"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "local",
+                      "description": "Runs only decision models declared on the machine, so the project's code never reaches Jev.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which classifier judges the lints. Without it, `[classifier]` judges them."
+            },
+            "command": {
+              "description": "Harness command the lints' `harness` backend runs.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "exclude": {
+              "default": [],
+              "description": "Path patterns, in `.agents/guardrails` syntax, that no lint judges.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "fallback": {
               "anyOf": [
                 {
@@ -745,14 +792,110 @@
                 }
               ],
               "default": "none",
-              "description": "Model that judges the lints when the project's own cannot be built or fails a call."
+              "description": "Model that judges the lints when their judge cannot be built or fails a call."
             },
-            "min_probability": {
-              "default": 0.8,
-              "description": "Lowest decision model probability a lint verdict needs.",
-              "format": "double",
+            "model": {
+              "description": "Model the lints' backend runs.",
               "type": [
-                "number",
+                "string",
+                "null"
+              ]
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "description": "Where lints run, from `[lint] run`.",
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "both"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "before",
+                      "description": "Only before a pull request opens.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "ci",
+                      "description": "Only in CI, as the `Lints` status.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "both",
+              "description": "Where lints run: `before` a pull request opens, in `ci`, or `both`."
+            },
+            "samples": {
+              "description": "Votes the lints' `harness` backend takes per question.",
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "thresholds": {
+              "default": [
+                {
+                  "at_least": 0.8,
+                  "result": "pass"
+                },
+                {
+                  "at_least": 0.0,
+                  "result": "fail"
+                }
+              ],
+              "description": "What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them.",
+              "items": {
+                "additionalProperties": false,
+                "description": "One entry of `thresholds`: the lowest confidence that gets `result`.",
+                "properties": {
+                  "at_least": {
+                    "description": "Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1.",
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "result": {
+                    "description": "What a lint does with a change. Later variants are worse.",
+                    "oneOf": [
+                      {
+                        "enum": [
+                          "pass"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "const": "warn",
+                        "description": "Passes, and the `Lints` status names the lint.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "hold",
+                        "description": "Waits for the operator.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "fail",
+                        "description": "Fails the `Lints` status, which an agent repairs.",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "at_least",
+                  "result"
+                ],
+                "type": "object"
+              },
+              "type": [
+                "array",
                 "null"
               ]
             }

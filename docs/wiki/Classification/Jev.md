@@ -13,7 +13,7 @@ Jev is TypeSafe's flagship model and the first of its **System One** models. Egr
 - **Credentials:** `TYPESAFE_API_KEY`. In CI it comes from the repository's `Triage` environment, named by `[triage] environment`. On a machine, Egregore reads it as [[Secrets]] describes. The daemon never passes it to agents, and agent terminals unset it, so Jev runs by hand are the maintainer's to start. When a project triages with Jev and the key is missing, the daemon warns at startup.
 - **Questions:** each [[Glossary#Classifier|classifier]] and [[Decision-model lints|lint]] becomes a Choice question. Its `instructions` and `criteria` come from the YAML file, and its answer's probabilities feed the [[Glossary#Floor|floor]].
 - **The name is reserved:** `jev` always means Jev, so no local model may take it. A project that sets `backend = "local"` never reaches Jev. See [[Local decision models]].
-- **Where it runs:** [[triage issue]] on the daemon's machine for GitHub issues, [[triage review]] in CI, `egregore lint` and preflight on a machine, and the `--decision-model` flag.
+- **Where it runs:** [[triage issue]] on the daemon's machine for GitHub issues, [[triage review]] and `egregore triage lints` in CI, `egregore lint` and preflight on a machine, and the `--decision-model` flag.
 
 ## Documentation
 

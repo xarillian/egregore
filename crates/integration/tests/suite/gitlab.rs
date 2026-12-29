@@ -305,6 +305,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             .to_string(),
         ),
         ("GET", "/projects/acme%2Fapp/repository/commits/sha-8/statuses?name=Review%20triage") => (200, "[]".to_owned()),
+        ("GET", p) if p.ends_with("/statuses?name=Lints") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock gitlab");
@@ -322,6 +323,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
     assert_eq!(
         open,
         [OpenPullRequest {
+            lints: None,
             number: 7,
             approval: egregore_factory_rules::ports::Approval::None,
             title: "Fix 7".to_owned(),

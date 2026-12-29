@@ -1,33 +1,37 @@
+use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-use crate::config::{AutoMergeMode, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
 use crate::daemon::effect::{
     CONTINUE_MESSAGE, Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
 };
 use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::roles::Role;
-use crate::daemon::work_state::{Condition, WorkState, state_of, work_states};
+use crate::daemon::work_state::{Condition, Repair as WaitRepair, WorkState, state_of, work_states};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
-    STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld,
+    REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
+    WorldView,
 };
-use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
+use crate::daemon::{DaemonConfig, FailedLints, QueuedIssue, Stage};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
-    AnswerFrom, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
-    HeldMessage, IssueId, Letter, OpenPullRequest, PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict,
-    StopRequest, TerminalActivity, TerminalInfo,
+    AnswerFrom, Approval, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue,
+    ClosedPullRequest, CommitStatus, HeadCi, HeldMessage, IssueId, Letter, MergeBasis, OpenPullRequest,
+    PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 
 use super::{
-    BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, ResumeStopped,
-    SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
+    BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, LintHolds, Reconciler,
+    ResumeStopped, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
 };
+use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::testing::fingerprint_factory_work;
 use crate::fingerprint::Fingerprint;
@@ -84,6 +88,8 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -490,6 +496,8 @@ fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_an
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -564,6 +572,8 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -581,6 +591,7 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(vec![OpenPullRequest {
+                lints: None,
                 mergeable: Mergeability::Unknown,
                 unresolved_threads: false,
                 number: 12,
@@ -640,6 +651,8 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
     let snapshot = WorldSnapshot {
         projects: vec![
             ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
@@ -677,6 +690,8 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 checkouts: Observed::Fresh(Vec::new()),
             },
             ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
@@ -758,6 +773,8 @@ fn specced_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
 
 fn plain_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
     ProjectWorld {
+        lint_reports: Observed::Fresh(Default::default()),
+        lints: LintRequirement::NotRequired,
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
@@ -964,6 +981,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
     let snapshot = WorldSnapshot {
         projects: vec![
             ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
@@ -1001,6 +1020,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 checkouts: Observed::Fresh(Vec::new()),
             },
             ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
@@ -1063,6 +1084,7 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
 
 fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         mergeable: Mergeability::Unknown,
         unresolved_threads: false,
         number,
@@ -1113,6 +1135,8 @@ fn without_worktree(repo: &RepoId, pr: OpenPullRequest, ledger: &mut LedgerSnaps
 fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
     let maintainer = repo.owner.clone();
     ProjectWorld {
+        lint_reports: Observed::Fresh(Default::default()),
+        lints: LintRequirement::NotRequired,
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
@@ -1135,6 +1159,240 @@ fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observe
         comments: Observed::Fresh(Vec::new()),
         checkouts,
     }
+}
+
+const LINTED_BRANCH: &str = "egregore/12";
+const LINTED_WORKTREE: &str = "/repo/.agents/worktrees/issue-12";
+
+/// What a pass does about pull request 12, and what its issue waits for.
+#[derive(Debug, PartialEq, Eq)]
+struct LintOutcome {
+    repair: Repair,
+    board: Board,
+    merge: Option<MergeBasis>,
+    waits: Vec<Condition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Repair {
+    Sent,
+    Nothing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Board {
+    Told,
+    Nothing,
+}
+
+fn posted(state: &str, description: &str, creator: &str) -> StatusVerdict {
+    StatusVerdict { state: state.to_owned(), description: description.to_owned(), creator: Some(creator.to_owned()) }
+}
+
+fn lints_status(state: &str, description: &str, creator: &str) -> Option<CommitStatus> {
+    Some(CommitStatus {
+        verdict: posted(state, description, creator),
+        target_url: "https://ci.example/lints".to_owned(),
+        created_at_epoch_secs: 100,
+    })
+}
+
+const CI_LOGIN: &str = "github-actions[bot]";
+
+fn failed_lints() -> Option<CommitStatus> {
+    lints_status("failure", "Lints failed: comments", CI_LOGIN)
+}
+
+fn held_lints() -> Option<CommitStatus> {
+    lints_status("pending", "Held for the operator: comments", CI_LOGIN)
+}
+
+fn passed_lints() -> Option<CommitStatus> {
+    lints_status("success", "Lints pass", CI_LOGIN)
+}
+
+/// Returns what a pass does about a pull request whose CI and review triage passed and whose lints failed, after
+/// `arrange` changes the project, the pull request, or the ledger.
+fn lint_outcome(arrange: impl FnOnce(&mut ProjectWorld, &mut OpenPullRequest, &mut LedgerSnapshot)) -> LintOutcome {
+    let green = repo("acme/green");
+    let mut ledger = LedgerSnapshot::default();
+    let open = OpenPullRequest {
+        lints: failed_lints(),
+        ci: HeadCi::Passed,
+        mergeable: Mergeability::Clean,
+        review_triage: Some(posted("success", "May merge on its own", CI_LOGIN)),
+        ..failed_pr(12, LINTED_BRANCH)
+    };
+    let mut pr = without_worktree(&green, open, &mut ledger);
+    let checkout = Checkout {
+        path: PathBuf::from(LINTED_WORKTREE),
+        branch: LINTED_BRANCH.to_owned(),
+        head: "h".to_owned(),
+        fingerprint: None,
+    };
+    let mut project = project_with(green.clone(), Vec::new(), Observed::Fresh(vec![checkout]));
+    project.lints = LintRequirement::Required;
+    project.auto_merge = AutoMergeMode::Squash;
+    project.merge_state = Observed::Fresh(MergeState { default_tip: "tip".to_owned(), current: BTreeSet::from([12]) });
+    project.lint_reports = Observed::Fresh(BTreeMap::from([(12, Some("the report".to_owned()))]));
+    arrange(&mut project, &mut pr, &mut ledger);
+    project.open_prs = Observed::Fresh(vec![pr]);
+    let agent = term("t12", LINTED_WORKTREE, "idle", Some("claude"), Some(&green));
+    let agent = TerminalInfo {
+        labels: agent.labels.into_iter().chain([(STAGE_LABEL.to_owned(), "implement".to_owned())]).collect(),
+        ..agent
+    };
+    let mut snapshot =
+        WorldSnapshot { projects: vec![project], terminals: vec![agent], current_hour: 14, now_epoch_secs: 10_000 };
+    fingerprint_factory_work(&mut snapshot, &mut ledger);
+    let (cfg, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+    let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+    LintOutcome {
+        repair: if CiRepair.reconcile(&view).is_empty() { Repair::Nothing } else { Repair::Sent },
+        board: if LintHolds.reconcile(&view).is_empty() { Board::Nothing } else { Board::Told },
+        merge: MergeQueue.reconcile(&view).into_iter().find_map(|intent| {
+            if let Effect::MergePullRequest { basis, .. } = intent.effect { Some(basis) } else { None }
+        }),
+        waits: work_states(&view, &forecast_dispatch(&view)).into_values().flat_map(|state| state.conditions).collect(),
+    }
+}
+
+fn outcome(repair: Repair, board: Board, merge: Option<MergeBasis>, wait: Condition) -> LintOutcome {
+    LintOutcome { repair, board, merge, waits: vec![wait] }
+}
+
+fn held_by(status: Option<CommitStatus>) -> Condition {
+    let reason = status.map_or_else(String::new, |status| status.verdict.description);
+    Condition::HeldByLints { reason }
+}
+
+#[test]
+fn failed_lints_are_repaired_while_the_head_has_attempts_and_no_reapproval_due() {
+    // Execute
+    let fresh = lint_outcome(|_, _, _| {});
+    let exhausted = lint_outcome(|project, pr, ledger| {
+        let key = (project.repo.clone(), pr.number, pr.head_sha.clone());
+        ledger.ci_repair_attempts.insert(key, project.ci.max_repair_attempts);
+    });
+    let awaiting = lint_outcome(|project, pr, ledger| {
+        ledger.reapproval_heads.insert((project.repo.clone(), pr.number, pr.head_sha.clone()));
+    });
+
+    // Assert
+    let attempts = u64::from(CiConfig::default().max_repair_attempts);
+    let used_up = Condition::RepairAttemptsUsedUp { repair: WaitRepair::Ci, attempts };
+    assert_eq!(fresh, outcome(Repair::Sent, Board::Nothing, None, Condition::FixingCi));
+    assert_eq!(exhausted, outcome(Repair::Nothing, Board::Nothing, None, used_up));
+    assert_eq!(awaiting, outcome(Repair::Nothing, Board::Nothing, None, Condition::AwaitsReapproval));
+}
+
+#[test]
+fn held_lints_reach_the_board_once_their_report_is_read() {
+    // Execute
+    let held = lint_outcome(|_, pr, _| pr.lints = held_lints());
+    let unread = lint_outcome(|project, pr, _| {
+        pr.lints = held_lints();
+        project.lint_reports = Observed::Fresh(BTreeMap::new());
+    });
+
+    // Assert
+    assert_eq!(held, outcome(Repair::Nothing, Board::Told, None, held_by(held_lints())));
+    assert_eq!(unread, outcome(Repair::Nothing, Board::Nothing, None, held_by(held_lints())));
+}
+
+#[test]
+fn merge_waits_for_a_passing_status_from_ci_only_where_lints_run() {
+    // Execute
+    let passed = lint_outcome(|_, pr, _| pr.lints = passed_lints());
+    let unposted = lint_outcome(|_, pr, _| pr.lints = None);
+    let forged = lint_outcome(|_, pr, _| pr.lints = lints_status("success", "Lints pass", "stranger"));
+    let without_lints = lint_outcome(|project, pr, _| {
+        pr.lints = None;
+        project.lints = LintRequirement::NotRequired;
+    });
+
+    // Assert
+    let merged = outcome(Repair::Nothing, Board::Nothing, Some(MergeBasis::ReviewTriage), Condition::Merge);
+    let waiting = outcome(Repair::Nothing, Board::Nothing, None, Condition::Lints);
+    assert_eq!(passed, merged);
+    assert_eq!(without_lints, merged);
+    assert_eq!(unposted, waiting);
+    assert_eq!(forged, waiting);
+}
+
+#[test]
+fn approval_clears_failed_and_held_lints_and_is_the_basis_of_a_merge_triage_did_not_pass() {
+    // Execute
+    let failed = lint_outcome(|_, pr, _| pr.approval = Approval::Maintainer);
+    let held = lint_outcome(|_, pr, _| {
+        pr.approval = Approval::Maintainer;
+        pr.lints = held_lints();
+    });
+    let approved_and_passed = lint_outcome(|_, pr, _| {
+        pr.approval = Approval::Maintainer;
+        pr.lints = passed_lints();
+    });
+    let untriaged = lint_outcome(|_, pr, _| {
+        pr.approval = Approval::Maintainer;
+        pr.lints = passed_lints();
+        pr.review_triage = None;
+    });
+
+    // Assert
+    let by_approval = Some(MergeBasis::MaintainerApproval);
+    assert_eq!(failed, outcome(Repair::Nothing, Board::Nothing, by_approval, Condition::Merge));
+    assert_eq!(held, outcome(Repair::Nothing, Board::Nothing, by_approval, Condition::Merge));
+    assert_eq!(approved_and_passed.merge, Some(MergeBasis::ReviewTriage));
+    assert_eq!(untriaged.merge, by_approval);
+}
+
+#[test]
+fn gitlab_pipeline_the_lints_fail_is_repaired_only_for_a_failed_lint() {
+    // Setup
+    let on_gitlab = |status: Option<CommitStatus>| {
+        lint_outcome(move |project, pr, _| {
+            project.forge = ForgeKind::GitLab;
+            pr.ci = failed_pr(12, LINTED_BRANCH).ci;
+            pr.lints = status;
+        })
+    };
+
+    // Execute
+    let failed = on_gitlab(failed_lints());
+    let held = on_gitlab(held_lints());
+    let passed = on_gitlab(passed_lints());
+    let approved = lint_outcome(|project, pr, _| {
+        project.forge = ForgeKind::GitLab;
+        pr.ci = failed_pr(12, LINTED_BRANCH).ci;
+        pr.approval = Approval::Maintainer;
+    });
+
+    // Assert
+    assert_eq!(failed, outcome(Repair::Sent, Board::Nothing, None, Condition::FixingCi));
+    assert_eq!(held, outcome(Repair::Nothing, Board::Told, None, held_by(held_lints())));
+    assert_eq!(passed, outcome(Repair::Sent, Board::Nothing, None, Condition::FixingCi));
+    assert_eq!(approved.repair, Repair::Nothing);
+}
+
+#[test]
+fn failed_ci_is_repaired_beside_held_lints_but_not_while_a_newer_run_goes() {
+    // Execute
+    let held = lint_outcome(|_, pr, _| {
+        pr.ci = failed_pr(12, LINTED_BRANCH).ci;
+        pr.lints = held_lints();
+    });
+    let rerunning = lint_outcome(|_, pr, _| {
+        pr.ci = failed_pr(12, LINTED_BRANCH).ci;
+        if let HeadCi::Failed(failure) = &mut pr.ci {
+            failure.has_newer_run = true;
+        }
+        pr.lints = None;
+    });
+
+    // Assert
+    assert_eq!(held.repair, Repair::Sent);
+    assert_eq!(rerunning.repair, Repair::Nothing);
 }
 
 #[test]
@@ -1376,6 +1634,7 @@ const RECORDED_BASE: &str = "egregore/issue-87";
 
 fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         mergeable: Mergeability::Unknown,
         unresolved_threads: false,
         number,
@@ -2431,6 +2690,7 @@ fn dispatch_launches_a_github_todo_issue_only_once_it_passed_triage_in_the_pass(
 fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it() {
     // Setup
     let pr = || OpenPullRequest {
+        lints: None,
         mergeable: Mergeability::Clean,
         unresolved_threads: false,
         number: 12,
@@ -2448,6 +2708,8 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
     let project = |slug: &str, forge: crate::config::ForgeKind| {
         let repo = repo(slug);
         ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -2535,6 +2797,24 @@ fn board_mail_hands_a_servitor_all_its_news_in_one_message_and_nothing_it_was_al
     assert_eq!(terminal, "t1");
     assert_eq!(purpose.message(), "Use forks.\n\nGo on.");
     assert_eq!(purpose.describe(), "q-3 the answer from aeon, thr-7 approved");
+}
+
+#[test]
+fn repair_of_failed_lints_hands_over_the_report_or_else_how_to_get_the_findings() {
+    // Setup
+    let failed = |report: Option<&str>| FailedLints {
+        description: "Lints failed: comments".to_owned(),
+        report: report.map(str::to_owned),
+    };
+
+    // Execute
+    let findings = [failed(Some("the report")), failed(None)].map(|lints| lints.findings());
+
+    // Assert
+    assert_eq!(
+        findings,
+        ["the report", "Lints failed: comments. Run `egregore lint` to see what each failed lint found."]
+    );
 }
 
 #[test]

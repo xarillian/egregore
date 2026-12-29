@@ -344,24 +344,26 @@ fn change_naming_no_issue_is_held_without_connecting_to_the_tracker() {
 }
 
 #[test]
-fn failing_lint_passes_the_working_tree_judged_on_the_classifiers_diff() {
+fn working_tree_review_in_a_project_with_lints_asks_only_the_review_classifiers() {
+    // Setup
     let repo = repo_with_lint_and_change("review-wt-lint").expect("repo");
     let model = passing_model().and_answering("comments", "clean", 0.3, "restates");
 
+    // Execute
     let verdict = review(&repo, &model, BRANCH, "").expect("review");
 
+    // Assert
     assert_eq!(
         lines(&verdict),
         [
             "[PASS] fixed rules          none hold the change",
             "[PASS] diff                 same_intent; passing choices 0.95",
-            "[FAIL] lint:comments        clean; passing choices 0.30, needs 0.80",
             "Verdict: May merge on its own",
         ]
     );
     let requests = model.requests_seen();
-    let [classifiers, lints] = requests.as_slice() else { panic!("expected two requests, got {}", requests.len()) };
-    assert_eq!(lints.state, serde_json::json!({ "diff": classifiers.state["diff"] }));
+    let [classifiers] = requests.as_slice() else { panic!("expected one request, got {}", requests.len()) };
+    assert!(!classifiers.questions.contains_key("comments"), "review triage never asks about a lint");
 }
 
 #[test]
@@ -418,31 +420,4 @@ fn person_credited_as_coauthor_passes_the_fixed_rules() {
     let verdict = review(&repo, &passing_model(), BRANCH, "Closes #12\n").expect("review");
 
     assert_eq!(lines(&verdict)[0], "[PASS] fixed rules          none hold the change");
-}
-
-#[test]
-fn lints_without_a_decision_model_cannot_review_the_working_tree() {
-    let repo = repo_with_lint_and_change("review-wt-lint-no-model").expect("repo");
-    let unreachable_tracker =
-        || -> Result<Box<dyn IssueTracker>> { Err(Error::Config("the tracker is never reached".to_owned())) };
-    let deps = WorkingTreeDeps {
-        tracker: &unreachable_tracker,
-        classifier: None,
-        git: &LocalGit::default(),
-        rules: &LocalRuleRunner,
-    };
-    let config = ProjectConfig::load_from_repo(&repo.path).expect("config");
-    let review = WorkingTreeReview {
-        repo_path: &repo.path,
-        base: None,
-        issue: None,
-        head_ref: BRANCH,
-        description: "",
-        attribution: ModelAttribution::Refused,
-    };
-
-    let result = review_working_tree(&deps, &config, &review);
-
-    let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
-    assert_eq!(message, "lints need a decision model, but [classifier].backend is `none`");
 }

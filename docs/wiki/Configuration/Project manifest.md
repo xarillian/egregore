@@ -70,8 +70,12 @@ passes = ["/simplify", "/code-review medium"]
 thorough_priorities = ["p0"]
 
 [lint]
-# Optional. Validated like [review].min_probability, defaulting to 0.8 whatever [review] says.
-min_probability = 0.8
+# Optional. What a lint does at each confidence, from the highest at_least down to 0. The default is shown.
+thresholds = [{ at_least = 0.8, result = "pass" }, { at_least = 0, result = "fail" }] # "pass" | "warn" | "hold" | "fail"
+# Optional. Paths no lint judges.
+exclude = []
+# Optional. Where lints run: "before" a pull request opens, in "ci", or "both".
+run = "both"
 # Optional. Model that judges the lints when the project's own cannot be built or fails a call.
 fallback = "none" # "none" (the default) | "local" (the machine's [decision].default)
 
@@ -185,8 +189,16 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `labels.priority_2` | string |  | Label for the third priority. Defaults to `p2`. |
 | `labels.priority_3` | string |  | Label for the lowest priority. Defaults to `p3`. |
 | `lint` | table |  | How the decision model judges `.agents/lints/`. |
-| `lint.fallback` | string | `"none"` | Model that judges the lints when the project's own cannot be built or fails a call. Allowed: `none`, `local`. |
-| `lint.min_probability` | float | `0.8` | Lowest decision model probability a lint verdict needs. |
+| `lint.backend` | string |  | Which classifier judges the lints. Without it, `[classifier]` judges them. Allowed: `jev`, `harness`, `none`, `local`. |
+| `lint.command` | list of strings |  | Harness command the lints' `harness` backend runs. |
+| `lint.exclude` | list of strings | `[]` | Path patterns, in `.agents/guardrails` syntax, that no lint judges. |
+| `lint.fallback` | string | `"none"` | Model that judges the lints when their judge cannot be built or fails a call. Allowed: `none`, `local`. |
+| `lint.model` | string |  | Model the lints' backend runs. |
+| `lint.run` | string | `"both"` | Where lints run: `before` a pull request opens, in `ci`, or `both`. Allowed: `both`, `before`, `ci`. |
+| `lint.samples` | integer |  | Votes the lints' `harness` backend takes per question. |
+| `lint.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them. |
+| `lint.thresholds[].at_least` | float |  | Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1. |
+| `lint.thresholds[].result` | string |  | What a lint does with a change. Later variants are worse. Allowed: `pass`, `warn`, `hold`, `fail`. |
 | `pickup` | table |  | Which issues the daemon may pick up. `egregore daemon run` refuses a project without it. |
 | `pickup.assignee` | list of strings | `["@daemon","@maintainer","@none"]` | Assignees an issue may have: `@daemon` (the credentials' user), `@maintainer`, `@none`, or a login. |
 | `pickup.creator` | string |  | Login of the issue's author. |

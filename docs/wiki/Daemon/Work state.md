@@ -37,13 +37,14 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `question` | Operator or aeon | An agent on it asked a question that has no answer |
 | `file_request` | Operator | An agent on it asked for a file change that has no ruling |
 | `held_by_review_triage` | Operator | Review triage holds its pull request, or the `Review triage` workflow failed |
-| `repair_attempts_used_up` | Operator | Its head is red or conflicting, and no repair attempts are left |
+| `held_by_lints` | Operator | The [[Decision-model lints\|lints]] hold its pull request, or could not judge it |
+| `repair_attempts_used_up` | Operator | Its head is red, failed a lint, or conflicts, and no repair attempts are left |
 | `no_fingerprint` | Operator | Work needs an agent, and egregore knows no fingerprint for it |
 | `checked_out_elsewhere` | Operator | Its branch is checked out in a directory without its fingerprint |
 | `worktree_carries_other` | Operator | Its worktree carries the fingerprint of other work |
 | `not_ready` | Operator | It is listed at a stage that dispatch does not pick up |
 | `untrusted_ready` | Operator | Someone other than the maintainer marked it ready |
-| `awaits_reapproval` | Operator | Updating an approved branch produced a head that review triage holds |
+| `awaits_reapproval` | Operator | Updating an approved branch produced a head that review triage holds or a lint fails |
 | `merge_by_hand` | Operator | Its pull request passed, and `auto_merge` is off |
 | `merge_blocked` | Operator | The forge blocks the merge |
 | `conflict_without_worktree` | Operator | Its pull request conflicts, and its branch has no managed worktree |
@@ -54,7 +55,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `no_live_aeon` | Aeon | Its spec waits for an aeon to start |
 | `writing_spec` | Agent | An agent writes its spec |
 | `implementing` | Agent | An agent implements it |
-| `fixing_ci` | Agent | An agent repairs its CI, or a repair is due |
+| `fixing_ci` | Agent | An agent repairs its CI or a failed lint, or a repair is due |
 | `answering_review` | Agent | It has an unresolved thread, a new comment, or a busy agent on a held pull request |
 | `resolving_conflict` | Agent | Its pull request conflicts with the default branch |
 | `fingerprint_live` | Agent | A live agent already carries its fingerprint |
@@ -65,7 +66,8 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `agent_without_slot` | egregore | Its resting agent has work to hear about and no [[Harness slots\|slot]] |
 | `ci` | egregore | CI is unfinished, or a newer run of the failed workflow started |
 | `review_triage` | egregore | CI passed, and review triage has no final verdict |
-| `ci_repair_delay` | egregore | The CI failure is younger than `[ci] repair_delay_minutes` |
+| `ci_repair_delay` | egregore | The CI or lint failure is younger than `[ci] repair_delay_minutes` |
+| `lints` | egregore | Its pull request needs a `Lints` status that is not posted yet |
 | `stacked_on` | egregore | Its pull request targets another branch |
 | `merge` | egregore | Nothing holds the merge, or the forge still computes mergeability |
 
@@ -75,7 +77,7 @@ Two conditions can carry the time at which the wait ends. `ci_repair_delay` give
 
 ## Where states appear
 
-- **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row.
+- **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row.
 - **`issue_steps` and `step_changes` tables:** after each pass, the daemon records each issue's step and the party that its first condition waits on, and adds a row when the step differs from the last one. It skips a project whose issues, open or closed pull requests, or worktrees it could not read, since the step would be computed from part of them. It still records a merge of such a project when the pass read its open pull requests, because no later pass reads that merge. These tables are for metrics, and nothing reads them to decide work. See [[SQLite ledger]].
 - **Other rows:** a held message has the condition `message_held`. A write that the daemon put off because the branch moved has the condition `branch_moved`.
 - **`egregore status`:** the `In progress` section lists each issue past `queued` with its step and conditions. See [[status]].
