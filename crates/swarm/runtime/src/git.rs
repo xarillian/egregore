@@ -1,7 +1,7 @@
 //! Local git CLI and project rule-command adapters implementing [`GitInspector`] and [`RuleRunner`].
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write as _};
+use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -57,13 +57,15 @@ impl GitInspector for LocalGit {
             fs::create_dir_all(clone)?;
             run_git(clone, &["init", "--quiet", "--template="])?;
         }
+        let git_dir = clone.join(".git");
+        remove_stale_locks(&git_dir)?;
+        remove_stale_ref_locks(&git_dir.join("refs"))?;
         run_git(clone, &["config", "core.hooksPath", "/dev/null"])?;
         run_git(clone, &["config", "remote.origin.url", &origin_url(repo_path)?])?;
         self.fetch(clone, &[&format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")])?;
         if !run_git(clone, &["branch", "--remotes", "--contains", tip])?.contains(&format!("origin/{branch}")) {
             return Err(Error::Git(format!("`{branch}` on origin does not hold {tip}")));
         }
-        remove_stale_lock(&clone.join(".git/index.lock"))?;
         run_git(clone, &["checkout", "--quiet", "--force", "--detach", tip])?;
         run_git(clone, &["clean", "--quiet", "-ffd"]).map(drop)
     }
@@ -135,12 +137,29 @@ impl GitInspector for LocalGit {
     }
 }
 
-/// Removes the lock that a git process killed in a private clone leaves behind, since no other process uses the clone.
-fn remove_stale_lock(lock: &Path) -> Result<()> {
-    match fs::remove_file(lock) {
-        Err(err) if err.kind() != ErrorKind::NotFound => Err(err.into()),
-        Ok(()) | Err(_) => Ok(()),
+/// Removes the locks directly in `dir` that a git process killed in a private clone leaves behind, since no other
+/// process uses the clone.
+fn remove_stale_locks(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "lock") {
+            fs::remove_file(path)?;
+        }
     }
+    Ok(())
+}
+
+/// Removes stale locks as [`remove_stale_locks`] does, from `refs` and every folder in it. Git forbids a ref whose name
+/// ends in `.lock`, so no ref is lost.
+fn remove_stale_ref_locks(refs: &Path) -> Result<()> {
+    remove_stale_locks(refs)?;
+    for entry in fs::read_dir(refs)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_stale_ref_locks(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// `git log` arguments printing each commit as abbreviated SHA, newline, and body, NUL-separated.

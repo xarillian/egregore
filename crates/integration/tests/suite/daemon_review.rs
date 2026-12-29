@@ -312,7 +312,9 @@ fn a_kept_clone_follows_the_default_branch_and_drops_what_a_rule_command_left() 
     check_out(&project.origin.git(&["rev-parse", "main"])?)?;
     std::fs::write(clone.join("lib.rs"), "edited\n")?;
     std::fs::write(clone.join("left.txt"), "left\n")?;
-    std::fs::write(clone.join(".git/index.lock"), "")?;
+    for lock in ["index.lock", "config.lock", "refs/remotes/origin/main.lock"] {
+        std::fs::write(clone.join(".git").join(lock), "")?;
+    }
     project.work.git(&["push", "--quiet", "origin", &format!("{BRANCH}:main")])?;
 
     // Execute
