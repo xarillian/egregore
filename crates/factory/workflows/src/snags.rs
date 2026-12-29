@@ -5,6 +5,7 @@ use egregore_factory_rules::fingerprint::fnv1a_64;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, LedgerStore, SnagInput, SnagKind, SnagRecord};
 use egregore_factory_rules::template::fill;
+use egregore_factory_rules::text::one_line;
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
 const SNAG_ISSUE_TEMPLATE: &str = include_str!("snag_issue_template.md");
@@ -19,7 +20,7 @@ pub struct SnagReportOutcome {
 /// Computes a stable 64-bit FNV-1a hex fingerprint normalized over kind, repo, and summary whitespace.
 #[must_use]
 pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
-    let normalized_summary = collapse_whitespace(summary).to_ascii_lowercase();
+    let normalized_summary = one_line(summary).to_ascii_lowercase();
     let canonical = format!("{}:{}:{}", kind.as_str(), repo.trim().to_ascii_lowercase(), normalized_summary);
     format!("{:016x}", fnv1a_64(canonical.as_bytes()))
 }
@@ -98,12 +99,8 @@ fn suspected_cause(hypothesis: Option<&str>) -> String {
     }
 }
 
-fn collapse_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn single_line_summary(summary: &str, max_chars: usize) -> String {
-    let joined = collapse_whitespace(summary);
+    let joined = one_line(summary);
     let count = joined.chars().count();
     if count <= max_chars {
         joined
