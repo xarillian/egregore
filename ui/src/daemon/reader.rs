@@ -13,7 +13,7 @@ use capnp::capability::FromClientHook;
 use egregore_client::{
     AttachmentPayload, Error, HeldAnswer, HeldState, Result, ThreadDetail, ThreadFilter, ThreadId,
     divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread, rpc_graph_snapshot, rpc_polling_state,
-    rpc_ranked_feed, rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
+    rpc_ranked_feed, rpc_usage, rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
 };
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -92,7 +92,7 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
         let mut silent = None;
         for key in &keys {
             let read = match (&silent, key) {
-                (_, Key::State | Key::Work | Key::WorkItem(_) | Key::Graph(_)) => continue,
+                (_, Key::State | Key::Work | Key::WorkItem(_) | Key::Graph(_) | Key::Usage) => continue,
                 (Some(failure), _) => Err(Failure::clone(failure)),
                 (None, Key::Waiting) => {
                     let held = board.call(async |client| rpc_waiting_answers(&client).await).await;
@@ -134,6 +134,7 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
                 (Key::Work, None) => factory.call(async |client| work(&client).await).await,
                 (Key::WorkItem(id), None) => factory.call(async |client| work_item(&client, id).await).await,
                 (Key::Graph(project), None) => factory.call(async |client| graph(&client, project).await).await,
+                (Key::Usage, None) => factory.call(async |client| usage(&client).await).await,
             };
             silent = unanswered(&read);
             sent.publish(key, read);
@@ -157,6 +158,10 @@ async fn work_item(client: &fc::factory_service::Client, id: &str) -> Result<Val
 
 async fn graph(client: &fc::factory_service::Client, project: &str) -> Result<Value> {
     Ok(rpc_graph_snapshot(client, project).await?.as_ref().map_or(Value::Null, json::graph))
+}
+
+async fn usage(client: &fc::factory_service::Client) -> Result<Value> {
+    Ok(json::usage(&rpc_usage(client).await?))
 }
 
 /// Returns [`READ_EVERY`], or less when the daemon drops something it holds sooner.
