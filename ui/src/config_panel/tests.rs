@@ -135,7 +135,8 @@ fn a_space_on_another_machine_says_where_its_config_is(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_setting_inherited_from_global_is_marked_and_a_reset_returns_to_it(cx: &mut TestAppContext) {
     // Setup
-    let dir = scratch("inherited");
+    // The panel finds a manifest under its canonical path, and macOS links `/var` to `/private/var`.
+    let dir = std::fs::canonicalize(scratch("inherited")).unwrap();
     let machine = dir.join("config.toml");
     std::fs::write(&machine, format!("{MACHINE}\n[defaults.spec]\nenabled = true\n")).unwrap();
     let manifest = dir.join("app/.agents/egregore.toml");
