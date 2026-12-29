@@ -143,7 +143,7 @@ fn mod_change_refused(cx: &mut gpui::TestAppContext) {
 
     assert!(errors[0].ends_with("no thread thr-9") && !errors[0].contains("Validation"), "{errors:?}");
     assert!(errors[1].ends_with("This can no longer be undone."), "{errors:?}");
-    assert!(errors[2].ends_with("target: give one of `thread` and `message`"), "{errors:?}");
+    assert!(errors[2].contains("target: give one of `thread` and `message`"), "{errors:?}");
     assert!(errors[3].contains("answer: unknown variant `maybe`"), "{errors:?}");
     // Only what was well formed reached the daemon.
     assert_eq!(changes(&daemon).len(), 2);

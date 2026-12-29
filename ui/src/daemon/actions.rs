@@ -1,12 +1,9 @@
 //! What mods have the daemon do. The reader thread sends each action once, on a socket of its own, and never again:
 //! after a lost connection the daemon may already hold it.
-use super::{
-    Act, Failure,
-    reader::{Socket, Sought},
-};
+use super::{Act, Failure, reader::Socket};
 use egregore_client::{
-    AttachmentId, HeldAction, MessageId, ReactionKind, ReactionTarget, Result, ThreadId, VerdictKind,
-    divining_capnp as dc, rpc_hold, rpc_send_again, rpc_undo,
+    AttachmentId, HeldAction, MessageId, ReactionKind, Result, ThreadId, VerdictKind, divining_capnp as dc, rpc_hold,
+    rpc_send_again, rpc_undo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,14 +31,6 @@ enum Answer {
     Revise { text: String, note: Option<String> },
 }
 
-/// The `target` argument of the `react` function.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Target {
-    thread: Option<String>,
-    message: Option<String>,
-}
-
 impl TryFrom<Act> for Action {
     type Error = String;
 
@@ -54,7 +43,8 @@ impl TryFrom<Act> for Action {
             }),
             Act::Answer { attachment, answer } => Self::Hold(verdict(&attachment, answer)?),
             Act::React { target, reaction } => Self::Hold(HeldAction::Reaction {
-                target: reaction_target(target)?,
+                target: serde_json::from_value(target)
+                    .map_err(|error| format!("target: give one of `thread` and `message` ({error})"))?,
                 reaction: ReactionKind::parse(&reaction).map_err(reason_of)?,
             }),
             Act::Undo { id } => Self::Undo(held_id(&id)?),
@@ -78,22 +68,13 @@ fn verdict(attachment: &str, answer: Value) -> std::result::Result<HeldAction, S
     Ok(HeldAction::Verdict { attachment_id, verdict, choice, note: note.unwrap_or_else(String::new) })
 }
 
-fn reaction_target(target: Value) -> std::result::Result<ReactionTarget, String> {
-    let target: Target = serde_json::from_value(target).map_err(|error| format!("target: {error}"))?;
-    match (target.thread, target.message) {
-        (Some(thread), None) => ThreadId::parse(&thread).map(ReactionTarget::Thread).map_err(reason_of),
-        (None, Some(message)) => MessageId::parse(&message).map(ReactionTarget::Message).map_err(reason_of),
-        _ => Err("target: give one of `thread` and `message`".to_owned()),
-    }
-}
-
 fn held_id(id: &str) -> std::result::Result<u64, String> {
     id.parse().map_err(|_| format!("`{id}` is not the id of a held answer"))
 }
 
 /// Sends each queued action in turn, answers it, and tells `performed`, so that the reader reads what it changed.
 pub(super) async fn perform_actions(mut queued: mpsc::UnboundedReceiver<Queued>, performed: Rc<Notify>) {
-    let mut board = Socket::<dc::divining_service::Client>::new(Sought::Divining);
+    let mut board = Socket::<dc::divining_service::Client>::new("divining");
     while let Some((action, answer)) = queued.recv().await {
         let done = board.call(async |client| perform(&client, &action).await).await.map_err(rejection);
         // The copy that asked may be gone, which closes the channel. The daemon has the action either way.
@@ -126,7 +107,6 @@ fn reason_of(error: egregore_client::Error) -> String {
     reason(&error.to_string())
 }
 
-/// Returns the reason in `error`, without what an RPC and its kind of error put around it.
 fn reason(error: &str) -> String {
-    error.rsplit_once("Validation error: ").map_or(error, |(_, reason)| reason).to_owned()
+    egregore_contracts::Error::validation_reason(error).to_owned()
 }

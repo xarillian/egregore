@@ -21,12 +21,12 @@ function failed(title) {
   return (error) => notify({ title, body: error.message, level: "error" });
 }
 
-function button(t, id, text) {
+function button(id, text) {
   return div().id(id).flex_none().px(10).py(5).cursor_pointer().font_semibold().child(text);
 }
 
 function yellow(t, id, text) {
-  return button(t, id, text).bg(t.yellow).text_color("#1a1a18");
+  return button(id, text).bg(t.yellow).text_color("#1a1a18");
 }
 
 export default class Undo extends View {
@@ -105,7 +105,7 @@ export default class Undo extends View {
               ),
             )
             .child(
-              button(t, `${bar}-discard`, "Discard").on_click(() => undo(row.id).catch(failed("Could not discard"))),
+              button(`${bar}-discard`, "Discard").on_click(() => undo(row.id).catch(failed("Could not discard"))),
             ),
         ),
       );

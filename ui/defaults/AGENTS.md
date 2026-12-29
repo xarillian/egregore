@@ -644,6 +644,7 @@ changes it on hover (that's what keeps it smooth): put what should peek
 
 `"frame": "none"` leaves out that frame and the 5 px, and the block cannot be
 dragged: the mod draws all there is to see, as the shipped `undo` mod does.
+The block is never wider than its node, so the mod can truncate a long line.
 
 egregore draws the frame around a floating mod (theme background, border,
 rounded corners, shadow; accent border while dragged), like a dialog's,
