@@ -607,7 +607,7 @@ impl StalledIssue {
 }
 
 fn pull_request_line(pr: &OpenPullRequest) -> String {
-    format!("#{} ({}): {}", pr.number, pr.head_ref, pull_request_state(&pr.ci, pr.review_triage.as_ref()))
+    format!("#{} ({}): {}", pr.number, pr.head_ref, pull_request_state(pr))
 }
 
 #[cfg(test)]
@@ -801,6 +801,7 @@ mod tests {
             agent("t4", Some("spec"), Some("#2"), None),
         ];
         full.pull_requests = vec![OpenPullRequest {
+            lints: None,
             number: 9,
             approval: egregore_factory_rules::ports::Approval::None,
             title: "Fix".to_owned(),

@@ -292,13 +292,16 @@ impl GitHubAdapter {
             self.rest_get(&format!("{}/comments?per_page=100", self.issue_path(number)))?;
         let found_id = existing.into_iter().rev().find(|c| c.body.contains(crate::feedback::MARKER)).map(|c| c.id);
 
-        if let Some(comment_id) = found_id {
-            let patch_path = format!("{}/issues/comments/{comment_id}", self.repo_path());
-            let payload = serde_json::json!({ "body": body });
-            let _: serde_json::Value = self.rest_json("PATCH", &patch_path, Some(&payload))?;
-        } else {
-            self.post_comment(number, body)?;
+        match found_id {
+            Some(comment_id) => self.edit_comment(comment_id, body),
+            None => self.post_comment(number, body),
         }
+    }
+
+    fn edit_comment(&self, comment_id: u64, body: &str) -> Result<()> {
+        let path = format!("{}/issues/comments/{comment_id}", self.repo_path());
+        let payload = serde_json::json!({ "body": body });
+        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&payload))?;
         Ok(())
     }
 

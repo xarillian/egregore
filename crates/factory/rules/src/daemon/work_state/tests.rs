@@ -9,8 +9,9 @@ use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover, forecast_dis
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
-    STAGE_LABEL, SourceFailure, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, Observed, PassOverlay,
+    ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
+    WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
@@ -80,6 +81,8 @@ fn project(issues: Vec<QueuedIssue>) -> ProjectWorld {
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
         triage_statuses: Observed::Skipped,
+        lints: LintRequirement::NotRequired,
+        lint_reports: Observed::Skipped,
     }
 }
 
@@ -169,6 +172,7 @@ fn pull_request() -> OpenPullRequest {
         mergeable: Mergeability::Clean,
         approval: Approval::None,
         unresolved_threads: false,
+        lints: None,
     }
 }
 

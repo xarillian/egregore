@@ -6,8 +6,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::ProbabilityFloor;
+use crate::config::{LintThresholds, ProbabilityFloor};
 use crate::error::{Error, Result};
+use crate::guardrails::covers;
 use crate::ports::{ClassifierAnswer, ClassifierQuestion};
 
 /// Directory, relative to the repository root, holding the decision-model lints that `egregore lint` runs.
@@ -24,13 +25,41 @@ pub struct IssueClassifier {
     pub min_probability: Option<ProbabilityFloor>,
 }
 
-/// Pull request review classifier loaded from `.agents/classifiers/review/*.yml`, and the shape of a lint in
+/// Pull request review classifier loaded from `.agents/classifiers/review/*.yml`, and the rubric of a lint in
 /// `.agents/lints/*.yml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ReviewClassifier {
     pub instructions: String,
     pub criteria: BTreeMap<String, String>,
     pub merges_on: Vec<String>,
+}
+
+/// Decision-model lint loaded from `.agents/lints/*.yml`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Lint {
+    #[serde(flatten)]
+    pub rubric: ReviewClassifier,
+    /// Whether the lint runs at all.
+    #[serde(default = "lint_enabled")]
+    enabled: bool,
+    /// Path patterns, in `.agents/guardrails` syntax, of the files the lint judges. Empty means every file.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Replaces the project's `[lint] thresholds` for this lint alone.
+    #[serde(default)]
+    pub thresholds: Option<LintThresholds>,
+}
+
+impl Lint {
+    /// Returns whether the lint judges the file at `path`.
+    #[must_use]
+    pub fn judges(&self, path: &Path) -> bool {
+        self.files.is_empty() || self.files.iter().any(|pattern| covers(pattern, path))
+    }
+}
+
+const fn lint_enabled() -> bool {
+    true
 }
 
 /// Highest-probability answer outside the passing set, surfaced when a classifier falls below the floor.
@@ -75,21 +104,35 @@ pub fn load_issue_classifiers(repo_path: &Path) -> Result<BTreeMap<String, Issue
 ///
 /// Returns [`Error::Classifier`] if the directory is missing, empty, or contains invalid YAML/keys.
 pub fn load_review_classifiers(repo_path: &Path) -> Result<BTreeMap<String, ReviewClassifier>> {
-    load_merging_classifiers(&repo_path.join(".agents").join("classifiers").join("review"), "review classifier")
+    let dir = repo_path.join(".agents").join("classifiers").join("review");
+    load_classifiers_from_dir(&dir, |name, raw| {
+        let parsed: ReviewClassifier = serde_yaml_ng::from_str(raw)
+            .map_err(|err| Error::Classifier(format!("invalid review classifier `{name}`: {err}")))?;
+        validate_classifier(name, &parsed.instructions, &parsed.criteria, &parsed.merges_on, "merges_on")?;
+        Ok(parsed)
+    })
 }
 
-/// Loads and validates the lints under `<repo_path>/.agents/lints/*.yml`, or returns `None` when the directory is
-/// absent.
+/// Loads and validates the lints under `<repo_path>/.agents/lints/*.yml` and returns the enabled ones. A repository
+/// without the directory has none.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Classifier`] if the directory exists but is empty or holds invalid YAML/keys.
-pub fn load_lints(repo_path: &Path) -> Result<Option<BTreeMap<String, ReviewClassifier>>> {
+pub fn load_lints(repo_path: &Path) -> Result<BTreeMap<String, Lint>> {
     let dir = repo_path.join(LINTS_DIR);
     if !dir.is_dir() {
-        return Ok(None);
+        return Ok(BTreeMap::new());
     }
-    load_merging_classifiers(&dir, "lint").map(Some)
+    let mut lints = load_classifiers_from_dir(&dir, |name, raw| {
+        let lint: Lint =
+            serde_yaml_ng::from_str(raw).map_err(|err| Error::Classifier(format!("invalid lint `{name}`: {err}")))?;
+        let ReviewClassifier { instructions, criteria, merges_on } = &lint.rubric;
+        validate_classifier(name, instructions, criteria, merges_on, "merges_on")?;
+        Ok(lint)
+    })?;
+    lints.retain(|_, lint| lint.enabled);
+    Ok(lints)
 }
 
 /// Builds the choice questions a decision model answers for each issue classifier.
@@ -98,10 +141,12 @@ pub fn issue_choice_questions(classifiers: &BTreeMap<String, IssueClassifier>) -
     build_choice_questions(classifiers.iter().map(|(name, c)| (name, &c.instructions, &c.criteria)))
 }
 
-/// Builds the choice questions a decision model answers for each review classifier or lint.
+/// Builds the choice questions a decision model answers for each review classifier.
 #[must_use]
-pub fn choice_questions(classifiers: &BTreeMap<String, ReviewClassifier>) -> BTreeMap<String, ClassifierQuestion> {
-    build_choice_questions(classifiers.iter().map(|(name, c)| (name, &c.instructions, &c.criteria)))
+pub fn choice_questions<'a>(
+    classifiers: impl IntoIterator<Item = (&'a String, &'a ReviewClassifier)>,
+) -> BTreeMap<String, ClassifierQuestion> {
+    build_choice_questions(classifiers.into_iter().map(|(name, c)| (name, &c.instructions, &c.criteria)))
 }
 
 fn build_choice_questions<'a>(
@@ -189,15 +234,6 @@ pub fn score_review_answers(
         .collect()
 }
 
-fn load_merging_classifiers(dir: &Path, kind: &str) -> Result<BTreeMap<String, ReviewClassifier>> {
-    load_classifiers_from_dir(dir, |name, raw| {
-        let parsed: ReviewClassifier =
-            serde_yaml_ng::from_str(raw).map_err(|err| Error::Classifier(format!("invalid {kind} `{name}`: {err}")))?;
-        validate_classifier(name, &parsed.instructions, &parsed.criteria, &parsed.merges_on, "merges_on")?;
-        Ok(parsed)
-    })
-}
-
 fn load_classifiers_from_dir<T>(dir: &Path, parse: impl Fn(&str, &str) -> Result<T>) -> Result<BTreeMap<String, T>> {
     let entries = fs::read_dir(dir)
         .map_err(|err| Error::Classifier(format!("failed to read classifier directory {}: {err}", dir.display())))?;
@@ -251,7 +287,10 @@ fn validate_classifier(
     Ok(())
 }
 
-fn sum_selected_probabilities(probabilities: Option<&BTreeMap<String, f64>>, passing_keys: &[String]) -> f64 {
+pub(super) fn sum_selected_probabilities(
+    probabilities: Option<&BTreeMap<String, f64>>,
+    passing_keys: &[String],
+) -> f64 {
     let Some(probabilities) = probabilities else {
         return 0.0;
     };
@@ -290,14 +329,14 @@ fn round_two_decimals(value: f64) -> f64 {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{
         IssueClassifier, ReviewClassifier, choice_questions, issue_choice_questions, load_issue_classifiers,
         load_lints, load_review_classifiers, score_issue_answers, score_review_answers,
     };
-    use crate::config::ProbabilityFloor;
+    use crate::config::{LintResult, ProbabilityFloor};
     use crate::ports::ClassifierAnswer;
 
     static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -370,7 +409,7 @@ mod tests {
     fn repository_without_a_lints_directory_has_no_lints() {
         let dir = TempDir::new("no-lints");
 
-        assert_eq!(load_lints(&dir.0).expect("no lints is not an error"), None);
+        assert!(load_lints(&dir.0).expect("no lints is not an error").is_empty());
     }
 
     #[test]
@@ -381,10 +420,45 @@ mod tests {
         fs::write(lints_dir.join("comments.yml"), LINT_YAML).expect("write lint");
         fs::write(lints_dir.join("README.md"), "not a lint").expect("write readme");
 
-        let lints = load_lints(&dir.0).expect("lints load").expect("lints directory exists");
+        let lints = load_lints(&dir.0).expect("lints load");
 
         assert_eq!(lints.keys().collect::<Vec<_>>(), ["comments"]);
-        assert_eq!(lints["comments"].merges_on, ["clean"]);
+        assert_eq!(lints["comments"].rubric.merges_on, ["clean"]);
+    }
+
+    #[test]
+    fn a_lint_file_reads_its_files_and_thresholds_and_a_disabled_lint_is_left_out() {
+        // Setup
+        let dir = TempDir::new("lint-keys");
+        let lints_dir = dir.0.join(".agents/lints");
+        fs::create_dir_all(&lints_dir).expect("mkdir lints");
+        let keys = "files: [\"**/*.rs\"]\nthresholds: [{at_least: 0.5, result: warn}, {at_least: 0, result: hold}]\n";
+        fs::write(lints_dir.join("comments.yml"), format!("{LINT_YAML}{keys}")).expect("write lint");
+        fs::write(lints_dir.join("names.yml"), format!("{LINT_YAML}enabled: false\n")).expect("write lint");
+
+        // Execute
+        let lints = load_lints(&dir.0).expect("lints load");
+
+        // Assert
+        assert_eq!(lints.keys().collect::<Vec<_>>(), ["comments"]);
+        let comments = &lints["comments"];
+        assert!(comments.judges(Path::new("src/lib.rs")));
+        assert!(!comments.judges(Path::new("README.md")));
+        let thresholds = comments.thresholds.as_ref().expect("own thresholds");
+        assert_eq!([0.5, 0.4].map(|c| thresholds.judge(c)), [LintResult::Warn, LintResult::Hold]);
+    }
+
+    #[test]
+    fn a_lint_with_a_threshold_list_that_stops_above_zero_is_refused() {
+        let dir = TempDir::new("bad-thresholds");
+        let lints_dir = dir.0.join(".agents/lints");
+        fs::create_dir_all(&lints_dir).expect("mkdir lints");
+        let bad = format!("{LINT_YAML}thresholds: [{{at_least: 0.5, result: pass}}]\n");
+        fs::write(lints_dir.join("comments.yml"), bad).expect("write lint");
+
+        let err = load_lints(&dir.0).expect_err("invalid thresholds");
+
+        assert!(err.to_string().contains("must end at at_least = 0"), "{err}");
     }
 
     #[test]

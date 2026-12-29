@@ -16,7 +16,7 @@ Before opening a pull request (or a merge request on GitLab), run `egregore veri
 - The tracked issue is authoritative. Review triage holds a pull request that departs from it in substance, whether or not `## Divergences` declares the departure.
 - Apply `humanize` and `humanize-technical` to the description.
 - Do not write pull requests in first person.
-- Review triage holds (`Requires maintainer review: Classifier held diff`, `max_diff_lines`, and decision-model context limits) route the pull request to the maintainer. Never split, trim, compress, restack, or revert in-scope work to clear a classifier or size hold. Fix code only when a verdict names a failing lint or fixed-rule failure.
+- Review triage holds (`Requires maintainer review: Classifier held diff`, `max_diff_lines`, and decision-model context limits) route the pull request to the maintainer. Never split, trim, compress, restack, or revert in-scope work to clear a classifier or size hold. Fix code only when a verdict names a fixed-rule failure. A failed `Lints` status is yours to fix.
 
 Template:
 

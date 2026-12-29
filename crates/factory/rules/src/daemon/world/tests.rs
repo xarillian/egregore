@@ -1,3 +1,4 @@
+use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -5,8 +6,8 @@ use egregore_contracts::ContextLimit;
 
 use super::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject, LedgerSnapshot, Observed,
-    PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff,
-    WorldSnapshot, WorldView, watched_state,
+    PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL, Resource, ResourceSet, STAGE_LABEL, SourceFailure,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
 };
 use crate::config::{AutoMergeMode, TrackerKind};
 use crate::daemon::implementing_agent::ImplementingAgent;
@@ -48,6 +49,7 @@ fn queued(number: u64, labels: &[&str], label_actors: Vec<LabelActor>) -> Queued
 
 fn open_pr(number: u64, labels: &[&str]) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         number,
         approval: crate::ports::Approval::None,
         title: "Work".to_owned(),
@@ -66,6 +68,8 @@ fn open_pr(number: u64, labels: &[&str]) -> OpenPullRequest {
 
 fn green_world(issues: Observed<Vec<QueuedIssue>>, open_prs: Vec<OpenPullRequest>) -> ProjectWorld {
     ProjectWorld {
+        lint_reports: Observed::Fresh(Default::default()),
+        lints: LintRequirement::NotRequired,
         repo: repo("acme/green"),
         spec_enabled: false,
         ci: crate::config::CiConfig::default(),
@@ -199,6 +203,8 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
     let wt_path = PathBuf::from("/work/wt-1");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -371,6 +377,8 @@ fn fingerprinted_world(agent_status: &str) -> WorldSnapshot {
     };
     WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -410,6 +418,7 @@ fn ledger_with(issue: u64, raw: &str) -> LedgerSnapshot {
 
 fn marked(body: &str) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         number: 3,
         approval: crate::ports::Approval::None,
         title: "Fix".to_owned(),
@@ -534,6 +543,8 @@ fn world_view_returns_none_checkouts_when_checkouts_not_fresh() {
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -569,6 +580,35 @@ fn world_view_returns_none_checkouts_when_checkouts_not_fresh() {
     assert_eq!(view.active_checkouts(&green), None);
     assert_eq!(view.launch_checkout(&green, &fingerprint("mn-aaaaaa"), "main"), Ok(None));
     assert!(view.busy_branches().is_empty());
+}
+
+#[test]
+fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything() {
+    // Setup
+    let all = [
+        Resource::BranchCi,
+        Resource::OpenIssues,
+        Resource::ClosedIssues,
+        Resource::OpenPrs,
+        Resource::Comments,
+        Resource::ClosedPrs,
+        Resource::Worktrees,
+        Resource::StackedPrs,
+        Resource::MergeState,
+        Resource::FailedRuns,
+        Resource::TriageStatuses,
+        Resource::LintReports,
+    ];
+
+    // Execute
+    let read = |set: ResourceSet| all.into_iter().filter(|resource| set.includes(*resource)).collect::<Vec<_>>();
+
+    // Assert
+    assert_eq!(read(ResourceSet::DAEMON_PASS), all);
+    assert_eq!(
+        read(ResourceSet::STATUS),
+        [Resource::BranchCi, Resource::OpenIssues, Resource::OpenPrs, Resource::Worktrees, Resource::FailedRuns]
+    );
 }
 
 #[test]

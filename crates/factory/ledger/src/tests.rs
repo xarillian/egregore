@@ -435,6 +435,7 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::AeonWatch, "aeon-watch"),
         (EffectKind::BoardMail, "board-mail"),
         (EffectKind::BranchUpdateNotice, "branch-update-notice"),
+        (EffectKind::LintHold, "lint-hold"),
         (EffectKind::Claim, "claim"),
         (EffectKind::Comment, "comment"),
         (EffectKind::Conflict, "conflict"),

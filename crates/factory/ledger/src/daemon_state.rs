@@ -241,6 +241,7 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::AeonWatch => "aeon-watch",
         EffectKind::BoardMail => "board-mail",
         EffectKind::BranchUpdateNotice => "branch-update-notice",
+        EffectKind::LintHold => "lint-hold",
         EffectKind::Claim => "claim",
         EffectKind::Comment => "comment",
         EffectKind::Conflict => "conflict",

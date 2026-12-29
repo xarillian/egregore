@@ -91,6 +91,10 @@ pub enum Condition {
     HeldByReviewTriage {
         reason: String,
     },
+    /// The `Lints` status holds the change, or the lints could not judge it.
+    HeldByLints {
+        reason: String,
+    },
     RepairAttemptsUsedUp {
         repair: Repair,
         attempts: u64,
@@ -111,6 +115,7 @@ pub enum Condition {
     },
     Ci,
     ReviewTriage,
+    Lints,
     CiRepairDelay {
         /// When the repair starts (Unix epoch seconds).
         starts_at: u64,
@@ -186,6 +191,7 @@ impl Condition {
             Self::SpecWithOperator
             | Self::FileRequest { .. }
             | Self::HeldByReviewTriage { .. }
+            | Self::HeldByLints { .. }
             | Self::RepairAttemptsUsedUp { .. }
             | Self::NoFingerprint
             | Self::CheckedOutElsewhere { .. }
@@ -211,6 +217,7 @@ impl Condition {
             | Self::NoFreeSlot { .. }
             | Self::Ci
             | Self::ReviewTriage
+            | Self::Lints
             | Self::CiRepairDelay { .. }
             | Self::Merge
             | Self::StackedOn { .. }
@@ -235,6 +242,7 @@ impl Condition {
             | Self::Question { .. }
             | Self::FileRequest { .. }
             | Self::HeldByReviewTriage { .. }
+            | Self::HeldByLints { .. }
             | Self::RepairAttemptsUsedUp { .. }
             | Self::WritingSpec
             | Self::Implementing
@@ -246,6 +254,7 @@ impl Condition {
             | Self::ProjectFull { .. }
             | Self::Ci
             | Self::ReviewTriage
+            | Self::Lints
             | Self::Merge
             | Self::AgentErrored { .. }
             | Self::NoFingerprint
@@ -274,6 +283,7 @@ impl Condition {
             Self::Question { .. } => "question",
             Self::FileRequest { .. } => "file_request",
             Self::HeldByReviewTriage { .. } => "held_by_review_triage",
+            Self::HeldByLints { .. } => "held_by_lints",
             Self::RepairAttemptsUsedUp { .. } => "repair_attempts_used_up",
             Self::WritingSpec => "writing_spec",
             Self::Implementing => "implementing",
@@ -286,6 +296,7 @@ impl Condition {
             Self::NoFreeSlot { .. } => "no_free_slot",
             Self::Ci => "ci",
             Self::ReviewTriage => "review_triage",
+            Self::Lints => "lints",
             Self::CiRepairDelay { .. } => "ci_repair_delay",
             Self::Merge => "merge",
             Self::AgentErrored { .. } => "agent_errored",
@@ -315,11 +326,12 @@ impl Condition {
     #[must_use]
     pub fn is_recorded(&self) -> bool {
         match self {
-            Self::Ci | Self::ReviewTriage | Self::Merge | Self::AgentWithoutSlot { .. } => false,
+            Self::Ci | Self::ReviewTriage | Self::Lints | Self::Merge | Self::AgentWithoutSlot { .. } => false,
             Self::SpecWithOperator
             | Self::Question { .. }
             | Self::FileRequest { .. }
             | Self::HeldByReviewTriage { .. }
+            | Self::HeldByLints { .. }
             | Self::RepairAttemptsUsedUp { .. }
             | Self::WritingSpec
             | Self::Implementing
@@ -359,6 +371,7 @@ impl fmt::Display for Condition {
             Self::FileRequest { id, title } => write!(f, "file request {id}: {title}"),
             Self::HeldByReviewTriage { reason } if reason.is_empty() => f.write_str("review triage holds it"),
             Self::HeldByReviewTriage { reason } => write!(f, "review triage holds it: {reason}"),
+            Self::HeldByLints { reason } => write!(f, "the lints hold it: {reason}"),
             Self::RepairAttemptsUsedUp { repair, attempts } => {
                 write!(f, "its {repair} repair attempts are used up ({attempts})")
             }
@@ -373,6 +386,7 @@ impl fmt::Display for Condition {
             Self::NoFreeSlot { role, skipped } => no_free_slot(f, role, skipped),
             Self::Ci => f.write_str("CI"),
             Self::ReviewTriage => f.write_str("review triage"),
+            Self::Lints => f.write_str("Lints"),
             Self::CiRepairDelay { .. } => f.write_str("the delay before a CI repair"),
             Self::Merge => f.write_str("the merge"),
             Self::AgentErrored { terminal, .. } => {
