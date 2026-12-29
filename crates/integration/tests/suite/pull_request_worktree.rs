@@ -1,11 +1,9 @@
 //! A worktree opened for an existing pull request starts at the head its author pushed, and the fingerprint egregore
 //! writes into a worktree's git directory reads back.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
-use crate::support::TempRepo;
-use crate::support::TestResult;
+use crate::support::{TempRepo, TestResult, git_in};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::WorktreeManager;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
@@ -43,11 +41,6 @@ fn commit_on(repo: &TempRepo, branch: &str, file: &str, content: &str) -> TestRe
     repo.git(&["add", file])?;
     repo.git(&["commit", "--quiet", "-m", file])?;
     Ok(repo.git(&["rev-parse", "HEAD"])?)
-}
-
-fn git_in(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let out = Command::new("git").args(args).current_dir(dir).output()?;
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
 #[test]

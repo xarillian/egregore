@@ -395,6 +395,15 @@ pub(crate) fn write_standard_classifiers(repo: &TempRepo, set: ClassifierSet) ->
 }
 
 /// Writes `body` to `rel` under `repo_path` as an executable script.
+/// Returns what `git args` prints in `dir`, trimmed.
+pub(crate) fn git_in(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let out = Command::new("git").args(args).current_dir(dir).output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
+    }
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
 pub(crate) fn create_executable_script(repo_path: &Path, rel: &str, body: &str) -> io::Result<()> {
     egregore_test_support::write_executable(&repo_path.join(rel), body)
 }

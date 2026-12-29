@@ -39,7 +39,7 @@ pub(crate) enum Forge {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum JobLogs {
+enum JobLogs {
     Served,
     Failing,
 }
@@ -118,19 +118,8 @@ impl Factory {
     }
 
     pub(crate) fn on(forge: Forge, prefix: &str, pr_number: u64, head_ref: &str, body: &str) -> TestResult<Self> {
-        Self::on_with_logs(forge, prefix, pr_number, head_ref, body, JobLogs::Served)
-    }
-
-    fn on_with_logs(
-        forge: Forge,
-        prefix: &str,
-        pr_number: u64,
-        head_ref: &str,
-        body: &str,
-        job_logs: JobLogs,
-    ) -> TestResult<Self> {
         let red = ServedPullRequest::new(pr_number, head_ref, body, Fault::FailedCi);
-        Self::serving(forge, prefix, vec![red], Vec::new(), job_logs)
+        Self::serving(forge, prefix, vec![red], Vec::new())
     }
 
     /// Builds acme/app on `forge` with `pull_requests` open and `issues` in its tracker.
@@ -139,7 +128,6 @@ impl Factory {
         prefix: &str,
         pull_requests: Vec<ServedPullRequest>,
         issues: Vec<FakeIssue>,
-        job_logs: JobLogs,
     ) -> TestResult<Self> {
         let origin = TempRepo::new(&format!("{prefix}-origin"))?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
@@ -165,7 +153,7 @@ impl Factory {
             pull_requests,
             issues,
             filter_query: FilterQuery::Answers,
-            job_logs,
+            job_logs: JobLogs::Served,
         }));
         let server = match forge {
             Forge::GitHub => github(&served)?,
@@ -179,15 +167,7 @@ impl Factory {
     /// Builds acme/app whose pull request `pr_number` is factory work for issue `pr_number`: the ledger holds the
     /// fingerprint and the pull request body carries its marker.
     pub(crate) fn fingerprinted(prefix: &str, pr_number: u64, head_ref: &str) -> TestResult<(Self, Fingerprint)> {
-        Self::fingerprinted_with_logs(Forge::GitHub, prefix, pr_number, head_ref, JobLogs::Served)
-    }
-
-    pub(crate) fn fingerprinted_failing(
-        prefix: &str,
-        pr_number: u64,
-        head_ref: &str,
-    ) -> TestResult<(Self, Fingerprint)> {
-        Self::fingerprinted_with_logs(Forge::GitHub, prefix, pr_number, head_ref, JobLogs::Failing)
+        Self::fingerprinted_on(Forge::GitHub, prefix, pr_number, head_ref)
     }
 
     pub(crate) fn fingerprinted_on(
@@ -196,26 +176,20 @@ impl Factory {
         pr_number: u64,
         head_ref: &str,
     ) -> TestResult<(Self, Fingerprint)> {
-        Self::fingerprinted_with_logs(forge, prefix, pr_number, head_ref, JobLogs::Served)
-    }
-
-    fn fingerprinted_with_logs(
-        forge: Forge,
-        prefix: &str,
-        pr_number: u64,
-        head_ref: &str,
-        job_logs: JobLogs,
-    ) -> TestResult<(Self, Fingerprint)> {
         let (repo, issue) = match forge {
             Forge::GitHub => (RepoId::parse("acme/app")?, IssueId::GitHub(pr_number)),
             Forge::GitLab => (RepoId::parse("acme/app")?, IssueId::GitLab(pr_number)),
         };
         let fingerprint = Fingerprint::mint(&repo, &issue, &format!("Fix #{pr_number}"));
         let body = with_marker(&format!("Closes #{pr_number}"), &fingerprint);
-        let factory = Self::on_with_logs(forge, prefix, pr_number, head_ref, &body, job_logs)?;
+        let factory = Self::on(forge, prefix, pr_number, head_ref, &body)?;
         let recorded = factory.ledger()?.record_fingerprint(&repo, &issue, &fingerprint)?;
         assert_eq!(recorded, fingerprint);
         Ok((factory, fingerprint))
+    }
+
+    pub(crate) fn fail_job_logs(&self) {
+        lock(&self.served).job_logs = JobLogs::Failing;
     }
 
     pub(crate) fn answer_filter_queries(&self, filter_query: FilterQuery) {

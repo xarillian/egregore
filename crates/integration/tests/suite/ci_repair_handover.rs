@@ -4,7 +4,7 @@
 
 use crate::support::TestResult;
 use crate::support::pickup_fakes::FakeIssue;
-use crate::support::repair_factory::{Factory, Fault, Forge, HEAD_SHA, JobLogs, RUN_URL, ServedPullRequest, minted};
+use crate::support::repair_factory::{Factory, Fault, Forge, HEAD_SHA, RUN_URL, ServedPullRequest, minted};
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
 use egregore_factory_rules::ports::{LedgerStore, RepoId, WorktreeManager};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
@@ -192,7 +192,6 @@ fn a_red_gitlab_merge_request_opened_by_hand_gets_an_agent_only_when_its_issue_p
             FakeIssue { claimed: true, ..FakeIssue::passing(7) },
             FakeIssue { claimed: true, labels: vec!["human"], ..FakeIssue::passing(8) },
         ],
-        JobLogs::Served,
     )?;
     factory.push_branch("hand/inside")?;
     factory.push_branch("hand/outside")?;
@@ -239,7 +238,8 @@ fn fetched_job_log_tail_appears_cleaned_in_the_ci_repair_prompt() -> TestResult 
 #[test]
 fn failed_job_log_fetch_falls_back_to_run_url_and_logs_one_line() -> TestResult {
     // Setup
-    let (factory, fingerprint) = Factory::fingerprinted_failing("ci-log-fail", 30, "egregore/issue-30")?;
+    let (factory, fingerprint) = Factory::fingerprinted("ci-log-fail", 30, "egregore/issue-30")?;
+    factory.fail_job_logs();
     factory.add_worktree("issue-30", "egregore/issue-30", &fingerprint)?;
 
     // Execute

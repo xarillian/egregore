@@ -183,7 +183,7 @@ fn fast_forward(worktree: &Path, branch: &str, remote_ref: &str) -> Result<()> {
         )));
     }
     // A fast-forward also succeeds on a branch that is ahead, and leaves it there.
-    if run_git(worktree, &["rev-parse", "HEAD"])? != run_git(worktree, &["rev-parse", remote_ref])? {
+    if LocalWorktreeManager.has_commits_beyond(worktree, remote_ref)? {
         return Err(Error::Git(format!(
             "local branch `{branch}` has unpushed commits beyond the pull request's head `{remote_ref}`"
         )));

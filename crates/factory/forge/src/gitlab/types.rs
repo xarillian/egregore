@@ -150,11 +150,6 @@ pub(super) struct GitLabClosedIssue {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct GitLabCreatedIssue {
-    pub(super) iid: u64,
-}
-
-#[derive(Debug, Deserialize)]
 pub(super) struct GitLabNote {
     pub(super) id: u64,
     pub(super) body: String,

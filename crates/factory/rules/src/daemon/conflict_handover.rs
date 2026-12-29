@@ -145,7 +145,7 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair)
         BranchHandover::Deliver(terminal) => {
             slots.deliver(world, terminal, MessagePurpose::Conflict(Box::new(conflict)))
         }
-        BranchHandover::Launch(checkout, entry) => Intent::repair_conflict(conflict, checkout, entry),
+        BranchHandover::Launch(_, entry) => Intent::repair_conflict(conflict, entry),
     })
 }
 
@@ -299,9 +299,10 @@ default_effort = \"high\"
         let [Intent { effect: Effect::LaunchAgent(launch), .. }] = intents.as_slice() else {
             panic!("expected one launch: {intents:?}");
         };
-        let LaunchIntent::ConflictRepair { conflict, checkout: None, .. } = launch.as_ref() else {
-            panic!("expected a conflict repair that opens a worktree: {launch:?}");
+        let LaunchIntent::ConflictRepair { conflict, .. } = launch.as_ref() else {
+            panic!("expected a conflict repair: {launch:?}");
         };
+        assert_eq!(conflict.checkout, None);
         assert!(matches!(conflict.fingerprint, RepairFingerprint::New(_)), "{conflict:?}");
         assert_eq!(conflict.issue, Some(IssueId::GitHub(7)));
     }
@@ -335,13 +336,10 @@ default_effort = \"high\"
         let Effect::LaunchAgent(launch) = &intents[0].effect else {
             panic!("expected a launch: {intents:?}");
         };
-        let LaunchIntent::ConflictRepair { conflict, checkout, entry } = launch.as_ref() else {
+        let LaunchIntent::ConflictRepair { conflict, entry } = launch.as_ref() else {
             panic!("expected a conflict repair launch: {launch:?}");
         };
-        assert_eq!(
-            (conflict, checkout.as_deref(), entry.harness.as_str()),
-            (&repair(1), Some(PathBuf::from(WORKTREE).as_path()), "claude")
-        );
+        assert_eq!((conflict, entry.harness.as_str()), (&repair(1), "claude"));
         assert_eq!(
             intents[0].key,
             Intent::message_agent(MessagePurpose::Conflict(Box::new(repair(1))), "t7".to_owned()).key
