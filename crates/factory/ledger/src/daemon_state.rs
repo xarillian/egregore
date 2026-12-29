@@ -32,6 +32,16 @@ impl SqliteLedger {
         Ok(())
     }
 
+    pub(crate) fn do_forget_effect(&self, key: &EffectKey) -> Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM daemon_actions WHERE kind = ?1 AND subject = ?2 AND event = ?3",
+                params![effect_kind_label(key.kind), key.subject, key.event],
+            )
+            .db()?;
+        Ok(())
+    }
+
     pub(crate) fn do_record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
         let applied_at = epoch_to_sql(applied_at)?;
         self.conn

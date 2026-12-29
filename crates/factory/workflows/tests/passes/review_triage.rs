@@ -444,6 +444,25 @@ fn a_missing_key_is_named_in_the_log_and_in_status_until_the_head_is_judged() ->
 }
 
 #[test]
+fn a_failure_before_the_last_verdict_is_not_shown_when_the_maintainer_releases_the_hold() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("released", Answer::LacksItsKey)?;
+    bench.pass(&factory, 1_000)?;
+    bench.answer_with(Answer::Holds);
+    bench.pass(&factory, 1_060)?;
+
+    // Execute
+    factory.app.forge.review_as(MAINTAINER, HEAD);
+    let failures = failures_in_status(&factory, 1_090)?;
+
+    // Assert
+    assert_eq!(stored(&factory, HEAD)?, Some((false, HELD.to_owned())));
+    assert_eq!(failures, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
 fn a_missing_key_that_only_the_default_branch_needs_sends_the_operator_to_the_checkout() -> TestResult {
     // Setup
     let factory = open_for_review()?;

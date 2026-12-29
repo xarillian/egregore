@@ -56,6 +56,8 @@ impl Executor<'_> {
             return Ok(Applied::Paused);
         }
         let stored = attempt("store review verdict", store_judgement(self.deps.ledger, repo, &judgement))?;
+        let failed = failed_judgement_key(repo, pr_number, head_sha);
+        attempt("forget failed judgement", self.deps.ledger.forget_effect(&failed))?;
         self.log(&DaemonEvent::ReviewJudged { repo, pr_number, verdict: &stored })?;
         self.post(project, &judgement.pr, &stored)?;
         Ok(Applied::Done)
