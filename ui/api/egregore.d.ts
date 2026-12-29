@@ -186,5 +186,5 @@ export interface WaitingAnswer {
   undo_ms: number;
 }
 
-/** What the daemon holds, the one whose undo time ends first first. Mods re-render when the list changes. */
+/** What the daemon holds, oldest first. Mods re-render when the list changes. */
 export function waitingAnswers(): DaemonRead & { answers: WaitingAnswer[] };

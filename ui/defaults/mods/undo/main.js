@@ -17,6 +17,11 @@ function label(row) {
   return `${row.action === "choice" ? row.choice : VERBS[row.action]}: ${row.title}`;
 }
 
+// Sending an answer again starts a new undo time, and so a new bar.
+function barId(row) {
+  return `undo-${row.id}-${row.undo_until}`;
+}
+
 function failed(title) {
   return (error) => notify({ title, body: error.message, level: "error" });
 }
@@ -63,8 +68,7 @@ export default class Undo extends View {
   }
 
   bar(t, row, cx) {
-    // Sending an answer again starts a new undo time, and so a new bar.
-    const bar = `undo-${row.id}-${row.undo_until}`;
+    const bar = barId(row);
     const lost = row.state === "not_applied";
     const text = div().min_w(0).truncate().child(lost ? `Not applied. ${label(row)}` : label(row));
     return h_flex()
@@ -114,6 +118,9 @@ export default class Undo extends View {
   render(cx) {
     const read = waitingAnswers();
     const rows = read.running ? read.answers.filter(shown) : [];
+    const bars = new Set(rows.map(barId));
+    for (const kept of [this.widths, this.drains])
+      for (const bar of Object.keys(kept)) if (!bars.has(bar)) delete kept[bar];
     if (!rows.length) return div();
     const t = theme();
     // The column is as wide as its longest bar, and stretches the others to match.
