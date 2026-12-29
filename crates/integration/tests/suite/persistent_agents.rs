@@ -24,8 +24,6 @@ use egregore_swarm_core::{
     TriggerKind,
 };
 use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
-use egregore_swarm_runtime::daemon_log::LogHub;
-use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
 use egregore_swarm_server::{
     AgentSwarmIdentity, SwarmHandle, SwarmStoreBackend, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
@@ -369,22 +367,7 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
     drop(store.ensure_agent("alpha", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure alpha"));
     drop(store.ensure_agent("sensor", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure sensor"));
     let backend = Arc::new(SwarmStoreBackend::new(store));
-    let handle = SwarmHandle {
-        state: InMemorySwarmState::new(),
-        log_hub: Arc::new(LogHub::new(8)),
-        shutdown: ShutdownSignal::detached(),
-        list_terminals: Arc::new(|| Ok(Vec::new())),
-        on_polling_change: None,
-        send_terminal: None,
-        kill_terminal: None,
-        launch_stop: Arc::new(|_| Ok(None)),
-        stop_requests: Arc::new(|| Ok(Vec::new())),
-        resume_agent: None,
-        undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-        log_failure: Arc::new(|_, _| {}),
-        now_epoch_secs: Arc::new(|| 500),
-        persistent: Some(backend),
-    };
+    let handle = SwarmHandle { now_epoch_secs: Arc::new(|| 500), persistent: Some(backend), ..SwarmHandle::idle() };
     let sensor_identity = AgentSwarmIdentity::archon(
         "sensor".to_owned(),
         SwarmGrants::from_capabilities([SwarmCapability::MailboxIngress]),
