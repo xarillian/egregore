@@ -382,8 +382,8 @@ mod tests {
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_domain::{
         AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewAttachment, NewReply,
-        NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadStatus,
-        Urgency, VerdictKind,
+        NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadFilter,
+        ThreadStatus, Urgency, VerdictKind,
     };
     use proptest::prelude::*;
     use proptest::sample::Index;
@@ -625,6 +625,78 @@ mod tests {
         // Assert
         assert_eq!((state, held, after_undo, reactions()), (HeldState::Applied, 1, 0, 1));
         assert!(late.expect_err("too late").to_string().contains("This can no longer be undone."));
+    }
+
+    fn react(store: &DiviningStore, thread: &ThreadId, reaction: ReactionKind) -> u64 {
+        let target = ReactionTarget::Thread(thread.clone());
+        store.hold(&HeldAction::Reaction { target, reaction }, PERIOD).expect("hold")
+    }
+
+    fn flags(store: &DiviningStore, thread: &ThreadId) -> (bool, bool) {
+        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0).expect("snapshots");
+        let snapshot = snapshots.iter().find(|snapshot| snapshot.summary.id == *thread).expect("snapshot");
+        (snapshot.pinned.is_present(), snapshot.dismissed.is_present())
+    }
+
+    #[test]
+    fn removing_a_pin_after_its_undo_time_unpins_the_thread_and_leaves_its_other_reactions() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        let other = post(&store, file_request()).summary.id;
+        for (on, kind) in [
+            (&thread, ReactionKind::Pin),
+            (&thread, ReactionKind::Pin),
+            (&thread, ReactionKind::Dismiss),
+            (&other, ReactionKind::Pin),
+        ] {
+            let held = react(&store, on, kind);
+            store.apply_held(held, PERIOD.now_ms).expect("end the undo time");
+        }
+
+        // Execute
+        let before = (flags(&store, &thread), flags(&store, &other));
+        store.remove_reaction(&thread, ReactionKind::Pin).expect("remove");
+        store.remove_reaction(&thread, ReactionKind::Pin).expect("remove what is not there");
+
+        // Assert
+        assert_eq!(before, ((true, true), (true, false)));
+        assert_eq!((flags(&store, &thread), flags(&store, &other)), ((false, true), (true, false)));
+    }
+
+    #[test]
+    fn removing_a_pin_forgets_its_undo() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        let pin = react(&store, &thread, ReactionKind::Pin);
+        let dismissal = react(&store, &thread, ReactionKind::Dismiss);
+
+        // Execute
+        store.remove_reaction(&thread, ReactionKind::Pin).expect("remove");
+
+        // Assert
+        let held: Vec<u64> = store.held_answers().expect("held").iter().map(|held| held.id).collect();
+        assert_eq!(held, [dismissal]);
+        assert!(store.undo_held(pin).is_err());
+    }
+
+    #[test]
+    fn a_thread_counts_as_dismissed_from_its_newest_dismissal() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        post(&store, file_request());
+        let target = ReactionTarget::Thread(thread.clone());
+        for (kind, at) in [(ReactionKind::Dismiss, 30), (ReactionKind::Dismiss, 20), (ReactionKind::Pin, 40)] {
+            store.add_reaction(&target, "operator", kind, at).expect("react");
+        }
+
+        // Execute
+        let dismissals = store.dismissal_times().expect("dismissals");
+
+        // Assert
+        assert_eq!(dismissals.into_iter().collect::<Vec<_>>(), [(thread, 30)]);
     }
 
     #[test]

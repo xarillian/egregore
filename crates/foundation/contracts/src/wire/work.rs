@@ -4,8 +4,8 @@ use crate::error::Result;
 use crate::factory_capnp as fc;
 use crate::wire::{list_len, read_optional, read_text, write_list};
 use crate::work::{
-    Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkPullRequest,
-    WorkQuestion, WorkSpec,
+    MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
+    WorkPullRequest, WorkQuestion, WorkSpec,
 };
 
 /// Writes `issue` into `builder`.
@@ -243,6 +243,30 @@ fn read_change(reader: fc::work_change::Reader<'_>) -> Result<WorkChange> {
     })
 }
 
+/// Writes `merged` into `builder`.
+pub fn write_merged(mut builder: fc::merged_pull_request::Builder<'_>, merged: &MergedPullRequest) {
+    builder.set_project(&merged.project);
+    builder.set_number(merged.number);
+    builder.set_title(&merged.title);
+    builder.set_url(&merged.url);
+    builder.set_merged_at(merged.merged_at);
+}
+
+/// Reads a [`MergedPullRequest`] from `reader`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](crate::Error::Ipc) if a field is unreadable.
+pub fn read_merged(reader: fc::merged_pull_request::Reader<'_>) -> Result<MergedPullRequest> {
+    Ok(MergedPullRequest {
+        project: read_text(reader.get_project())?,
+        number: reader.get_number(),
+        title: read_text(reader.get_title())?,
+        url: read_text(reader.get_url())?,
+        merged_at: reader.get_merged_at(),
+    })
+}
+
 #[cfg(test)]
 mod properties {
     use proptest::prelude::*;
@@ -344,7 +368,26 @@ mod properties {
             })
     }
 
+    fn merged() -> impl Strategy<Value = MergedPullRequest> {
+        (text(), any::<u64>(), text(), text(), any::<u64>()).prop_map(|(project, number, title, url, merged_at)| {
+            MergedPullRequest { project, number, title, url, merged_at }
+        })
+    }
+
     proptest! {
+        #[test]
+        fn a_merged_pull_request_survives_the_wire(sent in merged()) {
+            // Setup
+            let mut message = capnp::message::Builder::new_default();
+
+            // Execute
+            write_merged(message.init_root(), &sent);
+            let received = read_merged(message.get_root_as_reader().expect("root")).expect("merged");
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
         #[test]
         fn a_work_item_survives_the_wire(sent in item()) {
             // Setup

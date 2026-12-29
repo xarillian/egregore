@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use capnp::capability::Rc;
 use egregore_contracts::factory_capnp as fc;
-use egregore_contracts::wire::work::{write_issue, write_item};
+use egregore_contracts::wire::work::{write_issue, write_item, write_merged};
 use egregore_contracts::wire::{list_len, write_list};
-use egregore_contracts::work::{WorkAnswer, WorkChange, WorkItem, WorkQuestion, WorkSpec};
+use egregore_contracts::work::{MergedPullRequest, WorkAnswer, WorkChange, WorkItem, WorkQuestion, WorkSpec};
 use egregore_contracts::{Error, Result};
 use egregore_divining_domain::{Question, SpecRecord};
 use egregore_divining_server::StoreHandle;
@@ -17,6 +17,8 @@ use egregore_swarm_core::InMemorySwarmState;
 
 /// How many changes [`WorkItem::history`] holds at most.
 const HISTORY_LIMIT: u32 = 500;
+/// How many pull requests one `merged` call returns at most.
+const MERGED_LIMIT: u32 = 1000;
 
 /// Where `WorkViewer` reads the work from.
 #[derive(Clone)]
@@ -28,7 +30,7 @@ pub(crate) struct WorkSources {
     pub(crate) db_path: PathBuf,
 }
 
-/// Returns a `WorkViewer` that reads `sources`. Both of its calls fail until the daemon has read its projects.
+/// Returns a `WorkViewer` that reads `sources`. Its `work` and `item` calls fail until the daemon has read its projects.
 pub(crate) fn work_viewer_client(sources: WorkSources) -> fc::work_viewer::Client {
     capnp_rpc::new_client(WorkViewerServer { sources })
 }
@@ -67,6 +69,16 @@ impl fc::work_viewer::Server for WorkViewerServer {
         }
         Ok(())
     }
+
+    async fn merged(
+        self: Rc<Self>,
+        params: fc::work_viewer::MergedParams,
+        mut results: fc::work_viewer::MergedResults,
+    ) -> capnp::Result<()> {
+        let merged = self.sources.merged(params.get()?.get_limit().min(MERGED_LIMIT)).await?;
+        write_list(results.get().init_pull_requests(list_len(merged.len())), &merged, write_merged);
+        Ok(())
+    }
 }
 
 fn not_read() -> capnp::Error {
@@ -85,10 +97,22 @@ impl WorkSources {
     }
 
     async fn history(&self, repo: RepoId, issue: IssueId) -> Result<Vec<WorkChange>> {
-        let db_path = self.db_path.clone();
-        let read = move || StateReader::open(&db_path)?.changes_about(&repo, &issue, HISTORY_LIMIT);
-        let changes = tokio::task::spawn_blocking(read).await.map_err(|err| Error::Database(err.to_string()))??;
+        let changes = self.read_state(move |state| state.changes_about(&repo, &issue, HISTORY_LIMIT)).await?;
         Ok(changes.into_iter().map(work_change).collect())
+    }
+
+    async fn merged(&self, limit: u32) -> Result<Vec<MergedPullRequest>> {
+        self.read_state(move |state| state.merged_pull_requests(limit)).await
+    }
+
+    /// Runs `read` on the database, on a thread that may block.
+    async fn read_state<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&StateReader) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let db_path = self.db_path.clone();
+        let read = move || read(&StateReader::open(&db_path)?);
+        tokio::task::spawn_blocking(read).await.map_err(|err| Error::Database(err.to_string()))?
     }
 }
 
@@ -125,7 +149,7 @@ mod tests {
     use egregore_factory_rules::config::ReviewRuns;
     use std::path::{Path, PathBuf};
 
-    use egregore_client::{rpc_work, rpc_work_item};
+    use egregore_client::{rpc_merged_pull_requests, rpc_work, rpc_work_item};
     use egregore_contracts::DaemonPollingState;
     use egregore_contracts::factory_capnp as fc;
     use egregore_contracts::work::WorkIssue;
@@ -144,7 +168,10 @@ mod tests {
         LedgerSnapshot, LintRequirement, Observed, PassOverlay, ProjectWorld, WorldDiff, WorldSnapshot, WorldView,
     };
     use egregore_factory_rules::labels::Priority;
-    use egregore_factory_rules::ports::{ChangeEntry, IssueId, RepoId, Stage, StateStore as _};
+    use egregore_factory_rules::ports::{
+        ChangeEntry, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId, Stage,
+        StateStore as _,
+    };
     use egregore_factory_workflows::daemon::ProjectHandle;
     use egregore_factory_workflows::work_registry::WorkRegistry;
     use egregore_ipc::rpc::connect_uds;
@@ -263,7 +290,26 @@ mod tests {
             new: Some("working".to_owned()),
             reason: None,
         };
-        SqliteLedger::open(path).expect("ledger").record_change(&change, 60).expect("change");
+        let ledger = SqliteLedger::open(path).expect("ledger");
+        ledger.record_change(&change, 60).expect("change");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let open = PullRequestObservation {
+            number: 3,
+            issue: None,
+            head_sha: "abc".to_owned(),
+            ci: "passed".to_owned(),
+            ci_run: None,
+            review: None,
+        };
+        ledger.observe_pull_requests(&repo, &[open], &[], 70).expect("open");
+        let merged = ClosedObservation {
+            number: 3,
+            ending: PullRequestEnding::Merged,
+            title: "Store the tags".to_owned(),
+            url: "https://github.com/acme/app/pull/3".to_owned(),
+            ended_at: 80,
+        };
+        ledger.observe_pull_requests(&repo, &[], &[merged], 90).expect("merged");
     }
 
     fn condition_names(issues: &[WorkIssue]) -> Vec<Vec<&str>> {
@@ -271,7 +317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_work_calls_follow_the_polling_state_and_complete_an_item_from_the_database() {
+    async fn the_work_calls_follow_the_polling_state_and_only_the_merged_call_answers_before_the_projects_are_read() {
         // Setup
         let dir = temp_socket_dir("work-viewer");
         let (socket, db_path) = (dir.join("factory.sock"), dir.join("egregore.db"));
@@ -281,7 +327,7 @@ mod tests {
         let repo = RepoId::parse("acme/app").expect("repo");
 
         // Execute
-        let (unread, polling, paused, item, unknown) = LocalSet::new()
+        let (unread, merged, polling, paused, item, unknown) = LocalSet::new()
             .run_until(async {
                 let sources = WorkSources {
                     registry: registry.clone(),
@@ -298,6 +344,7 @@ mod tests {
                 let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
                 let unread = rpc_work(&service).await;
+                let merged = rpc_merged_pull_requests(&service, 10).await.expect("merged");
                 publish(&registry, &repo);
                 let polling = rpc_work(&service).await.expect("work");
                 state.set_polling_state(DaemonPollingState::Paused).expect("pause");
@@ -308,13 +355,14 @@ mod tests {
                 task.abort();
                 drop(task.await);
                 server.shutdown().await;
-                (unread, polling, paused, item, unknown)
+                (unread, merged, polling, paused, item, unknown)
             })
             .await;
 
         // Assert
         let unread = unread.expect_err("nothing is published").to_string();
         assert!(unread.contains("the daemon has not read its projects yet"), "{unread}");
+        assert_eq!(merged.iter().map(|merged| &*merged.title).collect::<Vec<_>>(), ["Store the tags"]);
         assert_eq!(condition_names(&polling), [Vec::<&str>::new()]);
         assert_eq!(condition_names(&paused), [["polling_paused"]]);
         assert_eq!(item.spec.map(|spec| (spec.revision, spec.text)), Some((1, "## Spec".to_owned())));

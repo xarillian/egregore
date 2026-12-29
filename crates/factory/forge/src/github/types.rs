@@ -310,6 +310,7 @@ pub(super) struct RestBranchName {
 #[derive(Debug, Deserialize)]
 pub(super) struct RestClosedPr {
     pub(super) number: u64,
+    pub(super) title: String,
     pub(super) head: RestBranchName,
     pub(super) base: RestBranchName,
     #[serde(default)]

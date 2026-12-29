@@ -610,6 +610,7 @@ fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockSe
             200,
             serde_json::json!([{
                 "number": 4,
+                "title": "Store the tags",
                 "head": { "ref": "feat/4" },
                 "base": { "ref": "main" },
                 "labels": [],
@@ -699,6 +700,8 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
     assert_eq!(p2.closed_prs.len(), 1);
     assert_eq!(p2.closed_prs[0].number, 4);
     assert!(p2.closed_prs[0].merged);
+    assert_eq!(p2.closed_prs[0].title, "Store the tags");
+    assert_eq!(p2.closed_prs[0].url, adapter.pull_request_url(4));
 }
 
 #[test]
@@ -775,6 +778,7 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
             200,
             serde_json::json!([{
                 "iid": 6,
+                "title": "Drop the old branch",
                 "state": "merged",
                 "source_branch": "egregore/old",
                 "source_project_id": 1,
@@ -807,6 +811,8 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
     let closed_mrs = adapter.list_closed_pull_requests(1_796_601_600).expect("closed MRs");
     assert_eq!(closed_mrs.len(), 1);
     assert_eq!(closed_mrs[0].number, 6);
+    assert_eq!(closed_mrs[0].title, "Drop the old branch");
+    assert_eq!(closed_mrs[0].url, format!("{}/group/app/-/merge_requests/6", server.base_url));
     assert!(closed_mrs[0].merged);
 }
 

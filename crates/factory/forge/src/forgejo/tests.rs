@@ -530,6 +530,8 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert!(comments.iter().all(|c| c.author_can_write));
     assert_eq!(closed_prs.len(), 1);
     assert!(closed_prs[0].merged);
+    assert_eq!(closed_prs[0].title, "Merged");
+    assert_eq!(closed_prs[0].url, adapter.pull_request_url(closed_prs[0].number));
     assert_eq!(created.number, 12);
     assert_eq!(rulesets.len(), 1);
     assert_eq!(rulesets[0].required_checks.len(), 1);

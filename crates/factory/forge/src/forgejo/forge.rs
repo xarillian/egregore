@@ -321,6 +321,8 @@ impl CodeForge for ForgejoAdapter {
                 let merged = pull.is_merged();
                 Some(ClosedPullRequest {
                     number: pull.number,
+                    title: pull.title,
+                    url: self.pull_request_url(pull.number),
                     head_ref: pull.head.branch,
                     base_ref: pull.base.branch,
                     labels,
