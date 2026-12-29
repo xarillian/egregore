@@ -860,9 +860,12 @@ fn check_triage_secrets(
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+    use std::fs;
 
     use egregore_factory_rules::app_permissions::{AppGrant, REQUIRED_APP_PERMISSIONS};
+    use egregore_factory_rules::config::ManifestDefaults;
     use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::environment::AgentsConfig;
     use egregore_factory_rules::strata::{ServerAnswer, StrataModel};
 
     use egregore_factory_rules::BETTERLEAKS_MISSING;
@@ -870,7 +873,7 @@ mod tests {
 
     use super::{
         CheckStatus, check_aeon_config, check_app_permissions, check_compose_networks, check_issue_statuses,
-        check_secret_scanner, check_strata, check_worktree_stacks,
+        check_secret_scanner, check_strata, check_worktree_stacks, run_doctor,
     };
     use egregore_factory_rules::compose::ComposeProject;
 
@@ -1130,5 +1133,25 @@ mod tests {
         assert_eq!(checks, [("aeon", CheckStatus::Pass), ("notify:herdr", CheckStatus::Pass)]);
         assert!(findings[0].detail.contains("antigravity/gemini-pro-orchestrator-neon"), "{}", findings[0].detail);
         assert_eq!(findings[1].detail, "action: agent.focus");
+    }
+
+    #[test]
+    fn a_forge_that_only_the_defaults_name_fails_since_review_triage_would_use_another() {
+        // Setup
+        let repo = std::env::temp_dir().join(format!("egregore-doctor-default-forge-{}", std::process::id()));
+        fs::create_dir_all(repo.join(".agents")).expect("manifest directory");
+        fs::write(repo.join(".agents/egregore.toml"), "default_branch = \"main\"\n").expect("manifest");
+        let machine = DaemonConfig::parse("[defaults.forge]\nkind = \"gitlab\"\n").expect("machine config");
+        let forge_finding = |defaults: &ManifestDefaults| {
+            let findings = run_doctor(&repo, Err("offline"), &AgentsConfig::new(), defaults);
+            findings.into_iter().find(|finding| finding.check == "forge").map(|finding| finding.status)
+        };
+
+        // Execute
+        let found = [forge_finding(&machine.defaults), forge_finding(&ManifestDefaults::default())];
+
+        // Assert
+        drop(fs::remove_dir_all(&repo));
+        assert_eq!(found, [Some(CheckStatus::Fail), None]);
     }
 }

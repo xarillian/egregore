@@ -831,18 +831,3 @@ fn doctor_reports_the_spec_stage_from_the_defaults_and_the_size_limit_from_the_m
     assert_eq!(detail("spec"), Some("enabled, with specs stored in egregore.db"));
     assert_eq!(detail("size-limit"), Some("500 code lines"));
 }
-
-#[test]
-fn doctor_fails_a_forge_that_only_the_defaults_name() {
-    // Setup
-    let repo = TempRepo::new("doctor-default-forge").expect("repo");
-    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n").expect("manifest");
-    let machine = DaemonConfig::parse("[defaults.forge]\nkind = \"gitlab\"\n").expect("machine config");
-
-    // Execute
-    let findings = run_doctor(&repo.path, Err("offline"), &AgentsConfig::new(), &machine.defaults);
-
-    // Assert
-    let forge = findings.iter().find(|finding| finding.check == "forge").expect("forge finding");
-    assert_eq!(forge.status, CheckStatus::Fail);
-}
